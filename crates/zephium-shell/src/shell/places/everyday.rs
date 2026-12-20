@@ -222,9 +222,7 @@ impl Shell {
         if panel == Some(Panel::Settings) {
             self.read_settings(cx);
         }
-        if panel == Some(Panel::Bookmarks) {
-            self.browse(Ask::Bookmarks(BookmarkAsk::Discover), cx);
-        } else if panel != Some(Panel::History) && self.holds_history() {
+        if panel != Some(Panel::History) && self.holds_history() {
             // The visits read so far need not stay in memory.
             self.browse(Ask::History(HistoryAsk::Close), cx);
         }

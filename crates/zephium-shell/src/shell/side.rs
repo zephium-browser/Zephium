@@ -284,7 +284,7 @@ impl Shell {
             .collect()
     }
 
-    fn card_row(&self, card: &m::Card) -> SidebarRow {
+    pub(super) fn card_row(&self, card: &m::Card) -> SidebarRow {
         let board = self.board.borrow();
         let id = card.id;
         let face = board.faces.get(&id);

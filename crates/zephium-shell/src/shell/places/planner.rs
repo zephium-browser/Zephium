@@ -13,6 +13,68 @@ mod calendar;
 mod draw;
 mod note;
 
+// The window's attention feed contains only a sample of planned tasks.
+// Use the first unfiltered page for both badges, including its overflow mark.
+#[derive(Default)]
+pub(super) struct TodayBadge {
+    key: Option<(p::Scope, p::Revision, Date)>,
+    label: Option<gpui::SharedString>,
+    read: Option<gpui::Task<()>>,
+}
+
+impl TodayBadge {
+    fn show(&mut self, page: &p::TaskPage) {
+        self.label = (!page.rows.is_empty())
+            .then(|| format!("{}{}", page.rows.len(), if page.more { "+" } else { "" }).into());
+        self.read = None;
+    }
+}
+
+impl Shell {
+    pub(in crate::shell) fn task_count(&self) -> Option<gpui::SharedString> {
+        let badge = &self.places.today_badge;
+        badge
+            .key
+            .filter(|(scope, _, date)| *scope == self.store.scope().0 && *date == self.today())?;
+        badge.label.clone()
+    }
+
+    pub(in crate::shell) fn refresh_today_badge(&mut self, cx: &mut Context<Self>) {
+        let scope = self.store.scope().0;
+        let key = (scope, self.store.state.attention.revision, self.today());
+        let badge = &mut self.places.today_badge;
+        if self.store.link.private || badge.key == Some(key) {
+            return;
+        }
+        if self.store.state.attention.tasks.is_empty() {
+            *badge = TodayBadge::default();
+            return;
+        }
+        if badge.key.is_some_and(|(old, ..)| old != scope) {
+            badge.label = None;
+        }
+        badge.key = Some(key);
+        badge.read = Some(cx.spawn(async move |weak, cx| {
+            let result = super::load(&weak, cx, scope, |link| {
+                link.read(p::Query::TaskList(List::Today, 0, String::new()))
+            })
+            .await;
+            let _ = weak.update(cx, |s, cx| {
+                let badge = &mut s.places.today_badge;
+                if badge.key != Some(key) {
+                    return;
+                }
+                if let Ok(p::View::TaskList(page)) = result {
+                    badge.show(&page);
+                } else {
+                    *badge = TodayBadge::default();
+                }
+                cx.notify();
+            });
+        }));
+    }
+}
+
 pub(super) struct Tick {
     scope: p::Scope,
     ids: Vec<ResourceId>,
@@ -23,7 +85,8 @@ pub(super) struct Tick {
 pub(super) struct Planner {
     calendar: Option<calendar::Calendar>,
     board_scroll: gpui::ScrollHandle,
-    lanes: [gpui::ScrollHandle; 4],
+    lanes: [Option<ListState>; 4],
+    columns: [Vec<usize>; 4],
     // The calendar and the list have different Return actions.
     other_line: Option<super::Line>,
     before_command: Option<super::Line>,
@@ -111,6 +174,7 @@ impl Planner {
         self.menu = false;
         self.nav = false;
         self.loading = None;
+        self.opening = None;
         self.key = None;
         self.selection = None;
         self.suggestion = None;
@@ -144,7 +208,9 @@ impl Planner {
             .filter(|r| draw::column_for(r.state) == col)
             .count();
         self.board_scroll.scroll_to_item(col);
-        self.lanes[col].scroll_to_item(at + 1);
+        if let Some(scroll) = &self.lanes[col] {
+            scroll.scroll_to_reveal_item(at);
+        }
     }
     fn scroll(&mut self) -> ListState {
         let n = self.rows().len();
@@ -323,22 +389,21 @@ impl Shell {
             self.places.cursor = None;
         }
         plan.key = Some(key);
-        let rows = self.store.link.read(p::Query::TaskList(
-            plan.list,
-            plan.offset,
-            plan.filter.clone(),
-        ));
-        let projects = self.store.link.read(p::Query::TaskProjects);
+        let query = p::Query::TaskList(plan.list, plan.offset, plan.filter.clone());
         plan.loading = Some(cx.spawn(async move |weak, cx| {
-            let rows = rows.await;
-            let projects = projects.await;
+            let (rows, projects) = futures_util::future::join(
+                super::load(&weak, cx, scope, |link| link.read(query.clone())),
+                super::load(&weak, cx, scope, |link| link.read(p::Query::TaskProjects)),
+            )
+            .await;
             let _ = weak.update(cx, |s, cx| {
-                let now = s.store.scope().0;
+                let now = s.store.scope();
                 let plan = &mut s.places.planner;
-                if plan.key != Some(key) || now != scope {
-                    return;
-                }
                 plan.loading = None;
+                if plan.key != Some(key) || now != (scope, rev) {
+                    plan.key = None;
+                    return cx.notify();
+                }
                 if let Ok(p::View::TaskProjects(value)) = projects {
                     plan.projects = value;
                 }
@@ -366,6 +431,10 @@ impl Shell {
         let plan = &mut self.places.planner;
         plan.list = list;
         plan.key = Some((scope, rev, today));
+        if list == List::Today && plan.offset == 0 && plan.filter.is_empty() {
+            self.places.today_badge.key = Some((scope, self.store.state.attention.revision, today));
+            self.places.today_badge.show(&page);
+        }
         plan.projects = projects;
         match list {
             List::Today => page.rows.sort_by_key(|r| {
@@ -408,6 +477,30 @@ impl Shell {
                 scroll.splice(first..plan.rows().len(), page.rows.len() - first);
                 if top.item_ix < page.rows.len() {
                     scroll.scroll_to(top);
+                }
+            }
+        }
+        if list == List::Board {
+            for column in &mut plan.columns {
+                column.clear();
+            }
+            for (index, row) in page.rows.iter().enumerate() {
+                plan.columns[draw::column_for(row.state)].push(index);
+            }
+            for (lane, column) in plan.lanes.iter_mut().zip(&plan.columns) {
+                let count = column.len();
+                if let Some(scroll) = lane {
+                    let top = scroll.logical_scroll_top();
+                    scroll.reset(count);
+                    if top.item_ix < count {
+                        scroll.scroll_to(top);
+                    }
+                } else {
+                    *lane = Some(ListState::new(
+                        count,
+                        ListAlignment::Top,
+                        Default::default(),
+                    ));
                 }
             }
         }
@@ -926,10 +1019,11 @@ impl Shell {
             .as_ref()
             .map_or(self.store.state.revision, |p| p.revision);
         self.places.cursor = Some(id);
-        let detail = self.store.link.read(p::Query::TaskDetail(id));
         plan.opening = Some(cx.spawn_in(window, async move |weak, cx| {
-            let task = detail.await;
+            let task =
+                super::load(&weak, cx, scope, |link| link.read(p::Query::TaskDetail(id))).await;
             let _ = weak.update_in(cx, |s, w, cx| {
+                s.places.planner.opening = None;
                 if s.store.scope().0 != scope
                     || s.places.open != Some(Panel::Tasks)
                     || s.places.cursor != Some(id)
@@ -939,7 +1033,6 @@ impl Shell {
                 let Ok(p::View::Task(task)) = task else {
                     return s.notice("Couldn’t open this task", cx);
                 };
-                s.places.planner.opening = None;
                 s.edit_task(task, steps, base, w, cx);
             });
         }));
@@ -1434,6 +1527,11 @@ impl super::PlacesState {
     pub(in crate::shell) fn first_pair(&self) -> Option<[ResourceId; 2]> {
         let rows = self.planner.rows();
         (self.planner.list == List::Today && rows.len() >= 2).then(|| [rows[0].id, rows[1].id])
+    }
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) fn board_counts(&self) -> Option<[usize; 4]> {
+        (self.board_ready() && self.planner.loading.is_none())
+            .then(|| self.planner.columns.each_ref().map(Vec::len))
     }
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) fn board_ready(&self) -> bool {

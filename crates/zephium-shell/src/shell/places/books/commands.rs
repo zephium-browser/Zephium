@@ -17,6 +17,14 @@ pub(super) fn number(line: &str) -> Option<&str> {
     (!n.is_empty() && n.len() <= 9 && n.bytes().all(|b| b.is_ascii_digit()))
         .then(|| &line[..n.len() + 2])
 }
+pub(super) fn marker(text: &str) -> &str {
+    ["- [x] ", "- [ ] ", "### ", "## ", "# ", "- ", "* ", "> "]
+        .into_iter()
+        .find(|p| text.starts_with(p))
+        .or_else(|| number(text))
+        .unwrap_or("")
+}
+
 pub(super) fn slash(s: &str, at: usize) -> Option<&str> {
     s.get(..at)?
         .strip_prefix('/')
@@ -64,13 +72,7 @@ impl Shell {
         } else {
             raw.as_ref()
         };
-        let old = [
-            "- [x] ", "- [ ] ", "### ", "## ", "# ", "- ", "* ", "> ", "1. ",
-        ]
-        .into_iter()
-        .find(|p| text.starts_with(p))
-        .or_else(|| number(text))
-        .unwrap_or("");
+        let old = marker(text);
         if mark == "- [x] " && !matches!(old, "- [ ] " | "- [x] ") {
             return;
         }

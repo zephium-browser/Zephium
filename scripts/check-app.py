@@ -289,7 +289,7 @@ def report(out, log, status, samples, windows, *, camera=True):
                           "reopened back", "reopened forward", "background field", "background open",
                           "switcher opened", "switcher arrow", "switcher return", "switcher close",
                           "second reopen", "notes key", "tasks key", "time key", "ask key",
-                          "blank note key")
+                          "blank note key", "three page previews", "four live pages")
     if only == "browse":
         required_steps = ("clean quit", "journey complete", "loopback address", "address card",
                           "typed address went straight to the page", "document ready", "page kept the canvas",
@@ -313,7 +313,8 @@ def report(out, log, status, samples, windows, *, camera=True):
         required_steps = ("clean quit", "journey complete", "blank notebook", "slash quote", "undo note text",
                           "redo note text", "heading shortcut", "saved board task", "board opened",
                           "moved to active", "second board task", "two tasks today", "reordered by keyboard",
-                          "earlier time report", "saved typed bookmark")
+                          "formatted note", "matching task count", "board columns",
+                          "time recorded today", "earlier time report", "saved typed bookmark")
     morning = only == "morning"
     if morning:
         required_steps = ("clean quit", "journey complete", "captured a task for today", "calendar loaded the task",

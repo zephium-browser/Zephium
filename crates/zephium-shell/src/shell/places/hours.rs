@@ -42,7 +42,9 @@ pub(super) struct Hours {
 }
 impl Hours {
     pub(super) fn reopen(&mut self, returning: bool) {
+        self.read = None;
         self.loaded = false;
+        self.confirm_clear = false;
         if !returning {
             self.pinned = None;
         }
@@ -146,19 +148,23 @@ impl Shell {
         };
         let selected = h.selected;
         let week = h.week;
-        let read = self.store.link.clock(Clock::Report(q, selected));
-        h.loaded = true;
+        h.loaded = false;
         h.failed = false;
         let scope = self.store.scope().0;
         h.read = Some(cx.spawn(async move |weak, cx| {
-            let result = read.await;
+            let result = super::load(&weak, cx, scope, |link| {
+                link.clock(Clock::Report(q.clone(), selected))
+            })
+            .await;
             let _ = weak.update(cx, |s, cx| {
                 let same = s.store.scope().0 == scope;
                 let h = &mut s.places.hours;
-                if !same || selected != h.selected || week != h.week {
-                    return;
-                }
                 h.read = None;
+                if !same || selected != h.selected || week != h.week {
+                    h.pending = None;
+                    return cx.notify();
+                }
+                h.loaded = true;
                 let pending = h.pending.take();
                 match result {
                     Ok(mut data) => {
@@ -220,6 +226,7 @@ impl Shell {
         } else {
             h.detail = None;
             h.read = None;
+            h.loaded = true;
             h.failed = false;
         }
         cx.notify()
@@ -467,6 +474,31 @@ impl Shell {
             r.session.allow(site, r.now());
             self.advance_focus(cx)
         }
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl Shell {
+    pub(in crate::shell) fn record_time(&mut self, on: bool, cx: &mut Context<Self>) {
+        use zephium_core::preferences::{Preference, PreferenceValue};
+        self.set(Preference::Track, PreferenceValue::Switch(on), cx);
+    }
+
+    pub(in crate::shell) fn recording_time(&self) -> bool {
+        self.time_policy().0
+    }
+
+    pub(in crate::shell) fn recorded_today(&self) -> bool {
+        let h = &self.places.hours;
+        h.previous == 0
+            && h.loaded
+            && !h.failed
+            && h.read.is_none()
+            && h.data
+                .report
+                .buckets
+                .iter()
+                .any(|b| b.work_ms + b.browse_ms > 0)
     }
 }
 

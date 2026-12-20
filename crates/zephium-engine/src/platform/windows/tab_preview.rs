@@ -164,7 +164,7 @@ fn background(
     }
 }
 
-pub(crate) fn capture(view: &wry::WebView, done: Completion) {
+pub(crate) fn capture(view: &wry::WebView, screen: bool, done: Completion) {
     let mut bounds = windows::Win32::Foundation::RECT::default();
     let valid = unsafe { view.controller().Bounds(&mut bounds) }.is_ok();
     let dimensions = (
@@ -201,6 +201,10 @@ pub(crate) fn capture(view: &wry::WebView, done: Completion) {
             return Ok(());
         }
         let bytes = shared.buffer.borrow_mut().take_bytes();
+        if screen {
+            done(Some(bytes));
+            return Ok(());
+        }
         let completion = std::sync::Arc::new(std::sync::Mutex::new(Some(done)));
         let worker_completion = completion.clone();
         if std::thread::Builder::new()
@@ -238,7 +242,11 @@ pub(crate) fn capture(view: &wry::WebView, done: Completion) {
         || !visible.as_bool()
         || unsafe {
             view.webview().CapturePreview(
-                COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+                if screen {
+                    webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG
+                } else {
+                    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG
+                },
                 &stream,
                 &handler,
             )

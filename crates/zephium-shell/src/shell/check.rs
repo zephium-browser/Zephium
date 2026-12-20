@@ -43,6 +43,26 @@ pub(super) fn locate(button: impl gpui::IntoElement, target: Target) -> impl gpu
     )
 }
 
+pub(super) fn locate_segment(
+    views: impl gpui::IntoElement,
+    target: Target,
+    index: usize,
+) -> impl gpui::IntoElement {
+    use gpui::{ParentElement, Styled};
+    gpui::div().relative().flex_none().child(views).child(
+        gpui::canvas(
+            |_, _, _| (),
+            move |bounds, _, _, _| {
+                let mut at = bounds.center();
+                at.x = bounds.left() + bounds.size.width * ((index as f32 + 0.5) / 3.);
+                target.set(Some(at));
+            },
+        )
+        .absolute()
+        .inset_0(),
+    )
+}
+
 pub struct PixelsReady {
     pub id: CardId,
     pub navigation: NavigationPresentationId,
@@ -272,7 +292,7 @@ impl<H: Capture> Check<'_, H> {
             };
             if let Ok(Ok(Some(bytes))) = got
                 && let Some(pixels) =
-                    tokio::task::spawn_blocking(move || media::decode(&bytes, 1800)).await?
+                    tokio::task::spawn_blocking(move || media::screen_page(&bytes)).await?
             {
                 pages.push(Held {
                     id: p.id,

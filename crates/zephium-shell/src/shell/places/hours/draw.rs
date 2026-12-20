@@ -36,7 +36,7 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if !self.places.hours.loaded {
+        if !self.places.hours.loaded && self.places.hours.read.is_none() {
             self.hours_query(cx)
         }
         let keyboard = self
@@ -50,16 +50,51 @@ impl Shell {
         let wide = !place::narrow(width);
         let week = h.week;
         let change = act(cx, move |s, _, cx| s.period(!week, cx));
+        let (tracking, days) = self.time_policy();
+        let choices = [(30, "30 days"), (90, "90 days"), (365, "1 year")]
+            .into_iter()
+            .map(|(n, label)| {
+                let item = MenuItem::new(label, label).on_press(act(cx, move |s, _, cx| {
+                    s.set(P::Retention, V::Number(n), cx)
+                }));
+                if n == days {
+                    item.ticked()
+                } else {
+                    item
+                }
+            })
+            .collect();
+        let privacy = Menu::new("time-records", size::menu_wide())
+            .titled("Keep records for", choices)
+            .group(vec![MenuItem::new("clear-time", "Delete time records…")
+                .danger()
+                .on_press(act(cx, |s, _, cx| {
+                    s.places.hours.confirm_clear = true;
+                    cx.notify()
+                }))]);
         let heading = place::toolbar()
             .child(place::title().flex_1().child("Time"))
             .child(place::period("time-period", week, change))
+            .child(
+                Opens::new(
+                    "time-options",
+                    |open, press| {
+                        Button::icon("time-more", Sign::More, "Time records")
+                            .kind(ButtonKind::Bare)
+                            .on(open)
+                            .on_press(move |w, cx| press(w, cx))
+                    },
+                    Body::Menu(privacy),
+                )
+                .anchor(gpui::Anchor::TopRight),
+            )
             .child(
                 place::split_button("beside-time", self.places.beside)
                     .on_press(act(cx, |s, _, cx| s.split_panel(cx))),
             );
         let mut content = stack()
             .w_full()
-            .max_w(size::menu_wide() * 4.)
+            .max_w(place::content_width(width))
             .gap(space::s24())
             .child(heading);
         let start = if week {
@@ -121,6 +156,30 @@ impl Shell {
             )
         }
         content = content.child(nav);
+        if h.confirm_clear {
+            content = content
+                .child("Delete all site and workspace time? Focus rounds will stay.")
+                .child(
+                    row()
+                        .child(
+                            Button::new("keep-time", "Cancel")
+                                .kind(ButtonKind::Bare)
+                                .on_press(act(cx, |s, _, cx| {
+                                    s.places.hours.confirm_clear = false;
+                                    cx.notify()
+                                })),
+                        )
+                        .child(
+                            Button::new("delete-time", "Delete")
+                                .kind(ButtonKind::Danger)
+                                .on_press(act(cx, |s, _, cx| {
+                                    s.places.hours.confirm_clear = false;
+                                    s.save_clock(Clock::Clear, cx);
+                                    cx.notify()
+                                })),
+                        ),
+                );
+        }
         if h.failed {
             content = content.child(place::Empty::new("Couldn’t load time report", "").action(
                 Button::new("retry", "Try again").on_press(act(cx, |s, _, cx| s.hours_query(cx))),
@@ -128,7 +187,31 @@ impl Shell {
         } else if h.data.report.buckets.is_empty() {
             content = content.child(place::Empty::new("Loading time report…", ""));
         } else {
-            let report = self.chart(cx);
+            let empty = h
+                .data
+                .report
+                .buckets
+                .iter()
+                .all(|b| b.work_ms == 0 && b.browse_ms == 0);
+            let report = if empty {
+                let name = if week {
+                    "No time recorded for this week"
+                } else {
+                    "No time recorded for this day"
+                };
+                let message = if tracking {
+                    place::Empty::new(
+                        name,
+                        "Recording is on. Time spent on sites and in workspaces will appear here.",
+                    )
+                } else {
+                    place::Empty::new(name, "Recording is off. You can track time spent on sites and in workspaces on this device.")
+                        .action(Button::new("start-tracking", "Turn on recording").on_press(act(cx, |s, _, cx| s.set(P::Track, V::Switch(true), cx))))
+                };
+                stack().child(message)
+            } else {
+                self.chart(cx)
+            };
             let lists = self.breakdown(cx);
             let options = &h.data.options;
             let mut focus = stack().child(div().step(text::label()).child("Focus"));
@@ -199,7 +282,7 @@ impl Shell {
                         )
                         .child(
                             row()
-                                .child(div().flex_1().child("Repeat with breaks"))
+                                .child(div().flex_1().min_w_0().child("Repeat with breaks"))
                                 .child(
                                     Switch::new("breaks", "Repeat with breaks", options.breaks)
                                         .on_change({
@@ -295,66 +378,19 @@ impl Shell {
                         ),
                 );
             }
-            let (tracking, days) = self.time_policy();
-            let weak = cx.weak_entity();
-            let toggle = Switch::new("track", "Record site and workspace time", tracking)
-                .on_change(move |on, _, cx| {
-                    let _ = weak.update(cx, |s, cx| s.set(P::Track, V::Switch(on), cx));
-                });
-            let weak = cx.weak_entity();
-            let retention = Segmented::new(
-                "retention",
-                "Keep time records",
-                ["30 days", "90 days", "1 year"].map(Segment::new).to_vec(),
-                [30, 90, 365].iter().position(|&n| n == days).unwrap_or(1),
-            )
-            .on_change(move |i, _, cx| {
-                let _ = weak.update(cx, |s, cx| {
-                    s.set(P::Retention, V::Number([30, 90, 365][i]), cx)
-                });
-            });
-            let mut privacy = stack()
-                .child(
+            if tracking || !empty {
+                let weak = cx.weak_entity();
+                let toggle = Switch::new("track", "Record site and workspace time", tracking)
+                    .on_change(move |on, _, cx| {
+                        let _ = weak.update(cx, |s, cx| s.set(P::Track, V::Switch(on), cx));
+                    });
+                focus = focus.child(
                     row()
-                        .child(div().flex_1().child("Record site and workspace time"))
+                        .w_full()
+                        .child(div().min_w_0().flex_1().child("Record time"))
                         .child(toggle),
-                )
-                .child(div().step(text::small()).child("Keep records for"))
-                .child(retention);
-            if h.confirm_clear {
-                privacy = privacy
-                    .child("Delete all site and workspace time? Focus rounds will stay.")
-                    .child(
-                        row()
-                            .child(
-                                Button::new("keep-time", "Cancel")
-                                    .kind(ButtonKind::Bare)
-                                    .on_press(act(cx, |s, _, cx| {
-                                        s.places.hours.confirm_clear = false;
-                                        cx.notify()
-                                    })),
-                            )
-                            .child(
-                                Button::new("delete-time", "Delete")
-                                    .kind(ButtonKind::Danger)
-                                    .on_press(act(cx, |s, _, cx| {
-                                        s.places.hours.confirm_clear = false;
-                                        s.save_clock(Clock::Clear, cx);
-                                        cx.notify()
-                                    })),
-                            ),
-                    );
-            } else {
-                privacy = privacy.child(
-                    Button::new("clear-time", "Delete time records…")
-                        .kind(ButtonKind::Bare)
-                        .on_press(act(cx, |s, _, cx| {
-                            s.places.hours.confirm_clear = true;
-                            cx.notify()
-                        })),
-                )
+                );
             }
-            focus = focus.child(privacy);
             content = if wide {
                 content.child(
                     div()
@@ -452,13 +488,6 @@ impl Shell {
                 insight(&h.data, &values, total)
                     .map(|sentence| div().text_color(look.ink.secondary).child(sentence)),
             );
-        if peak == 0 {
-            return column.child(
-                div()
-                    .text_color(look.ink.tertiary)
-                    .child("No time recorded"),
-            );
-        }
         let (start, end) = if h.week {
             (0, values.len())
         } else {
@@ -662,11 +691,7 @@ impl Shell {
                 data.workspaces.iter().map(|(k, m)| (k, *m)).collect()
             };
             if items.is_empty() {
-                list = list.child(
-                    div()
-                        .text_color(look.ink.tertiary)
-                        .child("No time recorded"),
-                )
+                continue;
             }
             for (i, (name, ms)) in items.into_iter().enumerate() {
                 let lead = if sites {

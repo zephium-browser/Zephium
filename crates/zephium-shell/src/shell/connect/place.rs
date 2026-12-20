@@ -190,6 +190,7 @@ impl Shell {
     }
 
     pub(in crate::shell) fn project_places(&mut self, cx: &mut Context<Self>) {
+        self.refresh_today_badge(cx);
         self.outcome_pictures(cx);
         let date = self.today();
         let zone = self.connected.place.zone.as_ref();

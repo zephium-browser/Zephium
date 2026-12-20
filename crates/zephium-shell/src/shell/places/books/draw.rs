@@ -39,7 +39,7 @@ impl Shell {
         if self.places.books.watching.is_none() {
             self.watch_notes(w, cx)
         }
-        if !self.places.books.loaded {
+        if !self.places.books.loaded && self.places.books.listing.is_none() {
             let b = &self.places.books;
             if b.opening.is_none()
                 && b.saving.is_none()
@@ -88,13 +88,12 @@ impl Shell {
             .gap(space::s16());
         let mut header = place::toolbar()
             .when(narrow, |el| {
-                el.child(button("library", "Notes").sign(Sign::Down).on_press(act(
-                    cx,
-                    |s, _, cx| {
+                el.child(place::title().child("Notes")).child(
+                    icon("library", Sign::Down, "Show notes").on_press(act(cx, |s, _, cx| {
                         s.places.books.menu = !s.places.books.menu;
                         cx.notify()
-                    },
-                )))
+                    })),
+                )
             })
             .child(
                 div()
@@ -321,7 +320,7 @@ impl Shell {
             .flex()
             .h_full()
             .w_full()
-            .max_w(size::menu_wide() * 5.)
+            .max_w(place::content_width(width))
             .gap(space::s32());
         if !narrow || b.menu {
             let mut rail = div()
@@ -631,6 +630,17 @@ impl Shell {
         if d.row == row
             && let Some((field, _)) = &d.input
         {
+            let marker = if code { "" } else { commands::marker(&source) };
+            inline::quiet_prefix(field, marker.len(), look.ink.tertiary, cx);
+            if marker == "> " {
+                line = line
+                    .border_l_2()
+                    .pl(space::s12())
+                    .border_color(look.ink.faint)
+                    .text_color(look.ink.secondary);
+            } else if !marker.is_empty() && !marker.starts_with('#') {
+                line = line.pl(space::s8());
+            }
             if source.contains("<http") {
                 field.update(cx, |v, cx| {
                     inline::page_names(v, |url| self.page_name(url), cx)
@@ -788,6 +798,7 @@ impl Shell {
         }
         let check = source.starts_with("- [ ] ") || source.starts_with("- [x] ");
         let quote = source.starts_with("> ");
+        let bullet = source.starts_with("- ") || source.starts_with("* ");
         let number = commands::number(&source);
         let body = if let Some(prefix) = number {
             &source[prefix.len()..]
@@ -797,6 +808,7 @@ impl Shell {
             source
                 .strip_prefix("> ")
                 .or_else(|| source.strip_prefix("- "))
+                .or_else(|| source.strip_prefix("* "))
                 .unwrap_or(&source)
         };
         if source == "---" {
@@ -874,8 +886,7 @@ impl Shell {
                 }
             }
             let plain = gpui::SharedString::from(plain);
-            if links.is_empty() && number.is_none() && !check && !quote && !source.starts_with("- ")
-            {
+            if links.is_empty() && number.is_none() && !check && !quote && !bullet {
                 if source.len() <= 2048
                     && spans.len() <= 16
                     && spans
@@ -972,7 +983,7 @@ impl Shell {
                 );
             } else if let Some(n) = number {
                 words = words.child(n.trim_end().to_owned())
-            } else if source.starts_with("- ") {
+            } else if bullet {
                 words = words.child("•")
             }
             words = words.children(lead.map(|l| l.draw(look.ink.secondary, &look)));

@@ -2612,6 +2612,16 @@ impl WebviewEngine {
         self.run_for_active_item(id, move |host| host.surface_scale(id, scale))
     }
 
+    /// Only the app check needs pixels in place of a live native view.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub fn capture_screen_page(&self, target: TabPreviewTarget, done: TabPreviewCompletion) {
+        self.answer_on_host(
+            done,
+            |done| done(None),
+            move |host, done| host.page_picture(target, true, done),
+        );
+    }
+
     /// A picture of what a page shows now, as sharp as its window.
     #[cfg(target_os = "macos")]
     pub fn still(&self, id: ItemId, done: Box<dyn FnOnce(Option<Still>) + Send>) {

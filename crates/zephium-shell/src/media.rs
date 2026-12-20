@@ -341,11 +341,15 @@ pub fn site_name(url: &str) -> Option<String> {
 
 /// Decodes a picture, at most `side` pixels on its longer edge.
 pub fn decode(bytes: &[u8], side: u32) -> Option<RenderImage> {
-    pixels(bytes, side).map(render)
+    pixels(bytes, side.min(1600)).map(render)
+}
+
+#[cfg(all(debug_assertions, feature = "check-app"))]
+pub fn screen_page(bytes: &[u8]) -> Option<RenderImage> {
+    pixels(bytes, u32::MAX).map(render)
 }
 
 fn pixels(bytes: &[u8], side: u32) -> Option<RgbaImage> {
-    let side = side.min(1600);
     if bytes.len() > 48 * 1024 * 1024 {
         return None;
     }

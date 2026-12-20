@@ -1,4 +1,4 @@
-//! Exercise the same bindings as a person, against two loopback documents.
+//! Exercise the same bindings as a person, against loopback documents.
 use super::*;
 use places::Panel;
 
@@ -155,6 +155,40 @@ impl<H: Capture> Check<'_, H> {
                     .is_some_and(|c| matches!(c.kind, CardKind::Note(_)))))
                 .await?
         );
+        ensure!(self.open(a).await?);
+        let c = self.enter(&format!("{}link", self.url)).await?;
+        let d = self.enter(&format!("{}window", self.url)).await?;
+        self.key("ctrl-tab")?;
+        ensure!(
+            self.wait("three page previews", |s| {
+                s.switcher.is_some()
+                    && [a, c, d]
+                        .iter()
+                        .all(|id| s.board.borrow().media.picture(*id).is_some())
+            })
+            .await?
+        );
+        self.picture("pages-recent", Some(d)).await?;
+        self.key("escape")?;
+        ensure!(
+            self.wait("switcher dismissed", |s| s.switcher.is_none())
+                .await?
+        );
+        for (id, x, y) in [(a, 0.96, 0.5), (c, 0.25, 0.94), (b, 0.75, 0.94)] {
+            ensure!(self.update(|s, w, cx| {
+                let well = s.well();
+                let at = well.origin + gpui::point(well.size.width * x, well.size.height * y);
+                s.drop_pane(id, at, w, cx)
+            })?);
+        }
+        ensure!(
+            self.wait("four live pages", |s| s.tiled()
+                && [a, b, c, d]
+                    .iter()
+                    .all(|id| s.pages.borrow().presented(*id)))
+                .await?
+        );
+        self.picture("pages-four", Some(d)).await?;
         Ok(())
     }
 }

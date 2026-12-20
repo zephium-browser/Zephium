@@ -1398,7 +1398,7 @@ impl Shell {
                 if self.store.state.canvas.front() != Some(id) {
                     self.submit(Intent::SetOpen(id, true), window, cx);
                 }
-                self.picture_soon(id, Duration::from_millis(1200), cx);
+                self.picture_soon(id, motion::open(), cx);
             }
             None => {
                 let left = self.place.card();
@@ -1506,6 +1506,9 @@ impl Shell {
     }
 
     fn touch(&mut self, id: CardId) {
+        if let Some(old) = self.front_card().filter(|old| *old != id) {
+            self.pages.borrow().capture(old);
+        }
         self.recent.retain(|r| *r != id);
         self.recent.insert(0, id);
         self.recent.truncate(12);
@@ -1935,6 +1938,11 @@ impl Shell {
         }
         if let Some(id) = self.front_card() {
             self.pages.borrow_mut().blur(id, &self.focus, window, cx);
+        }
+        if self.switcher.is_none()
+            && let Some(id) = self.front_card()
+        {
+            self.pages.borrow().capture(id);
         }
         self.focus.focus(window, cx);
         let n = list.len() as isize;

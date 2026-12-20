@@ -50,6 +50,7 @@ impl Books {
     }
 
     pub(super) fn reopen(&mut self, returning: bool) {
+        self.listing = None;
         self.loaded = false;
         self.from = None;
         self.before_folder = None;
@@ -266,14 +267,47 @@ fn command(text: String) -> Call {
     }
 }
 
+async fn load_note(
+    weak: &gpui::WeakEntity<Shell>,
+    cx: &gpui::AsyncApp,
+    scope: p::Scope,
+    call: Call,
+) -> Result<Reply, p::Error> {
+    super::load(weak, cx, scope, |link| {
+        let reply = link.book(Book::Call(call.clone()));
+        async move {
+            match reply.await? {
+                Reply::Error {
+                    error: zephium_core::notes::NoteError::Unavailable,
+                } => Err(p::Error::Unavailable),
+                other => Ok(other),
+            }
+        }
+    })
+    .await
+}
+
 impl Shell {
     fn watch_notes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let profile = self.store.scope().0.profile;
-        let (send, recv) = tokio::sync::oneshot::channel();
-        let reply = self.store.link.book(Book::Watch(send));
+        let scope = self.store.scope().0;
+        let profile = scope.profile;
         self.places.books.watching = Some(cx.spawn_in(w, async move |weak, cx| {
-            let Ok(Reply::Done) = reply.await else {
+            let watch = super::load(&weak, cx, scope, |link| {
+                let (send, recv) = tokio::sync::oneshot::channel();
+                let reply = link.book(Book::Watch(send));
+                async move {
+                    if !matches!(reply.await?, Reply::Done) {
+                        return Err(p::Error::Invalid);
+                    }
+                    recv.await.map_err(|_| p::Error::Unavailable)
+                }
+            })
+            .await;
+            let Ok(mut watch) = watch else {
                 let _ = weak.update(cx, |s, cx| {
+                    if s.store.scope().0 != scope || s.places.open != Some(Panel::Notes) {
+                        return;
+                    }
                     s.notice(
                         "Couldn’t watch the Notes folder. Reopen Notes to retry.",
                         cx,
@@ -281,7 +315,6 @@ impl Shell {
                 });
                 return;
             };
-            let Ok(mut watch) = recv.await else { return };
             while let Some(settle) = watch.wait().await {
                 cx.background_executor().timer(settle).await;
                 let (change, version) = watch.refresh();
@@ -355,7 +388,7 @@ impl Shell {
     fn list_notes(&mut self, more: bool, w: &mut Window, cx: &mut Context<Self>) {
         let scope = self.store.scope().0;
         let b = &mut self.places.books;
-        b.loaded = true;
+        b.loaded = false;
         let search = b.search.clone();
         let call = if let Some(id) = &b.mentions {
             Call::Backlinks { id: id.clone() }
@@ -369,15 +402,15 @@ impl Shell {
                 },
             }
         };
-        let read = self.store.link.book(Book::Call(call));
         b.listing = Some(cx.spawn_in(w, async move |weak, cx| {
-            let answer = read.await;
+            let answer = load_note(&weak, cx, scope, call).await;
             let _ = weak.update_in(cx, |s, w, cx| {
-                if s.store.scope().0.profile != scope.profile {
-                    return;
-                }
                 let b = &mut s.places.books;
                 b.listing = None;
+                if s.store.scope().0 != scope {
+                    return cx.notify();
+                }
+                b.loaded = true;
                 if let Ok(Reply::Page { items, next }) = answer {
                     b.items = items;
                     b.next = next;
@@ -458,16 +491,16 @@ impl Shell {
             Call::Create { markdown, .. } => Some(markdown.clone()),
             _ => None,
         };
-        let profile = self.store.scope().0.profile;
-        let read = self.store.link.book(Book::Call(call));
+        let scope = self.store.scope().0;
         b.opening = Some(cx.spawn_in(w, async move |weak, cx| {
-            let answer = read.await;
+            let answer = load_note(&weak, cx, scope, call).await;
             let _ = weak.update_in(cx, |s, w, cx| {
-                if s.store.scope().0.profile != profile {
-                    return;
-                }
                 let b = &mut s.places.books;
                 b.opening = None;
+                if s.store.scope().0 != scope {
+                    b.loaded = false;
+                    return cx.notify();
+                }
                 if b.doc.as_ref().is_some_and(|d| d.dirty) || b.saving.is_some() {
                     return;
                 }
@@ -1267,6 +1300,21 @@ impl Books {
 
 impl super::PlacesState {
     #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) fn write_paragraph(
+        &self,
+        value: &str,
+        w: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        if let Some((field, _)) = self.books.doc.as_ref().and_then(|d| d.input.as_ref()) {
+            field.update(cx, |input, cx| {
+                input.set_selected_range(0..input.value().len(), cx);
+                input.replace(value.to_owned(), w, cx)
+            });
+        }
+    }
+
+    #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) fn shows_text(&self, text: &str) -> bool {
         self.books
             .doc
@@ -1443,6 +1491,50 @@ mod tests {
                     assert_eq!(d.undo.len(), steps);
                 })?;
             }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn first_note_survives_a_late_profile_and_a_lost_create_reply() -> anyhow::Result<()> {
+        crate::shell::bench::run(|b| {
+            let _task = b.update(|s, _, cx| {
+                let scope = s.store.scope().0;
+                cx.spawn(async move |weak, cx| {
+                    let create = command(String::new());
+                    let attempt = std::cell::Cell::new(0);
+                    let result = super::super::load(&weak, cx, scope, |link| {
+                        let n = attempt.replace(attempt.get() + 1);
+                        let reply = (n != 0).then(|| link.book(Book::Call(create.clone())));
+                        async move {
+                            match (n, reply) {
+                                (_, None) => Err(p::Error::Missing),
+                                // Creation is queued synchronously. Drop its receiver.
+                                (1, Some(_)) => Err(p::Error::Unavailable),
+                                (_, Some(reply)) => reply.await,
+                            }
+                        }
+                    })
+                    .await;
+                    assert!(matches!(result, Ok(Reply::Applied { .. })));
+                    let _ = weak.update(cx, |s, cx| s.show_panel(Some(Panel::Notes), cx));
+                })
+            })?;
+            b.cx.run_until_parked();
+            b.cx.advance_clock(std::time::Duration::from_secs(1));
+            b.cx.run_until_parked();
+            b.cx.advance_clock(std::time::Duration::from_secs(1));
+            b.settle(
+                |s| s.places.books.error.is_none(),
+                |s| {
+                    s.places
+                        .books
+                        .doc
+                        .as_ref()
+                        .is_some_and(|d| d.input.is_some())
+                },
+            )?;
+            assert_eq!(b.read(|s| s.places.books.items.len()), 1);
             Ok(())
         })
     }

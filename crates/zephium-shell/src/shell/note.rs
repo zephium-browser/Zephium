@@ -12,6 +12,11 @@ pub(super) fn note_step(source: &str) -> zephium_ui::tokens::Step {
     if source.starts_with("# ") {
         text::heading()
     } else if source.starts_with("## ") {
+        zephium_ui::tokens::Step {
+            weight: text::heading().weight,
+            ..text::lead()
+        }
+    } else if source.starts_with("### ") {
         text::title()
     } else {
         text::reading()

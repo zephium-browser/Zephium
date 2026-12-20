@@ -196,7 +196,7 @@ impl crate::check::Capture for Surfaces {
             ensure!(self.presented(id) && !main.covered);
             let nav = p.presented.context("missing navigation")?;
             let (send, receive) = tokio::sync::oneshot::channel();
-            main.engine.capture_tab_preview(
+            main.engine.capture_screen_page(
                 TabPreviewTarget {
                     scroll_y: 0,
                     window: p.stage,

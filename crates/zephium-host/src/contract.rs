@@ -31,6 +31,13 @@ pub use zephium_product::Pending as Suggestion;
 mod tests;
 
 type Result<T> = std::result::Result<T, Error>;
+
+/// Window reads may race profile attachment, queue admission or a lost reply.
+/// Use only for reads and operations with durable replay receipts.
+pub fn read_backoff(error: Error, attempt: u32) -> Option<Duration> {
+    (attempt < 5 && matches!(error, Error::Capacity | Error::Unavailable | Error::Missing))
+        .then(|| Duration::from_millis(80 << attempt))
+}
 pub type Feed<T> = watch::Receiver<Arc<T>>;
 #[derive(Clone)]
 pub struct Feeds {
@@ -652,7 +659,7 @@ impl Window {
     pub fn clock(
         &self,
         call: zephium_product::Clock,
-    ) -> impl Future<Output = Result<zephium_core::time::Overview>> + Send + 'static {
+    ) -> impl Future<Output = Result<zephium_core::time::Overview>> + Send + 'static + use<> {
         let service = self.service.clone();
         let allowed = crate::door::window_scope(self.queue.id, self.issued.window, !self.private);
         let scope = self.issued.canvas.scope;
@@ -701,7 +708,7 @@ impl Window {
         }
     }
 
-    pub fn read(&self, q: Query) -> impl Future<Output = Result<View>> + Send + 'static {
+    pub fn read(&self, q: Query) -> impl Future<Output = Result<View>> + Send + 'static + use<> {
         let service = self.service.clone();
         let c = &self.issued.canvas;
         let scope = c.scope;

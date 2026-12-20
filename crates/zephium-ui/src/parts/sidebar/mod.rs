@@ -721,10 +721,12 @@ impl Sidebar {
                             .spoken(format!("{name}, {} waiting", foot.needs_you));
                         badge = Some(Badge::new(foot.needs_you.to_string(), Tone::Wait));
                     }
-                    FootPlace::Tasks if foot.tasks > 0 => {
-                        row = row
-                            .end(foot.tasks.to_string())
-                            .spoken(format!("{name}, {} open", foot.tasks));
+                    FootPlace::Tasks => {
+                        if let Some(count) = &foot.tasks {
+                            row = row
+                                .end(count.clone())
+                                .spoken(format!("{name}, {count} today"));
+                        }
                     }
                     _ => {}
                 }

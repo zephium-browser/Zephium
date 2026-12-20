@@ -13,7 +13,7 @@ use zephium_core::bookmarks::BookmarkNode;
 use zephium_host::bookmarks::BookmarkAsk;
 use zephium_host::contract::Ask;
 use zephium_ui::material::Lit as _;
-use zephium_ui::parts::place::{Empty, PlaceHead, PlaceRow};
+use zephium_ui::parts::place::{self, Empty, PlaceRow};
 use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Tone, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Depth};
@@ -431,11 +431,19 @@ impl Shell {
             .flex_col()
             .gap(space::s16())
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .children(crumbs)
-                    .child(PlaceHead::new(title).end(end)),
+                div().flex().flex_col().children(crumbs).child(
+                    place::toolbar()
+                        .child(
+                            place::title()
+                                .flex_1()
+                                .one_line()
+                                .id("place-name")
+                                .role(gpui::Role::Heading)
+                                .aria_label(title.clone())
+                                .child(title),
+                        )
+                        .child(end),
+                ),
             )
             .child(line)
             .into_any_element();
@@ -498,7 +506,10 @@ impl Shell {
                     .on_press(act(cx, move |this, _, cx| this.remove_bookmark(n, cx))),
             );
         if let Some(site) = site {
-            row = row.detail(site).action(
+            if !site.eq_ignore_ascii_case(name.trim()) {
+                row = row.detail(site);
+            }
+            row = row.action(
                 Button::icon(("new-mark", n), Sign::Open, "Open as new page")
                     .size(ButtonSize::Small)
                     .on_press(act(cx, move |s, w, cx| s.open_bookmark(n, true, w, cx))),

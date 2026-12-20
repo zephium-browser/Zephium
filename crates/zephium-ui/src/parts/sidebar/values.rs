@@ -184,7 +184,7 @@ impl FootPlace {
 #[derive(Clone, Default)]
 pub struct Foot {
     pub needs_you: usize,
-    pub tasks: usize,
+    pub tasks: Option<SharedString>,
     /// The one the window shows.
     pub open: Option<FootPlace>,
     pub person: SharedString,

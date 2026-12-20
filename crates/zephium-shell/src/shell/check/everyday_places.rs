@@ -8,6 +8,7 @@ impl<H: Capture> Check<'_, H> {
         self.update(|s, _, cx| {
             s.places.control.set(None);
             s.show_panel(Some(panel), cx);
+            cx.notify();
         })?;
         self.pause(300).await;
         let center = self
@@ -54,6 +55,13 @@ impl<H: Capture> Check<'_, H> {
                 .await?
         );
         self.picture("places-notes", None).await?;
+        let note = "# Coastal journal\nA walking guide to the northern shore.\n\n## In the field\n- Photograph the pier at low tide\n- Mark the path to the lighthouse\n\n> Follow the old steps down to the sea.\n\n## Next edition";
+        self.update(|s, w, cx| s.places.write_paragraph(note, w, cx))?;
+        ensure!(
+            self.wait("formatted note", |s| s.places.shows_text(note))
+                .await?
+        );
+        self.picture("places-writing", None).await?;
 
         self.update(|s, _, cx| s.show_panel(Some(Panel::Tasks), cx))?;
         self.pause(300).await;
@@ -124,6 +132,80 @@ impl<H: Capture> Check<'_, H> {
                 .await?
         );
         self.picture("places-order", None).await?;
+        ensure!(
+            self.wait("matching task count", |s| s.task_count().as_deref()
+                == Some("2"))
+                .await?
+        );
+        self.place_control(Panel::Tasks).await?;
+        ensure!(
+            self.wait("two on board", |s| s.places.board_counts()
+                == Some([1, 1, 0, 0]))
+                .await?
+        );
+        for (i, title) in [
+            "Confirm print run",
+            "Choose cover photograph",
+            "Update the route map",
+            "Check tide tables",
+            "Write captions",
+            "Book the studio",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            self.update(|s, w, cx| s.write_in_place(&format!("{title} today"), w, cx))?;
+            self.key("enter")?;
+            ensure!(
+                self.wait("added to board", |s| s
+                    .places
+                    .board_counts()
+                    .is_some_and(|counts| counts.iter().sum::<usize>() == i + 3))
+                    .await?
+            );
+        }
+        for (title, state, counts) in [
+            ("Choose cover photograph", TaskState::Running, [6, 2, 0, 0]),
+            ("Confirm print run", TaskState::Waiting, [5, 2, 1, 0]),
+            ("Book the studio", TaskState::Waiting, [4, 2, 2, 0]),
+        ] {
+            let id = self
+                .update(|s, _, _| {
+                    s.store
+                        .state
+                        .attention
+                        .tasks
+                        .values()
+                        .find(|(t, _)| t.title == title)
+                        .map(|(t, _)| t.id)
+                })?
+                .context("missing board task")?;
+            self.update(|s, _, cx| {
+                s.drop_task(id, zephium_core::product::TaskChange::MoveTo(state), cx)
+            })?;
+            ensure!(
+                self.wait("board columns", |s| s.places.board_counts() == Some(counts))
+                    .await?
+            );
+        }
+        self.picture("places-eight", None).await?;
+        self.update(|s, _, cx| s.record_time(true, cx))?;
+        ensure!(
+            self.wait("recording enabled", Shell::recording_time)
+                .await?
+        );
+        self.pause(450).await;
+        self.update(|s, _, cx| s.show_panel(Some(Panel::Time), cx))?;
+        ensure!(
+            self.wait("time recorded today", Shell::recorded_today)
+                .await?
+        );
+        self.picture("places-recorded", None).await?;
+        self.update(|s, _, cx| s.record_time(false, cx))?;
+        ensure!(
+            self.wait("recording disabled", |s| !s.recording_time())
+                .await?
+        );
         self.place_control(Panel::Time).await?;
         ensure!(
             self.wait("earlier time report", |s| s.places.earlier_report())

@@ -239,6 +239,15 @@ impl EngineHost {
         target: TabPreviewTarget,
         done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>,
     ) {
+        self.page_picture(target, false, done);
+    }
+
+    pub(crate) fn page_picture(
+        &self,
+        target: TabPreviewTarget,
+        screen: bool,
+        done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>,
+    ) {
         if self.dormant.contains(&target.id) {
             done(None);
             return;
@@ -275,6 +284,7 @@ impl EngineHost {
             done(None);
             return;
         }
+        #[cfg(target_os = "windows")]
         let background = target.timing == TabPreviewTiming::Background;
         #[cfg(target_os = "windows")]
         let checked_url = committed.clone();
@@ -317,7 +327,8 @@ impl EngineHost {
         crate::platform::imp::tab_preview::capture(
             &view.view,
             #[cfg(target_os = "macos")]
-            background,
+            target.timing,
+            screen,
             done,
         );
     }
