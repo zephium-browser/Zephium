@@ -956,6 +956,15 @@ impl Host {
         Ok(None)
     }
 
+    pub(super) fn native_keyboard(&self) -> bool {
+        self.page
+            .as_ref()
+            .is_some_and(|page| page.showing() && page.keyboard.get())
+            && unsafe {
+                GetForegroundWindow() == self.hwnd && IsChild(self.hwnd, GetFocus()).as_bool()
+            }
+    }
+
     pub(super) fn letter(&self, letter: char) -> Result<()> {
         use windows::Win32::Foundation::{LPARAM, WPARAM};
         let page = self.page.as_ref().context("missing page")?;

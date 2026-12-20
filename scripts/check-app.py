@@ -281,10 +281,15 @@ def report(out, log, status, samples, windows):
         required_steps = ("clean quit", "journey complete", "watch saved", "watch baseline", "watch changed", "watch seen")
     voice = os.getenv("ZEPHIUM_CHECK_ONLY") == "voice"
     if voice:
-        required_steps = ("clean quit", "journey complete", "voice listening", "voice released",
+        required_steps = ("clean quit", "journey complete", "voice scripted only", "voice listening", "voice released",
                           "voice words", "voice inserted", "voice tapped", "voice discarded",
                           "voice draft kept", "voice device lost", "voice dismissed", "voice settings",
-                          "voice asked", "page answer", "voice follow up", "voice composer kept")
+                          "voice asked", "page answer", "voice follow up", "voice composer kept",
+                          "voice no system prompts")
+        if os.name == "nt":
+            required_steps += ("voice page releases", "voice repeat", "voice deactivated",
+                               "voice minimised", "voice page closed", "voice missing microphone",
+                               "voice microphone access", "voice microphone busy")
         for scene in ("listening", "words", "device", "settings", "asked"):
             if not (out / f"voice-{scene}-light.png").is_file():
                 failures.append(f"missing voice {scene}")

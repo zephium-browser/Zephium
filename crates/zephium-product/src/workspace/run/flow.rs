@@ -1249,6 +1249,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             detail: None,
             text: truncate(alt, 512).0,
             page: Some((url, title)),
+            read_ms: from.read_ms,
             dated: from.dated,
             picture: None,
             extraction: WorkArtifactId::generate(),

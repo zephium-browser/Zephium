@@ -223,6 +223,7 @@ impl gpui::EventEmitter<PlaceIntent> for Shell {}
 impl Shell {
     pub fn set_tasks(&mut self, tasks: TasksView, cx: &mut Context<Self>) {
         self.places.tasks = tasks;
+        self.refresh_calendar_cards();
         cx.notify();
     }
 
@@ -249,6 +250,7 @@ impl Shell {
     pub fn set_today(&mut self, today: Date, cx: &mut Context<Self>) {
         if self.places.today != Some(today) {
             self.places.today = Some(today);
+            self.refresh_calendar_cards();
             cx.notify();
         }
     }
@@ -288,7 +290,7 @@ impl Shell {
 
     /// Escape in a place: first out of what is written, then out of it.
     pub(super) fn places_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.everyday_escape(window, cx) {
+        if self.cancel_slot(window, cx) || self.everyday_escape(window, cx) {
             return;
         }
         if self.fold_task(cx) || self.cancel_command() || self.places.editing.take().is_some() {
@@ -347,7 +349,12 @@ impl Shell {
         let tasks = self.places.tasks.tasks.iter();
         let mut ended: Vec<_> = tasks.filter(|task| task.fresh).cloned().collect();
         let outcomes = &self.store.state.attention.outcomes;
-        ended.sort_by_key(|task| outcomes.get_index_of(&task.id).unwrap_or(usize::MAX));
+        ended.sort_by_key(|task| {
+            (
+                task.by.as_deref() != Some("/morning"),
+                outcomes.get_index_of(&task.id).unwrap_or(usize::MAX),
+            )
+        });
         ended
     }
 
@@ -362,7 +369,14 @@ impl Shell {
             })
             .cloned()
             .collect();
-        due.sort_by(|a, b| (a.is_over(), a.due, &a.time).cmp(&(b.is_over(), b.due, &b.time)));
+        due.sort_by(|a, b| {
+            (a.is_over(), a.due, a.time.is_none(), &a.time).cmp(&(
+                b.is_over(),
+                b.due,
+                b.time.is_none(),
+                &b.time,
+            ))
+        });
         due
     }
 

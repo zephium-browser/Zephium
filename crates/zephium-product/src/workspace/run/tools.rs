@@ -263,6 +263,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             detail,
             text,
             page,
+            read_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .and_then(|d| d.as_millis().try_into().ok()),
             dated: None,
             picture: None,
             extraction: WorkArtifactId::generate(),

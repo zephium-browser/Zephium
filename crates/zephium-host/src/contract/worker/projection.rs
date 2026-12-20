@@ -328,7 +328,7 @@ impl Worker {
                 }
                 return Ok(false);
             }
-            CardKind::Note(_) | CardKind::Image(_) => {}
+            CardKind::Note(_) | CardKind::Image(_) | CardKind::Calendar => {}
             CardKind::Answer(_)
             | CardKind::Table(_)
             | CardKind::AgentSession(_)

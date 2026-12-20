@@ -106,13 +106,31 @@ impl Peek {
         near: Near,
         look: &Look,
     ) -> Div {
+        self.picture_tile(width, about, hold, near, look, true)
+    }
+
+    fn picture_tile(
+        &self,
+        width: Pixels,
+        about: Option<SharedString>,
+        hold: Hold,
+        near: Near,
+        look: &Look,
+        cover: bool,
+    ) -> Div {
         let inside = width - frame() * 2.;
         let cards = self.cards.clone();
         let painted = *look;
         let corner = near.of(pane_corner());
         let picture = canvas(
             |_, _, _| {},
-            move |at, _, window, cx| paint_map(at, &cards, near, &painted, window, cx),
+            move |at, _, window, cx| {
+                if cover && let Some(pic) = cards.iter().rev().find_map(|c| c.picture.clone()) {
+                    paint::cover(window, at, Corners::all(corner), pic);
+                } else {
+                    paint_map(at, &cards, near, &painted, window, cx)
+                }
+            },
         )
         .w(near.of(inside))
         .h(near.of((inside * PICTURE).round()));
@@ -158,7 +176,14 @@ pub(super) fn quick_look(peek: &Peek, cx: &App) -> AnyElement {
     div()
         .pl(space::s12())
         .pb(space::s16())
-        .child(peek.tile(size::peek(), None, Hold::default(), Near::HERE, &look))
+        .child(peek.picture_tile(
+            size::peek(),
+            None,
+            Hold::default(),
+            Near::HERE,
+            &look,
+            false,
+        ))
         .into_any_element()
 }
 

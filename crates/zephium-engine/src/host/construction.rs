@@ -1271,6 +1271,8 @@ impl EngineHost {
         let permission_source = event_permit.clone();
         #[cfg(windows)]
         let card_location = panels.is_some() && !public_card && !workflow;
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        let voice_check = std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("voice");
         #[cfg(target_os = "windows")]
         let navigation_app_link = app_link.clone();
         let mut builder = builder
@@ -1351,6 +1353,11 @@ impl EngineHost {
             // origin-labelled prompt unless the card handles it below.
             // macOS replaces this handler with the browser-owned broker.
             .with_permission_handler(move |kind| {
+                #[cfg(all(debug_assertions, feature = "check-app"))]
+                if voice_check {
+                    println!("FAIL voice page permission requested");
+                    return wry::PermissionResponse::Deny;
+                }
                 #[cfg(windows)]
                 let permission_window =
                     super::dispatch::permission_window(&permission_source).unwrap_or_default();
@@ -1723,6 +1730,9 @@ impl EngineHost {
                     }
                     *observed = Some(environment.clone());
                 });
+            // Route every permission through the check's synchronous denial.
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            let card_location = card_location && !voice_check;
             if let Some(location) = panels.clone().filter(|_| card_location) {
                 builder = builder.with_geolocation_handler(super::panels::location(location));
             }
@@ -1930,6 +1940,11 @@ impl EngineHost {
                     let _ = super::try_with(move |host| host.passwords_requested(id));
                 })
                 .with_permission_request_handler(move |request| {
+                    #[cfg(all(debug_assertions, feature = "check-app"))]
+                    if voice_check {
+                        println!("FAIL voice page permission requested");
+                        return wry::PermissionRequestDisposition::Deny;
+                    }
                     super::page_permissions::admit_native_request(
                         profile,
                         page_permission_item.clone(),

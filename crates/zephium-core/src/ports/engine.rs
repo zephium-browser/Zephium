@@ -2199,6 +2199,13 @@ pub enum EngineEvent {
     ShortcutPressed {
         item: ItemId,
         command: String,
+        at: std::time::Instant,
+    },
+    /// First release of a held shortcut, before focus has left the page.
+    ShortcutReleased {
+        item: ItemId,
+        pressed: std::time::Instant,
+        at: std::time::Instant,
     },
 }
 

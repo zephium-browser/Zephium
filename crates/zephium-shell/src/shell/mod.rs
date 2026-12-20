@@ -83,6 +83,8 @@ pub mod actions {
             Downloads,
             NextRecent,
             PreviousRecent,
+            NextSlot,
+            PreviousSlot,
             Reload,
             GoBack,
             GoForward,
@@ -182,6 +184,8 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new(key!("z"), Undo, at),
         KeyBinding::new(key!("shift-z"), Redo, at),
         KeyBinding::new("escape", Escape, at),
+        KeyBinding::new("tab", NextSlot, Some("Calendar")),
+        KeyBinding::new("shift-tab", PreviousSlot, Some("Calendar")),
     ]);
     cx.bind_keys([
         KeyBinding::new(key!("g"), GroupSelected, Some("Canvas")),
@@ -486,6 +490,14 @@ impl Shell {
             cx.new(|cx| Canvas::new(Scene::default(), painter, style, 96 << 20, window, cx));
         let mut subs = vec![cx.subscribe_in(&canvas, window, Self::canvas_intent)];
         subs.push(cx.subscribe_in(&canvas, window, Self::visible_cards));
+        #[cfg(windows)]
+        subs.push(
+            cx.observe_window_visibility(window, |s: &mut Self, visibility, _, cx| {
+                if !visibility.is_visible() {
+                    s.voice_blur(cx);
+                }
+            }),
+        );
         // A covered or inactive window may lose its live pages for a while:
         // keep a fresh picture of each so they come back as themselves.
         subs.push(
@@ -707,6 +719,8 @@ impl Shell {
             draw_searches: false,
             _subs: subs,
         };
+        #[cfg(windows)]
+        shell.observe_voice_window(window, cx);
         shell.sync(None, window, cx);
         shell.frame_cards(window, cx);
         shell.listen(window, cx);
@@ -1223,6 +1237,7 @@ impl Shell {
             return;
         }
         match card.kind {
+            CardKind::Calendar => self.open_calendar(false, window, cx),
             CardKind::Task(task) => self.open_pin(task, window, cx),
             CardKind::Note(note) if !new_note && !self.store.link.private => {
                 let view = self.area().view;
@@ -1303,6 +1318,8 @@ impl Shell {
         if !immediately && matches!(self.place, Place::Closing(_)) {
             return;
         }
+        #[cfg(windows)]
+        self.leave_voice_page(cx);
         self.field.close(window, cx);
         self.pages.borrow_mut().blur(id, &self.focus, window, cx);
         if let Some(beside) = self.front.beside.take() {
@@ -1389,6 +1406,10 @@ impl Shell {
     }
 
     fn remove(&mut self, ids: Vec<CardId>, _window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        if self.front_card().is_some_and(|id| ids.contains(&id)) {
+            self.leave_voice_page(cx);
+        }
         if !ids.is_empty() {
             self.enqueue(m::Ask::Remove(ids));
             cx.notify();
@@ -1396,6 +1417,10 @@ impl Shell {
     }
 
     fn close_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        if self.front_card().is_some() {
+            self.leave_voice_page(cx);
+        }
         if self.close_side(window, cx) {
             return;
         }

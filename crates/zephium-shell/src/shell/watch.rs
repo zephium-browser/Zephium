@@ -95,6 +95,7 @@ impl Shell {
                     return;
                 }
                 s.set_watches(rows);
+                s.project_pieces(cx);
                 s.project_places(cx);
                 s.canvas.update(cx, |_, cx| cx.notify());
                 cx.notify();

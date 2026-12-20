@@ -392,6 +392,7 @@ async fn only_approved_current_readings_request_review_and_leave_evidence() {
             .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(3)).await;
         let piece = Piece {
+            previous: None,
             id: collection,
             picture,
             value: price.into(),

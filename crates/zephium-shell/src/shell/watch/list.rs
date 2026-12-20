@@ -586,3 +586,37 @@ impl Shell {
         )
     }
 }
+
+impl Shell {
+    pub(in crate::shell) fn calendar_findings(
+        &self,
+        first: zephium_core::tasks::Date,
+        days: i32,
+    ) -> Vec<zephium_core::product::Event> {
+        self.sorted_findings(false)
+            .into_iter()
+            .chain(self.sorted_findings(true))
+            .filter_map(|(r, f)| {
+                let time = jiff::Timestamp::from_millisecond(f.at)
+                    .ok()?
+                    .to_zoned(jiff::tz::TimeZone::system());
+                let date = zephium_core::tasks::Date::new(
+                    time.year() as u16,
+                    time.month() as u8,
+                    time.day() as u8,
+                )?;
+                if date < first || date >= first.add_days(days)? {
+                    return None;
+                }
+                let (name, change, _) = self.finding_words(r, f);
+                Some(zephium_core::product::Event {
+                    date,
+                    minute: time.hour() as u16 * 60 + time.minute() as u16,
+                    title: format!("{name} {change}"),
+                    minutes: None,
+                })
+            })
+            .take(256)
+            .collect()
+    }
+}

@@ -3,7 +3,6 @@
 
 use gpui::Pixels;
 use zephium_canvas::model::{Point, Rect};
-use zephium_ui::parts::card::frame;
 use zephium_ui::tokens::{size, space, text};
 
 use crate::shell::side::Peek;
@@ -28,7 +27,7 @@ pub(super) enum Item {
     Done(usize),
     MoreDone,
     Left(usize),
-    Start(usize),
+    Change(usize),
 }
 
 /// How many of each there are.
@@ -38,7 +37,7 @@ pub(super) struct Counts {
     pub tasks: usize,
     pub done: usize,
     pub left: usize,
-    pub starts: usize,
+    pub changes: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -60,21 +59,6 @@ fn title() -> f32 {
     f(text::heading().line + space::s4() + text::body().line)
 }
 
-pub(super) const RESULT_LINES: usize = 3;
-
-/// Match the tile's two gaps and padding, even when both type and spacing grow.
-pub(super) fn result() -> f32 {
-    f((frame() + space::s8() + space::s2()) * 2.
-        + text::label().line
-        + text::small().line * RESULT_LINES as f32
-        + text::caption().line)
-}
-
-/// How high a first example is, `wide` across.
-fn start(wide: f32) -> f32 {
-    f(Peek::height(gpui::px(wide)) + text::small().line + space::s2())
-}
-
 /// How many of `all` are listed, and whether a line for the rest follows.
 pub(super) fn listed(all: usize) -> (usize, bool) {
     if all <= LINES {
@@ -87,38 +71,45 @@ pub(super) fn listed(all: usize) -> (usize, bool) {
 impl Plan {
     pub fn new(count: Counts, wide: f32) -> Self {
         let mut plan = Self::default();
-        let mut y = title() + f(space::s24());
+        let mut y = title() + f(space::s16());
         y = plan.lists(count, wide, y);
+        if count.changes > 0 {
+            let row = f(size::table_row());
+            plan.heads
+                .push((Rect::new(0., y, wide, row), "What changed"));
+            y += row;
+            for i in 0..count.changes {
+                plan.items
+                    .push((Item::Change(i), Rect::new(0., y, wide, row)));
+                y += row;
+            }
+            y += f(space::s24());
+        }
         let across = (((wide + gap()) / (TILE + gap())) as usize).clamp(1, TILES);
         let tile = ((wide - gap() * (across as f32 - 1.)) / across as f32).floor();
         let tiles = |plan: &mut Self, y, name, count, high, item| {
             plan.tiles((across, tile), y, name, (count, high), item)
         };
-        let (done, more) = if count.done > RESULTS {
-            (RESULTS, true)
-        } else {
-            (count.done, false)
-        };
-        y = tiles(&mut plan, y, "Finished", done, result(), Item::Done);
-        if more {
+        if count.done > 0 {
             let row = f(size::control_l());
-            let top = y - f(space::s32()) + f(space::s8());
-            plan.items
-                .push((Item::MoreDone, Rect::new(0., top, tile, row)));
-            y = top + row + f(space::s24());
+            plan.heads.push((Rect::new(0., y, wide, row), "Finished"));
+            y += f(text::label().line + space::s8());
+            for i in 0..count.done.min(RESULTS) {
+                plan.items
+                    .push((Item::Done(i), Rect::new(0., y, wide, row)));
+                y += row;
+            }
+            if count.done > RESULTS {
+                plan.items
+                    .push((Item::MoreDone, Rect::new(0., y, wide, row)));
+                y += row;
+            }
+            y += f(space::s16());
         }
         let board = f(Peek::height(gpui::px(tile)));
         let left = count.left.min(across);
         y = tiles(&mut plan, y, "Where you left off", left, board, Item::Left);
-        y = tiles(
-            &mut plan,
-            y,
-            "A few ways to begin",
-            count.starts,
-            start(tile),
-            Item::Start,
-        );
-        plan.size = Point::new(wide, y - f(space::s32()));
+        plan.size = Point::new(wide, y - f(space::s16()));
         plan
     }
 
@@ -145,15 +136,15 @@ impl Plan {
             (item(i), Rect::new(x, y, wide, high))
         }));
         let rows = count.div_ceil(across) as f32;
-        top + (high + gap()) * rows - gap() + f(space::s32())
+        top + (high + gap()) * rows - gap() + f(space::s16())
     }
 
     /// What needs the person beside what is due today, where there is room.
     fn lists(&mut self, count: Counts, wide: f32, y: f32) -> f32 {
         let list = |name, all, item: fn(usize) -> Item, more| (name, listed(all), item, more);
         let lists: Vec<_> = [
+            list("Today’s plan", count.tasks, Item::Task, Item::MoreTasks),
             list("Needs you", count.needs, Item::Need, Item::MoreNeeds),
-            list("Today’s tasks", count.tasks, Item::Task, Item::MoreTasks),
         ]
         .into_iter()
         .filter(|(_, (shown, _), ..)| *shown > 0)
@@ -179,7 +170,7 @@ impl Plan {
             for i in 0..lines(shown) {
                 let item = if i < shown.0 { item(i) } else { more };
                 let top = at + head + row * i as f32;
-                let row = Rect::new(x + pad, top, across - pad * 2., row);
+                let row = Rect::new(x, top, across, row);
                 self.items.push((item, row));
             }
             if beside {
@@ -193,7 +184,7 @@ impl Plan {
         } else {
             at - gap()
         };
-        end + f(space::s32())
+        end + f(space::s16())
     }
 
     pub fn place(&self, item: Item) -> Option<Rect> {
@@ -249,7 +240,7 @@ mod tests {
         tasks: 7,
         done: 2,
         left: 3,
-        starts: 0,
+        changes: 0,
     };
 
     #[test]
@@ -257,13 +248,13 @@ mod tests {
         for wide in [300., 560., 960.] {
             let many = Counts {
                 done: 9,
-                starts: 3,
+                changes: 3,
                 ..FULL
             };
             let plan = Plan::new(many, wide);
             assert!(plan.place(Item::Done(RESULTS - 1)).is_some());
             assert!(plan.place(Item::MoreDone).is_some());
-            assert!(plan.place(Item::Start(2)).is_some());
+            assert!(plan.place(Item::Change(2)).is_some());
             let few = Plan::new(FULL, wide);
             assert!(few.place(Item::Done(1)).is_some() && few.place(Item::MoreDone).is_none());
         }
@@ -304,10 +295,10 @@ mod tests {
         let plan = Plan::new(FULL, 960.);
         let go = |from, key| plan.next(from, key);
         assert_eq!(go(Item::Need(0), "down"), Some(Item::Need(1)));
-        assert_eq!(go(Item::Need(0), "right"), Some(Item::Task(0)));
-        assert_eq!(go(Item::Task(1), "left"), Some(Item::Need(1)));
+        assert_eq!(go(Item::Need(0), "left"), Some(Item::Task(0)));
+        assert_eq!(go(Item::Task(1), "right"), Some(Item::Need(1)));
         assert_eq!(go(Item::Need(1), "down"), Some(Item::Done(0)));
-        assert_eq!(go(Item::Done(0), "down"), Some(Item::Left(0)));
+        assert_eq!(go(Item::Done(0), "down"), Some(Item::Done(1)));
         assert_eq!(go(Item::Left(0), "right"), Some(Item::Left(1)));
         assert_eq!(go(Item::Left(0), "down"), None);
         assert_eq!(go(Item::Need(0), "up"), None);

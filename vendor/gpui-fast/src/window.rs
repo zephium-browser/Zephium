@@ -1655,6 +1655,7 @@ pub struct Window {
     pub(crate) focus_generation: u64,
     pending_input: Option<PendingInput>,
     pending_modifier: ModifierState,
+    key_repeat: bool,
     pub(crate) pending_input_observers: SingleSubscriberSet<AnyObserver>,
     prompt: Option<RenderablePromptHandle>,
     pub(crate) client_inset: Option<Pixels>,
@@ -2867,6 +2868,7 @@ impl Window {
             focus_generation: 0,
             pending_input: None,
             pending_modifier: ModifierState::default(),
+            key_repeat: false,
             pending_input_observers: SingleSubscriberSet::new(),
             prompt: None,
             client_inset: None,
@@ -6968,7 +6970,10 @@ impl Window {
         if let Some(any_mouse_event) = event.mouse_event() {
             self.dispatch_mouse_event(any_mouse_event, cx);
         } else if let Some(any_key_event) = event.keyboard_event() {
+            let previous = self.key_repeat;
+            self.key_repeat = matches!(&event, PlatformInput::KeyDown(e) if e.is_held);
             self.dispatch_key_event(any_key_event, cx);
+            self.key_repeat = previous;
         } else if let Some(touch_event) = event.touch_event() {
             self.dispatch_touch_event(touch_event, cx);
         }
@@ -7260,6 +7265,11 @@ impl Window {
         } else {
             InputPreference::KeyBindings
         }
+    }
+
+    /// Whether the key currently dispatching an action is an auto-repeat.
+    pub fn is_key_repeat(&self) -> bool {
+        self.key_repeat
     }
 
     fn dispatch_key_event(&mut self, event: &dyn Any, cx: &mut App) {

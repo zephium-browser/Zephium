@@ -120,6 +120,15 @@ impl Shell {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("voice") {
+            println!("FAIL voice unexpected question");
+            let answer = refusal(&question);
+            if self.settle(card, id, &question, &answer, cx).is_none() {
+                cx.emit(Answered { card, id, answer });
+            }
+            return;
+        }
         if self.asking.len() < 16 {
             let mut subs = Vec::new();
             let mut line =

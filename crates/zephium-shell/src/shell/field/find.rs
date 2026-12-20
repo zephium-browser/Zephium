@@ -329,7 +329,63 @@ impl Shell {
 
     /// Workflows by their command, and recording a new one.
     pub(super) fn commands(&self, typed: &str) -> Vec<Row> {
-        let typed = typed.trim_start_matches('/').to_lowercase();
+        let starter = !self.flow.workflows.iter().any(|w| {
+            w.command
+                .trim_start_matches('/')
+                .eq_ignore_ascii_case("morning")
+        });
+        if starter && let Some(site) = typed.strip_prefix("/morning ") {
+            let site = site.trim();
+            let mut rows = Vec::new();
+            if !site.is_empty()
+                && !zephium_core::navigation::is_query(site)
+                && let Some(url) = zephium_core::navigation::classify(site)
+                && matches!(url.scheme(), "https" | "http")
+                && url.username().is_empty()
+                && url.password().is_none()
+                && let Some(host) = crate::media::site(url.as_str())
+            {
+                rows.push(Row {
+                    pick: Pick::MorningAddress(url.to_string()),
+                    lead: Lead::Sign(Sign::Open),
+                    name: format!("Open {host}").into(),
+                    detail: "Then press Record and show what to collect".into(),
+                    tag: None,
+                });
+            }
+            for card in self.cards() {
+                if rows.len() == FOUND {
+                    break;
+                }
+                let Some(url) = self.store.address(card.id) else {
+                    continue;
+                };
+                let Some(host) = crate::media::site(url) else {
+                    continue;
+                };
+                if !host.contains(site) {
+                    continue;
+                }
+                rows.push(Row {
+                    pick: Pick::MorningPage(card.id),
+                    lead: Lead::Sign(Sign::Record),
+                    name: format!("Start with {host}").into(),
+                    detail: "Press Record there, then visit the other sites you want".into(),
+                    tag: None,
+                });
+            }
+            if rows.is_empty() {
+                rows.push(Row {
+                    pick: Pick::Morning,
+                    lead: Lead::Sign(Sign::Open),
+                    name: "Which site should we start with?".into(),
+                    detail: "Type its address after /morning".into(),
+                    tag: None,
+                });
+            }
+            return rows;
+        }
+        let typed = typed.trim().trim_start_matches('/').to_lowercase();
         let mut rows: Vec<Row> = self
             .flow
             .workflows
@@ -341,6 +397,24 @@ impl Shell {
             .take(FOUND)
             .map(workflow_row)
             .collect();
+        if starter && "morning".starts_with(&typed) {
+            rows.push(Row {
+                pick: Pick::Morning,
+                lead: Lead::Sign(Sign::Today),
+                name: "/morning · Choose your sites".into(),
+                detail: "Record what to read. Each run puts the results on Today.".into(),
+                tag: None,
+            });
+        }
+        if "calendar".starts_with(&typed) {
+            rows.push(Row {
+                pick: Pick::Calendar,
+                lead: Lead::Sign(Sign::Calendar),
+                name: "Calendar".into(),
+                detail: "Plan your day or week".into(),
+                tag: None,
+            });
+        }
         if "record".starts_with(&typed) {
             rows.push(Row {
                 pick: Pick::Record,

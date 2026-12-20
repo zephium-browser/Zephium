@@ -35,6 +35,8 @@ pub use leftover_processes::{
     browser_process_record, generation_report_lines, WindowsLeftoverProcesses,
 };
 pub use middle_click::{record_middle_click, watch_middle_clicks};
+mod voice_chord;
+pub use voice_chord::VoiceChord;
 mod http_auth;
 pub(crate) use certificates::clear_certificate_decisions;
 pub(crate) use find::{find, FindReport, FindSession};
@@ -155,7 +157,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Settings4, ICoreWebView2Settings7, ICoreWebView2_10, ICoreWebView2_13,
     ICoreWebView2_14, ICoreWebView2_18, ICoreWebView2_5,
     COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_FAILED, COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_NORMAL,
-    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP,
+    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP,
     COREWEBVIEW2_PDF_TOOLBAR_ITEMS_PRINT, COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE,
     COREWEBVIEW2_PDF_TOOLBAR_ITEMS_SAVE_AS, COREWEBVIEW2_PROCESS_FAILED_KIND,
     COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
@@ -2209,19 +2212,41 @@ pub fn install_accelerators(
     item: impl Fn() -> zephium_core::ids::ItemId + 'static,
 ) -> windows_core::Result<Option<AcceleratorRegistration>> {
     let controller = view.controller();
+    let held = Cell::new(None::<(std::time::Instant, u32, bool, bool, bool)>);
     let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |controller, args| {
         let Some(args) = args else {
             return Ok(());
         };
+        let at = std::time::Instant::now();
         let mut kind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
         unsafe { args.KeyEventKind(&mut kind)? };
+        let mut key = 0;
+        unsafe { args.VirtualKey(&mut key)? };
+        if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP
+            || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP
+        {
+            VoiceChord::key_event(key, true);
+            if let Some((pressed, main, ctrl, shift, alt)) = held.get()
+                && (key == main
+                    || (ctrl && key == u32::from(VK_CONTROL.0))
+                    || (shift && key == u32::from(VK_SHIFT.0))
+                    || (alt && key == u32::from(VK_MENU.0)))
+            {
+                held.set(None);
+                sink(EngineEvent::ShortcutReleased {
+                    item: item(),
+                    pressed,
+                    at,
+                });
+            }
+            return Ok(());
+        }
         if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
             && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
         {
             return Ok(());
         }
-        let mut key = 0u32;
-        unsafe { args.VirtualKey(&mut key)? };
+        VoiceChord::key_event(key, false);
         let down = |vk: i32| unsafe { (GetKeyState(vk) as u16 & 0x8000) != 0 };
         let ctrl = down(VK_CONTROL.0 as i32);
         let shift = down(VK_SHIFT.0 as i32);
@@ -2248,9 +2273,18 @@ pub fn install_accelerators(
         };
         if let Some(command) = hit {
             unsafe { args.SetHandled(true)? };
+            if command == "work.dictate" {
+                let mut flags = 0;
+                unsafe { args.KeyEventLParam(&mut flags)? };
+                if flags & (1 << 30) != 0 {
+                    return Ok(());
+                }
+                held.set(Some((at, key, ctrl, shift, alt)));
+            }
             sink(EngineEvent::ShortcutPressed {
                 item: item(),
                 command,
+                at,
             });
             return Ok(());
         }

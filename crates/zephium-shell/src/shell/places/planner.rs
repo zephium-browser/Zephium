@@ -9,6 +9,7 @@ use zephium_core::{
 };
 use zephium_ui::parts::inline::{InputEvent, InputState, TextareaState};
 
+mod calendar;
 mod draw;
 mod note;
 
@@ -20,6 +21,7 @@ pub(super) struct Tick {
 
 #[derive(Default)]
 pub(super) struct Planner {
+    calendar: Option<calendar::Calendar>,
     pub(super) runs: bool,
     card: Option<p::CardId>,
     quote: String,
@@ -372,9 +374,11 @@ impl Shell {
     fn commit_plan(&mut self, edit: Edit, cx: &mut Context<Self>) {
         let plan = &mut self.places.planner;
         let base = plan
-            .page
+            .calendar
             .as_ref()
-            .map_or(self.store.state.revision, |p| p.revision);
+            .and_then(|c| c.agenda.as_ref().map(|a| a.revision))
+            .or_else(|| plan.page.as_ref().map(|p| p.revision))
+            .unwrap_or(self.store.state.revision);
         plan.menu = false;
         plan.selected.clear();
         let start = match &edit {
