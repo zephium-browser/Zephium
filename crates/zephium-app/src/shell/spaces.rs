@@ -203,7 +203,7 @@ impl Shell {
             }
             SpaceCommand::Step(step) => {
                 let current = match self.browser_after_return.as_deref() {
-                    Some(Command::Space(command)) => match &**command {
+                    Some(Command::Space(command)) => match command.as_ref() {
                         SpaceCommand::Switch(queued) => *queued,
                         _ => current,
                     },
