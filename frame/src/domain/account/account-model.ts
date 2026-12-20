@@ -18,11 +18,12 @@ export function initials(email: string | null | undefined, name?: string | null)
   const words = (name ?? "").trim().split(/\s+/u).filter(Boolean);
   // Whole code points: an emoji or other astral letter must not be cut in half.
   const first = (word: string) => [...word][0] ?? "";
-  if (words.length >= 2) return (first(words[0]!) + first(words.at(-1)!)).toUpperCase();
-  if (words.length === 1) return first(words[0]!).toUpperCase();
+  const initial = (mark: string) => [...mark.toLocaleUpperCase()][0] ?? "";
+  if (words.length >= 2) return initial(first(words[0]!)) + initial(first(words.at(-1)!));
+  if (words.length === 1) return initial(first(words[0]!));
   const local = (email ?? "").split("@")[0] ?? "";
   const letter = [...local].find((c) => /\p{L}|\p{N}/u.test(c));
-  return letter ? letter.toUpperCase() : "";
+  return letter ? initial(letter) : "";
 }
 
 /** A plan id as the person reads it: `pro` → `Pro`. */
