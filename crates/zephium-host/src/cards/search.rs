@@ -286,6 +286,7 @@ pub struct Search {
     hidden: HiddenReads,
     engine: Arc<WebviewEngine>,
     ready: Arc<AtomicBool>,
+    shortcuts: Arc<Mutex<Option<(u64, zephium_core::search::ShortcutRegistry)>>>,
     index: Arc<tokio::sync::Mutex<Option<Index>>>,
     history: crate::owner::Feed<crate::history::HistoryPage>,
     settings: crate::owner::Feed<crate::settings::Settings>,
@@ -312,6 +313,7 @@ impl Search {
             visible,
             engine,
             ready,
+            shortcuts: Default::default(),
             index: Default::default(),
             history: profile.history.feed(),
             settings: profile.settings.feed(),
@@ -326,7 +328,34 @@ impl Search {
         self.settings.borrow().value.search_engine()
     }
 
+    pub fn shortcut(&self, words: &str) -> Option<url::Url> {
+        use zephium_core::{
+            preferences::{Preference, PreferenceValue},
+            search::ShortcutRegistry,
+        };
+        if !zephium_core::navigation::is_query(words) {
+            return None;
+        }
+        let settings = self.settings.borrow();
+        let mut cache = self.shortcuts.lock().ok()?;
+        if cache
+            .as_ref()
+            .is_none_or(|(rev, _)| *rev != settings.revision)
+        {
+            let PreferenceValue::Text(raw) = settings.value.value(Preference::Shortcuts) else {
+                return None;
+            };
+            *cache = Some((settings.revision, ShortcutRegistry::from_setting(&raw)?));
+        }
+        let registry = &cache.as_ref()?.1;
+        let parsed = registry.parse(words);
+        registry.get(parsed.shortcut?)?.resolve(&parsed.query)
+    }
+
     pub fn field_target(&self, words: &str) -> Option<url::Url> {
+        if let Some(url) = self.shortcut(words) {
+            return Some(url);
+        }
         use zephium_core::preferences::{Preference, PreferenceValue};
         let PreferenceValue::Text(template) =
             self.settings.borrow().value.value(Preference::CustomSearch)
@@ -476,7 +505,7 @@ impl Search {
             return Ok(());
         }
         publish(index.suggest(profile, &input, None)?);
-        if !enabled || !remote_query_allowed(&input) {
+        if !enabled || self.shortcut(&input).is_some() || !remote_query_allowed(&input) {
             return Ok(());
         }
         let Some(url) = engine.suggestions(&input) else {

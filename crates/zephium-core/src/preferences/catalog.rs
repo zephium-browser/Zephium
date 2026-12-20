@@ -139,6 +139,7 @@ catalog! {
         Language "ui.language" Choice(super::LANGUAGES), PreferenceValue::Text("system".into()) => "Choose the language of menus and controls.";
         Density "ui.density" Choice(&["comfortable", "compact"]), PreferenceValue::Text("comfortable".into()) => "Change the space between controls.";
         Contrast "ui.contrast" Switch, PreferenceValue::Switch(false) => "Make edges and text easier to see.";
+        Styles "ui.styles" Text, PreferenceValue::Text(String::new()) => "Choose themes for your spaces.";
         Theme "ui.theme" Text, PreferenceValue::Text(crate::theme::DEFAULT.into()), check=crate::theme::theme_allowed => "Choose the window theme.";
         CustomTheme "ui.theme-custom" Text, PreferenceValue::Text("".into()), check=|v|v.is_empty() || crate::theme::parse_custom(v).is_some() => "Set custom colours for the window.";
         ThemeContrast "ui.theme-contrast" Text, PreferenceValue::Text("50".into()), check=crate::theme::contrast_allowed => "Adjust the contrast of the current theme.";

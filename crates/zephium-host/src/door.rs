@@ -69,9 +69,12 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
             }
         }
         Ask::Watch(ask) => crate::watching::permitted(frame, ask),
-        Ask::Set(_) | Ask::Site(_) | Ask::Extension(_) | Ask::Download(_) | Ask::CheckUpdates => {
-            true
-        }
+        Ask::Set(_)
+        | Ask::ResetSiteZoom(_)
+        | Ask::Site(_)
+        | Ask::Extension(_)
+        | Ask::Download(_)
+        | Ask::CheckUpdates => true,
         Ask::History(_) | Ask::Bookmarks(_) | Ask::Bring(_) => true,
         // Only the import itself hands over profiles.
         Ask::Profiles(ask) => !matches!(ask, crate::profiles::ProfileAsk::Publish(_)),

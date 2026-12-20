@@ -34,6 +34,7 @@ pub type Feed<T> = watch::Receiver<Arc<T>>;
 #[derive(Clone)]
 pub struct Feeds {
     pub settings: Feed<owner::State<crate::settings::Settings>>,
+    pub levels: Feed<owner::State<Vec<zephium_core::zoom::SavedLevel>>>,
     pub sites: Feed<owner::State<crate::sites::SiteState>>,
     pub extensions: Feed<owner::State<crate::extensions::Extensions>>,
     pub downloads: Feed<owner::State<crate::downloads::Downloads>>,
@@ -178,6 +179,7 @@ impl CanvasView {
 pub enum Ask {
     Watch(crate::watching::WatchAsk),
     Set(SettingChange),
+    ResetSiteZoom(String),
     Site(crate::sites::SiteAsk),
     Extension(crate::extensions::ExtensionAsk),
     Download(crate::downloads::DownloadAsk),
@@ -304,6 +306,7 @@ pub struct PendingView {
 #[derive(Clone)]
 pub struct Frame {
     pub settings: Arc<owner::State<crate::settings::Settings>>,
+    pub levels: Arc<owner::State<Vec<zephium_core::zoom::SavedLevel>>>,
     pub sites: Arc<owner::State<crate::sites::SiteState>>,
     pub extensions: Arc<owner::State<crate::extensions::Extensions>>,
     pub downloads: Arc<owner::State<crate::downloads::Downloads>>,
@@ -334,6 +337,7 @@ impl Drop for Slot {
     }
 }
 pub struct Window {
+    export_store: std::sync::Weak<zephium_store::SqliteStore>,
     slot: u8,
     credentials: std::sync::Weak<crate::credentials::CredentialOwner>,
     passwords: owner::Line<crate::passwords::PasswordAsk>,

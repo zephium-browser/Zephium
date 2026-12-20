@@ -256,8 +256,11 @@ impl Shell {
         } else {
             "What you decided when a site asked. Take one away, and the site asks again."
         });
-        let words = "what sites may do permissions camera microphone location notifications pop-up"
-            .to_owned();
+        let mut words = "what sites may do permissions camera microphone location notifications pop-up clipboard sensors downloads music fonts".to_owned();
+        for site in sites.keys() {
+            words.push(' ');
+            words.push_str(site);
+        }
         if sites.is_empty() {
             return Some((words, row.into_any_element()));
         }

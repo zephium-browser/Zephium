@@ -330,6 +330,9 @@ fn main() -> anyhow::Result<()> {
     PAGES.with(|p| *p.borrow_mut() = drawn);
     let replays = std::env::var_os("SHOTS_RUNS").into_iter();
     let replays = replays.flat_map(|_| Moment::ALL.map(Shot::Replay));
+    if only.as_deref() == Some("settings") {
+        return settings(&runtime, &dir);
+    }
     for shot in ALL.iter().copied().chain(replays) {
         if only
             .as_deref()
@@ -342,7 +345,8 @@ fn main() -> anyhow::Result<()> {
             let profile = runtime.block_on(zephium_host::cards::Profile::prepare(directory))?;
             let result = match runtime.block_on(prepare(&profile, shot)) {
                 Ok((product, writer, sample)) => {
-                    let result = render(&dir, shot, appearance, product, sample);
+                    let result = render(shot, appearance, product, sample, None)
+                        .and_then(|image| save(&dir, shot, appearance, image));
                     let saved = runtime.block_on(writer.finish());
                     result.and_then(|()| {
                         anyhow::ensure!(saved, "could not finish saves");
@@ -705,12 +709,13 @@ impl Seed {
 }
 
 fn render(
-    dir: &Path,
     shot: Shot,
     appearance: Appearance,
     mut product: Product,
     sample: Sample,
-) -> anyhow::Result<()> {
+    group: Option<places::SettingsGroup>,
+) -> anyhow::Result<RgbaImage> {
+    let restored = product.restore.is_some();
     product.link.private = matches!(shot, Shot::Private(_));
     let mut cx = HeadlessAppContext::with_platform(
         gpui_platform::current_text_system(),
@@ -837,6 +842,7 @@ fn render(
             }
         }
         Shot::Field => act(&mut cx, &|s, w, cx| s.type_in_field("gpui", w, cx))?,
+        Shot::Open if restored => {}
         Shot::Open | Shot::HiddenOpen => {
             if shot == Shot::HiddenOpen {
                 act(&mut cx, &|s, w, cx| s.command(Command::Sidebar, w, cx))?;
@@ -1485,7 +1491,84 @@ fn render(
         wait(&cx, Duration::from_millis(60));
         draw(&mut cx)?;
     }
-    let image = cx.capture_screenshot(any)?;
+    if let Some(group) = group {
+        act(&mut cx, &|s, _, cx| s.show_settings(group, cx))?;
+        for _ in 0..4 {
+            wait(&cx, Duration::from_millis(70));
+            draw(&mut cx)?;
+        }
+    }
+    cx.capture_screenshot(any)
+}
+
+fn settings(runtime: &tokio::runtime::Runtime, dir: &Path) -> anyhow::Result<()> {
+    use places::SettingsGroup as G;
+    use zephium_core::preferences::{Preference, PreferenceValue};
+    use zephium_host::settings::SettingChange;
+    use zephium_ui::recipe::{Light, THEMES};
+    let draw = |shot, group, appearance, recipe| -> anyhow::Result<RgbaImage> {
+        let (directory, temp) = zephium_host::ProfileDirectory::throwaway()?;
+        let profile = runtime.block_on(Profile::prepare(directory))?;
+        let raw = zephium_ui::recipe::Library::new(recipe)
+            .encode()
+            .ok_or_else(|| anyhow::anyhow!("Invalid theme"))?;
+        let reply = profile
+            .settings
+            .ask(SettingChange::Set(
+                Preference::Styles,
+                PreferenceValue::Text(raw),
+            ))
+            .map_err(anyhow::Error::msg)?;
+        runtime.block_on(reply)?.map_err(anyhow::Error::msg)?;
+        let (mut product, writer, sample) = runtime.block_on(prepare(&profile, shot))?;
+        if shot == Shot::Open {
+            product.restore = Some(sample.pages.first().map(|(id, _)| *id));
+        }
+        let result = render(shot, appearance, product, sample, group);
+        anyhow::ensure!(runtime.block_on(writer.finish()));
+        anyhow::ensure!(runtime.block_on(profile.close()));
+        temp.close()?;
+        result
+    };
+    for (name, recipe) in THEMES {
+        let mode = if recipe.appearance == Light::Light {
+            Appearance::Light
+        } else {
+            Appearance::Dark
+        };
+        for (shot, label, group) in [
+            (Shot::Day(0), "today", None),
+            (Shot::Open, "page", None),
+            (Shot::Start, "settings", Some(G::Look)),
+        ] {
+            let path = dir.join(format!("{name}-{label}.png"));
+            draw(shot, group, mode, recipe)?.save(&path)?;
+            println!("{}", path.display());
+        }
+    }
+    for group in [
+        G::General,
+        G::Look,
+        G::Profiles,
+        G::Passwords,
+        G::Search,
+        G::Privacy,
+        G::Agent,
+        G::Extensions,
+        G::Keys,
+        G::About,
+    ] {
+        let light = draw(Shot::Start, Some(group), Appearance::Light, THEMES[0].1)?;
+        let dark = draw(Shot::Start, Some(group), Appearance::Dark, THEMES[0].1)?;
+        let mut pair = RgbaImage::new(light.width(), light.height() + dark.height());
+        image::imageops::replace(&mut pair, &light, 0, 0);
+        image::imageops::replace(&mut pair, &dark, 0, i64::from(light.height()));
+        pair.save(dir.join(format!("settings-{group:?}.png")))?;
+    }
+    Ok(())
+}
+
+fn save(dir: &Path, shot: Shot, appearance: Appearance, image: RgbaImage) -> anyhow::Result<()> {
     let suffix = if appearance == Appearance::Dark {
         "dark"
     } else {

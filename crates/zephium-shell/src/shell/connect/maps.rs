@@ -55,6 +55,15 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let shortcut = self
+            .pages
+            .borrow()
+            .search()
+            .and_then(|source| source.shortcut(&asked.query));
+        if let Some(url) = shortcut {
+            self.open_page(url.into(), crate::model::Origin::Field);
+            return;
+        }
         self.connected.map = Map::default();
         self.link_search(cx);
         let Some(host) = self.search_source() else {

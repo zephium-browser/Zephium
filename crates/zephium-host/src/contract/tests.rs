@@ -738,6 +738,17 @@ async fn settings_are_shared_between_windows_and_only_confirmed_changes_survive(
             PreferenceValue::Number(n),
         ))
     };
+    let first = done(&mut a, page()).await.card.unwrap();
+    let setting = |enabled| {
+        Ask::Set(SettingChange::Set(
+            Preference::SwitchOpen,
+            PreferenceValue::Switch(enabled),
+        ))
+    };
+    done(&mut a, setting(true)).await;
+    assert_eq!(done(&mut a, page()).await.card, Some(first));
+    done(&mut a, setting(false)).await;
+    assert_ne!(done(&mut a, page()).await.card, Some(first));
     let keys = a.current().settings.value.keymap.clone();
     let mut settings = b.feeds().settings.clone();
     done(&mut a, zoom(125)).await;

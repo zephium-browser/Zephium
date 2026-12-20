@@ -33,6 +33,7 @@ pub const IN_USE: &[&str] = &[
     "nav.back",
     "nav.forward",
     "nav.reload",
+    "nav.home",
     "find.show",
     "find.next",
     "find.previous",

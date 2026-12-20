@@ -30,13 +30,20 @@ pub enum SiteAsk {
         origin: PageOrigin,
         scheme: String,
     },
+    StoredSites,
+    ClearCache {
+        since: Option<i64>,
+    },
+    ClearCookies {
+        since: Option<i64>,
+    },
     ClearData(PageOrigin),
     Block {
         origin: PageOrigin,
         enabled: bool,
     },
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct SiteState {
     /// Saved target. Policy installation is asynchronous.
     pub enabled: bool,
@@ -46,6 +53,7 @@ pub struct SiteState {
     pub permissions: Vec<SitePermission>,
     pub blocking: Option<bool>,
     pub blocked: Option<u64>,
+    pub stored: Option<(Arc<[EngineSite]>, bool)>,
     pub partially_cleared: bool,
 }
 pub type Sites = Owner<SiteAsk, SiteState>;
@@ -158,6 +166,56 @@ impl Service {
     fn apply(&self, ask: SiteAsk, old: &SiteState) -> Result<SiteState> {
         let id = self.partition.profile();
         let origin = match &ask {
+            SiteAsk::StoredSites | SiteAsk::ClearCache { .. } | SiteAsk::ClearCookies { .. } => {
+                if matches!(self.partition, Partition::Ephemeral(_)) {
+                    return Err("Open a regular window to manage site data.");
+                }
+                let engine = self.engine()?;
+                let call = match ask {
+                    SiteAsk::ClearCache { since } => EngineDataCall::Clear {
+                        kinds: EngineDataKinds {
+                            cache: true,
+                            ..Default::default()
+                        },
+                        since,
+                    },
+                    SiteAsk::ClearCookies { since } => {
+                        if !wait(|done| self.store.discard_session_backup(id, done))? {
+                            return Err("Couldn’t remove the recovery copy of site data.");
+                        }
+                        EngineDataCall::Clear {
+                            kinds: EngineDataKinds {
+                                site_data: true,
+                                ..Default::default()
+                            },
+                            since,
+                        }
+                    }
+                    _ => EngineDataCall::Sites,
+                };
+                let result = wait(|done| {
+                    engine.browsing_data_call(
+                        self.partition,
+                        call,
+                        EngineDataCompletion::new(done),
+                    );
+                    true
+                })?;
+                let mut next = old.clone();
+                next.partially_cleared = false;
+                next.stored = None;
+                match result {
+                    EngineDataReply::Sites { sites, partial } => {
+                        next.stored = Some((sites.into(), partial))
+                    }
+                    EngineDataReply::Cleared => {}
+                    EngineDataReply::PartlyCleared => next.partially_cleared = true,
+                    EngineDataReply::Failed(_) => {
+                        return Err("Couldn’t finish the request for website data.")
+                    }
+                }
+                return Ok(next);
+            }
             SiteAsk::List
             | SiteAsk::Revoke(_)
             | SiteAsk::Blocking(_)
@@ -229,7 +287,10 @@ impl Service {
         let site = BlockerSite::from_url(origin.as_str()).ok_or("Choose a web page.")?;
         let mut partial = false;
         match ask {
-            SiteAsk::List
+            SiteAsk::StoredSites
+            | SiteAsk::ClearCache { .. }
+            | SiteAsk::ClearCookies { .. }
+            | SiteAsk::List
             | SiteAsk::Revoke(_)
             | SiteAsk::Blocking(_)
             | SiteAsk::Resume(_)
@@ -307,6 +368,7 @@ impl Service {
                 engine.blocked_on_site(id, site, done);
                 true
             })?,
+            stored: None,
             partially_cleared: partial,
         })
     }

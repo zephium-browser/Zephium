@@ -97,6 +97,7 @@ impl CanvasGroups for CanvasView {
 }
 
 pub struct Product {
+    pub launching: bool,
     pub restore: Option<Option<CardId>>,
     pub link: contract::Window,
     pub(crate) state: Arc<Frame>,
@@ -119,6 +120,7 @@ impl Product {
         let (link, writer) = contract::Window::restore(profile, slot, scope, camera).await?;
         Ok((
             Self {
+                launching: false,
                 restore: None,
                 state: link.current().clone(),
                 link,

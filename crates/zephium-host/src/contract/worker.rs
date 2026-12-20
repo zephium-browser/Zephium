@@ -34,6 +34,7 @@ impl Publisher {
         let attention = watch::channel(state.attention.clone());
         let feeds = Feeds {
             settings: profile.settings.feed(),
+            levels: profile.zoom.feed(),
             sites: profile.controls.feed(),
             extensions: profile.extensions.feed(),
             downloads: profile.downloads.feed(),
@@ -251,6 +252,7 @@ impl Window {
                 runs: profile.runs.clone(),
                 searches: Arc::downgrade(&profile.searches),
                 app_views: profile.app_views.clone(),
+                export_store: Arc::downgrade(&profile.store),
                 credentials: Arc::downgrade(&profile.credentials),
                 passwords: profile.passwords.line(),
                 system: profile.system.clone(),
@@ -660,6 +662,7 @@ impl Worker {
                         })
                     }
                     Ask::Set(_)
+                    | Ask::ResetSiteZoom(_)
                     | Ask::Site(_)
                     | Ask::Extension(_)
                     | Ask::Download(_)
@@ -739,11 +742,43 @@ impl Worker {
             }
             other => other.clone(),
         };
+        // Only reuse a normal page in this workspace. Opening an address
+        // must never expose an unvisited search result or another space.
+        let reuse = match &ask {
+            Ask::Edit(Intent::Open {
+                origin: Origin::Field,
+                content: Open::Page { url, .. },
+            }) if state.canvas.scope == cmd.scope
+                && tx
+                    .services
+                    .feeds
+                    .settings
+                    .borrow()
+                    .value
+                    .enabled(zephium_core::preferences::Preference::SwitchOpen) =>
+            {
+                state
+                    .canvas
+                    .cards
+                    .iter()
+                    .find(|c| {
+                        matches!(c.kind, CardKind::Page(_))
+                            && !state.canvas.bindings.anonymous.contains(&c.id)
+                            && state.canvas.addresses.get(&c.id) == Some(url)
+                    })
+                    .map(|c| c.id)
+            }
+            _ => None,
+        };
+        let ask = reuse.map_or(ask, |id| Ask::Edit(Intent::SetOpen(id, true)));
         let outcome = match self
             .execute(state, cmd.scope, cmd.base, ask, &mut committed)
             .await
         {
-            Ok(done) => Outcome::Done(done),
+            Ok(mut done) => {
+                done.card = reuse.or(done.card);
+                Outcome::Done(done)
+            }
             Err(error) => {
                 self.sidebar = previous;
                 if !committed
@@ -858,6 +893,7 @@ impl Worker {
                 Ok(())=changes.app_sound.changed()=>{queue.signal();continue;}
                 Ok(())=changes.searches.changed()=>{queue.signal();continue;}
                 Ok(())=changes.settings.changed()=>{queue.signal();continue;}
+                Ok(())=changes.levels.changed()=>{queue.signal();continue;}
                 Ok(())=changes.sites.changed()=>{queue.signal();continue;}
                 Ok(())=changes.extensions.changed()=>{queue.signal();continue;}
                 Ok(())=changes.downloads.changed()=>{queue.signal();continue;}

@@ -104,6 +104,18 @@ fn rect(b: Bounds<Pixels>) -> Rect {
 }
 
 impl Surfaces {
+    pub(crate) fn credential(
+        &self,
+        window: &zephium_host::contract::Window,
+        ask: zephium_host::credentials::CredentialAsk,
+    ) -> Result<(), &'static str> {
+        let main = self
+            .main
+            .as_ref()
+            .ok_or("Passkeys need a browser window.")?;
+        window.credential(&main.borrow(), ask)
+    }
+
     pub fn new() -> Self {
         Self::default()
     }

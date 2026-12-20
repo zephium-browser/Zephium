@@ -1,0 +1,417 @@
+//! Portable themes select roles. They never supply paint, fonts or resources.
+use crate::tokens::Look;
+use gpui::Hsla;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+macro_rules! choices {
+    ($($kind:ident { $($item:ident),+ })+) => {$(
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+        #[serde(rename_all="lowercase")]
+        pub enum $kind { $($item),+ }
+        impl $kind {
+            pub const ALL: &'static [Self] = &[$(Self::$item),+];
+            pub fn label(self) -> &'static str {
+                match self { $(Self::$item => stringify!($item)),+ }
+            }
+        }
+    )+};
+}
+
+choices! {
+    Light { System, Light, Dark }
+    Accent { Blue, Moss, Rust, Ocean, Honey, Graphite }
+    Warmth { Cool, Neutral, Warm }
+    Contrast { Soft, Normal, High }
+    Material { Blurred, Solid }
+    Corners { Small, Medium, Round }
+    Density { Compact, Regular, Spacious }
+    Type { Small, Regular, Large }
+    Pattern { Dots, Grid, Plain }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recipe {
+    pub appearance: Light,
+    pub accent: Accent,
+    pub warmth: Warmth,
+    pub contrast: Contrast,
+    pub material: Material,
+    pub corners: Corners,
+    pub density: Density,
+    pub text: Type,
+    pub pattern: Pattern,
+}
+
+pub const ORIGINAL: Recipe = Recipe {
+    appearance: Light::System,
+    accent: Accent::Blue,
+    warmth: Warmth::Neutral,
+    contrast: Contrast::Normal,
+    material: Material::Blurred,
+    corners: Corners::Medium,
+    density: Density::Regular,
+    text: Type::Regular,
+    pattern: Pattern::Dots,
+};
+pub const THEMES: [(&str, Recipe); 6] = [
+    ("Slate", ORIGINAL),
+    (
+        "Paper",
+        Recipe {
+            appearance: Light::Light,
+            warmth: Warmth::Warm,
+            accent: Accent::Rust,
+            corners: Corners::Small,
+            material: Material::Solid,
+            pattern: Pattern::Plain,
+            text: Type::Large,
+            ..ORIGINAL
+        },
+    ),
+    (
+        "Tide",
+        Recipe {
+            appearance: Light::Dark,
+            warmth: Warmth::Cool,
+            accent: Accent::Ocean,
+            corners: Corners::Round,
+            pattern: Pattern::Grid,
+            density: Density::Spacious,
+            ..ORIGINAL
+        },
+    ),
+    (
+        "Lichen",
+        Recipe {
+            appearance: Light::Light,
+            accent: Accent::Moss,
+            contrast: Contrast::Soft,
+            warmth: Warmth::Cool,
+            corners: Corners::Round,
+            density: Density::Spacious,
+            ..ORIGINAL
+        },
+    ),
+    (
+        "Carbon",
+        Recipe {
+            appearance: Light::Dark,
+            accent: Accent::Graphite,
+            contrast: Contrast::High,
+            corners: Corners::Small,
+            material: Material::Solid,
+            density: Density::Compact,
+            pattern: Pattern::Plain,
+            ..ORIGINAL
+        },
+    ),
+    (
+        "Ember",
+        Recipe {
+            appearance: Light::Dark,
+            accent: Accent::Honey,
+            warmth: Warmth::Warm,
+            contrast: Contrast::Soft,
+            material: Material::Solid,
+            text: Type::Large,
+            ..ORIGINAL
+        },
+    ),
+];
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThemeFile {
+    pub name: String,
+    pub theme: Recipe,
+}
+
+pub const FILE_LIMIT: u64 = 2048;
+
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.trim() == name
+        && name.chars().count() <= 32
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+}
+
+impl ThemeFile {
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() > FILE_LIMIT as usize {
+            return None;
+        }
+        let source = std::str::from_utf8(bytes).ok()?;
+        // Only a flat name and one table of plain words. No comments,
+        // escaped payloads, array nesting or external references.
+        if source
+            .chars()
+            .any(|c| !(c.is_alphanumeric() || " _-=[]\"\r\n\t".contains(c)))
+        {
+            return None;
+        }
+        let file: Self = toml::from_str(source).ok()?;
+        valid_name(&file.name).then_some(file)
+    }
+    pub fn encode(&self) -> Option<String> {
+        valid_name(&self.name)
+            .then(|| toml::to_string(self).ok())
+            .flatten()
+    }
+}
+
+fn luminance(color: Hsla) -> f32 {
+    let c = color.to_rgb();
+    let linear = |v: f32| {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+}
+
+fn ratio(bg: Hsla, fg: Hsla) -> f32 {
+    let a = luminance(bg) + 0.05;
+    let b = luminance(bg.blend(fg)) + 0.05;
+    a.max(b) / a.min(b)
+}
+
+fn readable(mut ink: Hsla, dark: bool, ground: Hsla, minimum: f32) -> Hsla {
+    for _ in 0..50 {
+        if ratio(ground, ink) >= minimum {
+            break;
+        }
+        if ink.a < 1. {
+            ink.a = (ink.a + 0.025).min(1.);
+        } else {
+            ink.l = (ink.l + if dark { 0.025 } else { -0.025 }).clamp(0., 1.);
+        }
+    }
+    ink
+}
+
+impl Recipe {
+    pub(crate) fn apply(self, look: &mut Look, high: bool) {
+        let dark = look.is_dark();
+        let high = high || self.contrast == Contrast::High;
+        let soft = self.contrast == Contrast::Soft && !high;
+        if high || self.material == Material::Solid {
+            look.sidebar_cover = 1.;
+        }
+        let tone = |c: &mut Hsla| {
+            let (h, s) = match self.warmth {
+                Warmth::Neutral => (0., 0.),
+                Warmth::Warm => (0.085, 0.27),
+                Warmth::Cool => (0.57, 0.24),
+            };
+            let offset = if high {
+                -0.055
+            } else if soft {
+                0.055
+            } else {
+                0.
+            };
+            c.l = (c.l + if dark { offset } else { -offset }).clamp(0., 1.);
+            if s > 0. {
+                c.h = h;
+                c.s = s;
+                if !dark {
+                    c.l = c.l.min(0.97);
+                }
+            }
+        };
+        let t = &mut look.tone;
+        let f = &mut look.fill;
+        for c in [
+            &mut t.well,
+            &mut t.material,
+            &mut t.raised,
+            &mut t.overlay,
+            &mut f.rest,
+            &mut f.hover,
+            &mut f.pressed,
+            &mut f.on,
+            &mut f.slab,
+            &mut f.slab_hover,
+        ] {
+            tone(c);
+        }
+        let mut ground = t.well;
+        for bg in [
+            t.material,
+            t.raised,
+            t.overlay,
+            f.rest,
+            f.hover,
+            f.on,
+            t.raised.blend(f.slip),
+        ] {
+            if (luminance(bg) > luminance(ground)) == dark {
+                ground = bg;
+            }
+        }
+        let min = if high { 7. } else { 4.5 };
+        let check = |c| readable(c, dark, ground, min);
+        look.ink.primary = check(look.ink.primary);
+        look.ink.secondary = readable(look.ink.secondary, dark, ground, min + 1.);
+        look.ink.tertiary = check(look.ink.tertiary);
+        if high {
+            look.focus = look.ink.primary;
+            look.edge.level.base = 0.6;
+            look.edge.raised.base = 0.6;
+            look.edge.sunken.base = 0.6;
+        }
+        let accent = check(crate::tokens::accent_colour(self.accent, dark));
+        look.accent.text = accent;
+        look.accent.solid = accent;
+        look.accent.wash = accent.opacity(look.accent.wash.a);
+        look.marked = accent.opacity(0.22);
+        for tint in [
+            &mut look.status.good,
+            &mut look.status.wait,
+            &mut look.status.bad,
+        ] {
+            tint.text = check(tint.text);
+        }
+    }
+}
+
+/// Keep a snapshot so removing or changing a saved copy never alters another space.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Selection {
+    pub name: Option<String>,
+    pub recipe: Recipe,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Library {
+    pub default: Selection,
+    pub spaces: BTreeMap<String, Selection>,
+    pub saved: BTreeMap<String, Recipe>,
+}
+
+impl Library {
+    pub fn new(recipe: Recipe) -> Self {
+        Self {
+            default: Selection { name: None, recipe },
+            spaces: BTreeMap::new(),
+            saved: BTreeMap::new(),
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        if raw.len() > 65_536 {
+            return None;
+        }
+        let book: Self = toml::from_str(raw).ok()?;
+        (book.saved.len() <= 32
+            && book.saved.keys().all(|n| valid_name(n))
+            && book.spaces.len() <= 128
+            && book
+                .spaces
+                .values()
+                .chain([&book.default])
+                .all(|s| s.name.as_deref().is_none_or(valid_name)))
+        .then_some(book)
+    }
+
+    pub fn encode(&self) -> Option<String> {
+        toml::to_string(self).ok().filter(|s| s.len() <= 65_536)
+    }
+
+    pub fn current(&self, id: &str) -> &Selection {
+        self.spaces.get(id).unwrap_or(&self.default)
+    }
+    pub fn select(&mut self, id: &str, recipe: Recipe, name: Option<String>) {
+        *self.spaces.get_mut(id).unwrap_or(&mut self.default) = Selection { recipe, name };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tokens::Mode;
+    #[test]
+    fn files_are_small_closed_and_inert() {
+        let text = ThemeFile {
+            name: "My paper".into(),
+            theme: ORIGINAL,
+        }
+        .encode()
+        .unwrap();
+        assert_eq!(ThemeFile::parse(text.as_bytes()).unwrap().theme, ORIGINAL);
+        for bad in [
+            text.replace("blue", "unknown"),
+            text.replace("My paper", "https://example.org"),
+            text.replace("regular", "999"),
+            format!("{text}\nscript = \"run\""),
+            format!("{text}# link"),
+            " ".repeat(2049),
+        ] {
+            assert!(ThemeFile::parse(bad.as_bytes()).is_none());
+        }
+    }
+    #[test]
+    fn separate_spaces_keep_their_own_snapshot_after_removal_and_reopen() {
+        let mut book = Library::new(ORIGINAL);
+        let paper = THEMES[1].1;
+        book.saved.insert("Notebook".into(), paper);
+        book.spaces.insert("work".into(), book.default.clone());
+        book.select("work", paper, Some("Notebook".into()));
+        let mut next = Library::parse(&book.encode().unwrap()).unwrap();
+        assert_eq!(next.current("work").name.as_deref(), Some("Notebook"));
+        next.saved.clear();
+        assert_eq!(next.current("work").recipe, paper);
+        assert_eq!(next.current("home").recipe, ORIGINAL);
+        next.spaces.remove("work");
+        assert_eq!(next.current("work").recipe, ORIGINAL);
+    }
+    #[test]
+    fn text_survives_every_surface_and_extreme() {
+        for mode in [Mode::Dark, Mode::Light] {
+            for (_, recipe) in THEMES {
+                for &warmth in Warmth::ALL {
+                    for &contrast in Contrast::ALL {
+                        let mut l = Look::new(mode);
+                        Recipe {
+                            warmth,
+                            contrast,
+                            ..recipe
+                        }
+                        .apply(&mut l, false);
+                        for bg in [
+                            l.tone.well,
+                            l.tone.material,
+                            l.tone.raised,
+                            l.tone.overlay,
+                            l.fill.rest,
+                            l.fill.hover,
+                            l.fill.on,
+                        ] {
+                            for ink in [
+                                l.ink.primary,
+                                l.ink.secondary,
+                                l.ink.tertiary,
+                                l.accent.text,
+                                l.status.bad.text,
+                            ] {
+                                assert!(
+                                    ratio(bg, ink)
+                                        >= if contrast == Contrast::High { 7. } else { 4.5 },
+                                    "{mode:?} {recipe:?} {bg:?} {ink:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

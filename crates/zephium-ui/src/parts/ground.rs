@@ -30,7 +30,7 @@ pub fn window_buttons() -> Point<Pixels> {
 /// little; from the canvas on, the material is whole. `corner` rounds it
 /// where no system window does.
 pub fn material(
-    window: Size<Pixels>,
+    _window: Size<Pixels>,
     well: Bounds<Pixels>,
     corner: Pixels,
     look: &Look,
@@ -43,17 +43,23 @@ pub fn material(
         .top_0()
         .left_0()
         .size_full()
-        .child(layer().left_0().w(well.left()).rounded_l(corner).bg(clear))
+        .child(
+            layer()
+                .left_0()
+                .w(well.left())
+                .rounded_l(corner)
+                .bg(linear_gradient(
+                    90.,
+                    linear_color_stop(clear, 0.8),
+                    linear_color_stop(tone, 1.),
+                )),
+        )
         .child(
             layer()
                 .left(well.left())
                 .right_0()
                 .rounded_r(corner)
-                .bg(linear_gradient(
-                    90.,
-                    linear_color_stop(clear, 0.),
-                    linear_color_stop(tone, (size::sidebar() / window.width).min(1.)),
-                )),
+                .bg(tone),
         )
 }
 
@@ -62,7 +68,12 @@ pub fn corners(well: Bounds<Pixels>, look: &Look) -> impl IntoElement {
     let tone = look.tone.material;
     canvas(
         |_, _, _| (),
-        move |_, _, window, _| crate::material::round_off(well, radius::well(), tone, window),
+        move |_, _, window, cx| {
+            crate::material::round_off(well, radius::well(), tone, window);
+            if let Some(from) = crate::theme::transition(window, cx) {
+                window.paint_quad(fill(well, from).corner_radii(radius::well()));
+            }
+        },
     )
     .absolute()
     .inset_0()
@@ -91,6 +102,11 @@ pub fn paint_dots(
     window: &mut Window,
     cx: &App,
 ) {
+    use crate::recipe::Pattern;
+    let pattern = crate::tokens::recipe().pattern;
+    if pattern == Pattern::Plain {
+        return;
+    }
     let ink = cx.look().grid;
     let mut near = near.max(f32::EPSILON);
     let step = f32::from(size::grid());
@@ -107,7 +123,36 @@ pub fn paint_dots(
     let rim = point(line::dot(), line::dot());
     let mask = Bounds::from_corners(well.origin + rim, well.bottom_right());
     window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
-        window.paint_quad(fill(well, dots));
+        if pattern == Pattern::Dots {
+            window.paint_quad(fill(well, dots).corner_radii(radius::well()));
+            return;
+        }
+        let hair = gpui::px(1. / scale);
+        for vertical in [true, false] {
+            let (origin, span) = if vertical {
+                (pan.x, well.size.width)
+            } else {
+                (pan.y, well.size.height)
+            };
+            let mut off = f32::from(origin).rem_euclid(pitch * 2.);
+            if off >= pitch {
+                off -= pitch;
+            }
+            while off < f32::from(span) {
+                let x = gpui::px((off * scale).round() / scale);
+                let mut strip = well;
+                if vertical {
+                    strip.origin.x += x;
+                    strip.size.width = hair;
+                } else {
+                    strip.origin.y += x;
+                    strip.size.height = hair;
+                }
+                let odd = ((off - f32::from(origin)) / pitch).round() as i32 & 1 != 0;
+                window.paint_quad(fill(strip, ink.opacity(if odd { detail } else { 1. })));
+                off += pitch;
+            }
+        }
     });
 }
 

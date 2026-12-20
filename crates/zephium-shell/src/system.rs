@@ -143,6 +143,8 @@ mod mac {
                 )
             };
             Platform {
+                high_contrast: !workspace.is_null()
+                    && msg_send![workspace, accessibilityDisplayShouldIncreaseContrast],
                 reduce_motion,
                 reduce_transparency,
             }
@@ -154,8 +156,44 @@ mod mac {
 mod windows {
     use zephium_ui::Platform;
 
-    /// Not asked for on Windows yet.
+    #[repr(C)]
+    struct HighContrast {
+        size: u32,
+        flags: u32,
+        scheme: *mut u16,
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SystemParametersInfoW(
+            action: u32,
+            param: u32,
+            data: *mut std::ffi::c_void,
+            flags: u32,
+        ) -> i32;
+    }
     pub fn read() -> Platform {
-        Platform::default()
+        const GET_HIGH_CONTRAST: u32 = 0x0042;
+        const GET_CLIENT_AREA_ANIMATION: u32 = 0x1042;
+        let mut contrast = HighContrast {
+            size: size_of::<HighContrast>() as u32,
+            flags: 0,
+            scheme: std::ptr::null_mut(),
+        };
+        let mut animate = 1i32;
+        // SAFETY: both queries synchronously fill the indicated Win32 structures.
+        unsafe {
+            SystemParametersInfoW(
+                GET_HIGH_CONTRAST,
+                contrast.size,
+                (&raw mut contrast).cast(),
+                0,
+            );
+            SystemParametersInfoW(GET_CLIENT_AREA_ANIMATION, 0, (&raw mut animate).cast(), 0);
+        }
+        Platform {
+            high_contrast: contrast.flags & 1 != 0,
+            reduce_motion: animate == 0,
+            reduce_transparency: contrast.flags & 1 != 0,
+        }
     }
 }

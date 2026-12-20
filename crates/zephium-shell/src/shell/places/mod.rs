@@ -442,6 +442,7 @@ impl Shell {
             .inset_0()
             .occlude()
             .rounded(radius::well())
+            .overflow_hidden()
             .bg(look.tone.well)
             .pt(size::field_bar() + space::s32())
             .child(body)
