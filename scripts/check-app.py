@@ -276,6 +276,12 @@ def report(out, log, status, samples, windows):
                      "download refused", "tasks", "knowledge corrected", "knowledge forgotten", "search map",
                      "page place kept", "page stopped", "page reloaded",
                      "page place restored")
+    press = os.getenv("ZEPHIUM_CHECK_ONLY") == "press"
+    if press:
+        required_steps = ("clean quit", "journey complete", "confirm", "Discarded", "Kept",
+                          "prompt", "Skipped", "Cliffs", "link", "window", "grouped children",
+                          "two pages", "second page in use", "press in the second page",
+                          "a press moves the field")
     watch = os.getenv("ZEPHIUM_CHECK_ONLY") == "watch"
     if watch:
         required_steps = ("clean quit", "journey complete", "watch saved", "watch baseline", "watch changed", "watch seen")
@@ -304,7 +310,7 @@ def report(out, log, status, samples, windows):
         walked, broken = check_windows.verdict(windows)
         passes += walked
         failures += broken
-    if not (talk or voice or watch or morning) and (not {5, 60} <= set(samples) or elapsed == "missing"):
+    if not (talk or voice or watch or morning or press) and (not {5, 60} <= set(samples) or elapsed == "missing"):
         failures.append("missing measurements")
     if errors:
         failures.append(f"{len(errors)} diagnostics ({', '.join(sorted(set(errors)))})")

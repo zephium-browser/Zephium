@@ -388,13 +388,50 @@ impl<H: Capture> Check<'_, H> {
         else {
             return Ok(false);
         };
-        self.click(position)?;
+        self.click(position).await?;
         self.pause(60).await;
         self.shell
             .read_with(self.cx, |s, _| !s.asking.iter().any(|q| q.id == id))
     }
+    /// Replaying a mouse down bypasses the system's window activation, so
+    /// Windows gets it here. On a Mac someone may be working while the check
+    /// runs: it never takes the front there, and only looks where it needs it.
+    async fn before_press(&mut self) -> Result<()> {
+        #[cfg(windows)]
+        {
+            self.cx.update(|w, cx| {
+                cx.activate(true);
+                w.activate_window();
+            })?;
+            // GPUI queues activation on the foreground executor. Put one task
+            // behind it, without a timer, polling or a second activation.
+            self.cx.foreground_executor().spawn(async {}).await;
+            self.in_front()?;
+        }
+        Ok(())
+    }
+
+    fn in_front(&mut self) -> Result<()> {
+        if !windows::foreground(self.cx.window_handle(), self.cx)? {
+            record("another window is in front", false);
+            anyhow::bail!("another window is in front");
+        }
+        Ok(())
+    }
+
+    async fn send_press(&mut self, send: Press) -> Result<()> {
+        self.before_press().await?;
+        send()
+    }
+
+    async fn click_page(&mut self, page: CardId, url: &str, y: f64) -> Result<()> {
+        self.before_press().await?;
+        self.host()?.borrow().click(page, url, y)
+    }
+
     /// A press of the left button, as a person makes it.
-    fn click(&mut self, position: gpui::Point<gpui::Pixels>) -> Result<()> {
+    async fn click(&mut self, position: gpui::Point<gpui::Pixels>) -> Result<()> {
+        self.before_press().await?;
         self.cx.update(|w, cx| {
             let button = MouseButton::Left;
             w.dispatch_event(
@@ -570,7 +607,7 @@ impl<H: Capture> Check<'_, H> {
         }
         Ok(())
     }
-    async fn dialogs(&mut self, page: CardId) -> Result<()> {
+    async fn dialogs(&mut self, page: CardId, url: &str) -> Result<()> {
         for (name, y, no, yes) in [
             ("confirm", 344., "Discarded", "Kept"),
             ("prompt", 404., "Skipped", "Cliffs"),
@@ -581,7 +618,7 @@ impl<H: Capture> Check<'_, H> {
                 // dialog. The page stands still until then, so its picture
                 // from just before the click is what is on screen.
                 let before = self.held(None).await?.into_iter().find(|p| p.id == page);
-                self.host()?.borrow().click(page, &self.url, y)?;
+                self.click_page(page, url, y).await?;
                 let matches = |a: &ask::Asking| {
                     a.card == page
                         && match &a.question {
@@ -618,7 +655,7 @@ impl<H: Capture> Check<'_, H> {
         }
         Ok(())
     }
-    async fn browse(&mut self) -> Result<()> {
+    async fn browse(&mut self, press_only: bool) -> Result<()> {
         let url = self.url.clone();
         self.update(|s, w, cx| s.type_in_field(&url, w, cx))?;
         self.picture("02-field", None).await?;
@@ -708,8 +745,10 @@ impl<H: Capture> Check<'_, H> {
                 && !address.4
                 && address.6.is_some()
         ));
-        self.sheets(page).await?;
-        self.dialogs(page).await?;
+        if !press_only {
+            self.sheets(page).await?;
+        }
+        self.dialogs(page, &url).await?;
         for (path, y, title) in [
             ("link", 224., "Coastal journal"),
             ("window", 284., "Walking map"),
@@ -721,7 +760,10 @@ impl<H: Capture> Check<'_, H> {
                 ensure!(self.open(page).await?);
             }
             self.pause(300).await;
-            self.host()?.borrow().click(page, &url, y)?;
+            // A page may open another one only from the window in front.
+            #[cfg(target_os = "macos")]
+            self.in_front()?;
+            self.click_page(page, &url, y).await?;
             let child_url = format!("{url}{path}");
             self.wait(path, |s| {
                 s.cards().iter().any(|c| {
@@ -987,6 +1029,12 @@ pub async fn run<H: Capture>(
         println!("PASS journey complete");
         return Ok(());
     }
+    if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("press") {
+        check.browse(true).await?;
+        check.walk_front(true).await?;
+        println!("PASS journey complete");
+        return Ok(());
+    }
     // Only the page in front, for work on it.
     if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| only == "front") {
         if check.front().await.is_err() {
@@ -1016,7 +1064,7 @@ pub async fn run<H: Capture>(
     {
         let part = match only {
             "morning" => check.morning().await,
-            "browse" => check.browse().await,
+            "browse" => check.browse(false).await,
             "agent" => check.agent(port, today).await,
             _ => check.workflow().await,
         };
@@ -1030,7 +1078,7 @@ pub async fn run<H: Capture>(
     if check.needs_you().await.is_err() {
         record("needs you interrupted", false);
     }
-    if check.browse().await.is_err() {
+    if check.browse(false).await.is_err() {
         record("browsing interrupted", false);
     }
     if check.front().await.is_err() {

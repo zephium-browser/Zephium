@@ -134,7 +134,7 @@ impl<H: Capture> Check<'_, H> {
         })
         .await?;
         self.scroll_at(id, 500).await?;
-        self.click(at)?;
+        self.click(at).await?;
         self.talk_step("passage clicked", "click matched the passage", |s| {
             s.front.tools.passage == Some(PassageResult::Scrolled)
         })
@@ -377,7 +377,7 @@ impl<H: Capture> Check<'_, H> {
         let at = self
             .update(|s, _, _| s.front.talk.as_ref()?.keep.get())?
             .context("keep button")?;
-        self.click(at)?;
+        self.click(at).await?;
         self.talk_step("note on canvas", "Kept beside the same page", |s| {
             s.place == Place::Open(id)
                 && s.front.talk.is_some()
@@ -401,7 +401,7 @@ impl<H: Capture> Check<'_, H> {
         let kept = self
             .update(|s, _, _| s.front.talk.as_ref()?.keep.get())?
             .context("Kept link")?;
-        self.click(kept)?;
+        self.click(kept).await?;
         self.talk_step("kept opens note", "Notes open from Kept", |s| {
             s.places.open == Some(places::Panel::Notes)
         })
