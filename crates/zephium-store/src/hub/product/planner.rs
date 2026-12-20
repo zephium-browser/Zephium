@@ -49,6 +49,8 @@ pub(super) fn projects(db: &Connection, space: SpaceId) -> Result<Vec<TaskProjec
 // The only SQL fragments below are fixed by the list enum.
 fn parts(list: TaskList) -> (&'static str, &'static str, &'static str) {
     match list {
+        TaskList::Board => ("task_owner='you' AND task_run IS NULL AND status IN ('inbox','ready','running','waiting','done')","sort_key","id"),
+        TaskList::Trash => ("status='cancelled' AND task_run IS NULL","task_changed DESC","id"),
         TaskList::Today => (
             "completed=0 AND day_due IS NOT NULL AND day_due<=?2",
             "today_order",
@@ -74,15 +76,17 @@ fn parts(list: TaskList) -> (&'static str, &'static str, &'static str) {
     }
 }
 
-fn index(list: TaskList) -> &'static str {
-    match list {
+fn index(list: TaskList) -> String {
+    let index = match list {
+        TaskList::Board | TaskList::Trash => return String::new(),
         TaskList::Today => "planner_today",
         TaskList::Upcoming => "planner_upcoming",
         TaskList::Anytime => "planner_any",
         TaskList::Someday => "planner_some",
         TaskList::Done => "planner_done",
         TaskList::Project(_) => "planner_project",
-    }
+    };
+    format!("INDEXED BY {index}")
 }
 
 fn key(list: TaskList, today: Date) -> String {
@@ -106,7 +110,7 @@ pub(super) fn list(
     let index = index(list);
     let mut query=db.prepare_cached(&format!("SELECT id,title,due_date,due_time,task_deadline,task_priority,task_duration,labels,heading,status,task_steps_done,task_steps,task_owner,task_run,
     (SELECT state FROM runs WHERE runs.id=user_resources.task_run),task_context->>'$.workspace',task_project
-    FROM user_resources INDEXED BY {index} WHERE {LIVE} AND {AREA} AND {membership}
+    FROM user_resources {index} WHERE {LIVE} AND {AREA} AND {membership}
     AND NOT EXISTS (SELECT 1 FROM watches WHERE watches.id=user_resources.id
                     AND ordinal=0 AND json_type(body,'$.plan')='object')
     AND (?3='' OR instr(lower(title),lower(?3)) OR instr(lower(labels),lower(?3)))
@@ -401,7 +405,10 @@ impl Edit<'_> {
                     let mut bytes = 0;
                     for id in ids {
                         let t = detail(db, space, id)?;
-                        require(t.state != TaskState::Cancelled)?;
+                        require(
+                            (t.state == TaskState::Cancelled)
+                                == matches!(change, TaskChange::Restore),
+                        )?;
                         bytes += json(&t)?.len();
                         limit(bytes <= 4 * 1024 * 1024)?;
                         let mut next = t.clone();
@@ -414,6 +421,23 @@ impl Edit<'_> {
                             TaskChange::Reopen => {
                                 require(next.state == TaskState::Done)?;
                                 next.state = TaskState::Ready
+                            }
+                            TaskChange::Restore => {
+                                require(db.prepare_cached("SELECT 1 FROM user_resources WHERE id=?1 AND task_run IS NULL")?.exists([id.to_string()])?)?;
+                                next.state = TaskState::Ready;
+                            }
+                            TaskChange::MoveTo(state) => {
+                                require(next.context.owner==Owner::Person
+                                    && matches!(state,TaskState::Ready|TaskState::Running|TaskState::Waiting|TaskState::Done)
+                                    && !matches!(next.state,TaskState::NeedsYou)
+                                    && db.prepare_cached("SELECT 1 FROM user_resources WHERE id=?1 AND task_run IS NULL AND task_owner='you'")?
+                                        .exists([id.to_string()])?
+                                )?;
+                                if *state == TaskState::Done && !next.state.closed() {
+                                    next.complete(self.today)
+                                } else {
+                                    next.state = *state
+                                }
                             }
                             TaskChange::Remove => next.state = TaskState::Cancelled,
                             TaskChange::Schedule(date, time) => {
@@ -527,9 +551,10 @@ impl Edit<'_> {
         before: Option<ResourceId>,
         after: bool,
     ) -> Result<Previous> {
+        require(!matches!(list, TaskList::Board | TaskList::Trash))?;
         let (membership, rank, secondary) = parts(list);
         let index = index(list);
-        let mut query=self.db.prepare_cached(&format!("SELECT id,{rank} FROM user_resources INDEXED BY {index} WHERE {LIVE} AND {AREA} AND {membership} AND ?2 IS NOT NULL ORDER BY {rank},{secondary},id LIMIT 100001"))?;
+        let mut query=self.db.prepare_cached(&format!("SELECT id,{rank} FROM user_resources {index} WHERE {LIVE} AND {AREA} AND {membership} AND ?2 IS NOT NULL ORDER BY {rank},{secondary},id LIMIT 100001"))?;
         let rows = query
             .query_map(
                 params![self.scope.space.to_string(), key(list, self.today)],

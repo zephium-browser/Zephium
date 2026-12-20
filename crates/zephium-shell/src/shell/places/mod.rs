@@ -206,6 +206,8 @@ struct Position {
 
 #[derive(Default)]
 pub struct PlacesState {
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(super) control: crate::shell::check::Target,
     scope: Option<zephium_core::product::Scope>,
     trail: Vec<Panel>,
     positions: HashMap<Panel, Position>,
@@ -357,6 +359,7 @@ impl Shell {
         }
         let scope = self.store.scope().0;
         let places = &mut self.places;
+        places.books.watching = None;
         let returning = places.move_to(panel, scope, cx);
         if panel == Some(Panel::Notes) {
             places.books.reopen(returning);

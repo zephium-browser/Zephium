@@ -22,6 +22,8 @@ pub(super) struct Tick {
 #[derive(Default)]
 pub(super) struct Planner {
     calendar: Option<calendar::Calendar>,
+    board_scroll: gpui::ScrollHandle,
+    lanes: [gpui::ScrollHandle; 4],
     // The calendar and the list have different Return actions.
     other_line: Option<super::Line>,
     before_command: Option<super::Line>,
@@ -129,6 +131,20 @@ impl Planner {
         } else {
             vec![id]
         }
+    }
+    fn reveal_board(&self, id: ResourceId) {
+        let Some(row) = self.rows().iter().find(|r| r.id == id) else {
+            return;
+        };
+        let col = draw::column_for(row.state);
+        let at = self
+            .rows()
+            .iter()
+            .take_while(|r| r.id != id)
+            .filter(|r| draw::column_for(r.state) == col)
+            .count();
+        self.board_scroll.scroll_to_item(col);
+        self.lanes[col].scroll_to_item(at + 1);
     }
     fn scroll(&mut self) -> ListState {
         let n = self.rows().len();
@@ -396,6 +412,11 @@ impl Shell {
             }
         }
         plan.page = Some(page);
+        if list == List::Board
+            && let Some(id) = self.places.cursor
+        {
+            plan.reveal_board(id)
+        }
         cx.notify();
     }
 
@@ -687,7 +708,7 @@ impl Shell {
                                 List::Someday => t.plan.someday,
                                 List::Anytime => !t.plan.someday && day.is_none(),
                                 List::Project(id) => t.project == Some(id),
-                                List::Done => false,
+                                List::Done | List::Board | List::Trash => false,
                             }
                         })
                     })
@@ -1034,11 +1055,37 @@ impl Shell {
             plan.anchor = Some(id);
         }
         self.places.cursor = Some(id);
-        plan.scroll().scroll_to_reveal_item(next);
+        if plan.list == List::Board {
+            plan.reveal_board(id)
+        } else {
+            plan.scroll().scroll_to_reveal_item(next);
+        }
         cx.notify();
         true
     }
 
+    fn reorder_task(&mut self, up: bool, cx: &mut Context<Self>) {
+        let plan = &self.places.planner;
+        let rows = plan.rows();
+        let Some(i) = rows.iter().position(|r| Some(r.id) == self.places.cursor) else {
+            return;
+        };
+        let Some(first) = i.checked_sub(usize::from(up)) else {
+            return;
+        };
+        let Some(next) = rows.get(first + 1) else {
+            return;
+        };
+        // Moving the lower row before its neighbour also works for the last
+        // pair on a page, without jumping over the unseen remainder.
+        self.commit_plan(
+            Edit::Change(
+                vec![next.id],
+                Change::Before(plan.list, Some(rows[first].id)),
+            ),
+            cx,
+        );
+    }
     fn plan_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self
             .places
@@ -1049,7 +1096,41 @@ impl Shell {
             return;
         }
         let k = &e.keystroke;
-        if k.modifiers.platform || k.modifiers.control || k.modifiers.alt {
+        let plan = &self.places.planner;
+        let key = k.key.as_str();
+        if k.modifiers.secondary(cx)
+            && k.modifiers.alt
+            && matches!(key, "up" | "down")
+            && !matches!(plan.list, List::Board | List::Trash)
+        {
+            self.reorder_task(key == "up", cx);
+        } else if k.modifiers.platform || k.modifiers.control || k.modifiers.alt {
+            return;
+        } else if plan.list == List::Board && matches!(key, "left" | "right") {
+            let Some(row) = plan
+                .rows()
+                .iter()
+                .find(|r| Some(r.id) == self.places.cursor)
+            else {
+                return;
+            };
+            let i = draw::column_for(row.state);
+            let next = if key == "left" {
+                i.saturating_sub(1)
+            } else {
+                (i + 1).min(3)
+            };
+            if i != next {
+                self.commit_plan(
+                    Edit::Change(vec![row.id], Change::MoveTo(draw::STATES[next].0)),
+                    cx,
+                );
+            }
+        } else if plan.list == List::Trash && key == "enter" {
+            if let Some(id) = self.places.cursor {
+                self.commit_plan(Edit::Change(vec![id], Change::Restore), cx)
+            }
+        } else if plan.list == List::Trash && !matches!(key, "up" | "down") {
             return;
         } else if matches!(k.key.as_str(), "up" | "down") {
             if !self.plan_move(if k.key == "up" { -1 } else { 1 }, k.modifiers.shift, cx) {
@@ -1183,6 +1264,9 @@ impl Shell {
     fn run_command(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let plan = &mut self.places.planner;
         plan.menu = false;
+        if matches!(key, "raise" | "lower") {
+            return self.reorder_task(key == "raise", cx);
+        }
         if matches!(key, "up" | "down" | "extend") {
             self.plan_move(if key == "up" { -1 } else { 1 }, key == "extend", cx);
             return;
@@ -1195,7 +1279,7 @@ impl Shell {
             return self.undo_task(cx);
         }
         if key == "n" {
-            plan.after = self.places.cursor;
+            plan.after = self.places.cursor.filter(|_| plan.list != List::Board);
             self.finish_command(cx);
             return self.focus_line(window, cx);
         }
@@ -1217,7 +1301,10 @@ impl Shell {
             "enter" | "i" => return self.unfold(id, key == "i", window, cx),
             "g" => return self.start_focus(25, Some(id), cx),
             "e" => {
-                let done = plan.list == List::Done;
+                let done = plan
+                    .rows()
+                    .iter()
+                    .any(|r| r.id == id && r.state == p::TaskState::Done);
                 return self.tick_task(id, done, cx);
             }
             "a" => {
@@ -1262,6 +1349,8 @@ const COMMANDS: &[(&str, &str)] = &[
     ("up", "Previous task"),
     ("down", "Next task"),
     ("extend", "Extend selection"),
+    ("raise", "Move up"),
+    ("lower", "Move down"),
     ("enter", "Open"),
     ("i", "Edit steps"),
     ("a", "Give to agent"),
@@ -1337,6 +1426,18 @@ impl Shell {
                 }
             },
         );
+    }
+}
+
+impl super::PlacesState {
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) fn first_pair(&self) -> Option<[ResourceId; 2]> {
+        let rows = self.planner.rows();
+        (self.planner.list == List::Today && rows.len() >= 2).then(|| [rows[0].id, rows[1].id])
+    }
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) fn board_ready(&self) -> bool {
+        self.planner.list == List::Board && !self.planner.rows().is_empty()
     }
 }
 

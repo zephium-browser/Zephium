@@ -498,6 +498,19 @@ fn wiki_links_resolve_and_report_backlinks() {
         2,
         "# Ideas\n\nSee [[Summer plans]] and [[Nowhere]].",
     );
+    let direct = create(&mut library, 3, &format!("[Project](note:{})", ideas.id));
+    let NoteResponse::Page { items, .. } = library
+        .call(
+            NoteCall::Backlinks {
+                id: ideas.id.clone(),
+            },
+            NOW,
+        )
+        .0
+    else {
+        panic!()
+    };
+    assert_eq!(items[0].id, direct.id);
     match library
         .call(
             NoteCall::Resolve {

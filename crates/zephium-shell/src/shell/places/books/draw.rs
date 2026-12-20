@@ -36,6 +36,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = cx.look();
+        if self.places.books.watching.is_none() {
+            self.watch_notes(w, cx)
+        }
         if !self.places.books.loaded {
             let b = &self.places.books;
             if b.opening.is_none()
@@ -120,6 +123,33 @@ impl Shell {
             let resource = ResourceId::parse(&d.summary.id);
             let menu =
                 Menu::new("note-actions", size::menu_wide().min(width - margin * 2.)).group(vec![
+                    MenuItem::new("mentions", "Where mentioned").on_press(act(
+                        cx,
+                        move |s, w, cx| {
+                            let b = &mut s.places.books;
+                            b.mentions = b.doc.as_ref().map(|d| d.summary.id.clone());
+                            b.trash = false;
+                            b.menu = narrow;
+                            s.list_notes(false, w, cx);
+                            cx.notify()
+                        },
+                    )),
+                    MenuItem::new("locate", "Show in folder")
+                        .on_press(act(cx, |s, _, cx| s.locate_note(cx))),
+                    MenuItem::new("trash-note", "Move to Trash").on_press(act(cx, |s, w, cx| {
+                        let b = &s.places.books;
+                        if let Some(d) = b.doc.as_ref().filter(|d| !d.dirty && b.saving.is_none()) {
+                            s.book_action(
+                                Book::Call(Call::Trash {
+                                    id: d.summary.id.clone(),
+                                }),
+                                w,
+                                cx,
+                            )
+                        } else {
+                            s.notice("Save your changes first", cx)
+                        }
+                    })),
                     MenuItem::new("put", "Pin to canvas")
                         .sign(Sign::Canvas)
                         .on_press(act(cx, move |s, w, cx| {
@@ -188,26 +218,72 @@ impl Shell {
                     ),
             )
         }
-        if let Some(message) = b.error {
+        if let Some(other) = &b.conflict {
             main = main.child(
-                div().step(text::small()).child(message).child(
-                    button(
-                        "retry-notes",
-                        if message.starts_with("This note") {
-                            "Save a copy"
-                        } else {
-                            "Try again"
-                        },
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::s4())
+                    .child("This note changed elsewhere.")
+                    .child(div().step(text::small()).one_line().child(format!(
+                        "On disk · {} · {}",
+                        other.summary.title, other.summary.preview
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .child(button("mine", "Keep mine").on_press(act(cx, |s, _, cx| {
+                                let b = &mut s.places.books;
+                                if let (Some(d), Some(other)) = (&mut b.doc, b.conflict.take()) {
+                                    d.summary = other.summary;
+                                    b.error = None;
+                                    s.save_note(cx)
+                                }
+                            })))
+                            .child(button("disk", "Use disk version").on_press(act(
+                                cx,
+                                |s, _, cx| {
+                                    let b = &mut s.places.books;
+                                    if let Some(other) = b.conflict.take() {
+                                        b.doc = Some(Document::new(other));
+                                        b.error = None;
+                                        cx.notify()
+                                    }
+                                },
+                            )))
+                            .child(button("both", "Keep both").on_press(act(cx, |s, _, cx| {
+                                let b = &mut s.places.books;
+                                b.conflict = None;
+                                b.copy = true;
+                                b.error = None;
+                                s.save_note(cx)
+                            }))),
+                    ),
+            );
+        } else if let Some(message) = b.error {
+            main = main.child(
+                div()
+                    .step(text::small())
+                    .child(message)
+                    .child(
+                        button("retry-notes", "Try again").on_press(act(cx, |s, w, cx| {
+                            if s.places.books.doc.as_ref().is_some_and(|d| d.dirty) {
+                                s.save_note(cx)
+                            } else {
+                                s.places.books.error = None;
+                                s.list_notes(false, w, cx)
+                            }
+                        })),
                     )
-                    .on_press(act(cx, |s, w, cx| {
-                        if s.places.books.doc.as_ref().is_some_and(|d| d.dirty) {
-                            s.save_note(cx)
-                        } else {
-                            s.places.books.error = None;
-                            s.list_notes(false, w, cx)
-                        }
-                    })),
-                ),
+                    .when(b.doc.as_ref().is_some_and(|d| d.dirty) && !b.copy, |el| {
+                        el.child(button("save-copy", "Save a copy").on_press(act(
+                            cx,
+                            |s, _, cx| {
+                                s.places.books.copy = true;
+                                s.save_note(cx);
+                            },
+                        )))
+                    }),
             )
         }
         if let Some(d) = &b.doc {
@@ -225,7 +301,15 @@ impl Shell {
             .size_full();
             main = main.child(div().flex_1().min_h_0().child(list));
         } else if b.error.is_none() {
-            main = main.child(place::Empty::new("Loading notes…", ""))
+            main = main.child(if b.opening.is_some() || b.listing.is_some() {
+                place::Empty::new("Loading notes…", "")
+            } else {
+                place::Empty::new("No note open", "").action(
+                    button("start-note", "New note").on_press(act(cx, |s, w, cx| {
+                        s.read_note(command(String::new()), w, cx)
+                    })),
+                )
+            })
         }
         let mut panel = div()
             .flex()
@@ -253,13 +337,40 @@ impl Shell {
                 .flex_none()
                 .child(
                     place::toolbar()
-                        .child(place::title().flex_1().child("Notes"))
+                        .child(place::title().flex_1().child(if b.trash {
+                            "Trash"
+                        } else if b.mentions.is_some() {
+                            "Mentions"
+                        } else {
+                            "Notes"
+                        }))
                         .child(
-                            icon("new-note", Sign::Add, "New note")
-                                .on_press(act(cx, |s, w, cx| {
-                                    s.read_note(command(String::new()), w, cx)
-                                })),
+                            button(
+                                "trash",
+                                if b.trash || b.mentions.is_some() {
+                                    "All notes"
+                                } else {
+                                    "Trash"
+                                },
+                            )
+                            .on_press(act(cx, |s, w, cx| {
+                                let b = &mut s.places.books;
+                                b.trash = !b.trash && b.mentions.is_none();
+                                b.mentions = None;
+                                b.items.clear();
+                                s.list_notes(false, w, cx);
+                                cx.notify()
+                            })),
                         )
+                        .child(icon("new-note", Sign::Add, "New note").on_press(act(
+                            cx,
+                            |s, w, cx| {
+                                s.places.books.trash = false;
+                                s.places.books.mentions = None;
+                                s.places.books.loaded = false;
+                                s.read_note(command(String::new()), w, cx)
+                            },
+                        )))
                         .when(narrow, |el| {
                             el.child(icon("back", Sign::Close, "Close").on_press(act(
                                 cx,
@@ -270,7 +381,7 @@ impl Shell {
                             )))
                         }),
                 );
-            if !folder {
+            if !folder && b.mentions.is_none() {
                 rail = rail.child(SearchField::field(
                     &query,
                     "Search notes",
@@ -293,6 +404,13 @@ impl Shell {
                 .min_h_0()
                 .flex_1();
             let today = self.today();
+            if b.listing.is_none() && b.items.is_empty() && (b.trash || b.mentions.is_some()) {
+                rows = rows.child(if b.trash {
+                    "Trash is empty"
+                } else {
+                    "No other notes mention this note."
+                });
+            }
             for (i, n) in b.items.iter().enumerate() {
                 let id = n.id.clone();
                 let date = n
@@ -303,6 +421,17 @@ impl Shell {
                     .and_then(|t| local_date(&t.to_zoned(jiff::tz::TimeZone::system())))
                     .map(|date| say_day(date, today))
                     .unwrap_or_default();
+                if n.trashed {
+                    rows = rows.child(
+                        ListRow::new(("restore", i), n.title.clone())
+                            .detail("Restore note")
+                            .stacked()
+                            .on_press(act(cx, move |s, w, cx| {
+                                s.book_action(Book::Call(Call::Restore { id: id.clone() }), w, cx)
+                            })),
+                    );
+                    continue;
+                }
                 let selected = b.doc.as_ref().is_some_and(|d| d.summary.id == id);
                 rows = rows.child(
                     ListRow::new(("note-index", i), n.title.clone())
@@ -403,12 +532,18 @@ impl Shell {
         if row >= d.body.lines_len() {
             return div().into_any_element();
         }
-        let source = d.body.slice_line(row).to_string();
-        if let Some((_, data)) = source
-            .strip_prefix("![")
-            .and_then(|s| s.strip_suffix(')'))
-            .and_then(|s| s.split_once("](data:image/"))
-            .and_then(|(_, s)| s.split_once(";base64,"))
+        let source = d
+            .prose
+            .get(&row)
+            .map(|p| p.source.clone())
+            .unwrap_or_else(|| gpui::SharedString::from(d.body.slice_line(row).to_string()));
+        let code = d.in_code(row) || source.starts_with("```");
+        if !code
+            && let Some((_, data)) = source
+                .strip_prefix("![")
+                .and_then(|s| s.strip_suffix(')'))
+                .and_then(|s| s.split_once("](data:image/"))
+                .and_then(|(_, s)| s.split_once(";base64,"))
         {
             let mut slot = div().w_full().h(size::menu_wide());
             if let Some(pic) = d.images.get(&row) {
@@ -456,7 +591,11 @@ impl Shell {
             }
             return slot.into_any_element();
         }
-        let step = super::super::super::note::note_step(&source);
+        let step = if code {
+            text::reading()
+        } else {
+            super::super::super::note::note_step(&source)
+        };
         let active = d.row == row && d.input.is_some();
         let short = !active && (source.is_empty() || source == "---");
         let mut line = div()
@@ -472,6 +611,23 @@ impl Shell {
                 el.pt(space::s8()).pb(space::s4())
             })
             .when(source.starts_with("# "), |el| el.pb(space::s8()));
+        if code {
+            line = line
+                .bg(look.fill.quiet)
+                .px(space::s8())
+                .font_family(zephium_ui::look::text::mono());
+            if !active {
+                return line
+                    .child(if source.starts_with("```") {
+                        String::new()
+                    } else {
+                        source.to_string()
+                    })
+                    .cursor_text()
+                    .on_click(cx.listener(move |s, _, w, cx| s.paragraph(row, usize::MAX, w, cx)))
+                    .into_any_element();
+            }
+        }
         if d.row == row
             && let Some((field, _)) = &d.input
         {
@@ -497,6 +653,7 @@ impl Shell {
                 for (id, name, left, right) in [
                     ("strong", "Bold", "**", "**"),
                     ("em", "Italic", "*", "*"),
+                    ("strike", "Strike", "~~", "~~"),
                     ("code", "Code", "`", "`"),
                     ("link", "Link", "[", "](https://)"),
                 ] {
@@ -554,6 +711,7 @@ impl Shell {
             // report its local replay as a new document edit.
             line = line
                 .capture_action(cx.listener(|s, _: &inline::Undo, w, cx| s.undo_paragraph(w, cx)))
+                .capture_action(cx.listener(|s, _: &inline::Redo, w, cx| s.redo_paragraph(w, cx)))
                 .capture_key_down(cx.listener(Self::paragraph_key));
             if d.growing && step.size > text::reading().size && !self.reduce() {
                 line = line.child(div().with_animation(
@@ -571,24 +729,57 @@ impl Shell {
                 line = line.child(editor(step))
             }
             let typed = input.value();
-            if let Some(prefix) = typed.get(..input.cursor())
-                && (prefix == "/" || prefix.ends_with('@'))
+            if !code
+                && let Some(prefix) = typed.get(..input.cursor())
+                && (commands::slash(&typed, input.cursor()).is_some() || prefix.ends_with('@'))
             {
                 let mut choices = div()
                     .id("pieces")
+                    .track_scroll(&d.choices)
                     .max_h(size::menu_wide())
                     .overflow_y_scroll();
-                for (i, (name, mark)) in self.pieces(prefix.ends_with('@')).into_iter().enumerate()
-                {
+                let reference = prefix.ends_with('@');
+                let items = if reference {
+                    self.pieces()
+                } else {
+                    commands::matching(&prefix[1..])
+                        .into_iter()
+                        .map(|(a, b)| (a.into(), b.into()))
+                        .collect()
+                };
+                if !reference && !items.is_empty() {
+                    line = line
+                        .capture_action(cx.listener(|s, _: &inline::Enter, w, cx| {
+                            s.slash_key("enter", w, cx);
+                        }))
+                        .capture_action(cx.listener(|s, _: &inline::Indent, w, cx| {
+                            s.slash_key("tab", w, cx);
+                        }))
+                        .capture_action(cx.listener(|s, _: &inline::MoveUp, w, cx| {
+                            s.slash_key("up", w, cx);
+                        }))
+                        .capture_action(cx.listener(|s, _: &inline::MoveDown, w, cx| {
+                            s.slash_key("down", w, cx);
+                        }));
+                }
+                let choice = d.choice % items.len().max(1);
+                for (i, (name, mark)) in items.into_iter().enumerate() {
                     choices = choices.child(
                         div()
                             .id(("piece", i))
+                            .when(!reference && i == choice, |el| el.bg(look.fill.quiet_on))
                             .cursor_pointer()
                             .step(text::body())
                             .p(space::s6())
                             .hover(|el| el.bg(look.fill.quiet))
                             .child(name)
-                            .on_click(cx.listener(move |s, _, w, cx| s.insert_piece(&mark, w, cx))),
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                if reference {
+                                    s.insert_piece(&mark, w, cx)
+                                } else {
+                                    s.apply_block(&mark, true, w, cx)
+                                }
+                            })),
                     );
                 }
                 line = line.child(choices)
@@ -597,7 +788,10 @@ impl Shell {
         }
         let check = source.starts_with("- [ ] ") || source.starts_with("- [x] ");
         let quote = source.starts_with("> ");
-        let body = if check {
+        let number = commands::number(&source);
+        let body = if let Some(prefix) = number {
+            &source[prefix.len()..]
+        } else if check {
             &source[6..]
         } else {
             source
@@ -613,6 +807,18 @@ impl Shell {
                     .border_color(look.ink.faint),
             )
         } else if !source.is_empty() {
+            let prose = |el: gpui::Stateful<gpui::Div>, styled: gpui::StyledText| {
+                el.child(styled)
+                    .cursor_text()
+                    .on_click(cx.listener(move |s, _, w, cx| s.paragraph(row, usize::MAX, w, cx)))
+                    .into_any_element()
+            };
+            if let Some(saved) = d.prose.get(&row) {
+                return prose(
+                    line,
+                    gpui::StyledText::new(saved.plain.clone()).with_highlights(saved.spans.clone()),
+                );
+            }
             let mut plain = String::new();
             let mut spans = vec![];
             let mut links = vec![];
@@ -632,6 +838,10 @@ impl Shell {
                 plain.push_str(&run.text);
                 let range = start..plain.len();
                 let mut style = gpui::HighlightStyle {
+                    strikethrough: run.strike.then_some(gpui::StrikethroughStyle {
+                        thickness: zephium_ui::tokens::line::edge(),
+                        color: None,
+                    }),
                     font_weight: run.bold.then_some(FontWeight::BOLD),
                     font_style: run.italic.then_some(gpui::FontStyle::Italic),
                     background_color: run.code.then_some(look.fill.quiet),
@@ -663,14 +873,31 @@ impl Shell {
                     spans.push((range, style));
                 }
             }
-            let styled = gpui::StyledText::new(plain).with_highlights(spans);
-            if links.is_empty() && !check && !quote && !source.starts_with("- ") {
-                return line
-                    .child(styled)
-                    .cursor_text()
-                    .on_click(cx.listener(move |s, _, w, cx| s.paragraph(row, usize::MAX, w, cx)))
-                    .into_any_element();
+            let plain = gpui::SharedString::from(plain);
+            if links.is_empty() && number.is_none() && !check && !quote && !source.starts_with("- ")
+            {
+                if source.len() <= 2048
+                    && spans.len() <= 16
+                    && spans
+                        .iter()
+                        .all(|(_, style)| style.background_color.is_none())
+                    && let Some(d) = &mut self.places.books.doc
+                {
+                    if d.prose.len() >= 64 {
+                        d.prose.retain(|i, _| i.abs_diff(row) < 32);
+                    }
+                    d.prose.insert(
+                        row,
+                        Prose {
+                            source: source.clone(),
+                            plain: plain.clone(),
+                            spans: spans.clone(),
+                        },
+                    );
+                }
+                return prose(line, gpui::StyledText::new(plain).with_highlights(spans));
             }
+            let styled = gpui::StyledText::new(plain).with_highlights(spans);
             let weak = cx.weak_entity();
             let text = gpui::InteractiveText::new(("words", row), styled).on_click(
                 ranges,
@@ -743,6 +970,8 @@ impl Shell {
                         .items_center()
                         .child(mark),
                 );
+            } else if let Some(n) = number {
+                words = words.child(n.trim_end().to_owned())
             } else if source.starts_with("- ") {
                 words = words.child("•")
             }

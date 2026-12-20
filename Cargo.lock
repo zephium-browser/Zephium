@@ -10392,6 +10392,7 @@ dependencies = [
  "futures-util",
  "jiff 0.2.39",
  "libc",
+ "notify 8.2.2",
  "pulldown-cmark",
  "serde",
  "serde_json",

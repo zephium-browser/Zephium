@@ -4,6 +4,7 @@ use gpui::{
     div, AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels,
     StatefulInteractiveElement, Styled,
 };
+use zephium_core::preferences::{Preference as P, PreferenceValue as V};
 use zephium_ui::{
     parts::{
         inline, place, Body, Button, ButtonKind, ButtonSize, Lead, Menu, MenuButton, MenuItem,
@@ -61,6 +62,65 @@ impl Shell {
             .max_w(size::menu_wide() * 4.)
             .gap(space::s24())
             .child(heading);
+        let start = if week {
+            (self.today().weekday() + 7 - super::super::week_start()) % 7
+        } else {
+            0
+        };
+        let date = self
+            .today()
+            .add_days(-i32::from(start) - h.previous * if week { 7 } else { 1 })
+            .unwrap_or(self.today());
+        let label = super::super::words::say_whole_day(date);
+        let mut nav = row()
+            .flex_wrap()
+            .child({
+                let button = Button::icon("earlier", Sign::Back, "Earlier")
+                    .kind(ButtonKind::Bare)
+                    .on_press(act(cx, move |s, _, cx| {
+                        s.places.hours.previous = (s.places.hours.previous + 1).min(3650);
+                        s.period(week, cx)
+                    }));
+                #[cfg(all(debug_assertions, feature = "check-app"))]
+                let button = crate::shell::check::locate(button, self.places.control.clone());
+                button
+            })
+            .child(div().step(text::label()).child(if week {
+                format!("Week of {label}")
+            } else {
+                label
+            }));
+        if h.previous > 0 {
+            nav = nav
+                .child(
+                    Button::icon("later", Sign::Forward, "Later")
+                        .kind(ButtonKind::Bare)
+                        .on_press(act(cx, move |s, _, cx| {
+                            s.places.hours.previous -= 1;
+                            s.period(week, cx)
+                        })),
+                )
+                .child(
+                    Button::new("now", "Today")
+                        .kind(ButtonKind::Bare)
+                        .on_press(act(cx, move |s, _, cx| {
+                            s.places.hours.previous = 0;
+                            s.period(week, cx)
+                        })),
+                );
+        }
+        if let Some(site) = &h.site {
+            nav = nav.child(
+                Button::new("all-sites", site.clone())
+                    .sign(Sign::Close)
+                    .kind(ButtonKind::Bare)
+                    .on_press(act(cx, move |s, _, cx| {
+                        s.places.hours.site = None;
+                        s.period(week, cx)
+                    })),
+            )
+        }
+        content = content.child(nav);
         if h.failed {
             content = content.child(place::Empty::new("Couldn’t load time report", "").action(
                 Button::new("retry", "Try again").on_press(act(cx, |s, _, cx| s.hours_query(cx))),
@@ -235,6 +295,66 @@ impl Shell {
                         ),
                 );
             }
+            let (tracking, days) = self.time_policy();
+            let weak = cx.weak_entity();
+            let toggle = Switch::new("track", "Record site and workspace time", tracking)
+                .on_change(move |on, _, cx| {
+                    let _ = weak.update(cx, |s, cx| s.set(P::Track, V::Switch(on), cx));
+                });
+            let weak = cx.weak_entity();
+            let retention = Segmented::new(
+                "retention",
+                "Keep time records",
+                ["30 days", "90 days", "1 year"].map(Segment::new).to_vec(),
+                [30, 90, 365].iter().position(|&n| n == days).unwrap_or(1),
+            )
+            .on_change(move |i, _, cx| {
+                let _ = weak.update(cx, |s, cx| {
+                    s.set(P::Retention, V::Number([30, 90, 365][i]), cx)
+                });
+            });
+            let mut privacy = stack()
+                .child(
+                    row()
+                        .child(div().flex_1().child("Record site and workspace time"))
+                        .child(toggle),
+                )
+                .child(div().step(text::small()).child("Keep records for"))
+                .child(retention);
+            if h.confirm_clear {
+                privacy = privacy
+                    .child("Delete all site and workspace time? Focus rounds will stay.")
+                    .child(
+                        row()
+                            .child(
+                                Button::new("keep-time", "Cancel")
+                                    .kind(ButtonKind::Bare)
+                                    .on_press(act(cx, |s, _, cx| {
+                                        s.places.hours.confirm_clear = false;
+                                        cx.notify()
+                                    })),
+                            )
+                            .child(
+                                Button::new("delete-time", "Delete")
+                                    .kind(ButtonKind::Danger)
+                                    .on_press(act(cx, |s, _, cx| {
+                                        s.places.hours.confirm_clear = false;
+                                        s.save_clock(Clock::Clear, cx);
+                                        cx.notify()
+                                    })),
+                            ),
+                    );
+            } else {
+                privacy = privacy.child(
+                    Button::new("clear-time", "Delete time records…")
+                        .kind(ButtonKind::Bare)
+                        .on_press(act(cx, |s, _, cx| {
+                            s.places.hours.confirm_clear = true;
+                            cx.notify()
+                        })),
+                )
+            }
+            focus = focus.child(privacy);
             content = if wide {
                 content.child(
                     div()
@@ -267,6 +387,9 @@ impl Shell {
     }
     fn period(&mut self, week: bool, cx: &mut Context<Self>) {
         let h = &mut self.places.hours;
+        if h.week != week {
+            h.previous = 0;
+        }
         h.week = week;
         h.reopen(false);
         h.data.report.buckets.clear();
@@ -298,7 +421,7 @@ fn insight(data: &Overview, values: &[i64], total: i64) -> Option<String> {
     }
     if data.last_week > 0 && (total - data.last_week).abs() >= 60000 {
         return Some(format!(
-            "{} {} than this time last week.",
+            "{} {} than the week before.",
             duration((total - data.last_week).abs()),
             if total > data.last_week {
                 "more"
@@ -356,7 +479,12 @@ impl Shell {
             .step(text::small())
             .text_color(look.ink.tertiary);
         let first = super::super::week_start() as usize;
-        let average = total / ((self.today().weekday() as usize + 7 - first) % 7 + 1) as i64;
+        let average = total
+            / if h.previous > 0 {
+                7
+            } else {
+                ((self.today().weekday() as usize + 7 - first) % 7 + 1) as i64
+            };
         let mut caption = if h.week {
             format!("Daily average   {}", duration(average))
         } else {
@@ -494,7 +622,28 @@ impl Shell {
         } else {
             1.
         });
+        if !data.rounds.is_empty() {
+            let mut rounds =
+                stack().child(div().step(text::label()).child("Finished focus rounds"));
+            for &(end, ms) in &data.rounds {
+                if let Ok(t) = jiff::Timestamp::from_millisecond(end) {
+                    rounds = rounds.child(
+                        row()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(t.strftime("%a %d %b · %H:%M").to_string()),
+                            )
+                            .child(duration(ms)),
+                    );
+                }
+            }
+            lists = lists.child(rounds);
+        }
         for sites in [false, true] {
+            if !sites && h.site.is_some() {
+                continue;
+            }
             let mut list =
                 stack()
                     .gap(space::s8())
@@ -519,19 +668,31 @@ impl Shell {
                         .child("No time recorded"),
                 )
             }
-            for (name, ms) in items {
+            for (i, (name, ms)) in items.into_iter().enumerate() {
                 let lead = if sites {
                     self.site_lead(&format!("https://{name}"), name)
                 } else {
                     Lead::Sign(Sign::Canvas)
                 };
+                let site = name.clone();
+                let week = h.week;
                 list = list.child(
                     row()
+                        .id(("time-share", i * 2 + usize::from(sites)))
                         .group("time-share")
                         .relative()
                         .py(space::s4())
                         .child(lead.draw(look.ink.secondary, &look))
                         .child(div().min_w_0().flex_1().one_line().child(name.clone()))
+                        .children((sites && h.site.is_none()).then(|| {
+                            Button::icon(("time-site", i), Sign::Forward, "Show site time")
+                                .kind(ButtonKind::Bare)
+                                .size(ButtonSize::Small)
+                                .on_press(act(cx, move |s, _, cx| {
+                                    s.places.hours.site = Some(site.clone());
+                                    s.period(week, cx)
+                                }))
+                        }))
                         .child(div().text_color(look.ink.secondary).child(duration(ms)))
                         .child(
                             div()

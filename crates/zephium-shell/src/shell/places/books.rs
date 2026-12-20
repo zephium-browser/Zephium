@@ -12,15 +12,22 @@ use zephium_host::product::Book;
 use zephium_ui::parts::inline::{InputEvent, TextareaState};
 use zephium_ui::parts::inline::{Rope, RopeExt};
 
+mod commands;
 mod draw;
 
 #[derive(Default)]
 pub(super) struct Books {
     items: Vec<NoteSummary>,
+    trash: bool,
+    mentions: Option<String>,
+    conflict: Option<NoteRecord>,
+    copy: bool,
+    pub(super) watching: Option<gpui::Task<()>>,
     resume: Option<String>,
     next: Option<String>,
     search: String,
     loaded: bool,
+    opened: bool,
     menu: bool,
     actions: usize,
     pub(super) from: Option<zephium_canvas::model::Rect>,
@@ -63,9 +70,21 @@ struct Picture {
     image: Option<std::sync::Arc<gpui::RenderImage>>,
     _task: gpui::Task<()>,
 }
+// Short, non-interactive paragraphs can reuse their parsed, colour-free runs
+// while their neighbour is edited. Long lines and links stay out of the cache.
+struct Prose {
+    source: gpui::SharedString,
+    plain: gpui::SharedString,
+    spans: Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>,
+}
 struct Document {
+    prose: std::collections::BTreeMap<usize, Prose>,
+    fences: Vec<usize>,
     summary: NoteSummary,
     body: Rope,
+    choice: usize,
+    choices: gpui::ScrollHandle,
+    redo: Vec<(Rope, usize)>,
     undo: Vec<(Rope, usize)>,
     group: Option<std::time::Instant>,
     row: usize,
@@ -81,6 +100,13 @@ impl Document {
         let body = Rope::from_str(&record.markdown);
         let list = ListState::new(body.lines_len(), ListAlignment::Top, Default::default());
         Self {
+            prose: Default::default(),
+            fences: record
+                .markdown
+                .lines()
+                .enumerate()
+                .filter_map(|(i, s)| s.starts_with("```").then_some(i))
+                .collect(),
             summary: record.summary,
             body,
             list,
@@ -89,10 +115,35 @@ impl Document {
             checked: None,
             images: Default::default(),
             input: None,
+            choice: 0,
+            choices: Default::default(),
+            redo: vec![],
             undo: vec![],
             group: None,
             dirty: false,
         }
+    }
+    // Undo swaps the whole rope. Ordinary edits only revisit the affected lines.
+    fn restore_fences(&mut self) {
+        self.fences.clear();
+        let mut row = 0;
+        let mut prefix = 0;
+        for byte in self.body.chunks().flat_map(str::bytes) {
+            if byte == b'\n' {
+                row += 1;
+                prefix = 0
+            } else if byte == b'`' && prefix < 3 {
+                prefix += 1;
+                if prefix == 3 {
+                    self.fences.push(row)
+                }
+            } else {
+                prefix = 3
+            }
+        }
+    }
+    fn in_code(&self, row: usize) -> bool {
+        self.fences.partition_point(|&i| i < row) % 2 == 1
     }
     fn change(&mut self, range: std::ops::Range<usize>, value: &str, typing: bool) -> bool {
         if self.body.len() - range.len() + value.len() > MAX_NOTE_BYTES || value.contains('\0') {
@@ -111,11 +162,38 @@ impl Document {
             }
             self.undo.push((self.body.clone(), self.row));
         }
+        self.redo.clear();
+        self.choice = 0;
         self.group = typing.then_some(now);
         self.images.retain(|i, _| *i < edited);
         self.body.remove(range.clone());
         self.body.insert(range.start, value);
         let count = self.body.lines_len();
+        if count != n || value.starts_with("```") || !self.fences.is_empty() {
+            let last = edited + value.matches('\n').count();
+            let old_last = last + n - count;
+            let from = self.fences.partition_point(|&i| i < edited);
+            let until = self.fences.partition_point(|&i| i <= old_last);
+            if count != n {
+                for i in &mut self.fences[until..] {
+                    *i = *i + count - n;
+                }
+            }
+            let fences = (edited..=last).filter(|&i| {
+                self.body
+                    .slice_line(i)
+                    .chunks()
+                    .flat_map(str::bytes)
+                    .take(3)
+                    .eq(b"```".iter().copied())
+            });
+            self.fences.splice(from..until, fences);
+        }
+        if count != n || value.contains('\n') {
+            self.prose.retain(|i, _| *i < edited);
+        } else {
+            self.prose.remove(&edited);
+        }
         if count != n {
             self.list.splice(
                 edited..edited + 1 + n.saturating_sub(count),
@@ -127,8 +205,11 @@ impl Document {
     }
     fn undo(&mut self) {
         if let Some((before, row)) = self.undo.pop() {
+            self.redo.push((self.body.clone(), self.row));
             self.images.clear();
+            self.prose.clear();
             self.body = before;
+            self.restore_fences();
             self.list.reset(self.body.lines_len());
             self.row = row;
             self.group = None;
@@ -151,8 +232,17 @@ fn format_selection(
     field.update(cx, |v, cx| {
         let raw = v.value();
         if let Some(value) = raw.get(selected.clone()) {
-            v.set_selected_range(selected, cx);
-            v.replace(format!("{left}{value}{right}"), w, cx);
+            let start = selected.start;
+            let undo = raw[..start].ends_with(left) && raw[selected.end..].starts_with(right);
+            if undo {
+                v.set_selected_range(start - left.len()..selected.end + right.len(), cx);
+                v.replace(value.to_string(), w, cx);
+                v.set_selected_range(start - left.len()..start - left.len() + value.len(), cx);
+            } else {
+                v.set_selected_range(selected, cx);
+                v.replace(format!("{left}{value}{right}"), w, cx);
+                v.set_selected_range(start + left.len()..start + left.len() + value.len(), cx);
+            }
             v.focus(w, cx)
         }
     })
@@ -177,18 +267,107 @@ fn command(text: String) -> Call {
 }
 
 impl Shell {
+    fn watch_notes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let profile = self.store.scope().0.profile;
+        let (send, recv) = tokio::sync::oneshot::channel();
+        let reply = self.store.link.book(Book::Watch(send));
+        self.places.books.watching = Some(cx.spawn_in(w, async move |weak, cx| {
+            let Ok(Reply::Done) = reply.await else {
+                let _ = weak.update(cx, |s, cx| {
+                    s.notice(
+                        "Couldn’t watch the Notes folder. Reopen Notes to retry.",
+                        cx,
+                    )
+                });
+                return;
+            };
+            let Ok(mut watch) = recv.await else { return };
+            while let Some(settle) = watch.wait().await {
+                cx.background_executor().timer(settle).await;
+                let (change, version) = watch.refresh();
+                let Ok(Some(refresh)) = weak.update(cx, |s, _| {
+                    (s.store.scope().0.profile == profile).then(|| s.store.link.book(change))
+                }) else {
+                    break;
+                };
+                if !matches!(refresh.await, Ok(Reply::Done)) {
+                    let _ = weak.update(cx, |s, cx| {
+                        s.notice("Couldn’t refresh Notes. Reopen Notes to retry.", cx)
+                    });
+                    continue;
+                }
+                if !version.await.is_ok_and(|v| watch.changed(v)) {
+                    continue;
+                }
+                if weak
+                    .update_in(cx, |s, w, cx| {
+                        if s.store.scope().0.profile != profile
+                            || s.places.open != Some(Panel::Notes)
+                        {
+                            return;
+                        }
+                        let b = &s.places.books;
+                        if b.saving.is_none()
+                            && b.opening.is_none()
+                            && let Some(d) = b.doc.as_ref().filter(|d| !d.dirty)
+                        {
+                            s.read_note(
+                                Call::Get {
+                                    id: d.summary.id.clone(),
+                                },
+                                w,
+                                cx,
+                            );
+                        }
+                        s.list_notes(false, w, cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+    fn locate_note(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = &self.places.books.doc else {
+            return;
+        };
+        let profile = self.store.scope().0.profile;
+        let (send, recv) = tokio::sync::oneshot::channel();
+        let reply = self
+            .store
+            .link
+            .book(Book::Locate(d.summary.id.clone(), send));
+        self.places.books.action = Some(cx.spawn(async move |weak, cx| {
+            let _ = reply.await;
+            let path = recv.await;
+            let _ = weak.update(cx, |s, cx| {
+                if s.store.scope().0.profile == profile {
+                    if let Ok(path) = path {
+                        cx.reveal_path(&path)
+                    } else {
+                        s.notice("Couldn’t find this file", cx)
+                    }
+                }
+            });
+        }));
+    }
     fn list_notes(&mut self, more: bool, w: &mut Window, cx: &mut Context<Self>) {
         let scope = self.store.scope().0;
         let b = &mut self.places.books;
         b.loaded = true;
         let search = b.search.clone();
-        let call = Call::List {
-            query: NoteQuery {
-                search: search.clone(),
-                trashed: false,
-                after: if more { b.next.clone() } else { None },
-                limit: 100,
-            },
+        let call = if let Some(id) = &b.mentions {
+            Call::Backlinks { id: id.clone() }
+        } else {
+            Call::List {
+                query: NoteQuery {
+                    search: search.clone(),
+                    trashed: b.trash,
+                    after: if more { b.next.clone() } else { None },
+                    limit: 100,
+                },
+            }
         };
         let read = self.store.link.book(Book::Call(call));
         b.listing = Some(cx.spawn_in(w, async move |weak, cx| {
@@ -202,14 +381,18 @@ impl Shell {
                 if let Ok(Reply::Page { items, next }) = answer {
                     b.items = items;
                     b.next = next;
-                    if b.doc.is_none() && b.opening.is_none() && s.places.open == Some(Panel::Notes)
+                    if !b.trash
+                        && b.mentions.is_none()
+                        && b.doc.is_none()
+                        && b.opening.is_none()
+                        && s.places.open == Some(Panel::Notes)
                     {
                         if let Some(id) = b.resume.take().filter(|_| search.is_empty() && !more) {
                             s.read_note(Call::Get { id }, w, cx);
                         } else if let Some(note) = b.items.iter().find(|r| r.editable) {
                             let id = note.id.clone();
                             s.read_note(Call::Get { id }, w, cx);
-                        } else if b.items.is_empty() && search.is_empty() && !more {
+                        } else if !b.opened && b.items.is_empty() && search.is_empty() && !more {
                             s.read_note(command(String::new()), w, cx);
                         }
                     }
@@ -270,7 +453,6 @@ impl Shell {
             return self.notice("Save your changes before switching notes", cx);
         }
         b.menu = false;
-
         b.resume = None;
         let created = match &call {
             Call::Create { markdown, .. } => Some(markdown.clone()),
@@ -300,14 +482,37 @@ impl Shell {
                         return cx.notify();
                     }
                 };
+                if record.summary.trashed {
+                    if b.doc
+                        .as_ref()
+                        .is_some_and(|d| d.summary.id == record.summary.id)
+                    {
+                        b.doc = None;
+                    }
+                    b.error = Some("This note is in Trash.");
+                    cx.notify();
+                    return;
+                }
                 if let Some(d) = &mut b.doc
                     && d.summary.id == record.summary.id
                     && d.summary.revision == record.summary.revision
                 {
                     d.summary = record.summary;
-                    return;
+                    b.error = None;
+                    return cx.notify();
                 }
+                b.opened = true;
                 let empty = record.markdown.is_empty();
+                let caret = b
+                    .doc
+                    .as_ref()
+                    .filter(|d| d.summary.id == record.summary.id)
+                    .and_then(|d| {
+                        d.input
+                            .as_ref()
+                            .map(|(input, _)| (d.row, input.read(cx).cursor()))
+                    })
+                    .filter(|_| b.focused_editor(w, cx).is_some());
                 b.error = None;
                 b.items.retain(|i| i.id != record.summary.id);
                 let at = if record.summary.pinned {
@@ -315,10 +520,19 @@ impl Shell {
                 } else {
                     b.items.partition_point(|i| i.pinned)
                 };
-                b.items.insert(at, record.summary.clone());
+                if !b.trash && b.mentions.is_none() {
+                    b.items.insert(at, record.summary.clone());
+                }
                 b.doc = Some(Document::new(record));
-                if empty && s.places.open == Some(Panel::Notes) {
-                    s.paragraph(0, 0, w, cx)
+                if s.places.open == Some(Panel::Notes) {
+                    if let Some((row, at)) = caret
+                        && let Some(d) = &b.doc
+                    {
+                        let row = row.min(d.body.lines_len().saturating_sub(1));
+                        s.paragraph(row, at, w, cx)
+                    } else if empty {
+                        s.paragraph(0, 0, w, cx)
+                    }
                 }
                 cx.notify()
             });
@@ -340,7 +554,7 @@ impl Shell {
 
     fn save_note(&mut self, cx: &mut Context<Self>) {
         let b = &mut self.places.books;
-        if b.saving.is_some() {
+        if b.saving.is_some() || b.conflict.is_some() {
             return;
         }
         let Some(d) = b.doc.as_mut().filter(|d| d.dirty) else {
@@ -349,8 +563,7 @@ impl Shell {
         let body = d.body.clone();
         let id = d.summary.id.clone();
         let base_revision = d.summary.revision.clone();
-        let copy =
-            b.error == Some("This note changed elsewhere. Save a copy to keep both versions.");
+        let copy = b.copy;
         let write = self.store.link.book(Book::Draft(Box::new(move || {
             let markdown = body.to_string();
             if copy {
@@ -375,6 +588,10 @@ impl Shell {
                 match answer {
                     Ok(Reply::Applied { summary, .. }) => {
                         b.error = None;
+                        b.copy = false;
+                        if copy {
+                            b.loaded = false;
+                        }
                         d.summary = summary.clone();
                         b.items.retain(|r| r.id != summary.id);
                         let at = if summary.pinned {
@@ -382,15 +599,18 @@ impl Shell {
                         } else {
                             b.items.partition_point(|i| i.pinned)
                         };
-                        b.items.insert(at, summary);
+                        if !b.trash && b.mentions.is_none() {
+                            b.items.insert(at, summary);
+                        }
                         if d.dirty {
                             s.save_note(cx)
                         }
                     }
                     other => {
                         d.dirty = true;
-                        b.error = Some(if matches!(other, Ok(Reply::Conflict { .. })) {
-                            "This note changed elsewhere. Save a copy to keep both versions."
+                        b.error = Some(if let Ok(Reply::Conflict { current }) = other {
+                            b.conflict = Some(current);
+                            "This note changed elsewhere."
                         } else {
                             "Couldn’t save changes. Try again."
                         });
@@ -444,15 +664,20 @@ impl Shell {
             if !value.is_char_boundary(caret) {
                 caret = value.len();
             }
+            if matches!(value.as_str(), "[x] " | " [x] " | "[X] ") {
+                value = "- [x] ".into();
+                caret = value.len();
+            }
             if value == "[] " || value == "[ ] " {
                 value = "- [ ] ".into();
                 caret = value.len();
             }
-            if value.contains('\n') {
+            if value.contains('\n') && !d.in_code(row) {
                 let before = &value[..caret];
                 let prefix = ["- [ ] ", "- [x] ", "- ", "* ", "> "]
                     .into_iter()
-                    .find(|p| value.starts_with(p));
+                    .find(|p| value.starts_with(p))
+                    .or_else(|| commands::number(&value));
                 if value.matches('\n').count() == 1
                     && before.ends_with('\n')
                     && let Some(prefix) = prefix
@@ -461,8 +686,12 @@ impl Shell {
                         value.replace_range(..caret, "");
                         caret = 0;
                     } else {
-                        value.insert_str(caret, &prefix.replace('x', " "));
-                        caret += prefix.len();
+                        let next = prefix
+                            .strip_suffix(". ")
+                            .and_then(|n| n.parse::<u32>().ok())
+                            .map_or_else(|| prefix.replace('x', " "), |n| format!("{}. ", n + 1));
+                        value.insert_str(caret, &next);
+                        caret += next.len();
                     }
                 }
             }
@@ -512,8 +741,19 @@ impl Shell {
                 }
                 match result {
                     Ok(Reply::Applied { summary, .. }) => {
-                        if let Some(d) = &mut s.places.books.doc
+                        if summary.trashed
+                            && s.places.books.saving.is_none()
+                            && s.places
+                                .books
+                                .doc
+                                .as_ref()
+                                .is_some_and(|d| d.summary.id == summary.id && !d.dirty)
+                        {
+                            s.places.books.doc = None;
+                            s.places.books.mentions = None;
+                        } else if let Some(d) = &mut s.places.books.doc
                             && d.summary.id == summary.id
+                            && d.summary.revision == summary.revision
                         {
                             d.summary = summary;
                         }
@@ -762,6 +1002,41 @@ impl Shell {
         self.save_note(cx);
     }
 
+    fn slash_key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(d) = &mut self.places.books.doc else {
+            return false;
+        };
+        let Some((field, _)) = &d.input else {
+            return false;
+        };
+        let field = field.read(cx);
+        let raw = field.value();
+        if d.in_code(d.row) {
+            return false;
+        }
+        let Some(query) = commands::slash(&raw, field.cursor()) else {
+            return false;
+        };
+        let choices = commands::matching(query);
+        if choices.is_empty() || field.is_composing() {
+            return false;
+        }
+        w.prevent_default();
+        cx.stop_propagation();
+        match key {
+            "enter" | "tab" => {
+                let mark = choices[d.choice % choices.len()].1;
+                self.apply_block(mark, true, w, cx)
+            }
+            _ => {
+                d.choice =
+                    (d.choice + if key == "down" { 1 } else { choices.len() - 1 }) % choices.len();
+                d.choices.scroll_to_item(d.choice);
+                cx.notify()
+            }
+        }
+        true
+    }
     fn paragraph_key(
         &mut self,
         event: &gpui::KeyDownEvent,
@@ -779,23 +1054,39 @@ impl Shell {
         let Some((field, _)) = &d.input else { return };
         let k = &event.keystroke;
         if k.modifiers.secondary(cx) {
+            if k.key == "y" || (k.key == "z" && k.modifiers.shift) {
+                return self.redo_paragraph(w, cx);
+            }
+            if let Some(mark) = commands::shortcut(k) {
+                w.prevent_default();
+                cx.stop_propagation();
+                return self.apply_block(mark, false, w, cx);
+            }
             let pair = match k.key.as_str() {
                 "b" => Some(("**", "**")),
                 "i" => Some(("*", "*")),
                 "k" => Some(("[", "](https://)")),
-                "`" => Some(("`", "`")),
+                "x" if k.modifiers.shift => Some(("~~", "~~")),
+                "e" | "`" => Some(("`", "`")),
                 _ => None,
             };
             let selected = field.read(cx).selected_range();
-            if let Some((left, right)) = pair
-                && !selected.is_empty()
-            {
+            if let Some((left, right)) = pair {
                 format_selection(field, selected, left, right, w, cx);
                 w.prevent_default();
                 cx.stop_propagation();
                 return;
             }
         }
+        if matches!(k.key.as_str(), "enter" | "down" | "up" | "tab")
+            && self.slash_key(k.key.as_str(), w, cx)
+        {
+            return;
+        }
+        let Some(d) = &mut self.places.books.doc else {
+            return;
+        };
+        let Some((field, _)) = &d.input else { return };
         let field = field.read(cx);
         let cursor = field.cursor();
         let row = d.row;
@@ -827,20 +1118,7 @@ impl Shell {
         self.save_note(cx);
     }
 
-    fn pieces(&self, at: bool) -> Vec<(String, String)> {
-        if !at {
-            return [
-                ("Heading", "# "),
-                ("List", "- "),
-                ("Check", "- [ ] "),
-                ("Quote", "> "),
-                ("Divider", "---\n"),
-                ("Code", "`code`"),
-                ("Table", "| Name | Value |\n| --- | --- |\n|  |  |"),
-            ]
-            .map(|(a, b)| (a.into(), b.into()))
-            .to_vec();
-        }
+    fn pieces(&self) -> Vec<(String, String)> {
         let mut pieces = vec![];
         let mut push = |label: &str, kind: &str, id: String| {
             let title = literal(label);
@@ -987,6 +1265,16 @@ impl Books {
     }
 }
 
+impl super::PlacesState {
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) fn shows_text(&self, text: &str) -> bool {
+        self.books
+            .doc
+            .as_ref()
+            .is_some_and(|d| d.input.is_some() && d.body == text)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1100,6 +1388,52 @@ mod tests {
                 (undo, "ab", "ab", 1),
                 (undo, "", "", 0),
                 (undo, "", "", 0),
+                (
+                    if cfg!(windows) {
+                        "ctrl-y"
+                    } else {
+                        "cmd-shift-z"
+                    },
+                    "ab",
+                    "ab",
+                    1,
+                ),
+                (
+                    if cfg!(windows) {
+                        "ctrl-alt-2"
+                    } else {
+                        "cmd-alt-2"
+                    },
+                    "## ab",
+                    "## ab",
+                    2,
+                ),
+                ("enter", "## ab\n", "", 3),
+                ("/", "## ab\n/", "/", 4),
+                ("q", "## ab\n/q", "/q", 4),
+                ("enter", "## ab\n> ", "> ", 5),
+                (
+                    if cfg!(windows) {
+                        "ctrl-alt-c"
+                    } else {
+                        "cmd-alt-c"
+                    },
+                    "## ab\n```\n> \n```",
+                    "> ",
+                    6,
+                ),
+                ("enter", "## ab\n```\n> \n\n```", "", 7),
+                (
+                    if cfg!(windows) {
+                        "ctrl-alt-0"
+                    } else {
+                        "cmd-alt-0"
+                    },
+                    "## ab\n> \n",
+                    "",
+                    8,
+                ),
+                (undo, "## ab\n```\n> \n\n```", "", 7),
             ] {
                 press(b, key)?;
                 b.update(|s, _, cx| {

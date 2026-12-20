@@ -7,7 +7,80 @@ use zephium_core::{
 };
 use zephium_notes::Library;
 
+use notify::Watcher;
+use std::path::PathBuf;
+
+/// All notebooks on the profile share a single native watch. The writer
+/// owns it so stopping the platform watcher never blocks a window.
+pub(super) struct FolderWatch {
+    _watcher: notify::RecommendedWatcher,
+    events: broadcast::Sender<Vec<PathBuf>>,
+    version: u64,
+}
+impl FolderWatch {
+    pub(super) fn idle(&self) -> bool {
+        self.events.receiver_count() == 0
+    }
+    fn start(root: &std::path::Path) -> Result<Self, Error> {
+        let (events, _) = broadcast::channel(16);
+        let tx = events.clone();
+        let mut watcher = notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
+            let paths = match e {
+                Ok(e) if e.kind.is_access() => return,
+                Ok(e) if !e.need_rescan() && e.paths.len() <= 64 => e.paths,
+                _ => vec![],
+            };
+            let _ = tx.send(paths);
+        })
+        .map_err(|_| Error::Unavailable)?;
+        watcher
+            .watch(root, notify::RecursiveMode::Recursive)
+            .map_err(|_| Error::Unavailable)?;
+        Ok(Self {
+            _watcher: watcher,
+            events,
+            version: 0,
+        })
+    }
+}
+pub struct NoteWatch {
+    events: broadcast::Receiver<Vec<PathBuf>>,
+    paths: Vec<PathBuf>,
+    seen: u64,
+}
+impl NoteWatch {
+    /// How long to let an editor finish a burst of file replacements.
+    pub async fn wait(&mut self) -> Option<std::time::Duration> {
+        self.paths = match self.events.recv().await {
+            Ok(paths) => paths,
+            Err(broadcast::error::RecvError::Lagged(_)) => vec![],
+            Err(_) => return None,
+        };
+        Some(zephium_notes::WATCH_SETTLE)
+    }
+    pub fn refresh(&mut self) -> (Book, oneshot::Receiver<u64>) {
+        let mut paths = std::mem::take(&mut self.paths);
+        while paths.len() < 256 {
+            match self.events.try_recv() {
+                Ok(more) if !more.is_empty() && !paths.is_empty() => paths.extend(more),
+                Err(broadcast::error::TryRecvError::Empty) => break,
+                _ => {
+                    paths.clear();
+                    break;
+                }
+            }
+        }
+        let (tx, rx) = oneshot::channel();
+        (Book::Refresh(paths, tx), rx)
+    }
+    pub fn changed(&mut self, version: u64) -> bool {
+        std::mem::replace(&mut self.seen, version) != version
+    }
+}
 pub enum Book {
+    Watch(oneshot::Sender<NoteWatch>),
+    Refresh(Vec<PathBuf>, oneshot::Sender<u64>),
+    Locate(String, oneshot::Sender<PathBuf>),
     Call(NoteCall),
     /// Flatten a shared rope only once the writer can take this save.
     Draft(Box<dyn FnOnce() -> NoteCall + Send>),
@@ -136,6 +209,48 @@ impl State {
         let now = self.now;
         let lib = self.books(scope.profile)?;
         let (pin, reply) = match request {
+            Book::Watch(send) => {
+                let watch = if let Some(watch) = &self.folder_watch {
+                    NoteWatch {
+                        events: watch.events.subscribe(),
+                        seen: watch.version,
+                        paths: vec![],
+                    }
+                } else {
+                    let lib = self.books(scope.profile)?;
+                    // Subscribe before the scan so a concurrent edit isn't lost.
+                    let folder = FolderWatch::start(lib.root());
+                    let events = folder.as_ref().map(|f| f.events.subscribe());
+                    lib.reconcile(now).map_err(|_| Error::Unavailable)?;
+                    let events = events.map_err(|_| Error::Unavailable)?;
+                    self.folder_watch = Some(folder?);
+                    NoteWatch {
+                        events,
+                        seen: 0,
+                        paths: vec![],
+                    }
+                };
+                let _ = send.send(watch);
+                return Ok(NoteResponse::Done);
+            }
+            Book::Refresh(paths, send) => {
+                let changed = (paths.is_empty() || lib.stale(&paths))
+                    && !lib
+                        .reconcile(now)
+                        .map_err(|_| Error::Unavailable)?
+                        .is_empty();
+                let watch = self.folder_watch.as_mut().ok_or(Error::Unavailable)?;
+                if changed {
+                    watch.version = watch.version.wrapping_add(1);
+                }
+                let _ = send.send(watch.version);
+                return Ok(NoteResponse::Done);
+            }
+            Book::Locate(id, send) => {
+                let path = lib.absolute(&id).ok_or(Error::Missing)?;
+                let _ = send.send(path);
+                return Ok(NoteResponse::Done);
+            }
             Book::Draft(build) => return self.book(scope, Book::Call(build())),
             Book::File(id, folder) => {
                 return lib.file_in(&id, &folder).map_err(|_| Error::Unavailable)
@@ -148,6 +263,9 @@ impl State {
                         NoteCall::List { .. }
                             | NoteCall::Create { .. }
                             | NoteCall::SetPinned { .. }
+                            | NoteCall::Trash { .. }
+                            | NoteCall::Restore { .. }
+                            | NoteCall::Backlinks { .. }
                             | NoteCall::Get { .. }
                             | NoteCall::Write { .. }
                     )

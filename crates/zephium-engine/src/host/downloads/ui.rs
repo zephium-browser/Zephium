@@ -17,6 +17,21 @@ impl Downloads {
             return;
         }
         self.ensure_recovery(partition);
+        if let DownloadCall::Restart { id } = &call {
+            let url = self
+                .retries
+                .borrow()
+                .iter()
+                .find(|(owner, key, _)| *owner == partition && key.to_string() == *id)
+                .map(|(_, _, url)| url.clone());
+            done.finish(url.map_or(
+                DownloadResponse::Error {
+                    error: DownloadError::Source,
+                },
+                DownloadResponse::Restart,
+            ));
+            return;
+        }
         if matches!(call, DownloadCall::RetryCleanup) {
             self.schedule_recovery(partition.profile());
             done.finish(DownloadResponse::Accepted);
@@ -226,6 +241,7 @@ impl Downloads {
             }
             DownloadCall::Cancel { .. }
             | DownloadCall::Pause { .. }
+            | DownloadCall::Restart { .. }
             | DownloadCall::Resume { .. }
             | DownloadCall::Keep { .. }
             | DownloadCall::Discard { .. }
@@ -371,6 +387,9 @@ impl Downloads {
                     owner.profile() != partition.profile() || record.id.to_string() != id
                 });
                 if let Some(id) = DownloadId::parse(&id) {
+                    self.retries
+                        .borrow_mut()
+                        .retain(|(owner, key, _)| *owner != partition || *key != id);
                     let mut forgotten = self.forgotten.borrow_mut();
                     forgotten.push_front((partition.profile(), id));
                     while forgotten.len() > RECENT_LIMIT {
@@ -388,6 +407,9 @@ impl Downloads {
                     DownloadCall::ClearSince { since } => since,
                     _ => i64::MIN,
                 };
+                self.retries
+                    .borrow_mut()
+                    .retain(|(owner, ..)| *owner != partition);
                 let mut cleared = Vec::new();
                 self.recent.borrow_mut().retain(|(owner, record)| {
                     let keep = owner.profile() != partition.profile()

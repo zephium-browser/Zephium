@@ -20,6 +20,8 @@ pub enum TaskList {
     Anytime,
     Someday,
     Done,
+    Board,
+    Trash,
     Project(ResourceId),
 }
 
@@ -73,6 +75,8 @@ pub enum TaskChange {
     Complete,
     Reopen,
     Remove,
+    Restore,
+    MoveTo(TaskState),
     Schedule(Option<Date>, Option<String>),
     Duration(u32),
     Deadline(Option<Date>),

@@ -620,7 +620,12 @@ impl Window {
         if !crate::door::window_scope(self.queue.id, f.window, !self.private) {
             return Err(Error::Missing);
         }
-        let place = if !active {
+        use zephium_core::preferences::{Preference as P, PreferenceValue as V};
+        let days = match f.settings.value.value(P::Retention) {
+            V::Number(n) => n,
+            _ => 90,
+        };
+        let place = if !active || f.settings.value.value(P::Track) != V::Switch(true) {
             None
         } else if let Some(id) = card {
             f.pages
@@ -632,7 +637,8 @@ impl Window {
         } else {
             Some(Place::Work)
         };
-        self.service.attend(f.window, f.canvas.workspace.id, place)
+        self.service
+            .attend(f.window, f.canvas.workspace.id, place, days)
     }
     pub fn clock(
         &self,
@@ -652,7 +658,8 @@ impl Window {
     pub fn book(
         &self,
         call: zephium_product::Book,
-    ) -> impl Future<Output = Result<zephium_core::notes::NoteResponse>> + Send + 'static {
+    ) -> impl Future<Output = Result<zephium_core::notes::NoteResponse>> + Send + 'static + use<>
+    {
         let allowed = crate::door::window_scope(self.queue.id, self.issued.window, !self.private);
         let reply = allowed.then(|| self.service.book(self.issued.canvas.scope, call));
         async move { reply.ok_or(Error::Missing)?.await }

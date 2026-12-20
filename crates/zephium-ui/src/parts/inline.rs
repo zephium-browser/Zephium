@@ -1,8 +1,10 @@
 //! Borderless editing that keeps the surrounding line's height and inset.
 use gpui::{div, App, Context, Entity, FontWeight, IntoElement, ParentElement, Styled, Window};
 pub use gpui_base::input::{Rope, RopeExt};
+pub use gpui_component::input::{
+    Enter, Indent, InputEvent, InputState, MoveDown, MoveUp, Redo, TextareaState, Undo,
+};
 use gpui_component::input::{Input, Textarea};
-pub use gpui_component::input::{InputEvent, InputState, TextareaState, Undo};
 use gpui_component::{
     input::{InlineToken, InputContent},
     Size,

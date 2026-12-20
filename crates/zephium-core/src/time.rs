@@ -575,6 +575,7 @@ impl FocusOptions {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Overview {
+    pub rounds: Vec<(i64, i64)>,
     pub report: TimeReport,
     pub last_week: i64,
     pub workspaces: Vec<(String, i64)>,

@@ -49,8 +49,9 @@ impl Product {
         window: u64,
         workspace: WorkspaceId,
         place: Option<zephium_core::time::Place>,
+        days: u16,
     ) -> Result<(), Error> {
-        self.writer.attention(window, workspace, place)
+        self.writer.attention(window, workspace, place, days)
     }
     pub(crate) async fn clock(
         &self,
