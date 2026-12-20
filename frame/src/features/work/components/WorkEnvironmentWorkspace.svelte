@@ -369,7 +369,6 @@
   let paneSent = $state.raw<{ target: WorkPaneTarget; previous: number | undefined } | null>(null);
   let paneDeadline: ReturnType<typeof setTimeout> | undefined;
   const paneLayout = $derived(layout.workPane());
-  // An old layout can still be visible while the next selection waits its turn.
   const appliedPane = $derived.by(() => {
     const sent = paneSent;
     const layout = paneLayout;
@@ -466,7 +465,6 @@
       await request;
     } finally {
       paneRequest = null;
-      // Coalesce intermediate clicks without dropping the latest selection.
       if (pane && pane.target !== target && paneRect) void requestPane(pane.target, paneRect);
     }
   }

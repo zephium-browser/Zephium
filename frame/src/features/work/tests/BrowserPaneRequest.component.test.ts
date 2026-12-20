@@ -124,7 +124,6 @@ test.each(["pending", "settled", "closed", "unmounted"] as const)(
       await expect.poll(() => native.paneShow.mock.calls.length).toBe(1);
       const rect = native.paneShow.mock.lastCall![1];
       if (when === "settled") {
-        // The operation has finished but its layout has not arrived.
         release();
         await new Promise(requestAnimationFrame);
       } else {
