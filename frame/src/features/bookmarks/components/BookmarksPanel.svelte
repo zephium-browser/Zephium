@@ -137,7 +137,6 @@
     return true;
   }
 
-  // A requested folder or bookmark takes precedence over the stored search.
   $effect(() => {
     const owner = profile;
     return untrack(() => {

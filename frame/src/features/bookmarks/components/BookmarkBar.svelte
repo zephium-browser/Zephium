@@ -18,7 +18,6 @@
   let bar = $state<HTMLElement>();
   let width = $state(0);
   const pending = new SvelteSet<string>();
-  // Keep the full list reachable at every width, including an empty folder.
   let count = $derived(Math.max(1, Math.floor((width - 36) / 82)));
 
   $effect(() => {

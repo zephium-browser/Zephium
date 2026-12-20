@@ -153,8 +153,6 @@ export class BookmarksSession {
       : this.read({ kind: "list", folder: this.folder });
   }
 
-  /** Re-read after a confirmed edit, including one made outside this view.
-   *  A pending navigation still owns the next view. Refresh its destination. */
   storeChanged() {
     this.settled += 1;
     if (this.loading) this.refreshPending = true;

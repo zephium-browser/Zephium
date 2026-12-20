@@ -1,4 +1,3 @@
-/** A one-shot destination for the Bookmarks panel, including while it loads. */
 type Destination = { bookmark: string } | { profile: string; folder: string };
 let pending = $state.raw<Destination | null>(null);
 

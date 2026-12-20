@@ -263,7 +263,6 @@
     toolHost.open("bookmarks");
   }
 
-  // The tool can close before the lazy panel takes its folder.
   function dismissFolder() {
     cancelFolder?.();
     cancelFolder = undefined;

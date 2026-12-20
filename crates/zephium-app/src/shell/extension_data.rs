@@ -110,8 +110,6 @@ impl Shell {
                     | HistoryRequest::RemoveAll
             )
         );
-        // A bookmark lookup and an update both return entries. Remember the
-        // operation so a read cannot cause another read in the sidebar.
         let writes_bookmarks = matches!(
             work,
             ExtensionDataWork::Bookmarks(

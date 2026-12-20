@@ -352,7 +352,6 @@ impl Shell {
         let Some((done, refresh)) = self.bookmarks.imports.remove(&token) else {
             return;
         };
-        // A folder-only import can change the root without adding a link.
         if let (ImportRefresh::Bookmarks(profile), Some(_)) = (&refresh, added) {
             self.bookmarks_changed(*profile);
         }

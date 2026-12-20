@@ -17,8 +17,6 @@ let unlisten: (() => void) | null = null;
 async function initialize(generation: number) {
   const stop = await events.uiCommand.listen((event) => {
     if (generation !== lifecycle) return;
-    // A store change and a user command can land before the same render.
-    // Neither should replace the other.
     if (event.payload === "bookmark.changed") {
       bookmarkRevision += 1;
       return;
