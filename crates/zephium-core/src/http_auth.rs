@@ -88,8 +88,6 @@ impl AuthOrigin {
         }
     }
 
-    /// The origin as an address: an IPv6 literal keeps its brackets and a
-    /// default port is left out.
     pub fn url(&self) -> String {
         format!("{}://{}/", self.scheme, self.display_host())
     }
@@ -118,15 +116,6 @@ pub struct AuthChallenge {
 }
 
 impl AuthChallenge {
-    /// The address an extension's `webRequest.onAuthRequired` details carry.
-    ///
-    /// The main-frame address is used while it names the origin this
-    /// challenge is for, so its path survives. A provisional load can move
-    /// the main frame to another origin while the page on screen still
-    /// answers a challenge of its own; the extension is then told the origin
-    /// the credentials are for, never the page being loaded. A proxy
-    /// challenge has no site origin, so the page being loaded is the best
-    /// name for it.
     pub fn extension_url(&self, main_frame_url: Option<&str>) -> String {
         match main_frame_url.filter(|url| !url.is_empty()) {
             Some(url) if self.proxy || names_origin(url, &self.origin) => url.to_owned(),
@@ -435,12 +424,10 @@ mod tests {
     #[test]
     fn the_extension_sees_the_origin_the_credentials_are_for() {
         let page = challenge("https://shop.example/");
-        // The main-frame address is kept while it names the challenge's origin.
         assert_eq!(
             page.extension_url(Some("https://shop.example/login?next=/cart")),
             "https://shop.example/login?next=/cart"
         );
-        // A provisional load to another origin does not relabel the challenge.
         assert_eq!(
             page.extension_url(Some("https://other.example/")),
             "https://shop.example/"
@@ -451,7 +438,6 @@ mod tests {
             page.extension_url(Some("not a url")),
             "https://shop.example/"
         );
-        // A proxy challenge has no site origin; the page being loaded names it.
         let proxy = AuthChallenge {
             proxy: true,
             ..challenge("http://proxy.corp:3128/")
