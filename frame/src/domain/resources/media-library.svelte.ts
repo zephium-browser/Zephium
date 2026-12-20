@@ -5,7 +5,6 @@ import { resourceCall } from "./transport";
 
 const PAGE_SIZE = 100;
 
-/** Documents and pictures share one native cursor. Filter by kind only after paging. */
 export class MediaLibrary {
   items = $state.raw<ResourceSummary[]>([]);
   next = $state<string | null>(null);
@@ -49,7 +48,6 @@ export class MediaLibrary {
     const search = this.query.trim();
     let after = more ? this.next : null;
     let items = more ? this.items : [];
-    // A media change refreshes the portion already on screen, not just its first page.
     const pages = more ? 1 : Math.max(1, Math.ceil(this.items.length / PAGE_SIZE));
     try {
       if (debounce) await pause(180, signal);

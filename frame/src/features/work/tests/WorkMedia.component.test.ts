@@ -241,7 +241,6 @@ test("search starts a new list and cannot be replaced by an old page", async () 
   await expect.poll(() => native.resource.mock.calls.length).toBe(2);
   const search = screen.getByRole("searchbox", { name: "Search" });
   await search.fill("budget");
-  // A filter inside the Work composer must not submit the enclosing form.
   for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
     const enter = new KeyboardEvent("keydown", {
       key: "Enter",

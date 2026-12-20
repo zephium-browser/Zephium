@@ -74,7 +74,6 @@
     const start = refresh ? 0 : items.length;
     const trigger = event.currentTarget;
     await (refresh ? source.reload() : source.more());
-    // A keyboard user loses their place when the pager disappears or moves below new rows.
     if (event.detail !== 0) return;
     await tick();
     if (!picker?.isConnected || library !== source || source.query !== query || source.loading)
