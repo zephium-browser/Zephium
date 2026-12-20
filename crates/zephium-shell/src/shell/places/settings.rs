@@ -22,9 +22,12 @@ use zephium_ui::parts::{
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
+mod account;
+mod agent;
 mod browser;
 mod controls;
 mod destinations;
+mod languages;
 mod permissions;
 mod themes;
 use super::keys::{pressed, shown, KNOWN};
@@ -35,6 +38,9 @@ use crate::shell::Shell;
 pub enum Group {
     #[default]
     General,
+    Account,
+    Connections,
+    Languages,
     Look,
     Profiles,
     Passwords,
@@ -47,14 +53,17 @@ pub enum Group {
 }
 
 impl Group {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 13] = [
         Self::General,
+        Self::Account,
         Self::Look,
         Self::Profiles,
         Self::Passwords,
         Self::Search,
         Self::Privacy,
         Self::Agent,
+        Self::Connections,
+        Self::Languages,
         Self::Extensions,
         Self::Keys,
         Self::About,
@@ -62,6 +71,9 @@ impl Group {
     fn name(self) -> &'static str {
         match self {
             Self::General => "General",
+            Self::Account => "Account",
+            Self::Connections => "Connections",
+            Self::Languages => "Languages",
             Self::Look => "Look",
             Self::Profiles => "Profiles",
             Self::Passwords => "Passwords",
@@ -76,6 +88,9 @@ impl Group {
     fn sign(self) -> Sign {
         match self {
             Self::General => Sign::Tune,
+            Self::Account => Sign::Person,
+            Self::Connections => Sign::Link,
+            Self::Languages => Sign::Comment,
             Self::Look => Sign::Moon,
             Self::Profiles => Sign::Person,
             Self::Passwords => Sign::Key,
@@ -101,6 +116,8 @@ pub(in crate::shell) struct Place {
     group: Group,
     expanded: bool,
     controls: controls::Controls,
+    account: account::State,
+    agent: agent::State,
     clearing_memory: bool,
     adjusting: bool,
     naming: bool,
@@ -199,6 +216,9 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn leave_account(&mut self) {
+        self.everyday.settings.account.leave();
+    }
     pub(super) fn show_about(&mut self, cx: &mut Context<Self>) {
         self.show_settings(Group::About, cx);
     }
@@ -278,14 +298,110 @@ impl Shell {
         cx: &Context<Self>,
     ) -> AnyElement {
         let shell = cx.weak_entity();
-        SettingRow::new(("set", what as usize), name)
+        SettingRow::new(("set", what as usize), self.tr(name))
             .about(about.to_owned())
-            .control(Switch::new(("switch", what as usize), name, on).on_change(
-                move |on, _, cx| {
-                    let _ = shell.update(cx, |this, cx| this.set(what, V::Switch(on), cx));
-                },
-            ))
+            .control(
+                Switch::new(("switch", what as usize), self.tr(name), on).on_change(
+                    move |on, _, cx| {
+                        let _ = shell.update(cx, |this, cx| this.set(what, V::Switch(on), cx));
+                    },
+                ),
+            )
             .into_any_element()
+    }
+
+    fn voice_rows(&self, cx: &Context<Self>) -> Vec<(String, AnyElement)> {
+        let tag = self.word(P::VoiceLanguage, "system");
+        let mut rows = Vec::new();
+        let mut languages: Vec<_> = zephium_core::preferences::LANGUAGES
+            .iter()
+            .map(|&code| {
+                let name = match code {
+                    "system" => "System language",
+                    "ar" => "Arabic",
+                    "bg" => "Bulgarian",
+                    "bn" => "Bengali",
+                    "ca" => "Catalan",
+                    "cs" => "Czech",
+                    "da" => "Danish",
+                    "de" => "German",
+                    "el" => "Greek",
+                    "en" => "English",
+                    "es" => "Spanish",
+                    "es-419" => "Spanish (Latin America)",
+                    "et" => "Estonian",
+                    "fa" => "Persian",
+                    "fi" => "Finnish",
+                    "fil" => "Filipino",
+                    "fr" => "French",
+                    "he" => "Hebrew",
+                    "hi" => "Hindi",
+                    "hr" => "Croatian",
+                    "hu" => "Hungarian",
+                    "id" => "Indonesian",
+                    "it" => "Italian",
+                    "ja" => "Japanese",
+                    "ko" => "Korean",
+                    "lt" => "Lithuanian",
+                    "lv" => "Latvian",
+                    "ms" => "Malay",
+                    "nb" => "Norwegian",
+                    "nl" => "Dutch",
+                    "pl" => "Polish",
+                    "pt-BR" => "Portuguese (Brazil)",
+                    "pt-PT" => "Portuguese (Portugal)",
+                    "ro" => "Romanian",
+                    "ru" => "Russian",
+                    "sk" => "Slovak",
+                    "sl" => "Slovenian",
+                    "sr" => "Serbian",
+                    "sv" => "Swedish",
+                    "sw" => "Swahili",
+                    "ta" => "Tamil",
+                    "te" => "Telugu",
+                    "th" => "Thai",
+                    "tr" => "Turkish",
+                    "uk" => "Ukrainian",
+                    "vi" => "Vietnamese",
+                    "zh-CN" => "Chinese (Simplified)",
+                    "zh-TW" => "Chinese (Traditional)",
+                    other => other,
+                };
+                (SharedString::from(name), V::Text(code.into()))
+            })
+            .collect();
+        languages[1..].sort_by(|a, b| a.0.cmp(&b.0));
+        let selected = V::Text(tag);
+        let chosen = languages
+            .iter()
+            .position(|(_, value)| *value == selected)
+            .unwrap_or_default();
+        let shortcut = self.keys_of("work.dictate").map_or_else(
+            || "Choose a key in Shortcuts.".to_owned(),
+            |keys| format!("Hold {keys} to speak, or tap to start and tap again to finish."),
+        );
+        rows.push((
+            "voice speech language dictate".into(),
+            self.choice(
+                P::VoiceLanguage,
+                "Voice language",
+                shortcut,
+                languages,
+                chosen,
+                cx,
+            ),
+        ));
+        rows.push((
+            "voice spoken answers read aloud".into(),
+            self.switch(
+                P::SpeakAnswers,
+                "Speak answers",
+                self.is_on(P::SpeakAnswers, false),
+                "Only when you ask by voice. Press any key to stop.",
+                cx,
+            ),
+        ));
+        rows
     }
 
     fn choice(
@@ -299,7 +415,8 @@ impl Shell {
     ) -> AnyElement {
         let now = options.get(chosen).map(|o| o.0.clone()).unwrap_or_default();
         let mut items: Vec<_> = options
-            .into_iter()
+            .iter()
+            .cloned()
             .enumerate()
             .map(|(n, (name, value))| {
                 let item =
@@ -314,20 +431,36 @@ impl Shell {
                 }
             })
             .collect();
+        // A flyout cannot scroll. Keep the system choice in reach and
+        // split the rest into short alphabetical submenus.
+        if what == P::VoiceLanguage && items.len() > 10 {
+            let mut rest = items.split_off(1).into_iter();
+            for (n, group) in options[1..].chunks(8).enumerate() {
+                let name = format!("{} – {}", group[0].0, group[group.len() - 1].0);
+                let menu = Menu::new(("voice-languages", n), size::menu_wide())
+                    .group(rest.by_ref().take(group.len()).collect());
+                let item = MenuItem::new(("voice-range", n), name).opens(menu);
+                items.push(if chosen > 0 && (chosen - 1) / 8 == n {
+                    item.ticked()
+                } else {
+                    item
+                });
+            }
+        }
         if self
             .value(what)
             .is_some_and(|v| v != what.spec().default_value())
             || what == P::After && chosen != 1
         {
             items.push(
-                MenuItem::new(("reset-choice", what as usize), "Reset to default")
+                MenuItem::new(("reset-choice", what as usize), self.tr("Reset to default"))
                     .on_press(act(cx, move |this, _, cx| {
                         this.set(what, what.spec().default_value(), cx)
                     })),
             );
         }
         let menu = Menu::new(("options", what as usize), size::kept() * 1.7).group(items);
-        SettingRow::new(("set", what as usize), name)
+        SettingRow::new(("set", what as usize), self.tr(name))
             .about(about)
             .control(
                 Opens::new(
@@ -632,11 +765,21 @@ impl Shell {
         run: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.confirm_change(window, message, "Remove", run, cx)
+    }
+    fn confirm_change(
+        &mut self,
+        window: &mut Window,
+        message: String,
+        action: &'static str,
+        run: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let choice = window.prompt(
             gpui::PromptLevel::Warning,
             &message,
             None,
-            &["Cancel", "Remove"],
+            &["Cancel", action],
             cx,
         );
         let revision = self.store.state.settings.revision;
@@ -1189,7 +1332,15 @@ impl Shell {
             if only.is_some_and(|only| only != group) {
                 continue;
             }
+            if self.store.link.private
+                && matches!(group, Group::Account | Group::Agent | Group::Connections)
+            {
+                continue;
+            }
             let rows = match group {
+                Group::Account => self.account_rows(cx),
+                Group::Languages => self.language_rows(cx),
+                Group::Connections => self.connection_rows(window, cx),
                 Group::General => self.general(window, cx),
                 Group::Look => self.look_rows(columns, window, cx),
                 Group::Profiles => self.profile_rows(cx),
@@ -1218,17 +1369,8 @@ impl Shell {
                 Group::Privacy => self.privacy_rows(window, cx),
                 Group::Agent => {
                     let mut rows = self.agent_rows(cx);
+                    rows.extend(self.voice_rows(cx));
                     rows.extend(self.access_rows(window, cx));
-                    rows.push((
-                        "other outside agents connect access".into(),
-                        self.switch(
-                            P::Outside,
-                            "Let outside agents request access",
-                            self.is_on(P::Outside, false),
-                            "You decide which requests to allow.",
-                            cx,
-                        ),
-                    ));
                     rows
                 }
                 Group::Extensions => self.extension_rows(window, cx),
@@ -1250,10 +1392,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let wide = size::place().min(room);
+        let find_hint = self.tr("Find a setting");
         let find = match &self.everyday.settings.find {
             Some(find) => find.clone(),
             None => {
-                let find = cx.new(|cx| InputState::new(window, cx).placeholder("Find a setting"));
+                let find = cx.new(|cx| InputState::new(window, cx).placeholder(find_hint));
                 cx.subscribe(&find, |this, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
                         this.places.scroll = Default::default();
@@ -1265,7 +1408,14 @@ impl Shell {
                 find
             }
         };
-        let words = find.read(cx).value().trim().to_lowercase();
+        let words = find
+            .read(cx)
+            .value()
+            .trim()
+            .chars()
+            .take(128)
+            .collect::<String>()
+            .to_lowercase();
         let group = self.everyday.settings.group;
         let adjusting =
             words.is_empty() && group == Group::Look && self.everyday.settings.adjusting;
@@ -1305,8 +1455,12 @@ impl Shell {
             self.found_settings(columns, &words, window, cx)
         };
         let look = cx.look();
-        let rail = Group::ALL.map(|g| {
-            ListRow::new(("group", g as usize), g.name())
+        let groups_for_window = Group::ALL.into_iter().filter(|g| {
+            !self.store.link.private
+                || !matches!(g, Group::Account | Group::Agent | Group::Connections)
+        });
+        let rail = groups_for_window.clone().map(|g| {
+            ListRow::new(("group", g as usize), self.tr(g.name()))
                 .lead(
                     Glyph::new(g.sign())
                         .size(size::icon_m())
@@ -1317,17 +1471,16 @@ impl Shell {
                     this.turn_group(g, window, cx)
                 }))
         });
-        let head = PlaceHead::new("Settings").end(SearchField::field(
+        let head = PlaceHead::new(self.tr("Settings")).end(SearchField::field(
             &find,
-            "Find a setting",
+            find_hint,
             "",
             size::kept() * 1.8,
         ));
         let groups = if narrow {
-            let items = Group::ALL
-                .into_iter()
+            let items = groups_for_window
                 .map(|g| {
-                    let item = MenuItem::new(("group-item", g as usize), g.name())
+                    let item = MenuItem::new(("group-item", g as usize), self.tr(g.name()))
                         .sign(g.sign())
                         .on_press(act(cx, move |this, window, cx| {
                             this.turn_group(g, window, cx)
@@ -1339,22 +1492,29 @@ impl Shell {
                     }
                 })
                 .collect();
+            let title = self.tr(group.name());
             let menu = Menu::new("groups-menu", size::kept() * 1.7).group(items);
-            div().px(space::s12()).child(Opens::new(
-                "groups-open",
-                move |open, press| {
-                    MenuButton::new("groups", group.name())
-                        .sign(group.sign())
-                        .open(open)
-                        .on_press(move |window, cx| press(window, cx))
-                },
-                Body::Menu(menu),
-            ))
+            div()
+                .id("settings-rail-narrow")
+                .px(space::s12())
+                .child(Opens::new(
+                    "groups-open",
+                    move |open, press| {
+                        MenuButton::new("groups", title)
+                            .sign(group.sign())
+                            .open(open)
+                            .on_press(move |window, cx| press(window, cx))
+                    },
+                    Body::Menu(menu),
+                ))
         } else {
             div()
                 .flex()
                 .flex_col()
                 .flex_none()
+                .id("settings-rail")
+                .overflow_y_scroll()
+                .min_h_0()
                 .gap(space::s2())
                 .w(rail_width)
                 .children(rail)
@@ -1416,6 +1576,13 @@ impl Shell {
 
     fn turned_to(&mut self, group: Group, cx: &mut Context<Self>) {
         self.everyday.passwords.leave();
+        self.everyday.settings.account.leave();
+        if group == Group::Account && !self.store.link.private {
+            self.read_account(zephium_host::settings::account::Request::Read, cx);
+        }
+        if group == Group::Agent && !self.store.link.private && self.everyday.settings.agent.open {
+            self.read_skills(None, cx);
+        }
         if group == Group::Passwords {
             self.read_passwords(cx);
         }
@@ -1434,8 +1601,14 @@ impl Shell {
         let items = self.items(None, columns, window, cx);
         let mut rows = Vec::new();
         for item in items {
-            let text = format!("{} {}", item.words, item.group.name()).to_lowercase();
-            if words.split_whitespace().all(|w| text.contains(w)) {
+            let text = format!(
+                "{} {} {}",
+                item.words,
+                item.group.name(),
+                self.tr(item.group.name())
+            )
+            .to_lowercase();
+            if words.split_whitespace().take(12).all(|w| text.contains(w)) {
                 rows.push(item);
             }
         }
@@ -1450,7 +1623,7 @@ impl Shell {
                 under = Some(item.group);
                 page = page.child(GroupHead::new(
                     ("found-group", item.group as usize),
-                    item.group.name(),
+                    self.tr(item.group.name()),
                     0,
                 ));
             }

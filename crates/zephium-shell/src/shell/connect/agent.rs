@@ -99,7 +99,7 @@ impl Shell {
         let page = selected
             .first()
             .map(|s| s.card)
-            .filter(|id| self.open_page_id() == Some(*id))
+            .filter(|id| self.front.talk.is_some() && self.open_page_id() == Some(*id))
             .or_else(|| resume.and_then(|key| self.thread_page(key.run)));
         self.connected.agent.page = page;
         if page.is_none() {
@@ -109,7 +109,13 @@ impl Shell {
             self.focus_canvas(window, cx);
         }
         if resume.is_none() {
-            if !selected.is_empty() && page.is_none() {
+            if page.is_none()
+                && self
+                    .connected
+                    .agent
+                    .answer
+                    .is_some_and(|id| selected.iter().any(|s| s.card == id))
+            {
                 self.answer_layer.update(cx, |l, cx| l.extend_answer(cx));
             } else {
                 self.answer_layer
@@ -555,6 +561,13 @@ impl Shell {
         }
         // A page thread has its own reading surface, even while closed.
         if self.connected.agent.page.is_some() {
+            let agent = &self.connected.agent;
+            if agent.done
+                && self.awaiting_voice_answer(agent.serial)
+                && let (Some(card), Some(doc)) = (agent.answer, agent.document.as_ref())
+            {
+                self.speak_answer(agent.serial, &self.answer_view(card, doc), cx);
+            }
             return;
         }
         // The run may name a page before its card is on the canvas.
@@ -816,6 +829,9 @@ impl Shell {
             .collect();
         self.answer_layer
             .update(cx, |l, _| l.set_choices(written, picks));
+        if agent.done {
+            self.speak_answer(agent.serial, &view, cx);
+        }
         self.ask_icons(missing);
         self.show_answer(Some(view), cx)
     }

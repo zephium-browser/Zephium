@@ -463,6 +463,7 @@ impl Profile {
             )
         });
         let system = crate::passwords::System::new(dir.temporary);
+        let temporary = dir.temporary;
         let (settings, keys, zoom, profiles) = tokio::task::spawn_blocking({
             let root = dir.path.clone();
             let passwords = system.keys.clone();
@@ -474,7 +475,17 @@ impl Profile {
             move || {
                 let profiles =
                     crate::profiles::new(store.clone(), partition.profile(), retirement, open, {
-                        Box::new(move |gone| crate::passwords::forget(&root, gone, &*passwords))
+                        Box::new(move |gone| {
+                            crate::passwords::forget(&root, gone, &*passwords)
+                                && (temporary
+                                    || cfg!(test)
+                                    || zephium_credentials::running_identity().is_none()
+                                    || crate::settings::provider::edit(
+                                        gone,
+                                        crate::settings::provider::Edit::Remove,
+                                    )
+                                    .is_ok())
+                        })
                     })?;
                 if let Some((settings, keys)) = inherited {
                     return Ok((
@@ -753,6 +764,10 @@ impl Profile {
         })
     }
     fn register_network(&self, engine: &WebviewEngine) -> Result<Partition> {
+        self.settings
+            .latest()
+            .value
+            .page_languages(engine, self.id());
         let proxy = self
             .settings
             .latest()

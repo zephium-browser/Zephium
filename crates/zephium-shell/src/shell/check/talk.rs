@@ -2,8 +2,8 @@ use super::*;
 use crate::pages::runs::replay::Scripted;
 use zephium_host::page_tools::PassageResult;
 
-const FIRST: &str = "What resolution does it have?";
-const SECOND: &str = "And how much does it cost?";
+pub(super) const FIRST: &str = "What resolution does it have?";
+pub(super) const SECOND: &str = "And how much does it cost?";
 
 /// Only state and counts. Neither page text nor an address belongs in the log.
 fn observed(s: &Shell) -> String {
@@ -158,21 +158,7 @@ impl<H: Capture> Check<'_, H> {
         })
     }
 
-    async fn walk_talk(&mut self, port: u16) -> Result<()> {
-        println!("SEEN preparing empty workspace and local camera replay");
-        self.host()?.borrow_mut().hold_active();
-        self.fresh().await?;
-        self.talk_step(
-            "workspace active",
-            "agent access to the empty workspace",
-            |s| s.runs().is_some(),
-        )
-        .await?;
-        let script = Scripted::talk(port).ok().context("local page script")?;
-        self.update(|s, w, cx| {
-            s.connected.agent.script = Some(script.clone());
-            s.start_agent("Open the A7C II body".into(), None, w, cx);
-        })?;
+    pub(super) async fn camera_talk(&mut self, script: &Scripted) -> Result<(CardId, usize)> {
         self.talk_step("camera ready", "completed run with a camera source", |s| {
             let a = &s.connected.agent;
             a.done && !a.live && a.document.as_ref().is_some_and(|d| !d.sources.is_empty())
@@ -223,8 +209,10 @@ impl<H: Capture> Check<'_, H> {
             },
         )
         .await?;
-        self.picture("talk-open", Some(id)).await?;
-        self.question(FIRST)?;
+        Ok((id, before))
+    }
+
+    pub(super) async fn first_page_answer(&mut self, id: CardId) -> Result<()> {
         self.talk_step(
             "answer streaming",
             "partial text while running beside page",
@@ -260,6 +248,28 @@ impl<H: Capture> Check<'_, H> {
             },
         )
         .await?;
+        Ok(())
+    }
+
+    async fn walk_talk(&mut self, port: u16) -> Result<()> {
+        println!("SEEN preparing empty workspace and local camera replay");
+        self.host()?.borrow_mut().hold_active();
+        self.fresh().await?;
+        self.talk_step(
+            "workspace active",
+            "agent access to the empty workspace",
+            |s| s.runs().is_some(),
+        )
+        .await?;
+        let script = Scripted::talk(port).ok().context("local page script")?;
+        self.update(|s, w, cx| {
+            s.connected.agent.script = Some(script.clone());
+            s.start_agent("Open the A7C II body".into(), None, w, cx);
+        })?;
+        let (id, before) = self.camera_talk(&script).await?;
+        self.picture("talk-open", Some(id)).await?;
+        self.question(FIRST)?;
+        self.first_page_answer(id).await?;
         self.passage(id).await?;
         self.question(SECOND)?;
         self.talk_step(

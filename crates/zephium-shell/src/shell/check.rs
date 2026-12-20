@@ -9,6 +9,7 @@ mod passwords;
 mod profiles;
 mod searches;
 mod talk;
+mod voice;
 mod watches;
 pub mod windows;
 mod work;
@@ -947,6 +948,17 @@ pub async fn run<H: Capture>(
         .context("no workspace")?;
     #[cfg(feature = "measure")]
     println!("MEASURE scenes");
+    if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("voice") {
+        let profile = check.update(|s, _, _| s.store.scope().0.profile)?;
+        ensure!(zephium_page_surface::check_fixture(profile, port));
+        if let Err(why) = check.voice(port).await {
+            check.voice_seen("interrupted")?;
+            record("voice interrupted", false);
+            return Err(why);
+        }
+        println!("PASS journey complete");
+        return Ok(());
+    }
     check.picture("01-start", None).await?;
     // Only these searches, read from the selected engine.
     if let Ok(asked) = std::env::var("ZEPHIUM_CHECK_SEARCHES") {

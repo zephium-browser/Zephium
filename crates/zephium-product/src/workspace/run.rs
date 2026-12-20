@@ -1210,7 +1210,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 .await?;
             personal = library.skills;
             let mut knowledge = vec![];
-            for k in library.knowledge {
+            for k in library
+                .knowledge
+                .into_iter()
+                .filter(|_| self.host.uses_memory())
+            {
                 let label = if safe(&k.page.source, 80) && !k.page.source.contains("://") {
                     k.page.source.as_str()
                 } else {
@@ -1226,7 +1230,15 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     && self.state.named.as_ref() != Some(name);
             outline["knowledge"] = json!(knowledge);
         }
-        outline["skills"] = skills::index(&personal);
+        let mut skills = skills::index(&personal);
+        if let Some(list) = skills.as_array_mut() {
+            list.retain(|v| {
+                v["name"]
+                    .as_str()
+                    .is_some_and(|name| self.host.uses_skill(name))
+            });
+        }
+        outline["skills"] = skills;
         Ok(outline)
     }
 

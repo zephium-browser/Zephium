@@ -1059,6 +1059,14 @@ async fn private_pages_and_typing_never_reach_disk_or_the_regular_window() {
         Outcome::Refused(Refusal::Scope)
     ));
     assert!(matches!(link.skills().await, Err(Error::Missing)));
+    assert!(link
+        .account(crate::settings::account::Request::Read)
+        .await
+        .is_err());
+    assert!(link
+        .provider(crate::settings::provider::Edit::Read)
+        .await
+        .is_err());
     assert_eq!(std::fs::read_dir(private.path()).unwrap().count(), 0);
     assert!(writer.finish().await && profile.close().await);
     assert_eq!(std::fs::read_dir(private.path()).unwrap().count(), 0);

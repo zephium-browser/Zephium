@@ -7,10 +7,12 @@ if [ "${1:-}" = watch ]; then
     unset ZEPHIUM_MODEL_ORIGIN ZEPHIUM_CHECK_LIVE_ONLY ZEPHIUM_CHECK_SAVE_SEARCHES ZEPHIUM_CHECK_SEARCHES
     export ZEPHIUM_CHECK_ONLY=watch ZEPHIUM_CHECK_ROOT="$PWD/target/w1"
     jobs=2
-elif [ "${1:-}" = talk ]; then
+elif [ "${1:-}" = talk ] || [ "${1:-}" = voice ]; then
     unset ZEPHIUM_MODEL_ORIGIN ZEPHIUM_CHECK_LIVE_ONLY ZEPHIUM_CHECK_SAVE_SEARCHES ZEPHIUM_CHECK_SEARCHES
-    export ZEPHIUM_CHECK_ONLY=talk
-    export ZEPHIUM_CHECK_ROOT="${ZEPHIUM_CHECK_ROOT:-$PWD/target/q2}"
+    export ZEPHIUM_CHECK_ONLY="$1"
+    folder=q2
+    if [ "$1" = voice ]; then folder=v2; fi
+    export ZEPHIUM_CHECK_ROOT="${ZEPHIUM_CHECK_ROOT:-$PWD/target/$folder}"
     jobs=2
 fi
 if [ "${ZEPHIUM_CHECK_SAVE_SEARCHES:-}" = 1 ]; then jobs=2; fi

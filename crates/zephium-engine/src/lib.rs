@@ -2050,6 +2050,22 @@ impl WebviewEngine {
         registered
     }
 
+    /// New views only. Pages can read the preferred language but have no
+    /// channel back into the host. Existing documents keep their own state.
+    #[cfg(any(target_os = "macos", windows))]
+    pub fn page_languages(&self, profile: ProfileId, language: String, spelling: bool) {
+        if !zephium_core::preferences::LANGUAGES.contains(&language.as_str()) {
+            return;
+        }
+        let retirement = self.retirement.clone();
+        let _ = self.run(move || {
+            if lock_retirement_gate(&retirement).profile_is_active(profile) {
+                let _ =
+                    host::try_with(move |host| host.page_languages(profile, &language, spelling));
+            }
+        });
+    }
+
     pub fn profile_proxy(
         &self,
         id: ProfileId,

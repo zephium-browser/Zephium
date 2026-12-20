@@ -1,3 +1,6 @@
+pub mod account;
+pub mod provider;
+pub mod rules;
 use crate::{
     keymap::*,
     owner::{Owner, Result},
@@ -17,6 +20,7 @@ use zephium_engine::WebviewEngine;
 use zephium_store::SqliteStore;
 
 pub struct Settings {
+    rules: Arc<rules::Rules>,
     pub values: BTreeMap<Preference, PreferenceValue>,
     pub keymap: Arc<[KeymapEntry]>,
 }
@@ -30,24 +34,27 @@ impl Settings {
         for spec in SETTINGS {
             let key = spec.key;
             match key {
-                Appearance | Accent | Material | Motion | Styles | Language | Density
-                | Contrast | Theme | CustomTheme | ThemeContrast | Tint | Font | FontSize
-                | CodeFont | Sidebar | Width | Engine | Map | Shortcuts | CustomSearch | Zoom
-                | Position | External | Close | CloseButton | SwitchOpen | Proxy | ProxyAddress
-                | Protection | Sleep | After | Memory | Exceptions | Blocked => {
+                Appearance | Accent | Material | Motion | Styles | VoiceLanguage | Language
+                | PageLanguage | Spelling | Density | Contrast | Theme | CustomTheme
+                | ThemeContrast | Tint | Font | FontSize | CodeFont | Sidebar | Width | Engine
+                | Map | Shortcuts | CustomSearch | Zoom | Position | External | Close
+                | CloseButton | SwitchOpen | Proxy | ProxyAddress | Protection | Sleep | After
+                | Memory | Exceptions | Blocked => {
                     if let Some(value) = self.values.get(&key) {
                         values.insert(key, value.clone());
                     }
                 }
-                CurrencyRates | Suggestions | History | Updates | Outside | Agents | Work
-                | Screenshots | Notes | Tasks | Time | Track | Breaks | Pip | KeepPasswords => {
+                SpeakAnswers | CurrencyRates | Suggestions | History | Updates | Outside
+                | Agents | Work | Screenshots | Notes | Tasks | Time | Track | Breaks | Pip
+                | KeepPasswords => {
                     values.insert(key, PreferenceValue::Switch(false));
                 }
-                FirstStart | Startup | StartupPages | Home | NewPage | Archive | Models
-                | SidebarRows | Retention | Minutes | Goal => {}
+                AgentRules | AnswerModel | Thinking | FirstStart | Startup | StartupPages
+                | Home | NewPage | Archive | Models | SidebarRows | Retention | Minutes | Goal => {}
             }
         }
         Self {
+            rules: Default::default(),
             values,
             keymap: self.keymap.clone(),
         }
@@ -119,6 +126,15 @@ impl Settings {
         };
         std::time::Duration::from_secs(u64::from(minutes) * 60)
     }
+    pub(crate) fn page_languages(
+        &self,
+        engine: &WebviewEngine,
+        profile: zephium_core::ids::ProfileId,
+    ) {
+        if let PreferenceValue::Text(language) = self.value(Preference::PageLanguage) {
+            engine.page_languages(profile, language, self.enabled(Preference::Spelling));
+        }
+    }
     pub fn zoom(&self) -> u16 {
         match self.value(Preference::Zoom) {
             PreferenceValue::Number(n) => n,
@@ -136,6 +152,7 @@ pub fn search_shortcuts(
 #[derive(Clone)]
 pub enum SettingChange {
     Refresh,
+    Rule(rules::Rule, Option<rules::Access>),
     Set(Preference, PreferenceValue),
     Bind {
         command: String,
@@ -158,6 +175,8 @@ fn read_values(store: &SqliteStore, prefix: &str) -> Result<BTreeMap<Preference,
             AppSettingReadback::Value(text) => {
                 if let Some(value) = spec.key.decode(&text) {
                     values.insert(spec.key, value);
+                } else if spec.key == Preference::AgentRules {
+                    return Err("Couldn’t read agent permissions.");
                 } else if spec.key == Preference::Proxy {
                     return Err(PROXY_ERROR);
                 }
@@ -200,6 +219,7 @@ pub(crate) fn load_scoped(
     let keys = Arc::new(Keymap::scoped(&store, prefix.clone()));
     let values = read_values(&store, &prefix)?;
     let initial = Settings {
+        rules: rules::read(&values)?,
         values,
         keymap: keymap_entries(&keys, || true).into(),
     };
@@ -216,7 +236,18 @@ pub(crate) fn load_scoped(
                     map.reload(&store);
                     proxy = true;
                 }
+                SettingChange::Rule(rule, access) => {
+                    let raw = old
+                        .changed_rule(rule, access)
+                        .ok_or("Couldn’t save this rule.")?;
+                    pending = Some((Preference::AgentRules.spec().name, raw.clone()));
+                    keys_changed = false;
+                    values.insert(Preference::AgentRules, PreferenceValue::Text(raw));
+                }
                 SettingChange::Set(key, value) => {
+                    if key == Preference::AgentRules {
+                        return Err("Change one rule at a time.");
+                    }
                     if !key.spec().available {
                         return Err("This setting isn’t available on this system.");
                     }
@@ -259,6 +290,13 @@ pub(crate) fn load_scoped(
                 }
             }
             let mut next = Settings {
+                rules: if old.values.get(&Preference::AgentRules)
+                    == values.get(&Preference::AgentRules)
+                {
+                    old.rules.clone()
+                } else {
+                    rules::read(&values)?
+                },
                 values,
                 keymap: if keys_changed {
                     keymap_entries(&map, || true).into()
@@ -299,6 +337,13 @@ pub(crate) fn load_scoped(
                 if map.follow_preference(name, &text) {
                     next.keymap = keymap_entries(&map, || true).into();
                 }
+            }
+            if let Some(engine) = &engine
+                && [Preference::PageLanguage, Preference::Spelling]
+                    .iter()
+                    .any(|k| next.values.get(k) != old.values.get(k))
+            {
+                next.page_languages(engine, profile);
             }
             if proxy && let Some(routes) = network.get() {
                 routes.set_app_proxy(next.checked_proxy()?);

@@ -139,8 +139,25 @@ impl RenderOnce for Spoken {
                     .min_w_0()
                     .step(text::body())
                     .text_color(look.ink.primary)
-                    .lines(2)
+                    .when(self.own, |el| {
+                        el.flex_1()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis_start()
+                    })
+                    .when(!self.own, |el| el.lines(2))
                     .child(self.words),
             )
+    }
+}
+
+/// Only the meter and transcript change as audio arrives.
+impl gpui::Render for Spoken {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        Self {
+            loud: self.loud,
+            words: self.words.clone(),
+            own: self.own,
+        }
     }
 }

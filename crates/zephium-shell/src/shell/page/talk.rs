@@ -236,11 +236,21 @@ impl Shell {
     }
 
     pub(in crate::shell) fn ask_talk(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.submit_talk(None, w, cx)
+    }
+
+    pub(in crate::shell) fn submit_talk(
+        &mut self,
+        spoken: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(id) = self.open_page_id() else {
             return;
         };
         let Some(talk) = &self.front.talk else { return };
-        let mut words = talk.input.read(cx).value().trim().to_owned();
+        let typed = spoken.is_none();
+        let mut words = spoken.unwrap_or_else(|| talk.input.read(cx).value().trim().to_owned());
         if let Some(condition) = crate::shell::watch::request(&words) {
             return self.watch_card(id, condition, None, w, cx);
         }
@@ -310,12 +320,14 @@ impl Shell {
         }
         if let Some(talk) = &mut self.front.talk {
             talk.last = original;
-            talk.mentions
-                .retain(|(_, n)| talk.last.contains(&format!("@{n}")));
-            talk.input.update(cx, |i, cx| {
-                i.set_value("", w, cx);
-                i.focus(w, cx)
-            });
+            if typed {
+                talk.mentions
+                    .retain(|(_, n)| talk.last.contains(&format!("@{n}")));
+                talk.input.update(cx, |i, cx| {
+                    i.set_value("", w, cx);
+                    i.focus(w, cx)
+                });
+            }
         }
         self.begin_agent(words, None, selected, w, cx);
     }

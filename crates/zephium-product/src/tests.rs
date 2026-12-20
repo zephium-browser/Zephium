@@ -568,6 +568,48 @@ async fn concurrent_turns_do_not_mix_logs_or_resurrect_stopped_tasks() {
 }
 
 #[tokio::test]
+async fn adding_a_skill_preserves_other_spaces_and_rejects_a_shadowed_builtin() {
+    let (dir, p, s) = setup().await;
+    let other = SpaceId::generate();
+    let second = Scope {
+        space: other,
+        workspace: None,
+        ..s
+    };
+    p.submit(
+        second,
+        p.snapshot(s).await.unwrap().revision,
+        Intent::SaveSpace(Space {
+            id: other,
+            name: "Elsewhere".into(),
+            look: Default::default(),
+            order: 1,
+            context: String::new(),
+        }),
+    )
+    .await
+    .unwrap();
+    let add = |scope, name: &str| {
+        p.add_skill(
+            scope,
+            name.into(),
+            "Use with notes.".into(),
+            "Write clear titles.".into(),
+        )
+    };
+    add(s, "Edit titles").await.unwrap();
+    add(second, "Check drafts").await.unwrap();
+    assert!(add(s, &workspace::describe(&[])[0].name).await.is_err());
+    let p = reopen(&dir, p, s).await;
+    for (scope, name) in [(s, "Edit titles"), (second, "Check drafts")] {
+        let library = p.library(scope, String::new()).await.unwrap();
+        assert_eq!(library.skills.len(), 1);
+        assert_eq!(library.skills[0].name, name);
+    }
+    p.close().await.unwrap()
+}
+
+#[tokio::test]
 async fn a_refused_job_reverts_details_and_emits_no_change() {
     let (dir, p, s) = setup().await;
     let base = p.snapshot(s).await.unwrap().revision;

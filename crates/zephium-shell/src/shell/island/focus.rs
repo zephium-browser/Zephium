@@ -8,6 +8,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> (Over, Option<AnyElement>) {
         let (over, run) = self.over_island(wide, cx);
+        if over == Over::Voice {
+            return (over, run);
+        }
         let Some(status) = self.focus_status() else {
             self.island.focus_open = false;
             return (over, run);

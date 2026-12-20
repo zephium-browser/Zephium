@@ -457,6 +457,12 @@ impl Render for Shell {
             .key_context("Shell")
             .on_action(cx.listener(|this, _: &TalkPage, w, cx| this.toggle_talk(w, cx)))
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &Talk, w, cx| this.voice_down(w, cx)))
+            .capture_key_up(
+                cx.listener(|this, e: &gpui::KeyUpEvent, _, cx| {
+                    this.voice_up(&e.keystroke.key, cx)
+                }),
+            )
             .size_full()
             .relative()
             .font_family(tokens::text::family())
@@ -524,6 +530,7 @@ impl Render for Shell {
                 }
             }))
             .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, window, cx| {
+                this.voice_modifiers(e.modifiers, cx);
                 if this.switcher.is_some() && !e.modifiers.control {
                     this.commit_switcher(window, cx);
                 }

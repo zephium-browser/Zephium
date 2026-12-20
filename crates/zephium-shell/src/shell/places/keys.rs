@@ -32,6 +32,7 @@ macro_rules! known {
 }
 
 known! {
+    "Voice" { "work.dictate" Talk "Talk or dictate" }
     "Pages" {
         "tab.new" NewPage "New card"
         "url.focus" FocusField "Open the field"

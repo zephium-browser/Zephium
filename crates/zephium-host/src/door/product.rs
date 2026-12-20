@@ -152,10 +152,17 @@ impl Product {
         self.check(scope.profile)?;
         self.writer.read(scope, q).await
     }
-    pub(crate) async fn skills(&self, scope: Scope) -> Result<Vec<String>, Error> {
+    pub(crate) async fn skills(
+        &self,
+        scope: Scope,
+        add: Option<(String, String, String)>,
+    ) -> Result<Vec<w::SkillInfo>, Error> {
         self.check(scope.profile)?;
+        if let Some((name, hint, body)) = add {
+            self.writer.add_skill(scope, name, hint, body).await?;
+        }
         let library = self.writer.library(scope, String::new()).await?;
-        Ok(library.skills.into_iter().map(|s| s.name).collect())
+        Ok(w::describe(&library.skills))
     }
 
     pub(crate) async fn snapshot(&self, scope: Scope) -> Result<Snapshot, Error> {

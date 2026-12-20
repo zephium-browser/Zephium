@@ -100,7 +100,7 @@ impl Shell {
         };
         let over = |d: &&Downloading| matches!(d.got, Got::Done | Got::Failed(_) | Got::Stopped);
         let ended: Vec<_> = rows.iter().filter(over).cloned().collect();
-        let mut title = PlaceHead::new("Downloads");
+        let mut title = PlaceHead::new(self.tr("Downloads"));
         if !ended.is_empty() {
             title = title.end(
                 Button::new("clear-downloads", "Clear the list")

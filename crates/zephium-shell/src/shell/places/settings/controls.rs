@@ -9,9 +9,6 @@ use zephium_core::{
 pub(super) struct Controls {
     memory: Option<(Entity<InputState>, gpui::Subscription)>,
     offset: usize,
-    skills: Option<(Scope, Result<Vec<String>, ()>)>,
-    reading: Option<gpui::Task<()>>,
-    site: Option<String>,
     details: Option<String>,
     report: Option<gpui::Task<()>>,
     locating: Option<gpui::Task<()>>,
@@ -38,12 +35,14 @@ impl Shell {
             };
             row = row.about(about);
             if lists.refresh && !matches!(lists.phase, Phase::Shutdown | Phase::Refreshing) {
-                row = row.control(Button::new("refresh-lists", "Refresh").on_press(act(
-                    cx,
-                    |this, _, cx| {
-                        this.browse(Ask::Site(zephium_host::sites::SiteAsk::RefreshLists), cx);
-                    },
-                )));
+                row = row.control(
+                    Button::new("refresh-lists", self.tr("Refresh")).on_press(act(
+                        cx,
+                        |this, _, cx| {
+                            this.browse(Ask::Site(zephium_host::sites::SiteAsk::RefreshLists), cx);
+                        },
+                    )),
+                );
             }
         } else {
             row = row.about("No list information yet.");
@@ -54,131 +53,10 @@ impl Shell {
         )
     }
 
-    pub(super) fn access_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Row> {
-        let mut rows = vec![self.memory_row(window, cx)];
-        let controls = &self.everyday.settings.controls;
-        let mut skills = SettingRow::new("agent-skills", "Skills");
-        if controls.reading.is_some() {
-            skills = skills.about("Reading skills…");
-        } else {
-            let scope = self.store.state.canvas.scope;
-            let known = controls.skills.as_ref().filter(|(s, _)| *s == scope);
-            skills = match known {
-                Some((_, Ok(names))) if names.is_empty() => {
-                    skills.about("No skills are available here.")
-                }
-                Some((_, Ok(names))) => {
-                    skills.under(div().flex().flex_col().gap(space::s6()).children(
-                        names.iter().map(|name| {
-                            div()
-                                .step(text::body())
-                                .text_color(cx.look().ink.secondary)
-                                .child(name.clone())
-                        }),
-                    ))
-                }
-                Some((_, Err(_))) => {
-                    skills.error(Some("Couldn’t read the skills for this workspace."))
-                }
-                None => skills.about("See which skills the agent can use here."),
-            };
-            skills = skills.control(
-                Button::new(
-                    "read-skills",
-                    if known.is_some() {
-                        "Refresh"
-                    } else {
-                        "Show skills"
-                    },
-                )
-                .on_press(act(cx, move |this, _, cx| {
-                    let query = this.store.link.skills();
-                    this.everyday.settings.controls.reading =
-                        Some(cx.spawn(async move |this, cx| {
-                            let result = query.await.map_err(|_| ());
-                            let _ = this.update(cx, |this, cx| {
-                                let controls = &mut this.everyday.settings.controls;
-                                controls.reading = None;
-                                if this.store.state.canvas.scope == scope {
-                                    controls.skills = Some((scope, result));
-                                }
-                                cx.notify();
-                            });
-                        }));
-                    cx.notify();
-                })),
-            );
-        }
-        rows.push((
-            "skills instructions agent".into(),
-            skills.into_any_element(),
-        ));
-        let input = self.typed(
-            "agent-site",
-            "example.com",
-            String::new(),
-            |this, words, cx| {
-                this.check_agent_site(&words, cx);
-                false
-            },
-            window,
-            cx,
-        );
-        let about = self
-            .everyday
-            .settings
-            .controls
-            .site
-            .clone()
-            .unwrap_or_else(|| "Check a public home page without visiting it.".into());
-        let check = div()
-            .flex()
-            .flex_wrap()
-            .gap(space::s8())
-            .child(TextField::new(&input, "Site to check", size::kept() * 1.7))
-            .child(
-                Button::new("agent-check", "Check site").on_press(act(cx, move |this, _, cx| {
-                    this.check_agent_site(&input.read(cx).value(), cx)
-                })),
-            );
-        rows.push((
-            "agent site access never allow deny private sensitive domains permissions".into(),
-            SettingRow::new("agent-access", "Sites the agent can read")
-                .about(about)
-                .under(check)
-                .into_any_element(),
-        ));
-        rows
-    }
-
-    fn check_agent_site(&mut self, words: &str, cx: &mut Context<Self>) {
-        let words = words.trim();
-        self.everyday.settings.controls.site = None;
-        if words.is_empty() {
-            cx.notify();
-            return;
-        }
-        if words.len() > 253 || words.contains(['/', '@', ':', '?', '#', '\\']) {
-            self.notice("Write a site like example.com.", cx);
-            return;
-        }
-        if let Some(site) = self.written_site(words, cx)
-            && let Ok(url) = url::Url::parse(&format!("https://{site}/"))
-        {
-            self.everyday.settings.controls.site =
-                Some(if zephium_host::cards::runs::public_page(&url) {
-                    format!("The agent may try to read the public home page of {site}.")
-                } else {
-                    format!("The agent can’t read the public home page of {site}.")
-                });
-        }
-        cx.notify();
-    }
-
-    fn memory_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Row {
+    pub(super) fn memory_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Row {
         const PAGE: usize = 6;
         let words = "memory search clear all forget facts remembered".into();
-        let mut row = SettingRow::new("memory", "Memory");
+        let mut row = SettingRow::new("memory", self.tr("Memory"));
         if self.store.state.attention.facts.is_empty() {
             return (
                 words,
@@ -238,7 +116,8 @@ impl Shell {
                     .child("No matching memories."),
             );
         }
-        for (f, _) in matches.skip(start).take(PAGE) {
+        for (index, (f, _)) in matches.skip(start).take(PAGE).enumerate() {
+            let id = f.id;
             let label = match f.applies {
                 AppliesTo::Profile => "Across this profile",
                 AppliesTo::Space(_) => "In this space",
@@ -251,9 +130,39 @@ impl Shell {
                     .gap(space::s2())
                     .child(
                         div()
-                            .step(text::body())
-                            .text_color(cx.look().ink.primary)
-                            .child(f.text.clone()),
+                            .flex()
+                            .flex_wrap()
+                            .gap(space::s8())
+                            .child(
+                                div()
+                                    .step(text::body())
+                                    .text_color(cx.look().ink.primary)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(f.text.clone()),
+                            )
+                            .child(
+                                Button::new(("correct-memory", index), self.tr("Edit"))
+                                    .size(ButtonSize::Small)
+                                    .on_press(act(cx, move |this, w, cx| {
+                                        this.show_panel(Some(Panel::Knows), cx);
+                                        this.correct_fact(id, w, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new(("forget-memory", index), self.tr("Forget"))
+                                    .size(ButtonSize::Small)
+                                    .on_press(act(cx, move |this, w, cx| {
+                                        this.confirm_setting(
+                                            w,
+                                            "Forget this memory?".into(),
+                                            move |this, cx| {
+                                                this.browse(Ask::Edit(Intent::Forget(id)), cx);
+                                            },
+                                            cx,
+                                        )
+                                    })),
+                            ),
                     )
                     .child(
                         div()
@@ -270,12 +179,14 @@ impl Shell {
                 ("Next", (start + PAGE < count).then_some(start + PAGE)),
             ] {
                 if let Some(offset) = offset {
-                    steps = steps.child(Button::new(name, name).size(ButtonSize::Small).on_press(
-                        act(cx, move |this, _, cx| {
-                            this.everyday.settings.controls.offset = offset;
-                            cx.notify();
-                        }),
-                    ));
+                    steps = steps.child(
+                        Button::new(name, self.tr(name))
+                            .size(ButtonSize::Small)
+                            .on_press(act(cx, move |this, _, cx| {
+                                this.everyday.settings.controls.offset = offset;
+                                cx.notify();
+                            })),
+                    );
                 }
             }
             list = list.child(

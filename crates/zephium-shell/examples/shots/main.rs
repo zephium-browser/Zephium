@@ -405,6 +405,9 @@ fn main() -> anyhow::Result<()> {
         .build()?;
     let _guard = runtime.enter();
     let timing = std::env::var_os("SHOTS_TIMING").is_some();
+    if only.as_deref() == Some("settings-rest") {
+        return settings(&runtime, &dir);
+    }
     let drawn = if timing {
         anyhow::ensure!(
             std::env::var_os("SHOTS_READ").is_none(),
@@ -1972,10 +1975,24 @@ fn render(
     if let Some((group, adjust)) = group {
         act(&mut cx, &|s, w, cx| {
             s.show_settings(group, cx);
-            if adjust {
+            if adjust && group == places::SettingsGroup::Look {
                 s.edit_theme(false, w, cx);
             }
         })?;
+        if adjust && group != places::SettingsGroup::Look {
+            draw(&mut cx)?;
+            act(&mut cx, &|s, w, cx| {
+                s.find_setting(
+                    if group == places::SettingsGroup::Agent {
+                        "agent permissions"
+                    } else {
+                        "subscription"
+                    },
+                    w,
+                    cx,
+                )
+            })?;
+        }
         for _ in 0..4 {
             wait(&cx, Duration::from_millis(70));
             draw(&mut cx)?;
@@ -2031,6 +2048,43 @@ fn settings(runtime: &tokio::runtime::Runtime, dir: &Path) -> anyhow::Result<()>
         temp.close()?;
         result?.ok_or_else(|| anyhow::anyhow!("no picture"))
     };
+    if std::env::args().nth(2).as_deref() == Some("settings-rest") {
+        for (mode, label, mut recipe) in [
+            (Appearance::Light, "light", THEMES[0].1),
+            (Appearance::Dark, "carbon", THEMES[4].1),
+        ] {
+            if label == "carbon" {
+                recipe.text = Type::Large;
+                recipe.density = Density::Spacious;
+            }
+            for (name, group, find) in [
+                ("agent", G::Agent, false),
+                ("account", G::Account, false),
+                ("connections", G::Connections, false),
+                ("languages", G::Languages, false),
+                ("rules", G::Agent, true),
+                ("subscription", G::General, true),
+            ] {
+                draw(Shot::Start, Some((group, find)), mode, recipe)?
+                    .save(dir.join(format!("{name}-{label}.png")))?;
+            }
+        }
+        WIDTH.with(|w| w.set(900.));
+        for group in [G::Agent, G::Languages] {
+            draw(
+                Shot::Start,
+                Some((group, false)),
+                Appearance::Light,
+                zephium_ui::recipe::Recipe {
+                    text: Type::Large,
+                    density: Density::Spacious,
+                    ..THEMES[0].1
+                },
+            )?
+            .save(dir.join(format!("{group:?}-narrow.png")))?;
+        }
+        return Ok(());
+    }
     if let Ok(name) = std::env::var("SHOTS_NOTEBOOK_THEME") {
         let (_, mut recipe) = THEMES
             .into_iter()

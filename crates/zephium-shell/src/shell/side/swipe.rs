@@ -262,7 +262,7 @@ impl Shell {
                 0,
                 SidebarRow::new(
                     RowKey::Item(OutlineKey::Slot(2)),
-                    "Today",
+                    self.tr("Today"),
                     Lead::Sign(Sign::Today),
                 ),
             );

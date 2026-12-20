@@ -524,12 +524,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                         && self.state.guides.len() < 8
                         && !self.state.guides.contains(&name),
                 )?;
-                require(self.state.chat.skills.contains(&name))?;
+                require(self.host.uses_skill(&name) && self.state.chat.skills.contains(&name))?;
                 self.state.guides.push(name);
             }
             Tool::Recall { id } => {
                 require(
-                    self.state.recalled.len() < 8
+                    self.host.uses_memory()
+                        && self.state.recalled.len() < 8
                         && !self.state.recalled.contains(&id)
                         && self.state.chat.memories.contains(&id),
                 )?;
@@ -587,7 +588,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                         same |= same_page(&address, parsed);
                     }
                 }
-                if same
+                if !self.host.allows_page(&url)
+                    || same
                     || self.state.seen(parsed)
                     || self
                         .state
@@ -790,13 +792,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 let offer = self.actions.remove(index);
                 self.actions.clear();
                 use crate::authority::{self, Ask, Caller, Decision};
-                match authority::admit(
-                    Caller::Agent(key),
-                    &Ask::Act {
-                        owner: key.run,
-                        effect: offer.action.effect,
-                        approved: false,
-                    },
+                match self.host.restrict(
+                    offer.action.effect,
+                    authority::admit(
+                        Caller::Agent(key),
+                        &Ask::Act {
+                            owner: key.run,
+                            effect: offer.action.effect,
+                            approved: false,
+                        },
+                    ),
                 ) {
                     Decision::Refused(_) => return Err(Error::Invalid),
                     Decision::Allowed => self.use_action(offer, false).await?,

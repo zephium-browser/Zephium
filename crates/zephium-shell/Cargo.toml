@@ -24,7 +24,11 @@ check-app = [
     "gpui/test-support", "gpui_platform/test-support",
 ]
 
+[build-dependencies]
+serde_json.workspace = true
+
 [dependencies]
+sys-locale = "=0.3.2"
 jiff = "=0.2.39"
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }

@@ -114,7 +114,7 @@ impl Runs {
 }
 impl Host {
     async fn page(&self, key: Key, mode: ReadMode, s: Selection, url: String) -> Result<Reading> {
-        if super::super::sensitive_page(&url) {
+        if !self.runs.allowed_site(&url) || super::super::sensitive_page(&url) {
             return Err(Error::Invalid);
         }
         let url = page_url(&url);
@@ -414,6 +414,16 @@ impl Host {
         }
         self.card(key, card, changed).await?;
         let read = page_reader::planned_read(page.item, step.read).ok_or(Error::Stale)?;
+        use crate::settings::rules::Access;
+        if !self.runs.allowed_site(&o.url)
+            || match self.runs.access(effect) {
+                Access::Never => true,
+                Access::Ask => !approved,
+                Access::Allow => false,
+            }
+        {
+            return Err(Error::Invalid);
+        }
         self.runs
             .jobs
             .actions
@@ -558,7 +568,44 @@ fn board(b: &p::ResultBoard) -> String {
     text
 }
 
+impl Runs {
+    pub(super) fn rules(&self) -> Arc<crate::settings::rules::Rules> {
+        self.jobs.settings.borrow().value.rules()
+    }
+    pub(super) fn allowed_site(&self, url: &str) -> bool {
+        self.rules().allows(url)
+    }
+    fn access(&self, effect: Effect) -> crate::settings::rules::Access {
+        use crate::settings::rules::Action as A;
+        self.rules().action(match effect {
+            Effect::Local => A::Local,
+            Effect::Pay => A::Pay,
+            Effect::Delete => A::Delete,
+            Effect::Publish => A::Publish,
+            Effect::Send => A::Send,
+            Effect::Irreversible => A::Irreversible,
+        })
+    }
+}
 impl w::Host for Host {
+    fn uses_memory(&self) -> bool {
+        self.runs.rules().memory()
+    }
+    fn uses_skill(&self, name: &str) -> bool {
+        self.runs.rules().skill(name)
+    }
+    fn allows_page(&self, url: &str) -> bool {
+        self.runs.allowed_site(url)
+    }
+    fn restrict(&self, effect: Effect, decision: p::authority::Decision) -> p::authority::Decision {
+        use crate::settings::rules::Access;
+        use p::authority::{Decision, Refusal};
+        match self.runs.access(effect) {
+            Access::Never => Decision::Refused(Refusal::Scope),
+            Access::Ask if decision == Decision::Allowed => Decision::NeedsYou(effect),
+            _ => decision,
+        }
+    }
     fn visible_pages(&self, key: Key) -> Option<Vec<CardId>> {
         self.runs.check(key).ok()?;
         let visible = self.runs.visible.0.lock().ok()?;
@@ -574,7 +621,7 @@ impl w::Host for Host {
     async fn read_result(&self, key: Key, search: Option<CardId>, url: String) -> Result<w::Found> {
         self.runs.check(key)?;
         let address = url::Url::parse(&page_url(&url)).map_err(|_| Error::Invalid)?;
-        if !pages::public_page(&address) {
+        if !self.runs.allowed_site(address.as_str()) || !pages::public_page(&address) {
             return Err(Error::Invalid);
         }
         let reader = match search {
@@ -586,15 +633,18 @@ impl w::Host for Host {
                 .cloned(),
             None => None,
         };
-        let found = self.web.words(address, reader).await?;
+        let found = self.web.words(address, reader, &self.runs).await?;
         self.runs.check(key)?;
         Ok(found)
     }
     async fn picture(&self, key: Key, url: String) -> Result<Vec<u8>> {
         self.runs.check(key)?;
         let address = url::Url::parse(&url).map_err(|_| Error::Invalid)?;
-        if !pages::public_page(&address) {
+        if !self.runs.allowed_site(address.as_str()) || !pages::public_page(&address) {
             return Err(Error::Invalid);
+        }
+        if !self.runs.rules().unrestricted() {
+            return Err(Error::Unavailable);
         }
         self.web.picture(address).await
     }
@@ -851,7 +901,7 @@ impl p::connected::CardReader for Reader {
                 else {
                     return Err(Missing);
                 };
-                if super::super::sensitive_page(&url) {
+                if !runs.allowed_site(&url) || super::super::sensitive_page(&url) {
                     return Err(Invalid);
                 }
                 let url = page_url(&url);

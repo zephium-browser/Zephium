@@ -1,0 +1,148 @@
+//! Device callbacks and the window share one replaceable snapshot per turn.
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+pub use zephium_voice::{
+    Control, Conversation, Ending, Fault, Listener, Stop, SystemVoice, Utterance, HOLD,
+};
+struct Latest {
+    level: [f32; 5],
+    words: Option<String>,
+    last: Instant,
+    ready: bool,
+    result: Option<Result<Utterance, Fault>>,
+}
+
+struct Events {
+    latest: Mutex<Latest>,
+    wake: async_channel::Sender<()>,
+    control: Arc<Control>,
+}
+
+impl Events {
+    fn update(&self, write: impl FnOnce(&mut Latest)) {
+        if let Ok(mut state) = self.latest.lock() {
+            write(&mut state);
+            let _ = self.wake.try_send(());
+        }
+    }
+}
+impl Listener for Events {
+    fn active(&self) -> bool {
+        !self.control.stopped()
+    }
+    fn ready(&self) {
+        self.update(|l| {
+            l.ready = true;
+            l.last = Instant::now();
+        })
+    }
+    fn receiving(&self) -> bool {
+        self.latest
+            .lock()
+            .is_ok_and(|l| l.last.elapsed() < Duration::from_secs(3))
+    }
+    fn levels(&self, levels: &[f32]) {
+        self.update(|l| {
+            l.last = Instant::now();
+            let n = levels.len().min(l.level.len());
+            l.level.rotate_left(n);
+            l.level[5 - n..].copy_from_slice(&levels[levels.len() - n..]);
+        });
+    }
+    fn partial(&self, words: &str) {
+        let start = words.char_indices().rev().nth(59).map_or(0, |(i, _)| i);
+        self.update(|l| {
+            l.words = Some(if start == 0 {
+                words.to_owned()
+            } else {
+                format!("…{}", &words[start..])
+            })
+        });
+    }
+    fn ended(&self, end: Ending) {
+        self.control.signal(Stop::End(end))
+    }
+}
+
+pub struct Input {
+    events: Arc<Events>,
+    rx: async_channel::Receiver<()>,
+}
+pub struct Update {
+    pub level: [f32; 5],
+    pub words: Option<String>,
+    pub ready: bool,
+    pub result: Option<Result<Utterance, Fault>>,
+}
+impl Input {
+    pub async fn next(&self) -> Option<Update> {
+        self.rx.recv().await.ok()?;
+        let mut l = self.events.latest.lock().ok()?;
+        Some(Update {
+            result: l.result.take(),
+            level: l.level,
+            words: l.words.take(),
+            ready: l.ready,
+        })
+    }
+}
+
+pub fn listen(voice: Arc<dyn Conversation>, control: Arc<Control>) -> Result<Input, Fault> {
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY.swap(true, Ordering::AcqRel) {
+        return Err(Fault::NoMicrophone);
+    }
+    let (wake, rx) = async_channel::bounded(1);
+
+    let events = Arc::new(Events {
+        control: control.clone(),
+        wake,
+        latest: Mutex::new(Latest {
+            level: [0.; 5],
+            words: None,
+            ready: false,
+            last: Instant::now(),
+            result: None,
+        }),
+    });
+    let worker = events.clone();
+    let started = std::thread::Builder::new()
+        .name("voice-input".into())
+        .spawn(move || {
+            let result = voice.listen(worker.clone(), &worker.control);
+            BUSY.store(false, Ordering::Release);
+            worker.update(|l| l.result = Some(result));
+        });
+
+    if started.is_err() {
+        BUSY.store(false, Ordering::Release);
+        return Err(Fault::Recognizer);
+    }
+    Ok(Input { events, rx })
+}
+pub fn speak(
+    voice: Arc<dyn Conversation>,
+    words: String,
+    worker: Arc<Control>,
+) -> async_channel::Receiver<Result<(), Fault>> {
+    let (tx, rx) = async_channel::bounded(1);
+    let _ = std::thread::Builder::new()
+        .name("voice-output".into())
+        .spawn(move || {
+            let _ = tx.try_send(voice.answer(&words, &worker));
+        });
+    rx
+}
+
+/// A page can deliver a shortcut before focus moves to the shell, so its
+/// release may still go to the page. Only sample that one key while held.
+#[cfg(windows)]
+pub fn pressed(key: u32) -> bool {
+    // SAFETY: this reads the current state of a single virtual key.
+    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(key as i32) < 0 }
+}
