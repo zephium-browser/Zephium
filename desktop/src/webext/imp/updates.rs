@@ -34,15 +34,27 @@ pub(in crate::webext) fn start_updates(root: &Path, shell: &Handle) {
     });
 }
 
-async fn check_updates(extensions: &WebExtensions, shell: &Handle) -> Result<(), String> {
-    let mut installed: std::collections::BTreeMap<String, String> = Default::default();
+fn installed_versions(extensions: &WebExtensions) -> std::collections::BTreeMap<String, String> {
+    let mut installed = std::collections::BTreeMap::new();
     for profile in extensions.profiles() {
         for entry in extensions.registry(profile).extensions {
-            if !entry.sideloaded {
-                installed.entry(entry.id).or_insert(entry.version);
+            if entry.sideloaded {
+                continue;
+            }
+            let older = match installed.get(&entry.id) {
+                Some(version) => store::compare_versions(&entry.version, version).is_lt(),
+                None => true,
+            };
+            if older {
+                installed.insert(entry.id, entry.version);
             }
         }
     }
+    installed
+}
+
+async fn check_updates(extensions: &WebExtensions, shell: &Handle) -> Result<(), String> {
+    let installed = installed_versions(extensions);
     let entries: Vec<(ExtensionId, String)> = installed
         .iter()
         .filter_map(|(id, version)| Some((ExtensionId::parse(id)?, version.clone())))
@@ -329,6 +341,33 @@ mod tests {
         assert_eq!(surviving.extensions[0].version, "2.0");
         assert_eq!(surviving.extensions[0].held_update.as_deref(), Some("3.0"));
         assert!(!extensions.registry_path(deleted).exists());
+    }
+
+    #[test]
+    fn the_oldest_profile_version_decides_the_update_check() {
+        let root = tempfile::tempdir().unwrap();
+        let extensions = WebExtensions {
+            root: root.path().to_owned(),
+            state: Default::default(),
+        };
+        let signed = include_bytes!("../../../tests/fixtures/webext-native.crx");
+        let verified = crx::verify(signed, None).unwrap();
+        let staged = stage(
+            root.path(),
+            Source::Store(verified.id, signed.to_vec()),
+            ProfileId::from(1),
+            &[],
+        )
+        .unwrap();
+        let id = staged.pending.entry.id.clone();
+        let mut registry = crate::webext::Registry {
+            extensions: vec![staged.pending.entry.clone()],
+        };
+        registry.extensions[0].version = "2.0".into();
+        extensions.save(ProfileId::from(1), &registry).unwrap();
+        registry.extensions[0].version = "1.0".into();
+        extensions.save(ProfileId::from(2), &registry).unwrap();
+        assert_eq!(installed_versions(&extensions).get(&id).map(String::as_str), Some("1.0"));
     }
 
     #[test]
