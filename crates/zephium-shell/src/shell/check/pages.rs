@@ -29,6 +29,7 @@ impl<H: Capture> Check<'_, H> {
                 .is_some_and(|p| !p.loading && p.url == long && p.back))
                 .await?
         );
+        ensure!(self.wait_open(b).await?);
         let at = PagePosition {
             scroll: 900,
             zoom_percent: 125,

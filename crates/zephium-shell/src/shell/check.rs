@@ -1082,7 +1082,12 @@ pub async fn run<H: Capture>(
         return Ok(());
     }
     if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("pages") {
-        check.page_keys().await?;
+        if let Err(why) = check.page_keys().await {
+            println!("SEEN pages interrupted ({why:#})");
+            println!("SEEN {}", check.shell.read_with(check.cx, seen)?);
+            record("part interrupted", false);
+            check.picture("pages-stopped", None).await?;
+        }
         println!("PASS journey complete");
         return Ok(());
     }
@@ -1123,6 +1128,7 @@ pub async fn run<H: Capture>(
         if let Err(why) = part {
             println!("SEEN {only} interrupted ({why:#})");
             record("part interrupted", false);
+            check.picture("part-stopped", None).await?;
         }
         println!("PASS journey complete");
         return Ok(());
