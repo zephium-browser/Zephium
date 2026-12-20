@@ -131,7 +131,6 @@
       open = null;
       return;
     }
-    // A follow-up save edits the name Rust just stored, or creates a new file after deletion.
     editor.previous = action === "save" ? submitted.name : null;
     editor.fields.name = editor.previous ?? "";
   }

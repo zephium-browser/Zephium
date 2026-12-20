@@ -87,7 +87,6 @@
     if (!owner || !text || text === memory.text) return;
     const saved = await owner.change({ kind: "edit", id: memory.id, text, memory: memory.kind });
     if (saved || session !== owner || revision !== editRevision) return;
-    // Reopen a refused edit only while it is still the last one.
     editing = memory.id;
     draft = text;
   }
