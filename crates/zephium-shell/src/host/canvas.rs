@@ -303,7 +303,9 @@ impl Shell {
                             let Some(note) = note else { return };
                             let body = gpui::SharedString::from(text);
                             if let Some(face) = this.board.borrow_mut().faces.get_mut(&id) {
-                                face.title = note_title(&body).into();
+                                if face.title.is_empty() {
+                                    face.title = note_title(&body).into();
+                                }
                                 face.body = Some((&body).into());
                             }
                             let replace = this.notes.get(&id).is_none_or(|(view, _)| {

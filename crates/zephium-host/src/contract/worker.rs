@@ -1,5 +1,6 @@
 mod projection;
 use super::*;
+pub(super) use projection::rows;
 use zephium_core::product as p;
 
 fn valid_camera(camera: &Camera) -> bool {
@@ -560,6 +561,7 @@ impl Worker {
                         | Ask::Undo
                         | Ask::RemoveWorkspace(_)
                         | Ask::RestoreWorkspace(_)
+                        | Ask::DropInto(..)
                         | Ask::Edit(Intent::Move { .. })
                 );
                 let edit = match ask {
@@ -569,6 +571,12 @@ impl Worker {
                     }) if self.slot == 0 => CanvasEdit::OpenAddress { url, title },
                     Ask::App(action) => CanvasEdit::App(action),
                     Ask::KeepAnswer(id, value) => CanvasEdit::KeepAnswer(id, value),
+                    Ask::DropInto(cards, target) => CanvasEdit::Intent(Intent::Move {
+                        cards,
+                        to: Destination::Existing(target.id),
+                    }),
+                    Ask::ReorderRows(ids, after) => CanvasEdit::ReorderRows(ids, after),
+                    Ask::RenameRow(id, name) => CanvasEdit::RenameRow(id, name),
                     Ask::ReorderRow { card, after } => CanvasEdit::ReorderRow { card, after },
                     Ask::SidebarScroll(scroll) => CanvasEdit::SidebarScroll(scroll),
                     Ask::Edit(Intent::Open {

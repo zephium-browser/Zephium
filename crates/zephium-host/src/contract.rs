@@ -72,8 +72,41 @@ pub struct Places {
     pub sidebar_scroll: u32,
 }
 
+/// Only a workspace shown by this window can receive a cross-space drop.
+pub struct SidebarPage {
+    window: zephium_core::ids::WindowId,
+    rows: Vec<WorkspaceRow>,
+}
+
+impl SidebarPage {
+    pub fn rows(&self) -> &[WorkspaceRow] {
+        &self.rows
+    }
+
+    pub fn drop_into(&self, cards: Vec<CardId>, id: WorkspaceId) -> Option<Ask> {
+        let row = self.rows.iter().find(|row| row.id == id)?;
+        Some(Ask::DropInto(
+            cards,
+            ShownWorkspace {
+                window: self.window,
+                space: row.space,
+                id,
+            },
+        ))
+    }
+}
+
+#[derive(Clone)]
+pub struct ShownWorkspace {
+    pub(crate) window: zephium_core::ids::WindowId,
+    pub(crate) space: SpaceId,
+    pub(crate) id: WorkspaceId,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct WorkspaceRow {
+    pub site: Option<String>,
+    pub opened_ms: Option<i64>,
     pub hint: Option<Arc<str>>,
     pub id: WorkspaceId,
     pub space: SpaceId,
@@ -84,6 +117,8 @@ pub struct WorkspaceRow {
 impl From<&Workspace> for WorkspaceRow {
     fn from(w: &Workspace) -> Self {
         Self {
+            site: w.site.clone(),
+            opened_ms: w.opened_ms,
             id: w.id,
             space: w.space,
             name: w.name.clone(),
@@ -197,6 +232,9 @@ pub enum Ask {
     Planner(Revision, PlannerEdit),
     App(AppAction),
     SidebarScroll(u32),
+    ReorderRows(Vec<CardId>, Option<CardId>),
+    DropInto(Vec<CardId>, ShownWorkspace),
+    RenameRow(CardId, String),
     ReorderRow {
         card: CardId,
         after: Option<CardId>,
@@ -457,6 +495,8 @@ impl Window {
                     | Ask::Download(_)
                     | Ask::Note { .. }
                     | Ask::DropText(..)
+                    | Ask::ReorderRows(..)
+                    | Ask::RenameRow(..)
                     | Ask::ReorderRow { .. }
                     | Ask::Place(_)
                     | Ask::Remove(_)
@@ -479,6 +519,8 @@ impl Window {
         let base = matches!(
             ask,
             Ask::App(AppAction::Make(_) | AppAction::Keep(..) | AppAction::Reorder(..))
+                | Ask::ReorderRows(..)
+                | Ask::RenameRow(..)
                 | Ask::ReorderRow { .. }
                 | Ask::KeepAnswer(..)
                 | Ask::Run(RunAsk::Start(_))
@@ -565,6 +607,33 @@ impl Window {
         let allowed = crate::door::window_scope(self.queue.id, self.issued.window, !self.private);
         let reply = allowed.then(|| self.service.book(self.issued.canvas.scope, call));
         async move { reply.ok_or(Error::Missing)?.await }
+    }
+
+    /// Only the list for a neighbouring space. No canvas is entered or created.
+    pub fn sidebar_rows(
+        &self,
+        space: SpaceId,
+    ) -> impl Future<Output = Result<SidebarPage>> + Send + 'static + use<> {
+        let service = self.service.clone();
+        let window = self.issued.window;
+        let scope = Scope {
+            space,
+            workspace: None,
+            ..self.issued.canvas.scope
+        };
+        let allowed = crate::door::window_scope(
+            self.queue.id,
+            self.issued.window,
+            !self.private && self.issued.places.spaces.iter().any(|s| s.id == space),
+        );
+        async move {
+            if !allowed {
+                return Err(Error::Missing);
+            }
+            let snap = service.snapshot(scope).await?;
+            let rows = worker::rows(&snap.active, snap.home.workspace);
+            Ok(SidebarPage { window, rows })
+        }
     }
 
     pub fn read(&self, q: Query) -> impl Future<Output = Result<View>> + Send + 'static {

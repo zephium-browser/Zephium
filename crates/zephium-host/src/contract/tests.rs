@@ -1458,9 +1458,25 @@ async fn app_and_workspace_edits_are_separate_and_each_conversion_undoes_in_one_
 }
 
 #[tokio::test]
+async fn non_adjacent_rows_drop_in_order_and_undo_as_one() {
+    let (_temp, profile, mut link, writer) = open().await;
+    let (a, _) = note(&mut link, "Map").await;
+    let (b, _) = note(&mut link, "Trail").await;
+    let (c, _) = note(&mut link, "Route").await;
+    let (d, _) = note(&mut link, "Stops").await;
+    done(&mut link, Ask::ReorderRows(vec![a, c], Some(d))).await;
+    assert_eq!(link.current().canvas.outline.as_ref(), [b, d, a, c]);
+    done(&mut link, Ask::Undo).await;
+    assert_eq!(link.current().canvas.outline.as_ref(), [a, b, c, d]);
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
 async fn moving_a_row_to_another_space_and_undoing_preserves_the_original_order() {
     let (_temp, profile, mut link, writer) = open().await;
     let other = link.current().places.space;
+    let destination = link.current().canvas.scope.workspace.unwrap();
     done(&mut link, Ask::NewSpace("Sketches".into())).await;
     let (a, _) = note(&mut link, "Map").await;
     let (b, _) = note(&mut link, "Trail").await;
@@ -1475,6 +1491,13 @@ async fn moving_a_row_to_another_space_and_undoing_preserves_the_original_order(
     .await;
     assert_eq!(link.current().canvas.outline.as_ref(), [a, c, b]);
     let scope = link.current().canvas.scope;
+    let shown = link.sidebar_rows(other).await.unwrap();
+    assert!(shown.drop_into(vec![c], scope.workspace.unwrap()).is_none());
+    done(&mut link, shown.drop_into(vec![c], destination).unwrap()).await;
+    assert_eq!(link.current().canvas.scope, scope);
+    assert_eq!(link.current().canvas.outline.as_ref(), [a, b]);
+    done(&mut link, Ask::Undo).await;
+    assert_eq!(link.current().canvas.outline.as_ref(), [a, c, b]);
     done(
         &mut link,
         Ask::Edit(Intent::Move {

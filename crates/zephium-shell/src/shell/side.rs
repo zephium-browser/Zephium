@@ -3,9 +3,16 @@
 //! `zephium_ui::parts::sidebar`.
 
 mod carry;
+mod drag;
+mod layout;
 mod menus;
 mod names;
+mod outline;
 mod peek;
+mod swipe;
+use layout::SideLayer;
+use outline::Outline;
+use swipe::Swipe;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -13,9 +20,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    div, point, px, AnyElement, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Pixels, RenderImage, ScrollHandle, SharedString,
-    Stateful, Styled, Window, WindowControlArea,
+    div, point, px, AnyElement, AppContext as _, Context, Div, Entity, FocusHandle,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, RenderImage,
+    ScrollHandle, SharedString, Stateful, Styled, Window, WindowControlArea,
 };
 use gpui_component::input::InputState;
 use zephium_ui::parts::sidebar::{
@@ -41,6 +48,7 @@ pub(super) use zephium_ui::parts::sidebar::keys;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Renaming {
+    Item(CardId),
     Workspace(WorkspaceId),
     Space(m::SpaceId),
 }
@@ -48,15 +56,25 @@ pub enum Renaming {
 pub struct SideState {
     pub renaming: Option<(Renaming, Entity<InputState>, gpui::Subscription)>,
     sound: Arc<std::collections::BTreeMap<ResourceId, bool>>,
-    swipe: f32,
+    pub(super) layer: Entity<SideLayer>,
+    pub(super) was_narrow: bool,
+    laid_out: bool,
+    resize: Option<Pixels>,
+    pub(super) floating: bool,
+    drag: Option<drag::Drag>,
+    targets: zephium_ui::parts::sidebar::DropAreas,
+    outline: Outline,
+    swipe: Swipe,
     swipe_end: Option<gpui::Task<()>>,
-    swiping: bool,
+
     dropped: bool,
     pub pinned: Option<WorkspaceId>,
+    previewing: Option<u128>,
+    warm: Option<std::time::Instant>,
     /// The keyboard's place while the sidebar has it.
     pub focus: FocusHandle,
     cursor: Option<RowKey>,
-    list: ScrollHandle,
+    pub(super) list: ScrollHandle,
     /// What was last scrolled into view, so the person can scroll away.
     revealed: Rc<std::cell::Cell<Option<RowKey>>>,
     /// A workspace to rename once the window has moved into it.
@@ -68,15 +86,31 @@ pub struct SideState {
 }
 
 impl SideState {
-    pub fn new(focus: FocusHandle) -> Self {
+    pub(super) fn new(
+        cx: &mut Context<Shell>,
+        choices: zephium_core::preferences::PreferenceValue,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        let owner = cx.weak_entity();
+        let layer = cx.new(|_| SideLayer(owner));
         Self {
             renaming: None,
             sound: Default::default(),
-            swipe: 0.,
+            layer,
+            laid_out: false,
+            was_narrow: false,
+            resize: None,
+            floating: false,
+            drag: None,
+            targets: Default::default(),
+            outline: Outline::load(choices),
+            swipe: Swipe::default(),
             swipe_end: None,
-            swiping: false,
+
             dropped: false,
             pinned: None,
+            warm: None,
+            previewing: None,
             focus,
             cursor: None,
             list: ScrollHandle::default(),
@@ -106,12 +140,8 @@ impl Shell {
     }
     pub(super) fn restore_scroll(&mut self) {
         self.side.cursor = None;
-        self.side.revealed.set(
-            self.front_card()
-                .filter(|id| self.store.state.canvas.outline.contains(id))
-                .map(card_key)
-                .or_else(|| self.workspace().map(workspace_key)),
-        );
+        self.side.revealed.set(None);
+        self.side.previewing = None;
         self.side.list.set_offset(point(
             px(0.),
             -px(self.store.state.places.sidebar_scroll as f32),
@@ -197,37 +227,36 @@ impl Shell {
     ) -> SidebarRow {
         let here = Some(workspace.id) == self.workspace();
         let day = workspace.day;
-        let sign = if day.is_some() {
-            Sign::Today
+        let lead = if day.is_some() {
+            Lead::Sign(Sign::Today)
         } else {
-            Sign::Canvas
+            self.workspace_lead(workspace, &name)
         };
-        let mut row = SidebarRow::new(workspace_key(workspace.id), name, Lead::Sign(sign));
+        let mut row = SidebarRow::new(workspace_key(workspace.id), name, lead);
         row.moves = day.is_none();
         row.described = day.is_none() && workspace.name.is_empty();
         row.strong = here;
         row.run = run;
         row.end = day.and_then(|day| short_day(&day.to_string()));
-        if here {
-            row.inside = self.outline_rows();
-        }
         row
     }
 
-    fn outline_rows(&self) -> Vec<SidebarRow> {
+    fn outline_rows(&self, ids: &[CardId]) -> Vec<SidebarRow> {
         let canvas = &self.store.state.canvas;
-        let selected = self.front_card();
-        let cards: HashMap<_, _> = canvas.cards.iter().map(|c| (c.id, c.as_ref())).collect();
-        canvas
-            .outline
-            .iter()
+        let cards = (ids.len() > outline::SHORT).then(|| {
+            canvas
+                .cards
+                .iter()
+                .map(|c| (c.id, c.as_ref()))
+                .collect::<HashMap<_, _>>()
+        });
+        ids.iter()
             .filter_map(|&id| {
-                let card = canvas
-                    .run_cards
-                    .get(&id)
-                    .or_else(|| cards.get(&id).copied())?;
+                let card = canvas.run_cards.get(&id).or_else(|| match &cards {
+                    Some(index) => index.get(&id).copied(),
+                    None => canvas.card(id),
+                })?;
                 let mut row = self.card_row(card);
-                row.chosen = selected == Some(id);
                 row.moves = true;
                 if let CardKind::AgentSession(run) = card.kind {
                     row.kind = "agent";
@@ -247,7 +276,9 @@ impl Shell {
         let board = self.board.borrow();
         let id = card.id;
         let face = board.faces.get(&id);
-        let site = face.and_then(|face| face.site.clone());
+        let site = face
+            .and_then(|face| face.site.clone())
+            .or_else(|| self.store.address(id).and_then(crate::media::site));
         let title = face
             .map(|face| face.title.to_string())
             .filter(|title| !title.trim().is_empty())
@@ -281,6 +312,9 @@ impl Shell {
         };
         let mut row = SidebarRow::new(card_key(id), name, lead);
         row.described = described;
+        if self.page_state(id).is_some_and(|p| p.audible) {
+            row.lead = Lead::Sign(Sign::Sound);
+        }
         row.kind = match card.kind {
             CardKind::Page(_) => "page",
             CardKind::Note(_) => "note",
@@ -297,11 +331,29 @@ impl Shell {
     pub(super) fn sidebar_model(&self, window: &Window, cx: &gpui::App) -> SidebarModel {
         let places = &self.store.state.places;
         let runs = self.workspace_runs();
+        let selection = &self.canvas.read(cx).selection;
+        let active = self.front_card().or_else(|| {
+            selection
+                .focus
+                .filter(|id| selection.ids.contains(id))
+                .map(CardId::from)
+        });
         let rows = self.workspace_names().map(|(workspace, name)| {
             let run = runs.get(&workspace.id).copied();
-            self.workspace_row(workspace, name, run)
+            let mut row = self.workspace_row(workspace, name, run);
+            if Some(workspace.id) == self.workspace() {
+                self.fill_outline(&mut row, workspace.id, active);
+                for child in &mut row.inside {
+                    if let RowKey::Item(OutlineKey::Record(id)) = child.key {
+                        child.selected = self.place == Place::Canvas && selection.ids.contains(&id);
+                        child.chosen = self.front_card() == Some(id.into());
+                    }
+                }
+            }
+            row
         });
-        let rows: Vec<_> = rows.collect();
+        let mut rows: Vec<_> = rows.collect();
+        self.distinguish(&mut rows, &places.active);
         let space = places
             .spaces
             .iter()
@@ -351,6 +403,7 @@ impl Shell {
                 .and_then(|(what, _, _)| match what {
                     Renaming::Workspace(w) => Some(workspace_key(*w)),
                     Renaming::Space(_) => None,
+                    Renaming::Item(id) => Some(card_key(*id)),
                 }),
             private: self.store.link.private,
             hide_keys: self.shortcut("sidebar.toggleCompact"),
@@ -382,6 +435,9 @@ impl Shell {
         {
             self.rename_workspace(w, window, cx);
         }
+        let width = self.side_width();
+        let floating = self.side.floating && self.sidebar.target() == 0.;
+        let edge = if floating { width } else { well.left() };
         let slot = div()
             .id("sidebar-slot")
             .on_scroll(cx.listener(Self::swipe_space))
@@ -389,16 +445,51 @@ impl Shell {
             .top_0()
             .left_0()
             .h_full()
-            .w(well.left())
+            .w(edge)
             .overflow_hidden();
-        if self.sidebar.value() <= 0. {
-            return slot.into_any_element();
+        if !floating && self.sidebar.value() <= 0. {
+            self.side.laid_out = false;
+            return self.edge_sensor(window, cx);
         }
-        let model = self.sidebar_model(window, cx);
+        let slot = if floating {
+            slot.child(zephium_ui::parts::covers("floating-sidebar", window, cx))
+        } else {
+            slot
+        };
+        let slot = self
+            .side_surface(slot, floating, cx)
+            .child(self.track_pointer(cx));
+        self.advance_swipe(window, cx);
+        let mut model = self.sidebar_model(window, cx);
+        let lifted = self.carrying(&mut model, window, cx);
         let list = self.side.list.clone();
         let revealed = self.side.revealed.clone();
+        if !self.side.laid_out {
+            self.side.laid_out = true;
+            window.on_next_frame({
+                let layer = self.side.layer.downgrade();
+                move |_, cx| {
+                    if let Some(layer) = layer.upgrade() {
+                        cx.notify(layer.entity_id());
+                    }
+                }
+            });
+        }
+        let focused = self
+            .canvas
+            .read(cx)
+            .selection
+            .focus
+            .map(|id| RowKey::Item(OutlineKey::Record(id)));
         let reveal = move |model: &SidebarModel| {
-            let seen = model.cursor.or_else(|| model.chosen());
+            let selected = focused.filter(|&key| {
+                model
+                    .rows
+                    .iter()
+                    .filter(|row| row.arrow == Some(true))
+                    .any(|row| row.inside.iter().any(|r| r.key == key && r.selected))
+            });
+            let seen = model.cursor.or(selected).or_else(|| model.chosen());
             if seen != revealed.get() && list.bounds().size.height > px(0.) {
                 revealed.set(seen);
                 if let Some(key) = seen {
@@ -409,6 +500,7 @@ impl Shell {
         reveal(&model);
         let editor = model.renaming.and_then(|key| match key {
             RowKey::Workspace(w) => self.editor(Renaming::Workspace(w.into()), cx),
+            RowKey::Item(OutlineKey::Record(id)) => self.editor(Renaming::Item(id.into()), cx),
             RowKey::Item(_) => None,
         });
         let space_editor = self.editor(Renaming::Space(self.store.state.places.space), cx);
@@ -425,6 +517,11 @@ impl Shell {
                 .into_any_element()
         });
         let sidebar = Sidebar::new(model, self.sidebar_actions(cx))
+            .width(
+                width,
+                self.narrow_side() && !floating && self.side.renaming.is_none(),
+            )
+            .slide(self.swipe_offset(), self.neighbour(), self.reduce())
             .over_foot(download)
             .editor(editor)
             .space_editor(space_editor)
@@ -442,7 +539,7 @@ impl Shell {
             gpui::deferred(
                 gpui::anchored()
                     .snap_to_window()
-                    .position(point(well.left(), well.top() + well.size.height / 3.))
+                    .position(point(edge, well.top() + well.size.height / 3.))
                     .child(quick_look(&peek, cx)),
             )
         });
@@ -452,10 +549,12 @@ impl Shell {
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .left(well.left() - size::sidebar() + self.swipe_offset())
+                .left(edge - width)
                 .child(sidebar),
         )
+        .children((!floating && !self.narrow_side()).then(|| self.grip(cx)))
         .children(pinned)
+        .children(lifted)
         .into_any_element()
     }
 
@@ -485,12 +584,17 @@ impl Shell {
             on_row: hears(cx, |this, (key, clicks), window, cx| {
                 this.row_clicked(key, clicks, window, cx)
             }),
-            on_fold: None,
+            on_fold: hears(cx, |this, key, _, cx| this.fold_row(key, cx)),
+            on_close: hears(cx, |this, key, w, cx| this.remove_row(key, w, cx)),
             on_menu: hears(cx, |this, (key, at), window, cx| {
                 if !matches!(key, RowKey::Item(OutlineKey::Slot(_))) {
                     this.open_menu(Subject::Row(key), at, window, cx);
                 }
             }),
+            pickup: hears(cx, |s, (from, at), _, _| s.pickup(from, at)),
+            targets: self.side.targets.clone(),
+            moving: self.side.drag.as_ref().filter(|d| d.lifted).map(|d| d.from),
+            over: self.side.drag.as_ref().and_then(|d| d.over),
             on_drop: hears(cx, |this, (from, to), w, cx| {
                 this.drop_side(from, to, w, cx)
             }),
@@ -511,6 +615,32 @@ impl Shell {
             on_key: Some(Rc::new(move |event, window, cx| {
                 let _ = keyed.update(cx, |this, cx| this.sidebar_key(event, window, cx));
             })),
+            preview_change: hears(cx, |s, (id, open), _, cx| {
+                if open {
+                    s.side.previewing = Some(id);
+                } else if s.side.previewing == Some(id) {
+                    s.side.previewing = None;
+                    s.side.warm = Some(cx.background_executor().now());
+                }
+                gpui::App::notify(cx, s.side.layer.entity_id());
+            }),
+            warm: self.side.previewing.is_some()
+                || self.side.warm.is_some_and(|then| {
+                    cx.background_executor()
+                        .now()
+                        .saturating_duration_since(then)
+                        < zephium_ui::motion::MENU_IN
+                }),
+            page_peek: Some({
+                let owner = cx.weak_entity();
+                Rc::new(move |id, _, cx| {
+                    let Some(shell) = owner.upgrade() else {
+                        return div().into_any_element();
+                    };
+                    let s = shell.read(cx);
+                    s.page_peek(id.into(), cx)
+                })
+            }),
             peek: Some(Rc::new(move |id, _, cx| {
                 let Some(shell) = peeked.upgrade() else {
                     return div().into_any_element();
@@ -536,10 +666,21 @@ impl Shell {
                 self.switch_workspace(id.into(), window, cx);
                 self.side.focus.focus(window, cx);
             }
-            RowKey::Item(OutlineKey::Slot(_)) => return,
+            RowKey::Item(OutlineKey::Slot(_)) => self.fold_row(key, cx),
             RowKey::Item(OutlineKey::Record(id)) => {
                 let id = CardId::from(id);
-                if self.run_cards().contains_key(&id) {
+                let keys = window.modifiers();
+                if self.place == Place::Canvas
+                    && clicks == 1
+                    && (keys.shift || keys.secondary(cx))
+                    && self.card(id).is_some()
+                {
+                    self.canvas.update(cx, |canvas, cx| {
+                        canvas.selection.select(super::canvas_id(id), true);
+                        cx.notify();
+                    });
+                    self.side.focus.focus(window, cx);
+                } else if self.run_cards().contains_key(&id) {
                     self.go_back(window, cx);
                     self.face_answer(cx);
                 } else if clicks >= 2 || self.place != Place::Canvas {
@@ -555,7 +696,7 @@ impl Shell {
 
     /// Arrow keys walk the outline. Return opens the focused item.
     fn sidebar_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.side.renaming.is_some() {
+        if self.cancel_key(e, cx) || self.side.renaming.is_some() {
             return;
         }
         let model = self.sidebar_model(window, cx);
@@ -563,7 +704,11 @@ impl Shell {
         let at = self
             .side
             .cursor
+            .or_else(|| model.chosen())
             .and_then(|cursor| keys.iter().position(|key| *key == cursor));
+        if self.side.cursor.is_none() {
+            self.side.cursor = model.chosen();
+        }
         let k = &e.keystroke;
         let command = if cfg!(target_os = "macos") {
             k.modifiers.platform
@@ -583,31 +728,86 @@ impl Shell {
                 };
                 self.side.cursor = Some(keys[next]);
             }
+            "f2" => match self.side.cursor.or_else(|| model.chosen()) {
+                Some(RowKey::Workspace(w)) => self.rename_workspace(w.into(), window, cx),
+                Some(RowKey::Item(OutlineKey::Record(id))) => {
+                    self.rename_item(id.into(), window, cx)
+                }
+                _ => return,
+            },
+            "f10" if k.modifiers.shift => {
+                if let Some(key) = self.side.cursor.or_else(|| model.chosen()) {
+                    let bounds = self.side.list.bounds();
+                    let at = at.unwrap_or_default();
+                    self.open_menu(
+                        Subject::Row(key),
+                        point(
+                            bounds.center().x,
+                            bounds.top()
+                                + self.side.list.offset().y
+                                + size::row() * (at + 1) as f32,
+                        ),
+                        window,
+                        cx,
+                    );
+                }
+            }
             "left" => {
+                if let Some(key) = self.side.cursor
+                    && model.row(key).is_some_and(|r| r.arrow == Some(true))
+                {
+                    self.fold_row(key, cx);
+                }
                 if matches!(self.side.cursor, Some(RowKey::Item(_))) {
                     self.side.cursor = self.workspace().map(workspace_key);
                 }
             }
             "right" => {
-                if let Some(key @ RowKey::Workspace(_)) = self.side.cursor
-                    && let Some(first) = model.row(key).and_then(|row| row.inside.first())
-                {
-                    self.side.cursor = Some(first.key);
+                if let Some(key @ RowKey::Workspace(_)) = self.side.cursor {
+                    if model.row(key).is_some_and(|r| r.arrow == Some(false)) {
+                        self.fold_row(key, cx);
+                    } else if let Some(first) = model.row(key).and_then(|r| r.inside.first()) {
+                        self.side.cursor = Some(first.key);
+                    } else if let RowKey::Workspace(id) = key {
+                        self.switch_workspace(id.into(), window, cx);
+                    }
                 }
             }
-            "enter" => match self.side.cursor {
+            "enter" => match self.side.cursor.or_else(|| model.chosen()) {
                 Some(RowKey::Workspace(w)) => self.switch_workspace(w.into(), window, cx),
                 Some(key) => self.row_clicked(key, 2, window, cx),
                 None => return,
             },
             "backspace" | "delete" if command => {
-                if let Some(cursor) = self.side.cursor {
+                if let Some(cursor) = self.side.cursor.or_else(|| model.chosen()) {
                     self.remove_row(cursor, window, cx);
                 }
             }
             "escape" => {
                 self.side.cursor = None;
                 self.return_focus(window, cx);
+            }
+            letter
+                if !command
+                    && !k.modifiers.alt
+                    && letter.chars().count() == 1
+                    && letter.chars().all(char::is_alphanumeric) =>
+            {
+                let start = at.map_or(0, |i| i + 1);
+                let letter = letter.to_lowercase();
+                if let Some(&next) =
+                    keys.iter()
+                        .cycle()
+                        .skip(start)
+                        .take(keys.len())
+                        .find(|&&key| {
+                            model
+                                .row(key)
+                                .is_some_and(|row| row.name.to_lowercase().starts_with(&letter))
+                        })
+                {
+                    self.side.cursor = Some(next);
+                }
             }
             _ => return,
         }
@@ -623,7 +823,9 @@ impl Shell {
             RowKey::Item(OutlineKey::Record(id)) if self.card(id.into()).is_none() => {}
             RowKey::Item(OutlineKey::Record(id)) => {
                 let id = CardId::from(id);
+                self.side.dropped = true;
                 self.remove(vec![id], window, cx);
+                self.side.focus.focus(window, cx);
                 self.side.cursor = None;
             }
         }
@@ -680,6 +882,7 @@ const UNNAMED: &str = "New workspace";
 
 fn unchoose(row: &mut SidebarRow) {
     row.chosen = false;
+    row.selected = false;
     row.inside.iter_mut().for_each(unchoose);
 }
 

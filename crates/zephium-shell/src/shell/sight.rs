@@ -46,7 +46,11 @@ impl Shell {
 
     pub(super) fn well_at(&self, sidebar: f32) -> gpui::Bounds<gpui::Pixels> {
         let (w, h) = self.size;
-        zephium_ui::parts::ground::well(gpui::size(gpui::px(w), gpui::px(h)), sidebar)
+        zephium_ui::parts::ground::well_with_width(
+            gpui::size(gpui::px(w), gpui::px(h)),
+            sidebar,
+            self.side_width(),
+        )
     }
 
     /// Goes along to a page an agent opened, as near as it takes to see what

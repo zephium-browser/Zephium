@@ -394,39 +394,49 @@ impl Edit<'_> {
         self.touch(w)
     }
 
-    pub(super) fn reorder_row(
+    pub(super) fn reorder_rows(
         &mut self,
         w: WorkspaceId,
-        card: CardId,
+        ids: &[CardId],
         after: Option<CardId>,
         remember: bool,
     ) -> Result<()> {
-        let rows = outline(self.db, w)?;
-        let old = rows
+        let db = self.db;
+        limit(ids.len() <= MAX_SELECTION)?;
+        let selected: std::collections::BTreeSet<_> = ids.iter().copied().collect();
+        require(!ids.is_empty() && selected.len() == ids.len())?;
+        let rows = outline(db, w)?;
+        require(after.is_none_or(|id| !selected.contains(&id) && rows.contains(&id)))?;
+        let old: Vec<_> = rows
             .iter()
-            .position(|id| *id == card)
-            .ok_or(DbError::QueryReturnedNoRows)?;
-        require(after.is_none_or(|id| id != card && rows.contains(&id)))?;
+            .enumerate()
+            .filter(|(_, id)| selected.contains(id))
+            .map(|(i, id)| (*id, i.checked_sub(1).map(|p| rows[p])))
+            .collect();
+        require(old.len() == ids.len())?;
         if remember {
-            self.remember(
-                w,
-                window::Step::Order(card, old.checked_sub(1).map(|i| rows[i])),
-            )?;
+            let step = match old.as_slice() {
+                [(id, prev)] => window::Step::Order(*id, *prev),
+                _ => window::Step::Orders(old),
+            };
+            self.remember(w, step)?;
         }
         let key = w.to_string();
-        let ordinal = if after.is_some() {
-            reserve(self.db, w, after, 1)?
+        let first = if after.is_some() {
+            reserve(db, w, after, ids.len())?
         } else {
-            self.db.execute(
-                "UPDATE placements SET ordinal=ordinal+1 WHERE workspace=?1",
-                [&key],
+            db.execute(
+                "UPDATE placements SET ordinal=ordinal+?2 WHERE workspace=?1",
+                params![key, ids.len()],
             )?;
             1
         };
-        self.db.execute(
-            "UPDATE placements SET ordinal=?3 WHERE workspace=?1 AND card=?2",
-            params![key, card.to_string(), ordinal],
+        let mut place = db.prepare_cached(
+            "UPDATE placements SET ordinal=?3 WHERE workspace=?1 AND card=?2 AND removed=0",
         )?;
+        for (ordinal, id) in (first..).zip(ids) {
+            place.execute(params![key, id.to_string(), ordinal])?;
+        }
         self.changes.push(Change::Groups(w));
         self.touch(w)
     }

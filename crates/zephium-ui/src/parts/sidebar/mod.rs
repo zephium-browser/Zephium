@@ -11,8 +11,8 @@ pub use values::*;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, Anchor, AnyElement, App, AppContext as _, FocusHandle, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, RenderOnce, Role, ScrollHandle, SharedString,
+    div, Anchor, AnyElement, App, FocusHandle, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, RenderOnce, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, WindowControlArea,
 };
 use gpui_component::hover_card::HoverCard;
@@ -21,7 +21,7 @@ use super::{
     AppTile, Badge, Body, Button, ButtonSize, Fold, Ground, Held, Menu, Opens, Place, Pointer,
     Slip, TabRow, Tone,
 };
-use crate::parts::Private;
+use crate::parts::{Lead, Private};
 use crate::sign::Sign;
 use crate::tokens::{motion, radius, size, space, ActiveLook, Look};
 pub use ends::Ghost;
@@ -42,6 +42,11 @@ pub enum Band {
 #[derive(IntoElement)]
 pub struct Sidebar {
     model: SidebarModel,
+    width: gpui::Pixels,
+    narrow: bool,
+    offset: gpui::Pixels,
+    next: Option<SidebarModel>,
+    fade: bool,
     actions: SidebarActions,
     editor: Option<AnyElement>,
     space_editor: Option<AnyElement>,
@@ -58,6 +63,11 @@ impl Sidebar {
     pub fn new(model: SidebarModel, actions: SidebarActions) -> Self {
         Self {
             model,
+            width: size::sidebar(),
+            narrow: false,
+            offset: gpui::px(0.),
+            next: None,
+            fade: false,
             actions,
             editor: None,
             space_editor: None,
@@ -69,6 +79,17 @@ impl Sidebar {
             focus: None,
             band: Band::default(),
         }
+    }
+    pub fn width(mut self, width: gpui::Pixels, narrow: bool) -> Self {
+        self.width = width;
+        self.narrow = narrow;
+        self
+    }
+    pub fn slide(mut self, offset: gpui::Pixels, next: Option<SidebarModel>, fade: bool) -> Self {
+        self.offset = offset;
+        self.next = next;
+        self.fade = fade;
+        self
     }
     /// The editor drawn in place of the renamed row's name.
     pub fn editor(mut self, editor: Option<AnyElement>) -> Self {
@@ -138,7 +159,12 @@ impl Sidebar {
             .flex_none()
             .items_center()
             .h(size::sidebar_top())
-            .pl(space::s6() + space::s2())
+            .when(self.narrow, |el| {
+                el.flex_col()
+                    .pb(space::s4())
+                    .h(size::sidebar_top() + size::control_m())
+            })
+            .when(!self.narrow, |el| el.pl(space::s8()))
             .when(self.band == Band::Still, |el| el.child(lights))
             .child(hold)
             .child(match self.actions.on_hide.clone() {
@@ -150,11 +176,17 @@ impl Sidebar {
     fn tiles(&self, cx: &App) -> Option<AnyElement> {
         let over = cx.look().fill.quiet_on;
         let ink = cx.look().ink.primary;
-        if self.model.apps.is_empty() && !self.model.private && cx.has_active_drag() {
+        if self.model.apps.is_empty()
+            && !self.model.private
+            && (cx.has_active_drag()
+                || matches!(self.actions.moving, Some(Carry::Row { page: true, .. })))
+        {
             let drop = self.actions.on_drop.clone()?;
             return Some(
                 div()
                     .id("new-app")
+                    .relative()
+                    .child(self.actions.targets.area(Target::Apps))
                     .h(size::row())
                     .flex()
                     .items_center()
@@ -180,9 +212,15 @@ impl Sidebar {
             return None;
         }
         let gap = space::s6();
-        let room = size::sidebar() - space::s8() * 2.;
-        let wide = (room - gap * (APPS_IN_A_LINE - 1) as f32) / APPS_IN_A_LINE as f32;
-        let tile = |(i, app): (usize, &SidebarApp)| {
+        let room = self.width - space::s8() * 2.;
+        let limit = if self.narrow {
+            1
+        } else {
+            ((room / size::control_l()) as usize).clamp(3, 5)
+        };
+        let n = self.model.apps.len();
+        let lines = n.div_ceil(limit);
+        let tile = |(i, app): (usize, &SidebarApp), wide| {
             let tile = AppTile::new(("app", i), app.icon.clone())
                 .name(
                     app.shortcut
@@ -191,14 +229,14 @@ impl Sidebar {
                 )
                 .width(wide)
                 .open(app.selected)
-                .running(app.open)
+                .running(app.open && !app.sound && !app.selected)
                 .news(app.news);
             let tile = match self.actions.on_app.clone() {
                 Some(press) => tile.on_press(move |window, cx| press(i, window, cx)),
                 None => tile,
             };
             let id = app.key;
-            let name = app.name.clone();
+            let moving = self.actions.moving == Some(Carry::App(id));
             div()
                 .id(("app-target", i))
                 .relative()
@@ -210,8 +248,15 @@ impl Sidebar {
                     })
                 })
                 .when_some(self.actions.on_drop.clone(), |el, drop| {
-                    el.on_drag(Carry::App(id), move |_, _, _, cx| {
-                        cx.new(|_| Ghost(name.clone()))
+                    el.when_some(self.actions.pickup.clone(), |el, pick| {
+                        el.on_mouse_down(MouseButton::Left, move |e, w, cx| {
+                            pick((Carry::App(id), e.position), w, cx)
+                        })
+                    })
+                    .child(self.actions.targets.area(Target::Tile(i)))
+                    .when(moving, |el| el.opacity(crate::tokens::opacity::disabled()))
+                    .when(self.actions.over == Some(Target::Tile(i)), |el| {
+                        el.border_b(space::s2()).border_color(ink)
                     })
                     .drag_over::<Carry>(move |style, d, _, _| {
                         if Target::Tile(i).accepts(*d) {
@@ -241,9 +286,15 @@ impl Sidebar {
                     )
                 })
         };
-        let apps: Vec<_> = self.model.apps.iter().enumerate().collect();
-        let lines = apps.chunks(APPS_IN_A_LINE).map(|line| {
-            let tiles = line.iter().copied().map(tile);
+        // Divide spare tiles across the first rows so the last is never stranded.
+        let lines = (0..lines).map(|row| {
+            let base = n / lines;
+            let spare = n % lines;
+            let from = base * row + row.min(spare);
+            let count = base + usize::from(row < spare);
+            let columns = if self.narrow { 1 } else { count.max(3) };
+            let wide = (room - gap * (columns - 1) as f32) / columns as f32;
+            let tiles = (from..from + count).map(|i| tile((i, &self.model.apps[i]), wide));
             div().flex().flex_none().gap(gap).children(tiles)
         });
         Some(
@@ -251,6 +302,8 @@ impl Sidebar {
                 .id("sidebar-apps")
                 .role(Role::Toolbar)
                 .aria_label("Apps")
+                .max_h(size::sidebar_top() * 3.)
+                .overflow_y_scroll()
                 .flex()
                 .flex_col()
                 .flex_none()
@@ -264,6 +317,7 @@ impl Sidebar {
     fn space(&mut self) -> AnyElement {
         let name = SpaceName {
             name: self.model.space.clone(),
+            narrow: self.narrow,
             open: false,
             press: None,
         };
@@ -296,8 +350,11 @@ impl Sidebar {
             .flex_none()
             .items_center()
             .h(size::row())
-            .pl(space::s8())
-            .pr((size::control_m() - size::control_s()) / 2.)
+            .when(!self.narrow, |el| {
+                el.pl(space::s8())
+                    .pr((size::control_m() - size::control_s()) / 2.)
+            })
+            .when(self.narrow, |el| el.flex_col().h(size::row() * 2.))
             .child(name)
             .child(div().flex_1())
             .child(add)
@@ -339,7 +396,27 @@ impl Sidebar {
             let current = self.model.current;
             let count: usize = row.inside.iter().map(|row| row.count(current)).sum();
             let height = size::row() * count as f32;
-            out.push(Fold::new(key.element(b"fold"), open, height, rows).into_any_element());
+            let fold = Fold::new(key.element(b"fold"), open, height, rows);
+            if let RowKey::Workspace(id) = key
+                && current != Some(id)
+                && self.actions.moving.is_some()
+            {
+                // Dropping on any part of a preview means the workspace itself.
+                out.push(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .child(
+                            self.actions
+                                .targets
+                                .area(Target::Workspace(id, walk.workspace)),
+                        )
+                        .child(fold)
+                        .into_any_element(),
+                );
+            } else {
+                out.push(fold.into_any_element());
+            }
         }
         out
     }
@@ -362,11 +439,19 @@ impl Sidebar {
         if self.model.menu == Some(key) {
             held.pointer = Some(Pointer::Over);
         }
+        let spoken = match (&row.lead, row.run, row.end.as_ref()) {
+            (Lead::Sign(Sign::Sound), _, _) => format!("{spoken}, playing sound").into(),
+            (Lead::Run(run), _, _) => format!("{spoken}, {}", run.word()).into(),
+            (_, Some(run), _) => format!("{spoken}, {}", run.word()).into(),
+            (_, _, Some(end)) => format!("{spoken}, {end}").into(),
+            _ => spoken,
+        };
         let mut el = TabRow::new(key.element(b"row_"), row.name.clone())
             .spoken(spoken)
             .lead(row.lead.clone())
-            .chosen(row.chosen)
-            .place(&walk.place, key.number())
+            .chosen(row.selected || (row.chosen && !walk.selection))
+            .when(!row.selected, |el| el.place(&walk.place, key.number()))
+            .icons_only(self.narrow)
             .inside(depth)
             .in_list()
             .held(held);
@@ -391,6 +476,28 @@ impl Sidebar {
         if let Some(editor) = self.editor.take_if(|_| renaming) {
             el = el.editor(editor);
         }
+        if !self.narrow
+            && !renaming
+            && self.actions.moving.is_none()
+            && !matches!(key, RowKey::Item(OutlineKey::Slot(_)))
+        {
+            if let Some(menu) = self.actions.on_menu.clone() {
+                el = el.action(
+                    Button::icon(key.element(b"menu"), Sign::More, "Row menu")
+                        .size(ButtonSize::Small)
+                        .on_press(move |w, cx| menu((key, w.mouse_position()), w, cx)),
+                );
+            }
+            if row.moves
+                && let Some(close) = self.actions.on_close.clone()
+            {
+                el = el.action(
+                    Button::icon(key.element(b"clos"), Sign::Close, "Close")
+                        .size(ButtonSize::Small)
+                        .on_press(move |w, cx| close(key, w, cx)),
+                );
+            }
+        }
         let fade = walk.fade(at);
         let look = cx.look();
         let wrapped = div()
@@ -412,12 +519,9 @@ impl Sidebar {
                 )
             });
         let pair = match key {
-            RowKey::Workspace(id) => self
-                .model
-                .rows
-                .iter()
-                .position(|row| row.key == key)
-                .map(|i| (Carry::Workspace(id), Target::Workspace(id, i))),
+            RowKey::Workspace(id) => {
+                Some((Carry::Workspace(id), Target::Workspace(id, walk.workspace)))
+            }
             RowKey::Item(OutlineKey::Record(id)) => Some((
                 Carry::Row {
                     id,
@@ -431,13 +535,30 @@ impl Sidebar {
             (pair, self.actions.on_drop.clone())
             && !renaming
         {
-            let name = row.name.clone();
+            let moving = self.actions.moving == Some(drag);
             let over = look.fill.quiet_on;
             let ink = look.ink.primary;
             wrapped
-                .when(row.moves, |el| {
-                    el.on_drag(drag, move |_, _, _, cx| cx.new(|_| Ghost(name.clone())))
+                .relative()
+                .child(self.actions.targets.area(target))
+                .when(moving, |el| el.opacity(crate::tokens::opacity::disabled()))
+                .when(self.actions.over == Some(target), |el| {
+                    if matches!(target, Target::After(_))
+                        || matches!(self.actions.moving, Some(Carry::Workspace(_)))
+                    {
+                        el.pb(space::s8()).border_b(space::s2()).border_color(ink)
+                    } else {
+                        el.bg(over)
+                    }
                 })
+                .when_some(
+                    self.actions.pickup.clone().filter(|_| row.moves),
+                    |el, pick| {
+                        el.on_mouse_down(MouseButton::Left, move |e, w, cx| {
+                            pick((drag, e.position), w, cx)
+                        })
+                    },
+                )
                 .drag_over::<Carry>(move |style, d, _, _| {
                     if target.accepts(*d) {
                         let s = style;
@@ -463,6 +584,34 @@ impl Sidebar {
             .model
             .current
             .is_none_or(|id| RowKey::Workspace(id) != key);
+        if self.actions.moving.is_some() {
+            return wrapped.into_any_element();
+        }
+        if row.kind == "page"
+            && let RowKey::Item(OutlineKey::Record(id)) = key
+            && self.model.renaming.is_none()
+            && let Some(peek) = self.actions.page_peek.clone()
+        {
+            let change = self.actions.preview_change.clone();
+            return HoverCard::new(key.element(b"peek"))
+                .on_open_change(move |open, w, cx| {
+                    if let Some(change) = &change {
+                        change((id, *open), w, cx)
+                    }
+                })
+                .anchor(Anchor::LeftCenter)
+                .open_delay(if self.actions.warm {
+                    std::time::Duration::ZERO
+                } else {
+                    crate::motion::PEEK_DELAY
+                })
+                .close_delay(std::time::Duration::ZERO)
+                .appearance(false)
+                .trigger(wrapped)
+                .trigger_style(StyleRefinement::default().w_full().flex_none())
+                .content(move |_, w, cx| peek(id, w, cx))
+                .into_any_element();
+        }
         match (key, self.actions.peek.clone()) {
             (RowKey::Workspace(id), Some(peek)) if other && self.model.renaming.is_none() => {
                 HoverCard::new(key.element(b"peek"))
@@ -486,6 +635,7 @@ impl Sidebar {
                 let (name, sign) = at.about();
                 let chosen = foot.open == Some(at);
                 let mut row = TabRow::new(name, name)
+                    .icons_only(self.narrow)
                     .sign(sign)
                     .chosen(chosen)
                     .place(place, u128::MAX - at as u128);
@@ -523,11 +673,13 @@ impl Sidebar {
                     .into_any_element()
             })
             .collect();
+        let narrow = self.narrow;
         let (name, face) = (foot.person, foot.face);
         let person = match self.person_menu.take() {
             Some(menu) => Opens::new(
                 "person-opens",
                 move |open, press| PersonRow {
+                    narrow,
                     name,
                     face,
                     open,
@@ -539,6 +691,7 @@ impl Sidebar {
             .asked(self.person_asked)
             .into_any_element(),
             None => PersonRow {
+                narrow,
                 name,
                 face,
                 open: false,
@@ -558,11 +711,10 @@ impl Sidebar {
     }
 }
 
-/// How many apps stand beside each other.
-const APPS_IN_A_LINE: usize = 5;
-
 /// Where the drawing of the list has come to, and what of it is in sight.
 struct Walk {
+    workspace: usize,
+    selection: bool,
     place: Place,
     /// The row it is at.
     at: usize,
@@ -619,6 +771,12 @@ impl Sidebar {
         let rows = std::mem::take(&mut self.model.rows);
         let current = self.model.current;
         let mut walk = Walk {
+            workspace: 0,
+            selection: rows
+                .iter()
+                .filter(|r| r.is_open(current))
+                .flat_map(|r| &r.inside)
+                .any(|r| r.selected),
             place: place.clone(),
             at: 0,
             count: rows.iter().map(|row| row.count(current)).sum(),
@@ -626,10 +784,9 @@ impl Sidebar {
             high: self.list.bounds().size.height / size::row(),
         };
         let names = names(rows.iter().map(|row| (row.name.as_ref(), row.kind)));
-        // Each row asks where in the list it is, to say where it is dropped.
-        self.model.rows = rows.iter().map(SidebarRow::bare).collect();
         let mut list = Vec::new();
-        for (row, spoken) in rows.iter().zip(names) {
+        for (i, (row, spoken)) in rows.iter().zip(names).enumerate() {
+            walk.workspace = i;
             list.extend(self.row(row, spoken, 0, &mut walk, cx));
         }
         div()
@@ -659,8 +816,52 @@ impl RenderOnce for Sidebar {
         let tiles = self.tiles(cx);
         let space = self.space();
         let margin = self.over_foot.is_none();
+        // While sliding, the sheet cannot accept a press, drop or hover.
+        let actions = (self.offset != gpui::px(0.)).then(|| std::mem::take(&mut self.actions));
         let list = self.tree(&place, margin, cx);
+        if let Some(actions) = actions {
+            self.actions = actions;
+        }
         let foot = self.foot(&place);
+        let width = self.width;
+        let offset = self.offset;
+        let fade = self.fade;
+        let part = (offset.abs() / width).min(1.);
+        let sheet = |x, opacity| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(x)
+                .w(width)
+                .px(crate::tokens::space::s8())
+                .flex()
+                .flex_col()
+                .opacity(opacity)
+        };
+        let current = sheet(
+            if fade { gpui::px(0.) } else { offset },
+            if fade { 1. - part } else { 1. },
+        )
+        .child(space)
+        .child(list);
+        let next = self.next.take().map(|model| {
+            let mut other =
+                Sidebar::new(model, SidebarActions::default()).width(width, self.narrow);
+            let name = other.space();
+            let list = other.tree(&Place::default(), margin, cx);
+            let x = if fade {
+                gpui::px(0.)
+            } else if offset < gpui::px(0.) {
+                offset + width
+            } else {
+                offset - width
+            };
+            sheet(x, if fade { part } else { 1. })
+                .id("adjacent-space")
+                .child(name)
+                .child(list)
+        });
         // The ring around a row and its slip reach past the list's sides.
         let side = space::s8();
         div()
@@ -675,7 +876,7 @@ impl RenderOnce for Sidebar {
             .flex()
             .flex_col()
             .flex_none()
-            .w(size::sidebar())
+            .w(self.width)
             .h_full()
             .px(side)
             .pb(side)
@@ -683,22 +884,20 @@ impl RenderOnce for Sidebar {
             .child(Slip::new("places", &place, radius::groove()).ground(Ground::Sidebar))
             .child(top)
             .children(tiles)
-            .child(space)
-            .child(list)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .mx(-side)
+                    .overflow_hidden()
+                    .child(current)
+                    .children(next),
+            )
             .children(
                 self.over_foot
                     .map(|line| div().flex_none().py(space::s8()).child(line)),
             )
             .children(foot)
-    }
-}
-
-impl SidebarRow {
-    /// The row alone, for finding its place.
-    fn bare(&self) -> Self {
-        Self {
-            inside: Vec::new(),
-            ..self.clone()
-        }
     }
 }

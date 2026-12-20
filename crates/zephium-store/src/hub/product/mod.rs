@@ -249,7 +249,7 @@ fn read(
             Query::Field => canvas::field(db).map(View::Field),
             Query::Workspace(id)=>canvas::workspace(db,id,None).map(View::Workspace),
             Query::Card(id)=>scope.workspace.ok_or(DbError::InvalidQuery).and_then(|w|canvas::card(db,w,id)).map(View::Card),
-            Query::Snapshot => canvas::snapshot(db, scope, today).map(View::Snapshot),
+            Query::Snapshot => canvas::snapshot(db, scope, today).map(Box::new).map(View::Snapshot),
             Query::FindWorkspaces(q) => canvas::find(db, &q).map(View::Workspaces),
             Query::Page(id) => db.query_row(
                 "SELECT url,title,zoom,scroll FROM pages WHERE id=?1",

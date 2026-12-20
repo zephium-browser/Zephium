@@ -373,6 +373,8 @@ pub struct Shell {
     field: FieldState,
     island: island::IslandState,
     side: SideState,
+    window_layer: Entity<view::WindowLayer>,
+    page_overlays: Vec<gpui::Bounds<gpui::Pixels>>,
     sidebar: Spring,
     dock: Spring,
     menu: Option<menu::Pointed>,
@@ -614,7 +616,9 @@ impl Shell {
             cx.new(|cx| day::DayLayer::new(shell, canvas, cx))
         };
         let field = FieldState::new(window, cx, &mut subs);
-        let side = SideState::new(cx.focus_handle());
+        let owner = cx.weak_entity();
+        let window_layer = cx.new(|_| view::WindowLayer(owner));
+        let side = SideState::new(cx, settings.value(Preference::SidebarRows));
         let empty = store.state.canvas.cards.is_empty();
         let mut shell = Self {
             connected: Default::default(),
@@ -643,6 +647,8 @@ impl Shell {
             dock: Spring::new(if empty { 0. } else { 1. }),
             menu: None,
             narrow: false,
+            window_layer,
+            page_overlays: Vec::new(),
             side_aside: false,
             followed: None,
             cleared: gpui::px(0.),
@@ -1684,7 +1690,7 @@ impl Shell {
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if cx.stop_active_drag(window) {
+        if self.cancel_side_drag(cx) || cx.stop_active_drag(window) {
             cx.notify();
             return;
         }
@@ -1769,6 +1775,7 @@ impl Shell {
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.side.floating = false;
         self.leave_screen(cx);
         if self.side_aside {
             self.side_aside = false;
@@ -1777,8 +1784,13 @@ impl Shell {
             return;
         }
         let mode = if self.sidebar.target() < 0.5 {
-            "default"
+            if self.side.was_narrow {
+                "compact"
+            } else {
+                "default"
+            }
         } else {
+            self.side.was_narrow = self.narrow_side();
             "hidden"
         };
         self.enqueue(m::Ask::Set(SettingChange::Set(

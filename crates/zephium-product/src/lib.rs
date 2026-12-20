@@ -96,7 +96,7 @@ impl Worker<'_> {
         let View::Snapshot(snapshot) = self.read(scope, Query::Snapshot)? else {
             return Err(Error::Unavailable);
         };
-        Ok(snapshot)
+        Ok(*snapshot)
     }
     fn apply(&mut self, scope: Scope, base: Revision, intent: Intent) -> Result<Operation, Error> {
         self.edit(scope, base, CanvasEdit::Intent(intent))
@@ -375,7 +375,7 @@ impl ProductService {
 
     pub async fn snapshot(&self, scope: Scope) -> Result<Snapshot, Error> {
         match self.read(scope, Query::Snapshot).await? {
-            View::Snapshot(snapshot) => Ok(snapshot),
+            View::Snapshot(snapshot) => Ok(*snapshot),
             _ => Err(Error::Unavailable),
         }
     }
