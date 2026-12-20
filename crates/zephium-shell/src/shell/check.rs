@@ -240,8 +240,14 @@ impl<H: Capture> Check<'_, H> {
             self.pause(35).await;
         };
         for p in previews {
-            if let Ok(Ok(Some(bytes))) =
-                tokio::time::timeout(Duration::from_secs(3), p.receive).await
+            let got = tokio::time::timeout(Duration::from_secs(3), p.receive).await;
+            let why = match &got {
+                Err(_) => "no answer in time",
+                Ok(Err(_)) => "the page went away",
+                Ok(Ok(None)) => "nothing to show",
+                Ok(Ok(Some(_))) => "not a picture",
+            };
+            if let Ok(Ok(Some(bytes))) = got
                 && let Some(pixels) =
                     tokio::task::spawn_blocking(move || media::decode(&bytes, 1800)).await?
             {
@@ -250,6 +256,8 @@ impl<H: Capture> Check<'_, H> {
                     navigation: p.navigation,
                     pixels: Arc::new(pixels),
                 });
+            } else {
+                println!("SEEN page {:?} gave no picture of itself: {why}", p.id);
             }
         }
         Ok(pages)
