@@ -681,7 +681,9 @@ impl Render for AnswerLayer {
         let mut lines = Vec::new();
         let mut kids: Vec<AnyElement> = Vec::new();
         let folds = self.fold.step(Instant::now());
+        self.looks.frame();
         self.draw_answer(&sight, &mut lines, &mut kids, window, cx);
+        self.looks.trim(cx);
         let turns = self.far.step(Instant::now());
         if !self.seen && matches!(self.now, Some((_, Now::Done(_)))) && self.reads(&sight) {
             self.seen = true;

@@ -255,6 +255,7 @@ async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Pa
             text: prior.into(),
             detail: None,
             page: None,
+            read_ms: None,
             dated: None,
             picture: None,
             extraction: WorkArtifactId::generate(),

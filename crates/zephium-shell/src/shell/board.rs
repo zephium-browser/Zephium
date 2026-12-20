@@ -93,6 +93,7 @@ pub struct FirstLaid {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
+    Calendar,
     Page,
     Note,
     Task(

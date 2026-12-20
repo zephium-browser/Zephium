@@ -18,7 +18,7 @@ from measure_support import retry_locked, temporary_profile
 
 CHECK = runpy.run_path(str(Path(__file__).with_name("check-app.py")))
 
-STEPS = ("main", "directory", "profile", "product", "launched", "frame", "interactive")
+STEPS = ("main", "directory", "profile", "product", "launched", "frame", "workspace", "interactive")
 MARKERS = {f"MEASURE {step}".encode(): step for step in STEPS}
 ROOT = CHECK["ROOT"]
 BINARY = ROOT / "target/release" / ("zephium-shell.exe" if os.name == "nt" else "zephium-shell")

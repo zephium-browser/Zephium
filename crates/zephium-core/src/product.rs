@@ -137,6 +137,7 @@ pub enum CardKind {
     File(ResourceId),
     Search(SearchId),
     Answer(ResourceId),
+    Calendar,
     Table(ResourceId),
     AgentSession(ResourceId),
     WorkflowBoard(ResourceId),
@@ -408,11 +409,20 @@ pub struct Workflow {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Piece {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
     pub id: ResourceId,
     pub picture: ResourceId,
     pub value: String,
     pub captured_ms: i64,
     pub stale: bool,
+}
+
+impl Piece {
+    /// Only a small scalar is needed for the next run's comparison.
+    pub fn baseline(&self) -> Option<String> {
+        (self.value.len() <= 256 && !self.value.starts_with('[')).then(|| self.value.clone())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -606,6 +616,7 @@ pub enum Query {
     SuggestTask(Option<u32>),
     TaskDetail(ResourceId),
     TaskPin(ResourceId),
+    Calendar(Date),
     TaskProjects,
     Outline,
     WindowTasks,
@@ -633,6 +644,7 @@ pub enum View {
     TaskList(TaskPage),
     SuggestedTask(Option<TaskSuggestion>),
     TaskPin(Option<TaskPin>),
+    Calendar(Agenda),
     TaskProjects(Vec<TaskProject>),
     Outline(Vec<CardId>),
     WindowTasks(Vec<WindowTask>),

@@ -473,6 +473,7 @@ impl WorkspaceControl {
                             CardKind::Page(_) => "page",
                             CardKind::Note(_) => "note",
                             CardKind::Answer(_) => "answer",
+                            CardKind::Calendar => "calendar",
                             CardKind::Table(_) => "table",
                             CardKind::Image(_) => "image",
                             CardKind::File(_) => "file",

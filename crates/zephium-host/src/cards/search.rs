@@ -95,7 +95,6 @@ impl ResultsSource for Search {
         continuation: bool,
     ) -> Reading<Result<zephium_search::IllustratedPage, PageFailure>> {
         let this = self.clone();
-        let started = tokio::time::Instant::now();
         Box::pin(async move {
             let engine = SearchEngine::of_results_url(&url).ok_or(PageFailure::External)?;
             let query = url
@@ -104,7 +103,18 @@ impl ResultsSource for Search {
                 .ok_or(PageFailure::External)?
                 .1
                 .into_owned();
-            if !this.ready.load(Ordering::Acquire) || !engine.shows_results_for(&url, &query) {
+            if !engine.shows_results_for(&url, &query) {
+                return Err(PageFailure::Denied);
+            }
+            // A search typed into the first frame can precede both native
+            // policy settlements. Keep the read cancellable during startup.
+            if !this.ready.load(Ordering::Acquire) {
+                super::wait_for_admission(this.admission.clone())
+                    .await
+                    .map_err(|_| PageFailure::Denied)?;
+            }
+            let started = tokio::time::Instant::now();
+            if !this.ready.load(Ordering::Acquire) {
                 return Err(PageFailure::Denied);
             }
             #[cfg(debug_assertions)]
@@ -305,6 +315,7 @@ pub struct Search {
     hidden: HiddenReads,
     engine: Arc<WebviewEngine>,
     ready: Arc<AtomicBool>,
+    admission: tokio::sync::watch::Receiver<Option<bool>>,
     rate_path: PathBuf,
     index: Arc<tokio::sync::Mutex<Option<Index>>>,
     history: crate::owner::Feed<crate::history::HistoryPage>,
@@ -321,6 +332,7 @@ impl Search {
         visible: runs::Presentation,
         engine: Arc<WebviewEngine>,
         ready: Arc<AtomicBool>,
+        admission: tokio::sync::watch::Receiver<Option<bool>>,
     ) -> Self {
         Self {
             owner: Arc::downgrade(&profile.searches),
@@ -332,6 +344,7 @@ impl Search {
             visible,
             engine,
             ready,
+            admission,
             rate_path: profile.dir.path.join(format!(".rates-{}", profile.id())),
             index: Default::default(),
             history: profile.history.feed(),

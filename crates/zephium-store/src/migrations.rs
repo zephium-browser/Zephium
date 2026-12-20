@@ -89,11 +89,29 @@ pub fn apply(conn: &mut Connection, migrations: &[Migration]) -> rusqlite::Resul
     Ok(())
 }
 
+#[path = "product_schema.rs"]
+mod product_schema;
+pub(crate) use product_schema::PRODUCT_STEPS;
+use product_schema::{EMPTY_PROFILE, LATEST};
+const PROFILE_PREFIX: usize = 55;
+
+fn full_profile(migrations: &[Migration], version: i64) -> bool {
+    std::ptr::eq(migrations.as_ptr(), PROFILE.as_ptr())
+        && migrations.len() >= PROFILE_PREFIX
+        && version >= 55
+}
+
 /// A verified empty database needs only one commit and one reference schema.
 /// Existing databases still get checked at every committed migration boundary.
 fn create_schema(tx: &Transaction<'_>, migrations: &[Migration]) -> rusqlite::Result<()> {
     let _guard = lock_schema_build();
-    for migration in migrations {
+    let migrations_left = if full_profile(migrations, migrations.last().map_or(0, |m| m.version)) {
+        tx.execute_batch(EMPTY_PROFILE)?;
+        &migrations[PROFILE_PREFIX..]
+    } else {
+        migrations
+    };
+    for migration in migrations_left {
         (migration.up)(tx)?;
         tx.pragma_update(None, "user_version", migration.version)?;
     }
@@ -286,7 +304,14 @@ fn expected_prefix(
     }
 
     if cursor.is_none() {
-        *cursor = Some((Connection::open_in_memory()?, 0));
+        let reference = Connection::open_in_memory()?;
+        let initial = if full_profile(migrations, version) {
+            reference.execute_batch(EMPTY_PROFILE)?;
+            55
+        } else {
+            0
+        };
+        *cursor = Some((reference, initial));
     }
     let (reference, previous) = cursor.as_mut().expect("reference initialized");
     for migration in migrations
@@ -3102,63 +3127,51 @@ pub(crate) fn product_prefix(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     validate_manifest(tx, PROFILE, 55)
 }
 
-pub(crate) const PRODUCT_STEPS: [(i64, &str); 12] = [
-    (57, include_str!("hub/product/edits.sql")),
-    (58, include_str!("hub/product/window.sql")),
-    (59, include_str!("hub/product/workflow_spaces.sql")),
-    (60, include_str!("hub/product/checkpoints.sql")),
-    (61, include_str!("hub/product/records.sql")),
-    (62, include_str!("hub/product/drafts.sql")),
-    (63, include_str!("hub/product/today.sql")),
-    (64, include_str!("hub/product/windows.sql")),
-    (65, include_str!("hub/product/home.sql")),
-    (66, include_str!("hub/product/planner.sql")),
-    (67, include_str!("hub/product/time.sql")),
-    (68, include_str!("hub/product/watches.sql")),
-];
-
 pub(crate) fn verify_product(db: &Connection) -> rusqlite::Result<()> {
     let version = db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
     verify_schema(db, product_manifest(version)?)
 }
 
-/// The expected product schema at each version, built in one pass. Opening a
-/// new profile asks for every version in turn, and each would otherwise
-/// rebuild the whole schema in memory. The older ones are dropped once the
-/// newest is asked for, since nothing asks for them after an upgrade.
+/// Keep the same full schema comparison on every open. Only an old product
+/// going through an upgrade needs to replay SQL to obtain its reference.
 fn product_manifest(version: i64) -> rusqlite::Result<Vec<SchemaObject>> {
-    use PRODUCT_STEPS as STEPS;
-    const LATEST: i64 = STEPS[STEPS.len() - 1].0;
-    static MANIFESTS: Mutex<Vec<(i64, Vec<SchemaObject>)>> = Mutex::new(Vec::new());
-    if !(56..=LATEST).contains(&version) {
-        return Err(rusqlite::Error::InvalidQuery);
-    }
-    let mut manifests = MANIFESTS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if !manifests.iter().any(|(step, _)| *step == version) {
-        manifests.clear();
-        let mut reference = Connection::open_in_memory()?;
-        let tx = reference.transaction()?;
-        product_prefix(&tx)?;
-        tx.execute_batch(include_str!("hub/product/schema.sql"))?;
-        tx.execute_batch(include_str!("hub/product/retire.sql"))?;
-        tx.pragma_update(None, "user_version", 56)?;
-        manifests.push((56, schema_manifest(&tx)?));
-        for (step, sql) in STEPS {
-            tx.execute_batch(sql)?;
-            manifests.push((step, schema_manifest(&tx)?));
-        }
-    }
-    let manifest = manifests
+    type Object = (
+        &'static str,
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+    );
+    let rows: &[Object] = match version {
+        56 => include!(concat!(env!("OUT_DIR"), "/base.rs")),
+        LATEST => include!(concat!(env!("OUT_DIR"), "/current.rs")),
+        57..LATEST => return migrated_product_manifest(version),
+        _ => return Err(rusqlite::Error::InvalidQuery),
+    };
+    Ok(rows
         .iter()
-        .find(|(step, _)| *step == version)
-        .map(|(_, manifest)| manifest.clone())
-        .ok_or(rusqlite::Error::InvalidQuery)?;
-    if version == LATEST {
-        manifests.retain(|(step, _)| *step == LATEST);
+        .map(|&(kind, name, table, sql)| SchemaObject {
+            kind: kind.to_ascii_lowercase(),
+            name: name.into(),
+            table: table.into(),
+            sql: sql.map(normalize_schema_sql),
+        })
+        .collect())
+}
+
+fn migrated_product_manifest(version: i64) -> rusqlite::Result<Vec<SchemaObject>> {
+    let mut reference = Connection::open_in_memory()?;
+    let tx = reference.transaction()?;
+    product_prefix(&tx)?;
+    tx.execute_batch(product_schema::BASE)?;
+    tx.execute_batch(product_schema::RETIRE)?;
+    tx.pragma_update(None, "user_version", 56)?;
+    for (step, sql) in PRODUCT_STEPS {
+        if step > version {
+            break;
+        }
+        tx.execute_batch(sql)?;
     }
-    Ok(manifest)
+    schema_manifest(&tx)
 }
 
 #[cfg(test)]
@@ -3166,10 +3179,82 @@ mod tests {
     use super::*;
 
     #[test]
+    fn interrupted_empty_profile_can_be_created_again() -> rusqlite::Result<()> {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("profile.sqlite");
+        {
+            let mut db = Connection::open(&path)?;
+            let tx = db.transaction()?;
+            create_schema(&tx, PROFILE)?;
+            // Quit after writing the version but before the atomic commit.
+        }
+        let mut db = Connection::open(path)?;
+        assert_eq!(validate_current(&db, PROFILE)?, 0);
+        apply(&mut db, PROFILE)?;
+        assert_eq!(
+            validate_current(&db, PROFILE)?,
+            PROFILE.last().unwrap().version
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn empty_profile_matches_all_shipped_steps() -> rusqlite::Result<()> {
+        let mut migrated = Connection::open_in_memory()?;
+        let mut fresh = Connection::open_in_memory()?;
+        for db in [&mut migrated, &mut fresh] {
+            db.execute_batch("PRAGMA foreign_keys=ON;")?;
+        }
+        // Independent of the cached reference and the empty creation path.
+        for m in &PROFILE[..PROFILE_PREFIX] {
+            let tx = migrated.transaction()?;
+            (m.up)(&tx)?;
+            tx.pragma_update(None, "user_version", m.version)?;
+            tx.commit()?;
+        }
+        apply(&mut fresh, &PROFILE[..PROFILE_PREFIX])?;
+        assert_eq!(schema_manifest(&fresh)?, schema_manifest(&migrated)?);
+        assert_eq!(
+            fresh.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
+            55
+        );
+        let rows = |db: &Connection, table: &str| -> rusqlite::Result<_> {
+            let mut statement = db.prepare(&format!(r#"SELECT * FROM "{table}""#))?;
+            let n = statement.column_count();
+            statement
+                .query_map([], |r| {
+                    (0..n)
+                        .map(|i| r.get::<_, rusqlite::types::Value>(i))
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        };
+        for table in schema_manifest(&migrated)?
+            .iter()
+            .filter(|o| o.kind == "table")
+        {
+            assert_eq!(
+                rows(&fresh, &table.name)?,
+                rows(&migrated, &table.name)?,
+                "{}",
+                table.name
+            );
+        }
+        assert!(!fresh.prepare("PRAGMA foreign_key_check")?.exists([])?);
+        Ok(())
+    }
+
+    #[test]
     fn product_schemas_answer_in_any_order_and_refuse_unknown_versions() {
         let newest = product_manifest(68).unwrap();
         let first = product_manifest(56).unwrap();
         assert_ne!(first, newest);
+        for version in [56, LATEST] {
+            assert_eq!(
+                product_manifest(version).unwrap(),
+                migrated_product_manifest(version).unwrap()
+            );
+        }
         assert_eq!(product_manifest(68).unwrap(), newest);
         assert_eq!(product_manifest(56).unwrap(), first);
         for version in [55, 69, -1] {

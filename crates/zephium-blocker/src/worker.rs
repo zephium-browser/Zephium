@@ -185,6 +185,26 @@ impl PolicyCatalog {
         }
     }
 
+    /// Makes a native cache record at build time with the worker's compiler,
+    /// including the separate navigation policy. Readers still validate it.
+    pub fn compiled_record(&self) -> Result<(Vec<u8>, Arc<ContentRules>), BlockerCompileFailure> {
+        let target = native_target();
+        let compiler = Compiler::default();
+        let key = self.cache_key(target, compiler.limits())?;
+        let policy = compile_policy(&self.load()?, compiler, target)?;
+        let record = crate::cache::encode_compiled_record(
+            key,
+            &policy.lists,
+            &policy.rules,
+            policy
+                .navigation
+                .as_deref()
+                .and_then(RuntimePolicyArtifact::compiled_rules),
+        )
+        .ok_or(BlockerCompileFailure::Internal)?;
+        Ok((record, policy.rules))
+    }
+
     fn cache_key(
         &self,
         target: CompileTarget,
@@ -4281,6 +4301,43 @@ mod tests {
             BlockerCompileOutcome::Compiled(_)
         ));
         assert_eq!(load_count.load(Ordering::Relaxed), 3);
+    }
+
+    #[cfg(any(
+        all(target_os = "windows", feature = "runtime"),
+        all(not(target_os = "windows"), feature = "webkit")
+    ))]
+    #[test]
+    fn interrupted_seed_is_replaced_and_validated_as_a_normal_cache_hit() {
+        let root = crate::cache::private_test_root();
+        let config = CompiledArtifactCacheConfig::new(root.path()).unwrap();
+        let catalog = PolicyCatalog::eager(
+            StaticPolicyCatalog::new(vec![PolicySource::new(
+                SourceId::new("maintained").unwrap(),
+                SourceFormat::Standard,
+                Arc::from("||ads.zephium.invalid^"),
+            )])
+            .unwrap(),
+        );
+        let (record, _) = catalog.compiled_record().unwrap();
+        let partial = &record[..record.len() - 1];
+        assert!(!config.seed_if_empty(partial));
+        let stage = root.path().join("stage.bin");
+        std::fs::write(&stage, partial).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&stage, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert!(config.seed_if_empty(record.as_slice()));
+        assert!(!stage.exists());
+        assert!(!config.seed_if_empty(record.as_slice()));
+        let mut worker = ArtifactCache::new(catalog);
+        let mut cache = Some(PersistentArtifactCache::open(&config).unwrap());
+        assert!(matches!(worker.resolve(Compiler::default(), &mut cache),
+            BlockerCompileOutcome::Compiled(rules) if rules.enabled() && rules.coverage().has_blocking_entries()));
+        assert_eq!(worker.persistent_hits, 1);
+        assert_eq!(worker.compilation_attempts, 0);
     }
 
     #[cfg(any(

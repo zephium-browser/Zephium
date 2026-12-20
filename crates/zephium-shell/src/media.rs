@@ -51,6 +51,15 @@ impl<K: Eq + std::hash::Hash, V, const LIMIT: usize> Cache<K, V, LIMIT> {
             release(value);
             return;
         }
+        self.make_room(size, held, release);
+        self.entries.insert(id, (value, size));
+        self.bytes += size;
+    }
+    /// Return to budget when a frame stops using previously pinned images.
+    pub fn trim(&mut self, held: impl Fn(&K) -> bool, release: impl FnMut(V)) {
+        self.make_room(0, held, release);
+    }
+    fn make_room(&mut self, size: usize, held: impl Fn(&K) -> bool, mut release: impl FnMut(V)) {
         while self.bytes > LIMIT - size {
             let oldest = self.entries.keys().position(|k| !held(k));
             let Some((_, (old, used))) = oldest.and_then(|i| self.entries.shift_remove_index(i))
@@ -60,10 +69,8 @@ impl<K: Eq + std::hash::Hash, V, const LIMIT: usize> Cache<K, V, LIMIT> {
             self.bytes -= used;
             release(old);
         }
-        self.entries.insert(id, (value, size));
-        self.bytes += size;
     }
-    pub fn values(&self) -> impl Iterator<Item = &V> {
+    pub fn values(&self) -> impl ExactSizeIterator<Item = &V> {
         self.entries.values().map(|v| &v.0)
     }
     pub fn drain(&mut self) -> impl Iterator<Item = V> + '_ {
@@ -261,4 +268,6 @@ fn what_is_held_stays_while_the_oldest_beside_it_goes() {
     // With everything on screen it keeps more than the limit.
     cache.insert_beside(3, (), 400, |_| true, |()| gone += 1);
     assert!(cache.get(&0).is_some() && cache.get(&3).is_some() && gone == 1);
+    cache.trim(|id| *id == 3, |()| gone += 1);
+    assert!(cache.bytes <= 1000 && cache.get(&3).is_some() && gone == 2);
 }

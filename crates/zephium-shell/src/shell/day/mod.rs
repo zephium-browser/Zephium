@@ -4,11 +4,9 @@
 //! else there.
 
 mod draw;
-mod example;
+
 mod gather;
 mod plan;
-
-use std::sync::Arc;
 
 use gpui::{Context, Entity, WeakEntity, Window};
 use zephium_canvas::model::{Camera, Point, Rect};
@@ -34,8 +32,6 @@ pub(super) struct DayLayer {
     /// What the pointer is on or the arrow keys have reached.
     here: Option<Item>,
     by_keys: bool,
-    /// The pictures of a first day, while there is one.
-    album: Option<Arc<example::Album>>,
 }
 
 /// What the view of the day was last set to, to notice when it has to move.
@@ -49,7 +45,6 @@ impl DayLayer {
             sheet: None,
             here: None,
             by_keys: false,
-            album: None,
         }
     }
 
@@ -74,7 +69,7 @@ struct SheetData {
 impl Shell {
     pub(super) fn day_sheet(
         &self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<DayLayer>> {
         let sheet = self
@@ -90,10 +85,7 @@ impl Shell {
                 })
             });
         let shown = sheet.is_some();
-        self.day_layer.update(cx, |layer, cx| {
-            if !shown {
-                layer.keep_album(false, window, cx);
-            }
+        self.day_layer.update(cx, |layer, _| {
             layer.sheet = sheet;
         });
         shown.then(|| self.day_layer.clone())
@@ -108,8 +100,7 @@ impl Shell {
         self.is_day(self.store.state.canvas.workspace.day.is_some())
     }
 
-    /// The canvas of today shows its sheet, the examples of a first day only
-    /// until the first card has come. A private window has no day to show.
+    /// The empty introduction goes away when the first card arrives.
     pub(super) fn shows_day(&self) -> bool {
         !self.store.link.private
             && self.is_today()
@@ -172,12 +163,12 @@ impl Shell {
         }
         let to = self.day_view();
         let before = std::mem::replace(&mut self.sight, to);
-        let (Some(to), Some(before)) = (to, before) else {
+        let Some(to) = to else {
             return;
         };
-        if to != before && !self.canvas.read(cx).touched() {
+        if Some(to) != before && !self.canvas.read(cx).touched() {
             self.canvas.update(cx, |canvas, cx| {
-                if resized {
+                if resized || before.is_none() {
                     canvas.set_camera(to, cx);
                 } else {
                     canvas.glide(to, cx);
@@ -271,7 +262,8 @@ impl Shell {
                 Some(task) if task.workspace.is_some() => {
                     self.place_intent(PlaceIntent::OpenTask(task.id), window, cx)
                 }
-                _ => self.show_panel(Some(Panel::Tasks), cx),
+                Some(task) => self.open_pin(task.id, window, cx),
+                None => {}
             },
             Item::MoreTasks | Item::MoreDone => self.show_panel(Some(Panel::Tasks), cx),
             Item::Done(i) => {
@@ -284,9 +276,9 @@ impl Shell {
                     self.switch_workspace(left.id, window, cx);
                 }
             }
-            Item::Start(i) => {
-                if let Some(start) = day.starts.get(i) {
-                    self.type_in_field(start.words().1, window, cx);
+            Item::Change(i) => {
+                if let Some(need) = day.changes.get(i) {
+                    self.go_to_need(need, window, cx);
                 }
             }
         }

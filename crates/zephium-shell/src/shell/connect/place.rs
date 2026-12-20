@@ -257,7 +257,11 @@ impl Shell {
                         p::Owner::OutsideAgent(_) => Some("Outside agent".into()),
                     },
                     due: t.due.into_iter().chain(t.deadline).min(),
-                    time: t.due_time.clone().map(Into::into),
+                    time: t
+                        .due_time
+                        .clone()
+                        .filter(|_| t.deadline.is_none() || t.due <= t.deadline)
+                        .map(Into::into),
                     repeat: t
                         .repeat
                         .as_ref()

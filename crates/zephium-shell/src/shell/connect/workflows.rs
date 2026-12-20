@@ -12,6 +12,7 @@ pub(in crate::shell) struct Workflow {
     pick: Option<Task<()>>,
     watch: Option<Task<()>>,
     recorder: Option<Rc<wf::Recorder>>,
+    morning: Option<p::CardId>,
     draft: Option<wf::Recorded>,
     changes: Option<mpsc::Sender<wf::PickChange>>,
 
@@ -233,9 +234,14 @@ impl Shell {
                     let result = rec.stop().await;
                     let _ = this.update_in(cx, |s, w, cx| {
                         s.connected.workflow.action = None;
+                        let morning = s
+                            .flow
+                            .recorder
+                            .as_ref()
+                            .is_some_and(|r| r.command.as_ref() == "/morning");
                         s.recording(None, cx);
                         match result {
-                            Ok(d) => s.review_recording(d, w, cx),
+                            Ok(d) => s.review_recording(d, morning, w, cx),
                             Err(e) => s.notice(flow::say(why(e)), cx),
                         }
                     });
@@ -303,6 +309,16 @@ impl Shell {
         }
     }
 
+    pub(in crate::shell) fn prepare_morning(&mut self, id: p::CardId, cx: &mut Context<Self>) {
+        if !self.connected.workflow.busy() {
+            self.connected.workflow.morning = Some(id);
+            self.notice(
+                "Press Record, take a piece from each site, then choose Finish to review /morning.",
+                cx,
+            );
+        }
+    }
+
     fn record_work(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.connected.workflow.busy() || self.connected.agent.live {
             return;
@@ -313,6 +329,7 @@ impl Shell {
         let Some(host) = self.workflows() else {
             return self.notice("Recording needs an ordinary page", cx);
         };
+        let morning = self.connected.workflow.morning.take() == self.open_page_id();
         self.connected.workflow.action = Some(cx.spawn_in(w, async move |this, cx| {
             let result = host.record().await;
             let _ = this.update_in(cx, |s, w, cx| {
@@ -331,7 +348,7 @@ impl Shell {
                 s.connected.workflow.recorder = Some(Rc::new(rec));
                 s.recording(
                     Some(flow::RecorderView {
-                        command: "".into(),
+                        command: if morning { "/morning" } else { "" }.into(),
                         steps,
                         started: Instant::now(),
                         paused: false,
@@ -368,7 +385,13 @@ impl Shell {
             });
         }));
     }
-    fn review_recording(&mut self, d: wf::Recorded, w: &mut Window, cx: &mut Context<Self>) {
+    fn review_recording(
+        &mut self,
+        d: wf::Recorded,
+        morning: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use p::Step::*;
         let steps = d
             .workflow()
@@ -407,7 +430,17 @@ impl Shell {
             .and_then(command_for)
             .map(|command| self.free_command(command))
             .unwrap_or_else(|| d.workflow().command.clone());
-        self.review(name, &command, steps, w, cx);
+        if morning {
+            self.review(
+                "Morning",
+                &self.free_command("/morning".into()),
+                steps,
+                w,
+                cx,
+            );
+        } else {
+            self.review(name, &command, steps, w, cx);
+        }
         if let Some(r) = &mut self.flow.review {
             r.timed = false;
         }
@@ -695,10 +728,57 @@ impl Shell {
     }
     fn piece_view(&self, id: p::CardId, piece: &p::Piece, c: &p::Collection) -> PieceView {
         use wf::Value as V;
+        // A watch may report only a line of prose. Require the exact saved
+        // selection and the collection's original type before replacing a value.
+        let watched = self
+            .connected
+            .watch
+            .rows
+            .iter()
+            .filter_map(|(row, _)| {
+                let options = &row.plan.as_ref()?.options;
+                if options.card != id
+                    || options.at != c.at
+                    || c.at.quote.is_empty()
+                    || row.scope != self.store.state.canvas.scope
+                {
+                    return None;
+                }
+                let mut history = row.history.iter().rev();
+                let last = history.next()?;
+                if last.captured_ms <= piece.captured_ms {
+                    return None;
+                }
+                let candidate = p::Piece {
+                    value: last.value.clone(),
+                    previous: Some(
+                        history
+                            .next()
+                            .filter(|v| v.captured_ms > piece.captured_ms)
+                            .map_or_else(|| piece.value.clone(), |v| v.value.clone()),
+                    ),
+                    captured_ms: last.captured_ms,
+                    stale: row.last_error.is_some(),
+                    ..piece.clone()
+                };
+                match V::stored(c, &candidate)? {
+                    V::Money { .. } | V::Number(_) | V::Count { .. } | V::Table(_) => {
+                        Some(candidate)
+                    }
+                    _ => None,
+                }
+            })
+            .max_by_key(|v| v.captured_ms);
+        let piece = watched.as_ref().unwrap_or(piece);
         let reading = match V::stored(c, piece) {
             Some(V::Money { .. } | V::Number(_)) => Reading::Value {
                 value: piece.value.clone().into(),
-                change: None,
+                change: V::change(c, piece).map(|p| (p, "since last run".into())),
+                better: None,
+            },
+            Some(V::Count { .. }) if piece.previous.is_some() => Reading::Value {
+                value: piece.value.clone().into(),
+                change: V::change(c, piece).map(|p| (p, "since last run".into())),
                 better: None,
             },
             Some(V::Count { amount, noun }) => Reading::Count {
@@ -714,10 +794,22 @@ impl Shell {
             Some(_) => Reading::Text(piece.value.clone().into()),
             None => Reading::Picture,
         };
-        let since = super::place::day_of(piece.captured_ms).map_or_else(
-            || "earlier".into(),
-            |day| places::words::say_day(day, self.today()).into(),
-        );
+        let since: SharedString = jiff::Timestamp::from_millisecond(piece.captured_ms)
+            .ok()
+            .and_then(|t| {
+                let local = t.to_zoned(jiff::tz::TimeZone::system());
+                let date =
+                    p::Date::new(local.year() as u16, local.month() as u8, local.day() as u8)?;
+                Some(
+                    format!(
+                        "{} {}",
+                        places::words::say_day(date, self.today()),
+                        local.strftime("%H:%M")
+                    )
+                    .into(),
+                )
+            })
+            .unwrap_or_else(|| "earlier".into());
         let fresh = if piece.stale {
             flow::Fresh::Stale {
                 since,

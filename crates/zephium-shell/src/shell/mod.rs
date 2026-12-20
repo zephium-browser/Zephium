@@ -83,6 +83,8 @@ pub mod actions {
             Downloads,
             NextRecent,
             PreviousRecent,
+            NextSlot,
+            PreviousSlot,
             Reload,
             GoBack,
             GoForward,
@@ -182,6 +184,8 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new(key!("z"), Undo, at),
         KeyBinding::new(key!("shift-z"), Redo, at),
         KeyBinding::new("escape", Escape, at),
+        KeyBinding::new("tab", NextSlot, Some("Calendar")),
+        KeyBinding::new("shift-tab", PreviousSlot, Some("Calendar")),
     ]);
     cx.bind_keys([
         KeyBinding::new(key!("g"), GroupSelected, Some("Canvas")),
@@ -1233,6 +1237,7 @@ impl Shell {
             return;
         }
         match card.kind {
+            CardKind::Calendar => self.open_calendar(false, window, cx),
             CardKind::Task(task) => self.open_pin(task, window, cx),
             CardKind::Note(note) if !new_note && !self.store.link.private => {
                 let view = self.area().view;

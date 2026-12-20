@@ -567,6 +567,7 @@ fn a_failed_refresh_retains_the_picture_and_cannot_complete_a_different_watch() 
         panic!()
     };
     let mut captured = Piece {
+        previous: None,
         id: piece,
         picture,
         value: "899".into(),
@@ -656,7 +657,7 @@ fn a_failed_refresh_retains_the_picture_and_cannot_complete_a_different_watch() 
     captured.stale = true;
     assert_eq!(
         store.read(s, day(), Query::Piece(piece)).unwrap(),
-        View::Piece(captured)
+        View::Piece(captured.clone())
     );
     assert_eq!(
         tasks::attention(&store.db, s.space, day()).unwrap(),
@@ -700,6 +701,30 @@ fn a_failed_refresh_retains_the_picture_and_cannot_complete_a_different_watch() 
     );
     apply(&mut store, s, day(), Intent::Complete(task));
     assert_eq!(tasks::task(&store.db, task).unwrap().state, TaskState::Done);
+
+    // A resumed workflow cannot supply its own baseline for the price change.
+    captured.stale = false;
+    captured.value = "849".into();
+    captured.previous = Some("1250".into());
+    apply(
+        &mut store,
+        s,
+        day(),
+        Intent::SetRun {
+            run: second,
+            state: TaskState::Done,
+            result: Some(ResultBoard {
+                picture: None,
+                summary: "Price".into(),
+                pieces: vec![captured.clone()],
+            }),
+        },
+    );
+    captured.previous = Some("899".into());
+    assert_eq!(
+        store.read(s, day(), Query::Piece(piece)).unwrap(),
+        View::Piece(captured)
+    );
 }
 
 #[test]
@@ -2184,4 +2209,65 @@ fn from_66_notes_keep_their_identity_and_hours_follow_the_workspace() {
         .is_empty());
     let mut private = ProductStore::private(dir.path(), s.profile).unwrap();
     assert!(private.spend(w, &[hour], 4 * HOUR_MS).is_err());
+}
+
+#[test]
+fn calendar_edits_keep_the_deadline_and_the_week_is_half_open() {
+    let (_dir, mut store, s) = setup();
+    let mut t = personal(ResourceId::generate());
+    t.deadline = Some(day());
+    let id = t.id;
+    let edit = |store: &mut ProductStore, action| {
+        store.edit(
+            s,
+            revision(&store.db, s.profile).unwrap(),
+            day(),
+            201,
+            CanvasEdit::Planner(action),
+        )
+    };
+    edit(&mut store, PlannerEdit::Add(vec![t], None)).unwrap();
+    let scheduled = day().add_days(6);
+    edit(
+        &mut store,
+        PlannerEdit::Change(
+            vec![id],
+            TaskChange::Schedule(scheduled, Some("09:30".into())),
+        ),
+    )
+    .unwrap();
+    edit(
+        &mut store,
+        PlannerEdit::Change(vec![id], TaskChange::Duration(45)),
+    )
+    .unwrap();
+    assert!(edit(
+        &mut store,
+        PlannerEdit::Change(vec![id], TaskChange::Duration(0))
+    )
+    .is_err());
+    let midnight = i64::from(day().epoch_days()) * 86_400_000;
+    for ms in [midnight - 60_000, midnight, midnight + 7 * 86_400_000] {
+        store
+            .db
+            .execute(
+                "INSERT INTO focus_sessions VALUES(?1,?1+60000,0,60000,1,1,NULL,NULL)",
+                [ms],
+            )
+            .unwrap();
+    }
+    let agenda = planner::calendar(&store.db, s, day()).unwrap();
+    assert_eq!(agenda.events.len(), 1);
+    assert_eq!(agenda.events[0].minute, 0);
+    assert_eq!(agenda.tasks[0].minutes, Some(45));
+    assert_eq!(agenda.tasks[0].time.as_deref(), Some("09:30"));
+    assert_eq!(agenda.tasks[0].date, scheduled);
+    assert_eq!(
+        planner::detail(&store.db, s.space, id).unwrap().deadline,
+        Some(day())
+    );
+    assert!(planner::calendar(&store.db, s, day().add_days(-1).unwrap())
+        .unwrap()
+        .tasks
+        .is_empty());
 }
