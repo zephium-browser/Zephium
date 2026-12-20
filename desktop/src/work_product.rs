@@ -507,8 +507,6 @@ fn operation_status_response(
         version: 1,
         profile,
         operation,
-        // A failed observation says nothing about an earlier admission.
-        // Preserve actual refusals returned by the registry.
         state: result.unwrap_or(WorkOperationStateV1::Unknown),
     }
 }

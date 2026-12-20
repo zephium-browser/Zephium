@@ -177,7 +177,6 @@ test("repeated missing statuses back off without reloading the canvas or outlivi
     const job = await owner.begin(input);
     owner.start();
     await vi.advanceTimersByTimeAsync(60_000);
-    // Initial read, then 1, 3, 7, 15 and 31 seconds. The next delay caps at 30.
     expect(native.status).toHaveBeenCalledTimes(6);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(native.status).toHaveBeenCalledTimes(7);

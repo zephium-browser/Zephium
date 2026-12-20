@@ -150,8 +150,6 @@ export class WorkOperations {
       const unknown = jobs.some((job) => job.state.kind === "unknown");
       if (hasPending || !unknown) this.retryDelay = 1_000;
       if (!hasPending && !unknown) return;
-      // A missed read is not a terminal result. Retry status only, and slow
-      // down when native may no longer have a record of the operation.
       this.timer = setTimeout(() => void this.poll(), this.retryDelay);
       if (!hasPending) this.retryDelay = Math.min(this.retryDelay * 2, 30_000);
     });
