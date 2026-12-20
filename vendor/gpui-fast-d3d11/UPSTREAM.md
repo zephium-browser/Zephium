@@ -3,6 +3,12 @@
 crates.io `gpui-fast-d3d11` 0.1.23, patched together with `vendor/gpui-fast`.
 See `../gpui-fast/UPSTREAM.md` for the page composition and canvas patches.
 
+## Text rendering
+
+The renderer keeps its font settings with its global buffers. Direct draws,
+scroll tiles and rounded clips use those settings even when a second renderer
+on the same device uses a different gamma, contrast or subpixel order.
+
 ## Windows graphics memory
 
 - `directx_atlas.rs` keeps the original packing and backs packed rows in

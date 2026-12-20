@@ -104,7 +104,6 @@ pub struct D3D11Renderer {
     pub(crate) globals: DirectXGlobalElements,
     pub(crate) pipelines: DirectXRenderPipelines,
     pub(crate) direct_composition: Option<DirectComposition>,
-    pub(crate) font_rendering_params: FontRenderingParams,
     pub(crate) invalidate_devices: Arc<AtomicBool>,
 
     pub(crate) width: u32,
@@ -162,6 +161,7 @@ pub(crate) struct DirectXRenderPipelines {
 }
 
 pub(crate) struct DirectXGlobalElements {
+    font_rendering_params: FontRenderingParams,
     pub(crate) global_params_buffer: Option<ID3D11Buffer>,
     pub(crate) batch_params_buffer: Option<ID3D11Buffer>,
     pub(crate) sampler: Option<ID3D11SamplerState>,
@@ -267,11 +267,10 @@ impl D3D11Renderer {
                 .context("Creating DirectX devices")?;
         let atlas = Arc::new(DirectXAtlas::new(&devices.device, &devices.device_context));
         crate::fast::dynamic_textures::init(&devices.device, &devices.device_context);
-        crate::fast::frame::set_font_params(font_rendering_params);
 
         let resources =
             DirectXResources::new(&devices, 1, 1, target).context("Creating DirectX resources")?;
-        let globals = DirectXGlobalElements::new(&devices.device)
+        let globals = DirectXGlobalElements::new(&devices.device, font_rendering_params)
             .context("Creating DirectX global elements")?;
         let pipelines = DirectXRenderPipelines::new(&devices.device)
             .context("Creating DirectX render pipelines")?;
@@ -288,7 +287,6 @@ impl D3D11Renderer {
             globals,
             pipelines,
             direct_composition,
-            font_rendering_params,
             invalidate_devices,
             width: 1,
             height: 1,
@@ -351,24 +349,14 @@ impl D3D11Renderer {
             )?;
             resources.depth_stencil_view = view;
         }
-        let FontRenderingParams {
-            gamma_ratios,
-            grayscale_enhanced_contrast,
-            subpixel_enhanced_contrast,
-            is_bgr,
-        } = self.font_rendering_params;
         crate::fast::globals::write_globals(
             &self.globals,
             device_context,
-            &[GlobalParams {
-                gamma_ratios,
-                viewport_size: [resources.viewport.Width, resources.viewport.Height],
-                grayscale_enhanced_contrast,
-                subpixel_enhanced_contrast,
-                is_bgr: is_bgr as u32,
-                depth_scale: quad_depth_scale(scene.quads.len()),
-                _pad: [0; 2],
-            }],
+            &[self.globals.scene_globals(
+                [resources.viewport.Width, resources.viewport.Height],
+                quad_depth_scale(scene.quads.len()),
+                false,
+            )],
         )?;
         unsafe {
             device_context.ClearRenderTargetView(
@@ -469,8 +457,9 @@ impl D3D11Renderer {
         self.fast_partial = crate::fast::partial::Partial::for_adapter(&devices.adapter);
         let resources = DirectXResources::new(&devices, self.width, self.height, target)
             .context("Creating DirectX resources")?;
-        let globals = DirectXGlobalElements::new(&devices.device)
-            .context("Creating DirectXGlobalElements")?;
+        let globals =
+            DirectXGlobalElements::new(&devices.device, self.globals.font_rendering_params)
+                .context("Creating DirectXGlobalElements")?;
         let pipelines = DirectXRenderPipelines::new(&devices.device)
             .context("Creating DirectXRenderPipelines")?;
 
@@ -1226,7 +1215,10 @@ impl DirectComposition {
 }
 
 impl DirectXGlobalElements {
-    pub(crate) fn new(device: &ID3D11Device) -> Result<Self> {
+    pub(crate) fn new(
+        device: &ID3D11Device,
+        font_rendering_params: FontRenderingParams,
+    ) -> Result<Self> {
         let global_params_buffer = create_constant_buffer::<GlobalParams>(device)?;
         let batch_params_buffer = create_constant_buffer::<BatchParams>(device)?;
 
@@ -1249,11 +1241,32 @@ impl DirectXGlobalElements {
         };
 
         Ok(Self {
+            font_rendering_params,
             global_params_buffer,
             batch_params_buffer,
             sampler,
             fast_uploaded: crate::fast::globals::UploadedGlobals::default(),
         })
+    }
+
+    /// Windows, tiles and rounded clips must shade glyphs alike, even when
+    /// another renderer on the same device uses different text preferences.
+    pub(crate) fn scene_globals(
+        &self,
+        viewport_size: [f32; 2],
+        depth_scale: f32,
+        draws_opaque: bool,
+    ) -> GlobalParams {
+        let font = self.font_rendering_params;
+        GlobalParams {
+            gamma_ratios: font.gamma_ratios,
+            viewport_size,
+            grayscale_enhanced_contrast: font.grayscale_enhanced_contrast,
+            subpixel_enhanced_contrast: font.subpixel_enhanced_contrast,
+            is_bgr: font.is_bgr as u32,
+            depth_scale,
+            _pad: [draws_opaque as u32, 0],
+        }
     }
 }
 

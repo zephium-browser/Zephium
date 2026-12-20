@@ -24,9 +24,7 @@ use windows::Win32::Graphics::{
     },
 };
 
-use crate::directx_renderer::{
-    DirectXGlobalElements, DirectXRenderPipelines, GlobalParams, PipelineState,
-};
+use crate::directx_renderer::{DirectXGlobalElements, DirectXRenderPipelines, PipelineState};
 use crate::fast::draw_state::DrawState;
 use crate::fast::layers::{TileCache, composite};
 use crate::{D3D11Renderer as DirectXRenderer, directx_atlas::DirectXAtlas};
@@ -519,43 +517,6 @@ fn set_depth_range(
         ..*viewport
     };
     unsafe { context.RSSetViewports(Some(slice::from_ref(&viewport))) };
-}
-
-/// The platform's text rendering preferences. zed#67885 made them a renderer
-/// field; the scenes this module draws outside a renderer's own `pre_draw`
-/// (rounded clip content, layer tiles) read the latest ones from here. They
-/// are the same for every window of a platform.
-static FONT_PARAMS: parking_lot::RwLock<crate::FontRenderingParams> =
-    parking_lot::RwLock::new(crate::FontRenderingParams {
-        gamma_ratios: [0.0; 4],
-        grayscale_enhanced_contrast: 0.0,
-        subpixel_enhanced_contrast: 0.0,
-        is_bgr: false,
-    });
-
-/// Records the text rendering preferences a renderer was created with.
-pub(crate) fn set_font_params(params: crate::FontRenderingParams) {
-    *FONT_PARAMS.write() = params;
-}
-
-/// The latest text rendering preferences, see [`FONT_PARAMS`].
-pub(crate) fn font_params() -> crate::FontRenderingParams {
-    *FONT_PARAMS.read()
-}
-
-/// The globals a scene's draws read: the frame's, with `depth_scale`, and
-/// whether its quad pass draws opaque rectangles (`global_pad.x`).
-pub(crate) fn scene_globals(viewport: &D3D11_VIEWPORT, draws_opaque: bool) -> GlobalParams {
-    let font_info = font_params();
-    GlobalParams {
-        gamma_ratios: font_info.gamma_ratios,
-        viewport_size: [viewport.Width, viewport.Height],
-        grayscale_enhanced_contrast: font_info.grayscale_enhanced_contrast,
-        subpixel_enhanced_contrast: font_info.subpixel_enhanced_contrast,
-        is_bgr: font_info.is_bgr as u32,
-        depth_scale: 0.0,
-        _pad: [draws_opaque as u32, 0],
-    }
 }
 
 fn scene_too_large(scene: &Scene) -> String {

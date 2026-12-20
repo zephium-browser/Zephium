@@ -44,7 +44,7 @@ use crate::directx_renderer::{
     DirectXGlobalElements, DirectXRenderPipelines, RENDER_TARGET_FORMAT,
     create_depth_stencil_texture_and_view,
 };
-use crate::fast::frame::{FrameState, Target, draw_scene, scene_globals, upload, upload_paths};
+use crate::fast::frame::{FrameState, Target, draw_scene, upload, upload_paths};
 use crate::fast::layers::TileCache;
 use crate::fast::layers::raster::{clear_color, rasterize};
 use crate::fast::layers::tile_cache::create_globals;
@@ -135,6 +135,42 @@ fn a_rasterized_tile_equals_the_same_content_drawn_directly() {
     let content = content(&harness, (0., 0.), no_mask().bounds);
     let assembled = rasterize_and_assemble(&mut harness, content, &tiles);
     assert_same_pixels(&assembled, &direct, 1024);
+}
+
+#[test]
+fn another_renderer_cannot_change_the_text_in_a_tile() -> Result<()> {
+    let devices = crate::directx_devices::DirectXDevices::new()?;
+    let font = crate::FontRenderingParams::default();
+    let mut renderer = crate::D3D11Renderer::new_offscreen(&devices, font)?;
+    renderer.try_resize(device_size(32, 32))?;
+    let mut scene = Scene::default();
+    scene.insert_primitive(SubpixelSprite {
+        order: 0,
+        pad: 0,
+        bounds: sp(8., 8., 16., 16.),
+        content_mask: no_mask(),
+        color: Hsla::from(rgba(0x000000ff)),
+        tile: glyph_tile(&renderer.atlas, 2, true),
+        transformation: TransformationMatrix::unit(),
+    });
+    scene.finish();
+    renderer.render(&scene, clear_color(background()))?;
+    let direct = renderer.read_render_target()?;
+
+    // Create a second renderer before the first one allocates its tile globals.
+    let _other = crate::D3D11Renderer::new_offscreen(
+        &devices,
+        crate::FontRenderingParams {
+            is_bgr: true,
+            ..font
+        },
+    )?;
+    let tiles = [coord(0, 0)];
+    let layer = layer_frame(LayerKey(5), 1, scene, &tiles);
+    let tiled = composited_scene(layer, &tiles, (0., 0.), sp(0., 0., 32., 32.), &|_| {});
+    renderer.render(&tiled, clear_color(background()))?;
+    assert_same_pixels(&renderer.read_render_target()?, &direct, 32);
+    Ok(())
 }
 
 #[test]
@@ -604,7 +640,7 @@ fn add_content(
     });
 
     // Glyphs across the vertical and the horizontal tile edge.
-    let mono = glyph_tile(harness, 1, false);
+    let mono = glyph_tile(&harness.atlas, 1, false);
     scene.insert_primitive(MonochromeSprite {
         order: 0,
         animation: Default::default(),
@@ -614,7 +650,7 @@ fn add_content(
         tile: mono,
         transformation: TransformationMatrix::unit(),
     });
-    let subpixel = glyph_tile(harness, 2, true);
+    let subpixel = glyph_tile(&harness.atlas, 2, true);
     scene.insert_primitive(SubpixelSprite {
         order: 0,
         pad: 0,
@@ -681,7 +717,7 @@ fn add_covered_paths(
         bounds: sp(204. + ox, 334. + oy, 16., 16.),
         content_mask: mask,
         color: Hsla::from(rgba(0xff8800ff)),
-        tile: glyph_tile(harness, 1, false),
+        tile: glyph_tile(&harness.atlas, 1, false),
         transformation: TransformationMatrix::unit(),
     });
     let mut path = PathBuilder::fill();
@@ -704,7 +740,7 @@ fn add_covered_paths(
 
 /// A 16×16 glyph of a made-up font, uploaded to the harness's atlas: a
 /// monochrome one, or a subpixel one.
-fn glyph_tile(harness: &Harness, glyph: u32, subpixel: bool) -> AtlasTile {
+fn glyph_tile(atlas: &DirectXAtlas, glyph: u32, subpixel: bool) -> AtlasTile {
     let key = AtlasKey::Glyph(RenderGlyphParams {
         font_id: FontId(9_999),
         glyph_id: GlyphId(glyph),
@@ -719,8 +755,7 @@ fn glyph_tile(harness: &Harness, glyph: u32, subpixel: bool) -> AtlasTile {
     let bytes: Vec<u8> = (0..16 * 16 * bytes_per_pixel)
         .map(|i| ((i * 37) % 256) as u8)
         .collect();
-    harness
-        .atlas
+    atlas
         .get_or_insert_with(key, &mut || {
             Ok(Some((device_size(16, 16), Cow::Owned(bytes.clone()))))
         })
@@ -809,7 +844,7 @@ impl Harness {
         let pipelines = DirectXRenderPipelines::new(&device)
             .inspect_err(|error| eprintln!("no pipelines: {error:#}"))
             .ok()?;
-        let globals = DirectXGlobalElements::new(&device).ok()?;
+        let globals = DirectXGlobalElements::new(&device, Default::default()).ok()?;
         set_rasterizer_state(&device, &context).ok()?;
         let atlas = DirectXAtlas::new(&device, &context);
         Some(Harness {
@@ -871,7 +906,7 @@ impl Harness {
             globals: &self.globals,
             depth_scale: None,
         };
-        let globals = create_globals(&self.device, width, height)?;
+        let globals = create_globals(&self.device, &self.globals, width, height)?;
         // What `DirectXRenderer::pre_draw` binds.
         let context = &self.context;
         unsafe {
@@ -936,8 +971,9 @@ impl Harness {
             MinDepth: 0.,
             MaxDepth: 1.,
         };
-        let mut params = scene_globals(&viewport, false);
-        params.depth_scale = depth_scale;
+        let params =
+            self.globals
+                .scene_globals([viewport.Width, viewport.Height], depth_scale, false);
         crate::fast::globals::write_globals(&self.globals, &self.context, &[params])?;
         let context = &self.context;
         unsafe {
@@ -1523,7 +1559,7 @@ impl crate::fast::partial::Drawer for PartialDrawer<'_> {
     ) -> Result<()> {
         let (width, height) = self.size;
         let clear = crate::fast::partial::Drawer::clear(self);
-        let globals = create_globals(&self.harness.device, width, height)?;
+        let globals = create_globals(&self.harness.device, &self.harness.globals, width, height)?;
         let context = &self.harness.context;
         unsafe {
             context.ClearRenderTargetView(target.as_ref().context("canvas view")?, &clear);
@@ -1754,7 +1790,7 @@ fn turned_sprite_scene(harness: &Harness, angle: f32) -> Scene {
             bounds: sp(0., 0., 1024., 1024.),
         },
         color: Hsla::from(rgba(0xffffffff)),
-        tile: glyph_tile(harness, 1, false),
+        tile: glyph_tile(&harness.atlas, 1, false),
         transformation: TransformationMatrix {
             rotation_scale: [[cos, -sin], [sin, cos]],
             translation: [cx - cos * cx + sin * cy, cy - sin * cx - cos * cy],
@@ -1871,7 +1907,7 @@ fn transformed_sprite_scene(
                 bounds: sp(0., 0., 1024., 1024.),
             },
             color: Hsla::from(rgba(color)),
-            tile: glyph_tile(harness, 1, false),
+            tile: glyph_tile(&harness.atlas, 1, false),
             transformation,
         });
     }
@@ -1981,7 +2017,7 @@ fn clip_with_turned_sprite(
                 bounds: sp(0., 0., 1024., 1024.),
             },
             color: Hsla::from(rgba(0xff4040ff)),
-            tile: glyph_tile(harness, 1, false),
+            tile: glyph_tile(&harness.atlas, 1, false),
             transformation: turn_about(angle, side * 0.75, side * 0.5),
         });
     }
