@@ -283,7 +283,6 @@ describe("preference observation lifecycle", () => {
     native.shortcuts.mockResolvedValueOnce(null);
     await preferences.retryRead(key);
     expect(preferences.unread(key)).toBe(true);
-    // Reset needs the persisted value, even if the display catalogue is offline.
     expect(await preferences.resetAll()).toBe(true);
     expect(native.set).not.toHaveBeenCalled();
     preferences.dispose();

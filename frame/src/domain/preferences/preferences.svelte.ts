@@ -101,7 +101,6 @@ export const value = (key: PreferenceKey) => values[key];
 export const saving = () => pending !== null;
 export const saveFailed = () => failed;
 const storedUnread = (key: PreferenceKey) => initialized && versions[key] === undefined;
-// An empty setting uses the bundled shortcuts. A saved "[]" is an editable empty list.
 export const unread = (key: PreferenceKey) =>
   storedUnread(key) ||
   (key === "search.shortcuts" && initialized && !values[key] && shortcutDefaults === null);
