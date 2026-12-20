@@ -31,16 +31,20 @@ pub fn stem_for(title: &str) -> String {
         .chars()
         .take(MAX_STEM_CHARS)
         .collect();
+    if reserved_on_windows(&stem) {
+        let suffix_at = stem.find('.').unwrap_or(stem.len());
+        let base_end = stem[..suffix_at].trim_end().len();
+        stem.replace_range(base_end..suffix_at, " note");
+        if let Some((end, _)) = stem.char_indices().nth(MAX_STEM_CHARS) {
+            stem.truncate(end);
+        }
+    }
     while stem.len() > MAX_STEM_BYTES {
         stem.pop();
     }
     let mut stem = stem.trim_end_matches([' ', '.']).to_string();
     if stem.is_empty() {
         stem = "Untitled".into();
-    }
-    if reserved_on_windows(&stem) {
-        let suffix_at = stem.find('.').unwrap_or(stem.len());
-        stem.insert_str(suffix_at, " note");
     }
     stem
 }
@@ -50,7 +54,7 @@ fn reserved_on_windows(stem: &str) -> bool {
         .split('.')
         .next()
         .unwrap_or_default()
-        .trim_end_matches([' ', '.'])
+        .trim_end()
         .to_ascii_uppercase();
     matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || ((base.starts_with("COM") || base.starts_with("LPT"))
@@ -133,10 +137,21 @@ mod tests {
             ("NUL.folder.part", "NUL note.folder.part"),
             ("CON .txt", "CON note.txt"),
             ("COM1 .backup", "COM1 note.backup"),
+            ("CONtext .txt", "CONtext .txt"),
         ] {
             let stem = stem_for(title);
             assert_eq!(stem, expected);
             assert!(!reserved_on_windows(&stem));
+        }
+    }
+
+    #[test]
+    fn reserved_names_still_fit_the_stem_limits() {
+        for suffix in ["a".repeat(150), "é".repeat(150)] {
+            let stem = stem_for(&format!("CON .{suffix}"));
+            assert!(stem.starts_with("CON note."));
+            assert!(stem.chars().count() <= MAX_STEM_CHARS);
+            assert!(stem.len() <= MAX_STEM_BYTES);
         }
     }
 
