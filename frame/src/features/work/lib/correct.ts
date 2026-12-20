@@ -5,11 +5,14 @@ const YES = /^(yes|y|true|included|✓)$/iu;
 const NO = /^(no|n|false|not included|none|✗)$/iu;
 
 function localeNumber(text: string): string | null {
-  const compact = text.replace(/[^\d.,+-]/gu, "");
-  const sign = /^[+-]/u.exec(compact)?.[0] ?? "";
-  const digits = compact.slice(sign.length);
+  const match = /^(\D*)(\d(?:.*\d)?)[^\d.,+\u2212-]*$/su.exec(text);
+  if (!match) return null;
+  const sign = match[1]!.replace(/[^.,+\u2212-]/gu, "").replace("\u2212", "-");
+  const digits = match[2]!;
   let body = digits;
-  if (/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/u.test(digits)) {
+  if (/^\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d+)?$/u.test(digits)) {
+    body = digits.replace(/[ \u00a0\u202f]/gu, "").replace(",", ".");
+  } else if (/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/u.test(digits)) {
     body = digits.replaceAll(",", "");
   } else if (/^\d{1,3}(?:\.\d{3})+,\d+$/u.test(digits)) {
     body = digits.replaceAll(".", "").replace(",", ".");
@@ -17,7 +20,7 @@ function localeNumber(text: string): string | null {
     body = digits.replace(",", ".");
   }
   const number = `${sign}${body}`;
-  return DECIMAL.test(number) ? number : null;
+  return number.length <= 64 && DECIMAL.test(number) ? number : null;
 }
 
 /** A person's correction keeps the cell's kind when the text still fits it, and

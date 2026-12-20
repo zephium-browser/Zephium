@@ -30,6 +30,11 @@ test("a money correction reads a comma decimal mark instead of dropping it", () 
     amount: "1350.00",
     currency: "EUR",
   });
+  expect(corrected(money, "\u2212€1\u202f350,00")).toEqual({
+    kind: "money",
+    amount: "-1350.00",
+    currency: "EUR",
+  });
   expect(corrected(money, "1.350,00 EUR")).toEqual({
     kind: "money",
     amount: "1350.00",
@@ -55,7 +60,10 @@ test("words that hold no number stay text", () => {
   expect(corrected(money, "about a thousand")).toEqual({ kind: "text", text: "about a thousand" });
 });
 
-test.each(["1,2,3", "12.34,56", "1,23.45", "12,"])("keeps %s as text", (text) => {
-  const money: WorkCellValue_Deserialize = { kind: "money", amount: "1", currency: "EUR" };
-  expect(corrected(money, text)).toEqual({ kind: "text", text });
-});
+test.each(["1,2,3", "12.34,56", "1,23.45", "12,", "1 35,00", "1/2", "2 or 3", "1".repeat(65)])(
+  "keeps %s as text",
+  (text) => {
+    const money: WorkCellValue_Deserialize = { kind: "money", amount: "1", currency: "EUR" };
+    expect(corrected(money, text)).toEqual({ kind: "text", text });
+  },
+);
