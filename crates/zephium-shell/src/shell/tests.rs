@@ -1386,3 +1386,60 @@ fn dragging_a_row_can_be_cancelled_or_undone() -> anyhow::Result<()> {
         b.settle(|_| true, |s| s.store.state.canvas.outline.as_ref() == order)
     })
 }
+
+#[test]
+fn camera_motion_reuses_the_field_and_sidebar() -> anyhow::Result<()> {
+    run(|b| {
+        let ids = notes(b, 2)?;
+        b.update(|s, w, cx| {
+            s.focus_canvas(w, cx);
+            s.select(ids[0].0, cx);
+        })?;
+        for _ in 0..12 {
+            b.cx.advance_clock(zephium_ui::motion::FADE);
+            draw(b)?;
+        }
+        let start = b.update(|s, _, cx| s.canvas.read(cx).camera())?;
+        let counts = || (bench::SIDE.get(), bench::FIELD.get());
+        let before = counts();
+        for n in 1..=4 {
+            let camera = Camera::new(start.center + Point::new(n as f32, 0.), start.zoom());
+            b.update(|s, _, cx| s.canvas.update(cx, |c, cx| c.set_camera(camera, cx)))?;
+            draw(b)?;
+        }
+        assert_eq!(counts(), before);
+        b.update(|s, _, cx| s.select(ids[1].0, cx))?;
+        draw(b)?;
+        assert!(bench::SIDE.get() > before.0);
+        b.update(|s, w, cx| {
+            let rows = s.sidebar_model(w, cx);
+            assert!(rows.row(side::card_key(ids[1].0)).unwrap().selected);
+            assert!(!rows.row(side::card_key(ids[0].0)).unwrap().selected);
+        })
+    })
+}
+
+#[test]
+fn closing_a_place_leaves_no_animation_running() -> anyhow::Result<()> {
+    run(|b| {
+        b.update(|s, _, cx| s.show_panel(Some(places::Panel::Tasks), cx))?;
+        draw(b)?;
+        b.update(|s, w, cx| {
+            s.show_panel(None, cx);
+            s.focus_canvas(w, cx);
+        })?;
+        for _ in 0..16 {
+            b.cx.advance_clock(zephium_ui::motion::FADE);
+            draw(b)?;
+        }
+        let frames = bench::SHELL.get();
+        for _ in 0..4 {
+            b.cx.advance_clock(zephium_ui::motion::FADE);
+            let callbacks =
+                b.cx.update_window(b.window, |_, w, cx| w.simulate_next_frame(cx))?;
+            assert_eq!(callbacks, 0);
+        }
+        assert_eq!(frames, bench::SHELL.get());
+        Ok(())
+    })
+}

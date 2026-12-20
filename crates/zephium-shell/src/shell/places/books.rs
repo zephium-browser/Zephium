@@ -474,7 +474,7 @@ impl Shell {
             if s.places.books.error.is_none() {
                 s.save_note(cx)
             }
-            cx.notify();
+            gpui::App::notify(cx, s.window_layer.entity_id());
         });
         let mut selected = at..at;
         let selection = cx.observe(&input, move |_, input, cx| {

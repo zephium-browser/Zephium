@@ -526,7 +526,7 @@ impl Shell {
         self.field.rows = rows;
         self.field.highlight = 0;
         self.field.by_keys = true;
-        cx.notify();
+        gpui::App::notify(cx, self.window_layer.entity_id());
     }
 
     /// Reads again what the field knows of the person's pages. What it knew

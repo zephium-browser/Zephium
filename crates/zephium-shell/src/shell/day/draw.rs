@@ -406,6 +406,8 @@ impl DayLayer {
 impl Render for DayLayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = div().absolute().inset_0();
+        // The shell supplies the sheet. Camera changes only reproject it.
+        let _ = self.shell.read_with(cx, |_, _| ());
         let Some(sheet) = self.sheet.clone() else {
             return root;
         };

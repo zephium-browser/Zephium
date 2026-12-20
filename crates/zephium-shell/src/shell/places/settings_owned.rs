@@ -93,7 +93,10 @@ impl Shell {
     pub(super) fn read_settings(&mut self, cx: &mut Context<Self>) {
         self.everyday.settings.owned.all_sites = false;
         self.locate_notices(cx);
-        self.download_setting(DownloadCall::Preferences, cx);
+        // The preferences arrive through the window's normal downloads projection.
+        self.store
+            .link
+            .ask(Ask::Download(DownloadCall::Preferences));
         self.browse(Ask::Site(SiteAsk::List), cx);
         // A library that can't be read says so where extensions are shown.
         self.browse_then(
@@ -106,11 +109,10 @@ impl Shell {
     // Downloads ---------------------------------------------------------------
 
     fn download_setting(&mut self, call: DownloadCall, cx: &mut Context<Self>) {
-        let quiet = matches!(call, DownloadCall::Preferences);
         self.browse_then(
             Ask::Download(call),
             move |this, done, cx| {
-                if done.is_err() && !quiet {
+                if done.is_err() {
                     this.notice("The download setting could not be changed.", cx)
                 }
             },

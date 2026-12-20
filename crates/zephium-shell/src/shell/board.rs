@@ -354,6 +354,8 @@ impl Cards for Painter {
         let mut live = self.live.borrow_mut();
         live.clear();
         let mut board = self.board.borrow_mut();
+        // The shell also changes the shared board without moving the camera.
+        let _ = board.shell.read_with(cx, |_, _| ());
         board.beyond.clear();
         let mut pages = self.pages.borrow_mut();
 

@@ -626,6 +626,11 @@ impl Shell {
         let owner = cx.weak_entity();
         let window_layer = cx.new(|_| view::WindowLayer(owner));
         let side = SideState::new(cx, settings.value(Preference::SidebarRows));
+        subs.push(cx.observe(&canvas, |this: &mut Self, canvas, cx| {
+            if this.side.follow_selection(&canvas.read(cx).selection) {
+                gpui::App::notify(cx, this.side.layer.entity_id());
+            }
+        }));
         let empty = store.state.canvas.cards.is_empty();
         let mut shell = Self {
             connected: Default::default(),
