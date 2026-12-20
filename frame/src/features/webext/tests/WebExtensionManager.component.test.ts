@@ -37,7 +37,6 @@ const extension: WebExtensionView = {
 
 beforeEach(async () => {
   vi.resetAllMocks();
-  // Unmounting the manager keeps the current profile's registry alive.
   const { webext } = await import("$domain/webext");
   native.list.mockResolvedValueOnce({ status: "ok", data: [] });
   await webext.refresh();

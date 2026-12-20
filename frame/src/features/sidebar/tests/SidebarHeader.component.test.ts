@@ -228,7 +228,6 @@ test("a popup chosen from the rail menu holds the column out until it closes", a
   expect(native.invoke).toHaveBeenCalledTimes(1);
   expect(attention.wanted()).toBe(false);
 
-  // A registry can become unavailable between showing the menu and choosing the action.
   native.actions = [menuAction(true)];
   native.available = false;
   native.failed = true;

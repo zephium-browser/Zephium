@@ -14,7 +14,6 @@ import { settings_save_error } from "$shared/i18n/messages/settings_save_error.j
 let available = $state(false);
 let listing = $state(false);
 let registryFailed = $state(false);
-// Undefined before the first profile projection, null after it is retired.
 let listProfile: string | null | undefined;
 let profileEpoch = 0;
 let installed = $state<WebExtensionView[]>([]);
@@ -44,7 +43,6 @@ let removalTimer: ReturnType<typeof setTimeout> | undefined;
 let removalRequested = $state<string | null>(null);
 
 export const isAvailable = () => available;
-// Opening the manager can retry a failed read without enabling store actions.
 export const canManage = () => available || ((listing || registryFailed) && (IS_MAC || IS_WINDOWS));
 export const isListing = () => listing;
 export const listFailed = () => registryFailed;
@@ -67,7 +65,6 @@ export const requestRemoval = (id: string) => (removalRequested = id);
 export const isRemovalRequested = (id: string) => removalRequested === id;
 export const settleRemovalRequest = () => (removalRequested = null);
 
-// Only a confirmed list from this profile can survive a failed reload.
 export async function refreshProfile(profile: string | null): Promise<void> {
   if (listProfile !== profile) {
     listProfile = profile;
@@ -147,7 +144,6 @@ export async function refresh(): Promise<void> {
   const read = ++listRead;
   clearTimeout(refreshTimer);
   const result = await readRegistry();
-  // Give an incomplete first snapshot after confirmation exactly one more poll.
   if (result.status === "incomplete" && read === confirmationRead) {
     if (read === listRead) followStartup();
     return;
@@ -164,8 +160,6 @@ export async function refresh(): Promise<void> {
     available = true;
     installed = result.data;
     if (settling !== null && named(settling)?.state !== "starting") settling = null;
-    // A fresh starting row can survive one missed poll. A retained row
-    // must not keep scheduling reads while the registry is unavailable.
     if (installed.some((row) => row.state === "starting")) {
       retryableStartupRead = read + 1;
       followStartup();
@@ -229,7 +223,6 @@ export async function confirm(reviewId: string): Promise<void> {
     result = await commands.webExtensionConfirm(current.id, current.review_id);
   } catch {
     if (pendingReview?.review_id === current.review_id) {
-      // The registry may have changed before we lost the reply. Never replay a confirmation.
       failure = settings_save_error();
       void refresh();
     }
@@ -259,7 +252,6 @@ export function cancel(reviewId: string): void {
 }
 
 function discardReview(reviewId: string): void {
-  // Dismissal grants nothing. A late cleanup failure must not reopen an old sheet.
   void commands.webExtensionCancel(reviewId).catch(() => {});
 }
 

@@ -1,8 +1,6 @@
 import { commands, type WebExtensionView } from "$shared/ipc/bindings";
 import { observe } from "$shared/lib/observe";
 
-// The store button and pending changes both depend on a complete list.
-// Publishing only the readable rows would make an installation disappear.
 function usable(row: WebExtensionView) {
   return (
     row != null &&
@@ -24,7 +22,6 @@ export async function readRegistry() {
       return { status: "incomplete" } as const;
     }
   } catch {
-    // The bridge can fail before returning a promise.
   }
   return { status: "unavailable" } as const;
 }
