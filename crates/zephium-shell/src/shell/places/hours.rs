@@ -1,7 +1,7 @@
 //! Attention changes at the same boundaries as the front page. The only
 //! timer belongs to a running focus round, and sleeps until a visible change.
 use super::{Panel, ResourceId, Shell, WorkspaceId};
-use gpui::{Context, Task, Window};
+use gpui::{AppContext as _, Context, Task, Window};
 use std::time::Instant;
 use zephium_core::{ids::CardId, time::*};
 use zephium_host::product::Clock;
@@ -20,6 +20,10 @@ pub(super) struct Hours {
     observed: Option<Front>,
     week: bool,
     selected: Option<u32>,
+    pinned: Option<u32>,
+    detail: Option<Overview>,
+    custom: Option<(gpui::Entity<super::InputState>, gpui::Subscription)>,
+
     data: Overview,
     options_loaded: bool,
     loaded: bool,
@@ -36,11 +40,15 @@ impl Hours {
     pub(super) fn reopen(&mut self) {
         self.loaded = false;
         self.selected = None;
+        self.pinned = None;
+        self.detail = None;
     }
 }
 struct Running {
     session: FocusSession,
     since: Instant,
+    paused: Option<Instant>,
+    paused_ms: i64,
     workspace: WorkspaceId,
     task: Option<ResourceId>,
     name: String,
@@ -55,7 +63,12 @@ impl Drop for Running {
 }
 impl Running {
     fn now(&self) -> i64 {
-        self.session.started_ms + self.since.elapsed().as_millis() as i64
+        self.session.started_ms
+            + self
+                .paused
+                .unwrap_or_else(Instant::now)
+                .duration_since(self.since)
+                .as_millis() as i64
     }
 }
 fn wall() -> i64 {
@@ -94,7 +107,12 @@ impl Shell {
         let h = &mut self.places.hours;
         h.loaded = true;
         h.options_loaded = true;
-        h.data = data;
+        if h.selected.is_some() {
+            h.detail = Some(data)
+        } else {
+            h.week = data.report.buckets.len() == 7;
+            h.data = data;
+        }
         cx.notify();
     }
     fn hours_query(&mut self, cx: &mut Context<Self>) {
@@ -107,7 +125,9 @@ impl Shell {
             buckets: if h.week { 7 } else { 24 },
             site: None,
         };
-        let read = self.store.link.clock(Clock::Report(q, h.selected));
+        let selected = h.selected;
+        let week = h.week;
+        let read = self.store.link.clock(Clock::Report(q, selected));
         h.loaded = true;
         h.failed = false;
         let scope = self.store.scope().0;
@@ -116,6 +136,9 @@ impl Shell {
             let _ = weak.update(cx, |s, cx| {
                 let same = s.store.scope().0 == scope;
                 let h = &mut s.places.hours;
+                if selected != h.selected || week != h.week {
+                    return;
+                }
                 h.read = None;
                 let pending = h.pending.take();
                 match result {
@@ -138,6 +161,49 @@ impl Shell {
                 cx.notify()
             });
         }));
+    }
+    fn set_minutes(&mut self, n: Option<u16>, w: &mut Window, cx: &mut Context<Self>) {
+        use zephium_ui::parts::inline::{InputEvent, InputState};
+        let h = &mut self.places.hours;
+        h.minutes = n;
+        h.custom = None;
+        if n.is_none() {
+            let input = cx.new(|cx| InputState::new(w, cx).placeholder("5–180 minutes"));
+            let sub = cx.subscribe_in(&input, w, |s, _, e: &InputEvent, _, cx| {
+                if matches!(e, InputEvent::PressEnter { .. }) {
+                    s.begin_round(cx)
+                }
+            });
+            input.update(cx, |v, cx| v.focus(w, cx));
+            h.custom = Some((input, sub));
+        }
+        cx.notify()
+    }
+    fn begin_round(&mut self, cx: &mut Context<Self>) {
+        let h = &self.places.hours;
+        let minutes = match &h.custom {
+            Some((v, _)) => v.read(cx).value().trim().parse().unwrap_or_default(),
+            None => h.minutes.unwrap_or(25),
+        };
+        if !(MIN_FOCUS_MINUTES..=MAX_FOCUS_MINUTES).contains(&minutes) {
+            return self.notice("Enter 5 to 180 minutes", cx);
+        }
+        self.start_focus(minutes, None, cx)
+    }
+    fn choose_hour(&mut self, i: Option<u32>, cx: &mut Context<Self>) {
+        let h = &mut self.places.hours;
+        if h.selected == i {
+            return;
+        }
+        h.selected = i;
+        if i.is_some() {
+            self.hours_query(cx)
+        } else {
+            h.detail = None;
+            h.read = None;
+            h.failed = false;
+        }
+        cx.notify()
     }
     fn save_clock(&mut self, call: Clock, cx: &mut Context<Self>) {
         let write = self.store.link.clock(call);
@@ -221,6 +287,8 @@ impl Shell {
         };
         h.running = Some(Running {
             since: Instant::now(),
+            paused: None,
+            paused_ms: 0,
             session: FocusSession::start(plan, local()),
             workspace: workspace.id,
             task,
@@ -233,6 +301,9 @@ impl Shell {
         let h = &self.places.hours;
         let Some(r) = &h.running else { return };
         let now = r.now();
+        if r.paused.is_some() {
+            return self.pages.borrow().focus_gate(None);
+        }
         let mut gate = r.session.gate(&h.data.options.shut, now);
         if let Some(gate) = &mut gate {
             let delta = wall() - now;
@@ -253,8 +324,10 @@ impl Shell {
                 let started = r.session.phase_started_ms;
                 h.data.focused_today += end - started;
                 completed.push(Round {
-                    started,
-                    ended: end,
+                    // Attribute the round to its actual finish day. Only
+                    // minutes spent in focus count toward the goal.
+                    started: started + r.paused_ms,
+                    ended: end + r.paused_ms,
                     workspace: Some(r.workspace),
                     task: r.task,
                 });
@@ -285,21 +358,70 @@ impl Shell {
             FocusPhase::Break => "Break",
             FocusPhase::LongBreak => "Long break",
         };
+
+        let name = if label.chars().count() > 26 {
+            format!("{}…", label.chars().take(25).collect::<String>())
+        } else {
+            label.into()
+        };
+        let state = if r.paused.is_some() { "Paused · " } else { "" };
         Some(format!(
-            "{}  ·  {} min left",
-            label,
-            (r.session.phase_ends_ms - r.now() + 59999).max(0) / 60000
+            "{state}{name}  ·  {} min left",
+            self.focus_minutes_left()
         ))
+    }
+    pub(in crate::shell) fn focus_minutes_left(&self) -> i64 {
+        self.places.hours.running.as_ref().map_or(0, |r| {
+            (r.session.phase_ends_ms - r.now() + 59999).max(0) / 60000
+        })
+    }
+    pub(in crate::shell) fn allowed_left(&self) -> Option<String> {
+        let r = self.places.hours.running.as_ref()?;
+        let now = r.now();
+        let (site, end) = r
+            .session
+            .allowances
+            .iter()
+            .filter(|(_, end)| *end > now)
+            .min_by_key(|(_, end)| *end)?;
+        Some(format!("{} min on {site}", (end - now + 59999) / 60000))
+    }
+    pub(in crate::shell) fn focus_paused(&self) -> bool {
+        self.places
+            .hours
+            .running
+            .as_ref()
+            .is_some_and(|r| r.paused.is_some())
+    }
+    pub(in crate::shell) fn toggle_focus(&mut self, cx: &mut Context<Self>) {
+        let h = &mut self.places.hours;
+        let Some(r) = &mut h.running else { return };
+        if let Some(at) = r.paused.take() {
+            let elapsed = at.elapsed();
+            r.paused_ms += elapsed.as_millis() as i64;
+            r.since += elapsed;
+            self.advance_focus(cx)
+        } else if r.now() >= r.session.phase_ends_ms {
+            self.advance_focus(cx)
+        } else {
+            r.paused = Some(Instant::now());
+            h.wake = None;
+            self.apply_gate();
+            cx.notify()
+        }
     }
     pub(super) fn paused_site(&self, url: &str) -> Option<String> {
         let h = &self.places.hours;
         let r = h.running.as_ref()?;
+        if r.paused.is_some() {
+            return None;
+        }
         let site = normalize_site(url)?;
         r.session
             .blocks(&h.data.options.shut, &site, r.now())
             .then_some(site)
     }
-    fn end_focus(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn end_focus(&mut self, cx: &mut Context<Self>) {
         let h = &mut self.places.hours;
         h.running = None;
         h.wake = None;
@@ -313,5 +435,32 @@ impl Shell {
             r.session.allow(site, r.now());
             self.advance_focus(cx)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pause_releases_the_page_and_resume_restores_the_gate() -> anyhow::Result<()> {
+        crate::shell::bench::run(|b| {
+            b.update(|s, _, cx| {
+                let mut data = Overview::default();
+                data.options.shut.push("news.example".into());
+                s.present_time(data, cx);
+                s.start_focus(25, None, cx);
+                let page = "https://news.example";
+                let site = s.paused_site(page).unwrap();
+                s.toggle_focus(cx);
+                assert!(s.paused_site(page).is_none());
+                assert_eq!(s.focus_minutes_left(), 25);
+                s.toggle_focus(cx);
+                assert_eq!(s.paused_site(page).as_ref(), Some(&site));
+                s.resume_site(site, false, cx);
+                assert!(s.paused_site(page).is_none());
+                s.end_focus(cx);
+                assert!(s.paused_site(page).is_none())
+            })
+        })
     }
 }

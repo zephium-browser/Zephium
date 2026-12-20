@@ -70,6 +70,34 @@ pub fn links(
     let _ = input.set_tokens(content, cx);
 }
 
+/// Show a known page name without changing the saved address, selection or undo stack.
+pub fn page_names(
+    input: &mut TextareaState,
+    resolve: impl Fn(&str) -> Option<gpui::SharedString>,
+    cx: &mut Context<TextareaState>,
+) {
+    let raw = input.value();
+    let mut content = InputContent::new(raw.clone());
+    let mut end = 0;
+    for (at, _) in raw.match_indices("<http").take(32) {
+        if at < end {
+            continue;
+        }
+        let Some((url, _)) = raw[at + 1..].split_once('>') else {
+            break;
+        };
+        if let Some(title) = resolve(url) {
+            end = at + url.len() + 2;
+            let token = InlineToken::new(at.to_string(), raw[at..end].to_owned()).with_label(title);
+            let Ok(next) = content.with_token(at..end, token) else {
+                return;
+            };
+            content = next;
+        }
+    }
+    let _ = input.set_tokens(content, cx);
+}
+
 /// The active paragraph in a longer document. Only plain text crosses the paste boundary.
 pub fn paragraph(
     state: &Entity<TextareaState>,

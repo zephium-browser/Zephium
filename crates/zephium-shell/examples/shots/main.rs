@@ -199,6 +199,9 @@ impl Shot {
                 "time-full",
                 "time-beside",
                 "focus-paused",
+                "time-week",
+                "focus-run",
+                "notes-canvas",
             ][n as usize]
                 .into(),
             Shot::Tasks(n) => [
@@ -302,6 +305,9 @@ const ALL: &[Shot] = &[
     Shot::Notebook(2),
     Shot::Notebook(3),
     Shot::Notebook(4),
+    Shot::Notebook(5),
+    Shot::Notebook(6),
+    Shot::Notebook(7),
     Shot::Tasks(0),
     Shot::Tasks(1),
     Shot::Tasks(2),
@@ -537,8 +543,8 @@ async fn prepare(
     };
     seed.populate(shot).await?;
     let (product, writer) = connect().await?;
-    if matches!(shot, Shot::Notebook(0 | 1)) {
-        notebook::seed(&product).await?;
+    if matches!(shot, Shot::Notebook(0 | 1 | 7)) {
+        notebook::seed(&product, shot == Shot::Notebook(7)).await?;
     }
     Ok((product, writer, seed.sample))
 }
@@ -676,6 +682,9 @@ impl Seed {
             return Ok(());
         }
         let today = self.scope.workspace;
+        if matches!(shot, Shot::Notebook(6 | 7)) {
+            return Ok(());
+        }
         if shot == Shot::Tasks(8) {
             return planner::pins(self).await;
         }
@@ -1685,7 +1694,27 @@ fn render(
                 act(&mut cx, &|s, w, cx| s.show_page(id, w, cx))?;
                 draw(&mut cx)?;
             }
-            act(&mut cx, &|s, _, cx| notebook::show(s, n, cx))?;
+            act(&mut cx, &|s, w, cx| {
+                notebook::show(s, n, cx);
+                if n == 7
+                    && let Some(&note) = s.card_rects().first()
+                {
+                    s.set_travel(Duration::ZERO, cx);
+                    s.look_at(note, cx);
+                }
+                if n == 6 {
+                    s.set_run(
+                        Some(answer::RunView {
+                            id: 1,
+                            asked: "Find a printer".into(),
+                            now: answer::Now::Working("Checking paper sizes".into()),
+                            pages: vec![],
+                        }),
+                        w,
+                        cx,
+                    );
+                }
+            })?;
             for _ in 0..8 {
                 wait(&cx, Duration::from_millis(80));
                 draw(&mut cx)?;
@@ -1840,6 +1869,20 @@ fn settings(runtime: &tokio::runtime::Runtime, dir: &Path) -> anyhow::Result<()>
         temp.close()?;
         result?.ok_or_else(|| anyhow::anyhow!("no picture"))
     };
+    if let Ok(name) = std::env::var("SHOTS_NOTEBOOK_THEME") {
+        let (_, mut recipe) = THEMES
+            .into_iter()
+            .find(|(label, _)| *label == name)
+            .ok_or_else(|| anyhow::anyhow!("Unknown theme"))?;
+        recipe.text = Type::Large;
+        recipe.density = Density::Spacious;
+        for i in 0..8 {
+            let shot = Shot::Notebook(i);
+            draw(shot, None, Appearance::Dark, recipe)?
+                .save(dir.join(format!("{name}-{}.png", shot.name())))?;
+        }
+        return Ok(());
+    }
     for (name, recipe) in THEMES {
         let mode = if recipe.appearance == Light::Light {
             Appearance::Light

@@ -22,6 +22,8 @@ pub(super) struct Books {
     search: String,
     loaded: bool,
     menu: bool,
+    actions: usize,
+    pub(super) from: Option<zephium_canvas::model::Rect>,
     folder: bool,
     doc: Option<Document>,
     listing: Option<gpui::Task<()>>,
@@ -35,8 +37,10 @@ pub(super) struct Books {
 impl Books {
     pub(super) fn reopen(&mut self) {
         self.loaded = false;
+        self.from = None;
         self.folder = false;
         self.menu = false;
+        self.actions = 0;
         self.search.clear();
         if self.saving.is_none() && self.doc.as_ref().is_some_and(|d| !d.dirty) {
             self.resume = self.doc.take().map(|d| d.summary.id);
@@ -54,6 +58,8 @@ struct Document {
     undo: Vec<(Rope, usize)>,
     group: Option<std::time::Instant>,
     row: usize,
+    growing: bool,
+    checked: Option<usize>,
     input: Option<(Entity<TextareaState>, [gpui::Subscription; 2])>,
     list: ListState,
     dirty: bool,
@@ -68,6 +74,8 @@ impl Document {
             body,
             list,
             row: 0,
+            growing: false,
+            checked: None,
             images: Default::default(),
             input: None,
             undo: vec![],
@@ -120,6 +128,35 @@ impl Document {
 
 fn clean(source: &str) -> String {
     source.replace("\r\n","\n").replace('\r',"\n").chars().filter(|c|matches!(c,'\n'|'\t')||!c.is_control()&&!matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'|'\u{200b}'|'\u{feff}')).collect()
+}
+fn format_selection(
+    field: &Entity<TextareaState>,
+    selected: std::ops::Range<usize>,
+    left: &str,
+    right: &str,
+    w: &mut Window,
+    cx: &mut Context<Shell>,
+) {
+    field.update(cx, |v, cx| {
+        let raw = v.value();
+        if let Some(value) = raw.get(selected.clone()) {
+            v.set_selected_range(selected, cx);
+            v.replace(format!("{left}{value}{right}"), w, cx);
+            v.focus(w, cx)
+        }
+    })
+}
+fn paste(source: &str) -> String {
+    let text = clean(source);
+    if (text.starts_with("https://") || text.starts_with("http://"))
+        && !text.contains(['<', '>'])
+        && !text.contains(char::is_whitespace)
+        && p::valid_url(&text)
+    {
+        format!("<{text}>")
+    } else {
+        text
+    }
 }
 fn command(text: String) -> Call {
     Call::Create {
@@ -194,12 +231,35 @@ impl Shell {
             )
         }
     }
+    pub(in crate::shell) fn open_notebook(
+        &mut self,
+        note: ResourceId,
+        from: zephium_canvas::model::Rect,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_panel(Some(Panel::Notes), cx);
+        if self.places.open != Some(Panel::Notes) {
+            return;
+        }
+        if !self.reduce() && from.overlaps(self.area().view) {
+            self.places.books.from = Some(from)
+        }
+        self.read_note(
+            Call::Get {
+                id: note.to_string(),
+            },
+            w,
+            cx,
+        );
+    }
     fn read_note(&mut self, call: Call, w: &mut Window, cx: &mut Context<Self>) {
         let b = &mut self.places.books;
         if b.saving.is_some() || b.doc.as_ref().is_some_and(|d| d.dirty) {
             return self.notice("Save your changes before switching notes", cx);
         }
         b.menu = false;
+
         b.resume = None;
         let created = match &call {
             Call::Create { markdown, .. } => Some(markdown.clone()),
@@ -352,6 +412,7 @@ impl Shell {
             field
         });
         d.row = row;
+        d.growing = false;
         d.group = None;
         d.list.scroll_to_reveal_item(row);
         let sub = cx.subscribe_in(&input, w, move |s, input, event: &InputEvent, w, cx| {
@@ -394,6 +455,9 @@ impl Shell {
                     }
                 }
             }
+            if value == "# " || value == "## " {
+                d.growing = true;
+            }
             if !d.change(start..end, &value, !value.contains('\n')) {
                 s.paragraph(row, usize::MAX, w, cx);
                 return s.notice("This note is too long", cx);
@@ -427,10 +491,14 @@ impl Shell {
         cx.notify();
     }
     fn book_action(&mut self, call: Book, w: &mut Window, cx: &mut Context<Self>) {
+        let scope = self.store.scope().0;
         let run = self.store.link.book(call);
         self.places.books.action = Some(cx.spawn_in(w, async move |weak, cx| {
             let result = run.await;
             let _ = weak.update_in(cx, |s, w, cx| {
+                if scope != s.store.scope().0 {
+                    return;
+                }
                 match result {
                     Ok(Reply::Applied { summary, .. }) => {
                         if let Some(d) = &mut s.places.books.doc
@@ -440,7 +508,18 @@ impl Shell {
                         }
                         s.list_notes(false, w, cx);
                     }
-                    Ok(Reply::Record { .. }) => s.notice("Placed on the canvas", cx),
+                    Ok(Reply::Record { record }) => {
+                        s.take_answers(w, cx);
+                        if let Some(note) = ResourceId::parse(&record.summary.id)
+                            && let Some(card) = s
+                                .cards()
+                                .iter()
+                                .find(|c| matches!(c.kind,p::CardKind::Note(id) if id==note))
+                        {
+                            s.bring_into_view(card.id, cx);
+                        }
+                        s.notice("Placed on the canvas", cx)
+                    }
                     _ => s.notice("Couldn’t update the note", cx),
                 }
                 cx.notify()
@@ -668,9 +747,27 @@ impl Shell {
             return;
         };
         let Some((field, _)) = &d.input else { return };
+        let k = &event.keystroke;
+        if k.modifiers.secondary(cx) {
+            let pair = match k.key.as_str() {
+                "b" => Some(("**", "**")),
+                "i" => Some(("*", "*")),
+                "k" => Some(("[", "](https://)")),
+                "`" => Some(("`", "`")),
+                _ => None,
+            };
+            let selected = field.read(cx).selected_range();
+            if let Some((left, right)) = pair
+                && !selected.is_empty()
+            {
+                format_selection(field, selected, left, right, w, cx);
+                w.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
+        }
         let field = field.read(cx);
         let cursor = field.cursor();
-        let k = &event.keystroke;
         let row = d.row;
         let start = d.body.line_start_offset(row);
         let end = d.body.line_end_offset(row);
@@ -772,6 +869,78 @@ impl Shell {
         }
     }
 }
+#[cfg(feature = "measure")]
+pub(in crate::shell) fn cost() -> anyhow::Result<()> {
+    use crate::shell::{bench, measure};
+    bench::run(|b| {
+        let body = (0..10000)
+            .map(|i| {
+                format!("Line {i} of the **winter exhibition**. A second proof in the morning.")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        b.update(|s, w, cx| {
+            s.show_panel(Some(Panel::Notes), cx);
+            s.places.books.loaded = true;
+            s.read_note(command(body), w, cx);
+        })?;
+        b.settle(
+            |s| s.places.books.error.is_none(),
+            |s| s.places.books.doc.is_some(),
+        )?;
+        let draw = |b: &mut bench::Bench| {
+            b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))
+        };
+        b.update(|s, w, cx| s.paragraph(5000, 0, w, cx))?;
+        for _ in 0..8 {
+            draw(b)?;
+        }
+        for typing in [true, false] {
+            let mut times = Vec::new();
+            for i in 0..130 {
+                let start = std::time::Instant::now();
+                b.update(|s, w, cx| {
+                    let d = s.places.books.doc.as_ref().unwrap();
+                    if typing {
+                        let input = d.input.as_ref().unwrap().0.clone();
+                        input.update(cx, |v, cx| v.insert("a", w, cx));
+                    } else {
+                        d.list.scroll_to_reveal_item(5000 + i * 16);
+                        cx.notify();
+                    }
+                })?;
+                draw(b)?;
+                if i >= 10 {
+                    times.push(start.elapsed().as_secs_f64() * 1000.);
+                }
+                b.cx.run_until_parked();
+            }
+            println!(
+                "10000 lines {} {}",
+                if typing { "typing" } else { "scrolling" },
+                measure::stats(times)?
+            );
+            b.settle(
+                |s| s.places.books.error.is_none(),
+                |s| s.places.books.saving.is_none(),
+            )?;
+        }
+        anyhow::ensure!(
+            b.read(|s| s
+                .places
+                .books
+                .doc
+                .as_ref()
+                .unwrap()
+                .body
+                .slice_line(5000)
+                .len())
+                > 160
+        );
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -782,6 +951,30 @@ mod tests {
         assert!(zephium_host::product::paragraph(&literal(&text))
             .iter()
             .all(|run| run.link.is_none()));
+    }
+
+    #[test]
+    fn opening_a_canvas_note_reads_its_saved_text_including_the_last_edit() -> anyhow::Result<()> {
+        crate::shell::bench::run(|b| {
+            b.update(|s, _, _| s.new_note("# Proof".into()))?;
+            b.settle(|_| true, |s| !s.notes.is_empty() && s.focus_note.is_none())?;
+            let id = b.update(|s, w, cx| {
+                let (&id, (note, _)) = s.notes.iter().next().unwrap();
+                note.update(cx, |v, cx| v.write(" two".into(), w, cx));
+                id
+            })?;
+            b.cx.run_until_parked();
+            b.update(|s, w, cx| s.open_card(id, w, cx))?;
+            b.settle(
+                |s| s.places.books.error.is_none(),
+                |s| s.places.books.doc.is_some(),
+            )?;
+            assert_eq!(
+                b.read(|s| s.places.books.doc.as_ref().unwrap().body.to_string()),
+                "# Proof two"
+            );
+            Ok(())
+        })
     }
 
     #[test]

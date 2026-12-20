@@ -23,6 +23,7 @@ use super::answer::{Remedy, RunIntent};
 use super::status::RunLine;
 use super::{Place, Shell};
 
+mod focus;
 mod tools;
 
 /// Someone speaks. Nothing offers this until speaking works.
@@ -38,6 +39,8 @@ pub enum Voice {
 #[derive(Clone, Copy, PartialEq)]
 enum Over {
     Nothing,
+    Focus,
+    FocusSheet,
     /// One line about the run, by its state.
     Line(&'static str),
     /// The run opened from its line.
@@ -57,6 +60,7 @@ pub struct IslandState {
     pub result: Option<SharedString>,
     /// The line was opened.
     pub open: bool,
+    pub(super) focus_open: bool,
     pub voice: Option<Voice>,
     over: Over,
     /// How far what it holds has come in.
@@ -76,6 +80,7 @@ impl Default for IslandState {
             hand: false,
             result: None,
             open: false,
+            focus_open: false,
             voice: None,
             over: Over::Nothing,
             words: Opening::new(motion::open(), motion::close()),
@@ -122,6 +127,7 @@ impl Shell {
 
     /// Opens the island into the run it speaks of, or closes it.
     pub fn open_run(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.island.focus_open = false;
         self.island.open = open;
         cx.notify();
     }
@@ -145,7 +151,7 @@ impl Shell {
             });
             return (Over::Asks(self.flow_serial()), sheet);
         }
-        if !over_page
+        if (!over_page || self.focus_status().is_some())
             && self.show_agents()
             && !matches!(self.run_line(), Some(RunLine::Asking { .. }))
         {
@@ -170,7 +176,10 @@ impl Shell {
             RunLine::Asking { page, .. } => page.is_none() || *page != self.front_card(),
             _ => false,
         };
-        if over_page && !elsewhere {
+        if over_page
+            && !elsewhere
+            && (self.focus_status().is_none() || matches!(line, RunLine::Asking { .. }))
+        {
             return (Over::Nothing, None);
         }
         if matches!(line, RunLine::Done { id, .. } if self.island.had == Some(id)) {
@@ -202,14 +211,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, Bounds<Pixels>)> {
-        if self.places.open.is_some() {
+        if self.places.open.is_some() && self.focus_status().is_none() {
             return None;
         }
         let beside = self.beside_card(cx);
         let has_tools = self.has_tools(cx);
         let most = well.width - space::s16() * 2.;
         let wide = size::ask().min(most - Island::pad() * 2.);
-        let (over, held) = self.over_island(wide, cx);
+        let (over, held) = self.with_focus(wide, window, cx);
         let reduce = self.reduce();
         let island = &mut self.island;
         let came = island.over != over;

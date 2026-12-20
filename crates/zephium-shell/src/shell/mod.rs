@@ -1168,7 +1168,7 @@ impl Shell {
         let Some(card) = self.card(id).cloned() else {
             return;
         };
-        self.focus_note = None;
+        let new_note = self.focus_note.take() == Some(id);
         self.save_camera(cx);
         self.touch(id);
         if matches!(
@@ -1182,6 +1182,15 @@ impl Shell {
         }
         match card.kind {
             CardKind::Task(task) => self.open_pin(task, window, cx),
+            CardKind::Note(note) if !new_note && !self.store.link.private => {
+                let view = self.area().view;
+                let start = self
+                    .canvas
+                    .read(cx)
+                    .camera()
+                    .project(card.bounds.rect(), view);
+                self.open_notebook(note, start, window, cx);
+            }
             CardKind::Note(_) => {
                 self.go_to(id, cx);
                 if let Some(note) = self.notes.get(&id).map(|v| v.0.clone()) {
@@ -1687,6 +1696,10 @@ impl Shell {
         }
         if let Some((id, _)) = self.outside.front() {
             self.answer_outside(*id, false, cx);
+            return;
+        }
+        if std::mem::take(&mut self.island.focus_open) {
+            cx.notify();
             return;
         }
         if self.places.open.is_some() {

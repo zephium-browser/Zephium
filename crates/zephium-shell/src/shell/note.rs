@@ -1,12 +1,22 @@
 //! A note card you can write in.
 
 use gpui::{
-    div, Context, EventEmitter, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, Styled, Window,
+    div, AppContext as _, Context, EventEmitter, Focusable as _, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Render, Styled, Window,
 };
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use gpui_component::Size;
 use zephium_ui::tokens::{space, text, ActiveLook as _};
+
+pub(super) fn note_step(source: &str) -> zephium_ui::tokens::Step {
+    if source.starts_with("# ") {
+        text::heading()
+    } else if source.starts_with("## ") {
+        text::title()
+    } else {
+        text::reading()
+    }
+}
 
 pub struct NoteView {
     pub state: gpui::Entity<TextareaState>,
@@ -77,54 +87,90 @@ impl Render for NoteView {
                         .child(Textarea::new(&self.state).appearance(false).h_full()),
                 );
         }
-        let words = self.state.read(cx).value();
-        let mut lines = words.lines().map(|line| {
-            if line.starts_with("![") && line.contains("](data:image/") {
-                "Picture"
-            } else {
-                line.strip_prefix("# ")
-                    .or_else(|| line.strip_prefix("## "))
-                    .unwrap_or(line)
-            }
-        });
-        let title = lines
-            .next()
-            .unwrap_or("")
-            .trim()
-            .chars()
-            .take(120)
-            .collect::<String>();
-        let (title, ink) = if title.is_empty() && words.trim().is_empty() {
-            ("Empty note".to_owned(), look.ink.tertiary)
-        } else {
-            (title, look.ink.primary)
-        };
-        let head = text::title();
-        note.flex()
+        use zephium_ui::parts::inline::RopeExt as _;
+        let words = self.state.read(cx).text();
+        // A column wraps at paragraph boundaries. Keep only the first column
+        // inside the card so a partial last line never pokes through the inset.
+        use zephium_ui::parts::Typed as _;
+        let mut preview = div()
+            .size_full()
+            .flex()
+            .flex_wrap()
             .flex_col()
-            .gap(space::s6() * near)
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(head.size * near)
-                    .line_height(head.line * near)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ink)
-                    .child(title),
-            )
-            .children(
-                lines
-                    .take(32)
-                    .filter(|line| !line.trim().is_empty())
-                    .map(|line| {
-                        div()
-                            .flex_none()
-                            .text_color(look.ink.secondary)
-                            .child(line.chars().take(512).collect::<String>())
-                    }),
-            )
+            .overflow_hidden()
+            .gap(space::s4() * near);
+        if words.len() == 0 {
+            return note.text_color(look.ink.tertiary).child("Empty note");
+        }
+        for i in 0..words.lines_len().min(16) {
+            let line = words.slice_line(i);
+            let line = line.chars().take(512).collect::<String>();
+            let step = note_step(&line);
+            let mut row = div()
+                .w_full()
+                .lines(if i == 0 && line.starts_with("# ") {
+                    2
+                } else {
+                    4
+                })
+                .flex_none()
+                .text_size(step.size * near)
+                .line_height(step.line * near)
+                .font_weight(FontWeight(step.weight));
+            if line.is_empty() {
+                preview = preview.child(row.h(space::s4() * near));
+                continue;
+            }
+            if line == "---" {
+                preview = preview.child(row.h(zephium_ui::tokens::line::edge()).bg(look.ink.faint));
+                continue;
+            }
+            if line.starts_with("![") {
+                preview = preview.child(row.text_color(look.ink.secondary).child("Picture"));
+                continue;
+            }
+            let mut plain = String::new();
+            let mut spans = vec![];
+            if line.starts_with("> ") {
+                row = row
+                    .pl(space::s12() * near)
+                    .border_l_2()
+                    .border_color(look.ink.faint)
+                    .text_color(look.ink.secondary)
+            }
+            let source = if let Some(body) = line.strip_prefix("- [x] ") {
+                plain.push_str("✓  ");
+                body
+            } else if let Some(body) = line.strip_prefix("- [ ] ") {
+                plain.push_str("□  ");
+                body
+            } else if let Some(body) = line.strip_prefix("- ") {
+                plain.push_str("•  ");
+                body
+            } else {
+                &line
+            };
+            for run in zephium_host::product::paragraph(source) {
+                let start = plain.len();
+                plain.push_str(&run.text);
+                if plain.len() > start {
+                    spans.push((
+                        start..plain.len(),
+                        gpui::HighlightStyle {
+                            font_weight: run.bold.then_some(FontWeight::BOLD),
+                            font_style: run.italic.then_some(gpui::FontStyle::Italic),
+                            background_color: run.code.then_some(look.fill.quiet),
+                            underline: run.link.is_some().then_some(gpui::UnderlineStyle {
+                                thickness: zephium_ui::tokens::line::edge(),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    ))
+                }
+            }
+            preview = preview.child(row.child(gpui::StyledText::new(plain).with_highlights(spans)))
+        }
+        note.child(preview)
     }
 }
-
-use gpui::AppContext as _;
-use gpui::Focusable as _;

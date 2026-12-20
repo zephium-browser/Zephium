@@ -1,14 +1,17 @@
-use super::super::{act, words::say_day};
+use super::super::{act, words::note_date};
 use super::*;
 use gpui::StyledImage;
 use gpui::{
-    div, prelude::FluentBuilder as _, AnyElement, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Pixels, StatefulInteractiveElement, Styled,
+    div, prelude::FluentBuilder as _, Animation, AnimationExt as _, AnyElement, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement, Styled,
 };
 use zephium_ui::{
-    parts::{inline, Button, ButtonKind, ButtonSize, Check, Checked, Typed as _},
+    parts::{
+        inline, Body, Button, ButtonKind, ButtonSize, Check, Checked, Menu, MenuItem, Opens,
+        SearchField, Typed as _,
+    },
     sign::Sign,
-    tokens::{radius, size, space, text, ActiveLook as _},
+    tokens::{motion, radius, size, space, text, ActiveLook as _},
 };
 
 fn button(key: &'static str, label: &'static str) -> Button {
@@ -48,10 +51,16 @@ impl Shell {
             self.places.books.search = query.read(cx).value().to_string();
             self.list_notes(false, w, cx);
         }
+        let keyboard = self
+            .places
+            .focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
         let b = &self.places.books;
         let narrow = width < size::menu_wide() * 3. + space::s32();
         let margin = if narrow { space::s16() } else { space::s32() };
         let mut main = div()
+            .relative()
             .flex()
             .flex_col()
             .min_w_0()
@@ -91,11 +100,31 @@ impl Shell {
             );
         if let Some(d) = &b.doc {
             let id = d.summary.id.clone();
+            let resource = ResourceId::parse(&d.summary.id);
+            let menu =
+                Menu::new("note-actions", size::menu_wide().min(width - margin * 2.)).group(vec![
+                    MenuItem::new("put", "On canvas")
+                        .sign(Sign::Canvas)
+                        .on_press(act(cx, move |s, w, cx| {
+                            if let Some(id) = resource {
+                                s.book_action(Book::Place(id), w, cx)
+                            }
+                        })),
+                    MenuItem::new("folder", "Move to folder")
+                        .sign(Sign::Folder)
+                        .on_press(act(cx, |s, w, cx| {
+                            s.places.books.folder = true;
+                            s.places.line = None;
+                            s.line("Folder name", Self::note_enter, w, cx);
+                            s.focus_line(w, cx);
+                            cx.notify()
+                        })),
+                ]);
             let pinned = d.summary.pinned;
-            let resource = ResourceId::parse(&id);
+
             header = header
                 .child(
-                    icon("pin", Sign::Pin, if pinned { "Unpin" } else { "Pin" })
+                    icon("pin", Sign::Pushpin, if pinned { "Unpin" } else { "Pin" })
                         .on(pinned)
                         .on_press(act(cx, move |s, w, cx| {
                             s.book_action(
@@ -108,20 +137,18 @@ impl Shell {
                             )
                         })),
                 )
-                .child(icon("folder", Sign::Folder, "Move to folder").on_press(act(
-                    cx,
-                    |s, _, cx| {
-                        s.places.books.folder = !s.places.books.folder;
-                        s.places.line = None;
-                        cx.notify()
-                    },
-                )))
                 .child(
-                    button("put", "On canvas").on_press(act(cx, move |s, w, cx| {
-                        if let Some(id) = resource {
-                            s.book_action(Book::Place(id), w, cx)
-                        }
-                    })),
+                    Opens::new(
+                        "note-menu",
+                        |open, press| {
+                            icon("more-note", Sign::More, "Note actions")
+                                .on(open)
+                                .on_press(move |w, cx| press(w, cx))
+                        },
+                        Body::Menu(menu),
+                    )
+                    .anchor(gpui::Anchor::TopRight)
+                    .asked(b.actions),
                 );
         }
         header = header.child(
@@ -177,7 +204,14 @@ impl Shell {
         if let Some(d) = &b.doc {
             let list = gpui::list(
                 d.list.clone(),
-                cx.processor(|s, i, w, cx| s.book_row(i, w, cx)),
+                cx.processor(|s, i, w, cx| {
+                    div()
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .child(s.book_row(i, w, cx))
+                        .into_any_element()
+                }),
             )
             .size_full();
             main = main.child(div().flex_1().min_h_0().child(list));
@@ -230,13 +264,28 @@ impl Shell {
                         }),
                 );
             if !folder {
-                rail = rail.child(inline::line(&query, "Search notes", FontWeight::NORMAL));
+                rail = rail.child(SearchField::field(
+                    &query,
+                    "Search notes",
+                    if cfg!(target_os = "macos") {
+                        "⌘F"
+                    } else {
+                        "Ctrl F"
+                    },
+                    if narrow {
+                        width - margin * 2.
+                    } else {
+                        size::menu_wide()
+                    },
+                ));
             }
             let mut rows = div()
                 .id("note-index")
                 .overflow_y_scroll()
                 .min_h_0()
                 .flex_1();
+            let first = super::super::week_start();
+            let today = self.today();
             for (i, n) in b.items.iter().enumerate() {
                 let id = n.id.clone();
                 let date = n
@@ -251,12 +300,27 @@ impl Shell {
                             .parse()
                             .ok()
                     })
-                    .map(|date| say_day(date, self.today()))
+                    .map(|date| note_date(date, today, first))
                     .unwrap_or_default();
                 let selected = b.doc.as_ref().is_some_and(|d| d.summary.id == id);
                 rows = rows.child(
                     div()
                         .id(("note-index", i))
+                        .role(gpui::Role::Button)
+                        .aria_label(n.title.clone())
+                        .aria_selected(selected)
+                        .tab_index(0)
+                        .focus_visible(|e| e.bg(look.fill.quiet_on))
+                        .on_key_down(cx.listener({
+                            let id = id.clone();
+                            move |s, e: &gpui::KeyDownEvent, w, cx| {
+                                if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                                    s.read_note(Call::Get { id: id.clone() }, w, cx);
+                                    w.prevent_default();
+                                    cx.stop_propagation();
+                                }
+                            }
+                        }))
                         .p(space::s8())
                         .rounded(radius::row())
                         .cursor_pointer()
@@ -269,7 +333,7 @@ impl Shell {
                                 .gap(space::s6())
                                 .when(n.pinned, |el| {
                                     el.child(
-                                        zephium_ui::sign::Glyph::new(Sign::Pin)
+                                        zephium_ui::sign::Glyph::new(Sign::Pushpin)
                                             .size(size::icon_s())
                                             .color(look.ink.secondary),
                                     )
@@ -316,9 +380,62 @@ impl Shell {
             content = content.child(main)
         }
         panel = panel.child(content);
-        panel.into_any_element()
+        panel
+            .id("notes")
+            .track_focus(&keyboard)
+            .on_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, w, cx| {
+                if keyboard.is_focused(w)
+                    && e.keystroke.key == "enter"
+                    && let Some(doc) = &s.places.books.doc
+                {
+                    s.paragraph(doc.row, usize::MAX, w, cx);
+                    w.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, w, cx| {
+                let k = &e.keystroke;
+                let b = &mut s.places.books;
+                match k.key.as_str() {
+                    "f" if k.modifiers.secondary(cx) => {
+                        b.menu = narrow;
+                        if b.folder {
+                            b.folder = false;
+                            s.places.line = None;
+                        }
+                        s.line("Search notes", Self::note_enter, w, cx);
+                        s.focus_line(w, cx)
+                    }
+                    "escape" if b.folder || b.menu => {
+                        if b.folder {
+                            b.folder = false;
+                            s.places.line = None
+                        } else {
+                            b.menu = false
+                        }
+                        s.focus_place(w, cx)
+                    }
+                    "f10" if k.modifiers.shift && b.doc.is_some() => {
+                        b.actions = b.actions.wrapping_add(1);
+                    }
+                    _ => return,
+                }
+                w.prevent_default();
+                cx.stop_propagation();
+                cx.notify()
+            }))
+            .into_any_element()
     }
-    fn book_row(&mut self, row: usize, _w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn page_name(&self, url: &str) -> Option<gpui::SharedString> {
+        if !url.starts_with("https://") && !url.starts_with("http://") {
+            return None;
+        }
+        self.cards()
+            .iter()
+            .find(|c| self.store.address(c.id) == Some(url) && !c.title.is_empty())
+            .map(|page| page.title.to_string().into())
+    }
+    fn book_row(&mut self, row: usize, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let look = cx.look();
         let Some(d) = &self.places.books.doc else {
             return div().into_any_element();
@@ -379,22 +496,39 @@ impl Shell {
             }
             return slot.into_any_element();
         }
-        let step = if source.starts_with("# ") {
-            text::heading()
-        } else if source.starts_with("## ") {
-            text::title()
-        } else {
-            text::reading()
-        };
+        let step = super::super::super::note::note_step(&source);
+        let active = d.row == row && d.input.is_some();
+        let short = !active && (source.is_empty() || source == "---");
         let mut line = div()
             .id(("paragraph", row))
             .w_full()
-            .min_h(step.line)
-            .py(space::s4())
-            .step(step);
+            .when(
+                !source.starts_with('|') && !source.starts_with("!["),
+                |el| el.max_w(text::reading().size * 34.),
+            )
+            .when(!short, |el| el.min_h(step.line).py(space::s2()).step(step))
+            .when(short, |el| el.h(space::s8()))
+            .when(source.starts_with("## "), |el| {
+                el.pt(space::s8()).pb(space::s4())
+            })
+            .when(source.starts_with("# "), |el| el.pb(space::s8()));
         if d.row == row
             && let Some((field, _)) = &d.input
         {
+            if source.contains("<http") {
+                field.update(cx, |v, cx| {
+                    inline::page_names(v, |url| self.page_name(url), cx)
+                });
+                if let Some((url, _)) = source.strip_prefix('<').and_then(|v| v.split_once('>'))
+                    && let Some(title) = self.page_name(url)
+                {
+                    let lead = self.site_lead(url, &title).draw(look.ink.secondary, &look);
+                    line = line
+                        .relative()
+                        .pl(size::icon_m() + space::s8())
+                        .child(div().absolute().left_0().top(space::s6()).child(lead));
+                }
+            }
             let target = field.clone();
             let input = field.read(cx);
             let range = input.selected_range();
@@ -409,25 +543,69 @@ impl Shell {
                     let selected = range.clone();
                     let f = field.clone();
                     tools = tools.child(button(id, name).on_press(act(cx, move |_, w, cx| {
-                        f.update(cx, |v, cx| {
-                            let raw = v.value();
-                            if let Some(value) = raw.get(selected.clone()) {
-                                v.set_selected_range(selected.clone(), cx);
-                                v.replace(format!("{left}{value}{right}"), w, cx);
-                                v.focus(w, cx)
-                            }
-                        })
+                        format_selection(&f, selected.clone(), left, right, w, cx)
                     })));
                 }
-                line = line.child(tools);
+                if let Some(g) = input.prepaint_caret_geometry() {
+                    let at = gpui::point(
+                        g.cursor_bounds().left() - space::s8(),
+                        g.cursor_bounds().top()
+                            + g.scroll_offset().y
+                            + g.line_height()
+                            + space::s4(),
+                    );
+                    let tools = tools
+                        .occlude()
+                        .rounded(radius::row())
+                        .bg(look.fill.paper)
+                        .p(space::s4());
+                    let tools = if self.reduce() {
+                        tools.into_any_element()
+                    } else {
+                        tools
+                            .with_animation(
+                                ("selection", row),
+                                Animation::new(motion::menu_seen()),
+                                |el, t| el.opacity(t).mt(space::s4() * (1. - t)),
+                            )
+                            .into_any_element()
+                    };
+                    line = line.child(
+                        gpui::deferred(
+                            gpui::anchored()
+                                .position(at)
+                                .snap_to_window_with_margin(space::s8())
+                                .child(tools),
+                        )
+                        .with_priority(1),
+                    );
+                }
             }
-            line = line
-                .capture_key_down(cx.listener(Self::paragraph_key))
-                .child(inline::paragraph(field, step, move |text, w, cx| {
+            let editor = move |step| {
+                let target = target.clone();
+                inline::paragraph(&target.clone(), step, move |text, w, cx| {
                     if text.len() <= MAX_NOTE_BYTES {
-                        target.update(cx, |input, cx| input.replace(clean(&text), w, cx))
+                        target.update(cx, |input, cx| input.replace(paste(&text), w, cx))
                     }
-                }));
+                })
+                .into_any_element()
+            };
+            line = line.capture_key_down(cx.listener(Self::paragraph_key));
+            if d.growing && step.size > text::reading().size && !self.reduce() {
+                line = line.child(div().with_animation(
+                    ("grow-heading", row),
+                    Animation::new(motion::open()),
+                    move |el, t| {
+                        let mut scaled = step;
+                        let base = text::reading();
+                        scaled.size = base.size + (step.size - base.size) * t;
+                        scaled.line = base.line + (step.line - base.line) * t;
+                        el.child(editor(scaled))
+                    },
+                ));
+            } else {
+                line = line.child(editor(step))
+            }
             let typed = input.value();
             if let Some(prefix) = typed.get(..input.cursor())
                 && (prefix == "/" || prefix.ends_with('@'))
@@ -466,17 +644,26 @@ impl Shell {
         if source == "---" {
             line = line.child(
                 div()
-                    .mt(space::s8())
+                    .mt(space::s4())
                     .border_t_1()
                     .border_color(look.ink.faint),
             )
-        } else {
+        } else if !source.is_empty() {
             let mut plain = String::new();
             let mut spans = vec![];
             let mut links = vec![];
             let mut ranges = vec![];
             let mut task = None;
-            for run in zephium_host::product::paragraph(body) {
+            let mut lead = None;
+            for mut run in zephium_host::product::paragraph(body) {
+                if let Some(url) = run.link.as_deref().filter(|v| *v == run.text)
+                    && let Some(title) = self.page_name(url)
+                {
+                    run.text = title.to_string();
+                    if plain.is_empty() {
+                        lead = Some(self.site_lead(url, &run.text))
+                    }
+                }
                 let start = plain.len();
                 plain.push_str(&run.text);
                 let range = start..plain.len();
@@ -512,23 +699,34 @@ impl Shell {
                     spans.push((range, style));
                 }
             }
+            let styled = gpui::StyledText::new(plain).with_highlights(spans);
+            if links.is_empty() && !check && !quote && !source.starts_with("- ") {
+                return line
+                    .child(styled)
+                    .cursor_text()
+                    .on_click(cx.listener(move |s, _, w, cx| s.paragraph(row, usize::MAX, w, cx)))
+                    .into_any_element();
+            }
             let weak = cx.weak_entity();
-            let text = gpui::InteractiveText::new(
-                ("words", row),
-                gpui::StyledText::new(plain).with_highlights(spans),
-            )
-            .on_click(ranges, move |i, w, cx| {
-                if let Some(url) = links.get(i) {
-                    let _ = weak.update(cx, |s, cx| s.reference(url, w, cx));
-                    cx.stop_propagation()
-                }
-            });
-            let mut words = div().flex().gap(space::s8()).when(quote, |el| {
-                el.border_l_2()
-                    .pl(space::s12())
-                    .border_color(look.ink.faint)
-                    .text_color(look.ink.secondary)
-            });
+            let text = gpui::InteractiveText::new(("words", row), styled).on_click(
+                ranges,
+                move |i, w, cx| {
+                    if let Some(url) = links.get(i) {
+                        let _ = weak.update(cx, |s, cx| s.reference(url, w, cx));
+                        cx.stop_propagation()
+                    }
+                },
+            );
+            let mut words = div()
+                .group("check-line")
+                .flex()
+                .gap(space::s8())
+                .when(quote, |el| {
+                    el.border_l_2()
+                        .pl(space::s12())
+                        .border_color(look.ink.faint)
+                        .text_color(look.ink.secondary)
+                });
             if check {
                 let done = task
                     .and_then(|id| self.places_task(id))
@@ -536,6 +734,10 @@ impl Shell {
                         t.state == super::super::TaskState::Done
                     });
                 let toggle = act(cx, move |s, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(d) = &mut s.places.books.doc {
+                        d.checked = (!done).then_some(row);
+                    }
                     if let Some(id) = task {
                         return s.tick_task(id, done, cx);
                     }
@@ -548,30 +750,89 @@ impl Shell {
                         }
                     }
                 });
+                let mark = Check::new(
+                    ("check", row),
+                    body.to_owned(),
+                    if done { Checked::Yes } else { Checked::No },
+                )
+                .bare()
+                .in_list()
+                .on_change(move |_, w, cx| toggle(w, cx));
+                let side = size::control_s() - space::s8();
+                let mark = if done && d.checked == Some(row) && !self.reduce() {
+                    div()
+                        .size(side)
+                        .child(div().overflow_hidden().h(side).child(mark).with_animation(
+                            ("ink-check", row),
+                            Animation::new(motion::menu_seen()),
+                            move |el, t| el.w(side * t),
+                        ))
+                        .into_any_element()
+                } else {
+                    mark.into_any_element()
+                };
                 words = words.child(
-                    Check::new(
-                        ("check", row),
-                        body.to_owned(),
-                        if done { Checked::Yes } else { Checked::No },
-                    )
-                    .bare()
-                    .in_list()
-                    .on_change(move |_, w, cx| toggle(w, cx)),
+                    div()
+                        .flex_none()
+                        .flex()
+                        .h(step.line)
+                        .items_center()
+                        .child(mark),
                 );
             } else if source.starts_with("- ") {
                 words = words.child("•")
             }
+            words = words.children(lead.map(|l| l.draw(look.ink.secondary, &look)));
             words = words.child(div().flex_1().min_w_0().child(text));
-            if check && task.is_none() {
-                let title = body.to_owned();
-                words = words.child(
-                    Button::icon(("make-task", row), Sign::Task, "Make a task")
-                        .size(ButtonSize::Small)
-                        .kind(ButtonKind::Bare)
-                        .on_press(act(cx, move |s, _, cx| {
-                            s.make_check_task(row, title.clone(), cx)
-                        })),
-                );
+            if check {
+                if let Some(id) = task {
+                    let state = self.places_task(id).map(|t| t.state);
+                    use super::super::TaskState;
+                    let (sign, name) = match state {
+                        Some(TaskState::Stopped) => (Sign::Close, "Open stopped task"),
+                        Some(TaskState::Running) => (Sign::Play, "Open running task"),
+                        Some(TaskState::Waiting) => (Sign::Clock, "Open waiting task"),
+                        Some(TaskState::Failed) => (Sign::NeedsYou, "Open failed task"),
+                        Some(TaskState::Paused) => (Sign::Pause, "Open paused task"),
+                        Some(TaskState::Done) => (Sign::Done, "Open completed task"),
+                        None => (Sign::Info, "Task unavailable"),
+                        _ => (Sign::Task, "Open task"),
+                    };
+                    words = words.child(
+                        Button::icon(("linked-task", row), sign, name)
+                            .size(ButtonSize::Small)
+                            .kind(ButtonKind::Bare)
+                            .on_press(act(cx, move |s, w, cx| {
+                                cx.stop_propagation();
+                                s.open_pin(id, w, cx)
+                            })),
+                    );
+                } else {
+                    let title = body.to_owned();
+                    let handle = w
+                        .use_keyed_state(("check-actions", row), cx, |_, cx| cx.focus_handle())
+                        .read(cx)
+                        .clone();
+                    let focused = handle.contains_focused(w, cx);
+                    words = words.track_focus(&handle).child(
+                        div()
+                            .opacity(if focused && w.last_input_was_keyboard() {
+                                1.
+                            } else {
+                                0.
+                            })
+                            .group_hover("check-line", |e| e.opacity(1.))
+                            .child(
+                                Button::icon(("make-task", row), Sign::Task, "Make a task")
+                                    .size(ButtonSize::Small)
+                                    .kind(ButtonKind::Bare)
+                                    .on_press(act(cx, move |s, _, cx| {
+                                        cx.stop_propagation();
+                                        s.make_check_task(row, title.clone(), cx)
+                                    })),
+                            ),
+                    );
+                }
             }
             line = line.child(words)
         }

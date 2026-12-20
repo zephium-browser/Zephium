@@ -68,9 +68,7 @@ impl Shell {
             .notices
             .message
             .as_ref()
-            .map(|(words, sign, _)| (words.clone(), *sign))
-            .or_else(|| self.focus_status().map(|line| (line.into(), Sign::Clock)));
-        let focus = self.notices.message.is_none();
+            .map(|(words, sign, _)| (words.clone(), *sign));
         if unsaved.is_none() && said.is_none() {
             return None;
         }
@@ -99,21 +97,11 @@ impl Shell {
             }))
             .children(said.map(|(words, sign)| {
                 Notice::new("said", sign, words).width(width).action(
-                    Button::icon(
-                        "notice",
-                        if focus { Sign::Open } else { Sign::Close },
-                        if focus { "Show focus" } else { "Close" },
-                    )
-                    .size(ButtonSize::Small)
-                    .on_press(move |_, cx| {
-                        let _ = shell.update(cx, |this, cx| {
-                            if focus {
-                                this.show_panel(Some(super::places::Panel::Time), cx)
-                            } else {
-                                this.quiet(cx)
-                            }
-                        });
-                    }),
+                    Button::icon("notice", Sign::Close, "Close")
+                        .size(ButtonSize::Small)
+                        .on_press(move |_, cx| {
+                            let _ = shell.update(cx, |this, cx| this.quiet(cx));
+                        }),
                 )
             }))
             .child(measured(tall))

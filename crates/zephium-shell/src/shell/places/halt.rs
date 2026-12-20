@@ -219,7 +219,10 @@ impl Shell {
                 "halt",
                 Sign::Clock,
                 format!("{site} is paused"),
-                "You can open it when focus ends.",
+                format!(
+                    "You can open it when focus ends. {} min left.",
+                    self.focus_minutes_left()
+                ),
             );
             for (key, name, end) in [
                 ("five", "Five minutes", false),

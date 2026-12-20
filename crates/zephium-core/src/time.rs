@@ -526,11 +526,16 @@ impl FocusSession {
 
     /// The countdown displays whole remaining minutes. An allowance can end sooner.
     pub fn next_wake(&self, now: i64) -> std::time::Duration {
-        let remaining = self.phase_ends_ms.saturating_sub(now).max(1);
-        let delay = self
-            .next_change_ms()
-            .saturating_sub(now)
-            .clamp(0, 1 + (remaining - 1) % MINUTE_MS);
+        // The first site due back and the round have independent minute boundaries.
+        let minute = |end: i64| {
+            let left = end.saturating_sub(now);
+            if left <= 0 {
+                0
+            } else {
+                1 + (left - 1) % MINUTE_MS
+            }
+        };
+        let delay = minute(self.phase_ends_ms).min(minute(self.next_change_ms()));
         std::time::Duration::from_millis(delay as u64)
     }
     /// The next moment the session changes on its own.
@@ -881,6 +886,12 @@ mod tests {
             breaks: false,
         };
         let mut session = FocusSession::start(plan, 0);
+        session.allow("x.com".into(), MINUTE_MS / 2);
+        assert_eq!(
+            session.next_wake(MINUTE_MS).as_millis(),
+            (MINUTE_MS / 2) as u128
+        );
+        session.advance(23 * MINUTE_MS);
         session.allow("x.com".into(), 23 * MINUTE_MS);
         assert_eq!(session.next_change_ms(), 25 * MINUTE_MS);
     }

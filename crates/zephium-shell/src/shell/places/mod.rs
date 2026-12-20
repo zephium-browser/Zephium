@@ -19,7 +19,7 @@ use super::Shell;
 use crate::model::{ResourceId, SpaceId, WorkspaceId};
 
 mod bookmarks;
-mod books;
+pub(super) mod books;
 mod downloads;
 pub(super) mod everyday;
 mod halt;
@@ -510,8 +510,29 @@ impl Shell {
             .overflow_hidden()
             .bg(look.tone.well)
             .pt(size::field_bar() + space::s32())
-            .child(body)
-            .into_any_element();
+            .child(body);
+        let el = if panel == Panel::Notes
+            && !split
+            && !self.reduce()
+            && let Some(start) = self.places.books.from
+        {
+            use gpui::AnimationExt as _;
+            let view = self.area().view;
+            el.with_animation(
+                "note-from-card",
+                gpui::Animation::new(zephium_ui::tokens::motion::open()),
+                move |el, t| {
+                    let remain = (1. - t).powi(3);
+                    el.left(px((start.origin.x - view.origin.x) * remain))
+                        .top(px((start.origin.y - view.origin.y) * remain))
+                        .w(px(cw + (start.size.x - cw) * remain))
+                        .h(px(ch + (start.size.y - ch) * remain))
+                },
+            )
+            .into_any_element()
+        } else {
+            el.into_any_element()
+        };
         let room = gpui::Bounds::new(
             gpui::point(px(cw) - width, px(0.)),
             gpui::size(width, px(ch)),
