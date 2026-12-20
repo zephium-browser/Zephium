@@ -588,18 +588,23 @@ export const fields = {
   },
   "work.screenshots": {
     section: "work",
+    requiresAi: true,
     label: m.settings_work_screenshots,
     description: m.settings_work_screenshots_desc,
     initial: true,
   },
   "work.screenshot-sites": {
     section: "work",
+    requiresAi: true,
+    regularProfileOnly: true,
     label: m.settings_work_screenshot_sites,
     description: m.settings_work_screenshot_sites_desc,
     initial: "",
   },
   "work.website-data": {
     section: "work",
+    requiresAi: true,
+    regularProfileOnly: true,
     label: m.settings_work_website_data,
     description: m.settings_work_website_data_desc,
     initial: "",

@@ -1,3 +1,5 @@
+import { preferences } from "$domain/preferences";
+import { tabs } from "$domain/tabs";
 import { IS_WINDOWS } from "$shared/platform";
 import { fields } from "./catalog";
 import { extensionLink, showPreviews, shownSections } from "./settings-sections";
@@ -6,17 +8,25 @@ export { groups, sections, type SettingsSection } from "./settings-sections";
 export { showPreviews, shownSections };
 export const EXTENSIONS_TARGET = "browser:extensions";
 
+function searchable(field: (typeof fields)[keyof typeof fields]) {
+  if ("preview" in field && !showPreviews) return false;
+  if ("windowsOnly" in field && !IS_WINDOWS) return false;
+  if ("requiresAi" in field && !preferences.aiEnabled()) return false;
+  if (!("regularProfileOnly" in field)) return true;
+  const profile = tabs.profile();
+  return !!profile && profile.kind !== "incognito";
+}
+
 export function searchSettings(query: string) {
   const words = query.trim().toLocaleLowerCase().split(/\s+/u);
   const matches = (text: string) => words.every((word) => text.toLocaleLowerCase().includes(word));
   const offered = shownSections();
   const shown = new Set<string>(offered.map((section) => section.id));
-  const preferences = Object.entries(fields)
+  const results = Object.entries(fields)
     .filter(
       ([, field]) =>
         shown.has(field.section) &&
-        (showPreviews || !("preview" in field)) &&
-        (!("windowsOnly" in field) || IS_WINDOWS) &&
+        searchable(field) &&
         matches(field.label() + " " + field.description()),
     )
     .map(([id, field]) => ({
@@ -29,7 +39,7 @@ export function searchSettings(query: string) {
   const destinations = offered
     .filter(
       (section) =>
-        matches(section.title()) && !preferences.some((field) => field.section === section.id),
+        matches(section.title()) && !results.some((field) => field.section === section.id),
     )
     .map((section) => ({
       id: `section:${section.id}`,
@@ -49,7 +59,7 @@ export function searchSettings(query: string) {
         },
       ]
     : [];
-  return [...destinations, ...links, ...preferences];
+  return [...destinations, ...links, ...results];
 }
 export function searchSections(query: string) {
   const words = query.trim().toLocaleLowerCase().split(/\s+/u);
@@ -59,12 +69,7 @@ export function searchSections(query: string) {
         section.title(),
         section.description(),
         ...Object.values(fields)
-          .filter(
-            (f) =>
-              f.section === section.id &&
-              (showPreviews || !("preview" in f)) &&
-              (!("windowsOnly" in f) || IS_WINDOWS),
-          )
+          .filter((field) => field.section === section.id && searchable(field))
           .flatMap((f) => [f.label(), f.description()]),
       ]
         .join(" ")

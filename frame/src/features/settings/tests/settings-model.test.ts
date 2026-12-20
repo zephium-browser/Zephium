@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { searchSections, searchSettings } from "../lib/settings-model";
+import { searchSections } from "../lib/settings-model";
 
 describe("settings discovery", () => {
   it("finds nested preferences by their localized vocabulary", () => {
@@ -7,19 +7,47 @@ describe("settings discovery", () => {
     expect(searchSections("motion").map((section) => section.id)).toContain("appearance");
     expect(searchSections("download").map((section) => section.id)).toContain("general");
   });
-  it.each([
-    ["Let Work look at pages", "work", "work.screenshots"],
-    ["Sites Work may look at", "work", "work.screenshot-sites"],
-    ["Work's website data", "work", "work.website-data"],
-  ])("opens the matching row for %s", (query, section, target) => {
-    expect(searchSettings(query)).toContainEqual(expect.objectContaining({ section, target }));
-  });
-
   it("matches every search word and distinguishes no results", () => {
     expect(searchSections("  WINDOW tint  ").map((section) => section.id)).toEqual(["appearance"]);
     expect(searchSections("accent downloads")).toEqual([]);
     expect(searchSections("unfindablephrase")).toEqual([]);
   });
+});
+
+it("only finds Work privacy controls that the active profile can use", async () => {
+  let profile: { kind: string } | null = { kind: "regular" };
+  let ai = true;
+  vi.resetModules();
+  vi.doMock("$domain/tabs", () => ({ tabs: { profile: () => profile } }));
+  vi.doMock("$domain/preferences", () => ({
+    preferences: { enabled: () => true, aiEnabled: () => ai },
+  }));
+  try {
+    const { searchSettings, searchSections } = await import("../lib/settings-model");
+    const check = (query: string, target: string, visible: boolean) => {
+      expect(searchSettings(query).some((row) => row.target === target)).toBe(visible);
+    };
+    const checkRows = (regular: boolean) => {
+      check("Let Work look at pages", "work.screenshots", ai);
+      check("Sites Work may look at", "work.screenshot-sites", ai && regular);
+      check("Work's website data", "work.website-data", ai && regular);
+      expect(searchSections("send pictures").some((section) => section.id === "work")).toBe(
+        ai && regular,
+      );
+    };
+    checkRows(true);
+    profile = { kind: "incognito" };
+    checkRows(false);
+    profile = null;
+    checkRows(false);
+    profile = { kind: "regular" };
+    ai = false;
+    checkRows(true);
+  } finally {
+    vi.doUnmock("$domain/tabs");
+    vi.doUnmock("$domain/preferences");
+    vi.resetModules();
+  }
 });
 
 it("finds the agent destinations without exposing unimplemented controls", async () => {
