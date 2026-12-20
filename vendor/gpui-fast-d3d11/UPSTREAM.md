@@ -12,8 +12,13 @@ See `../gpui-fast/UPSTREAM.md` for the page composition and canvas patches.
   Keep the depth predicate in sync with `is_opaque_rectangle` in the shader.
 - `fast/composition.rs` merges the two root layers while all portals are
   hidden, drops stale partial redraw canvases and lends a detached chain
-  to the next split frame for up to 750 ms. The Windows window passes its
-  executor for the one-shot release. Recheck rapid page changes with a
-  menu open, resize and device recovery when updating.
+  to the next split frame for up to 750 ms. A returning portal stays hidden
+  until the overlay is presented, including after device recovery. A failed
+  allocation on a healthy device requests one more presentation. Recheck
+  rapid page changes with a menu open, resize and device recovery when updating.
 - `fast/layers/tile_cache.rs` releases the texture pool with the last aged-out
-  layer.
+  layer. When the whole window stops using tiles, the cache shares the
+  detached chain's one-shot expiry, even if no more frames arrive.
+- `directx_devices.rs` handles an absent optional debug layer separately
+  from unexpected DXGI errors. The layer pixel tests import their shared
+  fixtures from the sibling `gpui-fast` fork.

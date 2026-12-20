@@ -76,11 +76,22 @@ impl DirectXDevices {
 fn check_debug_layer_available() -> bool {
     #[cfg(debug_assertions)]
     {
-        use windows::Win32::Graphics::Dxgi::{DXGIGetDebugInterface1, IDXGIInfoQueue};
+        use windows::Win32::Graphics::Dxgi::{
+            DXGI_ERROR_SDK_COMPONENT_MISSING, DXGIGetDebugInterface1, IDXGIInfoQueue,
+        };
 
-        unsafe { DXGIGetDebugInterface1::<IDXGIInfoQueue>(0) }
-            .log_err()
-            .is_some()
+        match unsafe { DXGIGetDebugInterface1::<IDXGIInfoQueue>(0) } {
+            Ok(_) => true,
+            // Graphics Tools is an optional Windows component.
+            Err(error) if error.code() == DXGI_ERROR_SDK_COMPONENT_MISSING => {
+                log::debug!("DXGI debug layer is not installed");
+                false
+            }
+            Err(error) => {
+                log::warn!("Failed to query the DXGI debug layer: {error}");
+                false
+            }
+        }
     }
     #[cfg(not(debug_assertions))]
     {
@@ -93,10 +104,6 @@ fn get_dxgi_factory(debug_layer_available: bool) -> Result<IDXGIFactory6> {
     let factory_flag = if debug_layer_available {
         DXGI_CREATE_FACTORY_DEBUG
     } else {
-        #[cfg(debug_assertions)]
-        log::warn!(
-            "Failed to get DXGI debug interface. DirectX debugging features will be disabled."
-        );
         DXGI_CREATE_FACTORY_FLAGS::default()
     };
     unsafe { Ok(CreateDXGIFactory2(factory_flag)?) }

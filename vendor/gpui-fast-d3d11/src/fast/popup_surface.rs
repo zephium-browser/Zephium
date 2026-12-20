@@ -97,8 +97,9 @@ pub fn draw(
     unsafe { surface.swap_chain.Present(0, DXGI_PRESENT(0)) }
         .ok()
         .context("presenting a popup's swap chain")?;
-    if mem::take(&mut surface.uncommitted) {
+    if surface.uncommitted {
         unsafe { comp_device.Commit() }.context("committing a popup's visual")?;
+        surface.uncommitted = false;
     }
     Ok(true)
 }
@@ -162,7 +163,9 @@ impl Surface {
 
     /// Gives the swap chain `width` by `height` buffers, if it has others.
     fn resize(&mut self, renderer: &DirectXRenderer, width: u32, height: u32) -> Result<()> {
-        if self.width == width && self.height == height {
+        // A failed ResizeBuffers or view creation leaves no drawable target,
+        // even if the next request returns to the previous dimensions.
+        if self.width == width && self.height == height && self.render_target_view.is_some() {
             return Ok(());
         }
         let device = &renderer.devices.as_ref().context("devices missing")?.device;

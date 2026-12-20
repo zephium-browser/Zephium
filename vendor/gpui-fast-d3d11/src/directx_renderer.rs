@@ -744,6 +744,8 @@ impl D3D11Renderer {
         self.width = width;
         self.height = height;
         crate::fast::layers::release_tiles(self);
+        crate::fast::composition::discard_idle(self);
+        self.fast_partial.reset();
 
         // Clear the render target before resizing
         let devices = self.devices.as_ref().context("devices missing")?;
@@ -751,6 +753,7 @@ impl D3D11Renderer {
         let resources = self.resources.as_mut().context("resources missing")?;
         resources.render_target.take();
         resources.render_target_view.take();
+        resources.depth_stencil_view.take();
 
         // Resizing the swap chain requires a call to the underlying DXGI adapter, which can return the device removed error.
         // The app might have moved to a monitor that's attached to a different graphics device.

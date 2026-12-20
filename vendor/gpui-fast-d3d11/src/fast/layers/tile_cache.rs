@@ -118,12 +118,19 @@ impl TileCache {
             .is_some_and(|tile| tile.valid)
     }
 
-    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.tiles.is_empty()
             && self.layers.is_empty()
             && self.pool.is_empty()
             && self.globals.is_empty()
+            && self.sampler.is_none()
+    }
+
+    /// Once the whole window stops using scroll layers, there may never be
+    /// another draw to age these textures out. Move the pool with its tiles
+    /// so a quick return can still reuse the current generation.
+    pub(crate) fn take_unused(&mut self, layers: &SceneLayers) -> Option<Self> {
+        (layers.frames.is_empty() && !self.is_empty()).then(|| std::mem::take(self))
     }
 
     /// Starts a frame that composites the tiles `composited` of the layers in

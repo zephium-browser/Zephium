@@ -52,7 +52,7 @@ use crate::fast::layers::tile_cache::create_globals;
 const TILE: u32 = 512;
 
 #[cfg(feature = "test-support")]
-#[path = "../../../../gpui/src/fast/rounded_clip_fixtures.rs"]
+#[path = "../../../../gpui-fast/src/fast/rounded_clip_fixtures.rs"]
 mod rounded_clip_tests;
 
 #[cfg(feature = "test-support")]
@@ -1352,6 +1352,37 @@ fn image_cover(tile: AtlasTile, bounds: Bounds<ScaledPixels>, opacity: f32) -> P
         content_mask: no_mask(),
         corner_radii: Corners::default(),
         tile,
+    }
+}
+
+#[test]
+fn sprites_recorded_before_atlas_growth_keep_their_pixels() {
+    let mut harness = Harness::new().expect("atlas growth requires Direct3D or WARP");
+    let mut scene = Scene::default();
+    let mut texture = None;
+    let shades = [32, 64, 96, 128, 160];
+    for (i, shade) in shades.into_iter().enumerate() {
+        let key = AtlasKey::Image(RenderImageParams {
+            image_id: ImageId(i),
+            frame_index: 0,
+        });
+        let bytes = [shade, shade, shade, 255].repeat(512 * 256);
+        let tile = harness
+            .atlas
+            .get_or_insert_with(key, &mut || {
+                Ok(Some((device_size(512, 256), Cow::Borrowed(&bytes))))
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(*texture.get_or_insert(tile.texture_id), tile.texture_id);
+        // The third and fifth sprites grow the texture after earlier
+        // primitives already captured their tile coordinates.
+        scene.insert_primitive(image_cover(tile, sp(i as f32 * 8., 0., 8., 8.), 1.));
+    }
+    scene.finish();
+    let pixels = harness.render(&scene, device_size(40, 8), background());
+    for (i, shade) in shades.into_iter().enumerate() {
+        assert_eq!(pixel(&pixels, 40, 8 * i + 4, 4), [shade, shade, shade, 255]);
     }
 }
 
