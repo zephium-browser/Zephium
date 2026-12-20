@@ -25,8 +25,6 @@
   // Recording is red, as Chrome and Safari draw it; a muted device is not
   // recording and steps back.
   let live = $derived(capture.camera === "active" || capture.microphone === "active");
-  // The mark names what is live when anything is: a muted camera beside a
-  // recording microphone must not wear the recording colour on its own.
   let icon = $derived(
     capture.camera === "active"
       ? Camera01Icon

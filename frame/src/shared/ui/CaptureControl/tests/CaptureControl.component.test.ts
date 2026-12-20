@@ -4,7 +4,6 @@ import { Mic01Icon } from "@hugeicons/core-free-icons";
 import Icon from "../../Icon/Icon.svelte";
 import CaptureControl from "../CaptureControl.svelte";
 
-/** What a mark draws, as the icon component draws it. */
 const drawn = (root: Element) => root.querySelector("svg")!.innerHTML;
 
 test("a live camera reads as recording and opens its menu under itself", async () => {
