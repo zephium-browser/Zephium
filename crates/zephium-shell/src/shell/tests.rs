@@ -1187,3 +1187,143 @@ fn an_address_keeps_the_exact_view_under_it() -> anyhow::Result<()> {
         b.update(|s, _, cx| assert_eq!(s.canvas.read(cx).camera(), near))
     })
 }
+
+#[test]
+fn sidebar_swipe_cost() -> anyhow::Result<()> {
+    run(|b| {
+        notes(b, 1)?;
+        for _ in 0..12 {
+            b.cx.advance_clock(zephium_ui::motion::FADE);
+            draw(b)?;
+        }
+        b.update(|s, _, cx| {
+            let state = Arc::make_mut(&mut s.store.state);
+            let places = Arc::make_mut(&mut state.places);
+            let mut other = places.spaces[0].clone();
+            other.id = m::SpaceId::from(456);
+            other.name = "Other".into();
+            places.spaces.push(other);
+            for i in 1..12 {
+                let mut ws = places.active[0].clone();
+                ws.id = WorkspaceId::from(i as u128);
+                ws.day = None;
+                ws.name = format!("Work {i}");
+                places.active.push(ws);
+            }
+            let canvas = Arc::make_mut(&mut state.canvas);
+            canvas.cards = (1..=200)
+                .map(|i| {
+                    let mut card = (*canvas.cards[0]).clone();
+                    card.id = CardId::from(i as u128);
+                    card.title = format!("Note {i}");
+                    Arc::new(card)
+                })
+                .collect();
+            canvas.outline = canvas.cards.iter().map(|c| c.id).collect();
+            cx.notify();
+        })?;
+        for _ in 0..5 {
+            draw(b)?;
+        }
+        let mut times = vec![];
+        let row = zephium_ui::tokens::size::row();
+        let delta = zephium_ui::tokens::size::sidebar() / 36.;
+        for i in 0..120 {
+            let start = std::time::Instant::now();
+            b.cx.update_window(b.window, |_, w, cx| {
+                // Test mode draws dirty windows as this update returns.
+                w.simulate_next_frame(cx);
+                w.dispatch_event(
+                    gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                        position: gpui::point(row * 8. / 3., row * 8.),
+                        delta: gpui::ScrollDelta::Pixels(gpui::point(
+                            if i % 60 < 30 { -delta } else { delta },
+                            gpui::px(0.),
+                        )),
+                        touch_phase: if i == 0 {
+                            gpui::TouchPhase::Started
+                        } else {
+                            gpui::TouchPhase::Moved
+                        },
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            })?;
+            times.push(start.elapsed());
+            if i == 29 {
+                assert_eq!(b.read(|s| s.swipe_offset()), -delta * 30.);
+            }
+        }
+        assert_eq!(b.read(|s| s.store.state.canvas.outline.len()), 200);
+        assert_eq!(b.read(|s| s.store.state.places.active.len()), 12);
+        times.sort();
+        eprintln!(
+            "sidebar median {:?}, p99 {:?}, max {:?}",
+            times[60], times[118], times[119]
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn dragging_a_row_can_be_cancelled_or_undone() -> anyhow::Result<()> {
+    use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+    run(|b| {
+        notes(b, 3)?;
+        for _ in 0..8 {
+            b.cx.advance_clock(zephium_ui::motion::FADE);
+            draw(b)?;
+        }
+        let order = b.read(|s| s.store.state.canvas.outline.to_vec());
+        let list = b.read(|s| s.side.list.bounds());
+        let row = zephium_ui::tokens::size::row();
+        let start = gpui::point(list.center().x, list.top() + row * 1.5);
+        let end = gpui::point(start.x, start.y + row * 2.);
+        let dispatch = |b: &mut Bench, event| {
+            b.cx.update_window(b.window, |_, w, cx| {
+                w.dispatch_event(event, cx);
+            })
+        };
+        for cancel in [true, false] {
+            dispatch(
+                b,
+                PlatformInput::MouseDown(MouseDownEvent {
+                    position: start,
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+            )?;
+            dispatch(
+                b,
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: end,
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                }),
+            )?;
+            if cancel {
+                b.update(|s, w, cx| s.escape(w, cx))?;
+            }
+            dispatch(
+                b,
+                PlatformInput::MouseUp(MouseUpEvent {
+                    position: end,
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+            )?;
+            if cancel {
+                assert_eq!(b.read(|s| s.store.state.canvas.outline.to_vec()), order);
+            }
+        }
+        b.settle(
+            |_| true,
+            |s| s.store.state.canvas.outline.as_ref() == [order[1], order[2], order[0]],
+        )?;
+        b.update(|s, w, cx| s.undo(w, cx))?;
+        b.settle(|_| true, |s| s.store.state.canvas.outline.as_ref() == order)
+    })
+}

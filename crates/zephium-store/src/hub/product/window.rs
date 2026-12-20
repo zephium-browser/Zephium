@@ -4,11 +4,14 @@ use zephium_core::resources::{DocumentNode, NoteDocument, ResourceContent, Resou
 
 /// Window edits share the product transaction, revision and change feed.
 pub enum CanvasEdit {
+    FileNote(ResourceId, String, bool),
     Planner(PlannerEdit),
     Intent(Intent),
     App(AppAction),
     SidebarScroll(u32),
     DropText(String, Bounds),
+    ReorderRows(Vec<CardId>, Option<CardId>),
+    RenameRow(CardId, String),
     ReorderRow {
         card: CardId,
         after: Option<CardId>,
@@ -79,7 +82,9 @@ impl CanvasEdit {
     pub(super) fn metadata(&self, scope: Scope) -> Option<String> {
         match self {
             Self::Intent(intent) => edits::metadata(scope, intent),
-            Self::Note { note: Some(id), .. } => Some(format!("note:{id}")),
+            Self::FileNote(id, ..) | Self::Note { note: Some(id), .. } => {
+                Some(format!("note:{id}"))
+            }
             Self::Reorder { .. } => Some(format!("order:{}", scope.space)),
             _ => None,
         }
@@ -107,6 +112,8 @@ impl CanvasEdit {
             self,
             Self::Undo
                 | Self::App(_)
+                | Self::ReorderRows(..)
+                | Self::RenameRow(..)
                 | Self::ReorderRow { .. }
                 | Self::KeepAnswer(..)
                 | Self::SuggestName(_)
@@ -168,6 +175,7 @@ pub(super) enum Step {
     Transfer(WorkspaceId, Vec<CardId>),
     MadeApp(ResourceId, CardId),
     KeptAnswer(CardId, bool),
+    Orders(Vec<(CardId, Option<CardId>)>),
     Order(CardId, Option<CardId>),
     Removed(Vec<CardId>),
     Moved(Vec<(CardId, Bounds, PlacedBy, Bounds)>),
@@ -216,7 +224,13 @@ impl Edit<'_> {
             }
             Step::MadeApp(app, card) => self.undo_app(w, app, card)?,
             Step::KeptAnswer(card, kept) => self.keep_answer(w, card, kept, false)?,
-            Step::Order(card, after) => self.reorder_row(w, card, after, false)?,
+            Step::Orders(rows) => {
+                limit(rows.len() <= MAX_SELECTION)?;
+                for (id, after) in rows {
+                    self.reorder_rows(w, &[id], after, false)?;
+                }
+            }
+            Step::Order(card, after) => self.reorder_rows(w, &[card], after, false)?,
             Step::Opened => self.apply(Intent::UndoOpen(revision))?,
             Step::Removed(ids) => {
                 limit(ids.len() <= MAX_SELECTION)?;
@@ -260,6 +274,7 @@ impl Edit<'_> {
             CanvasEdit::OpenAddress { .. }
                 | CanvasEdit::BrowseChild { .. }
                 | CanvasEdit::Intent(Intent::Open { .. })
+                | CanvasEdit::FileNote(_, _, true)
                 | CanvasEdit::Note { note: None, .. }
                 | CanvasEdit::DropText(..)
                 | CanvasEdit::Media { .. }
@@ -355,7 +370,18 @@ impl Edit<'_> {
             CanvasEdit::Planner(action) => self.plan(action),
             CanvasEdit::App(action) => self.app(w, action),
             CanvasEdit::KeepAnswer(card, kept) => self.keep_answer(w, card, kept, true),
-            CanvasEdit::ReorderRow { card, after } => self.reorder_row(w, card, after, true),
+            CanvasEdit::ReorderRows(ids, after) => self.reorder_rows(w, &ids, after, true),
+            CanvasEdit::RenameRow(id, name) => {
+                require(bounded(&name, 1024))?;
+                found(home::outline(db, w)?.contains(&id))?;
+                db.execute(
+                    "UPDATE cards SET title=?2 WHERE id=?1",
+                    params![id.to_string(), name],
+                )?;
+                self.refresh(id)?;
+                home::name(db, w)
+            }
+            CanvasEdit::ReorderRow { card, after } => self.reorder_rows(w, &[card], after, true),
             CanvasEdit::SidebarScroll(scroll) => {
                 db.execute(
                     "INSERT INTO space_home(space,workspace,scroll) VALUES(?1,?2,?3)
@@ -523,6 +549,65 @@ impl Edit<'_> {
                 )?;
                 Ok(())
             }
+            CanvasEdit::FileNote(id, title, pin) => {
+                require(bounded(&title, 1024))?;
+                if !contains(db, "SELECT 1 FROM user_resources WHERE id=?1", id)? {
+                    if !pin {
+                        return Ok(());
+                    }
+                    let document = DocumentNode {
+                        kind: "doc".into(),
+                        content: vec![DocumentNode {
+                            kind: "paragraph".into(),
+                            content: vec![],
+                            text: None,
+                            attrs: None,
+                            marks: vec![],
+                        }],
+                        text: None,
+                        attrs: None,
+                        marks: vec![],
+                    };
+                    self.resource_with_id(
+                        id,
+                        ResourceDraft {
+                            title: title.clone(),
+                            content: ResourceContent::Note {
+                                document: NoteDocument {
+                                    version: 1,
+                                    document,
+                                },
+                            },
+                            related: vec![],
+                            pinned: false,
+                        },
+                    )?;
+                }
+                found(contains(
+                    db,
+                    "SELECT 1 FROM user_resources WHERE id=?1 AND kind='note' AND trashed=0",
+                    id,
+                )?)?;
+                let cards = db
+                    .prepare_cached(
+                        "UPDATE cards SET title=?2 WHERE kind ->> '$.Note'=?1 RETURNING id",
+                    )?
+                    .query_map(params![id.to_string(), title], |r| parse(r.get(0)?))?
+                    .collect::<Result<Vec<CardId>>>()?;
+                for card in cards {
+                    self.refresh(card)?;
+                }
+                if pin {
+                    self.open(
+                        Open::Reference {
+                            kind: CardKind::Note(id),
+                            title,
+                        },
+                        Origin::Field,
+                    )?;
+                }
+                Ok(())
+            }
             CanvasEdit::Note { note, text } => self.note(w, note, text, None),
             CanvasEdit::DropText(text, bounds) => {
                 require(bounds.valid() && !text.trim().is_empty())?;
@@ -600,6 +685,12 @@ impl Edit<'_> {
             .chars()
             .take(100)
             .collect::<String>();
+        let lines = body
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .take(7)
+            .count();
+        let height = 56 + lines.saturating_sub(1) as u16 * 22;
         let node = |kind: &str, content, text| DocumentNode {
             kind: kind.into(),
             content,
@@ -633,7 +724,7 @@ impl Edit<'_> {
                 kind: CardKind::Note(note),
                 title,
             };
-            return self.open(Open::Batch(vec![(item, at)]), Origin::Field);
+            return self.open_sized(Open::Batch(vec![(item, at)]), Origin::Field, height);
         };
         let key = id.to_string();
         let db = self.db;
@@ -666,6 +757,12 @@ impl Edit<'_> {
             .map_err(|_| DbError::InvalidQuery)?;
         self.changes.push(Change::Resource(id));
         for card in cards {
+            // Keep a person's placement intact, including a deliberate resize.
+            db.execute(
+                "UPDATE placements SET bounds=json_set(bounds,'$.height',?3)
+                WHERE workspace=?1 AND card=?2 AND personal=0 AND removed=0",
+                params![w.to_string(), card.to_string(), height],
+            )?;
             db.execute(
                 "UPDATE cards SET title=?2 WHERE id=?1",
                 params![card.to_string(), title],

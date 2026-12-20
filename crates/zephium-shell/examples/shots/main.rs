@@ -26,6 +26,7 @@ use zephium_shell::{Chrome, Command, Shell};
 use zephium_ui::Appearance;
 
 mod facts;
+mod notebook;
 mod planner;
 mod runs;
 mod searches;
@@ -39,6 +40,9 @@ thread_local! {
 enum Shot {
     Start,
     Canvas,
+    Narrow,
+    Drag,
+    Swipe,
     Field,
     Open,
     Talk(u8),
@@ -87,6 +91,7 @@ enum Shot {
     /// A recorded run, at one of its moments.
     Replay(Moment),
     /// Full, writing one, two hundred, none.
+    Notebook(u8),
     Tasks(u8),
     Needs(u8),
     Knows(u8),
@@ -136,6 +141,9 @@ impl Shot {
         match self {
             Shot::Start => "start".into(),
             Shot::Canvas => "canvas".into(),
+            Shot::Narrow => "narrow".into(),
+            Shot::Drag => "drag".into(),
+            Shot::Swipe => "swipe".into(),
             Shot::Field => "field".into(),
             Shot::Talk(n) => format!(
                 "talk-{}",
@@ -196,6 +204,17 @@ impl Shot {
             Shot::Island(k) => format!("island-{}", ISLANDS[k as usize]),
             Shot::RunFailed => "run-failed".into(),
             Shot::Replay(m) => format!("replay-{m:?}").to_lowercase(),
+            Shot::Notebook(n) => [
+                "notes-full",
+                "notes-beside",
+                "time-full",
+                "time-beside",
+                "focus-paused",
+                "time-week",
+                "focus-run",
+                "notes-canvas",
+            ][n as usize]
+                .into(),
             Shot::Tasks(n) => [
                 "tasks-today",
                 "tasks-writing",
@@ -224,6 +243,9 @@ impl Shot {
 const ALL: &[Shot] = &[
     Shot::Start,
     Shot::Canvas,
+    Shot::Narrow,
+    Shot::Drag,
+    Shot::Swipe,
     Shot::Field,
     Shot::Open,
     Shot::Talk(0),
@@ -296,6 +318,14 @@ const ALL: &[Shot] = &[
     Shot::Answer(3),
     Shot::RunFailed,
     Shot::RunSetUp,
+    Shot::Notebook(0),
+    Shot::Notebook(1),
+    Shot::Notebook(2),
+    Shot::Notebook(3),
+    Shot::Notebook(4),
+    Shot::Notebook(5),
+    Shot::Notebook(6),
+    Shot::Notebook(7),
     Shot::Tasks(0),
     Shot::Tasks(1),
     Shot::Tasks(2),
@@ -514,11 +544,42 @@ async fn prepare(
             .await
             .map_err(|e| anyhow::anyhow!("could not prepare workspace: {e:?}"))
     };
-    let (product, writer) = connect().await?;
+    if shot == Shot::Narrow {
+        use zephium_core::preferences::{Preference, PreferenceValue};
+        use zephium_host::settings::SettingChange;
+        profile
+            .settings
+            .ask(SettingChange::Set(
+                Preference::Sidebar,
+                PreferenceValue::Text("compact".into()),
+            ))
+            .map_err(anyhow::Error::msg)?
+            .await?
+            .map_err(anyhow::Error::msg)?;
+    }
+    let (mut product, writer) = connect().await?;
     if shot == Shot::FirstRun {
         return Ok((product, writer, Sample::default()));
     }
-    let (scope, revision) = product.scope();
+    if shot == Shot::Swipe {
+        use zephium_host::contract::{Ask, Outcome};
+        let home = product.scope().0.space;
+        for ask in [
+            Ask::NewSpace("Studio".into()),
+            Ask::Edit(Intent::CreateWorkspace("Letterpress".into())),
+            Ask::Edit(Intent::CreateWorkspace("Spring catalogue".into())),
+            Ask::Today(home),
+        ] {
+            let reply = product.link.ask(ask);
+            anyhow::ensure!(
+                matches!(reply.settled.await?, Outcome::Done(_)),
+                "could not prepare spaces"
+            );
+            product.link.advance();
+        }
+    }
+    let frame = product.link.current();
+    let (scope, revision) = (frame.canvas.scope, frame.revision);
     drop(product);
     anyhow::ensure!(writer.finish().await, "could not finish setup");
     let mut seed = Seed {
@@ -531,6 +592,9 @@ async fn prepare(
     };
     seed.populate(shot).await?;
     let (product, writer) = connect().await?;
+    if matches!(shot, Shot::Notebook(0 | 1 | 7)) {
+        notebook::seed(&product, shot == Shot::Notebook(7)).await?;
+    }
     Ok((product, writer, seed.sample))
 }
 
@@ -677,10 +741,13 @@ impl Seed {
             .await?;
             return Ok(());
         }
+        if matches!(shot, Shot::Notebook(6 | 7)) {
+            return Ok(());
+        }
         if shot == Shot::Tasks(8) {
             return planner::pins(self).await;
         }
-        if matches!(shot, Shot::Tasks(_)) {
+        if matches!(shot, Shot::Tasks(_) | Shot::Notebook(_)) {
             let topic = if shot == Shot::Tasks(7) {
                 "Lisbon"
             } else {
@@ -696,6 +763,9 @@ impl Seed {
             self.page(Site::Mail, "Inbox", "https://mail.example/inbox", None)
                 .await?;
             return Ok(());
+        }
+        if matches!(shot, Shot::Narrow | Shot::Drag | Shot::Swipe) {
+            return self.crowd(8).await;
         }
         if let Shot::Count(n) = shot {
             return self.crowd(n).await;
@@ -1740,6 +1810,37 @@ fn render(
                 draw(&mut cx)?;
             }
         }
+        Shot::Notebook(n) => {
+            if let Some(id) = first.filter(|_| matches!(n, 1 | 3 | 4)) {
+                act(&mut cx, &|s, w, cx| s.show_page(id, w, cx))?;
+                draw(&mut cx)?;
+            }
+            act(&mut cx, &|s, w, cx| {
+                notebook::show(s, n, cx);
+                if n == 7
+                    && let Some(&note) = s.card_rects().first()
+                {
+                    s.set_travel(Duration::ZERO, cx);
+                    s.look_at(note, cx);
+                }
+                if n == 6 {
+                    s.set_run(
+                        Some(answer::RunView {
+                            id: 1,
+                            asked: "Find a printer".into(),
+                            now: answer::Now::Working("Checking paper sizes".into()),
+                            pages: vec![],
+                        }),
+                        w,
+                        cx,
+                    );
+                }
+            })?;
+            for _ in 0..8 {
+                wait(&cx, Duration::from_millis(80));
+                draw(&mut cx)?;
+            }
+        }
         Shot::Tasks(8) => {
             act(&mut cx, &|s, _, cx| s.set_today(TODAY.parse().unwrap(), cx))?;
         }
@@ -1803,7 +1904,7 @@ fn render(
             s.set_workflows(workflows(), cx);
             s.type_in_field("/", w, cx);
         })?,
-        Shot::Count(_) => {
+        Shot::Count(_) | Shot::Narrow | Shot::Drag | Shot::Swipe => {
             act(&mut cx, &|s, _, cx| s.show_everything(cx))?;
             for _ in 0..6 {
                 wait(&cx, Duration::from_millis(100));
@@ -1825,6 +1926,47 @@ fn render(
     for _ in 0..4 {
         wait(&cx, Duration::from_millis(60));
         draw(&mut cx)?;
+    }
+    if matches!(shot, Shot::Drag | Shot::Swipe) {
+        use zephium_ui::tokens::{size, space};
+        // The first page below the app tiles, space name and Today.
+        let position = point(
+            size::sidebar() / 2.,
+            size::sidebar_top() + size::control_l() + space::s12() + size::row() * 2.5,
+        );
+        let send = |cx: &mut HeadlessAppContext, event| -> anyhow::Result<()> {
+            cx.update_window(any, |_, w, cx| w.dispatch_event(event, cx))?;
+            frame(cx)
+        };
+        if shot == Shot::Drag {
+            send(
+                &mut cx,
+                PlatformInput::MouseDown(MouseDownEvent {
+                    position,
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+            )?;
+            send(
+                &mut cx,
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: position + point(space::s12(), size::row() * 3.),
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                }),
+            )?;
+        } else {
+            send(
+                &mut cx,
+                PlatformInput::Scroll(ScrollEvent {
+                    position,
+                    delta: ScrollDelta::Pixels(point(-size::sidebar() * 0.56, px(0.))),
+                    touch_phase: TouchPhase::Started,
+                    ..Default::default()
+                }),
+            )?;
+        }
     }
     anyhow::ensure!(!timing, "missing sample");
     if let Some((group, adjust)) = group {
@@ -1889,6 +2031,20 @@ fn settings(runtime: &tokio::runtime::Runtime, dir: &Path) -> anyhow::Result<()>
         temp.close()?;
         result?.ok_or_else(|| anyhow::anyhow!("no picture"))
     };
+    if let Ok(name) = std::env::var("SHOTS_NOTEBOOK_THEME") {
+        let (_, mut recipe) = THEMES
+            .into_iter()
+            .find(|(label, _)| *label == name)
+            .ok_or_else(|| anyhow::anyhow!("Unknown theme"))?;
+        recipe.text = Type::Large;
+        recipe.density = Density::Spacious;
+        for i in 0..8 {
+            let shot = Shot::Notebook(i);
+            draw(shot, None, Appearance::Dark, recipe)?
+                .save(dir.join(format!("{name}-{}.png", shot.name())))?;
+        }
+        return Ok(());
+    }
     for (name, recipe) in THEMES {
         let mode = if recipe.appearance == Light::Light {
             Appearance::Light

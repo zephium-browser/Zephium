@@ -258,7 +258,8 @@ impl MainThread {
                     out.push(PageEvent::Closed { id: page })
                 }
             }
-            NavigationBlocked { id, .. }
+            FocusBlocked { id, .. }
+            | NavigationBlocked { id, .. }
             | NativeNavigationRefused {
                 id,
                 embedded: false,
@@ -267,6 +268,7 @@ impl MainThread {
             | NavigationFailureReported { id, .. } => {
                 let (why, at) = match event {
                     NavigationFailureReported { reason, url, .. } => (Some(reason), url),
+                    FocusBlocked { url, .. } => (None, Some(url)),
                     NavigationBlocked { url, reason, .. } => {
                         (Some(NavigationFailureReason::Blocked(reason)), Some(url))
                     }
@@ -358,6 +360,7 @@ impl MainThread {
             | ViewCreationFailed { id }
             | NativeTabOpened { id, .. }
             | NewWindowRequested { id, .. }
+            | FocusBlocked { id, .. }
             | NavigationBlocked { id, .. }
             | NativeNavigationRefused { id, .. }
             | NavigationFailed { id, .. }

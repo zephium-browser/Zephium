@@ -747,6 +747,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if let Some(id) = done.and_then(|d| d.card) {
+            self.focus_note = Some(id);
             self.open_card(id, window, cx)
         }
     }

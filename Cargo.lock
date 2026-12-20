@@ -10401,6 +10401,7 @@ dependencies = [
  "zephium-agents",
  "zephium-control",
  "zephium-core",
+ "zephium-notes",
  "zephium-search",
  "zephium-store",
 ]
@@ -10462,6 +10463,7 @@ version = "2.0.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "base64 0.22.1",
  "embed-resource",
  "futures-util",
  "gpui-base",

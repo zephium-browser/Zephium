@@ -181,6 +181,20 @@ impl Canvas {
         cx.notify();
     }
 
+    /// Yield an already moving selection to a drop target outside the canvas.
+    /// Restore the scene so only the eventual drop can change the stored bounds.
+    pub fn take_drag(&mut self, cx: &mut Context<Self>) -> Option<Id> {
+        let gesture = self.gesture.as_ref()?;
+        if !gesture.moved || !matches!(gesture.kind, Kind::Move(_)) {
+            return None;
+        }
+        let id = self.selection.focus?;
+        self.cancel();
+        self.publish(cx);
+        cx.notify();
+        Some(id)
+    }
+
     pub(super) fn capture(&self, window: &mut Window, cx: &Context<Self>) {
         let weak = cx.weak_entity();
         window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {

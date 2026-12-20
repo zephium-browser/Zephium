@@ -1972,6 +1972,16 @@ pub fn downloads_in_progress(done: impl FnOnce(bool) + 'static) -> bool {
 }
 
 impl WebviewEngine {
+    pub fn set_profile_focus(
+        &self,
+        id: zephium_core::ids::ProfileId,
+        gate: Option<zephium_core::time::FocusGate>,
+    ) {
+        let _ = self.run(move || {
+            let _ = host::try_with(move |host| host.set_profile_focus(id, gate));
+        });
+    }
+
     /// A frame inside a WebView2 callback must retry before creating or moving
     /// a view. Its native stage and visual must both register synchronously.
     #[cfg(windows)]

@@ -13,6 +13,7 @@ mod home;
 mod migrate;
 mod records;
 pub use records::{ProductEdit, RecordRows, RecordTable};
+mod hours;
 mod planner;
 mod tasks;
 #[cfg(test)]
@@ -119,6 +120,32 @@ impl ProductStore {
         Self::upgrade(db, profile, root, Some(lock), existing)
     }
 
+    /// Large files only have a reference on the canvas. Check placement
+    /// before allowing a card edit to reach the file.
+    pub fn note_placed(&self, scope: Scope, id: ResourceId) -> std::result::Result<bool, Error> {
+        let workspace = scope.workspace.ok_or(Error::Missing)?;
+        self.db.query_row("SELECT EXISTS(SELECT 1 FROM cards c JOIN placements p ON c.id=p.card JOIN live_workspaces w ON w.id=p.workspace WHERE w.space_id=?1 AND p.workspace=?2 AND p.removed=0 AND c.kind ->> '$.Note'=?3)",params![scope.space.to_string(),workspace.to_string(),id.to_string()],|r|r.get(0)).map_err(error)
+    }
+
+    /// Visit one legacy resource at a time. Never materialize a library of bodies.
+    pub fn canvas_notes(
+        &self,
+        mut visit: impl FnMut(zephium_core::resources::ResourceRecord) -> std::result::Result<(), Error>,
+    ) -> std::result::Result<(), Error> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT id FROM user_resources WHERE kind='note' AND trashed=0")
+            .map_err(error)?;
+        let mut rows = stmt.query([]).map_err(error)?;
+        while let Some(row) = rows.next().map_err(error)? {
+            let id: String = row.get(0).map_err(error)?;
+            if let Some(record) = super::resources::get(&self.db, &id).map_err(error)? {
+                visit(record)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn private(root: &Path, profile: ProfileId) -> std::result::Result<Self, Error> {
         let mut db = Connection::open_in_memory().map_err(error)?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;")
@@ -146,7 +173,7 @@ impl ProductStore {
         let version = db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .map_err(error)?;
-        if version < 66 {
+        if version < 67 {
             let backup = existing
                 .then(|| migrate::verified_copy(&db, root, profile))
                 .transpose()
@@ -222,7 +249,7 @@ fn read(
             Query::Field => canvas::field(db).map(View::Field),
             Query::Workspace(id)=>canvas::workspace(db,id,None).map(View::Workspace),
             Query::Card(id)=>scope.workspace.ok_or(DbError::InvalidQuery).and_then(|w|canvas::card(db,w,id)).map(View::Card),
-            Query::Snapshot => canvas::snapshot(db, scope, today).map(View::Snapshot),
+            Query::Snapshot => canvas::snapshot(db, scope, today).map(Box::new).map(View::Snapshot),
             Query::FindWorkspaces(q) => canvas::find(db, &q).map(View::Workspaces),
             Query::Page(id) => db.query_row(
                 "SELECT url,title,zoom,scroll FROM pages WHERE id=?1",
@@ -277,6 +304,9 @@ fn read(
 }
 
 impl ProductEdit<'_> {
+    pub fn current_revision(&self) -> std::result::Result<Revision, Error> {
+        revision(self.tx, self.profile).map_err(error)
+    }
     pub fn read(
         &self,
         scope: Scope,
@@ -402,7 +432,13 @@ impl Edit<'_> {
         &mut self,
         draft: zephium_core::resources::ResourceDraft,
     ) -> Result<ResourceId> {
-        let id = ResourceId::generate();
+        self.resource_with_id(ResourceId::generate(), draft)
+    }
+    fn resource_with_id(
+        &mut self,
+        id: ResourceId,
+        draft: zephium_core::resources::ResourceDraft,
+    ) -> Result<ResourceId> {
         let write = super::resources::Write {
             log_created: false,
             id: id.to_string(),

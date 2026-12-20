@@ -6,7 +6,12 @@ use zephium_core::{
     work::environment::WorkEnvironmentSnapshot,
 };
 
+fn before_time(db: &Connection) {
+    db.execute_batch("DROP TABLE workspace_hours; DROP TABLE focus_sessions; DROP TABLE focus_options; PRAGMA user_version=66;").unwrap();
+    crate::migrations::verify_product(db).unwrap();
+}
 fn before_planner(db: &Connection) {
+    before_time(db);
     db.execute_batch("DROP TRIGGER planner_times; DROP VIEW task_times; DROP TABLE task_alerts; DROP TABLE task_undo; DROP INDEX planner_decisions; DROP INDEX planner_latest; DROP INDEX planner_today; DROP INDEX planner_upcoming; DROP INDEX planner_any; DROP INDEX planner_some; DROP INDEX planner_done; DROP INDEX planner_project;
  ALTER TABLE projects DROP COLUMN headings;
  ALTER TABLE user_resources DROP COLUMN task_run;
@@ -45,7 +50,7 @@ fn snapshot(store: &ProductStore, s: Scope, today: Date) -> Snapshot {
     let View::Snapshot(view) = store.read(s, today, Query::Snapshot).unwrap() else {
         panic!()
     };
-    view
+    *view
 }
 
 fn apply(store: &mut ProductStore, s: Scope, d: Date, intent: Intent) -> Operation {
@@ -1684,6 +1689,27 @@ fn an_agent_names_its_workspace_once_and_never_after_an_address_or_over_a_person
 }
 
 #[test]
+fn different_searches_change_only_the_content_hint() {
+    let (_dir, mut store, mut s) = setup();
+    s.workspace = apply(&mut store, s, day(), Intent::CreateWorkspace(String::new())).workspace;
+    let workspace = |store: &ProductStore| snapshot(store, s, day()).canvas.unwrap().workspace;
+    search(&mut store, s, "Apple");
+    assert_eq!(workspace(&store).hint.as_deref(), Some("Apple"));
+    search(&mut store, s, "Lunar eclipse");
+    assert!(workspace(&store).hint.unwrap().starts_with("Searches · "));
+    apply(
+        &mut store,
+        s,
+        day(),
+        Intent::RenameWorkspace("Apple".into()),
+    );
+    search(&mut store, s, "Maps");
+    let named = workspace(&store);
+    assert_eq!(named.name, "Apple");
+    assert!(named.hint.is_none());
+}
+
+#[test]
 fn outline_and_name_follow_kept_content_not_geometry_searches_or_agent_pages() {
     let (dir, mut store, mut s) = setup();
     s.workspace = apply(&mut store, s, day(), Intent::CreateWorkspace(String::new())).workspace;
@@ -2065,4 +2091,90 @@ fn untimed_task_pin_and_promoted_step_follow_the_original() {
             .state,
         TaskState::Done
     );
+}
+
+#[test]
+fn from_66_notes_keep_their_identity_and_hours_follow_the_workspace() {
+    use zephium_core::time::*;
+    let (dir, mut store, s) = setup();
+    let base = revision(&store.db, s.profile).unwrap();
+    let op = store
+        .edit(
+            s,
+            base,
+            day(),
+            42,
+            CanvasEdit::Note {
+                note: None,
+                text: "# One\n\n二".into(),
+            },
+        )
+        .unwrap();
+    before_time(&store.db);
+    drop(store);
+    let mut store = ProductStore::open(dir.path(), s.profile, None).unwrap();
+    let mut count = 0;
+    store
+        .canvas_notes(|r| {
+            assert!(op
+                .changes
+                .contains(&Change::Resource(ResourceId::parse(&r.id).unwrap())));
+            let zephium_core::resources::ResourceContent::Note { document } = r.draft.content
+            else {
+                panic!()
+            };
+            assert_eq!(document.plain_text(), "# One\n\n二");
+            count += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(count, 1);
+    let hour = HourTally {
+        hour: 3,
+        place: Place::Site("test.example".into()),
+        tally: Tally {
+            spent_ms: 5000,
+            opens: 1,
+        },
+    };
+    let q = TimeQuery {
+        from_hour: 0,
+        bucket_hours: 1,
+        buckets: 24,
+        site: None,
+    };
+    let w = s.workspace.unwrap();
+    store
+        .spend(w, std::slice::from_ref(&hour), 4 * HOUR_MS)
+        .unwrap();
+    let task = ResourceId::generate();
+    let round = Round {
+        started: HOUR_MS,
+        ended: HOUR_MS + 1500000,
+        workspace: Some(w),
+        task: Some(task),
+    };
+    store.finish_round(round.clone()).unwrap();
+    store.finish_round(round).unwrap();
+    let report = store.overview(q.clone(), Some(3), 4 * HOUR_MS).unwrap();
+    assert_eq!(report.focused_today, 1500000);
+    assert_eq!(
+        store
+            .db
+            .query_row(
+                "SELECT workspace,task FROM focus_sessions WHERE started_ms=?1",
+                [HOUR_MS],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            )
+            .unwrap(),
+        (w.to_string(), task.to_string())
+    );
+    assert_eq!(report.workspaces[0].1, report.report.sites[0].spent_ms);
+    assert!(store
+        .overview(q, Some(4), 4 * HOUR_MS)
+        .unwrap()
+        .workspaces
+        .is_empty());
+    let mut private = ProductStore::private(dir.path(), s.profile).unwrap();
+    assert!(private.spend(w, &[hour], 4 * HOUR_MS).is_err());
 }

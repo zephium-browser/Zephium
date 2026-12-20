@@ -25,6 +25,7 @@ pub(super) struct LaidArm {
     /// Which of the branch's entries are shown.
     pub slots: Vec<usize>,
     pub hidden: usize,
+    pub video_pictures: bool,
     pub open: bool,
 }
 
@@ -33,11 +34,24 @@ struct Glide {
     from: HashMap<u64, Rect>,
 }
 
+// Persistence keys identify saved pages. Interaction identities distinguish
+// their occurrences, including the same address in several roles.
+#[derive(Hash, Eq, PartialEq)]
+enum Target {
+    Subject(Option<url::Url>),
+    Part(bool, url::Url),
+    Entry(Topic, String, Option<url::Url>),
+    More(Topic),
+    Earlier,
+    Past(usize),
+}
+
 #[derive(Default)]
 pub(super) struct Laid {
     /// Around the subject, whose top left corner is the origin.
     pub map: Arc<SearchMap>,
-    pub spots: Arc<[Spot]>,
+    pub spots: Arc<[(Spot, u64)]>,
+    names: HashMap<(Target, usize), u64>,
     pub arms: Vec<LaidArm>,
     glide: Option<Glide>,
 }
@@ -66,7 +80,7 @@ fn height(topic: Topic, first: bool, bare: bool, e: &Entry, width: f32, cx: &App
         Topic::Views if first && bare => {
             View::told(&e.title, e.text.as_deref().unwrap_or(""), width, cx)
         }
-        Topic::Views if bare => View::bare(e.text.is_some()),
+        Topic::Views if bare => View::bare(&e.title, e.text.is_some(), width, cx),
         Topic::Views => {
             let kind = if first { ViewKind::Lead } else { ViewKind::Row };
             View::height(kind, &e.title, width, cx)
@@ -83,7 +97,7 @@ fn height(topic: Topic, first: bool, bare: bool, e: &Entry, width: f32, cx: &App
         Topic::Videos | Topic::People | Topic::Companies | Topic::Related | Topic::Other
             if bare =>
         {
-            View::bare(e.text.is_some())
+            View::bare(&e.title, e.text.is_some(), width, cx)
         }
         Topic::Videos
         | Topic::People
@@ -347,6 +361,8 @@ impl SearchLayer {
                 .branches
                 .iter()
                 .any(|b| !b.topic.far() && !matches!(b.topic, Topic::Pictures | Topic::Other));
+        let viewport = self.canvas.read(cx).viewport().size;
+        let roomy = viewport.y > search::SUBJECT * 2.;
         for branch in &now.story.branches {
             let topic = branch.topic;
             let sold = matches!(topic, Topic::Products | Topic::Picks | Topic::Shops);
@@ -383,10 +399,14 @@ impl SearchLayer {
             let open = now.unfolded.contains(&topic);
             let first = match (mode, topic) {
                 (Mode::Pictures, Topic::Pictures) => 18,
+                (_, Topic::Videos) if roomy => topic.first() + 1,
+                (_, Topic::Views) if roomy && now.story.branches.len() <= 2 => topic.first() + 1,
                 _ => topic.first(),
             };
             // One more takes the room of the line that would hide it.
-            let shown = if open || there.len() <= first + 1 {
+            let shown = if topic == Topic::Other && !open {
+                0
+            } else if open || there.len() <= first + 1 {
                 there.len()
             } else {
                 first
@@ -394,10 +414,20 @@ impl SearchLayer {
             let hidden = there.len() - shown;
             let slots: Vec<usize> = there.into_iter().take(shown).collect();
             let entries = slots.iter().map(|i| &branch.entries[*i]);
+            let video_pictures = topic == Topic::Videos
+                && entries.clone().all(|e| {
+                    self.reads.picture(key(&e.id)).is_some() && self.entry_seen(e) != Seen::None
+                });
             let mut body = match topic {
                 Topic::Pictures => Body::Mosaic {
                     ratios: entries.map(|e| self.ratio(e)).collect(),
-                    wish: if grid { ROWS[2] } else { ROWS[0] },
+                    wish: if grid {
+                        ROWS[2]
+                    } else if roomy {
+                        ROWS[1]
+                    } else {
+                        ROWS[0]
+                    },
                 },
                 Topic::Products => Body::Tiles {
                     across: match slots.len() {
@@ -421,7 +451,11 @@ impl SearchLayer {
                     entries
                         .enumerate()
                         .map(|(i, e)| {
-                            let bare = self.entry_seen(e) == Seen::None;
+                            let bare = if topic == Topic::Videos {
+                                !video_pictures
+                            } else {
+                                self.entry_seen(e) == Seen::None
+                            };
                             height(topic, i == 0, bare, e, column, cx)
                         })
                         .collect(),
@@ -438,10 +472,12 @@ impl SearchLayer {
                 }
             }
             let mut arm = Arm {
-                far: topic.far() || mode == Mode::Shopping && topic == Topic::Views,
+                far: topic.far()
+                    || topic == Topic::Other && ends[1] < ends[0]
+                    || mode == Mode::Shopping && topic == Topic::Views,
                 wide: grid,
                 body,
-                more: hidden > 0 || open && slots.len() > first + 1,
+                more: hidden > 0 || open && (topic == Topic::Other || slots.len() > first + 1),
             };
             let tall = search::arm_height(&arm);
             if grid {
@@ -465,6 +501,7 @@ impl SearchLayer {
                 topic,
                 slots,
                 hidden,
+                video_pictures,
                 open,
             });
         }
@@ -521,12 +558,13 @@ impl SearchLayer {
             return;
         };
         let changed = self.laid.map.bounds() != map.bounds() || self.laid.map.past != map.past;
-        self.laid.spots = Self::map_spots(&map).into();
+
         self.laid.map = map;
         if changed {
             cx.emit(LaidOut);
         }
         self.laid.arms = arms;
+        self.name_spots();
         self.laid.glide = None;
         let after = self.here();
         let moves = after
@@ -551,7 +589,50 @@ impl SearchLayer {
 
     pub(super) fn spots(&self) -> impl Iterator<Item = Spot> + use<> {
         let spots = self.laid.spots.clone();
-        (0..spots.len()).map(move |i| spots[i])
+        (0..spots.len()).map(move |i| spots[i].0)
+    }
+
+    fn target(&self, spot: Spot) -> Option<Target> {
+        let about = &self.now.as_ref()?.story.about;
+        Some(match spot {
+            Spot::Subject => Target::Subject(about.url.clone()),
+            Spot::Part(i) => Target::Part(i >= about.parts.len(), self.parts().nth(i)?.url.clone()),
+            Spot::Cell(a, i) => {
+                let entry = self.entry(a, i)?;
+                Target::Entry(self.laid.arms[a].topic, entry.id.clone(), entry.url.clone())
+            }
+            Spot::More(a) => Target::More(self.laid.arms.get(a)?.topic),
+            Spot::Past(i) => {
+                let shown = self.past_shown();
+                if self.trail.len() > shown + 1 && i == shown {
+                    Target::Earlier
+                } else {
+                    Target::Past(if i > shown { i - 1 } else { i })
+                }
+            }
+        })
+    }
+
+    fn name_spots(&mut self) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let mut previous = std::mem::take(&mut self.laid.names);
+        let mut spots = Vec::new();
+        for spot in Self::map_spots(&self.laid.map) {
+            let Some(target) = self.target(spot) else {
+                continue;
+            };
+            let mut occurrence = (target, 0);
+            while self.laid.names.contains_key(&occurrence) {
+                occurrence.1 += 1;
+            }
+            let id = previous
+                .remove(&occurrence)
+                .unwrap_or_else(|| NEXT.fetch_add(1, Ordering::Relaxed));
+            self.laid.names.insert(occurrence, id);
+            spots.push((spot, id));
+        }
+        self.laid.spots = spots.into();
     }
 
     fn map_spots(map: &SearchMap) -> Vec<Spot> {
@@ -588,7 +669,13 @@ impl SearchLayer {
 
     /// Where something is now, around the subject.
     pub(super) fn rect(&self, spot: Spot) -> Option<Rect> {
-        let to = self.laid.map.rect(spot)?;
+        let mut to = self.laid.map.rect(spot)?;
+        if let Spot::More(a) = spot
+            && self.laid.arms.get(a)?.slots.is_empty()
+        {
+            // A collapsed branch has one control in place of its heading.
+            to.origin.y = self.laid.map.arms[a].head.center().y - to.size.y / 2.;
+        }
         Some(self.gliding(self.spot_key(spot)?, to))
     }
 
@@ -672,7 +759,8 @@ impl SearchLayer {
         } else {
             search::PAST_REACH
         };
-        Some(self.world(Rect::new(0., -24. - over, width, 700. + over)))
+        let height = map.bounds().end().y;
+        Some(self.world(Rect::new(0., -24. - over, width, height + 24. + over)))
     }
 
     /// Takes every earlier search from where it stood to where it stands now,

@@ -109,6 +109,8 @@ pub mod actions {
             TalkPage,
             ReadPage,
             CatchTask,
+            ClipNote,
+            ClipPicture,
             SideBySide,
             CopyLink,
             SavePage,
@@ -267,6 +269,8 @@ fn refresh_menus(cx: &mut gpui::App) {
             MenuItem::action("Ask About This Page", TalkPage),
             MenuItem::action("Reader", ReadPage),
             MenuItem::action("Capture Task", CatchTask),
+            MenuItem::action("Save Passage to Notes", ClipNote),
+            MenuItem::action("Save Page Picture to Notes", ClipPicture),
             MenuItem::action("Side by Side", SideBySide),
             MenuItem::action("View Source", PageSource),
             MenuItem::separator(),
@@ -372,6 +376,8 @@ pub struct Shell {
     field: FieldState,
     island: island::IslandState,
     side: SideState,
+    window_layer: Entity<view::WindowLayer>,
+    page_overlays: Vec<gpui::Bounds<gpui::Pixels>>,
     sidebar: Spring,
     dock: Spring,
     menu: Option<menu::Pointed>,
@@ -478,6 +484,7 @@ impl Shell {
         subs.push(
             cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                 let active = window.is_window_active();
+                this.account_time(window);
                 zephium_ui::theme::set_caret_live(active, cx);
                 #[cfg(windows)]
                 if active {
@@ -493,6 +500,13 @@ impl Shell {
                 cx.notify();
             }),
         );
+        cx.on_release(|s, _| {
+            if !s.store.link.private {
+                s.keep_unsent_note();
+                let _ = s.store.link.attend(false, None);
+            }
+        })
+        .detach();
         zephium_ui::theme::set_caret_live(window.is_window_active(), cx);
         let search = {
             let canvas = canvas.clone();
@@ -605,7 +619,9 @@ impl Shell {
             cx.new(|cx| day::DayLayer::new(shell, canvas, cx))
         };
         let field = FieldState::new(window, cx, &mut subs);
-        let side = SideState::new(cx.focus_handle());
+        let owner = cx.weak_entity();
+        let window_layer = cx.new(|_| view::WindowLayer(owner));
+        let side = SideState::new(cx, settings.value(Preference::SidebarRows));
         let empty = store.state.canvas.cards.is_empty();
         let mut shell = Self {
             connected: Default::default(),
@@ -634,6 +650,8 @@ impl Shell {
             dock: Spring::new(if empty { 0. } else { 1. }),
             menu: None,
             narrow: false,
+            window_layer,
+            page_overlays: Vec::new(),
             side_aside: false,
             followed: None,
             cleared: gpui::px(0.),
@@ -812,7 +830,11 @@ impl Shell {
         let first = self.search.read(cx).first_view()?;
         let area = self.area();
         let free = area.free;
-        let z = (free.size.x / first.size.x).clamp(0.6, 1.);
+        // Fill spare height without cutting off either column. Long maps
+        // continue below the fold instead of shrinking the type indefinitely.
+        let width = free.size.x / first.size.x;
+        let height = free.size.y / first.size.y;
+        let z = width.min(height.max(width * 0.9)).clamp(0.6, 1.);
         let left = free.origin.x + (free.size.x - first.size.x * z) / 2.;
         let from = area.view.center() - Point::new(left, free.origin.y);
         Some(Camera::new(first.origin + from.scaled(1. / z), z))
@@ -1159,7 +1181,7 @@ impl Shell {
         let Some(card) = self.card(id).cloned() else {
             return;
         };
-        self.focus_note = None;
+        let new_note = self.focus_note.take() == Some(id);
         self.save_camera(cx);
         self.touch(id);
         if matches!(
@@ -1173,6 +1195,15 @@ impl Shell {
         }
         match card.kind {
             CardKind::Task(task) => self.open_pin(task, window, cx),
+            CardKind::Note(note) if !new_note && !self.store.link.private => {
+                let view = self.area().view;
+                let start = self
+                    .canvas
+                    .read(cx)
+                    .camera()
+                    .project(card.bounds.rect(), view);
+                self.open_notebook(note, start, window, cx);
+            }
             CardKind::Note(_) => {
                 self.go_to(id, cx);
                 if let Some(note) = self.notes.get(&id).map(|v| v.0.clone()) {
@@ -1673,7 +1704,7 @@ impl Shell {
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if cx.stop_active_drag(window) {
+        if self.cancel_side_drag(cx) || cx.stop_active_drag(window) {
             cx.notify();
             return;
         }
@@ -1685,6 +1716,10 @@ impl Shell {
         }
         if let Some((id, _)) = self.outside.front() {
             self.answer_outside(*id, false, cx);
+            return;
+        }
+        if std::mem::take(&mut self.island.focus_open) {
+            cx.notify();
             return;
         }
         if self.places.open.is_some() {
@@ -1757,6 +1792,7 @@ impl Shell {
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.side.floating = false;
         self.leave_screen(cx);
         if self.side_aside {
             self.side_aside = false;
@@ -1765,8 +1801,13 @@ impl Shell {
             return;
         }
         let mode = if self.sidebar.target() < 0.5 {
-            "default"
+            if self.side.was_narrow {
+                "compact"
+            } else {
+                "default"
+            }
         } else {
+            self.side.was_narrow = self.narrow_side();
             "hidden"
         };
         self.enqueue(m::Ask::Set(SettingChange::Set(
@@ -2021,7 +2062,16 @@ fn group_name(cards: &[&m::Card], board: &Board) -> String {
 }
 
 fn note_title(text: &str) -> String {
-    text.lines()
+    if text.starts_with("![")
+        && text
+            .lines()
+            .next()
+            .is_some_and(|s| s.contains("](data:image/"))
+    {
+        return "Picture".into();
+    }
+    text.trim_start_matches("# ")
+        .lines()
         .map(str::trim)
         .find(|l| !l.is_empty())
         .unwrap_or("")

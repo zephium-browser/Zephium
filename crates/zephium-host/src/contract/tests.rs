@@ -1024,6 +1024,11 @@ async fn private_pages_and_typing_never_reach_disk_or_the_regular_window() {
     let profile = regular.private(dir).await.unwrap();
     let (mut link, writer) = Window::connect(&profile).await.unwrap();
     let card = done(&mut link, page()).await.card.unwrap();
+    assert!(link.attend(true, Some(card)).is_err());
+    assert!(link
+        .clock(zephium_product::Clock::Options(Default::default()))
+        .await
+        .is_err());
     let place = FieldPlace {
         workspace: link.current().canvas.workspace.id,
         page: Some(card),
@@ -1453,9 +1458,25 @@ async fn app_and_workspace_edits_are_separate_and_each_conversion_undoes_in_one_
 }
 
 #[tokio::test]
+async fn non_adjacent_rows_drop_in_order_and_undo_as_one() {
+    let (_temp, profile, mut link, writer) = open().await;
+    let (a, _) = note(&mut link, "Map").await;
+    let (b, _) = note(&mut link, "Trail").await;
+    let (c, _) = note(&mut link, "Route").await;
+    let (d, _) = note(&mut link, "Stops").await;
+    done(&mut link, Ask::ReorderRows(vec![a, c], Some(d))).await;
+    assert_eq!(link.current().canvas.outline.as_ref(), [b, d, a, c]);
+    done(&mut link, Ask::Undo).await;
+    assert_eq!(link.current().canvas.outline.as_ref(), [a, b, c, d]);
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
 async fn moving_a_row_to_another_space_and_undoing_preserves_the_original_order() {
     let (_temp, profile, mut link, writer) = open().await;
     let other = link.current().places.space;
+    let destination = link.current().canvas.scope.workspace.unwrap();
     done(&mut link, Ask::NewSpace("Sketches".into())).await;
     let (a, _) = note(&mut link, "Map").await;
     let (b, _) = note(&mut link, "Trail").await;
@@ -1470,6 +1491,13 @@ async fn moving_a_row_to_another_space_and_undoing_preserves_the_original_order(
     .await;
     assert_eq!(link.current().canvas.outline.as_ref(), [a, c, b]);
     let scope = link.current().canvas.scope;
+    let shown = link.sidebar_rows(other).await.unwrap();
+    assert!(shown.drop_into(vec![c], scope.workspace.unwrap()).is_none());
+    done(&mut link, shown.drop_into(vec![c], destination).unwrap()).await;
+    assert_eq!(link.current().canvas.scope, scope);
+    assert_eq!(link.current().canvas.outline.as_ref(), [a, b]);
+    done(&mut link, Ask::Undo).await;
+    assert_eq!(link.current().canvas.outline.as_ref(), [a, c, b]);
     done(
         &mut link,
         Ask::Edit(Intent::Move {
@@ -1653,6 +1681,115 @@ async fn returning_a_live_task_card_leaves_the_task_and_its_state() {
     assert!(
         matches!(link.read(Query::TaskDetail(id)).await.unwrap(),View::Task(t) if t.state==TaskState::Done)
     );
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
+async fn stale_library_edit_cannot_erase_a_canvas_change() {
+    use zephium_core::notes::{NoteCall as Call, NoteResponse as Reply};
+    use zephium_product::Book;
+    let (temp, profile, mut link, writer) = open().await;
+    let (card, n) = note(&mut link, "# Café\n\n- [ ] Print").await;
+    let id = n.to_string();
+    let Reply::Record { record } = link
+        .book(Book::Call(Call::Get { id: id.clone() }))
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(record.markdown, "# Café\n\n- [ ] Print");
+    done(&mut link, change(n, "a canvas edit")).await;
+    let write = |base_revision| {
+        Book::Call(Call::Write {
+            request_id: ResourceId::generate().to_string(),
+            id: id.clone(),
+            base_revision,
+            markdown: "the merged note".into(),
+            settle: true,
+        })
+    };
+    let Reply::Conflict { current } = link.book(write(record.summary.revision)).await.unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(current.markdown, "a canvas edit");
+    assert!(matches!(
+        link.book(write(current.summary.revision)).await.unwrap(),
+        Reply::Applied { .. }
+    ));
+    assert_eq!(text(&link, card).await.as_ref(), "the merged note");
+    assert!(writer.finish().await);
+    drop(link);
+    assert!(profile.close().await);
+    let (profile, link, writer) = reopen(&temp).await;
+    assert_eq!(text(&link, card).await.as_ref(), "the merged note");
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
+async fn closing_the_library_after_typing_keeps_the_queued_draft_and_its_placement() {
+    use zephium_core::notes::{NoteCall as Call, NoteResponse as Reply};
+    use zephium_product::Book;
+    let (temp, profile, link, writer) = open().await;
+    let Reply::Applied { summary, .. } = link
+        .book(Book::Call(Call::Create {
+            request_id: ResourceId::generate().to_string(),
+            markdown: String::new(),
+        }))
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    let id = ResourceId::parse(&summary.id).unwrap();
+    let document = format!("# 紙\n\n{}", "Blanc de Chine\n".repeat(9997));
+    let draft = document.clone();
+    // Closing a panel drops its UI continuation, not a save already given to the writer.
+    drop(link.book(Book::Draft(Box::new(move || Call::Write {
+        request_id: ResourceId::generate().to_string(),
+        id: summary.id,
+        base_revision: summary.revision,
+        markdown: draft,
+        settle: true,
+    }))));
+    let Reply::Applied { summary, .. } = link
+        .book(Book::File(id.to_string(), "Atelier".into()))
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(summary.path.starts_with("Atelier/"));
+    let path = temp
+        .path()
+        .join("notes")
+        .join(profile.id().to_string())
+        .join("Notes")
+        .join(&summary.path);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), document);
+    let Reply::Record { record } = link.book(Book::Place(id)).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(record.markdown, document);
+    assert!(writer.finish().await);
+    drop(link);
+    assert!(profile.close().await);
+    let (profile, mut link, writer) = reopen(&temp).await;
+    let card = link
+        .current()
+        .canvas
+        .cards
+        .iter()
+        .find(|c| c.kind == CardKind::Note(id))
+        .unwrap();
+    let card = card.id;
+    assert_eq!(text(&link, card).await.as_ref(), document);
+    let revised = format!("{document}Final");
+    done(&mut link, change(id, &revised)).await;
+    assert_eq!(text(&link, card).await.as_ref(), revised);
     assert!(writer.finish().await);
     assert!(profile.close().await);
 }

@@ -190,7 +190,7 @@ impl Shell {
 
     /// How wide the canvas is, which the first page fills.
     pub(in crate::shell) fn first_width(&self, wide: Pixels) -> Pixels {
-        if (self.tasks_beside() || self.front.talk.is_some())
+        if (self.panel_beside() || self.front.talk.is_some())
             && matches!(self.place, Place::Open(_))
             && self.front.sides.card.is_none()
             && wide >= Self::task_width() + size::find()

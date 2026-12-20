@@ -966,11 +966,12 @@ impl EngineHost {
         let top_refused = navigation_refused.clone();
         let focus_shuts = {
             let gate = self.focus_gate.clone();
+            let focus_profile = partition.profile();
             let permit = event_permit.clone();
             let sink = self.sink.clone();
             let item = id.clone();
             move |target: &str| {
-                let shut = super::focus::focus_shuts(&gate, target);
+                let shut = super::focus::focus_shuts(&gate, focus_profile, target);
                 if shut {
                     permit.emit(
                         &sink,

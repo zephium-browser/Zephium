@@ -53,6 +53,19 @@ impl zephium_search::ResultsSource for Saved {
 
 pub fn recorded(mode: Mode, words: &str, file: &PathBuf) -> anyhow::Result<Recorded> {
     let bytes = std::fs::read(file)?;
+    #[cfg(feature = "check-app")]
+    if file.extension().is_some_and(|ext| ext == "json") {
+        anyhow::ensure!(
+            std::env::var_os("SHOTS_READ").is_none(),
+            "saved pages are offline"
+        );
+        let (_, subject) = zephium_search::capture::replay_subject(&bytes, words)?;
+        return Ok(Recorded {
+            mode,
+            words: words.into(),
+            found: Ok(Arc::new(subject)),
+        });
+    }
     let mut request = Request::new(words, kept(mode));
     if mode == Mode::Pictures {
         request.parts = vec![Kind::Image];

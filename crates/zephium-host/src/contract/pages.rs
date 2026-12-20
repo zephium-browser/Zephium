@@ -1083,7 +1083,53 @@ impl Window {
         }
         main.publish();
     }
-    /// A selection is note text only, and only from the displayed document.
+    /// Only the displayed document may supply a picture for a note.
+    pub fn note_picture(
+        &self,
+        main: &MainThread,
+        id: CardId,
+    ) -> Option<tokio::sync::oneshot::Receiver<Option<String>>> {
+        if self.private
+            || !self.owns(main, id)
+            || self.issued.canvas.bindings.anonymous.contains(&id)
+        {
+            return None;
+        }
+        let page = main.resident(id)?;
+        let navigation = page.presented?;
+        if !page.shown || self.issued.pages.cards.get(&id)?.navigation != Some(navigation) {
+            return None;
+        }
+        let (send, recv) = tokio::sync::oneshot::channel();
+        main.engine.capture_tab_preview(
+            TabPreviewTarget {
+                scroll_y: 0,
+                window: page.stage,
+                id: page.item,
+                url: page.url.clone(),
+                navigation: Some(navigation),
+                timing: TabPreviewTiming::BeforeLayout,
+            },
+            Box::new(move |bytes| {
+                use base64::Engine as _;
+                let data = bytes.filter(|v| v.len() <= 512 * 1024).and_then(|v| {
+                    let kind = match image::guess_format(&v).ok()? {
+                        image::ImageFormat::Png => "png",
+                        image::ImageFormat::Jpeg => "jpeg",
+                        image::ImageFormat::WebP => "webp",
+                        _ => return None,
+                    };
+                    Some(format!(
+                        "![Page picture](data:image/{kind};base64,{})",
+                        base64::engine::general_purpose::STANDARD.encode(v)
+                    ))
+                });
+                let _ = send.send(data);
+            }),
+        );
+        Some(recv)
+    }
+
     pub fn task_selection(
         &self,
         main: &MainThread,

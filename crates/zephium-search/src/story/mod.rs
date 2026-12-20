@@ -87,7 +87,7 @@ impl Topic {
             Self::News => "News",
             Self::Filings => "Filings",
             Self::Related => "Related",
-            Self::Other => "Also found",
+            Self::Other => "Other meanings",
         }
     }
     /// How many are worth showing before "More".
@@ -136,6 +136,8 @@ impl Topic {
 #[derive(Clone, Default)]
 pub struct About {
     pub official: bool,
+    /// A named model with corroborating offers.
+    pub model: bool,
     pub kind: Option<&'static str>,
     /// The result it was taken from, when there is one.
     pub id: Option<String>,
@@ -327,6 +329,19 @@ impl Story {
         let mut sorted = sort::Sorted::new(subject, if engine { &empty } else { details });
         let mut about = about::about(&mut sorted);
         let mut branches = sorted.branches(&about);
+        if about.model {
+            if let Some(reading) = branches.iter_mut().find(|b| b.topic == Topic::Views) {
+                reading
+                    .entries
+                    .sort_by_key(|e| !words::names(&e.title, &sorted.query));
+            }
+            branches.sort_by_key(|b| match b.topic {
+                Topic::Shops => 0,
+                Topic::Views => 1,
+                Topic::Videos => 2,
+                _ => 3,
+            });
+        }
         let mut wants = sorted.wants(&about, &branches);
         if engine {
             let used: HashSet<_> = details.0.keys().chain(pending).collect();
@@ -356,6 +371,7 @@ impl Story {
             taken: sorted.taken,
         };
         story.choose();
+        story.model_prices();
         if engine {
             for (url, detail) in &details.0 {
                 story.fill_page(url, detail.as_ref());
@@ -397,10 +413,22 @@ impl Story {
             return;
         }
         let about = &mut self.about;
+        let detail = detail.filter(|d| {
+            d.url
+                .as_ref()
+                .is_none_or(|actual| crate::matches_site(actual, url))
+        });
         if about.url.as_ref() == Some(url) {
             about.waiting = false;
             if let Some(d) = detail {
                 about.add_links(d);
+                if about.official && about.text.is_none() {
+                    about.text = d
+                        .text
+                        .as_deref()
+                        .or(d.lead.as_deref())
+                        .map(|s| words::brief(s, 120));
+                }
                 if d.site.is_some() {
                     about.source = words::source(url, d.site.as_deref());
                 }
@@ -450,6 +478,85 @@ impl Story {
                     .and_then(words::when)
                     .or(entry.when.take());
             }
+        }
+        self.model_prices();
+    }
+
+    fn model_prices(&mut self) {
+        if !self.about.model {
+            return;
+        }
+        let Some(shops) = self.branches.iter().find(|b| b.topic == Topic::Shops) else {
+            return;
+        };
+        let query = words::tokens(&self.about.name);
+        let matching: Vec<_> = shops
+            .entries
+            .iter()
+            .filter(|e| words::names(&e.title, &query))
+            .filter_map(|e| Some((e, e.source.as_deref().or_else(|| e.url.as_ref()?.domain())?)))
+            .collect();
+        if self.about.pictures.is_empty() {
+            self.about.pictures.extend(
+                matching
+                    .iter()
+                    .find_map(|(e, _)| e.pictures.first().cloned()),
+            );
+        }
+        let rating = matching.iter().find_map(|(e, shop)| {
+            let (n, _) = e.rating?;
+            Some(format!("{}.{} of 5 · {shop}", n / 10, n % 10))
+        });
+        let mut offers: Vec<_> = matching
+            .iter()
+            .filter_map(|&(entry, shop)| {
+                let cost = entry.price.as_ref()?;
+                let number = cost.amount.parse::<f64>().ok()?;
+                (number.is_finite() && number > 0.).then_some((number, cost, shop))
+            })
+            .collect();
+        self.about.facts.retain(|(name, _)| {
+            !matches!(
+                name.as_str(),
+                "Price" | "Sold by" | "From" | "Sold at" | "Rated"
+            )
+        });
+        if let Some(&(_, first, _)) = offers.first() {
+            // Compare only prices in the leading offer's currency.
+            offers.retain(|(_, cost, _)| cost.currency == first.currency);
+            offers.sort_by(|a, b| a.0.total_cmp(&b.0));
+            if let (Some(&(low, a, seller)), Some(&(high, b, last))) =
+                (offers.first(), offers.last())
+            {
+                let (range, shops) = if high > low {
+                    (
+                        format!("{} – {}", price(a), price(b)),
+                        format!("{seller}, {last}"),
+                    )
+                } else {
+                    (price(a), seller.to_owned())
+                };
+                self.about.facts.push(("Price".into(), range));
+                self.about.facts.push(("Sold by".into(), shops));
+            }
+        } else if !matching.is_empty() {
+            let sellers = matching
+                .iter()
+                .map(|(_, seller)| *seller)
+                .take(3)
+                .collect::<Vec<_>>();
+            self.about
+                .facts
+                .push(("Sold by".into(), sellers.join(", ")));
+        }
+        if let Some(value) = rating
+            && !self
+                .about
+                .end
+                .as_deref()
+                .is_some_and(|s| s.contains(" of 5"))
+        {
+            self.about.facts.push(("Rated".into(), value));
         }
     }
 

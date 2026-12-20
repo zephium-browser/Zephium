@@ -10,7 +10,15 @@ fn workspace_row(r: &Row<'_>) -> Result<Workspace> {
             Ok(home::hint(kind, &title).into())
         })
         .transpose()?;
+    let site = r
+        .get::<_, Option<String>>(9)?
+        .and_then(|v| url::Url::parse(&v).ok())
+        .and_then(|url| {
+            url.host_str()
+                .map(|name| name.strip_prefix("www.").unwrap_or(name).to_owned())
+        });
     Ok(Workspace {
+        site,
         hint,
         id: parse(r.get(0)?)?,
         space: parse(r.get(1)?)?,
@@ -26,10 +34,21 @@ fn workspaces() -> String {
     format!(
         "SELECT w.id,w.space_id,w.name,w.day,w.camera,nullif(w.opened_ms,0),w.seen,w.changed,
         CASE WHEN w.day IS NULL AND w.name='' THEN (
-            SELECT json_array(json(c.kind),c.title) FROM placements p JOIN cards c ON c.id=p.card
+            SELECT json_array(json(c.kind),
+                CASE WHEN c.kind ->> '$.Search' IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM placements other JOIN cards result ON result.id=other.card
+                    WHERE other.workspace=w.id AND other.removed=0
+                      AND result.kind ->> '$.Search' IS NOT NULL
+                      AND trim(result.title)<>trim(c.title) COLLATE NOCASE
+                ) THEN 'Searches · ' || date(w.created_ms / 1000, 'unixepoch', 'localtime')
+                ELSE c.title END)
+            FROM placements p JOIN cards c ON c.id=p.card
             WHERE p.workspace=w.id AND p.removed=0
             ORDER BY ({}) DESC,p.ordinal,c.id LIMIT 1
-        ) END FROM live_workspaces w",
+        ) END, (SELECT u.url FROM placements p JOIN cards c ON c.id=p.card
+           JOIN pages u ON u.id=c.kind ->> '$.Page'
+           WHERE p.workspace=w.id AND p.removed=0 AND p.kept=1 AND u.anonymous=0
+           ORDER BY p.ordinal,c.id LIMIT 1) FROM live_workspaces w",
         home::KEPT
     )
 }
@@ -341,6 +360,15 @@ impl Edit<'_> {
     }
 
     pub(super) fn open(&mut self, content: Open, origin: Origin) -> Result<()> {
+        self.open_sized(content, origin, 220)
+    }
+
+    pub(super) fn open_sized(
+        &mut self,
+        content: Open,
+        origin: Origin,
+        note_height: u16,
+    ) -> Result<()> {
         let db = self.db;
         let w = self.current()?;
         let key = w.to_string();
@@ -442,7 +470,7 @@ impl Edit<'_> {
             let (width, height) = match &kind {
                 CardKind::Page(_) => (480, 394),
                 CardKind::Search(_) => (376, 216),
-                CardKind::Note(_) => (280, 220),
+                CardKind::Note(_) => (280, note_height),
                 CardKind::File(_) => (260, 76),
                 CardKind::Image(_) => (320, 240),
                 _ => (360, 240),

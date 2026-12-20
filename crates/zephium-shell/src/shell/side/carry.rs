@@ -1,96 +1,10 @@
 use super::*;
-use gpui::{ScrollDelta, ScrollEvent, StatefulInteractiveElement as _, TouchPhase};
+use gpui::StatefulInteractiveElement as _;
 use zephium_core::product::AppAction;
 use zephium_ui::parts::sidebar::{Carry, Target};
 use zephium_ui::tokens::{space, ActiveLook as _};
 
 impl Shell {
-    pub(in crate::shell) fn space_at(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(space) = self.store.state.places.spaces.get(i) {
-            self.select_space(space.id, w, cx);
-        }
-    }
-    fn adjacent(&self, step: isize) -> Option<usize> {
-        let places = &self.store.state.places;
-        let here = places.spaces.iter().position(|v| v.id == places.space)?;
-        here.checked_add_signed(step)
-            .filter(|i| *i < places.spaces.len())
-    }
-    pub(in crate::shell) fn step_space(
-        &mut self,
-        step: isize,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(index) = self.adjacent(step) {
-            self.space_at(index, w, cx);
-        }
-    }
-    fn end_swipe(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.side.swiping = false;
-        self.side.swipe_end = None;
-        let dx = std::mem::take(&mut self.side.swipe);
-        if dx.abs() > f32::from(size::sidebar()) * 0.28 {
-            self.step_space(-dx.signum() as isize, w, cx);
-        }
-        cx.notify();
-    }
-    pub(super) fn swipe_offset(&self) -> Pixels {
-        if self.reduce() {
-            return px(0.);
-        }
-        let dx = self.side.swipe;
-        let end = self.adjacent(-dx.signum() as isize).is_none();
-        let limit = f32::from(size::sidebar()) * if end { 0.1 } else { 0.85 };
-        px(dx / (1. + dx.abs() / limit))
-    }
-    pub(super) fn swipe_space(&mut self, e: &ScrollEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.store.link.private {
-            return;
-        }
-        // A tilted wheel supplies steps without a release.
-        let wheel = cfg!(windows) && matches!(e.delta, ScrollDelta::Lines(_));
-        let delta = match e.delta {
-            ScrollDelta::Pixels(delta) => delta,
-            ScrollDelta::Lines(_) if wheel => e.delta.pixel_delta(size::row()),
-            _ => return,
-        };
-        if e.touch_phase == TouchPhase::Started {
-            self.side.swipe = 0.;
-            self.side.swiping = true;
-            self.side.swipe_end = None;
-        }
-        if self.side.swipe == 0. && delta.x.abs() <= delta.y.abs() {
-            if matches!(e.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-                self.side.swiping = false;
-            }
-            return;
-        }
-        // What glides on after the fingers lift moves nothing here.
-        if !wheel && !self.side.swiping {
-            return;
-        }
-        self.side.swipe += f32::from(delta.x);
-        match e.touch_phase {
-            TouchPhase::Cancelled => {
-                self.side.swipe = 0.;
-                self.side.swiping = false;
-                self.side.swipe_end = None;
-            }
-            TouchPhase::Ended => self.end_swipe(w, cx),
-            TouchPhase::Moved if wheel => {
-                self.side.swipe_end = Some(cx.spawn_in(w, async move |this, cx| {
-                    cx.background_executor()
-                        .timer(zephium_ui::motion::REVEAL)
-                        .await;
-                    let _ = this.update_in(cx, |s, w, cx| s.end_swipe(w, cx));
-                }));
-            }
-            _ => {}
-        }
-        cx.stop_propagation();
-        cx.notify();
-    }
     pub(super) fn space_marks(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let places = &self.store.state.places;
         if self.store.link.private || places.spaces.len() < 2 {
@@ -98,19 +12,26 @@ impl Shell {
         }
         let look = cx.look();
         let over = look.fill.quiet_on;
+        let travel = self.dot_travel();
         let dots = places.spaces.iter().enumerate().map(|(i, s)| {
             let here = places.space == s.id;
             let name = s.name.clone();
             let id = s.id;
             div()
                 .id(("space-mark", i))
+                .relative()
+                .child(
+                    self.side
+                        .targets
+                        .area(Target::Space(u128::from_be_bytes(id.bytes()))),
+                )
                 .flex()
                 .items_center()
                 .justify_center()
                 .size(size::icon_m())
                 .rounded_full()
                 .tooltip(move |_, cx| zephium_ui::parts::Tooltip::new(name.clone()).view(cx))
-                .on_click(cx.listener(move |this, _, w, cx| this.select_space(id, w, cx)))
+                .on_click(cx.listener(move |this, _, w, cx| this.space_at(i, w, cx)))
                 .drag_over::<Carry>(move |style, d, _, _| {
                     if !here && matches!(d, Carry::Row { .. }) {
                         style.bg(over)
@@ -123,8 +44,17 @@ impl Shell {
                         this.drop_side(*d, Target::Space(u128::from_be_bytes(id.bytes())), w, cx)
                     }
                 }))
+                .role(gpui::Role::Button)
+                .aria_label(s.name.clone())
+                .aria_selected(here)
                 .child(
                     div()
+                        .relative()
+                        .left(if here {
+                            size::icon_m() * travel
+                        } else {
+                            px(0.)
+                        })
                         .rounded_full()
                         .size(if here { space::s6() } else { space::s4() })
                         .bg(if here {
@@ -151,8 +81,27 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let cards = if let Carry::Row { id, .. } = from {
+            vec![id.into()]
+        } else {
+            Vec::new()
+        };
+        self.drop_cards(from, to, cards, w, cx)
+    }
+
+    pub(super) fn drop_cards(
+        &mut self,
+        from: Carry,
+        to: Target,
+        cards: Vec<CardId>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use m::{Ask, Destination, Intent};
         if !to.accepts(from) {
+            return;
+        }
+        if cards.len() > 1 && matches!(to, Target::Tile(_) | Target::Apps) {
             return;
         }
         self.side.dropped = true;
@@ -183,24 +132,23 @@ impl Shell {
                 });
                 return;
             }
-            (Carry::Row { id, .. }, Target::After(other)) => Ask::ReorderRow {
-                card: id.into(),
-                after: Some(other.into()),
-            },
-            (Carry::Row { id, .. }, Target::Workspace(other, _))
+            (Carry::Row { .. }, Target::After(other)) => {
+                if cards.contains(&other.into()) {
+                    return;
+                }
+                Ask::ReorderRows(cards, Some(other.into()))
+            }
+            (Carry::Row { .. }, Target::Workspace(other, _))
                 if self.workspace() == Some(other.into()) =>
             {
-                Ask::ReorderRow {
-                    card: id.into(),
-                    after: None,
-                }
+                Ask::ReorderRows(cards, None)
             }
-            (Carry::Row { id, .. }, Target::Workspace(dest, _)) => Ask::Edit(Intent::Move {
-                cards: vec![id.into()],
+            (Carry::Row { .. }, Target::Workspace(dest, _)) => Ask::Edit(Intent::Move {
+                cards,
                 to: Destination::Existing(dest.into()),
             }),
-            (Carry::Row { id, .. }, Target::Space(space)) => Ask::Edit(Intent::Move {
-                cards: vec![id.into()],
+            (Carry::Row { .. }, Target::Space(space)) => Ask::Edit(Intent::Move {
+                cards,
                 to: Destination::New {
                     space: space.into(),
                     name: String::new(),
@@ -217,6 +165,7 @@ impl Shell {
 mod tests {
     use super::*;
     use crate::shell::bench::{run, Bench};
+    use gpui::{ScrollDelta, ScrollEvent, TouchPhase};
 
     fn here(b: &mut Bench) -> Option<usize> {
         b.read(|s| {
@@ -239,33 +188,66 @@ mod tests {
         })
     }
 
+    fn frames(b: &mut Bench) -> anyhow::Result<()> {
+        for _ in 0..60 {
+            b.cx.run_until_parked();
+            b.cx.advance_clock(std::time::Duration::from_secs_f32(1. / 60.));
+            b.cx.update_window(b.window, |_, w, cx| w.simulate_next_frame(cx))?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn only_the_fingers_move_between_spaces_and_not_the_glide() -> anyhow::Result<()> {
         use TouchPhase::{Ended, Moved, Started};
         run(|b| {
             b.update(Shell::create_space)?;
             b.settle(|_| true, |s| s.store.state.places.spaces.len() == 2)?;
-            assert_eq!(here(b), Some(1));
+            let middle = b.read(|s| s.store.state.places.space);
+            b.update(Shell::create_space)?;
+            b.settle(|_| true, |s| s.store.state.places.spaces.len() == 3)?;
+            b.settle(|_| true, |s| s.side.swipe.pages.contains_key(&middle))?;
+            assert_eq!(here(b), Some(2));
             // A short swipe stays, however far it glides.
-            swipe(
-                b,
-                &[(Started, 10.), (Moved, 20.), (Ended, 0.), (Moved, 400.)],
-            )?;
-            assert_eq!(b.read(|s| (s.side.swipe, s.side.swiping)), (0., false));
-            assert_eq!(here(b), Some(1));
+            swipe(b, &[(Started, 1.), (Moved, 2.), (Ended, 0.), (Moved, 400.)])?;
+            frames(b)?;
+            assert_eq!(b.read(Shell::swipe_offset), px(0.));
+            assert_eq!(here(b), Some(2));
             // A long one moves once, as the fingers lift.
-            swipe(
-                b,
-                &[(Started, 10.), (Moved, 200.), (Ended, 0.), (Moved, 400.)],
-            )?;
+            swipe(b, &[(Started, 10.), (Moved, 200.)])?;
+            let held = b.read(Shell::swipe_offset);
+            assert!(held > b.read(Shell::side_width) / 2.);
+            frames(b)?;
+            assert_eq!(b.read(Shell::swipe_offset), held);
+            assert_eq!(here(b), Some(2));
+            // The pointer can leave the sidebar before the fingers lift.
+            b.cx.update_window(b.window, |_, w, cx| {
+                w.dispatch_event(
+                    gpui::PlatformInput::Scroll(ScrollEvent {
+                        position: point(size::sidebar() * 2., size::row()),
+                        delta: ScrollDelta::Pixels(point(px(0.), px(0.))),
+                        touch_phase: Ended,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            })?;
+            swipe(b, &[(Moved, 400.)])?;
+            // The sidebar can be out of sight before the landing finishes.
+            b.update(|s, _, cx| {
+                s.sidebar.jump(0.);
+                cx.notify();
+            })?;
+            frames(b)?;
             b.settle(
                 |_| true,
-                |s| {
-                    let places = &s.store.state.places;
-                    places.spaces.first().is_some_and(|v| v.id == places.space)
-                },
+                |s| s.store.state.places.space == middle && s.swipe_offset() == px(0.),
             )?;
-            assert_eq!(b.read(|s| s.side.swipe), 0.);
+            // Inertia can outlast the landing. There is still a space beyond.
+            swipe(b, &[(Moved, 400.)])?;
+            frames(b)?;
+            assert_eq!(here(b), Some(1));
+            assert_eq!(b.read(Shell::swipe_offset), px(0.));
             Ok(())
         })
     }

@@ -2,7 +2,7 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, point, px, AnyElement, Context, ExternalPaths, InteractiveElement, IntoElement,
+    canvas, div, px, AnyElement, Context, ExternalPaths, InteractiveElement, IntoElement,
     ModifiersChangedEvent, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled,
     Window,
 };
@@ -29,7 +29,11 @@ impl Shell {
         if !matches!(self.card(id)?.kind, CardKind::Page(_)) {
             return None;
         }
-        let mut at = ground::well(window.viewport_size(), self.sidebar.target());
+        let mut at = ground::well_with_width(
+            window.viewport_size(),
+            self.sidebar.target(),
+            self.side_width(),
+        );
         if self.front.beside.is_some() {
             at.size.width = self.first_settled(at.size.width);
         }
@@ -44,6 +48,8 @@ impl Shell {
             moving |= spring.step(now);
         }
         if moving {
+            let sidebar = self.side.layer.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(sidebar));
             window.request_animation_frame();
         }
         let look = cx.look();
@@ -77,7 +83,7 @@ impl Shell {
         }
         {
             let mut b = self.board.borrow_mut();
-            let settled = ground::well(whole, self.sidebar.target());
+            let settled = ground::well_with_width(whole, self.sidebar.target(), self.side_width());
             b.doc_width = f32::from(settled.size.width).max(320.);
             b.center = well.center();
         }
@@ -88,14 +94,13 @@ impl Shell {
             window.request_animation_frame();
         }
         self.follow_page(cx);
-        let sidebar = self.render_sidebar(well, window, cx);
         let drawn = self.render_field(well, self.beside(), window, cx);
         self.keep_clear(cx);
         let mut overlays = Vec::new();
         let head = self.render_head(well, cx);
         let caption = (self.chrome == Chrome::Windows).then(|| captions(window, cx));
         let switcher = self.render_switcher(well.size.width, window, cx);
-        let placed = self.places.open.is_some() && !self.tasks_beside();
+        let placed = self.places.open.is_some() && !self.panel_beside();
         if placed {
             self.leave_map(cx);
         }
@@ -197,28 +202,12 @@ impl Shell {
             overlays.push(b);
             el
         });
-        let menu = self.render_menu(window, cx);
-        let start = self.render_start(window, cx);
+
         // What lies over the canvas is placed in it; the field and the menu
         // are placed in the window.
         let mut overlays: Vec<_> = overlays.into_iter().map(|b| b + well.origin).collect();
         overlays.push(drawn.covers);
-        if start.is_some() {
-            overlays.push(gpui::Bounds::new(point(px(0.), px(0.)), whole));
-        }
-        let covered = self.pages.clone();
-        let frame_end = canvas(
-            move |_, _, _| overlays,
-            move |_, mut overlays, _, _| {
-                // Menus are placed last of all.
-                overlays.extend(zephium_ui::parts::flyouts());
-                covered.borrow_mut().overlays(&overlays);
-            },
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full();
+        self.page_overlays = overlays;
 
         // Everything in the canvas counts from its corner.
         let place = || {
@@ -344,7 +333,10 @@ impl Shell {
                             layers = layers.child(day);
                         }
                         if self.search.read(cx).is_shown() {
-                            layers = layers.child(self.search.clone());
+                            // Bottom-anchored controls need the part above the island.
+                            // The map still uses the canvas camera and full world bounds.
+                            let reserve=if island.is_some(){self.island.settled()+tokens::space::s8()}else{px(0.)};
+                            layers = layers.child(div().absolute().left_0().right_0().top_0().bottom(reserve).child(self.search.clone()));
                         }
                         if !self.flow_layer.read(cx).is_empty() {
                             layers = layers.child(self.flow_layer.clone());
@@ -388,14 +380,24 @@ impl Shell {
         parts.push(ground::corners(well, &look).into_any_element());
         parts.push(drawn.outline.into_any_element());
         parts.push(drawn.field.into_any_element());
-        parts.push(sidebar.into_any_element());
         parts.push(head::rim(self.chrome).into_any_element());
         parts.extend(caption);
         parts.push(over.into_any_element());
-        parts.extend(menu.map(IntoElement::into_any_element));
-        parts.extend(start.map(IntoElement::into_any_element));
-        parts.push(frame_end.into_any_element());
         parts
+    }
+}
+
+pub(super) struct WindowLayer(pub(super) gpui::WeakEntity<Shell>);
+
+impl Render for WindowLayer {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The cached layer depends on shell notifications as well as its own.
+        let _ = self.0.read_with(cx, |_, _| ());
+        let parts = self
+            .0
+            .update(cx, |s, cx| s.parts(w, cx))
+            .unwrap_or_default();
+        div().relative().size_full().children(parts)
     }
 }
 
@@ -403,9 +405,49 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "measure")]
         crate::shell::measure::SHELL.with(|n| n.set(n.get() + 1));
+        self.account_time(window);
         let parts = match self.follow_screen(window, cx) {
             Some(id) => self.render_screen(id, window, cx),
-            None => self.parts(window, cx),
+            None => {
+                let style = gpui::StyleRefinement::default().absolute().size_full();
+                let mut parts = vec![
+                    self.window_layer
+                        .clone()
+                        .cached(style.clone())
+                        .into_any_element(),
+                    self.side.layer.clone().cached(style).into_any_element(),
+                ];
+                parts.extend(
+                    self.render_menu(window, cx)
+                        .map(IntoElement::into_any_element),
+                );
+                let start = self.render_start(window, cx);
+                let starting = start.is_some();
+                parts.extend(start.map(IntoElement::into_any_element));
+                let owner = cx.weak_entity();
+                // Native pages must yield to the sidebar, menus and other overlays,
+                // even when the canvas was reused for this frame.
+                parts.push(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, _, cx| {
+                            let _ = owner.read_with(cx, |s, _| {
+                                let mut overlays = s.page_overlays.clone();
+                                if starting {
+                                    overlays.push(bounds);
+                                }
+                                overlays.extend(zephium_ui::parts::flyouts());
+                                s.pages.borrow_mut().overlays(&overlays);
+                            });
+                        },
+                    )
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .into_any_element(),
+                );
+                parts
+            }
         };
         let shell = div()
             .id("shell")

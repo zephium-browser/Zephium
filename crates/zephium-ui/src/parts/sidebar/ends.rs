@@ -34,6 +34,7 @@ impl Render for Ghost {
 /// The name of the space over its workspaces.
 #[derive(IntoElement)]
 pub(super) struct SpaceName {
+    pub narrow: bool,
     pub name: SharedString,
     pub open: bool,
     pub press: Option<Handler>,
@@ -66,12 +67,15 @@ impl RenderOnce for SpaceName {
             .step(text::small())
             .text_color(ink)
             .whitespace_nowrap()
-            .child(self.name)
+            .min_w_0()
+            .when(!self.narrow, |el| {
+                el.child(div().min_w_0().child(Name::new(self.name)))
+            })
             .when(opens, |el| {
                 // Its arrows come with the pointer.
                 el.role(Role::Button).aria_label(label).child(
                     div()
-                        .opacity(heat)
+                        .opacity(if self.narrow { 1. } else { heat })
                         .child(Glyph::new(Sign::Unfold).size(size::icon_s()).color(ink)),
                 )
             })
@@ -89,6 +93,7 @@ impl RenderOnce for SpaceName {
 /// The person whose profile this is.
 #[derive(IntoElement)]
 pub(super) struct PersonRow {
+    pub narrow: bool,
     pub name: SharedString,
     pub face: Face,
     pub open: bool,
@@ -122,26 +127,29 @@ impl RenderOnce for PersonRow {
             .items_center()
             .gap(space::s8())
             .h(size::control_l())
-            .pl(space::s6())
+            .when(!self.narrow, |el| el.pl(space::s6()))
+            .when(self.narrow, |el| el.justify_center())
             .rounded(radius::groove())
             .bg(tone)
             .child(Avatar::new(self.name.clone()).face(self.face))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .step(text::body())
-                    .text_color(look.ink.primary)
-                    .child(Name::new(self.name)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .justify_center()
-                    .w(size::control_m())
-                    .child(Glyph::new(Sign::Unfold).color(arrows)),
-            )
+            .when(!self.narrow, |el| {
+                el.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .step(text::body())
+                        .text_color(look.ink.primary)
+                        .child(Name::new(self.name)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .justify_center()
+                        .w(size::control_m())
+                        .child(Glyph::new(Sign::Unfold).color(arrows)),
+                )
+            })
             .when(touch.shows_focus(window), |el| {
                 el.child(focus_ring(radius::groove(), &look))
             });

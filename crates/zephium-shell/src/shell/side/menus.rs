@@ -52,6 +52,13 @@ impl Shell {
                 .sign(if muted { Sign::Sound } else { Sign::SoundOff }),
             );
         }
+        let apps = &self.store.state.places.apps;
+        let index = apps.iter().position(|app| app.id == id)?;
+        for (key, name, to) in neighbours(index, apps.len()) {
+            items.push(self.item(key, name, cx, move |s, _, _| {
+                s.enqueue(m::Ask::App(AppAction::Reorder(id, to)));
+            }));
+        }
         let url = tile.url.clone();
         items.push(
             self.item("home", "Open home address", cx, move |s, _, _| {
@@ -89,13 +96,54 @@ impl Shell {
                     this.switch_workspace(id, window, cx)
                 });
                 let mut first = vec![open.sign(Sign::Open)];
+                if Some(id) == self.workspace() && !self.store.state.canvas.outline.is_empty() {
+                    if let Some(label) = self.more_label(id) {
+                        first.push(self.item("more", label, cx, move |s, _, cx| {
+                            s.fold_row(super::outline::MORE, cx)
+                        }));
+                    }
+                    let closed = self.folded(id);
+                    first.push(
+                        self.item(
+                            "fold",
+                            if closed { "Unfold" } else { "Fold" },
+                            cx,
+                            move |s, _, cx| s.fold_row(key, cx),
+                        )
+                        .keys(if closed { "→" } else { "←" }),
+                    );
+                }
                 if day {
                     return Some(menu.group(first));
                 }
                 let rename = self.item("rename", "Rename", cx, move |this, window, cx| {
                     this.rename_workspace(id, window, cx)
                 });
-                first.push(rename.sign(Sign::Rename));
+                first.push(rename.sign(Sign::Rename).keys("F2"));
+                let list: Vec<_> = active.iter().filter(|w| w.day.is_none()).collect();
+                let index = list.iter().position(|w| w.id == id)?;
+                for (key, name, to) in neighbours(index, list.len()) {
+                    first.push(self.item(key, name, cx, move |s, _, _| {
+                        s.enqueue(m::Ask::Reorder {
+                            workspace: id,
+                            to: to + 1,
+                        });
+                    }));
+                }
+                let mut symbols =
+                    vec![self.item("auto", "Automatic", cx, move |s, _, cx| s.symbol(id, 0, cx))];
+                for (i, (name, sign)) in super::outline::SYMBOLS.into_iter().enumerate() {
+                    symbols.push(
+                        self.item(("symbol", i), name, cx, move |s, _, cx| {
+                            s.symbol(id, i + 1, cx)
+                        })
+                        .sign(sign),
+                    );
+                }
+                first.push(
+                    MenuItem::new("symbol", "Symbol")
+                        .opens(Menu::new("symbols", size::menu_wide()).group(symbols)),
+                );
                 let remove = self.item("remove", "Remove", cx, move |this, window, cx| {
                     this.remove_workspace(id, window, cx)
                 });
@@ -120,6 +168,13 @@ impl Shell {
             this.go_to(id, cx);
         });
         let mut first = vec![open.sign(Sign::Open), show.sign(Sign::Canvas)];
+        first.push(
+            self.item("rename", "Rename", cx, move |s, w, cx| {
+                s.rename_item(id, w, cx)
+            })
+            .sign(Sign::Rename)
+            .keys("F2"),
+        );
         let url = self
             .store
             .address(id)
@@ -130,6 +185,26 @@ impl Shell {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone()));
             });
             first.push(copy.sign(Sign::Link));
+        }
+        if self
+            .card(id)
+            .is_some_and(|card| matches!(card.kind, m::CardKind::Page(_)))
+        {
+            first.push(self.item("make-app", "Add to apps", cx, move |s, _, _| {
+                s.enqueue(m::Ask::App(zephium_core::product::AppAction::Make(id)));
+            }));
+        }
+        let rows = &self.store.state.canvas.outline;
+        if let Some(index) = rows.iter().position(|c| *c == id) {
+            for (key, name, to) in neighbours(index, rows.len()) {
+                let after = to
+                    .checked_sub(1)
+                    .and_then(|i| rows.iter().filter(|c| **c != id).nth(i))
+                    .copied();
+                first.push(self.item(key, name, cx, move |s, _, _| {
+                    s.enqueue(m::Ask::ReorderRows(vec![id], after));
+                }));
+            }
         }
         let here = self.workspace();
         let others = self.store.state.places.active.iter();
@@ -164,7 +239,7 @@ impl Shell {
             );
         }
         let remove = self.item("remove", "Remove", cx, move |this, window, cx| {
-            this.remove(vec![id], window, cx)
+            this.remove_row(super::card_key(id), window, cx)
         });
         let remove = remove.sign(Sign::Delete).keys(keys("⌫")).danger();
         Some(menu.group(first).group(vec![remove]))
@@ -185,8 +260,12 @@ impl Shell {
                 ("space", i),
                 space.name.clone(),
                 cx,
-                move |this, window, cx| this.select_space(id, window, cx),
+                move |this, window, cx| this.space_at(i, window, cx),
             );
+            let item = match self.keys_of(&format!("space.select.{}", i + 1)) {
+                Some(keys) => item.keys(keys),
+                None => item,
+            };
             if id == current {
                 item.ticked()
             } else {
@@ -199,4 +278,16 @@ impl Shell {
             .group(spaces.collect())
             .group(vec![new.sign(Sign::Add), rename.sign(Sign::Rename)])
     }
+}
+
+fn neighbours(
+    index: usize,
+    count: usize,
+) -> impl Iterator<Item = (&'static str, &'static str, usize)> {
+    [
+        index.checked_sub(1).map(|p| ("earlier", "Move earlier", p)),
+        (index + 1 < count).then_some(("later", "Move later", index + 1)),
+    ]
+    .into_iter()
+    .flatten()
 }
