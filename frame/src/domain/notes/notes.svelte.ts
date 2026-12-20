@@ -815,7 +815,6 @@ export class NoteSession {
     return true;
   }
 
-  /** Copy the editor's current text or a file picked in the list. */
   async copyMarkdown(id = this.note?.id): Promise<void> {
     if (!this.#active || id === undefined) return;
     const request = ++this.#copy;
@@ -823,7 +822,6 @@ export class NoteSession {
     this.copyFailed = false;
     try {
       if (id === this.note?.id) {
-        // A failed open leaves a placeholder with an empty source.
         if (this.openError) {
           this.copyFailed = true;
           return;
@@ -845,9 +843,7 @@ export class NoteSession {
         return;
       }
 
-      // WebKit needs the write during the click, before the file arrives.
       const plain = markdown.then((text) => new Blob([text], { type: "text/plain" }));
-      // A refused write may never ask for the item's data.
       void plain.catch(() => {});
       await clipboard.write([new ClipboardItem({ "text/plain": plain })]);
     } catch {
