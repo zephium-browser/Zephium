@@ -61,6 +61,14 @@ pub fn out_of_sight(doc_width: f32, window: &Window) -> Live {
     }
 }
 
+/// Draws such a page once everything else lies in its place. The canvas ends
+/// before the window does and would cut the corner off, and a page with no
+/// point left in the window goes to sleep.
+pub fn keep_awake(mut page: AnyElement, window: &mut Window, cx: &mut App) {
+    page.layout_as_root(window.viewport_size().into(), window, cx);
+    window.defer_draw(page, gpui::Point::default(), 0, None);
+}
+
 /// The second of two open pages: where it lies in the window, and what of it
 /// is seen there.
 #[derive(Clone, Copy, PartialEq)]
@@ -565,7 +573,9 @@ impl Cards for Painter {
                 live.insert(id, layers);
             }
         }
-        board.beyond.extend(unseen);
+        if let Some(page) = unseen {
+            keep_awake(page, window, cx);
+        }
         pages.placed();
         pages.end_frame(window, cx);
         board.reveals.retain(|id, _| shown.contains(id));

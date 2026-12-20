@@ -260,7 +260,12 @@ impl Shell {
                     )
                 });
                 let mut drawn = Vec::new();
-                for (id, live) in hidden.into_iter().chain(visible) {
+                if let Some((id, live)) = hidden
+                    && let Some(page) = pages.place(id, live, window, cx)
+                {
+                    board::keep_awake(page, window, cx);
+                }
+                for (id, live) in visible {
                     if let Some(mut el) = pages.place(id, live, window, cx) {
                         el.prepaint_as_root(
                             gpui::Point::default(),
