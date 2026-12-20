@@ -289,7 +289,6 @@ impl Shell {
             prev.filter(|_| self.tab_preferences.automatic_pip && !remains_visible)
         {
             if self.app_pip_source == Some(previous) {
-                // A tab switch takes over until the user returns to this tab.
                 self.app_pip_source = None;
             } else {
                 let _ = self.engine.automatic_pip(previous, true);

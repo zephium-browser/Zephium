@@ -1,4 +1,3 @@
-//! The browser requests automatic video PiP on tab or app switches.
 use super::EngineHost;
 use crate::fullscreen::NativeFullscreen;
 use crate::navigation_epoch::{NavigationEpoch, NavigationEpochTracker};
@@ -8,8 +7,6 @@ use zephium_core::ids::ItemId;
 
 const SCRIPT: &str = include_str!("../platform/automatic_pip.js");
 
-// A provisional load can leave the video document in place. Remember only
-// which document needs a return. A leave must never survive a navigation.
 #[derive(Default)]
 pub(super) struct PendingReturn(Cell<Option<NavigationEpoch>>);
 

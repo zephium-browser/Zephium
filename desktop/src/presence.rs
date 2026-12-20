@@ -34,7 +34,6 @@ fn mark(app: &tauri::AppHandle, reason: u8, away: bool) {
     }
 }
 
-/// The main tab's time stops when focus moves to a mini window.
 pub fn report_main_attention(app: &tauri::AppHandle) {
     let focused = |label: &str| {
         app.get_webview_window(label)
@@ -46,8 +45,6 @@ pub fn report_main_attention(app: &tauri::AppHandle) {
     }
 }
 
-// Use the OS activation boundary. Window blur can precede focus arriving at
-// another Zephium window, including a mini window or the launcher.
 fn app_active(app: &tauri::AppHandle, active: bool) {
     if let Some(shell) = app.try_state::<Handle>() {
         let _ = shell.dispatch(Command::SetAppActive(active));

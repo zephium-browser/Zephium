@@ -389,9 +389,7 @@ pub enum Command {
         report: Option<zephium_core::time::TimeReport>,
         done: TimeCompletion,
     },
-    /// The main browser or its panel has the person's attention.
     SetMainAttention(bool),
-    /// The OS made Zephium active or handed focus to another application.
     SetAppActive(bool),
     /// Whether the machine is awake and unlocked with its display on.
     SetSystemAwake(bool),

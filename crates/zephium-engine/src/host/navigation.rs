@@ -491,7 +491,6 @@ impl EngineHost {
                 url,
             },
         );
-        // A failed navigation can restore the page that still owns automatic PiP.
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if self.views.get(&id).is_some_and(|view| {
             view.automatic_pip_return.is_pending()

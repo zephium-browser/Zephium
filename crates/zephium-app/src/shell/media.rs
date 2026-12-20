@@ -1,5 +1,3 @@
-//! App-switch PiP and the sidebar's media player.
-//! A tab's page is watched from the moment it
 //! starts making sound until it has no media left; the player follows the
 //! latest of the focused profile's tabs to start playing that is not on
 //! screen. Runtime only, private tabs alike; agent pages have no tab.
