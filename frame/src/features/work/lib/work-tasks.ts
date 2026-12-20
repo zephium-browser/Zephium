@@ -115,7 +115,6 @@ export class WorkTasks {
     this.#open = open;
   }
 
-  // A plan's existing tasks can be past the first page.
   get #more() {
     return this.session.next !== null && this.session.items.length < 500;
   }
@@ -140,7 +139,6 @@ export class WorkTasks {
 
   async #retry() {
     if (this.#stopped || this.session.loading) return;
-    // A cursor issued before midnight no longer matches today's query.
     await this.session.reload();
     if (!this.session.error) await this.#fill();
   }
@@ -169,7 +167,6 @@ export class WorkTasks {
     return tasks.length && tasks.every(Boolean) ? "made" : "ready";
   }
 
-  /** The card and its expanded view must agree on when creating tasks is safe. */
   action(result: string) {
     const state = this.state(result);
     if (state === "none" || state === "made") return;

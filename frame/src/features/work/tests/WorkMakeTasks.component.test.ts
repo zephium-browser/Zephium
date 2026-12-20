@@ -142,7 +142,6 @@ test.each(["refused", "repeated", "available"] as const)(
     native.resource.mockImplementation(async (owner, call) => {
       if (call.kind !== "list_tasks") return server.call(owner, call);
       reads.push(call.query.after);
-      // Fail only once so the old loop can finish.
       if (reads.length === 2) {
         if (pageState === "refused")
           return { profile, response: { kind: "error", error: "unavailable" } };
@@ -216,7 +215,6 @@ test.each([1, 2])(
         if (reads === failedPage || reads === failedPage + 1)
           return { profile, response: { kind: "error", error: "unavailable" } };
         if (reads === failedPage + 2) await pending;
-        // Native cursors are valid only for the day that issued them.
         if (call.query.after && call.query.today !== cursorDay)
           return { profile, response: { kind: "error", error: "invalid" } };
         cursorDay = call.query.today;

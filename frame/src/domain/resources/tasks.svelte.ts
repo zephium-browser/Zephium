@@ -631,7 +631,6 @@ export class TaskSession {
         return;
       }
       const items = page ? mergePage(page.items, response.items) : response.items;
-      // Keep the last complete listing if a refresh stops making progress.
       if (
         response.next &&
         (response.next === after || items.length === (page?.items.length ?? 0))
