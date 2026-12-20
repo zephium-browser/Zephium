@@ -25,10 +25,14 @@ use super::{Place, Shell};
 
 mod focus;
 mod tools;
+mod voice;
 
-/// Someone speaks. Nothing offers this until speaking works.
+/// The single turn shown in the island.
 #[derive(Clone)]
 pub enum Voice {
+    Listening(gpui::Entity<Spoken>),
+    Finishing,
+    Issue(zephium_host::voice::Fault),
     /// What was heard of the person so far, and how loud they are.
     Hears(SharedString, [f32; 5]),
     /// What is being said to them.
@@ -157,8 +161,8 @@ impl Shell {
     /// What the island holds now, and what it looks like.
     fn over_island(&mut self, wide: Pixels, cx: &mut Context<Self>) -> (Over, Option<AnyElement>) {
         let over_page = self.place != Place::Canvas;
-        if let Some(voice) = self.island.voice.clone().filter(|_| !over_page) {
-            return (Over::Voice, Some(self.voice_part(voice, cx)));
+        if let Some(voice) = self.island.voice.clone() {
+            return (Over::Voice, Some(self.voice_part(voice, wide, cx)));
         }
         if self.flow.stop.is_some() {
             let sheet = self.stop_sheet(cx).map(|sheet| {
@@ -228,12 +232,15 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, Bounds<Pixels>)> {
-        if self.places.open.is_some() && self.focus_status().is_none() {
+        if self.island.voice.is_none()
+            && self.places.open.is_some()
+            && self.focus_status().is_none()
+        {
             return None;
         }
         let beside = self.beside_card(cx);
-        let has_tools = self.has_tools(cx);
-        let room = if self.talking_here() {
+        let has_tools = self.island.voice.is_none() && self.has_tools(cx);
+        let room = if self.front.talk.is_some() {
             self.first_width(well.width)
         } else {
             well.width
@@ -303,6 +310,7 @@ impl Shell {
         let at = point((room - now_w) / 2., well.height - space::s16() - now_h);
         let covers = Bounds::new(at, area(now_w, now_h));
         let seen = match (over, self.place) {
+            (Over::Voice, _) => 1.,
             (Over::Nothing, _) | (_, Place::Canvas) => beside,
             _ => 1.,
         };
@@ -608,31 +616,6 @@ impl Shell {
             .into_any_element()
     }
 
-    fn voice_part(&self, voice: Voice, cx: &mut Context<Self>) -> AnyElement {
-        let (words, loud, own) = match voice {
-            Voice::Hears(words, loud) if words.is_empty() => ("Listening".into(), loud, true),
-            Voice::Hears(words, loud) => (words, loud, true),
-            Voice::Says(words, loud) => (words, loud, false),
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap(space::s12())
-            .max_w(size::ask())
-            .min_h(size::control_l() + space::s4())
-            .py(space::s6())
-            .pl(space::s12())
-            .pr(space::s6())
-            .child(Spoken { loud, words, own })
-            .child(
-                Button::new("voice-stop", "Stop")
-                    .kind(ButtonKind::Bare)
-                    .size(ButtonSize::Small)
-                    .on_press(self.on_shell(cx, |this, _, cx| this.show_voice(None, cx))),
-            )
-            .into_any_element()
-    }
-
     fn run_click(
         &self,
         i: RunIntent,
@@ -735,6 +718,11 @@ impl Shell {
             .children(self.pointers(cx))
             .child(apart(cx))
             .child(self.adds(cx))
+            .child(
+                Button::icon("island-voice", Sign::Speak, "Talk or dictate")
+                    .when_some(self.keys_of("work.dictate"), |b, k| b.help_keys(k))
+                    .on_press(self.on_shell(cx, |s, w, cx| s.toggle_voice(w, cx))),
+            )
             .when(!self.store.link.private, |el| el.child(self.asks(cx)))
             .child(apart(cx))
             .child(self.nearness(cx))

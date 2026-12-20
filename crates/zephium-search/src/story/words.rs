@@ -211,6 +211,11 @@ pub fn source(url: &Url, said: Option<&str>) -> Option<String> {
 
 const BETWEEN: [&str; 7] = [" | ", " - ", " – ", " — ", " · ", " : ", " • "];
 
+pub fn clipped(title: &str) -> bool {
+    let title = title.trim_end();
+    title.ends_with('…') || title.ends_with("...")
+}
+
 /// A title without the name of its site, which is shown beside it.
 pub fn title(raw: &str, url: &Url, source: Option<&str>) -> String {
     let mut title = raw.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -223,6 +228,18 @@ pub fn title(raw: &str, url: &Url, source: Option<&str>) -> String {
         && !description.trim().is_empty()
     {
         title = description.to_owned();
+    }
+    if host(url) == "github.com"
+        && clipped(&title)
+        && let Some(mut path) = url.path_segments()
+        && let (Some(owner), Some(repo)) = (path.next(), path.next())
+        && [owner, repo].iter().all(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
+        })
+    {
+        return format!("{owner}/{repo}");
     }
     let source = source.map(joined).unwrap_or_default();
     while let Some((at, between)) = BETWEEN
@@ -251,7 +268,11 @@ pub fn title(raw: &str, url: &Url, source: Option<&str>) -> String {
     if let Some(at) = title.rfind(" : r/") {
         title.truncate(at);
     }
-    title.trim_end_matches(['…', ' ']).trim().to_owned()
+    if clipped(&title) {
+        format!("{}…", title.trim_end_matches(['…', '.', ' ']))
+    } else {
+        title.trim().to_owned()
+    }
 }
 
 /// The name in front of a title: "gpui" of "gpui - crates.io: Registry".

@@ -34,18 +34,19 @@ impl Settings {
         for spec in SETTINGS {
             let key = spec.key;
             match key {
-                Appearance | Accent | Material | Motion | Styles | Language | PageLanguage
-                | Spelling | Density | Contrast | Theme | CustomTheme | ThemeContrast | Tint
-                | Font | FontSize | CodeFont | Sidebar | Width | Engine | Map | Shortcuts
-                | CustomSearch | Zoom | Position | External | Close | CloseButton | SwitchOpen
-                | Proxy | ProxyAddress | Protection | Sleep | After | Memory | Exceptions
-                | Blocked => {
+                Appearance | Accent | Material | Motion | Styles | VoiceLanguage | Language
+                | PageLanguage | Spelling | Density | Contrast | Theme | CustomTheme
+                | ThemeContrast | Tint | Font | FontSize | CodeFont | Sidebar | Width | Engine
+                | Map | Shortcuts | CustomSearch | Zoom | Position | External | Close
+                | CloseButton | SwitchOpen | Proxy | ProxyAddress | Protection | Sleep | After
+                | Memory | Exceptions | Blocked => {
                     if let Some(value) = self.values.get(&key) {
                         values.insert(key, value.clone());
                     }
                 }
-                CurrencyRates | Suggestions | History | Updates | Outside | Agents | Work
-                | Screenshots | Notes | Tasks | Time | Track | Breaks | Pip | KeepPasswords => {
+                SpeakAnswers | CurrencyRates | Suggestions | History | Updates | Outside
+                | Agents | Work | Screenshots | Notes | Tasks | Time | Track | Breaks | Pip
+                | KeepPasswords => {
                     values.insert(key, PreferenceValue::Switch(false));
                 }
                 AgentRules | AnswerModel | Thinking | FirstStart | Startup | StartupPages

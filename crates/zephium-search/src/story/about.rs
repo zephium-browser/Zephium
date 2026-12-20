@@ -249,6 +249,28 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
     if sorted.looking() || sorted.pages.is_empty() {
         return about;
     }
+    // A product type can be in the person's language while the home
+    // page is in another. Require the leading title and host to agree.
+    if engine
+        && sorted.query.len() == 2
+        && let Some(first) = sorted.pages.first()
+    {
+        let home = &first.first.item;
+        let site = joined(label(&home.url));
+        if home.url.path() == "/"
+            && sorted.query.contains(&site)
+            && words::tokens(&home.title).first() == Some(&site)
+            && sorted.query.iter().any(|w| {
+                w != &site
+                    && matches!(
+                        w.as_str(),
+                        "browser" | "przeglądarka" | "navegador" | "navigateur"
+                    )
+            })
+        {
+            sorted.query = vec![site];
+        }
+    }
     let now = &*sorted;
     let best = |only: &dyn Fn(&Item) -> bool| {
         now.pages
@@ -385,7 +407,7 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
     let item = &main.first.item;
     from_item(sorted, item, &mut about);
     about.name = name(sorted, item, told.map(|h| &h.first.item), &query);
-    if engine {
+    if engine && joined(&about.name) != joined(label(&item.url)) {
         about.name = words::spelled(
             &about.name,
             sorted.pages.iter().map(|h| h.first.item.title.as_str()),

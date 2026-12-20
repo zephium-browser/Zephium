@@ -48,3 +48,4 @@ pub mod updates;
 pub use webext::management as extensions;
 pub mod memory;
 pub mod migration;
+pub mod voice;

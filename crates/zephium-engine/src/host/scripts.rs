@@ -552,6 +552,19 @@ pub(super) const DISCARD_BOOTSTRAP_TOP_QUERY_JS: &str =
 #[cfg(target_os = "windows")]
 pub(super) const SUSPEND_ACTIVITY_QUERY_JS: &str = "(()=>{try{const mask=globalThis.__zephium_discard_safety_v1__();return typeof mask==='number'?((mask&(16|32|64))?mask:1):256}catch(_){return 256}})()";
 
+#[cfg(feature = "check-app")]
+macro_rules! result_reader {
+    () => {
+        include_str!("results_outline.js")
+    };
+}
+#[cfg(not(feature = "check-app"))]
+macro_rules! result_reader {
+    () => {
+        "readResults = results;"
+    };
+}
+
 // Capture native string/DOM intrinsics before page script can replace them.
 // The locked function returns one primitive string: truncation flag + at most
 // the requested number of UTF-16 units. This gives native JSON conversion a
@@ -574,8 +587,8 @@ pub(super) const EXTRACT_HTML_BOOTSTRAP_JS: &str = concat!(
       try {
  "#,
     include_str!("results_snapshot.js"),
+    result_reader!(),
     r#"
-        readResults = results;
       } catch (_) {}
     }
     var extract = function(max, engine, tileLimit) {

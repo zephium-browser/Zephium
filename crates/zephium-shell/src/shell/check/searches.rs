@@ -98,6 +98,7 @@ impl<H: Capture> Check<'_, H> {
             self.host()?.borrow_mut().hold_active();
             let start = Instant::now();
             if save {
+                zephium_search::capture::begin_outline(words);
                 // A known site or an open card can own Return. Choose the
                 // actual search row without following a suggested address.
                 ensure!(self.update(|s, w, cx| {
@@ -175,12 +176,17 @@ impl<H: Capture> Check<'_, H> {
             if save {
                 let subject = self.update(|s, _, cx| s.search.read(cx).subject().cloned())?;
                 let path = self.out.join(format!("real-{n}-results.json"));
+                let outline = zephium_search::capture::take_outline();
+                let failed = self.out.join(format!("real-{n}-outline.txt"));
                 let query = words.to_owned();
                 let saved = tokio::task::spawn_blocking(move || -> Result<bool> {
                     use std::io::Write;
                     let Some(bytes) =
                         subject.and_then(|s| zephium_search::capture::save(&s, &query))
                     else {
+                        if let Some(outline) = outline {
+                            std::fs::File::create_new(failed)?.write_all(outline.as_bytes())?;
+                        }
                         return Ok(false);
                     };
                     std::fs::File::create_new(path)?.write_all(&bytes)?;

@@ -72,6 +72,7 @@ impl Shell {
         self.read_clock(cx);
     }
     pub(super) fn disconnect_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_voice(cx);
         self.quiet(cx);
         self.connected.agent = Default::default();
         self.connected.workflow = Default::default();

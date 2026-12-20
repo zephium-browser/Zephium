@@ -104,7 +104,7 @@ const layouts = {
     icon: '.site-wrapper img,.favicon img,img.favicon,img[src*="imgs.search.brave.com"]',
   },
   duckduckgo: {
-    hits: '[data-testid="result"] h2 a[href],.result:not(.result--ad) a.result__a',
+    hits: '[data-testid="result"] :is(h2,h3,[role="heading"]) a[href],article a[data-testid="result-title-a"][href],article[data-testid="result"] a[href]:has(> h2),.result:not(.result--ad) a.result__a',
     card: "article,.result",
     snippet: '[data-result="snippet"],[data-testid="result-snippet"],.result__snippet',
     site: '[data-testid="result-extras-sitename"],[data-testid="result-extras-url-link"] span',
@@ -222,10 +222,12 @@ function results(engine, tileLimit) {
     clipped++;
     return ' data-result-clip="' + w + ',' + h + ',' + x + ',' + y + ',' + right + ',' + bottom + '"';
   }
+  // A single malformed card (e.g. an SVG image with no HTML image
+  // getters) must not abort the document snapshot.
   const hits = images || videos ? null : apply(all, doc, [layout.hits]);
   let html = "<main>",
     kept = 0;
-  for (let i = 0; hits && i < 80 && kept < 20; i++) {
+  for (let i = 0; hits && i < 80 && kept < 20; i++) try {
     const hit = apply(item, hits, [i]);
     if (!hit) break;
     if (within(hit, excluded)) continue;
@@ -269,10 +271,10 @@ function results(engine, tileLimit) {
           '<a href="' + escape(url) + '">' + escape(words(a, 200)) + "</a>";
     }
     // UTF-8 needs at most three bytes per UTF-16 unit.
-    if (html.length + article.length > 650000) break;
+    if (html.length + article.length > 650000) continue;
     html += article + "</article>";
     kept++;
-  }
+  } catch { continue; }
   // Only public links and image sources, never inline image bytes, scripts
   // or form values. Destination and ad checks still run in the parser.
   const media = videos ? null : apply(all, doc, [
@@ -280,7 +282,7 @@ function results(engine, tileLimit) {
     'main a[href] img[alt],#search a[href] img[alt],#rso img[alt],.tile--img img,[data-testid*="image"] img,[data-docid] img',
   ]);
   const skip = excluded + ',.result__icon,[data-testid*="favicon"],.XNo5Ab,.eqA2re,.notranslate';
-  for (let i = 0, count = 0; media && i < 80 && count < 12; i++) {
+  for (let i = 0, count = 0; media && i < 80 && count < 12; i++) try {
     const img = apply(item, media, [i]);
     if (!img) break;
     if (within(img, skip + ",figcaption")) continue;
@@ -330,18 +332,18 @@ function results(engine, tileLimit) {
       (size ? ' data-result-size="' + size[1] + 'x' + size[2] + '"' : '');
     const picture = '<img src="' + escape(source) + '" alt="' + escape(alt) + '">';
     const row = href ? '<a href="' + escape(href) + '"' + meta + '>' + picture + '</a>' : picture;
-    if (html.length + row.length > 650000) break;
+    if (html.length + row.length > 650000) continue;
     html += row;
     if (images) kept++;
     count++;
-  }
+  } catch { continue; }
   // Keep the title separate from the clock, channel and age even when
   // the tile has no heading link.
   if (videos) {
     const links = apply(all, doc, [
       'li > a[href]:has(> article h2),.tile--vid a[href],.tile--video a[href],[data-testid*="video"] a[href],a[data-testid*="video"][href],#search a[href]:has(h3),#search a[href]:has([role="heading"]),#search a[href*="youtube.com/watch"],main a[href*="youtube.com/watch"],g-video a[href],[data-vid] a[href]',
     ]);
-    for (let i = 0; i < 80 && kept < 8; i++) {
+    for (let i = 0; i < 80 && kept < 8; i++) try {
       const link = apply(item, links, [i]);
       if (!link) break;
       if (within(link, skip)) continue;
@@ -370,12 +372,12 @@ function results(engine, tileLimit) {
         (facts.age ? ' data-result-age="' + escape(facts.age) + '"' : '') +
         '>' + escape(title) + '</a></h2></article>';
       kept++;
-    }
+    } catch { continue; }
   }
   const extras = images || videos ? null : apply(all, doc, [
     'aside a[href],#rhs a[href],main [data-testid*="video"] a[href],#search video a[href],#search a[href*="youtube.com/watch"],main [aria-label="Featured snippet"] a[href],#search .xpdopen .hgKElc a[href]',
   ]);
-  for (let i = 0; extras && i < 40; i++) {
+  for (let i = 0; extras && i < 40; i++) try {
     const a = apply(item, extras, [i]);
     if (!a) break;
     if (within(a, skip)) continue;
@@ -386,9 +388,11 @@ function results(engine, tileLimit) {
     const row = feature
       ? '<section aria-label="Featured snippet"><p>' + escape(words(feature, 1024)) + '</p>' + link + '</section>'
       : within(a, "aside,#rhs") ? "<aside>" + link + "</aside>" : link;
-    if (html.length + row.length > 650000) break;
+    if (html.length + row.length > 650000) continue;
     html += row;
-  }
+  } catch { continue; }
+  if (!images && !videos && kept < 2 && find('[aria-busy="true"],main [role="progressbar"]'))
+    pending++;
   if (!kept) {
     const challenge = find(
       'form#captcha-form,#challenge-form,.cf-turnstile,#anomaly-modal,iframe[src*="/recaptcha/"],iframe[src*="hcaptcha.com"]',

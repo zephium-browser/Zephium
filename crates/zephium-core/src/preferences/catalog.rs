@@ -153,6 +153,10 @@ catalog! {
         SidebarRows "sidebar.rows" Lines, PreferenceValue::Text(String::new()), check=|v| v.lines().count()<=512 && v.lines().all(|l|l.split_once(' ').is_some_and(|(id,flags)|id.parse::<u128>().is_ok() && flags.parse::<u8>().is_ok_and(|n|n<24))) => "Remember folded workspaces and their symbols.";
         Width "sidebar.width" Number, PreferenceValue::Number(240), check=|v|v.parse().is_ok_and(|n:u16|(180..=460).contains(&n)) => "Set the width of the open sidebar.";
     }
+    "Voice" {
+        VoiceLanguage "voice.language" Choice(super::LANGUAGES), PreferenceValue::Text("system".into()) => "Choose the language you speak.";
+        SpeakAnswers "voice.answers" Switch, PreferenceValue::Switch(false) => "Read a short answer when you ask by voice.";
+    }
     "Search" {
         Engine "search.engine" Text, PreferenceValue::Text(crate::search::SearchEngine::default().id().into()), check=|v|crate::search::SearchEngine::from_id(v).is_some() => "Choose where web searches go.";
         Map "search.map" Choice(&["on", "off"]), PreferenceValue::Text("on".into()) => "Show web results on a map.";

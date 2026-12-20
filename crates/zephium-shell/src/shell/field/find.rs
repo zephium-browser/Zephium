@@ -507,3 +507,37 @@ fn workspace_row(workspace: &zephium_host::contract::WorkspaceRow) -> Row {
         tag: Some("Workspace".into()),
     }
 }
+
+impl Shell {
+    pub(in crate::shell) fn spoken_site(&mut self, site: &str) -> Option<Pick> {
+        if let Some(row) = self.direct(site)
+            && matches!(row.pick, Pick::Go(_) | Pick::Site(_))
+        {
+            return Some(row.pick);
+        }
+        let mut rows = Vec::new();
+        self.complete_sites(site, &mut rows);
+        rows.into_iter()
+            .find(|row| {
+                row.name.to_lowercase() == site.to_lowercase()
+                    || row.detail.eq_ignore_ascii_case(site)
+            })
+            .map(|row| row.pick)
+    }
+
+    pub(in crate::shell) fn spoken_search(&self, words: &str) -> Option<Pick> {
+        use zephium_core::preferences::{Preference, PreferenceValue};
+        // "Search for example.org" must never navigate to example.org.
+        let settings = &self.store.state.settings.value;
+        let PreferenceValue::Text(template) = settings.value(Preference::CustomSearch) else {
+            return None;
+        };
+        let url = settings
+            .search_engine()
+            .configured_search(words, &template)?;
+        Some(Pick::Search {
+            url: url.into(),
+            words: words.to_owned(),
+        })
+    }
+}

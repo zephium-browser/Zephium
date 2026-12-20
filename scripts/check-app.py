@@ -128,7 +128,7 @@ class Site(http.server.BaseHTTPRequestHandler):
             # Live captures verify the same green as Field notes. Leave enough
             # room to move away from the cited passage before clicking it.
             style = ""
-            if os.getenv("ZEPHIUM_CHECK_ONLY") == "talk":
+            if os.getenv("ZEPHIUM_CHECK_ONLY") in ("talk", "voice"):
                 style = ' style="background:#174c42;color:white;padding:48px;min-height:250vh;font:20px system-ui"'
             data = (f'<title>{name} body</title><main{style}><p>product: {body} | body only</p><label>'
                     '<input type="checkbox" aria-label="Compare body">Compare body</label></main>').encode()
@@ -271,6 +271,15 @@ def report(out, log, status, samples, windows):
                      "download refused", "tasks", "knowledge corrected", "knowledge forgotten", "search map",
                      "page place kept", "page stopped", "page reloaded",
                      "page place restored")
+    voice = os.getenv("ZEPHIUM_CHECK_ONLY") == "voice"
+    if voice:
+        required_steps = ("clean quit", "journey complete", "voice listening", "voice released",
+                          "voice words", "voice inserted", "voice tapped", "voice discarded",
+                          "voice draft kept", "voice device lost", "voice dismissed", "voice settings",
+                          "voice asked", "page answer", "voice follow up", "voice composer kept")
+        for scene in ("listening", "words", "device", "settings", "asked"):
+            if not (out / f"voice-{scene}-light.png").is_file():
+                failures.append(f"missing voice {scene}")
     for required in required_steps:
         if required not in passes and required not in failures:
             failures.append(f"missing {required}")
@@ -278,7 +287,7 @@ def report(out, log, status, samples, windows):
         walked, broken = check_windows.verdict(windows)
         passes += walked
         failures += broken
-    if not talk and (not {5, 60} <= set(samples) or elapsed == "missing"):
+    if not talk and not voice and (not {5, 60} <= set(samples) or elapsed == "missing"):
         failures.append("missing measurements")
     if errors:
         failures.append(f"{len(errors)} diagnostics ({', '.join(sorted(set(errors)))})")

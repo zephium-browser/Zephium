@@ -27,6 +27,7 @@ type EngineTable = Box<dyn Fn(Vec<Shortcut>) + Send + Sync>;
 /// The commands a window does. A page hands only their keys over and keeps
 /// all others for itself.
 pub const IN_USE: &[&str] = &[
+    "work.dictate",
     "tab.new",
     "url.focus",
     "tab.close",

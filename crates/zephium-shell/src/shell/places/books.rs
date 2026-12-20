@@ -941,6 +941,25 @@ pub(in crate::shell) fn cost() -> anyhow::Result<()> {
     })
 }
 
+impl Books {
+    pub(super) fn current_note(&self) -> Option<ResourceId> {
+        ResourceId::parse(&self.doc.as_ref()?.summary.id)
+    }
+    pub(super) fn focused_editor(
+        &self,
+        w: &Window,
+        cx: &gpui::App,
+    ) -> Option<crate::shell::voice::Editor> {
+        use gpui::Focusable as _;
+        let input = &self.doc.as_ref()?.input.as_ref()?.0;
+        input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(w)
+            .then(|| crate::shell::voice::Editor::Area(input.clone()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

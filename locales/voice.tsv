@@ -1,0 +1,47 @@
+language	intent	phrase
+en	open	open
+en	search	search for
+en	task	new task
+en	focus	start focus
+en	focus	focus
+en	minutes	minutes
+en	next	next space
+en	dot	dot
+de	open	öffne
+de	search	suche nach
+de	task	neue aufgabe
+de	focus	starte fokus für
+de	focus	starte fokus
+de	focus	fokus
+de	minutes	minuten
+de	next	nächster bereich
+de	next	nächster raum
+de	next	nächster arbeitsbereich
+de	dot	punkt
+pl	open	otwórz
+pl	search	wyszukaj
+pl	search	szukaj
+pl	task	nowe zadanie
+pl	focus	rozpocznij skupienie na
+pl	focus	rozpocznij skupienie
+pl	focus	włącz skupienie na
+pl	focus	skupienie
+pl	minutes	minuty
+pl	minutes	minut
+pl	next	następna przestrzeń
+pl	next	kolejna przestrzeń
+pl	dot	kropka
+ru	open	открой
+ru	search	найди
+ru	search	искать
+ru	task	новая задача
+ru	focus	начни фокус на
+ru	focus	начни фокус
+ru	focus	запусти фокус на
+ru	focus	запусти фокус
+ru	focus	фокус
+ru	minutes	минуту
+ru	minutes	минуты
+ru	minutes	минут
+ru	next	следующее пространство
+ru	dot	точка

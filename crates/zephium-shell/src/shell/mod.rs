@@ -69,6 +69,7 @@ pub mod actions {
     gpui::actions!(
         shell,
         [
+            Talk,
             FocusField,
             NewPage,
             NewWindow,
@@ -166,6 +167,7 @@ macro_rules! key {
 pub mod check;
 #[cfg(feature = "measure")]
 pub mod measure;
+mod voice;
 
 /// The window's keys. Pages on macOS hand these to the shell first.
 pub fn bind_keys(cx: &mut gpui::App) {
@@ -375,6 +377,7 @@ pub struct Shell {
     focus: FocusHandle,
     field: FieldState,
     island: island::IslandState,
+    voice: voice::VoiceState,
     side: SideState,
     window_layer: Entity<view::WindowLayer>,
     page_overlays: Vec<gpui::Bounds<gpui::Pixels>>,
@@ -491,6 +494,7 @@ impl Shell {
                     zephium_ui::theme::set_platform(crate::system::read(), cx);
                 }
                 if !active {
+                    this.voice_blur(cx);
                     this.leave_map(cx);
                     this.field.suggestions = None;
                     this.picture_live(cx);
@@ -656,6 +660,7 @@ impl Shell {
             followed: None,
             cleared: gpui::px(0.),
             island: Default::default(),
+            voice: Default::default(),
             material: None,
             top: Spring::new(0.),
             place: Place::Canvas,
@@ -830,11 +835,10 @@ impl Shell {
         let first = self.search.read(cx).first_view()?;
         let area = self.area();
         let free = area.free;
-        // Fill spare height without cutting off either column. Long maps
-        // continue below the fold instead of shrinking the type indefinitely.
+        // The folded layout already reserves space above the island.
         let width = free.size.x / first.size.x;
         let height = free.size.y / first.size.y;
-        let z = width.min(height.max(width * 0.9)).clamp(0.6, 1.);
+        let z = width.min(height).clamp(0.6, 1.);
         let left = free.origin.x + (free.size.x - first.size.x * z) / 2.;
         let from = area.view.center() - Point::new(left, free.origin.y);
         Some(Camera::new(first.origin + from.scaled(1. / z), z))
@@ -845,8 +849,19 @@ impl Shell {
             return;
         };
         if matches!(self.place, Place::Canvas | Place::Closing(_)) {
+            // The first engine results and their camera appear together.
+            let duration = if self
+                .search
+                .read(cx)
+                .subject()
+                .is_some_and(|subject| subject.engine().is_some() && !subject.hits().is_empty())
+            {
+                std::time::Duration::ZERO
+            } else {
+                motion::lead()
+            };
             self.canvas
-                .update(cx, |c, cx| c.frame_view(to, motion::lead(), cx));
+                .update(cx, |c, cx| c.frame_view(to, duration, cx));
         }
         cx.notify();
     }

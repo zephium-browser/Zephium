@@ -122,6 +122,8 @@ fn full_maps_fit_what_arrived_and_keep_keyboard_targets() -> anyhow::Result<()> 
             let with_videos = rt.block_on(page().media(&subject, Kind::Video))?;
             let full = Arc::new(rt.block_on(page().media(&with_images, Kind::Video))?);
             for narrow in [false, true] {
+                let width = if narrow { 650. } else { 970. };
+                layer.set_room(narrow, Point::new(width, 640.), cx);
                 layer.begin(
                     super::super::connect::maps::asked(&subject),
                     Point::default(),
@@ -151,6 +153,19 @@ fn full_maps_fit_what_arrived_and_keep_keyboard_targets() -> anyhow::Result<()> 
                     layer.go(Spot::Cell(a, i), cx);
                 }
                 let before = layer.laid.map.clone();
+                let origin = layer.rect(Spot::Subject).unwrap().origin;
+                assert_eq!(origin, before.subject.origin, "{words}");
+                if words == "sony a7c ii" {
+                    let story = Story::new(&with_videos, &Default::default());
+                    let mut reads = reads::Reads::default();
+                    reads.assign(&story);
+                    let url = reads.picture(key("subject")).unwrap().url.clone();
+                    assert_eq!(url.path(), "/vi/abcdefghijk/hqdefault.jpg");
+                    assert_eq!(reads.credit, Some(("Video still", "youtube.com".into())));
+                    reads.prime(url.clone(), 42);
+                    let first = &story.branch(Topic::Videos).unwrap().entries[0];
+                    assert_eq!(reads.look(key(&first.id), false), reads::Seen::Ready(url));
+                }
                 let pictures = || {
                     full.hits()
                         .iter()
@@ -162,6 +177,9 @@ fn full_maps_fit_what_arrived_and_keep_keyboard_targets() -> anyhow::Result<()> 
                 layer.media_started();
                 let first_tab = if narrow { &with_images } else { &with_videos };
                 layer.add_media(Arc::new(first_tab.clone()), cx);
+                if site.is_some() {
+                    assert_eq!(layer.rect(Spot::Subject).unwrap().origin, origin, "{words}");
+                }
                 let placed: Vec<_> = layer
                     .laid
                     .arms
@@ -197,6 +215,23 @@ fn full_maps_fit_what_arrived_and_keep_keyboard_targets() -> anyhow::Result<()> 
                     layer.receive_detail(url, Some(detail.clone()), cx);
                 }
                 layer.settle(cx);
+                if site.is_some() {
+                    assert_eq!(layer.laid.map.subject.origin, origin, "{words}");
+                    assert_eq!(layer.rect(Spot::Subject).unwrap().origin, origin, "{words}");
+                }
+                let first = layer.first_view().unwrap();
+                if mode == zephium_search::Mode::Everything {
+                    let zoom = (width / first.size.x).clamp(0.6, 1.);
+                    assert!(first.size.y * zoom <= 641., "{words} {first:?}");
+                    for (a, arm) in layer.laid.arms.iter().enumerate() {
+                        if arm.hidden > 0 {
+                            assert!(layer.laid.map.rect(Spot::More(a)).is_some());
+                        }
+                    }
+                }
+                // With enough height, check every original row, including
+                // the photos behind More on the shorter screen.
+                layer.set_room(narrow, Point::new(width, 2200.), cx);
                 let now = layer.now.as_ref().unwrap();
                 assert_eq!(
                     now.story.about.url.as_ref().and_then(|u| u.host_str()),
@@ -218,6 +253,13 @@ fn full_maps_fit_what_arrived_and_keep_keyboard_targets() -> anyhow::Result<()> 
                         .unwrap();
                     let arm = &layer.laid.map.arms[i];
                     assert!(!arm.cells.is_empty());
+                    if topic == Topic::Videos && engine == DuckDuckGo {
+                        let entry = layer.entry(i, 0).unwrap();
+                        let poster = layer.reads.picture(key(&entry.id)).unwrap();
+                        assert_eq!(poster.url.host_str(), Some("i.ytimg.com"));
+                        assert_eq!(poster.url.path(), "/vi/abcdefghijk/hqdefault.jpg");
+                        assert!(arm.cells[0].size.y > arm.cells[0].size.x / 2.);
+                    }
                     if topic == Topic::Pictures && engine == DuckDuckGo {
                         assert!((4..=6).contains(&arm.cells.len()));
                         for cell in 0..arm.cells.len() {

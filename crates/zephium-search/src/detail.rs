@@ -46,6 +46,7 @@ pub struct Named {
 
 #[derive(Clone, Default)]
 pub struct Detail {
+    pub title: Option<String>,
     /// Where the page really is, when the result only pointed to it.
     pub url: Option<Url>,
     pub site: Option<String>,
@@ -79,11 +80,12 @@ fn money(amount: &Decimal, currency: &glance::Currency) -> Money {
 
 /// Reads one page that has been parsed already.
 pub fn detail(doc: &Doc) -> Detail {
-    let glance = glance::glance(doc);
+    let glance = glance::result(doc);
     let head = doc.head();
     let place = read_site(doc, &SiteInputs::default()).ok();
     let mut out = Detail {
         url: Some(doc.page().clone()),
+        title: glance.title.clone(),
         site: glance.site.clone(),
         text: glance.text.clone(),
         icon: glance.icon.as_deref().cloned(),
@@ -118,6 +120,8 @@ pub fn detail(doc: &Doc) -> Detail {
             | glance::Fact::Version(_) => {}
         }
     }
+    out.text = out.text.filter(|t| !withheld(t));
+    out.lead = out.lead.filter(|t| !withheld(t));
     // A page that only asks whether someone is there says nothing of itself.
     if out.text.as_deref().is_some_and(asks_for_a_person) {
         out.text = None;
@@ -126,6 +130,37 @@ pub fn detail(doc: &Doc) -> Detail {
         out.accounts.clear();
     }
     out
+}
+
+/// Stock messages inserted when a search index cannot quote the page.
+pub(crate) fn withheld(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    [
+        "would like to show you a description",
+        "site won’t allow us",
+        "site won't allow us",
+        "no description is available for this page",
+        "a description for this result is not available",
+        "chcielibyśmy pokazać",
+        "witryna nam na to nie pozwala",
+        "opis tej strony jest niedostępny",
+        "hier sollte eine beschreibung",
+        "wir würden ihnen hier gerne eine beschreibung",
+        "nous voudrions effectuer une description",
+        "nous aimerions vous montrer une description",
+        "nos gustaría mostrarte una descripción",
+        "nos gustaría mostrarle una descripción",
+        "gostaríamos de exibir a descrição",
+        "gostaríamos de mostrar uma descrição",
+        "vorremmo mostrarti una descrizione",
+        "hier zou een beschrijving",
+        "мы хотели бы показать здесь описание",
+        "ここでは、サイトのオーナーによって",
+        "我们想在这里显示说明",
+        "저희가 설명을 보여드리려",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase))
 }
 
 pub(crate) fn asks_for_a_person(text: &str) -> bool {

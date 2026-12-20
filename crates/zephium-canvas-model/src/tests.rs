@@ -78,6 +78,7 @@ fn group_growth_pushes_a_chain_but_never_a_placed_card() {
 fn a_search_map_grows_without_moving_anything_seen() {
     use search::{search_map, Arm, Body, SearchPlan, Spot, Way};
     let arm = |far, wide, body| Arm {
+        media: false,
         far,
         wide,
         body,
@@ -114,6 +115,8 @@ fn a_search_map_grows_without_moving_anything_seen() {
                 narrow,
                 past: 3,
                 listed: 17,
+                bottom: None,
+                arriving: false,
             });
             let cells: Vec<Rect> = map
                 .arms
@@ -166,6 +169,8 @@ fn a_search_map_grows_without_moving_anything_seen() {
         narrow: false,
         past: 2,
         listed: 0,
+        bottom: None,
+        arriving: false,
     });
     let go = |from, way| map.next(from, way);
     assert_eq!(go(Spot::Subject, Way::Right), Spot::Cell(1, 0));
@@ -208,4 +213,53 @@ fn a_dropped_card_lands_beside_what_is_there() {
     assert_eq!(search::free_place(free, &taken, 10.), free);
     let moved = search::free_place(Rect::new(40., 90., 50., 50.), &taken, 10.);
     assert_eq!(moved, Rect::new(40., 110., 50., 50.));
+}
+
+#[test]
+fn the_island_never_splits_a_row_or_strands_the_last_control() {
+    use search::{search_map, Arm, Body, SearchPlan, Spot};
+    let arm = |body| Arm {
+        media: false,
+        far: false,
+        wide: false,
+        more: true,
+        body,
+    };
+    for narrow in [false, true] {
+        let mut plan = SearchPlan {
+            subject: 290.,
+            narrow,
+            arms: vec![
+                arm(Body::Rows(vec![90., 75., 75.])),
+                arm(Body::Rows(vec![])),
+                arm(Body::Mosaic {
+                    ratios: vec![1.; 8],
+                    wish: 105.,
+                }),
+            ],
+            ..Default::default()
+        };
+        plan.arms[2].media = true;
+        let expanded = search_map(&plan);
+        for bottom in (325..850).step_by(15) {
+            plan.bottom = Some(bottom as f32);
+            let map = search_map(&plan);
+            assert!(map.bounds().end().y <= bottom as f32, "{bottom} {map:?}");
+            let last = map.rect(Spot::More(0)).unwrap();
+            let meanings = map.rect(Spot::More(1)).unwrap();
+            assert_eq!(meanings.origin.y, last.end().y + search::CELL_GAP);
+            let n = map.arms[2].cells.len();
+            if n == 0 && bottom >= 340 {
+                let link = map.rect(Spot::More(2)).unwrap();
+                assert!(link.end().x <= map.subject.end().x);
+                assert!(link.origin.y >= map.subject.end().y);
+                assert_eq!(map.arms[2].cable.last().unwrap().y, link.center().y);
+            }
+            assert!(
+                n == 0
+                    || n == 8
+                    || expanded.arms[2].cells[n - 1].origin.y != expanded.arms[2].cells[n].origin.y
+            );
+        }
+    }
 }

@@ -95,3 +95,15 @@ for (const tab of ['images', 'videos']) {
     }
   });
 }
+
+test('a malformed thumbnail cannot hide valid neighbours', () => {
+  const { add, read } = grid('images');
+  add(10).loaded = true;
+  const bad = add(120);
+  Object.defineProperty(bad, 'src', { get() { throw new Error('not an HTML image'); } });
+  add(220).loaded = true;
+  const html = read(3);
+  assert.match(html, /example.org\/10/);
+  assert.match(html, /example.org\/220/);
+  assert.doesNotMatch(html, /example.org\/120/);
+});
