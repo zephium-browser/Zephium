@@ -198,6 +198,28 @@ test('a paused picture-in-picture video is still the watched player', async () =
   const report = JSON.parse(await runInNewContext(watch, mediaContext(doc)));
   assert.equal(report.m.i, 1);
   assert.equal(report.m.s, 0);
+  assert.equal(await runInNewContext(action, mediaContext(doc))('play', 0), true);
+  assert.equal(video.paused, false);
+});
+
+test('an idle video with unavailable PiP state does not interrupt playback reports', async () => {
+  const { doc, video } = fixture();
+  doc.nodes.unshift({
+    ...video, paused: true, currentTime: 0,
+    getRootNode() { throw new Error('unavailable'); },
+    get webkitPresentationMode() { throw new Error('unavailable'); },
+  });
+  assert.equal(JSON.parse(await runInNewContext(watch, mediaContext(doc))).m.s, 1);
+});
+
+test('a finished PiP video yields to playing media', async () => {
+  const { doc, video } = fixture();
+  const finished = { ...video, ended: true, paused: true };
+  doc.nodes.unshift(finished);
+  doc.pictureInPictureElement = finished;
+  const report = JSON.parse(await runInNewContext(watch, mediaContext(doc)));
+  assert.equal(report.m.s, 1);
+  assert.equal(report.m.i, 0);
 });
 
 test('PiP measures only eligible videos and keeps the first largest player', async () => {
