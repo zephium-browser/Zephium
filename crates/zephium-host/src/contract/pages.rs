@@ -261,6 +261,7 @@ pub struct MainThread {
     thread: std::marker::PhantomData<*const ()>,
     canvas: Arc<CanvasView>,
     current: super::Feed<CanvasView>,
+    runs: Option<super::Feed<super::RunsView>>,
     pub(super) queue: Queue,
     pages: HashMap<CardId, Page>,
     items: HashMap<ItemId, CardId>,
@@ -294,6 +295,7 @@ impl MainThread {
             thread: Default::default(),
             canvas: window.issued.canvas.clone(),
             current: window.feeds.canvas.clone(),
+            runs: (!window.private).then(|| window.runs.views.subscribe()),
             queue: window.queue.clone(),
             pages: HashMap::new(),
             items: HashMap::new(),
@@ -377,6 +379,34 @@ impl MainThread {
     }
     pub fn resident(&self, id: CardId) -> Option<&Page> {
         self.pages.get(&id).filter(|p| p.scope == self.canvas.scope)
+    }
+    /// Only the anonymous stage already in this window may follow a run.
+    /// This grants placement, never access through `resident`.
+    pub fn run_page(&self, key: super::runs::Key) -> Option<(CardId, WindowId)> {
+        let runs = self.runs.as_ref()?.borrow();
+        let run = runs.entries.get(&key.run)?;
+        let id = run.needs_page.or(run.show)?;
+        let page = self.pages.get(&id)?;
+        (run.live
+            && run.key == key
+            && key.profile == self.canvas.scope.profile
+            && page.scope == key.scope()
+            && self.core.anonymous(id))
+        .then_some((id, page.stage))
+    }
+
+    pub fn can_place(&self, id: CardId, stage: WindowId) -> bool {
+        if !self.holds(id, stage) {
+            return false;
+        }
+        if self.exists(id) {
+            return true;
+        }
+        // Release the window feed before consulting the profile's run book.
+        let runs = self.queue.runs.borrow().clone();
+        runs.active
+            .iter()
+            .any(|&key| self.run_page(key) == Some((id, stage)))
     }
     /// Whether `id` still lives on `stage`, also while another workspace is
     /// shown. The engine attaches a stage once, so its surface stays with it.
@@ -1181,10 +1211,10 @@ impl Window {
     }
 }
 impl MainThread {
-    pub fn placed_page(&mut self, id: CardId) {
-        if let Some(p) = self.pages.get_mut(&id)
-            && p.scope == self.canvas.scope
-            && self.frame.len() < 3
+    pub fn placed_page(&mut self, id: CardId, stage: WindowId) {
+        if self.frame.len() < 3
+            && self.can_place(id, stage)
+            && let Some(p) = self.pages.get_mut(&id)
         {
             self.core.show(id, true);
             p.shown = true;

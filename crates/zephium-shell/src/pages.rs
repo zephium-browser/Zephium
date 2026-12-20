@@ -194,6 +194,18 @@ impl Surfaces {
     pub fn runs(&self) -> Option<runs::Runs> {
         self.main.as_ref()?.borrow().runs()
     }
+    pub(crate) fn run_page(&self, key: runs::Key) -> Option<CardId> {
+        let (id, stage) = self.main.as_ref()?.borrow().run_page(key)?;
+        (self.surfaces.get(&id)?.0 == stage).then_some(id)
+    }
+
+    pub(crate) fn held_elsewhere(&self, id: CardId) -> bool {
+        self.peers.iter().filter_map(|p| p.upgrade()).any(|peer| {
+            peer.try_borrow().map_or(true, |s| {
+                s.main.as_ref().is_some_and(|m| m.borrow().has_page(id))
+            })
+        })
+    }
     pub fn workflows(
         &self,
         scope: zephium_core::product::Scope,
@@ -602,11 +614,8 @@ impl Surfaces {
         if self.main.as_ref().is_some_and(|m| {
             let m = m.borrow();
             m.covered || m.has_page(id)
-        }) || self.peers.iter().filter_map(|p| p.upgrade()).any(|peer| {
-            peer.try_borrow().map_or(true, |s| {
-                s.main.as_ref().is_some_and(|m| m.borrow().has_page(id))
-            })
-        }) {
+        }) || self.held_elsewhere(id)
+        {
             return false;
         }
         let bounds = rect(at);
@@ -674,7 +683,11 @@ impl Surfaces {
         if wanted.iter().any(|id| {
             !self.requested.contains(id)
                 && !self.drawn.cards.get(id).is_some_and(|p| p.gone)
-                && (!self.surfaces.contains_key(id) || !self.exists(*id))
+                && !self.surfaces.get(id).is_some_and(|(stage, _)| {
+                    self.main
+                        .as_ref()
+                        .is_some_and(|m| m.borrow().holds(*id, *stage))
+                })
         }) && let Some(shell) = self.shell.clone()
         {
             self.requested.extend(wanted.iter().copied());
@@ -719,7 +732,7 @@ impl Surfaces {
         };
         let mut main = main.borrow_mut();
         let (stage, surface) = self.surfaces.get_mut(&id)?;
-        if main.resident(id)?.stage != *stage {
+        if !main.can_place(id, *stage) {
             return None;
         }
         let placement = Placement {
@@ -751,7 +764,7 @@ impl Surfaces {
         self.faults.remove(&id);
 
         self.starting.remove(&id);
-        main.placed_page(id);
+        main.placed_page(id, *stage);
         self.frame.insert(id);
         #[cfg(all(debug_assertions, feature = "check-app"))]
         if let Some(frames) = &self.frozen {
