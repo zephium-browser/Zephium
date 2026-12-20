@@ -31,8 +31,8 @@ use windows::Win32::{
 use crate::{
     D3D11Renderer as DirectXRenderer,
     directx_renderer::{
-        BUFFER_COUNT, RENDER_TARGET_FORMAT, clear_color, create_depth_stencil_texture_and_view,
-        create_render_target_and_its_view, create_swap_chain_for_composition,
+        BUFFER_COUNT, RENDER_TARGET_FORMAT, clear_color, create_render_target_and_its_view,
+        create_swap_chain_for_composition,
     },
     fast::frame::FrameState,
 };
@@ -48,7 +48,6 @@ pub struct Surface {
     swap_chain: IDXGISwapChain1,
     render_target: Option<ID3D11Texture2D>,
     render_target_view: Option<ID3D11RenderTargetView>,
-    depth_stencil_texture: Option<ID3D11Texture2D>,
     depth_stencil_view: Option<ID3D11DepthStencilView>,
     viewport: D3D11_VIEWPORT,
     frame: FrameState,
@@ -150,7 +149,6 @@ impl Surface {
             swap_chain,
             render_target: None,
             render_target_view: None,
-            depth_stencil_texture: None,
             depth_stencil_view: None,
             viewport: D3D11_VIEWPORT::default(),
             frame: FrameState::for_adapter(&renderer.atlas, &devices.adapter),
@@ -171,7 +169,6 @@ impl Surface {
         self.render_target_view = None;
         self.render_target = None;
         self.depth_stencil_view = None;
-        self.depth_stencil_texture = None;
         unsafe {
             self.swap_chain.ResizeBuffers(
                 BUFFER_COUNT as u32,
@@ -194,12 +191,8 @@ impl Surface {
             self.width,
             self.height,
         )?;
-        let (depth_stencil_texture, depth_stencil_view) =
-            create_depth_stencil_texture_and_view(device, self.width, self.height)?;
         self.render_target = Some(render_target);
         self.render_target_view = render_target_view;
-        self.depth_stencil_texture = Some(depth_stencil_texture);
-        self.depth_stencil_view = depth_stencil_view;
         self.viewport = D3D11_VIEWPORT {
             TopLeftX: 0.,
             TopLeftY: 0.,

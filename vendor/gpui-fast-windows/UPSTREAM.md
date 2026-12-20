@@ -17,6 +17,10 @@ up only when the window was dragged or resized.
 
 ## Patch
 
+- `src/fast/composition.rs` passes the foreground executor for the D3D11
+  overlay's delayed release. `src/fast/popup_host/mod.rs` pools the hidden
+  windows without retaining their swap chains, depth views and tile caches.
+
 - In `src/events.rs`, give a binding for explicit Ctrl+Left Alt precedence
   even if Windows translates the chord like AltGr. Reject invalid or oversized
   IMM counts before allocating and read composition text into aligned UTF-16.

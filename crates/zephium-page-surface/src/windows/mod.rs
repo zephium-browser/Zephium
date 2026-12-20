@@ -800,6 +800,33 @@ impl Drop for Host {
     }
 }
 
+impl Drop for Page {
+    fn drop(&mut self) {
+        // The composition tree owns the attachment independently of this
+        // page. Let the hide frame move any open menus to the base before
+        // removing the last portal (which switches GPUI to plain drawing).
+        let id = self.portal.id();
+        self.window
+            .spawn(async move |cx| {
+                cx.on_next_frame(move |window, cx| {
+                    window
+                        .spawn(cx, async move |cx| {
+                            let _ = cx.update(|window, _| {
+                                if let Err(error) = window
+                                    .enable_window_composition()
+                                    .and_then(|tree| tree.remove_surface(id))
+                                {
+                                    eprintln!("page-surface: cannot remove portal: {error:#}");
+                                }
+                            });
+                        })
+                        .detach();
+                });
+            })
+            .detach();
+    }
+}
+
 pub fn configure_frame(window: &Window) -> Result<()> {
     use windows::Win32::{
         Foundation::{LPARAM, LRESULT, WPARAM},

@@ -21,6 +21,7 @@ pub(crate) fn draw_composed(window: &WindowsWindow, scene: ComposedScene<'_>) {
         &mut window.state.renderer.borrow_mut(),
         scene,
         background_appearance,
+        &window.executor,
     );
 }
 
@@ -48,5 +49,6 @@ pub(crate) fn set_composition_order(
     gpui_renderer_d3d11::fast::composition::set_composition_order(
         &mut window.state.renderer.borrow_mut(),
         surfaces,
+        &window.executor,
     )
 }

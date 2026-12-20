@@ -139,7 +139,7 @@ pub(crate) struct DirectXResources {
     pub(crate) swap_chain: Option<IDXGISwapChain1>,
     pub(crate) render_target: Option<ID3D11Texture2D>,
     pub(crate) render_target_view: Option<ID3D11RenderTargetView>,
-    pub(crate) depth_stencil_texture: ID3D11Texture2D,
+    // The view owns its texture. A popup lends its view and viewport together.
     pub(crate) depth_stencil_view: Option<ID3D11DepthStencilView>,
 
     // Cached viewport
@@ -335,13 +335,22 @@ impl D3D11Renderer {
         self.resources.as_ref()?.render_target.clone()
     }
 
-    pub(crate) fn pre_draw(&self, clear_color: &[f32; 4], depth_scale: f32) -> Result<()> {
-        let resources = self.resources.as_ref().expect("resources missing");
-        let device_context = &self
-            .devices
-            .as_ref()
-            .expect("devices missing")
-            .device_context;
+    pub(crate) fn pre_draw(&mut self, clear_color: &[f32; 4], scene: &Scene) -> Result<()> {
+        let resources = self.resources.as_mut().context("resources missing")?;
+        let devices = self.devices.as_ref().context("devices missing")?;
+        let device_context = &devices.device_context;
+        // Only the opaque pre-pass writes depth. Keep one view once needed:
+        // a transparent overlay often follows a depth-tested base every frame.
+        if resources.depth_stencil_view.is_none()
+            && scene.quads.iter().any(crate::fast::occlusion::writes_depth)
+        {
+            let (_, view) = create_depth_stencil_texture_and_view(
+                &devices.device,
+                resources.viewport.Width as u32,
+                resources.viewport.Height as u32,
+            )?;
+            resources.depth_stencil_view = view;
+        }
         let FontRenderingParams {
             gamma_ratios,
             grayscale_enhanced_contrast,
@@ -357,7 +366,7 @@ impl D3D11Renderer {
                 grayscale_enhanced_contrast,
                 subpixel_enhanced_contrast,
                 is_bgr: is_bgr as u32,
-                depth_scale,
+                depth_scale: quad_depth_scale(scene.quads.len()),
                 _pad: [0; 2],
             }],
         )?;
@@ -369,15 +378,9 @@ impl D3D11Renderer {
                     .context("missing render target view")?,
                 clear_color,
             );
-            device_context.ClearDepthStencilView(
-                resources
-                    .depth_stencil_view
-                    .as_ref()
-                    .context("missing depth stencil view")?,
-                D3D11_CLEAR_DEPTH.0,
-                0.0,
-                0,
-            );
+            if let Some(view) = &resources.depth_stencil_view {
+                device_context.ClearDepthStencilView(view, D3D11_CLEAR_DEPTH.0, 0.0, 0);
+            }
             device_context.OMSetRenderTargets(
                 Some(slice::from_ref(&resources.render_target_view)),
                 resources.depth_stencil_view.as_ref(),
@@ -516,8 +519,7 @@ impl D3D11Renderer {
     /// instead), so the two cannot drift.
     pub(crate) fn render(&mut self, scene: &Scene, clear_color: [f32; 4]) -> Result<()> {
         crate::fast::layers::raster::rasterize_tiles(self, scene)?;
-        let depth_scale = quad_depth_scale(scene.quads.len());
-        self.pre_draw(&clear_color, depth_scale)?;
+        self.pre_draw(&clear_color, scene)?;
         self.upload_scene_buffers(scene)?;
         if crate::fast::frame::draw_batches(self, scene)? {
             return Ok(());
@@ -539,6 +541,7 @@ impl D3D11Renderer {
             self.draw_opaque_quads(scene.quads.len())?;
         }
 
+        let depth_scale = quad_depth_scale(scene.quads.len());
         let mut quad_cursor: u32 = 0;
         let mut path_tile_cursor = 0;
         for batch in scene.batches() {
@@ -1088,21 +1091,15 @@ impl DirectXResources {
             RenderTargetKind::Offscreen => None,
         };
 
-        let (
-            render_target,
-            render_target_view,
-            depth_stencil_texture,
-            depth_stencil_view,
-            viewport,
-        ) = create_resources(devices, swap_chain.as_ref(), width, height)?;
+        let (render_target, render_target_view, viewport) =
+            create_resources(devices, swap_chain.as_ref(), width, height)?;
         set_rasterizer_state(&devices.device, &devices.device_context)?;
 
         Ok(Self {
             swap_chain,
             render_target: Some(render_target),
             render_target_view,
-            depth_stencil_texture,
-            depth_stencil_view,
+            depth_stencil_view: None,
             viewport,
         })
     }
@@ -1114,17 +1111,11 @@ impl DirectXResources {
         width: u32,
         height: u32,
     ) -> Result<()> {
-        let (
-            render_target,
-            render_target_view,
-            depth_stencil_texture,
-            depth_stencil_view,
-            viewport,
-        ) = create_resources(devices, self.swap_chain.as_ref(), width, height)?;
+        let (render_target, render_target_view, viewport) =
+            create_resources(devices, self.swap_chain.as_ref(), width, height)?;
         self.render_target = Some(render_target);
         self.render_target_view = render_target_view;
-        self.depth_stencil_texture = depth_stencil_texture;
-        self.depth_stencil_view = depth_stencil_view;
+        self.depth_stencil_view = None;
         self.viewport = viewport;
         Ok(())
     }
@@ -1620,22 +1611,12 @@ fn create_resources(
 ) -> Result<(
     ID3D11Texture2D,
     Option<ID3D11RenderTargetView>,
-    ID3D11Texture2D,
-    Option<ID3D11DepthStencilView>,
     D3D11_VIEWPORT,
 )> {
     let (render_target, render_target_view) =
         create_render_target_and_its_view(swap_chain, &devices.device, width, height)?;
-    let (depth_stencil_texture, depth_stencil_view) =
-        create_depth_stencil_texture_and_view(&devices.device, width, height)?;
     let viewport = set_viewport(&devices.device_context, width as f32, height as f32);
-    Ok((
-        render_target,
-        render_target_view,
-        depth_stencil_texture,
-        depth_stencil_view,
-        viewport,
-    ))
+    Ok((render_target, render_target_view, viewport))
 }
 
 #[inline]

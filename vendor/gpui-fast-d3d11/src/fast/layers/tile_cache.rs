@@ -245,6 +245,13 @@ impl TileCache {
                 self.pool.push(texture);
             }
         }
+        // After the last tiled layer ages out, prepare no longer runs to
+        // reuse the pool or evict it. Rounded clips have no tiles of their own.
+        if self.tiles.is_empty() {
+            self.pool.clear();
+            self.globals.clear();
+            self.sampler = None;
+        }
     }
 
     /// Releases tiles, least recently used first, until the tiles and the
