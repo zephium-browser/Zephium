@@ -29,6 +29,9 @@ up only when the window was dragged or resized.
   windows on the foreground input queue with `SetActiveWindow` and return
   keyboard focus to the frame only when no child holds it. In `src/events.rs`,
   recheck activation on delivery after a nested message loop.
+- In `src/direct_manipulation.rs`, a touchpad scroll ends when the fingers lift;
+  what glides on arrives as `Moved`, as on macOS. It ended only with the glide,
+  up to 0.8 s later.
 - Read the native caption in `get_title` in the same file. The default
   implementation always returned an empty string on Windows.
 

@@ -140,6 +140,8 @@ impl Drop for DirectManipulationHandler {
 enum GestureKind {
     None,
     Scroll,
+    /// The fingers have lifted and the content still glides.
+    Coast,
     Pinch,
 }
 
@@ -201,7 +203,7 @@ impl DirectManipulationEventHandler {
                         phase: TouchPhase::Ended,
                     }));
             }
-            GestureKind::None => {}
+            GestureKind::Coast | GestureKind::None => {}
         }
         self.gesture_kind.set(GestureKind::None);
     }
@@ -232,6 +234,13 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
         // A new gesture interrupted inertia, so end the old sequence.
         if current == DIRECTMANIPULATION_RUNNING && previous == DIRECTMANIPULATION_INERTIA {
             self.end_gesture();
+        }
+
+        // The swipe ends as the fingers lift. What glides on is plain movement, as on
+        // macOS; its end may be most of a second away.
+        if current == DIRECTMANIPULATION_INERTIA && self.gesture_kind.get() == GestureKind::Scroll {
+            self.end_gesture();
+            self.gesture_kind.set(GestureKind::Coast);
         }
 
         if current == DIRECTMANIPULATION_READY {
@@ -332,7 +341,7 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
         }
 
         match self.gesture_kind.get() {
-            GestureKind::Scroll => {
+            GestureKind::Scroll | GestureKind::Coast => {
                 let dx = x_offset - last_x;
                 let dy = y_offset - last_y;
                 let touch_phase = self.scroll_phase.get();
@@ -372,4 +381,36 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
 fn float_equals(f1: f32, f2: f32) -> bool {
     const EPSILON_SCALE: f32 = 0.00001;
     (f1 - f2).abs() < EPSILON_SCALE * f1.abs().max(f2.abs()).max(EPSILON_SCALE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // `gpui::test` shadows the plain one.
+    #[core::prelude::v1::test]
+    fn a_swipe_ends_once_and_as_the_fingers_lift() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let wake = Arc::new(crate::fast::frame_schedule::FrameWake::default());
+        let handler = DirectManipulationEventHandler::new(
+            HWND::default(),
+            Rc::new(Cell::new(1.)),
+            events.clone(),
+            Arc::new(crate::fast::frame_schedule::FrameRequest::new(wake)),
+        );
+        handler.gesture_kind.set(GestureKind::Scroll);
+        let handler: IDirectManipulationViewportEventHandler = handler.into();
+        let turn = |to, from| unsafe { handler.OnViewportStatusChanged(None, to, from) }.unwrap();
+        let ends = || {
+            let events = events.borrow();
+            let ended = |e: &&PlatformInput| {
+                matches!(e, PlatformInput::Scroll(e) if e.touch_phase == TouchPhase::Ended)
+            };
+            events.iter().filter(ended).count()
+        };
+        turn(DIRECTMANIPULATION_INERTIA, DIRECTMANIPULATION_RUNNING);
+        assert_eq!(ends(), 1, "the lift");
+        turn(DIRECTMANIPULATION_READY, DIRECTMANIPULATION_INERTIA);
+        assert_eq!(ends(), 1, "the end of the glide");
+    }
 }
