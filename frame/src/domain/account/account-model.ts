@@ -18,9 +18,9 @@ export function initials(email: string | null | undefined, name?: string | null)
   const words = (name ?? "").trim().split(/\s+/u).filter(Boolean);
   // Whole code points: an emoji or other astral letter must not be cut in half.
   const first = (word: string) => [...word][0] ?? "";
-  const initial = (mark: string) => [...mark.toLocaleUpperCase()][0] ?? "";
-  if (words.length >= 2) return initial(first(words[0]!)) + initial(first(words.at(-1)!));
-  if (words.length === 1) return initial(first(words[0]!));
+  const initial = (word: string) => first(first(word).toUpperCase());
+  if (words.length >= 2) return initial(words[0]!) + initial(words.at(-1)!);
+  if (words.length === 1) return initial(words[0]!);
   const local = (email ?? "").split("@")[0] ?? "";
   const letter = [...local].find((c) => /\p{L}|\p{N}/u.test(c));
   return letter ? initial(letter) : "";
