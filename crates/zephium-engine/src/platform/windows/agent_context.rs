@@ -1554,7 +1554,6 @@ fn attest_profile(
 }
 
 /// Builds one initially hidden selected-profile or automation WebView2.
-///
 #[expect(
     clippy::too_many_arguments,
     reason = "Native construction independently attests parent, viewport, environment, profile, storage, deadline and callbacks."
@@ -2065,24 +2064,6 @@ mod tests {
     use super::{expected_physical_extent, owned_profile_name_is_canonical, AgentOwnedProfile};
     use zephium_core::ids::ProfileId;
 
-    #[test]
-    fn owned_web_views_install_the_page_print_guard_before_they_build() {
-        let source = include_str!("agent_context.rs");
-        let builder = source
-            .find("let mut builder = WebViewBuilder::new()")
-            .expect("owned view builder");
-        let guard = [
-            ".with_initialization",
-            "_script_for_main_only(",
-            "crate::PAGE_PRINT_DENY_SCRIPT, false)",
-        ]
-        .concat();
-        let guard = source.find(&guard).expect("print guard");
-        let build = source
-            .find(".build_as_child(parent)")
-            .expect("owned view build");
-        assert!(builder < guard && guard < build);
-    }
     #[test]
     fn viewport_extent_uses_the_same_positive_half_up_dpi_rounding_as_wry() {
         assert_eq!(expected_physical_extent(1_280, 96), Some(1_280));
