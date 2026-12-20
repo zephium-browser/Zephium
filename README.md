@@ -34,7 +34,8 @@
     <a href="docs/readme/README.de.md">Deutsch</a> ·
     <a href="docs/readme/README.pl.md">Polski</a> ·
     <a href="docs/readme/README.ru.md">Русский</a> ·
-    <a href="docs/readme/README.id.md">Bahasa Indonesia</a>
+    <a href="docs/readme/README.id.md">Bahasa Indonesia</a> ·
+    <a href="docs/readme/README.it.md">Italiano</a>
   </sub>
 </details>
 
