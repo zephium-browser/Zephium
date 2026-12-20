@@ -156,6 +156,9 @@ pub(crate) enum PrismNoticeKind {
     FallbackStarted,
     /// yt-dlp and the fallback API both failed for the post.
     FallbackFailed,
+    /// yt-dlp could not read a TikTok or Instagram post (a TikTok photo
+    /// post, a login wall) and the Space has no fallback API turned on.
+    FallbackOff,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, specta::Type, Event)]

@@ -171,6 +171,52 @@ test("rows carry their platform's pill and the fallback's own badge", async () =
   await expect.element(page.getByText("Fallback API")).toBeVisible();
 });
 
+test("a finished video whose thumbnail cannot be fetched keeps its glyph, never a blank tile", async () => {
+  native.thumbnail.mockResolvedValue(null);
+  native.list.mockResolvedValue(
+    listed({
+      jobs: [
+        job({
+          id: "ig",
+          kind: "media",
+          media_site: "instagram",
+          page_title: "Video by eniimoo_",
+          file_name: "Video by eniimoo_.mp4",
+          thumbnail_url: "https://scontent.cdninstagram.com/v/t51/expired.jpg",
+        }),
+      ],
+    }),
+  );
+  const screen = await render(PrismDownloads, { profile: PROFILE });
+  await expect.element(page.getByText("Video by eniimoo_")).toBeVisible();
+  await vi.waitFor(() => expect(native.thumbnail).toHaveBeenCalled());
+  const tile = screen.container.querySelector<HTMLElement>(".tile")!;
+  await vi.waitFor(() => expect(tile.querySelector("svg")).not.toBeNull());
+  expect(tile.querySelector("img")).toBeNull();
+});
+
+test("a fetched thumbnail replaces the glyph", async () => {
+  native.thumbnail.mockResolvedValue("data:image/png;base64,iVBORw0KGgo=");
+  native.list.mockResolvedValue(
+    listed({
+      jobs: [
+        job({
+          id: "yt",
+          kind: "media",
+          media_site: "youtube",
+          page_title: "A YouTube video",
+          thumbnail_url: "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+        }),
+      ],
+    }),
+  );
+  const screen = await render(PrismDownloads, { profile: PROFILE });
+  await expect.element(page.getByText("A YouTube video")).toBeVisible();
+  const tile = screen.container.querySelector<HTMLElement>(".tile")!;
+  await vi.waitFor(() => expect(tile.querySelector("img")).not.toBeNull());
+  expect(tile.querySelector("svg")).toBeNull();
+});
+
 test("Download settings opens Settings → Downloads", async () => {
   const openSettings = vi.fn();
   render(PrismDownloads, { profile: PROFILE, openSettings });

@@ -101,6 +101,26 @@ pub fn media_site(url: &Url) -> MediaSite {
     }
 }
 
+/// A TikTok photo post (`/@handle/photo/<id>` or `/photo/<id>`): a
+/// slideshow yt-dlp cannot read. Its photos come from the page itself, or
+/// from the fallback API.
+pub fn tiktok_photo_post(url: &Url) -> bool {
+    if media_site(url) != MediaSite::Tiktok {
+        return false;
+    }
+    let Some(mut parts) = url.path_segments() else {
+        return false;
+    };
+    let first = parts.next().unwrap_or_default();
+    let kind = if first.starts_with('@') {
+        parts.next().unwrap_or_default()
+    } else {
+        first
+    };
+    let id = parts.next().unwrap_or_default();
+    kind == "photo" && (6..=25).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// The yt-dlp arguments that end every command: the URL as a positional
 /// argument after `--`, so it can never be read as an option.
 pub fn positional_url_args(url: &Url) -> [String; 2] {
@@ -168,5 +188,26 @@ mod tests {
         );
         assert_eq!(site("https://notyoutube.com/x"), MediaSite::Video);
         assert_eq!(site("https://youtube.com.evil.example/x"), MediaSite::Video);
+    }
+
+    #[test]
+    fn tiktok_photo_posts_are_told_from_videos() {
+        let photo = |s: &str| tiktok_photo_post(&Url::parse(s).unwrap());
+        assert!(photo(
+            "https://www.tiktok.com/@maartenfaez/photo/7692396581202513160"
+        ));
+        assert!(photo(
+            "https://www.tiktok.com/photo/7692396581202513160?lang=en"
+        ));
+        assert!(photo(
+            "https://m.tiktok.com/@a.b_c/photo/7692396581202513160/"
+        ));
+        assert!(!photo(
+            "https://www.tiktok.com/@a/video/7692396581202513160"
+        ));
+        assert!(!photo("https://www.tiktok.com/@a/photo/notanid"));
+        assert!(!photo("https://www.tiktok.com/@a/photo/"));
+        assert!(!photo("https://www.tiktok.com/search?q=photo"));
+        assert!(!photo("https://evil.example/@a/photo/7692396581202513160"));
     }
 }

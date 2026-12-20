@@ -22,7 +22,7 @@ use url::Url;
 use zephium_core::ids::ProfileId;
 
 use crate::manager::{Inner, PrismManager};
-use crate::policy::{media_site, validate_url, MediaSite};
+use crate::policy::{media_site, tiktok_photo_post, validate_url, MediaSite};
 use crate::settings::VideoPreset;
 use crate::view::{PrismErrorCode, PrismStatus};
 
@@ -56,6 +56,12 @@ pub const PROBE_TIMEOUT_SECS: u64 = 40;
 
 /// Most items one post (an Instagram carousel, a TikTok photo post) saves.
 pub const MAX_SLIDES: usize = 30;
+
+/// Why a TikTok photo post is not read by yt-dlp, shown on its row and in
+/// the picker. It names yt-dlp's own refusal, so the fallback API (when the
+/// Space turned it on) takes the post over, as for any URL yt-dlp rejects.
+pub const TIKTOK_PHOTO_DETAIL: &str = "Unsupported URL: a TikTok photo post is saved with the \
+     download button on the TikTok page, or through the fallback API (Settings \u{2192} Downloads)";
 
 /// The browser yt-dlp presents itself as on TikTok and Instagram (curl_cffi).
 const IMPERSONATE: &str = "chrome";
@@ -527,6 +533,26 @@ pub(crate) async fn run(
     start: MediaStart,
     token: CancellationToken,
 ) {
+    // yt-dlp has no reader for a TikTok photo post: asking it only fails.
+    if tiktok_photo_post(&start.url) {
+        let cancelled = token.is_cancelled();
+        inner.media_finished(
+            profile,
+            &id,
+            if cancelled {
+                Err(None)
+            } else {
+                Err(Some((
+                    PrismErrorCode::Unsupported,
+                    Some(TIKTOK_PHOTO_DETAIL.to_string()),
+                )))
+            },
+        );
+        if !cancelled {
+            ask_fallback(&inner, profile, &id, &start, TIKTOK_PHOTO_DETAIL);
+        }
+        return;
+    }
     let service = inner.video_for(profile);
     let ctx = request_context(
         &start.url,
@@ -704,6 +730,12 @@ impl PrismManager {
         user_agent: Option<&str>,
     ) -> Result<PostMedia, ProbeFailure> {
         let url = validate_url(url).map_err(|_| ProbeFailure::from(MediaRefusal::InvalidUrl))?;
+        if tiktok_photo_post(&url) {
+            return Err(ProbeFailure {
+                reason: MediaRefusal::Unsupported,
+                detail: Some(TIKTOK_PHOTO_DETAIL.to_string()),
+            });
+        }
         let service = self.inner.video_for(profile);
         let ctx = request_context(&url, cookies, user_agent);
         match probe_any(&service, &url, ctx).await? {
@@ -733,6 +765,12 @@ impl PrismManager {
         user_agent: Option<&str>,
     ) -> Result<MediaProbeView, ProbeFailure> {
         let url = validate_url(url).map_err(|_| ProbeFailure::from(MediaRefusal::InvalidUrl))?;
+        if tiktok_photo_post(&url) {
+            return Err(ProbeFailure {
+                reason: MediaRefusal::Unsupported,
+                detail: Some(TIKTOK_PHOTO_DETAIL.to_string()),
+            });
+        }
         let service = self.inner.video_for(profile);
         let ctx = request_context(&url, cookies, user_agent);
         let (info, _) = probe_info(&service, &url, ctx).await?;
@@ -1004,6 +1042,19 @@ mod tests {
             Some(UA),
         );
         assert_eq!(retry_context(MediaSite::Instagram, &ig, msg), None);
+    }
+
+    #[test]
+    fn a_tiktok_photo_post_is_handed_to_the_fallback_with_a_safe_reason() {
+        // The reason is what the fallback hook and the picker test.
+        assert!(crate::fallback::fallback_triggers(TIKTOK_PHOTO_DETAIL));
+        let shown = crate::view::error_detail(TIKTOK_PHOTO_DETAIL).expect("shown");
+        assert!(shown.starts_with("Unsupported URL"));
+        assert!(!TIKTOK_PHOTO_DETAIL.contains("http"));
+        let photo =
+            Url::parse("https://www.tiktok.com/@maartenfaez/photo/7692396581202513160").unwrap();
+        assert!(tiktok_photo_post(&photo));
+        assert!(crate::fallback::fallback_site(&photo).is_some());
     }
 
     #[test]

@@ -52,7 +52,9 @@ pub fn clean_key(raw: &str) -> Option<&str> {
 }
 
 /// Whether a yt-dlp failure is one the fallback may answer: the site
-/// refused it (403, 401, a login wall) or yt-dlp could not read the page.
+/// refused it (403, 401, a login wall), yt-dlp could not read the page, or
+/// it reads no such page at all (a TikTok photo post is an "Unsupported URL").
+/// Only TikTok and Instagram pages ever reach the fallback ([`fallback_site`]).
 pub fn fallback_triggers(message: &str) -> bool {
     const SIGNS: &[&str] = &[
         "http error 403",
@@ -67,6 +69,7 @@ pub fn fallback_triggers(message: &str) -> bool {
         "empty media response",
         "not granting access",
         "requested content is not available",
+        "unsupported url",
     ];
     let lower = message.to_ascii_lowercase();
     SIGNS.iter().any(|s| lower.contains(s))
@@ -413,11 +416,12 @@ mod tests {
             "ERROR: [TikTok] 1: Unable to extract universal data for rehydration",
             "ERROR: [Instagram] C1: There is no video in this post",
             "ERROR: HTTP Error 401: Unauthorized",
+            // yt-dlp reads no TikTok photo post (`/photo/<id>`) at all.
+            "ERROR: Unsupported URL: https://www.tiktok.com/@a/photo/7692396581202513160",
         ] {
             assert!(fallback_triggers(yes), "{yes}");
         }
         for no in [
-            "ERROR: Unsupported URL",
             "ERROR: unable to write data: No space left on device",
             "ERROR: HTTP Error 404: Not Found",
             "Postprocessing: ffmpeg not found",

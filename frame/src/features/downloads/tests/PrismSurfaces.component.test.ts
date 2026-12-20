@@ -392,3 +392,15 @@ test("the start notice's Open Downloads hands over to the Downloads page", async
   await userEvent.click(page.getByRole("button", { name: "Open Downloads" }));
   expect(onopen).toHaveBeenCalledOnce();
 });
+
+test("a TikTok photo post with no fallback API says how to save it", async () => {
+  render(PrismChrome, { onopen: vi.fn() });
+  native.listeners.get("notice")?.({
+    payload: { kind: "fallback_off", site: "tiktok", title: null, job_id: "j" },
+  });
+  await expect
+    .element(page.getByText(/turn on the fallback API in Settings → Downloads/i))
+    .toBeVisible();
+  await expect.element(page.getByText(/download button on the TikTok page/)).toBeVisible();
+  expect(prism.notice()?.tone).toBe("danger");
+});

@@ -23,9 +23,11 @@ pub use manager::{FileStart, PrismManager, PrismRefusal, ProgressSink};
 pub use media::{
     clean_user_agent, slide_file_name, MediaChoiceView, MediaProbeView, MediaRefusal, MediaStart,
     PostMedia, PostSlide, ProbeFailure, ToolInstallPhase, ToolInstallProgress, ToolView, ToolsView,
-    MAX_SLIDES,
+    MAX_SLIDES, TIKTOK_PHOTO_DETAIL,
 };
-pub use policy::{media_site, safe_file_name, validate_url, MediaSite, UrlRefusal};
+pub use policy::{
+    media_site, safe_file_name, tiktok_photo_post, validate_url, MediaSite, UrlRefusal,
+};
 pub use proxy::{PrismProxy, PrismProxyMode, ProxyResolver};
 pub use settings::{PrismSettings, VideoPreset};
 pub use store::{MemoryStore, PrismStorePort};

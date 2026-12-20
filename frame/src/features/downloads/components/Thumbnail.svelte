@@ -1,10 +1,13 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
+
   import { prism } from "../lib/prism.svelte";
 
   /** A video's thumbnail. The privileged frame's CSP admits no remote
-   *  images, so the address is fetched natively and shown as `data:`; until
-   *  then, or when there is none, the frame keeps its quiet fill. */
-  let { url }: { url: string | null | undefined } = $props();
+   *  images, so the address is fetched natively and shown as `data:`. Until
+   *  then, and when the fetch finds nothing (an expired CDN signature, a
+   *  missing size), `fallback` shows instead, else the frame's quiet fill. */
+  let { url, fallback }: { url: string | null | undefined; fallback?: Snippet } = $props();
 
   let src = $state<string | null>(null);
 
@@ -21,7 +24,7 @@
   });
 </script>
 
-{#if src}<img {src} alt="" draggable="false" />{/if}
+{#if src}<img {src} alt="" draggable="false" />{:else if fallback}{@render fallback()}{/if}
 
 <style>
   img {

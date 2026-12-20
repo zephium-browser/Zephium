@@ -4359,6 +4359,7 @@
   "prism_error_internal": "Something stopped the download",
   "prism_notice_fallback_started": "Saving the {site} post with the fallback API…",
   "prism_notice_fallback_failed": "The {site} post couldn't be saved, even with the fallback API.",
+  "prism_notice_fallback_off": "This {site} post can't be saved from its link. Turn on the fallback API in Settings → Downloads, or use the download button on the {site} page.",
   "prism_fallback_try": "Try via fallback API",
   "prism_fallback_badge": "Fallback API",
   "prism_fallback_refused_off": "Turn on the fallback API and add its key in Settings → Downloads.",

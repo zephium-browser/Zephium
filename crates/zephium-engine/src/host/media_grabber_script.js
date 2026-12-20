@@ -1,14 +1,17 @@
-// Zephium media grabber: finds the page's downloadable videos (and Instagram
-// photo posts) and shows a split "Download | ▾" pill on the one in use: the
-// one under the pointer, else the one a feed has scrolled into view. The page
-// never sees the pill (closed shadow root), cannot forge a press (trusted
-// pointer events only), and reaches only `drain()` under an unguessable key.
-// The host polls `drain(show)` for the visible tab; the result is untrusted.
+// Zephium media grabber: finds the page's downloadable videos and photo posts
+// and puts one download icon where the site keeps its own actions: after
+// Share on Instagram and YouTube (watch pages and Shorts), right below Comment
+// on TikTok. Facebook and plain <video> pages get one floating round icon on
+// the media in use. A left click downloads with the Space's default; Shift+
+// click or a right click opens the Quality Picker. The page never sees the
+// buttons (closed shadow roots), cannot forge a press (trusted events only),
+// and reaches only `drain()` under an unguessable key. The host polls
+// `drain(show)` for the visible tab; the result is untrusted.
 //
-// Feeds (TikTok For You, Instagram feed and Reels, YouTube Shorts) cover
-// their players with gesture layers, so nothing here waits for an event on
-// the <video> itself: a mutation observer, scroll and resize, SPA navigation
-// and the host's poll all re-pick the active media by geometry.
+// Feeds (TikTok For You, Instagram feed and Reels, YouTube Shorts) recycle
+// their items, so nothing here waits for an event on the media itself: a
+// mutation observer, scroll and resize, SPA navigation and the host's poll
+// all re-anchor the buttons, at most one per action bar.
 (function () {
   "use strict";
   const KEY = "__ZEPHIUM_MG_KEY__";
@@ -32,6 +35,7 @@
   const createElement = Document.prototype.createElement;
   const attachShadow = Element.prototype.attachShadow;
   const insertAfter = Element.prototype.after;
+  const removeNode = Element.prototype.remove;
   const computedStyle = globalThis.getComputedStyle.bind(globalThis);
   const NativeURL = globalThis.URL;
   const NativeMutationObserver = globalThis.MutationObserver;
@@ -53,22 +57,18 @@
 
   let show = false;
   let host = null;
-  let pill = null;
-  let primary = null;
-  let label = null;
-  let closeButton = null;
   let current = null;
   let hovered = false;
   let pointer = null;
   let playing = null;
   let playingUntil = 0;
   let frame = 0;
-  let feedbackTimer = 0;
-  const dismissed = new WeakSet();
   const intents = [];
-  // Instagram posts carry their own button beside Share; the pill skips them.
-  const inline = new Set();
-  const inlineFor = new WeakMap();
+  // Buttons placed beside a site's own actions, each keyed by the unit it
+  // follows, and the display each takes while shown.
+  const owned = new Set();
+  const ownFor = new WeakMap();
+  const displayOf = new WeakMap();
 
   function apply(fn, self, args) {
     return reflectApply(fn, self, args);
@@ -248,25 +248,46 @@
     return null;
   }
 
-  // Strictly inside the card the video sits in: a feed never lends one
-  // card's address to the video of the next.
-  function tiktokUrl(video) {
-    const card = within(video, TIKTOK_CARD);
+  const tiktokPost = (m) => `https://www.tiktok.com/@${m[1]}/${m[2]}/${m[3]}`;
+
+  // The post's own address inside `scope`: a link to it, else the address
+  // a viewer prints ("Copy link"), else its item id. A post with no video
+  // of its own is a photo post (#fotoslide).
+  function tiktokOwnUrl(scope, el) {
+    for (const a of all(scope, 'a[href*="/video/"],a[href*="/photo/"]')) {
+      const m = (attr(a, "href") || "").match(TIKTOK_POST);
+      if (m) return tiktokPost(m);
+    }
+    for (const node of all(
+      scope,
+      "[data-e2e='browse-video-link'],[data-e2e$='video-link'],[data-e2e$='copy-link']",
+    )) {
+      const m = (node.textContent || attr(node, "href") || "").match(
+        TIKTOK_POST,
+      );
+      if (m) return tiktokPost(m);
+    }
+    const id = tiktokId(scope, el);
+    if (!id) return null;
+    const kind = first(scope, "video") ? "video" : "photo";
+    return `https://www.tiktok.com/@${tiktokHandle(scope) || "_"}/${kind}/${id}`;
+  }
+
+  // Strictly inside the card the media sits in: a feed never lends one
+  // card's address to the media of the next. A viewer opened over another
+  // page (Search, a profile) keeps that page's address, so the post's own
+  // comes from inside `scope`, the viewer.
+  function tiktokUrl(el, scope) {
+    const card = within(el, TIKTOK_CARD);
     if (card) {
-      for (const a of all(card, 'a[href*="/video/"],a[href*="/photo/"]')) {
-        const m = (attr(a, "href") || "").match(TIKTOK_POST);
-        if (m) return `https://www.tiktok.com/@${m[1]}/${m[2]}/${m[3]}`;
-      }
-      const id = tiktokId(card, video);
-      if (id)
-        return `https://www.tiktok.com/@${tiktokHandle(card) || "_"}/video/${id}`;
+      const own = tiktokOwnUrl(card, el);
+      if (own) return own;
     }
     const page = here().pathname.match(TIKTOK_POST);
     const feedCard =
       card && card.matches("[data-e2e='recommend-list-item-container']");
-    if (page && !feedCard)
-      return `https://www.tiktok.com/@${page[1]}/${page[2]}/${page[3]}`;
-    return null;
+    if (page && !feedCard) return tiktokPost(page);
+    return scope && scope !== card ? tiktokOwnUrl(scope, el) : null;
   }
 
   const IG_POST =
@@ -466,7 +487,7 @@
     return out;
   }
 
-  // Every element the pill may sit on: big visible videos, and on Instagram
+  // Every media element of the page: big visible videos, and on Instagram
   // the photo of each feed post that has no video.
   function candidates() {
     const out = visibleVideos();
@@ -548,7 +569,7 @@
     };
   }
 
-  // A feed (known site) keeps the pill on the media in view even when the
+  // A feed (known site) keeps the button on the media in view even when the
   // pointer is elsewhere; other pages show it on hover or while one plays.
   function feedSite() {
     return site() !== "video";
@@ -565,9 +586,7 @@
   // The media in use: under the pointer, else the one playing, else on a
   // feed the one that fills most of the viewport (at least 35% of itself).
   function pickActive() {
-    const list = apply(arrayFilter, candidates(), [
-      (el) => !dismissed.has(el) && !hasInline(el) && describe(el),
-    ]);
+    const list = apply(arrayFilter, candidates(), [(el) => describe(el)]);
     const now = Date.now();
     if (pointer) {
       const el = under(pointer.x, pointer.y, list);
@@ -589,147 +608,148 @@
     return best;
   }
 
-  // ── The pill ──────────────────────────────────────────────────────────
+  // ── Buttons ───────────────────────────────────────────────────────────
   // Styled through the CSSOM only: a page's strict style-src blocks <style>
-  // elements, even in a shadow root, but never element.style.
+  // elements, even in a shadow root, but never element.style. Every button
+  // is one icon: a left click downloads with the Space's default; Shift+click
+  // or a right click opens the Quality Picker.
+
+  const REDUCED = globalThis.matchMedia
+    ? globalThis.matchMedia("(prefers-reduced-motion: reduce)")
+    : null;
 
   function css(el, styles) {
     for (const name in styles)
       el.style.setProperty(name, styles[name], "important");
   }
 
-  const REDUCED = globalThis.matchMedia
-    ? globalThis.matchMedia("(prefers-reduced-motion: reduce)")
-    : null;
+  const DOWNLOAD_ICON = "M12 4v11m0 0 4.5-4.5M12 15l-4.5-4.5M5 19.5h14";
+  const DONE_ICON = "m5.5 12.5 4.2 4.2L18.5 8";
+  const BUSY_ICON = "M6 12h.01M12 12h.01M18 12h.01";
+  const QUICK_TITLE = "Download (Shift+click or right-click for quality)";
+  const FOCUS_RING = "0 0 0 2px #8ab4ff";
 
-  function button(title) {
-    const b = apply(createElement, document, ["button"]);
-    b.type = "button";
-    b.title = title;
-    css(b, {
-      all: "unset",
-      display: "flex",
-      "align-items": "center",
-      gap: "6px",
-      padding: "0 11px",
-      cursor: "pointer",
-      color: "inherit",
-      "box-sizing": "border-box",
-    });
-    apply(addListener, b, [
-      "pointerenter",
-      () => css(b, { background: "rgba(255, 255, 255, 0.14)" }),
-    ]);
-    apply(addListener, b, [
-      "pointerleave",
-      () => css(b, { background: "transparent" }),
-    ]);
-    apply(addListener, b, [
-      "focus",
-      () => css(b, { "box-shadow": "inset 0 0 0 2px #8ab4ff" }),
-    ]);
-    apply(addListener, b, ["blur", () => css(b, { "box-shadow": "none" })]);
-    return b;
-  }
-
-  function icon(path) {
+  function icon(path, size) {
     const ns = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("viewBox", "0 0 24 24");
     svg.setAttribute("aria-hidden", "true");
-    css(svg, { width: "14px", height: "14px", flex: "none" });
+    css(svg, { width: `${size}px`, height: `${size}px`, flex: "none" });
     const p = document.createElementNS(ns, "path");
     p.setAttribute("d", path);
     p.setAttribute("fill", "none");
     p.setAttribute("stroke", "currentColor");
-    p.setAttribute("stroke-width", "1.7");
+    p.setAttribute("stroke-width", "2");
     p.setAttribute("stroke-linecap", "round");
     p.setAttribute("stroke-linejoin", "round");
     svg.append(p);
     return svg;
   }
 
-  function ensurePill() {
-    if (host) return;
-    host = apply(createElement, document, ["zephium-media-grabber"]);
-    css(host, {
+  function setIcon(svg, path) {
+    const p = svg.firstChild;
+    if (p) p.setAttribute("d", path);
+  }
+
+  // A page colour worth borrowing: anything but fully transparent.
+  function painted(value) {
+    return value &&
+      value !== "transparent" &&
+      !/^rgba\([^)]*,\s*0\)$/.test(value)
+      ? value
+      : null;
+  }
+
+  // One download button in a closed shadow root. `look` is the site's own
+  // shape: size, radius, colours, and how the host element sits in its row.
+  // `media()` names what a press saves, read at the moment of the press.
+  function downloadButton(look, media) {
+    const own = apply(createElement, document, [look.tag]);
+    displayOf.set(own, look.display);
+    css(own, {
       all: "initial",
-      position: "fixed",
-      "z-index": "2147483646",
-      top: "0",
-      left: "0",
-      display: "block",
-      "pointer-events": "none",
-      opacity: "0",
-      transition: REDUCED && REDUCED.matches ? "none" : "opacity 140ms ease",
-    });
-    const root = apply(attachShadow, host, [{ mode: "closed" }]);
-    pill = apply(createElement, document, ["div"]);
-    pill.setAttribute("role", "group");
-    pill.setAttribute("aria-label", "Zephium download");
-    css(pill, {
-      display: "flex",
-      "align-items": "stretch",
-      height: "30px",
-      "border-radius": "15px",
-      overflow: "hidden",
-      color: "#fff",
-      background: "rgba(18, 18, 22, 0.74)",
-      border: "1px solid rgba(255, 255, 255, 0.2)",
-      "box-shadow": "0 4px 16px rgba(0, 0, 0, 0.32)",
-      "backdrop-filter": "blur(12px) saturate(1.4)",
-      "-webkit-backdrop-filter": "blur(12px) saturate(1.4)",
-      font: '600 12.5px/1 system-ui, "Segoe UI Variable Text", "Segoe UI", sans-serif',
-      "letter-spacing": "0.01em",
-      "user-select": "none",
-      "pointer-events": "auto",
-      "box-sizing": "border-box",
-    });
-    primary = button("Download this video");
-    primary.append(icon("M8 2v8m0 0 3.2-3.2M8 10 4.8 6.8M3 13h10"));
-    label = apply(createElement, document, ["span"]);
-    label.textContent = "Download";
-    primary.append(label);
-    const more = button("Choose quality");
-    more.setAttribute("aria-label", "Choose quality");
-    css(more, {
-      padding: "0 8px",
-      "border-left": "1px solid rgba(255, 255, 255, 0.22)",
-    });
-    more.append(icon("m4.5 6.5 3.5 3.5 3.5-3.5"));
-    closeButton = button("Hide for this video");
-    closeButton.setAttribute("aria-label", "Hide for this video");
-    closeButton.textContent = "\u00d7";
-    css(closeButton, {
-      width: "22px",
+      display: show ? look.display : "none",
+      "align-items": "center",
       "justify-content": "center",
-      padding: "0",
-      opacity: "0.55",
-      "font-size": "14px",
+      "vertical-align": "middle",
+      "box-sizing": "border-box",
+      color: look.color || "currentColor",
     });
-    pill.append(primary, more, closeButton);
-    root.append(pill);
-    const press = (kind) => (event) => {
-      event.stopPropagation();
-      event.preventDefault();
-      if (!event.isTrusted || !current) return;
-      const media = describe(current);
-      if (!media) return;
-      if (intents.length < MAX_INTENTS)
-        apply(arrayPush, intents, [{ kind, media }]);
-      if (kind === "quick") feedback();
+    if (look.host) css(own, look.host);
+    const root = apply(attachShadow, own, [{ mode: "closed" }]);
+    const b = apply(createElement, document, ["button"]);
+    b.type = "button";
+    b.title = look.title || QUICK_TITLE;
+    b.setAttribute("aria-label", "Download");
+    const rest = look.background || "transparent";
+    css(b, {
+      all: "unset",
+      display: "inline-flex",
+      "align-items": "center",
+      "justify-content": "center",
+      width: `${look.size}px`,
+      height: `${look.size}px`,
+      "border-radius": look.radius || "50%",
+      background: rest,
+      border: look.border || "none",
+      "box-shadow": look.shadow || "none",
+      "backdrop-filter": look.blur || "none",
+      "-webkit-backdrop-filter": look.blur || "none",
+      cursor: "pointer",
+      color: "inherit",
+      "box-sizing": "border-box",
+      transition: REDUCED && REDUCED.matches ? "none" : "background 120ms ease",
+    });
+    const svg = icon(DOWNLOAD_ICON, look.icon);
+    b.append(svg);
+    apply(addListener, b, [
+      "pointerenter",
+      () => css(b, { background: look.hover }),
+    ]);
+    apply(addListener, b, ["pointerleave", () => css(b, { background: rest })]);
+    apply(addListener, b, [
+      "focus",
+      () => css(b, { "box-shadow": FOCUS_RING }),
+    ]);
+    apply(addListener, b, [
+      "blur",
+      () => css(b, { "box-shadow": look.shadow || "none" }),
+    ]);
+    let busy = 0;
+    let done = 0;
+    const fire = (kind) => {
+      const found = media();
+      if (!found || intents.length >= MAX_INTENTS) return;
+      apply(arrayPush, intents, [{ kind, media: found }]);
+      clearTimeout(busy);
+      clearTimeout(done);
+      setIcon(svg, BUSY_ICON);
+      b.title = "Starting\u2026";
+      busy = setTimeout(() => {
+        setIcon(svg, DONE_ICON);
+        b.title = "Downloading";
+      }, 450);
+      done = setTimeout(() => {
+        setIcon(svg, DOWNLOAD_ICON);
+        b.title = look.title || QUICK_TITLE;
+      }, FEEDBACK_MS);
     };
-    apply(addListener, primary, ["click", press("quick")]);
-    apply(addListener, more, ["click", press("picker")]);
-    apply(addListener, closeButton, [
+    apply(addListener, b, [
       "click",
       (event) => {
         event.stopPropagation();
         event.preventDefault();
-        if (!event.isTrusted || !current) return;
-        dismissed.add(current);
-        hide();
-        schedule();
+        if (!event.isTrusted) return;
+        fire(event.shiftKey ? "picker" : "quick");
+      },
+    ]);
+    apply(addListener, b, [
+      "contextmenu",
+      (event) => {
+        event.stopPropagation();
+        event.preventDefault();
+        if (!event.isTrusted) return;
+        fire("picker");
       },
     ]);
     for (const type of [
@@ -739,36 +759,49 @@
       "dblclick",
       "touchstart",
     ]) {
-      apply(addListener, pill, [type, (e) => e.stopPropagation()]);
+      apply(addListener, b, [type, (e) => e.stopPropagation()]);
     }
-    apply(addListener, pill, [
-      "pointerenter",
-      () => {
-        hovered = true;
-        css(closeButton, { opacity: "0.9" });
-      },
-    ]);
-    apply(addListener, pill, [
-      "pointerleave",
-      () => {
-        hovered = false;
-        css(closeButton, { opacity: "0.55" });
-        schedule();
-      },
-    ]);
-    (document.fullscreenElement || document.documentElement).append(host);
+    root.append(b);
+    return own;
   }
 
-  // ── Instagram: a button beside the post's Share ───────────────────────
-  // One per post, inline in its action row, in the row's own colour. A press
-  // saves every item of the post (all carousel slides). Posts without an
-  // action row (embeds) keep the floating pill.
+  // ── Anchored buttons: beside the site's own actions ───────────────────
 
+  // The whole unit a control sits in within its action row: it climbs while
+  // the parent holds nothing else of the row, so the unit keeps the
+  // control's own count ("✈ 388") and the button goes after both. `null`
+  // when no row is found within a few levels.
+  function actionUnit(control, isAction) {
+    let unit = control;
+    for (let i = 0; i < 8 && unit.parentElement; i += 1) {
+      const parent = unit.parentElement;
+      for (const child of parent.children) {
+        if (child !== unit && !owned.has(child) && isAction(child)) return unit;
+      }
+      unit = parent;
+    }
+    return null;
+  }
+
+  // Puts `make()`'s button right after `unit`, once: a known button that
+  // still sits there is kept, one the page moved or dropped is replaced.
+  function anchor(unit, make) {
+    const known = ownFor.get(unit);
+    if (known && known.isConnected && known.previousElementSibling === unit)
+      return known;
+    if (known) apply(removeNode, known, []);
+    const next = unit.nextElementSibling;
+    if (next && owned.has(next)) apply(removeNode, next, []);
+    const own = make();
+    apply(insertAfter, unit, [own]);
+    ownFor.set(unit, own);
+    owned.add(own);
+    return own;
+  }
+
+  // Instagram: after the Share control and its count, one per post.
   const SHARE_LABEL =
     /^(share|share post|bagikan|bagikan postingan|kirim|send)$/i;
-  const DOWNLOAD_ICON = "M12 4v11m0 0 4.5-4.5M12 15l-4.5-4.5M5 19.5h14";
-  const DONE_ICON = "m5.5 12.5 4.2 4.2L18.5 8";
-  const BUSY_ICON = "M6 12h.01M12 12h.01M18 12h.01";
 
   function shareControls() {
     const out = [];
@@ -782,28 +815,16 @@
     return out;
   }
 
-  // The post a Share control belongs to: its <article>, else (Reels) the
-  // nearest ancestor that holds a video.
+  // The post a Share control belongs to: its <article>, else (Reels, a post
+  // page) the nearest ancestor that holds a video or a photo.
   function postScope(control) {
     const article = within(control, "article");
     if (article) return article;
     let node = control.parentElement;
     for (let i = 0; node && i < 14; i += 1, node = node.parentElement) {
-      if (first(node, "video")) return node;
+      if (first(node, "video") || instagramPhoto(node)) return node;
     }
     return null;
-  }
-
-  function hasInline(el) {
-    for (
-      let node = el, i = 0;
-      node && i < 24;
-      i += 1, node = node.parentElement
-    ) {
-      const own = inlineFor.get(node);
-      if (own && own.isConnected) return true;
-    }
-    return false;
   }
 
   // The whole post: its address, caption and every photo it has loaded.
@@ -823,180 +844,285 @@
     };
   }
 
-  function setIcon(svg, path) {
-    const p = svg.firstChild;
-    if (p) p.setAttribute("d", path);
-  }
+  const hasIcon = (child) =>
+    child.matches("svg[aria-label]") || !!first(child, "svg[aria-label]");
 
-  function inlineButton(scope, control) {
-    const own = apply(createElement, document, ["zephium-post-download"]);
-    css(own, {
-      all: "initial",
-      display: show ? "inline-flex" : "none",
-      "align-items": "center",
-      "justify-content": "center",
-      "vertical-align": "middle",
-      color: computedStyle(control).color || "currentColor",
-    });
-    const root = apply(attachShadow, own, [{ mode: "closed" }]);
-    const b = apply(createElement, document, ["button"]);
-    b.type = "button";
-    b.title = "Download all media";
-    b.setAttribute("aria-label", "Download all media");
-    css(b, {
-      all: "unset",
-      display: "inline-flex",
-      "align-items": "center",
-      "justify-content": "center",
-      width: "40px",
-      height: "40px",
-      "border-radius": "50%",
-      cursor: "pointer",
-      color: "inherit",
-      "box-sizing": "border-box",
-      transition: REDUCED && REDUCED.matches ? "none" : "background 120ms ease",
-    });
-    const svg = icon(DOWNLOAD_ICON);
-    svg.setAttribute("viewBox", "0 0 24 24");
-    css(svg, { width: "24px", height: "24px" });
-    b.append(svg);
-    apply(addListener, b, [
-      "pointerenter",
-      () => css(b, { background: "rgba(127, 127, 127, 0.16)" }),
-    ]);
-    apply(addListener, b, [
-      "pointerleave",
-      () => css(b, { background: "transparent" }),
-    ]);
-    apply(addListener, b, [
-      "focus",
-      () => css(b, { "box-shadow": "0 0 0 2px #8ab4ff" }),
-    ]);
-    apply(addListener, b, ["blur", () => css(b, { "box-shadow": "none" })]);
-    let timer = 0;
-    apply(addListener, b, [
-      "click",
-      (event) => {
-        event.stopPropagation();
-        event.preventDefault();
-        if (!event.isTrusted || !scope.isConnected) return;
-        const media = describePost(scope);
-        if (!media || intents.length >= MAX_INTENTS) return;
-        apply(arrayPush, intents, [{ kind: "quick", media }]);
-        clearTimeout(timer);
-        setIcon(svg, BUSY_ICON);
-        b.title = "Starting\u2026";
-        setTimeout(() => {
-          setIcon(svg, DONE_ICON);
-          b.title = "Saving every item of this post";
-        }, 450);
-        timer = setTimeout(() => {
-          setIcon(svg, DOWNLOAD_ICON);
-          b.title = "Download all media";
-        }, FEEDBACK_MS);
-      },
-    ]);
-    for (const type of ["pointerdown", "mousedown", "mouseup", "dblclick"]) {
-      apply(addListener, b, [type, (e) => e.stopPropagation()]);
-    }
-    root.append(b);
-    return own;
-  }
-
-  function syncInline() {
-    for (const own of inline) {
-      if (!own.isConnected) inline.delete(own);
-      else css(own, { display: show ? "inline-flex" : "none" });
-    }
-    if (!show || site() !== "instagram") return;
+  function syncInstagram() {
     for (const control of shareControls()) {
       const scope = postScope(control);
       if (!scope) continue;
-      const known = inlineFor.get(scope);
-      if (known && known.isConnected) continue;
-      // After the Share control's own wrappers, as a sibling in its row.
-      let wrap = control;
-      for (
-        let i = 0;
-        i < 3 &&
-        wrap.parentElement &&
-        wrap.parentElement.childElementCount === 1;
-        i += 1
-      )
-        wrap = wrap.parentElement;
-      const own = inlineButton(scope, control);
-      apply(insertAfter, wrap, [own]);
-      inlineFor.set(scope, own);
-      inline.add(own);
+      let unit = actionUnit(control, hasIcon);
+      if (!unit) {
+        // No row: after the control's own wrappers and its count.
+        unit = control;
+        while (unit.parentElement && unit.parentElement.childElementCount === 1)
+          unit = unit.parentElement;
+      }
+      anchor(unit, () =>
+        downloadButton(
+          {
+            tag: "zephium-post-download",
+            display: "inline-flex",
+            size: 40,
+            icon: 24,
+            color: computedStyle(control).color,
+            hover: "rgba(127, 127, 127, 0.16)",
+          },
+          () => (scope.isConnected ? describePost(scope) : null),
+        ),
+      );
     }
   }
 
-  function feedback() {
-    clearTimeout(feedbackTimer);
-    label.textContent = "Starting\u2026";
-    setTimeout(() => {
-      label.textContent = "\u2713 Downloading";
-      css(label, { color: "#7ee2a8" });
-    }, 450);
-    feedbackTimer = setTimeout(() => {
-      label.textContent = "Download";
-      css(label, { color: "inherit" });
-    }, FEEDBACK_MS);
+  // YouTube: beside Share on a watch page and in each Short's action bar.
+  const YT_ACTIONS =
+    "#top-level-buttons-computed,ytd-watch-metadata #actions,#actions.ytd-reel-player-overlay-renderer,reel-action-bar-view-model,ytd-reel-video-renderer #actions,ytd-shorts #actions";
+
+  function youtubeShareButtons() {
+    const out = [];
+    for (const b of all(document, "button[aria-label],#share-button button")) {
+      if (out.length >= MAX_MEDIA) break;
+      const label = (attr(b, "aria-label") || "").trim();
+      const share = within(b, "#share-button") || SHARE_LABEL.test(label);
+      if (!share || !within(b, YT_ACTIONS)) continue;
+      if (!onScreen(apply(getRect, b, []))) continue;
+      apply(arrayPush, out, [b]);
+    }
+    return out;
   }
 
-  // Vertical feeds keep their actions on the right edge: anchor the pill
-  // top-left there, top-right elsewhere, inset from the media's corner.
-  function vertical(el, rect) {
+  function youtubeId(url) {
+    const m = (url || "").match(/(?:[?&]v=|\/shorts\/)([\w-]{6,20})/);
+    return m ? m[1] : null;
+  }
+
+  function describeYoutube() {
+    const url = youtubeUrl(null);
+    if (!url) return null;
+    const id = youtubeId(url);
+    return {
+      url,
+      site: "youtube",
+      title: youtubeTitle() || pageTitle(),
+      thumbnail: id ? `https://i.ytimg.com/vi/${id}/hqdefault.jpg` : null,
+      images: [],
+    };
+  }
+
+  const hasButton = (child) =>
+    child.matches("button,[role='button']") ||
+    !!first(child, "button,[role='button']");
+
+  function syncYoutube() {
+    for (const share of youtubeShareButtons()) {
+      const unit = actionUnit(share, hasButton);
+      if (!unit) continue;
+      const shorts = !!within(
+        share,
+        "reel-action-bar-view-model,ytd-reel-video-renderer,ytd-reel-player-overlay-renderer,ytd-shorts",
+      );
+      const style = computedStyle(share);
+      const background =
+        painted(style.backgroundColor) || "rgba(127, 127, 127, 0.14)";
+      anchor(unit, () =>
+        downloadButton(
+          shorts
+            ? {
+                tag: "zephium-post-download",
+                display: "flex",
+                host: { margin: "0 0 16px", "justify-content": "center" },
+                size: 48,
+                icon: 24,
+                color: style.color,
+                background,
+                hover: "rgba(127, 127, 127, 0.3)",
+              }
+            : {
+                tag: "zephium-post-download",
+                display: "inline-flex",
+                host: { "margin-left": "8px", "flex-shrink": "0" },
+                size: 36,
+                icon: 20,
+                color: style.color,
+                background,
+                hover: "rgba(127, 127, 127, 0.3)",
+              },
+          describeYoutube,
+        ),
+      );
+    }
+  }
+
+  // TikTok: right below Comment in the post's action bar, in every view
+  // (For You, Following, a profile or Search modal, /video/ and /photo/).
+  const TIKTOK_COMMENT =
+    "[data-e2e='comment-icon'],[data-e2e='browse-comment-icon'],[data-e2e$='comment-icon']";
+
+  // The post an action bar belongs to: its feed card, else the nearest
+  // ancestor holding the post's video or photos.
+  function tiktokScope(control) {
+    const card = within(control, TIKTOK_CARD);
+    if (card) return card;
+    let node = control.parentElement;
+    for (let i = 0; node && i < 16; i += 1, node = node.parentElement) {
+      if (first(node, "video") || tiktokPhoto(node)) return node;
+    }
+    return null;
+  }
+
+  function describeTiktok(scope) {
+    const video = first(scope, "video");
+    const url = tiktokUrl(video || scope, scope);
+    if (!url) return null;
+    // A video's cover is no photo: only a slideshow names its photos.
+    const images = video ? [] : postImages(scope, TIKTOK_CDN);
+    return {
+      url,
+      site: "tiktok",
+      title: tiktokTitle(scope) || pageTitle(),
+      thumbnail: images[0] || absolute(attr(video, "poster") || "") || null,
+      images,
+    };
+  }
+
+  const hasTiktokAction = (child) =>
+    hasButton(child) || !!first(child, "[data-e2e$='-icon']");
+
+  function syncTiktok() {
+    let n = 0;
+    for (const control of all(document, TIKTOK_COMMENT)) {
+      if (n >= MAX_MEDIA) break;
+      if (!onScreen(apply(getRect, control, []))) continue;
+      const scope = tiktokScope(control);
+      const unit = scope && actionUnit(control, hasTiktokAction);
+      if (!unit) continue;
+      n += 1;
+      const circle = apply(getRect, control, []);
+      const size = Math.round(Math.min(56, Math.max(32, circle.width || 48)));
+      const style = computedStyle(control);
+      anchor(unit, () =>
+        downloadButton(
+          {
+            tag: "zephium-post-download",
+            display: "flex",
+            host: { margin: "8px 0", "justify-content": "center" },
+            size,
+            icon: Math.round(size / 2),
+            color: style.color,
+            background:
+              painted(style.backgroundColor) || "rgba(127, 127, 127, 0.16)",
+            hover: "rgba(127, 127, 127, 0.3)",
+          },
+          () => (scope.isConnected ? describeTiktok(scope) : null),
+        ),
+      );
+    }
+  }
+
+  function syncAnchored() {
+    for (const own of owned) {
+      if (!own.isConnected) owned.delete(own);
+      else css(own, { display: show ? displayOf.get(own) : "none" });
+    }
+    if (!show) return;
     const s = site();
-    if (s === "tiktok") return true;
-    if (s === "instagram") {
-      return (
-        !(el instanceof HTMLImageElement) &&
-        (rect.height > rect.width * 1.15 || /\/reels?\//.test(here().pathname))
-      );
-    }
-    if (s === "facebook" || s === "youtube") {
-      return (
-        rect.height > rect.width * 1.15 ||
-        /\/(reels?|shorts)\//.test(here().pathname)
-      );
-    }
-    return false;
+    if (s === "instagram") syncInstagram();
+    else if (s === "youtube") syncYoutube();
+    else if (s === "tiktok") syncTiktok();
+  }
+
+  // ── The floating button: Facebook and plain <video> pages ─────────────
+  // Sites with an action bar get their button there and never this one.
+
+  function floats() {
+    const s = site();
+    return s === "facebook" || s === "video";
+  }
+
+  function ensureFloat() {
+    if (host) return;
+    host = downloadButton(
+      {
+        tag: "zephium-media-grabber",
+        display: "block",
+        size: 36,
+        icon: 18,
+        color: "#fff",
+        background: "rgba(18, 18, 22, 0.72)",
+        border: "1px solid rgba(255, 255, 255, 0.22)",
+        shadow: "0 4px 16px rgba(0, 0, 0, 0.32)",
+        blur: "blur(12px) saturate(1.4)",
+        hover: "rgba(18, 18, 22, 0.9)",
+      },
+      () => (current ? describe(current) : null),
+    );
+    css(host, {
+      position: "fixed",
+      "z-index": "2147483646",
+      top: "0",
+      left: "0",
+      opacity: "0",
+      "pointer-events": "none",
+      transition: REDUCED && REDUCED.matches ? "none" : "opacity 140ms ease",
+    });
+    apply(addListener, host, [
+      "pointerenter",
+      () => {
+        hovered = true;
+      },
+    ]);
+    apply(addListener, host, [
+      "pointerleave",
+      () => {
+        hovered = false;
+        schedule();
+      },
+    ]);
+    (document.fullscreenElement || document.documentElement).append(host);
+  }
+
+  // Portrait players keep their own actions on the right edge: the button
+  // sits top-left there, top-right elsewhere, inset from the media's corner.
+  function vertical(rect) {
+    return (
+      site() === "facebook" &&
+      (rect.height > rect.width * 1.15 || /\/reels?\//.test(here().pathname))
+    );
   }
 
   function place(el) {
-    ensurePill();
+    ensureFloat();
     const parent = document.fullscreenElement || document.documentElement;
     if (host.parentNode !== parent) parent.append(host);
     const r = apply(getRect, el, []);
-    const width = pill.offsetWidth || 150;
-    const left = vertical(el, r) ? r.left + INSET : r.right - width - INSET;
+    const width = host.offsetWidth || 36;
+    const left = vertical(r) ? r.left + INSET : r.right - width - INSET;
     const top = Math.max(r.top, 0) + INSET;
     host.style.setProperty(
       "transform",
       `translate(${Math.max(4, Math.round(left))}px, ${Math.max(4, Math.round(top))}px)`,
       "important",
     );
-    css(host, { opacity: "1" });
+    css(host, { opacity: "1", display: "block", "pointer-events": "auto" });
     host.setAttribute("data-on", "");
   }
 
   function hide() {
     if (host) {
       host.removeAttribute("data-on");
-      css(host, { opacity: "0" });
+      css(host, { opacity: "0", "pointer-events": "none" });
     }
     current = null;
   }
 
   function update() {
     frame = 0;
-    syncInline();
-    if (!show) {
+    syncAnchored();
+    if (!show || !floats()) {
       hide();
       return;
     }
-    // The pill stays put while the pointer is on it.
+    // The button stays put while the pointer is on it.
     if (hovered && current && current.isConnected) {
       place(current);
       return;
@@ -1088,7 +1214,7 @@
     if (show) update();
     else {
       hide();
-      syncInline();
+      syncAnchored();
     }
     const media = [];
     const seen = new Set();

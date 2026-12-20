@@ -3340,7 +3340,12 @@ export type PrismNoticeKind = "media_started" | "file_taken_over" | "needs_tools
 /**  The fallback API took over a post yt-dlp could not read. */
 "fallback_started" |
 /**  yt-dlp and the fallback API both failed for the post. */
-"fallback_failed";
+"fallback_failed" |
+/**
+ *  yt-dlp could not read a TikTok or Instagram post (a TikTok photo
+ *  post, a login wall) and the Space has no fallback API turned on.
+ */
+"fallback_off";
 
 export type PrismPickerRequested = {
 	tab_id: string,

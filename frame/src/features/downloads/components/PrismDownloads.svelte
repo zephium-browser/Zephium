@@ -273,12 +273,17 @@
             : false}
           <li data-status={job.status}>
             <span class="tile" aria-hidden="true">
+              {#snippet glyph()}{#if job.kind === "media"}<Icon
+                    icon={audio ? MusicNote01Icon : Video01Icon}
+                    size={18}
+                  />{:else}<FileGlyph
+                    filename={job.file_name}
+                    alert={job.status === "failed"}
+                  />{/if}{/snippet}
               {#if job.thumbnail_url}<Thumbnail
                   url={job.thumbnail_url}
-                />{:else if job.kind === "media"}<Icon
-                  icon={audio ? MusicNote01Icon : Video01Icon}
-                  size={18}
-                />{:else}<FileGlyph filename={job.file_name} alert={job.status === "failed"} />{/if}
+                  fallback={glyph}
+                />{:else}{@render glyph()}{/if}
             </span>
             <span class="copy">
               <span class="name" title={name}>{name}</span>

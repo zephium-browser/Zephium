@@ -73,6 +73,8 @@ function noticeFor(payload: PrismNotice): string {
       return m.prism_notice_fallback_started({ site });
     case "fallback_failed":
       return m.prism_notice_fallback_failed({ site });
+    case "fallback_off":
+      return m.prism_notice_fallback_off({ site });
     default:
       return m.prism_notice_refused();
   }
@@ -149,7 +151,11 @@ export const prism = {
       notice = {
         message: noticeFor(payload),
         tone:
-          payload.kind === "refused" || payload.kind === "fallback_failed" ? "danger" : "neutral",
+          payload.kind === "refused" ||
+          payload.kind === "fallback_failed" ||
+          payload.kind === "fallback_off"
+            ? "danger"
+            : "neutral",
         jobId: payload.job_id,
       };
     });

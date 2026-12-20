@@ -187,6 +187,13 @@ async fn fetch_and_save(
 pub(super) async fn on_failure(request: FallbackRequest) {
     let settings = settings_for(request.profile);
     if !settings.fallback_api_enabled || !settings.has_fallback_api_key {
+        // Say what would save it: the fallback API, or the page's button.
+        emit_notice(PrismNotice {
+            kind: PrismNoticeKind::FallbackOff,
+            site: zephium_prism::fallback_site(&request.url),
+            title: request.title,
+            job_id: Some(request.job_id),
+        });
         return;
     }
     match fetch_and_save(request.profile, &request.url, request.title.as_deref()).await {
@@ -370,7 +377,22 @@ mod tests {
         }
         .clamped();
         assert!(offered(&on, &tiktok, refused));
-        assert!(!offered(&on, &tiktok, Some("ERROR: Unsupported URL")));
+        // yt-dlp reads no TikTok photo post: the fallback is offered for it.
+        let photo = zephium_prism::Url::parse(
+            "https://www.tiktok.com/@maartenfaez/photo/7692396581202513160",
+        )
+        .unwrap();
+        assert!(offered(&on, &photo, Some("ERROR: Unsupported URL")));
+        assert!(offered(
+            &on,
+            &photo,
+            Some(zephium_prism::TIKTOK_PHOTO_DETAIL)
+        ));
+        assert!(!offered(
+            &on,
+            &tiktok,
+            Some("ERROR: HTTP Error 404: Not Found")
+        ));
         let yt = zephium_prism::Url::parse("https://www.youtube.com/watch?v=x").unwrap();
         assert!(!offered(&on, &yt, refused));
     }
