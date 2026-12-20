@@ -88,11 +88,10 @@ const player = () => ({
   assert.ok(!context.zephiumPattern('/(/')('anything'));
 }
 
-// set-constant: a list's negative constant is kept, and the range stays bounded.
 {
   const context = page('{}');
-  context.zephiumSetConstant('rabLimit', '-1');
-  assert.equal(context.rabLimit, -1);
+  context.zephiumSetConstant('lowerBound', '-32767');
+  assert.equal(context.lowerBound, -32767);
   context.zephiumSetConstant('outOfRange', '-32768');
   assert.equal(context.outOfRange, undefined);
 }
