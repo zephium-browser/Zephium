@@ -2,7 +2,6 @@ import { observe } from "./observe";
 
 type Attempt = { key: unknown; state: "pending" | "copied" | "failed" };
 
-/** A write belongs to the displayed result. A new result or another Copy retires its feedback. */
 export function copyFeedback(source: () => unknown) {
   let last = $state.raw<Attempt>();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -32,7 +31,6 @@ export function copyFeedback(source: () => unknown) {
       const result = await observe(navigator.clipboard.writeText(text), 10_000, attempt.signal);
       written = result.state === "received";
     } catch {
-      // The host may not expose the clipboard API.
       written = false;
     }
     if (attempt.signal.aborted) return;
