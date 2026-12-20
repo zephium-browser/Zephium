@@ -121,7 +121,10 @@ pub(crate) fn new(
     let mut pending: Option<Pending> = None;
     Owner::new(Extensions::default(), move |ask, _| {
         if private {
-            return Err("Extensions are unavailable in private pages.");
+            return match ask {
+                List => Ok(Extensions::default()),
+                _ => Err("Extensions are unavailable in private pages."),
+            };
         }
         let (mut current, baseline) = registry(&ext, profile)?;
         if pending.as_ref().is_some_and(|p| p.baseline != baseline) {

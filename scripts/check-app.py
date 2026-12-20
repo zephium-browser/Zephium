@@ -66,6 +66,19 @@ NAME = b"""<!doctype html><title>Account name</title>
 <button style="position:absolute;top:200px;left:40px;width:210px;height:40px">Next</button></form>"""
 
 
+def recording():
+    """One quiet second, as a page carries it inside itself."""
+    import base64
+    import io
+    import math
+    import wave
+    sound = io.BytesIO()
+    with wave.open(sound, "wb") as track:
+        track.setparams((1, 1, 8000, 0, "NONE", ""))
+        track.writeframes(bytes(round(128 + 7 * math.sin(n * math.pi * 440 / 8000)) for n in range(8000)))
+    return base64.b64encode(sound.getvalue())
+
+
 class Site(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -76,6 +89,8 @@ class Site(http.server.BaseHTTPRequestHandler):
         policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'self'"
         if self.path == "/a7-iii":
             policy += "; connect-src 'self'"
+        if self.path == "/services":
+            policy += "; media-src data:"
         self.send_header("Content-Security-Policy", policy)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -159,24 +174,9 @@ class Site(http.server.BaseHTTPRequestHandler):
             <a style="top:260px" href="/journal.txt" download>Save journal</a>"""
         elif self.path == "/services":
             data = SITE.split(b"<a ")[0] + b"""
-            <button id="listen" style="top:230px" onclick="sample.play()">Play recording</button>
+            <button id="listen" style="top:230px" onclick="sample.play().then(() => document.title = 'Playing', e => document.title = e.name)">Play recording</button>
             <aside id="banner" style="padding:24px 48px;background:white">Weekly bulletin</aside>
-            <audio id="sample" loop src="/recording.wav"></audio>"""
-        elif self.path == "/recording.wav":
-            import io
-            import math
-            import wave
-            sound = io.BytesIO()
-            with wave.open(sound, "wb") as track:
-                track.setparams((1, 1, 8000, 0, "NONE", ""))
-                track.writeframes(bytes(round(128 + 7 * math.sin(n * math.pi * 440 / 8000)) for n in range(8000)))
-            data = sound.getvalue()
-            self.send_response(200)
-            self.send_header("Content-Type", "audio/wav")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-            return
+            <audio id="sample" loop src="data:audio/wav;base64,""" + recording() + b""""></audio>"""
         elif self.path == "/long":
             # Tall enough to scroll, with the place written down its side.
             data = (SITE.split(b"<a ")[0].replace(b"Field notes", b"Long walk")

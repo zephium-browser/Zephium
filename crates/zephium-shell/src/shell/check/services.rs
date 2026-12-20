@@ -7,106 +7,15 @@ impl<H: Capture> Check<'_, H> {
     pub(super) async fn services(&mut self) -> Result<()> {
         let url = format!("{}services", self.url);
         let page = self.enter(&url).await?;
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../zephium-webext-windows/fixtures/popup");
-        self.update(|s, _, cx| s.extend(ExtensionAsk::ReviewFile(path), cx))?;
-        ensure!(
-            self.wait("review local extension", |s| s
-                .store
-                .link
-                .latest()
-                .extensions
-                .value
-                .review
-                .is_some())
-                .await?
-        );
-        let ticket = self
-            .update(|s, _, _| {
-                s.store
-                    .link
-                    .latest()
-                    .extensions
-                    .value
-                    .review
-                    .as_ref()
-                    .map(|r| r.ticket)
-            })?
-            .context("review expired")?;
-        self.update(|s, _, cx| s.extend(ExtensionAsk::Confirm(ticket), cx))?;
-        ensure!(
-            self.wait("extension installed", |s| s
-                .store
-                .link
-                .latest()
-                .extensions
-                .value
-                .installed
-                .len()
-                == 1)
-                .await?
-        );
-        let install = self
-            .update(|s, _, _| {
-                s.store
-                    .link
-                    .latest()
-                    .extensions
-                    .value
-                    .installed
-                    .first()
-                    .map(|e| e.install)
-            })?
-            .context("install missing")?;
-        self.update(|s, _, cx| s.extend(ExtensionAsk::Pin(install, true), cx))?;
-        ensure!(
-            self.wait("pinned action", |s| s.services.pin.get().is_some())
-                .await?
-        );
-        let pin = self
-            .update(|s, _, _| s.services.pin.get())?
-            .context("button missing")?;
-        self.click(pin).await?;
-        self.pause(600).await;
-        let (key, tab) = self
-            .update(|s, _, _| s.services.popup)?
-            .context("button did not invoke popup")?;
         let main = self
             .update(|s, _, _| s.pages.borrow().main.clone())?
             .context("page host missing")?;
         let engine = main.borrow().engine.clone();
-        let mut pixels = None;
-        for _ in 0..20 {
-            let (send, got) = tokio::sync::oneshot::channel();
-            engine.capture_check_popup(
-                key,
-                tab,
-                Box::new(move |result| {
-                    let _ = send.send(result);
-                }),
-            );
-            if let Ok(Ok(Some(bytes))) = tokio::time::timeout(Duration::from_secs(3), got).await {
-                pixels = Some(bytes);
-                break;
-            }
-            self.pause(150).await;
-        }
-        let bytes = pixels.context("native popup did not become visible")?;
-        let path = self.out.join("native");
-        tokio::task::spawn_blocking(move || -> Result<()> {
-            let image = image::load_from_memory(&bytes)?;
-            std::fs::create_dir_all(&path)?;
-            image.save(path.join("popup.png"))?;
-            Ok(())
-        })
-        .await??;
-        record("native popup", true);
-        self.picture("services-extension", Some(page)).await?;
-        self.key("escape")?;
-        self.pause(250).await;
-        if !self.update(|s, _, _| s.open_page_id() == Some(page))? {
-            ensure!(self.open(page).await?)
-        }
+        let tab = main
+            .borrow()
+            .resident(page)
+            .map(|p| p.item)
+            .context("page not live")?;
         let origin = PageOrigin::from_url(&url::Url::parse(&url)?)
             .map_err(|_| anyhow::anyhow!("no site"))?;
         self.update(|s, _, cx| {
@@ -242,6 +151,112 @@ impl<H: Capture> Check<'_, H> {
             .await?
         );
         ensure!(self.wait_open(page).await?);
+        self.extension_popup(page).await
+    }
+
+    async fn extension_popup(&mut self, page: CardId) -> Result<()> {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../zephium-webext-windows/fixtures/popup");
+        self.update(|s, _, cx| s.extend(ExtensionAsk::ReviewFile(path), cx))?;
+        ensure!(
+            self.wait("review local extension", |s| s
+                .store
+                .link
+                .latest()
+                .extensions
+                .value
+                .review
+                .is_some())
+                .await?
+        );
+        let ticket = self
+            .update(|s, _, _| {
+                s.store
+                    .link
+                    .latest()
+                    .extensions
+                    .value
+                    .review
+                    .as_ref()
+                    .map(|r| r.ticket)
+            })?
+            .context("review expired")?;
+        self.update(|s, _, cx| s.extend(ExtensionAsk::Confirm(ticket), cx))?;
+        ensure!(
+            self.wait("extension installed", |s| s
+                .store
+                .link
+                .latest()
+                .extensions
+                .value
+                .installed
+                .len()
+                == 1)
+                .await?
+        );
+        let install = self
+            .update(|s, _, _| {
+                s.store
+                    .link
+                    .latest()
+                    .extensions
+                    .value
+                    .installed
+                    .first()
+                    .map(|e| e.install)
+            })?
+            .context("install missing")?;
+        self.update(|s, _, cx| s.extend(ExtensionAsk::Pin(install, true), cx))?;
+        ensure!(
+            self.wait("pinned action", |s| s.services.pin.get().is_some())
+                .await?
+        );
+        let pin = self
+            .update(|s, _, _| s.services.pin.get())?
+            .context("button missing")?;
+        self.click(pin).await?;
+        self.pause(600).await;
+        let (key, tab) = self
+            .update(|s, _, _| s.services.popup)?
+            .context("button did not invoke popup")?;
+        let engine = self
+            .update(|s, _, _| s.pages.borrow().main.clone())?
+            .context("page host missing")?
+            .borrow()
+            .engine
+            .clone();
+        let mut pixels = None;
+        for _ in 0..20 {
+            let (send, got) = tokio::sync::oneshot::channel();
+            engine.capture_check_popup(
+                key,
+                tab,
+                Box::new(move |result| {
+                    let _ = send.send(result);
+                }),
+            );
+            if let Ok(Ok(Some(bytes))) = tokio::time::timeout(Duration::from_secs(3), got).await {
+                pixels = Some(bytes);
+                break;
+            }
+            self.pause(150).await;
+        }
+        let bytes = pixels.context("native popup did not become visible")?;
+        let path = self.out.join("native");
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let image = image::load_from_memory(&bytes)?;
+            std::fs::create_dir_all(&path)?;
+            image.save(path.join("popup.png"))?;
+            Ok(())
+        })
+        .await??;
+        record("native popup", true);
+        self.picture("services-extension", Some(page)).await?;
+        self.key("escape")?;
+        self.pause(250).await;
+        if !self.update(|s, _, _| s.open_page_id() == Some(page))? {
+            ensure!(self.open(page).await?)
+        }
         Ok(())
     }
 }
