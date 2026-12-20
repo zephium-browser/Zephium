@@ -39,7 +39,6 @@ test("numbered steps are an ordered list, even when a model wrote them on one li
   expect(blocks("1. First\n2. Second")).toEqual([
     { kind: "list", ordered: true, items: ["First", "Second"] },
   ]);
-  // An ellipsis ends a step as a period does.
   expect(blocks("1. Choose\u2026 2. Build\u2026 3. Ship\u2026")).toEqual([
     { kind: "list", ordered: true, items: ["Choose\u2026", "Build\u2026", "Ship\u2026"] },
   ]);
