@@ -63,7 +63,6 @@ impl Items {
     }
 
     /// Legacy QA Settings tabs are decoded so durable snapshots remain
-    /// canonical. The list includes both legacy and current Settings tabs.
     pub fn settings_tab_ids(&self) -> Vec<ItemId> {
         let mut ids = self
             .items
@@ -219,8 +218,6 @@ impl Items {
         page: BrowserOwnedTab,
         settings_tab: bool,
     ) -> bool {
-        // A source tab carries a document and has its own constructor.
-        // Settings must be opted into and may only live in a space.
         if page == BrowserOwnedTab::Source
             || (page == BrowserOwnedTab::Settings
                 && (!settings_tab || !matches!(placement, Placement::Space { .. })))

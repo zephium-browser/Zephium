@@ -182,8 +182,6 @@ impl Shell {
         if let Some(crate::BrowserPage::Extensions) = page {
             return self.open_browser_tab(zephium_core::item::BrowserOwnedTab::Extensions);
         }
-        // Keep the window-page return path for Work and other full-window tools.
-        // A tab already in front must stay closable if the switch is turned off.
         if page == Some(crate::BrowserPage::Settings)
             && self.windows.focused().is_some_and(|window| {
                 !self.incognito_profile(window.profile)

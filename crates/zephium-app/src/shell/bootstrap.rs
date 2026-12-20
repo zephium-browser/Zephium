@@ -155,8 +155,6 @@ impl Shell {
                 return;
             }
         }
-        // Decode the session byte-exactly before retiring Settings rows. This
-        // also handles QA snapshots that predate the opt-in preference.
         let retired_settings = if self.tab_preferences.settings_tab == Some(false) {
             self.items.settings_tab_ids()
         } else {

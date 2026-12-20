@@ -89,8 +89,6 @@ pub(super) struct TabPreferences {
     /// Launch opens these pages instead, when there are any.
     pub(super) start_with_pages: bool,
     pub(super) startup_pages: Vec<String>,
-    /// None means the store could not confirm whether restored Settings tabs
-    /// should be retired. Only an explicit opt-in creates new ones.
     pub(super) settings_tab: Option<bool>,
     /// Where the Home command goes.
     pub(super) home: Option<String>,
