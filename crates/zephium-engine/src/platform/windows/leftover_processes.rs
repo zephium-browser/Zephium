@@ -24,6 +24,97 @@ use zephium_core::webview2::{
 };
 
 const BROWSER_IMAGE: &str = "msedgewebview2.exe";
+
+/// A process-info entry is only a PID. Open it once and check that same
+/// object before changing it. The original browser must still be live when
+/// we acquire its query handle, so even its PID cannot have been recycled.
+pub(crate) fn restore_priority(
+    browser: &super::BrowserProcess,
+    environment: &super::ICoreWebView2Environment,
+) {
+    use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
+    use windows::Win32::System::Threading::PROCESS_SET_INFORMATION;
+    use windows_core::Interface;
+
+    let Ok(group) = environment.cast::<super::ICoreWebView2Environment8>() else {
+        return;
+    };
+    let Opened::Live(root, born) = open(browser.id(), PROCESS_QUERY_LIMITED_INFORMATION) else {
+        return;
+    };
+    if !browser.is_running() || !image_is(&root, BROWSER_IMAGE) {
+        return;
+    }
+    // Exclude replacements even if another child took the old child's PID
+    // between GetProcessInfos and OpenProcess.
+    let now = unsafe { GetSystemTimePreciseAsFileTime() };
+    let before = (u64::from(now.dwHighDateTime) << 32) | u64::from(now.dwLowDateTime);
+    let Ok(infos) = (unsafe { group.GetProcessInfos() }) else {
+        return;
+    };
+    let mut count = 0;
+    if unsafe { infos.Count(&mut count) }.is_err() || !(1..=4096).contains(&count) {
+        return;
+    }
+    let mut ids = Vec::new();
+    let mut owner = None;
+    for index in 0..count {
+        let Ok(info) = (unsafe { infos.GetValueAtIndex(index) }) else {
+            continue;
+        };
+        let mut kind = Default::default();
+        let mut pid = 0;
+        if unsafe { info.Kind(&mut kind) }.is_err()
+            || unsafe { info.ProcessId(&mut pid) }.is_err()
+            || pid <= 0
+        {
+            continue;
+        }
+        if kind == super::COREWEBVIEW2_PROCESS_KIND_BROWSER && owner.replace(pid as u32).is_some() {
+            return;
+        }
+        ids.push(pid as u32);
+    }
+    if owner != Some(browser.id()) {
+        return;
+    }
+    // Ask only for limited queries and a priority change. The sandbox
+    // can deny either without affecting the separate exit proof.
+    for pid in ids {
+        let Opened::Live(handle, birth) = open(
+            pid,
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION,
+        ) else {
+            continue;
+        };
+        if !browser.is_running() {
+            break;
+        }
+        if pid == browser.id()
+            || (owned_child(browser.id(), born, before, parent_id(&handle), birth)
+                && image_is(&handle, BROWSER_IMAGE))
+        {
+            raise_if_low(&handle);
+        }
+    }
+}
+
+fn owned_child(browser: u32, born: u64, before: u64, parent: Option<u32>, birth: u64) -> bool {
+    parent == Some(browser) && born < birth && birth < before
+}
+
+fn raise_if_low(handle: &OwnedHandle) {
+    use windows::Win32::System::Threading::{
+        GetPriorityClass, SetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS, IDLE_PRIORITY_CLASS,
+        NORMAL_PRIORITY_CLASS,
+    };
+    // SAFETY: both calls use the same live owned handle. Leave higher classes alone.
+    let class = unsafe { GetPriorityClass(raw(handle)) };
+    if class == BELOW_NORMAL_PRIORITY_CLASS.0 || class == IDLE_PRIORITY_CLASS.0 {
+        let _ = unsafe { SetPriorityClass(raw(handle), NORMAL_PRIORITY_CLASS) };
+    }
+}
+
 /// How long an ended orphan and its children may take to be gone, together,
 /// before their data is left alone.
 const EXIT_WAIT_MS: u32 = 2_000;
@@ -357,6 +448,20 @@ mod tests {
         child.wait().unwrap();
         // Ended, yet still openable while this handle is held.
         assert!(none_left(&[held, Opened::Gone]));
+    }
+
+    #[test]
+    fn a_listed_pid_must_still_belong_to_this_browser_generation() {
+        assert!(owned_child(7, 100, 200, Some(7), 120));
+        for (parent, birth) in [
+            (None, 120),
+            (Some(8), 120),
+            (Some(7), 99),
+            (Some(7), 200),
+            (Some(7), 201),
+        ] {
+            assert!(!owned_child(7, 100, 200, parent, birth));
+        }
     }
 
     #[test]

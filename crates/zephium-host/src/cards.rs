@@ -314,6 +314,8 @@ impl Profile {
         let root = self.dir.path.clone();
         let target = self.validator.clone();
         let started = self.blocker.clone();
+        #[cfg(windows)]
+        let stopping = self.jobs.stopping.subscribe();
         let ready = self.blocker_ready.clone();
         let sites = self.sites.borrow().clone();
         let elsewhere = self.helper.then(|| compile_elsewhere(root.clone()));
@@ -328,6 +330,10 @@ impl Profile {
                 elsewhere,
             )?;
             let _ = started.set(blocker.clone());
+            #[cfg(windows)]
+            if *stopping.borrow() {
+                blocker.stop_preparation();
+            }
             ready.send_replace(true);
             let sites = blocker
                 .prepare_site_preferences(&sites)
@@ -1243,6 +1249,13 @@ impl CardHost {
 
     pub fn begin_shutdown(&self) {
         self.profile.jobs.stopping.send_replace(true);
+        #[cfg(windows)]
+        if !self.profile.private
+            && !self.profile.shared_store
+            && let Some(blocker) = self.profile.blocker.get()
+        {
+            blocker.stop_preparation();
+        }
     }
 
     pub async fn shutdown(self, deadline: Instant) -> ShutdownOutcome {
@@ -1501,8 +1514,8 @@ async fn cold_profile_measurement() {
     assert!(profile.close().await);
 }
 
-#[cfg(windows)]
-pub use zephium_engine::release_main_thread_host;
 pub use zephium_engine::MainThreadDispatch;
 #[cfg(target_os = "macos")]
 pub use zephium_engine::{compile_piped_rules, use_rule_helper, RULE_HELPER};
+#[cfg(windows)]
+pub use zephium_engine::{prepare_for_quit, release_main_thread_host};

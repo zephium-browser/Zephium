@@ -62,7 +62,21 @@ pub fn compile_blocker_catalog() -> Result<()> {
     let path = std::env::var_os("ZEPHIUM_SEED_ROOT").context("missing blocker destination")?;
     let dir = ProfileDirectory::open(path.into())?;
     let mut input = Vec::new();
+    #[cfg(not(windows))]
     std::io::stdin().take(64 << 20).read_to_end(&mut input)?;
+    #[cfg(windows)]
+    {
+        // Keep the pipe open after the bounded catalog. EOF then cancels
+        // compilation without ever interrupting an in-progress cache rotation.
+        let mut length = [0; 4];
+        let mut pipe = std::io::stdin().lock();
+        pipe.read_exact(&mut length)?;
+        let length = u32::from_le_bytes(length) as usize;
+        ensure!((1..=64 << 20).contains(&length));
+        pipe.take(length as u64).read_to_end(&mut input)?;
+        ensure!(input.len() == length);
+        zephium_blocker::watch_compile_parent();
+    }
     let cache = zephium_blocker::CompiledArtifactCacheConfig::new(
         dir.path.join(blocker_service::COMPILED_CACHE_DIRECTORY),
     )?;
@@ -96,12 +110,34 @@ pub(super) fn compile_elsewhere(root: PathBuf) -> zephium_blocker::CompileElsewh
         let Ok(mut child) = cmd.spawn() else {
             return false;
         };
+        #[cfg(windows)]
+        let mut pipe = child.stdin.take();
+        #[cfg(windows)]
+        let written = pipe.as_mut().is_some_and(|stdin| {
+            (1..=64 << 20).contains(&input.len())
+                && stdin.write_all(&(input.len() as u32).to_le_bytes()).is_ok()
+                && input.chunks(64 * 1024).all(|part| {
+                    !zephium_blocker::preparation_cancelled() && stdin.write_all(part).is_ok()
+                })
+        });
+        // The helper does the expensive parsing. Only lower it once all
+        // input has crossed the pipe, so this worker can always raise it.
+        #[cfg(windows)]
+        if written && zephium_blocker::preparing_catalog() {
+            helper_priority(&child, true);
+        }
+        #[cfg(not(windows))]
         let written = child
             .stdin
             .take()
             .is_some_and(|mut stdin| stdin.write_all(input).is_ok());
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
+            #[cfg(windows)]
+            if pipe.is_some() && (!written || zephium_blocker::preparation_cancelled()) {
+                helper_priority(&child, false);
+                pipe.take();
+            }
             match child.try_wait() {
                 Ok(Some(status)) => return written && status.success(),
                 Ok(None) if Instant::now() < deadline => {
@@ -115,6 +151,22 @@ pub(super) fn compile_elsewhere(root: PathBuf) -> zephium_blocker::CompileElsewh
             }
         }
     })
+}
+
+#[cfg(windows)]
+fn helper_priority(child: &std::process::Child, background: bool) {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{
+        Foundation::HANDLE,
+        System::Threading::{SetPriorityClass, BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS},
+    };
+    let class = if background {
+        BELOW_NORMAL_PRIORITY_CLASS
+    } else {
+        NORMAL_PRIORITY_CLASS
+    };
+    // SAFETY: this is the owned handle returned by our own spawn.
+    let _ = unsafe { SetPriorityClass(HANDLE(child.as_raw_handle()), class) };
 }
 
 #[cfg(bundled_rule_list)]

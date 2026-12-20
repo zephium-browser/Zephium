@@ -497,7 +497,12 @@ struct AdmissionState {
     catalog_transition_pending: bool,
 }
 
+#[derive(Default)]
 struct SharedAdmission {
+    #[cfg(windows)]
+    stop_preparation: Arc<AtomicBool>,
+    #[cfg(windows)]
+    lowering: AtomicBool,
     state: Mutex<AdmissionState>,
 }
 
@@ -597,9 +602,7 @@ impl WorkerBlocker {
             .saturating_add(1);
         let (queue, receiver) = mpsc::sync_channel(capacity);
         let (done_tx, done_rx) = mpsc::sync_channel(1);
-        let admission = Arc::new(SharedAdmission {
-            state: Mutex::new(AdmissionState::default()),
-        });
+        let admission = Arc::new(SharedAdmission::default());
         let worker_admission = admission.clone();
         let worker = thread::Builder::new()
             .name("zephium-blocker".into())
@@ -615,6 +618,26 @@ impl WorkerBlocker {
             shutdown_serial: Mutex::new(()),
             completed: AtomicBool::new(false),
         }))
+    }
+
+    /// Cancel only speculative list preparation. Accepted profile compiles,
+    /// callbacks and durable activation still drain through the usual queue.
+    #[cfg(windows)]
+    pub fn stop_preparation(&self) {
+        self.admission
+            .stop_preparation
+            .store(true, Ordering::SeqCst);
+        if let Ok(slot) = self.worker.try_lock()
+            && let Some(worker) = slot.as_ref()
+        {
+            crate::priority::promote(worker);
+        }
+    }
+
+    /// Whether shutdown has cancelled speculative updates on this worker.
+    #[cfg(windows)]
+    pub fn preparation_stopped(&self) -> bool {
+        self.admission.stop_preparation.load(Ordering::Acquire)
     }
 
     /// Orders one immutable, already-authenticated catalog replacement after
@@ -964,6 +987,8 @@ impl BlockerCompiler for WorkerBlocker {
     }
 
     fn shutdown_until(&self, deadline: Instant) -> BlockerShutdownOutcome {
+        #[cfg(windows)]
+        self.stop_preparation();
         let shutdown_deadline = deadline;
         if self.completed.load(Ordering::Acquire) {
             return BlockerShutdownOutcome::Clean;
@@ -1000,6 +1025,20 @@ impl BlockerCompiler for WorkerBlocker {
             return BlockerShutdownOutcome::Unclean;
         };
         drop(worker_slot);
+        #[cfg(windows)]
+        {
+            // The worker may have checked stop just before our first raise.
+            // Never wait behind a lowered thread, even inside that transition.
+            while self.admission.lowering.load(Ordering::SeqCst) && Instant::now() < deadline {
+                crate::priority::promote(&worker);
+                thread::park_timeout(
+                    deadline
+                        .saturating_duration_since(Instant::now())
+                        .min(SHUTDOWN_POLL_INTERVAL),
+                );
+            }
+            crate::priority::promote(&worker);
+        }
         let Some(worker_done) = lock_until(&self.worker_done, shutdown_deadline) else {
             drop(worker);
             return BlockerShutdownOutcome::Unclean;
@@ -1020,6 +1059,8 @@ impl BlockerCompiler for WorkerBlocker {
 
 impl Drop for WorkerBlocker {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        self.stop_preparation();
         match self.admission.state.try_lock() {
             Ok(mut state) => state.sealed = true,
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner().sealed = true,
@@ -1149,7 +1190,25 @@ fn run_worker(
                 prepared = None;
                 let mut candidate = ArtifactCache::new(preparation.catalog);
                 let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    crate::priority::in_background(|| candidate.resolve(compiler, &mut persistent))
+                    crate::priority::in_background(
+                        #[cfg(windows)]
+                        &admission.stop_preparation,
+                        #[cfg(windows)]
+                        &admission.lowering,
+                        || {
+                            let cancelled =
+                                BlockerCompileOutcome::Failed(BlockerCompileFailure::Internal);
+                            if crate::priority::preparation_cancelled() {
+                                return cancelled;
+                            }
+                            let outcome = candidate.resolve(compiler, &mut persistent);
+                            if crate::priority::preparation_cancelled() {
+                                cancelled
+                            } else {
+                                outcome
+                            }
+                        },
+                    )
                 })) {
                     Ok(BlockerCompileOutcome::Compiled(rules)) => {
                         prepared = Some((preparation.identity, candidate));
@@ -1441,6 +1500,9 @@ impl ArtifactCache {
             // storage failure into a process-lifetime cache entry.
             Err(failure) => return BlockerCompileOutcome::Failed(failure),
         };
+        if crate::priority::preparation_cancelled() {
+            return BlockerCompileOutcome::Failed(BlockerCompileFailure::Internal);
+        }
         if load_cached
             && !catalog.is_empty()
             && let Some(loaded) = compile_elsewhere(
@@ -1457,11 +1519,18 @@ impl ArtifactCache {
                 None => *persistent = None,
             }
         }
+        // Cancellation of a helper must not fall through to a local rebuild.
+        if crate::priority::preparation_cancelled() {
+            return BlockerCompileOutcome::Failed(BlockerCompileFailure::Internal);
+        }
         let failure = if catalog.is_empty() {
             BlockerCompileFailure::SourceUnavailable
         } else {
             match compile_policy(&catalog, compiler, target) {
                 Ok(policy) => {
+                    if crate::priority::preparation_cancelled() {
+                        return BlockerCompileOutcome::Failed(BlockerCompileFailure::Internal);
+                    }
                     let durably_cached = match persistent.as_ref() {
                         Some(cache)
                             if cache
@@ -1562,6 +1631,10 @@ fn complete_job(
             (job.done)(outcome);
         }));
         admission.finish_delivery(job.profile, job.generation);
+    }
+    #[cfg(windows)]
+    if admission.stop_preparation.load(Ordering::Acquire) {
+        return;
     }
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         artifacts.finish_styles(compiler, persistent);
@@ -2194,7 +2267,9 @@ fn map_compile_error(error: &CompileError) -> BlockerCompileFailure {
             BlockerCompileFailure::ResourceLimit
         }
         CompileError::Cosmetics(_) => BlockerCompileFailure::InvalidSource,
-        CompileError::TargetUnavailable => BlockerCompileFailure::Internal,
+        CompileError::Cancelled | CompileError::TargetUnavailable => {
+            BlockerCompileFailure::Internal
+        }
         CompileError::NoSources => BlockerCompileFailure::SourceUnavailable,
         CompileError::NoUsableRules
         | CompileError::NoNativeBlockingRules
@@ -2960,9 +3035,7 @@ mod tests {
         (
             Arc::new(WorkerBlocker {
                 queue: Mutex::new(Some(queue)),
-                admission: Arc::new(SharedAdmission {
-                    state: Mutex::new(AdmissionState::default()),
-                }),
+                admission: Arc::new(SharedAdmission::default()),
                 worker: Mutex::new(Some(worker)),
                 worker_done: Mutex::new(done_rx),
                 shutdown_serial: Mutex::new(()),
@@ -2990,6 +3063,56 @@ mod tests {
         assert!(!worker.is_finished());
         release_tx.send(()).unwrap();
         worker.join().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[allow(unsafe_code)]
+    fn shutdown_promotes_a_parked_candidate_before_it_can_run_again() {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::{
+            Foundation::HANDLE,
+            System::Threading::{
+                GetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,
+            },
+        };
+        let worker = WorkerBlocker::start(StaticPolicyCatalog::empty()).unwrap();
+        let (entered, waiting) = mpsc::sync_channel(1);
+        let (resume, gate) = mpsc::sync_channel(1);
+        let (done, result) = mpsc::sync_channel(1);
+        let catalog = PolicyCatalog::deferred([2; 32], move || {
+            entered.send(()).unwrap();
+            gate.recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(StaticPolicyCatalog::new(vec![PolicySource::new(
+                SourceId::new("candidate").unwrap(),
+                SourceFormat::Standard,
+                Arc::from("||ads.example^"),
+            )])
+            .unwrap())
+        });
+        let priority = || {
+            let slot = worker.worker.lock().unwrap();
+            // SAFETY: the worker is parked and the slot retains its exact handle.
+            unsafe { GetThreadPriority(HANDLE(slot.as_ref().unwrap().as_raw_handle())) }
+        };
+        assert_eq!(
+            worker.prepare_catalog_rules(
+                [2; 32],
+                catalog,
+                Box::new(move |r| done.send(r.is_err()).unwrap())
+            ),
+            CatalogReplacementDispatch::Scheduled
+        );
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(priority(), THREAD_PRIORITY_BELOW_NORMAL.0);
+        worker.stop_preparation();
+        assert_eq!(priority(), THREAD_PRIORITY_NORMAL.0);
+        resume.send(()).unwrap();
+        assert_eq!(
+            worker.shutdown_until(Instant::now() + Duration::from_secs(2)),
+            BlockerShutdownOutcome::Clean
+        );
+        assert!(result.try_recv().unwrap());
     }
 
     #[test]

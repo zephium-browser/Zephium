@@ -319,6 +319,9 @@ impl PersistentArtifactCache {
                 Ok(None) | Err(CacheError::Invalid) => continue,
                 Err(error) => return Err(error),
             };
+            if crate::priority::preparation_cancelled() {
+                return Ok(None);
+            }
             let Some(record) = decode_record(&bytes, key, target) else {
                 continue;
             };
@@ -376,6 +379,12 @@ impl PersistentArtifactCache {
         remove_verified_regular_if_present(&stage)?;
         write_new_private_file(&stage, record)?;
         if read_bounded_regular(&stage, MAX_RECORD_BYTES)?.as_deref() != Some(record) {
+            return Err(CacheError::Io);
+        }
+        // Last safe cancellation point. Once rotation begins, finish it
+        // including both directory syncs and the final read-back check.
+        if crate::priority::preparation_cancelled() {
+            remove_verified_regular_if_present(&stage)?;
             return Err(CacheError::Io);
         }
         if fault == PersistFault::AfterStageSync {
@@ -1855,6 +1864,49 @@ pub(crate) fn private_test_root() -> tempfile::TempDir {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(windows, feature = "runtime"))]
+    #[test]
+    fn cancelled_compile_keeps_the_last_verified_cache() {
+        use crate::{
+            BlockerCompileFailure, PolicyCatalog, PolicySource, SourceFormat, SourceId,
+            StaticPolicyCatalog,
+        };
+        use std::sync::{atomic::AtomicBool, Arc};
+        let root = private_root();
+        let config = CompiledArtifactCacheConfig::new(root.path()).unwrap();
+        let catalog = |rule: &'static str| {
+            PolicyCatalog::eager(
+                StaticPolicyCatalog::new(vec![PolicySource::new(
+                    SourceId::new("maintained").unwrap(),
+                    SourceFormat::Standard,
+                    Arc::from(rule),
+                )])
+                .unwrap(),
+            )
+        };
+        let good = catalog("||ads.example^");
+        let (record, _) = good.compiled_record().unwrap();
+        assert!(config.seed_if_empty(record.as_slice()));
+        let cache = PersistentArtifactCache::open(&config).unwrap();
+        let next = catalog("||track.example^");
+        let (candidate, _) = next.compiled_record().unwrap();
+        let cancelled = Arc::new(AtomicBool::new(true));
+        crate::priority::in_background(&cancelled, &AtomicBool::new(false), || {
+            assert!(matches!(
+                next.compiled_record(),
+                Err(BlockerCompileFailure::Internal)
+            ));
+            assert!(cache
+                .persist_record(&candidate, crate::cache::PersistFault::None)
+                .is_err());
+        });
+        assert!(!root.path().join("stage.bin").exists());
+        assert_eq!(
+            std::fs::read(root.path().join("current.bin")).unwrap(),
+            record
+        );
+    }
 
     #[test]
     fn a_record_the_writer_accepts_is_one_the_reader_admits() {
