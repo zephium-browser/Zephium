@@ -999,7 +999,6 @@ export class TaskSession {
     if (id.startsWith(PLACEHOLDER)) return false;
     this.#jobs.set(id, [...(this.#jobs.get(id) ?? []), job]);
     await this.#drain(id);
-    // One drain can apply an edit and then refuse the next one.
     return job.applied === true;
   }
 
@@ -1046,8 +1045,6 @@ export class TaskSession {
           return;
         }
         this.#ack(job.command.request_id);
-        // Discard can drop a write that native already accepted. Reconcile
-        // its revision without consuming a newer edit or announcing success.
         if (!current) {
           if (this.#active) this.#observe(id, response.record.revision);
           continue;

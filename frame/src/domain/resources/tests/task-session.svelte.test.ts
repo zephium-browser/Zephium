@@ -323,7 +323,6 @@ test("a confirmed write outliving Discard is read back without an undo entry", a
   await vi.advanceTimersByTimeAsync(500);
   expect(session.rows[0]?.status).toBe("done");
   expect(session.notice).toBeNull();
-  // Undo still belongs to creation.
   await session.undo();
   expect(session.rows).toHaveLength(0);
   session.stop();
