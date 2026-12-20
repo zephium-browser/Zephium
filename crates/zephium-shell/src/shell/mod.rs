@@ -800,10 +800,7 @@ impl Shell {
     }
 
     pub fn interrupted(&mut self, cx: &mut Context<Self>) {
-        self.notice(
-            "Zephium closed before it could confirm that all changes were saved",
-            cx,
-        );
+        self.notice("Zephium didn’t finish closing.", cx);
     }
 
     /// The search drawn on the canvas, to be filled as results arrive.
