@@ -146,7 +146,6 @@ export class WorkEnvironmentSession {
       clearTimeout(this.invalidation);
       this.invalidation = setTimeout(() => {
         if (this.active && generation === this.generation) {
-          // A second list would supersede the one that still needs to open a Work.
           if (this.selecting) {
             this.refreshAfterSelection = refresh;
             return;
@@ -172,7 +171,6 @@ export class WorkEnvironmentSession {
     if (!this.active || generation !== this.generation || this.pending) return;
     await this.openInitial(defaultTitle);
   }
-  /** Refresh can be pressed before the first list has supplied a Work ID. */
   async reloadWork(defaultTitle: string) {
     if (!this.active || this.loading || this.pending) return;
     if (this.snapshot) await this.refresh();
@@ -193,7 +191,6 @@ export class WorkEnvironmentSession {
         !listed
       )
         return;
-      // The first visit after launch starts on a clean work; an empty one is reused.
       const launch = !this.launched;
       this.launched = true;
       const last =

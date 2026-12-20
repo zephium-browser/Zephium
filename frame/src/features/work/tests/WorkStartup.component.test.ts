@@ -61,7 +61,6 @@ test("Refresh Work can recover with no selection and does not create a second Wo
     .mockResolvedValueOnce(opened);
   const session = new WorkEnvironmentSession(profile, space);
   await page.viewport(1200, 800);
-  // Focus the frame before Work subscribes so the click only triggers the retry.
   window.focus();
   await session.start("New work");
   const screen = await render(WorkEnvironmentWorkspace, {
