@@ -24,8 +24,14 @@ test("a composing Enter in the time field leaves the menu open", async () => {
   await screen.getByRole("button", { name: "Due" }).click();
   const time = screen.getByRole("textbox");
   await time.fill("9:30");
-  const enter = new KeyboardEvent("keydown", { key: "Enter", isComposing: true });
+  const enter = new KeyboardEvent("keydown", {
+    key: "Enter",
+    isComposing: true,
+    bubbles: true,
+    cancelable: true,
+  });
   time.element().dispatchEvent(enter);
+  expect(enter.defaultPrevented).toBe(false);
   expect(onselect).not.toHaveBeenCalled();
   await expect.element(page.getByRole("grid")).toBeVisible();
 });
