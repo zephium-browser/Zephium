@@ -49,7 +49,7 @@ async function initialize(generation: number) {
     events.browserReturn.listen((event) => {
       if (generation !== lifecycle) return;
       flushSync(() => {
-        if (model.applySnapshot(event.payload)) publishModelState();
+        if (model.applyRestore(event.payload)) publishModelState();
       });
     }),
     events.presentationTab.listen((event) => {

@@ -215,3 +215,22 @@ describe("tab projection admission", () => {
     expect(model.value.tabs[0]?.projection_revision).toBe(revision(8));
   });
 });
+
+describe("browser return admission", () => {
+  it("admits a return made before a delta in the projection and keeps the delta", () => {
+    const model = new TabProjectionModel(snapshot(3, [tab("a", 1), tab("b", 2)], "a"));
+    const changed = tab("b", 8, { title: "Changed" });
+    expect(model.applyTab(changed)).toBe(true);
+
+    // Native takes the return snapshot before the delta and hands it over
+    // after it: the whole structure still has to come back.
+    const returned = snapshot(7, [tab("a", 5, { title: "Returned" }), tab("b", 2)], "a");
+    expect(model.applyRestore(returned)).toBe(true);
+    expect(model.value.active).toBe("a");
+    expect(model.value.tabs.find((candidate) => candidate.id === "a")?.title).toBe("Returned");
+    // One tab's newer view is not taken back by the older snapshot...
+    expect(model.value.tabs.find((candidate) => candidate.id === "b")).toBe(changed);
+    // ...and a return older than the structure chrome holds changes nothing.
+    expect(model.applyRestore(snapshot(6, [tab("a", 4)], "a"))).toBe(false);
+  });
+});
