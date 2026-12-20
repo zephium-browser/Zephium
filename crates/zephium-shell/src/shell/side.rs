@@ -610,6 +610,7 @@ impl Shell {
             on_app_menu: hears(cx, |this, (id, at), w, cx| {
                 this.open_menu(Subject::App(id.into()), at, w, cx)
             }),
+            on_remove_app: hears(cx, |s, id, w, cx| s.remove_app(id.into(), w, cx)),
             on_hide: does(|this, _, cx| this.toggle_sidebar(cx)),
             on_foot: hears(cx, |this, place, _, cx| {
                 let panel = match place {
@@ -825,6 +826,12 @@ impl Shell {
         }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    fn remove_app(&mut self, id: ResourceId, window: &mut Window, cx: &mut Context<Self>) {
+        self.side.dropped = true;
+        self.side.focus.focus(window, cx);
+        self.enqueue(m::Ask::App(zephium_core::product::AppAction::Remove(id)));
     }
 
     /// Takes a row away: a workspace until undone, a card as the canvas does.

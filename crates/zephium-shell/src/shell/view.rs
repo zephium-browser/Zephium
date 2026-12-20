@@ -122,7 +122,9 @@ impl Shell {
                 overlays.push(b);
                 el
             });
-        let island = self.render_island(well.size, window, cx).map(|(el, b)| {
+        let island = self.render_island(well.size, window, cx);
+        self.island_bounds = island.as_ref().map(|(_, b)| *b + well.origin);
+        let island = island.map(|(el, b)| {
             overlays.push(b);
             el
         });
@@ -211,7 +213,11 @@ impl Shell {
         // What lies over the canvas is placed in it; the field and the menu
         // are placed in the window.
         let mut overlays: Vec<_> = overlays.into_iter().map(|b| b + well.origin).collect();
-        overlays.push(drawn.covers);
+        self.field_bounds = drawn.covers;
+        overlays.push(drawn.covers.extend(gpui::Edges {
+            bottom: tokens::space::s24(),
+            ..Default::default()
+        }));
         self.page_overlays = overlays;
 
         // Everything in the canvas counts from its corner.

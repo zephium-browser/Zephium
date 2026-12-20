@@ -183,10 +183,7 @@ impl Shell {
             field = field.end(end);
         }
         let light = self.page_coming(window, cx);
-        let covers = hang.bounds().extend(gpui::Edges {
-            bottom: space::s24(),
-            ..Default::default()
-        });
+        let covers = hang.bounds();
         Drawn {
             outline: div()
                 .absolute()

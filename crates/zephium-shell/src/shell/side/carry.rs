@@ -120,7 +120,7 @@ impl Shell {
             },
             (Carry::App(id), Target::Tile(to)) => Ask::App(AppAction::Reorder(id.into(), to)),
             (Carry::App(id), Target::Workspace(dest, _)) => {
-                Ask::App(AppAction::Keep(id.into(), dest.into()))
+                Ask::App(AppAction::Keep(id.into(), dest.into(), None))
             }
             (Carry::Row { id, page: true }, Target::Tile(_) | Target::Apps) => {
                 self.then(Ask::App(AppAction::Make(id.into())), |s, d, w, cx| {
@@ -195,6 +195,43 @@ mod tests {
             b.cx.update_window(b.window, |_, w, cx| w.simulate_next_frame(cx))?;
         }
         Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_wheel_detent_moves_one_space_even_in_parts() -> anyhow::Result<()> {
+        run(|b| {
+            for n in 2..=3 {
+                b.update(Shell::create_space)?;
+                b.settle(|_| true, |s| s.store.state.places.spaces.len() == n)?;
+            }
+            for (lines, parts, expected) in [(3., 1, 1), (-0.25, 12, 2)] {
+                for _ in 0..parts {
+                    b.update(|s, w, cx| {
+                        s.swipe_space(
+                            &ScrollEvent {
+                                delta: ScrollDelta::Lines(point(lines, 0.)),
+                                touch_phase: TouchPhase::Moved,
+                                ..Default::default()
+                            },
+                            w,
+                            cx,
+                        );
+                    })?;
+                    b.cx.run_until_parked();
+                    b.cx.advance_clock(std::time::Duration::from_secs_f32(1. / 60.));
+                }
+                frames(b)?;
+                b.settle(
+                    |_| true,
+                    |s| {
+                        let p = &s.store.state.places;
+                        p.space == p.spaces[expected].id && s.swipe_offset() == px(0.)
+                    },
+                )?;
+            }
+            Ok(())
+        })
     }
 
     #[test]

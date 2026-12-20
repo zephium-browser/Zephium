@@ -88,7 +88,9 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
                 AppAction::Make(id) => {
                     has(id) && c.bindings.pages.contains(id) && !c.bindings.anonymous.contains(id)
                 }
-                AppAction::Keep(id, w) => tile(id) && active(w),
+                AppAction::Keep(id, w, bounds) => {
+                    tile(id) && active(w) && bounds.is_none_or(Bounds::valid)
+                }
                 AppAction::Show(id)
                 | AppAction::Home(id)
                 | AppAction::Hide(id)

@@ -17,6 +17,10 @@ up only when the window was dragged or resized.
 
 ## Patch
 
+- In `src/events.rs`, give a binding for explicit Ctrl+Left Alt precedence
+  even if Windows translates the chord like AltGr. Reject invalid or oversized
+  IMM counts before allocating and read composition text into aligned UTF-16.
+
 - `FrameRequest::rearm` (`src/fast/frame_schedule.rs`) wakes the worker for a
   request left pending; `WM_WINDOWPOSCHANGED`, sent after a window is shown,
   restored or moved, calls it (`src/events.rs`).
