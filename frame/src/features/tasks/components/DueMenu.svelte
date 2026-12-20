@@ -12,6 +12,7 @@
     Clock01Icon,
   } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
+  import { isComposing } from "$shared/lib/keyboard";
   import "$shared/ui/Menu/popover.css";
   import { menuMaterialFor } from "$shared/ui/Menu/material";
   import { layoutAnchor } from "$shared/ui/Menu/anchor";
@@ -259,7 +260,7 @@
             value={clock}
             oninput={(event) => (clock = event.currentTarget.value)}
             onkeydown={(event) => {
-              if (event.key !== "Enter") return;
+              if (event.key !== "Enter" || isComposing(event)) return;
               event.preventDefault();
               open = false;
               setTime(clock);

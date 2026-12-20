@@ -1,5 +1,5 @@
-import { expect, test } from "vitest";
-import { page } from "vitest/browser";
+import { expect, test, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import Host from "./DueMenuHost.svelte";
 
@@ -16,4 +16,26 @@ test("a due menu opened in a right-to-left layout reads that way", async () => {
   } finally {
     root.dir = "";
   }
+});
+
+test("a composing Enter in the time field leaves the menu open", async () => {
+  const onselect = vi.fn();
+  const screen = await render(Host, { onselect });
+  await screen.getByRole("button", { name: "Due" }).click();
+  const time = screen.getByRole("textbox");
+  await time.fill("9:30");
+  const enter = new KeyboardEvent("keydown", { key: "Enter", isComposing: true });
+  time.element().dispatchEvent(enter);
+  expect(onselect).not.toHaveBeenCalled();
+  await expect.element(page.getByRole("grid")).toBeVisible();
+});
+
+test("Enter in the time field keeps the typed time and closes the menu", async () => {
+  const onselect = vi.fn();
+  const screen = await render(Host, { onselect });
+  await screen.getByRole("button", { name: "Due" }).click();
+  await screen.getByRole("textbox").fill("9:30");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(page.getByRole("grid")).not.toBeVisible();
+  expect(onselect).toHaveBeenCalledWith("2026-12-10", "09:30");
 });
