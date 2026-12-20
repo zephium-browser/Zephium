@@ -2275,6 +2275,35 @@ impl PageDelegate {
     }
 }
 
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl super::EngineHost {
+    pub(crate) fn check_popup(
+        &self,
+        key: ExtensionRuntimeInstance,
+        tab: ItemId,
+        done: crate::TabPreviewCompletion,
+    ) {
+        let page = (|| {
+            let entry = self.webext.profiles.get(&key.profile())?;
+            let install = entry.installs.get(&key.install_id())?;
+            if !install.loaded || install.generation != key.generation() {
+                return None;
+            }
+            let runtime = entry.runtime.as_ref()?;
+            let object = runtime.tab_object(entry.bridge.ids.borrow_mut().tab(tab))?;
+            let context = runtime.context(&install.extension_id)?;
+            // SAFETY: this is the live WebKit context on the native thread.
+            let action = unsafe { context.actionForTab(Some(&object)) }?;
+            if !unsafe { action.popupPopover() }?.isShown() {
+                return None;
+            }
+            unsafe { action.popupWebView() }
+        })();
+        let Some(view) = page else { return done(None) };
+        crate::platform::imp::tab_preview::capture_popup(&view, done)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

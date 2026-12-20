@@ -273,7 +273,7 @@ impl Shell {
                             | Why::Other
                     )
                 );
-            let told = if through_proxy {
+            let mut told = if through_proxy {
                 Told {
                     sign: Sign::Offline,
                     tone: Tone::Plain,
@@ -285,11 +285,39 @@ impl Shell {
             } else {
                 told(page.failure, &host)
             };
+            let may_continue = page.list_stop().is_some()
+                && self.pages.borrow().main.as_ref().is_some_and(|m| {
+                    let m = m.borrow();
+                    m.resident(id).is_some() && !m.core.anonymous(id)
+                });
+            if may_continue {
+                told.about.push_str(if self.store.link.private {
+                    " Continuing allows this site in this private window until you close it."
+                } else {
+                    " Continuing allows this site in this profile until you quit Zephium."
+                });
+            }
             let mut halt = Halt::new("halt", told.sign, told.name, told.about)
                 .tone(told.tone)
                 .address(address.clone())
                 .action(self.halt_button("halt-first", told.first, true, id, &address, cx));
-            if let Some(then) = told.then {
+            if may_continue {
+                let stopped = page.clone();
+                halt = halt.aside(
+                    Button::new("continue-blocked", "Continue anyway")
+                        .kind(ButtonKind::Bare)
+                        .on_press(act(cx, move |this, _, cx| {
+                            let allowed =
+                                this.open_page_id() == Some(id)
+                                    && this.pages.borrow().main.as_ref().is_some_and(|m| {
+                                        m.borrow_mut().continue_blocked(id, &stopped)
+                                    });
+                            if !allowed {
+                                this.notice("Couldn’t continue to that site. Try again.", cx)
+                            }
+                        })),
+                );
+            } else if let Some(then) = told.then {
                 halt = halt.aside(self.halt_button("halt-then", then, false, id, &address, cx));
             }
             #[cfg(all(debug_assertions, feature = "check-app"))]

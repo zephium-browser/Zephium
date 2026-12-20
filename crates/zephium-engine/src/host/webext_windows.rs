@@ -1482,6 +1482,26 @@ fn valid_extension_url(
     .then(|| parsed.into())
 }
 
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl super::EngineHost {
+    pub(crate) fn check_popup(
+        &self,
+        runtime: ExtensionRuntimeInstance,
+        tab: ItemId,
+        done: crate::TabPreviewCompletion,
+    ) {
+        let Some(popup) = self
+            .windows_extensions
+            .popup
+            .as_ref()
+            .filter(|p| p.runtime == runtime && p.tab == tab && p.view.alive.get())
+        else {
+            return done(None);
+        };
+        crate::platform::imp::tab_preview::capture(&popup.view.view, true, done);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

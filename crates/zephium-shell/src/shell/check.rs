@@ -14,6 +14,7 @@ mod passwords;
 mod profiles;
 mod resize;
 mod searches;
+mod services;
 mod talk;
 mod voice;
 mod watches;
@@ -1099,6 +1100,17 @@ pub async fn run<H: Capture>(
         check.browse(true).await?;
         check.walk_front(true).await?;
         println!("PASS journey complete");
+        return Ok(());
+    }
+    if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("services") {
+        if let Err(why) = check.services().await {
+            println!("SEEN services stopped ({why:#})");
+            println!("SEEN {}", check.shell.read_with(check.cx, seen)?);
+            record("services interrupted", false);
+            check.picture("services-interrupted", None).await?;
+        } else {
+            println!("PASS journey complete");
+        }
         return Ok(());
     }
     if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("pages") {

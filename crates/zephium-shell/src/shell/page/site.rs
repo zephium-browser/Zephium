@@ -2,7 +2,8 @@
 //! ads and trackers, how large it is read, what it may do, and what it keeps.
 
 use gpui::{
-    div, Anchor, AnyElement, Context, IntoElement, ParentElement, Pixels, SharedString, Styled,
+    div, Anchor, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels,
+    SharedString, StatefulInteractiveElement as _, Styled,
 };
 use zephium_core::permissions::{PageOrigin, RememberedPagePermission};
 use zephium_host::contract::Ask;
@@ -46,6 +47,12 @@ pub(super) fn unread_by_others(url: &str) -> bool {
 
 impl Shell {
     pub(super) fn site_button(&self, id: CardId, url: &str, cx: &mut Context<Self>) -> AnyElement {
+        if self.hiding.is_some() {
+            return Button::icon("stop-hiding", Sign::Close, "Stop hiding")
+                .size(ButtonSize::Small)
+                .on_press(self.on_shell(cx, |this, _, cx| this.end_hiding(false, cx)))
+                .into_any_element();
+        }
         let (panel, high) = self.site_panel(url, cx);
         let at = origin(url);
         let shell = cx.weak_entity();
@@ -264,6 +271,49 @@ impl Shell {
             rows.push(line().child(name(words)).child(end).into_any_element());
         }
 
+        if let (Some(known), Some(origin)) = (&known, at.clone()) {
+            let from = origin.clone();
+            rows.push(
+                line()
+                    .child(
+                        Button::new("pick-hidden", "Hide part of this page")
+                            .size(ButtonSize::Small)
+                            .on_press(self.on_shell(cx, move |this, _, cx| {
+                                this.start_hiding(from.clone(), cx)
+                            })),
+                    )
+                    .into_any_element(),
+            );
+            for (i, h) in known.hidden.iter().enumerate() {
+                let from = origin.clone();
+                let rule = h.id;
+                rows.push(
+                    line()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .one_line()
+                                .step(text::small())
+                                .child(h.label.clone()),
+                        )
+                        .child(
+                            Button::new(("show-hidden", i), "Show again")
+                                .size(ButtonSize::Small)
+                                .on_press(self.on_shell(cx, move |this, _, cx| {
+                                    this.browse(
+                                        Ask::Site(SiteAsk::Restore {
+                                            origin: from.clone(),
+                                            rule,
+                                        }),
+                                        cx,
+                                    )
+                                })),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
         let (about_ink, about) = if safe {
             (look.ink.tertiary, "The connection is private")
         } else {
@@ -302,7 +352,10 @@ impl Shell {
             );
         let pad = space::s8();
         let high = pad * 2. + head_high + size::control_l() * rows.len() as f32;
+        let high = high.min(size::control_l() * 10.);
         let panel = div()
+            .id("site-rows")
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .size_full()

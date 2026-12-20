@@ -820,6 +820,24 @@ impl Desktop {
                 return;
             }
             links.extend(s.windows.iter().filter(|v| v.profile == id));
+        } else if let Event::Page(e) = &event
+            && let Some(profile) = Host::extension_profile(e)
+        {
+            let mut matching = s
+                .windows
+                .iter()
+                .rev()
+                .filter(|w| !w.private && w.profile == profile);
+            if matches!(e, EngineEvent::WebExtensionSettled { .. }) {
+                links.extend(matching);
+            } else {
+                links.extend(
+                    matching
+                        .clone()
+                        .find(|w| w.host.borrow().core.active_for_extensions())
+                        .or_else(|| matching.next()),
+                );
+            }
         } else if let Some(item) = item {
             if let Some(w) = s.windows.iter().find(|w| w.host.borrow().owns_item(item)) {
                 links.push(w);

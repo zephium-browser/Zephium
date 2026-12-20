@@ -690,6 +690,8 @@ fn said<T>(value: T) -> Arc<zephium_host::owner::State<T>> {
 fn extensions() -> zephium_host::extensions::Extensions {
     use zephium_host::extensions::{Extension, Extensions, SiteAccess};
     let one = |name: &str, version: &str, enabled, hosts: &[&str], update| Extension {
+        id: name.to_owned(),
+        has_options: true,
         install: zephium_core::ids::ExtensionInstallId::generate(),
         name: name.into(),
         version: version.into(),

@@ -64,7 +64,7 @@ pub struct Surfaces {
     peers: Vec<std::rc::Weak<RefCell<Surfaces>>>,
     window: Option<gpui::AnyWindowHandle>,
     claim: Option<CardId>,
-    main: Option<Rc<RefCell<MainThread>>>,
+    pub(crate) main: Option<Rc<RefCell<MainThread>>>,
     surfaces: HashMap<CardId, (u64, Surface)>,
     /// Why a page could not be shown, as last logged.
     faults: HashMap<CardId, String>,
@@ -94,7 +94,7 @@ fn fail(faults: &mut HashMap<CardId, String>, id: CardId, step: &str, error: &an
     }
 }
 
-fn rect(b: Bounds<Pixels>) -> Rect {
+pub(crate) fn rect(b: Bounds<Pixels>) -> Rect {
     Rect::new(
         f64::from(f32::from(b.origin.x)),
         f64::from(f32::from(b.origin.y)),

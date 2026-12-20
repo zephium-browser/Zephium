@@ -157,6 +157,26 @@ class Site(http.server.BaseHTTPRequestHandler):
             <h1 id="walks" style="position:absolute;left:40px;top:80px;margin:0;
             width:360px;height:60px;font-size:32px">Coastal walks</h1></main>
             <a style="top:260px" href="/journal.txt" download>Save journal</a>"""
+        elif self.path == "/services":
+            data = SITE.split(b"<a ")[0] + b"""
+            <button id="listen" style="top:230px" onclick="sample.play()">Play recording</button>
+            <aside id="banner" style="padding:24px 48px;background:white">Weekly bulletin</aside>
+            <audio id="sample" loop src="/recording.wav"></audio>"""
+        elif self.path == "/recording.wav":
+            import io
+            import math
+            import wave
+            sound = io.BytesIO()
+            with wave.open(sound, "wb") as track:
+                track.setparams((1, 1, 8000, 0, "NONE", ""))
+                track.writeframes(bytes(round(128 + 7 * math.sin(n * math.pi * 440 / 8000)) for n in range(8000)))
+            data = sound.getvalue()
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         elif self.path == "/long":
             # Tall enough to scroll, with the place written down its side.
             data = (SITE.split(b"<a ")[0].replace(b"Field notes", b"Long walk")
@@ -282,6 +302,11 @@ def report(out, log, status, samples, windows, *, camera=True):
                      "tasks", "knowledge corrected", "knowledge forgotten", "search map",
                      "page place kept", "page stopped", "page reloaded",
                      "page place restored")
+    if only == "services":
+        required_steps = ("clean quit", "journey complete", "review local extension", "extension installed",
+                          "pinned action", "native popup", "site ready", "selected item", "hidden item",
+                          "restored item", "playing recording", "playing in other workspace",
+                          "paused from other workspace", "resumed from other workspace", "returned to recording", "list stop", "continued on site")
     if only == "pages":
         required_steps = ("clean quit", "journey complete", "previous page", "next page",
                           "return after close", "recently closed in field", "reopened in place",
@@ -340,7 +365,7 @@ def report(out, log, status, samples, windows, *, camera=True):
         walked, broken = check_windows.verdict(windows)
         passes += walked
         failures += broken
-    full = not (talk or voice or watch or morning or press or only in ("browse", "workflow", "agent", "pages", "places"))
+    full = not (talk or voice or watch or morning or press or only in ("browse", "workflow", "agent", "pages", "places", "services"))
     if (full and not {5, 60} <= set(samples)) or ((full or only == "browse") and elapsed == "missing"):
         failures.append("missing measurements")
     if errors:
@@ -348,6 +373,13 @@ def report(out, log, status, samples, windows, *, camera=True):
     pictures = sorted(out.glob("*.png"))
     if camera and not pictures:
         failures.append("no pictures")
+    if only == "services" and camera:
+        for scene in ("extension", "hiding", "hidden", "restored", "playing", "stopped"):
+            for theme in ("light", "dark"):
+                if not (out / f"services-{scene}-{theme}.png").is_file():
+                    failures.append(f"missing services-{scene}-{theme}")
+        if not (out / "native" / "popup.png").is_file():
+            failures.append("missing native popup")
     pairs = {}
     for picture in pictures:
         name, _, theme = picture.stem.rpartition("-")
@@ -385,6 +417,8 @@ def report(out, log, status, samples, windows, *, camera=True):
             count = "tree unavailable" if issues is None else str(len(issues))
             lines.append(f"  - {theme} accessibility findings — {count}")
             lines.extend(f"    - {issue}" for issue in issues or ())
+    if only == "services" and (out / "native" / "popup.png").is_file():
+        lines.append("- [Native extension popup](native/popup.png)")
     (out / "result.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(out / "result.md")
     return int(bool(failures))

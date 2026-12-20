@@ -2612,6 +2612,33 @@ impl WebviewEngine {
         self.run_for_active_item(id, move |host| host.surface_scale(id, scale))
     }
 
+    /// Add one document rule to the local check profile before its next load.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub fn check_block_loopback(&self, tab: ItemId, address: &str) -> NativeDispatch {
+        let Ok(url) = url::Url::parse(address) else {
+            return NativeDispatch::Rejected;
+        };
+        if url.scheme() != "http" || url.host_str() != Some("127.0.0.1") {
+            return NativeDispatch::Rejected;
+        }
+        self.run_for_active_item(tab, move |host| host.check_block_loopback(tab, url.into()))
+    }
+
+    /// The check reads back the transient extension view separately from the page.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub fn capture_check_popup(
+        &self,
+        runtime: zephium_core::extensions::ExtensionRuntimeInstance,
+        tab: ItemId,
+        done: TabPreviewCompletion,
+    ) {
+        self.answer_on_host(
+            done,
+            |done| done(None),
+            move |host, done| host.check_popup(runtime, tab, done),
+        );
+    }
+
     /// Only the app check needs pixels in place of a live native view.
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub fn capture_screen_page(&self, target: TabPreviewTarget, done: TabPreviewCompletion) {

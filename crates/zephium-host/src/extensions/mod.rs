@@ -24,11 +24,13 @@ pub enum ExtensionAsk {
 }
 pub use super::Access as SiteAccess;
 pub struct Extension {
+    pub id: String,
     pub install: ExtensionInstallId,
     pub name: String,
     pub version: String,
     pub enabled: bool,
     pub pinned: bool,
+    pub has_options: bool,
     pub access: SiteAccess,
     pub hosts: Vec<String>,
     pub permissions: Vec<String>,
@@ -287,6 +289,11 @@ pub(crate) fn new(
             .into_iter()
             .map(|e| {
                 Ok(Extension {
+                    has_options: e.has_options.unwrap_or_else(|| {
+                        Manifest::load(&ext.packages(&e.id).join(&e.package))
+                            .is_ok_and(|manifest| manifest.options_page().is_some())
+                    }),
+                    id: e.id,
                     install: ExtensionInstallId::parse(&e.install).ok_or(READ)?,
                     name: e.name,
                     version: e.version,
@@ -307,10 +314,30 @@ pub(crate) fn new(
         })
     })
 }
-fn requested(hosts: &[String], site: &str) -> bool {
-    hosts
-        .iter()
-        .any(|h| h == "<all_urls>" || h == "*://*/*" || h == &format!("*://*.{site}/*"))
+pub fn requested(hosts: &[String], site: &str) -> bool {
+    if !zephium_core::browsing_data::is_site_name(site) {
+        return false;
+    }
+    hosts.iter().any(|pattern| {
+        if pattern == "<all_urls>" {
+            return true;
+        }
+        let Some((scheme, rest)) = pattern.split_once("://") else {
+            return false;
+        };
+        let Some((host, _)) = rest.split_once('/') else {
+            return false;
+        };
+        matches!(scheme, "*" | "http" | "https")
+            && (host == "*"
+                || host == site
+                || host.strip_prefix("*.").is_some_and(|suffix| {
+                    site == suffix
+                        || site
+                            .strip_suffix(suffix)
+                            .is_some_and(|prefix| prefix.ends_with('.'))
+                }))
+    })
 }
 fn offered(
     ext: &WebExtensions,
@@ -476,6 +503,7 @@ fn stage(
         access,
         sideloaded: expected.is_none(),
         pinned: old.is_some_and(|e| e.pinned),
+        has_options: Some(manifest.options_page().is_some()),
     };
     Ok(Pending {
         view,
@@ -531,4 +559,26 @@ async fn confirmation_requires_the_reviewed_ticket_and_unchanged_files() {
     );
     assert!(!ext.registry_path(profile).exists());
     assert!(owner.drain().await);
+}
+
+#[test]
+fn site_grants_do_not_widen_a_declared_scheme_host_or_path() {
+    let hosts = ["https://*.example.org/one/*".to_owned()];
+    assert!(requested(&hosts, "blog.example.org"));
+    for site in [
+        "anotherexample.org",
+        "org",
+        "example.org.test",
+        "*.example.org",
+    ] {
+        assert!(!requested(&hosts, site))
+    }
+    assert!(!requested(
+        &["*://example.org/*".into()],
+        "blog.example.org"
+    ));
+    assert_eq!(
+        zephium_webext::windows::intersections(&hosts[0], &["blog.example.org".into()]),
+        ["https://*.blog.example.org/one/*"]
+    );
 }
