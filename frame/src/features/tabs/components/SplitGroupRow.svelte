@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { TabView } from "$shared/ipc/bindings";
+  import * as m from "$shared/i18n/messages";
   import TabRow from "./TabRow.svelte";
 
   let {
@@ -50,7 +51,7 @@
   class:bg-fill={!holdsActive}
   class:shadow-raised={holdsActive}
 >
-  <ul class="grid grid-cols-2" role="list" aria-label="Split group">
+  <ul class="grid grid-cols-2" role="list" aria-label={m.split_group()}>
     {#each tabs as tab, index (tab.id)}
       <TabRow
         {tab}
