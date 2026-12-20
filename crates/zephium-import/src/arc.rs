@@ -153,7 +153,6 @@ fn parse_with_budget(bytes: &[u8], profile: &str, budget: usize) -> Result<Sideb
         let ids = space
             .get("newContainerIDs")
             .or_else(|| space.get("containerIDs"));
-        // Reserve the space folder before expanding any of its roots.
         if !tree.take_node() {
             break;
         }
@@ -250,8 +249,6 @@ struct Tree<'a> {
 }
 
 impl Tree<'_> {
-    // All roots share one budget. Charge repeated references and transparent
-    // containers too, before allocating a link or descending into a subtree.
     fn take_node(&mut self) -> bool {
         if self.remaining == 0 {
             self.partial = true;
@@ -261,8 +258,6 @@ impl Tree<'_> {
         true
     }
 
-    /// The children of `id` in sidebar order. `seen` breaks cycles and `depth`
-    /// stops a chain a damaged file could nest past the stack.
     fn children(&mut self, id: &str, seen: &mut HashSet<String>, depth: usize) -> Vec<ImportNode> {
         if depth > crate::MAX_TREE_DEPTH {
             self.partial = true;
@@ -590,7 +585,6 @@ mod tests {
                 {"id":"tab","data":{"tab":{"savedURL":"https://example.org/"}}}
             ]
         }]}}"#;
-        // One favorite, one space and three links fit. The fourth link does not.
         let sidebar = parse_with_budget(file, DEFAULT, 5).unwrap();
         assert_eq!(sidebar.favorites.len(), 1);
         assert!(sidebar.partial);
@@ -617,8 +611,6 @@ mod tests {
         );
         let sidebar = parse_sidebar(file.as_bytes(), DEFAULT).unwrap();
         assert_eq!(sidebar.spaces.len(), 1);
-        // The space adds one folder above the walk, which stops one node past
-        // the limit, as the sibling importers do.
         let depth = tree_depth(&sidebar.spaces);
         assert!(depth <= crate::MAX_TREE_DEPTH + 2, "{depth}");
         assert!(depth < levels);
