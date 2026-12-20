@@ -17,7 +17,7 @@
   </aside>
 {:else if view === "cover"}
   <div style="block-size: 100%; padding: 8px">
-    <FocusCover site="youtube.com" />
+    <FocusCover site="youtube.com" {profile} />
   </div>
 {:else}
   <div style="block-size: 100%; padding: 8px">

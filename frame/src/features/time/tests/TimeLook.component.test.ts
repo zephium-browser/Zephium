@@ -3,15 +3,23 @@ import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
 import "$styles/global.css";
 import { emitNativeEvent } from "$shared/testing/native-events";
-import type { FocusStatus, SiteTimeView, TimeCall } from "$shared/ipc/bindings";
+import { resourceTestServer } from "$shared/testing/resources/server";
+import type {
+  FocusStatus,
+  ResourceRecord_Serialize,
+  SiteTimeView,
+  TimeCall,
+} from "$shared/ipc/bindings";
 import { preferences } from "$domain/preferences";
 import { focus } from "$domain/time";
+import { focusTaskKey } from "$session/focus-task";
 import TimeLook from "./TimeLook.svelte";
 
 const native = vi.hoisted(() => ({
   profile: "00000000000000000000000901",
   settings: {} as Record<string, string>,
   control: vi.fn(async () => ({ accepted: true, operation_id: null })),
+  resource: vi.fn(),
 }));
 
 // A working day: mornings on code and planning, a long lunch on video.
@@ -71,6 +79,7 @@ vi.mock("$shared/ipc/bindings", async () => {
     settingGet: async (key: string) => native.settings[key] ?? null,
     timeCall: async (_profile: string, call: TimeCall) => report(call),
     focusControl: native.control,
+    resourceCall: native.resource,
   });
 });
 vi.mock("$domain/tabs", () => ({
@@ -81,6 +90,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   preferences.dispose();
   focus.dispose();
+  localStorage.removeItem(focusTaskKey(native.profile));
   delete document.documentElement.dataset.theme;
   delete document.documentElement.dataset.reduceMotion;
 });
@@ -131,6 +141,60 @@ const running: FocusStatus = {
     { site: "x.com", icon: null },
   ],
 };
+
+let seq = 0;
+
+/** A task already in the store, so the picker has one to offer. */
+function seed(records: Map<string, ResourceRecord_Serialize>, title: string) {
+  const id = String(++seq).padStart(26, "0");
+  records.set(id, {
+    id,
+    revision: "1",
+    created_at: "100",
+    updated_at: "100",
+    trashed: false,
+    draft: {
+      title,
+      pinned: false,
+      related: [],
+      content: {
+        kind: "task",
+        details: {},
+        description: "",
+        completed: false,
+        due_date: null,
+        status: "open",
+        assignee: "user",
+        origin: "user",
+        context: null,
+        sort_key: null,
+        work: null,
+      },
+    },
+  });
+  return id;
+}
+
+test("a task picked for focus stays on the card, the round and the cover", async () => {
+  const server = resourceTestServer(native.profile);
+  native.resource.mockImplementation(server.call);
+  const id = seed(server.records, "Ship the parser");
+  const screen = await setup("panel");
+  await screen.getByRole("button", { name: "Working on a task" }).click();
+  await screen.getByRole("button", { name: "Ship the parser" }).click();
+  expect(JSON.parse(localStorage.getItem(focusTaskKey(native.profile))!)).toEqual({
+    id,
+    title: "Ship the parser",
+  });
+  await expect.element(screen.getByRole("button", { name: "Ship the parser" })).toBeVisible();
+  emitNativeEvent("focusChanged", running);
+  await expect.element(screen.getByText("Ship the parser")).toBeVisible();
+  const cover = await setup("cover");
+  emitNativeEvent("focusChanged", running);
+  await expect
+    .poll(() => cover.container.querySelector(".task")?.textContent)
+    .toContain("Ship the parser");
+});
 
 test("the sidebar shows the day, focus and where the time went", async () => {
   const screen = await setup("panel");

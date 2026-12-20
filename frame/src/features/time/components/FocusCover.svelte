@@ -5,21 +5,24 @@
 -->
 <script lang="ts">
   import { onMount } from "svelte";
-  import { Globe02Icon } from "@hugeicons/core-free-icons";
+  import { Globe02Icon, Task01Icon } from "@hugeicons/core-free-icons";
   import * as m from "$shared/i18n/messages";
   import { favicons } from "$domain/favicons";
   import { countdown, focus } from "$domain/time";
   import Button from "$shared/ui/Button";
   import FavIcon from "$shared/ui/FavIcon";
+  import Icon from "$shared/ui/Icon";
   import Ring from "$shared/ui/data/Ring";
   import { everyWhileVisible } from "$shared/lib/visible-interval";
+  import { readFocusTask } from "$session/focus-task";
 
-  let { site }: { site: string } = $props();
+  let { site, profile = "unbound" }: { site: string; profile?: string } = $props();
 
   let now = $state(Date.now());
   let confirming = $state(false);
   let session = $derived(focus.session());
   let mark = $derived(favicons.mark(null, `https://${site}/`));
+  let task = $derived(readFocusTask(profile));
 
   onMount(() => everyWhileVisible(1000, () => (now = Date.now())));
 
@@ -51,6 +54,7 @@
       />{site}</span
     >
     <h1 id="focus-cover-title">{m.focus_cover_title()}</h1>
+    {#if task}<p class="task"><Icon icon={Task01Icon} size={12} />{task.title}</p>{/if}
     <p>{m.focus_cover_body({ site })}</p>
     <div class="actions">
       <Button shape="capsule" pending={focus.busy()} onclick={() => void focus.allow(site)}
@@ -118,6 +122,14 @@
     margin: 0;
     color: var(--color-muted);
     font-size: var(--text-body);
+  }
+
+  .task {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--color-label-secondary);
+    font-size: var(--text-label);
   }
 
   .actions {
