@@ -243,35 +243,34 @@ pub(crate) fn remove(
     shared: &Rc<Shared>,
     context: &WKWebExtensionContext,
     message: &Value,
-) -> Value {
+    done: Box<dyn FnOnce(Result<Value, String>)>,
+) {
     let id = extension_id(context);
     let wanted = requested(message);
     let origins = removed_origins(message);
     let (required, _) = declared(&*unsafe { context.webExtension() });
     if wanted.iter().any(|name| required.contains(name)) {
-        return Value::Bool(false);
+        return done(Ok(Value::Bool(false)));
     }
     let removed: Vec<String> = match shared.loaded.borrow().get(&id) {
         Some(loaded) => {
             let mut set = loaded.browser_permissions.borrow_mut();
             wanted
-                .into_iter()
+                .iter()
                 .filter(|name| {
-                    if name == NATIVE {
+                    if name.as_str() == NATIVE {
                         loaded.external_native_messaging.replace(false)
                     } else {
-                        set.remove(name)
+                        set.remove(name.as_str())
                     }
                 })
+                .cloned()
                 .collect()
         }
         None => Vec::new(),
     };
     if removed.iter().any(|name| name == NATIVE) {
         crate::native::close_extension(shared, &id);
-    }
-    if !removed.is_empty() || !origins.is_empty() {
-        shared.host().access_removed(&id, &removed, &origins);
     }
     if !removed.is_empty() {
         crate::data::refresh_interest(shared);
@@ -284,7 +283,15 @@ pub(crate) fn remove(
             None,
         );
     }
-    Value::Bool(true)
+    if wanted.is_empty() && origins.is_empty() {
+        return done(Ok(Value::Bool(true)));
+    }
+    shared.host().access_removed(
+        &id,
+        &wanted,
+        &origins,
+        Box::new(move |saved| done(Ok(Value::Bool(saved)))),
+    );
 }
 
 #[cfg(test)]

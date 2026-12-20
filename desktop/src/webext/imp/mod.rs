@@ -1046,9 +1046,9 @@ pub(in crate::webext) fn answer_access(
 
 pub(in crate::webext) fn access_removed(
     extensions: &WebExtensions,
+    profile: ProfileId,
     removal: zephium_ipc::WebExtensionAccessRemovalView,
 ) -> Result<(), String> {
-    let profile = ProfileId::parse(&removal.profile_id).ok_or("Invalid profile.")?;
     let _publication = PUBLICATION
         .lock()
         .map_err(|_| "Extension state is unavailable.")?;

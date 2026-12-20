@@ -306,6 +306,7 @@ impl Shell {
                 (self.emit)(Projection::WebExtensionAccessRemoved(
                     zephium_ipc::WebExtensionAccessRemovalView {
                         profile_id: removal.profile.to_string(),
+                        request: removal.request,
                         extension_id: removal.extension_id,
                         permissions: removal.permissions,
                         patterns: removal.patterns,

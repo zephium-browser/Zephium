@@ -505,6 +505,7 @@ pub struct WebExtensionStoreClickView {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WebExtensionAccessRemovalView {
     pub profile_id: String,
+    pub request: u64,
     pub extension_id: String,
     pub permissions: Vec<String>,
     pub patterns: Vec<String>,
