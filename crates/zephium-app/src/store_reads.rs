@@ -1468,7 +1468,7 @@ mod tests {
     #[test]
     fn a_failed_checked_history_page_delivers_failure_instead_of_an_empty_end() {
         let store: SharedStore = Arc::new(zephium_store::SqliteStore::in_memory().unwrap());
-        let profile = ProfileId::from(777); // No authoritative profile exists.
+        let profile = ProfileId::from(777);
         let queue = StoreReadQueue::new();
         assert!(queue.request_history_call(
             44,
