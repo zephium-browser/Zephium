@@ -520,8 +520,6 @@ function ariaRecordProof(records, nameRecord, charge, cache) {
     try {
       if(signal.aborted || bitmap.width!==size[0] || bitmap.height!==size[1])throw new Error();
       fetchStage=8;const canvas=document.createElement("canvas"),context=canvas.getContext("2d",{alpha:false});if(!context)throw new Error();
-      // A busy renderer may wait for idle time before each PNG callback.
-      // Keep one grace period for all four sizes, inside the existing deadline.
       let wait,busy=false;
       try {
         const delayed=new Promise(resolve=>{
@@ -534,7 +532,6 @@ function ariaRecordProof(records, nameRecord, charge, cache) {
           const blob=busy?null:await Promise.race([new Promise(resolve=>canvas.toBlob(resolve,"image/png")),delayed]);
           if(signal.aborted)throw new Error();
           if(busy) {
-            // Only the resized canvas is encoded here, never the source image.
             const prefix="data:image/png;base64,",png=canvas.toDataURL("image/png");
             if(!png.startsWith(prefix) || png.length>prefix.length+Math.ceil(MAX_OUTPUT/3)*4)continue;
             const decoded=atob(png.slice(prefix.length));

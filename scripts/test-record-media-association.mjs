@@ -64,7 +64,6 @@ function fixture({other=false, metadata=true, duplicate=false, changedUrl=false,
     getComputedStyle(node,pseudo){return {display:'block',visibility:'visible',backgroundImage:pseudo?'none':node.attrs.background||'none',content:''};}};
   if (negotiated) {
     const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0XkAAAAASUVORK5CYII=','base64');
-    // Supply matching dimensions to the header check and the mock bitmap decoder.
     const {width=1,height=1,clock,close=()=>{}}=negotiated;
     png.writeUInt32BE(width,16);png.writeUInt32BE(height,20);
     Object.assign(context,clock);
@@ -248,8 +247,6 @@ assert.equal(negotiatedResult.s,'fetch','supported-format negotiation must retri
 assert.equal(attemptedCrop,false,'a usable fetched image must not depend on screenshot authority');
 console.log('image content negotiation preserves native fetch without pixel capture');
 
-// Hold the async PNG callback while the page is busy. The test clock never
-// advances the request deadline unless explicitly asked to.
 async function stalledThumbnail(mode) {
   const timers=new Map(),drawing=Promise.withResolvers(),sizes=[];
   let closed=0,attemptedCrop=false;
