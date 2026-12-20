@@ -991,7 +991,7 @@ pub async fn run<H: Capture>(
     {
         let part = match only {
             "browse" => check.browse().await,
-            "agent" => check.agent(port).await,
+            "agent" => check.agent(port, today).await,
             _ => check.workflow().await,
         };
         if let Err(why) = part {
@@ -1027,7 +1027,7 @@ pub async fn run<H: Capture>(
             || (std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_some()
                 && search == "http://127.0.0.1:8787")
     );
-    if check.agent(port).await.is_err() {
+    if check.agent(port, today).await.is_err() {
         record("agent interrupted", false);
     }
     if check.workflow().await.is_err() {

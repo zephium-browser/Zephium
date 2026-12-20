@@ -5,6 +5,39 @@ use std::sync::Arc;
 use zephium_host::cards::runs as core;
 use zephium_host::contract::{Outcome, Refusal, Ticket};
 
+// Other workspaces expose active keys only. Resolve them against this window's
+// attached anonymous pages, without asking to open or transfer a page.
+fn needed_elsewhere(
+    here: p::Scope,
+    active: &[runs::Key],
+    attached: impl Fn(runs::Key) -> Option<CardId>,
+) -> Option<CardId> {
+    active
+        .iter()
+        .copied()
+        .filter(|key| key.profile == here.profile && key.scope() != here)
+        .find_map(attached)
+}
+
+#[test]
+fn only_a_live_run_with_a_page_in_this_window_follows_the_person() {
+    let key = runs::Key {
+        profile: zephium_core::ids::ProfileId::generate(),
+        space: p::SpaceId::generate(),
+        workspace: WorkspaceId::generate(),
+        run: p::ResourceId::generate(),
+    };
+    let mut today = key.scope();
+    today.workspace = Some(WorkspaceId::generate());
+    let page = CardId::generate();
+    let attached = |k| (k == key).then_some(page);
+    assert_eq!(needed_elsewhere(today, &[key], attached), Some(page));
+    assert_eq!(needed_elsewhere(today, &[], attached), None);
+    assert_eq!(needed_elsewhere(today, &[key], |_| None), None);
+    today.profile = zephium_core::ids::ProfileId::generate();
+    assert_eq!(needed_elsewhere(today, &[key], attached), None);
+}
+
 #[derive(Default)]
 pub(in crate::shell) struct Agent {
     pub(in crate::shell) key: Option<runs::Key>,
@@ -299,14 +332,18 @@ impl Shell {
     /// page with the person's sign-in is never read unseen, so it is not kept.
     fn keep_needed(&self, cx: &mut Context<Self>) {
         let state = &self.store.state;
+        let pages = self.pages.borrow();
         let needed = state
             .runs
             .entries
             .values()
             .rev()
-            .filter(|r| r.live)
+            .filter(|r| r.live && r.key.scope() == state.canvas.scope)
             .filter_map(|r| {
                 let id = r.needs_page.or(r.show)?;
+                if pages.held_elsewhere(id) {
+                    return None;
+                }
                 state.canvas.bindings.anonymous.contains(&id).then_some((
                     (
                         r.permission.is_some(),
@@ -318,10 +355,17 @@ impl Shell {
                 ))
             })
             .max_by_key(|(priority, _)| *priority)
-            .map(|(_, id)| id);
+            .map(|(_, id)| id)
+            .or_else(|| {
+                needed_elsewhere(state.canvas.scope, &state.runs.active, |key| {
+                    pages.run_page(key)
+                })
+            });
+        drop(pages);
         if self.board.borrow().needed != needed {
             self.board.borrow_mut().needed = needed;
             self.canvas.update(cx, |_, cx| cx.notify());
+            cx.notify();
         }
     }
 
