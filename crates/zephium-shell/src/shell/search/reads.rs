@@ -312,6 +312,13 @@ impl Reads {
         self.used.clear();
     }
 
+    pub fn trim(&mut self, cx: &mut Context<SearchLayer>) {
+        self.ready.trim(
+            |url| self.used.contains(url) || self.captured.contains(url),
+            |old| cx.drop_image(old.image, None),
+        );
+    }
+
     pub fn show(&mut self, url: &Url) {
         self.used.insert(url.clone());
     }

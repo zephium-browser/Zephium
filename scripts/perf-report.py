@@ -93,6 +93,11 @@ def launch(parent, mode, idle, binary, log):
                     app.stdin.write(b"+")
                     app.stdin.flush()
                     restored = True
+                elif line in (b"MEASURE main", b"MEASURE directory", b"MEASURE launched",
+                              b"MEASURE profile", b"MEASURE product", b"MEASURE frame",
+                              b"MEASURE workspace"):
+                    mark = line.split()[1].decode("ascii")
+                    print(f"{mode} {mark} {(time.monotonic() - started) * 1000:.1f} ms", flush=True)
                 elif line == b"MEASURE interactive":
                     elapsed = (time.monotonic() - started) * 1000
                     if idle:

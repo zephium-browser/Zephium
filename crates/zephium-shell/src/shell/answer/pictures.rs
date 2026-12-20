@@ -18,36 +18,45 @@ const TIME: Duration = Duration::from_secs(9);
 const SIDE: u32 = 960;
 const SMALLEST: i32 = 110;
 
-enum Load {
-    Coming(#[allow(dead_code, reason = "dropping it stops the read")] gpui::Task<()>),
-    Ready {
-        image: Arc<RenderImage>,
-        ground: Option<gpui::Hsla>,
-        at: Instant,
-    },
-    Nothing,
+struct Ready {
+    image: Arc<RenderImage>,
+    ground: Option<gpui::Hsla>,
+    at: Instant,
 }
 
+// Keep the same decoded budget as the map. A visible picture stays pinned
+// until it leaves the frame, even when the answer has many illustrations.
 #[derive(Default)]
 pub(super) struct Looks {
     reader: Option<Arc<Pictures>>,
-    pages: HashMap<String, Load>,
+    coming: HashMap<String, gpui::Task<()>>,
+    failed: HashSet<String>,
+    ready: crate::media::Cache<String, Ready, { 24 << 20 }>,
+    used: HashSet<String>,
 }
 
 impl Looks {
     pub fn reading(&self) -> bool {
-        self.pages.values().any(|l| matches!(l, Load::Coming(_)))
+        !self.coming.is_empty()
     }
-    /// Whether a picture still comes in.
     pub fn arriving(&self) -> bool {
-        let new = |l: &Load| matches!(l, Load::Ready { at, .. } if at.elapsed() < motion::open());
-        self.pages.values().any(new)
+        self.ready.values().any(|r| r.at.elapsed() < motion::open())
+    }
+    pub fn frame(&mut self) {
+        self.used.clear();
+    }
+    pub fn trim(&mut self, cx: &mut Context<AnswerLayer>) {
+        self.ready.trim(
+            |url| self.used.contains(url),
+            |old| cx.drop_image(old.image, None),
+        );
     }
     pub fn clear(&mut self, cx: &mut Context<AnswerLayer>) {
-        for (_, load) in self.pages.drain() {
-            if let Load::Ready { image, .. } = load {
-                cx.drop_image(image, None);
-            }
+        self.used.clear();
+        self.coming.clear();
+        self.failed.clear();
+        for old in self.ready.drain() {
+            cx.drop_image(old.image, None);
         }
     }
 }
@@ -65,39 +74,31 @@ impl AnswerLayer {
 
     /// What the page at `url` looks like, asking for it the first time.
     pub(super) fn look_of(&mut self, url: &str, cx: &mut Context<Self>) -> Still {
-        match self.looks.pages.get(url) {
-            Some(Load::Ready { image, ground, at }) => Still::Ready {
-                image: image.clone(),
-                ground: *ground,
+        if let Some(ready) = self.looks.ready.get(url) {
+            self.looks.used.insert(url.to_owned());
+            return Still::Ready {
+                image: ready.image.clone(),
+                ground: ready.ground,
                 seen: if cx.look().reduce_motion {
                     1.
                 } else {
-                    (at.elapsed().as_secs_f32() / motion::open().as_secs_f32()).min(1.)
+                    (ready.at.elapsed().as_secs_f32() / motion::open().as_secs_f32()).min(1.)
                 },
-            },
-            Some(Load::Coming(_)) => Still::Coming,
-            Some(Load::Nothing) => Still::None,
-            None => {
-                self.read_look(url, cx);
-                if self.looks.pages.contains_key(url) {
-                    Still::Coming
-                } else {
-                    Still::None
-                }
-            }
+            };
         }
-    }
-
-    fn read_look(&mut self, url: &str, cx: &mut Context<Self>) {
-        let (Some(reader), Ok(page)) = (self.looks.reader.clone(), Url::parse(url)) else {
-            return;
-        };
-        let coming = |l: &&Load| matches!(l, Load::Coming(_));
-        if self.looks.pages.len() >= KEPT
-            || self.looks.pages.values().filter(coming).count() >= AT_ONCE
+        if self.looks.coming.contains_key(url) {
+            return Still::Coming;
+        }
+        let looks = &self.looks;
+        if looks.failed.contains(url)
+            || looks.coming.len() >= AT_ONCE
+            || looks.ready.values().len() + looks.coming.len() + looks.failed.len() >= KEPT
         {
-            return;
+            return Still::None;
         }
+        let (Some(reader), Ok(page)) = (looks.reader.clone(), Url::parse(url)) else {
+            return Still::None;
+        };
         let key = url.to_owned();
         let task = cx.spawn(async move |this, cx| {
             let found = beside(TIME, async move {
@@ -117,18 +118,29 @@ impl AnswerLayer {
             })
             .await;
             let _ = this.update(cx, |this, cx| {
-                let load = match found {
-                    Some((image, ground)) => Load::Ready {
+                let looks = &mut this.looks;
+                looks.coming.remove(&key);
+                if let Some((image, ground)) = found {
+                    let bytes = crate::media::bytes(&image);
+                    let ready = Ready {
                         image,
                         ground,
                         at: Instant::now(),
-                    },
-                    None => Load::Nothing,
-                };
-                this.looks.pages.insert(key, load);
+                    };
+                    looks.ready.insert_beside(
+                        key,
+                        ready,
+                        bytes,
+                        |url| looks.used.contains(url),
+                        |old| cx.drop_image(old.image, None),
+                    );
+                } else {
+                    looks.failed.insert(key);
+                }
                 cx.notify();
             });
         });
-        self.looks.pages.insert(url.to_owned(), Load::Coming(task));
+        self.looks.coming.insert(url.to_owned(), task);
+        Still::Coming
     }
 }

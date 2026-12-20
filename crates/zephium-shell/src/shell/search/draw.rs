@@ -727,6 +727,7 @@ impl Render for SearchLayer {
         }
         let lines = cables(self.lines(&sight), sight.scale);
         let things = self.things(&sight, cx);
+        self.reads.trim(cx);
         let settled = self.settle(cx);
         if settled {
             window.request_animation_frame();

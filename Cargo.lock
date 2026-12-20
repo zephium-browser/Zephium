@@ -10227,6 +10227,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "block2 0.6.2",
+ "flate2",
  "html5ever 0.39.0",
  "image",
  "indexmap",

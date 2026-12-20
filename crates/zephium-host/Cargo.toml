@@ -7,7 +7,20 @@ license.workspace = true
 [features]
 watch-check = ["zephium-product/watch-check"]
 
+[target.'cfg(target_os = "macos")'.build-dependencies]
+zephium-engine.workspace = true
+tempfile.workspace = true
+objc2 = "0.6"
+objc2-foundation = "0.3"
+
+[build-dependencies]
+zephium-core.workspace = true
+zephium-blocker = { workspace = true, features = ["webkit", "runtime", "runtime-exact"] }
+zephium-blocker-service.workspace = true
+flate2 = "=1.1.9"
+
 [dependencies]
+flate2 = "=1.1.9"
 indexmap = "2"
 ropey = "=2.0.0-beta.1"
 async-channel = "2"
