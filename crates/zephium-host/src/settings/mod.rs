@@ -44,7 +44,7 @@ impl Settings {
                     values.insert(key, PreferenceValue::Switch(false));
                 }
                 FirstStart | Startup | StartupPages | Home | NewPage | Archive | Models
-                | Retention | Minutes | Goal => {}
+                | SidebarRows | Retention | Minutes | Goal => {}
             }
         }
         Self {

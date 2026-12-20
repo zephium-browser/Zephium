@@ -485,18 +485,23 @@ impl Shell {
                 cx,
             ),
         ));
-        let hidden = self.word(P::Sidebar, "default") == "hidden";
+        let mode = self.word(P::Sidebar, "default");
         rows.push((
-            "sidebar show hide collapse expanded".into(),
+            "sidebar show hide collapse expanded narrow icons".into(),
             self.choice(
                 P::Sidebar,
                 "Sidebar",
                 "Choose whether to keep the sidebar in view.".into(),
                 vec![
                     ("Show".into(), V::Text("default".into())),
+                    ("Narrow".into(), V::Text("compact".into())),
                     ("Hide".into(), V::Text("hidden".into())),
                 ],
-                usize::from(hidden),
+                match mode.as_str() {
+                    "compact" => 1,
+                    "hidden" => 2,
+                    _ => 0,
+                },
                 cx,
             ),
         ));

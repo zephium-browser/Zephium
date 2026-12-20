@@ -151,6 +151,36 @@ pub struct Board {
 }
 
 impl Board {
+    /// A card in the hand uses the canvas face without attaching a live page.
+    pub(super) fn lifted(
+        &self,
+        id: CardId,
+        at: Bounds<Pixels>,
+        scale: f32,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(face) = self.faces.get(&id) else {
+            return;
+        };
+        let frame = CardFrame {
+            id: super::canvas_id(id),
+            bounds: rect(at),
+            detail: Detail::Full.at(scale),
+            scale,
+            text_size: None,
+            pixel: 1. / w.scale_factor(),
+            selected: false,
+            focused: false,
+            over: false,
+            lift: 1.,
+            entered: false,
+            opening: 0.,
+            image: None,
+        };
+        paint_card(&frame, face, self, |_, _| false, false, w, cx);
+    }
+
     pub fn new(look: Look, shell: gpui::WeakEntity<super::Shell>) -> Self {
         Self {
             faces: HashMap::new(),

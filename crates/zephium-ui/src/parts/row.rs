@@ -10,7 +10,7 @@ use gpui::{
 use super::slip::Place;
 use super::{held, Handler, Held, Lead, Name, Pointer, RunState, Touch, Typed, Warm};
 use crate::material::focus_ring;
-use crate::movement::{arrival, Opening};
+use crate::movement::{arrival, Spring};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{opacity, radius, size, space, text, ActiveLook, Look};
 
@@ -37,6 +37,7 @@ pub struct TabRow {
     editor: Option<AnyElement>,
     /// The list it is in has the keyboard for all its rows.
     in_list: bool,
+    icons_only: bool,
     actions: Vec<AnyElement>,
     /// The list slides one slip under its rows, and this is where to tell it.
     place: Option<(Place, u128)>,
@@ -63,6 +64,7 @@ impl TabRow {
             described: false,
             editor: None,
             in_list: false,
+            icons_only: false,
             actions: Vec::new(),
             place: None,
             held: Held::default(),
@@ -124,6 +126,10 @@ impl TabRow {
     }
     pub fn in_list(mut self) -> Self {
         self.in_list = true;
+        self
+    }
+    pub fn icons_only(mut self, icons: bool) -> Self {
+        self.icons_only = icons;
         self
     }
     /// Small buttons that take the place of the end while the pointer is here.
@@ -194,7 +200,7 @@ fn ground(slip: bool, chosen: bool, warm: Warm, look: &Look) -> Hsla {
     let (away, over) = match (chosen, slip) {
         (true, true) => (look.fill.slip, look.fill.slip),
         (true, false) => (none, none),
-        (false, _) => (none, look.fill.quiet.opacity(0.6)),
+        (false, _) => (none, look.fill.quiet.opacity(0.42)),
     };
     warm.tone(away, over, look.fill.quiet_pressed)
 }
@@ -225,6 +231,7 @@ impl RenderOnce for TabRow {
         let tone = ground(slip, self.chosen, warm, &look);
         let indent = size::indent() * self.depth as f32;
         // With the pointer here, the state of its agent is said in words.
+        let no_actions = self.actions.is_empty();
         let end = match (self.run, here) {
             (Some(run), true) if self.actions.is_empty() => Some(run.word().into()),
             (_, true) => None,
@@ -233,6 +240,10 @@ impl RenderOnce for TabRow {
         let el = div()
             .id(self.id.clone())
             .role(Role::TreeItem)
+            .when(self.icons_only, |el| {
+                let name = self.spoken.clone().unwrap_or_else(|| self.name.clone());
+                el.tooltip(move |_, cx| super::Tooltip::new(name.clone()).view(cx))
+            })
             .aria_label(self.spoken.unwrap_or_else(|| self.name.clone()))
             .aria_level(self.depth + 1)
             .aria_selected(self.chosen)
@@ -242,8 +253,10 @@ impl RenderOnce for TabRow {
             .items_center()
             .gap(space::s8())
             .h(size::row())
-            .pl(space::s8() + indent)
-            .pr(space::s8())
+            .when(!self.icons_only, |el| {
+                el.pl(space::s8() + indent).pr(space::s8())
+            })
+            .when(self.icons_only, |el| el.justify_center())
             .rounded(radius::groove())
             .bg(tone)
             .step(if self.chosen {
@@ -257,7 +270,7 @@ impl RenderOnce for TabRow {
                 el.child(place.here(row))
             })
             .when(self.held.disabled, |el| el.opacity(opacity::disabled()))
-            .when(self.depth > 0, |el| {
+            .when(self.depth > 0 && !self.icons_only, |el| {
                 el.child(
                     div()
                         .absolute()
@@ -273,31 +286,35 @@ impl RenderOnce for TabRow {
                 )
             })
             .when_some(self.lead, |el, lead| el.child(lead.draw(sign_ink, &look)))
-            .child(Self::words(self.editor, self.name, &look))
-            .when(here && !self.actions.is_empty(), |el| {
-                el.child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .mr(-space::s4())
-                        .children(self.actions),
-                )
-            })
-            .when_some(end, |el, end| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .step(text::caption())
-                        .figures()
-                        .text_color(look.ink.tertiary)
-                        .child(end),
-                )
-            })
-            .when_some(self.run, |el, run| {
-                el.child(Lead::Run(run).draw(sign_ink, &look))
-            })
-            .when_some(self.open, |el, open| {
-                el.child(Self::arrow(&self.id, open, self.fold, &look))
+            .when(!self.icons_only, |el| {
+                el.child(Self::words(self.editor, self.name, &look))
+                    .when(here && !self.actions.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .mr(-space::s4())
+                                .children(self.actions),
+                        )
+                    })
+                    .when_some(end, |el, end| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .step(text::caption())
+                                .figures()
+                                .max_w(size::sidebar() / 3.)
+                                .one_line()
+                                .text_color(look.ink.tertiary)
+                                .child(end),
+                        )
+                    })
+                    .when_some(self.run.filter(|_| !here || no_actions), |el, run| {
+                        el.child(Lead::Run(run).draw(sign_ink, &look))
+                    })
+                    .when_some(self.open, |el, open| {
+                        el.child(Self::arrow(&self.id, open, self.fold, &look))
+                    })
             })
             .when(touch.shows_focus(window), |el| {
                 el.child(focus_ring(radius::groove(), &look))
@@ -336,19 +353,17 @@ impl RenderOnce for Fold {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let open = self.open;
         let reduce = cx.look().reduce_motion;
-        let state = window.use_keyed_state((self.id, "fold"), cx, |_, _| {
-            if open {
-                Opening::fold().opened()
-            } else {
-                Opening::fold()
-            }
-        });
+        let height = if open { f32::from(self.height) } else { 0. };
+        let response = crate::tokens::motion::fold();
+        let state =
+            window.use_keyed_state((self.id, "fold"), cx, |_, _| Spring::at(height, response));
         let now = cx.background_executor().now();
-        let (part, moving) = state.update(cx, |opening, _| {
-            opening.turn(open, reduce);
-            let moving = opening.step(now);
-            (opening.part(), moving)
+        let (shown, moving) = state.update(cx, |spring, _| {
+            spring.aim(height, response, reduce);
+            let moving = spring.step(now);
+            (px(spring.value().max(0.)), moving)
         });
+        let part = (shown / self.height.max(size::row())).min(1.);
         if moving {
             window.request_animation_frame();
         }
@@ -356,10 +371,10 @@ impl RenderOnce for Fold {
             .flex()
             .flex_col()
             .flex_none()
-            .when(part < 1., |el| {
-                el.h(self.height * part)
+            .when(moving || !open, |el| {
+                el.h(shown)
                     .overflow_hidden()
-                    .opacity(arrival(part, 0.))
+                    .opacity(arrival((shown / size::row()).min(1.), 0.))
             })
             .when(part > 0., |el| el.children(self.rows))
     }

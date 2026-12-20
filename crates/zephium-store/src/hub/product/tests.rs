@@ -45,7 +45,7 @@ fn snapshot(store: &ProductStore, s: Scope, today: Date) -> Snapshot {
     let View::Snapshot(view) = store.read(s, today, Query::Snapshot).unwrap() else {
         panic!()
     };
-    view
+    *view
 }
 
 fn apply(store: &mut ProductStore, s: Scope, d: Date, intent: Intent) -> Operation {

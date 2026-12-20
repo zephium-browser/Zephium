@@ -528,7 +528,9 @@ impl Worker {
                         attention |= state.canvas.workspace.name != ws.name;
                         if let Some(i) = state.places.active.iter().position(|w| w.id == id)
                             && (state.places.active[i].name != ws.name
-                                || state.places.active[i].hint != ws.hint)
+                                || state.places.active[i].hint != ws.hint
+                                || state.places.active[i].site != ws.site
+                                || state.places.active[i].opened_ms != ws.opened_ms)
                         {
                             let places = Arc::make_mut(&mut state.places);
                             places.active[i] = WorkspaceRow::from(&ws);
@@ -648,7 +650,10 @@ impl CanvasView {
 
 // An abandoned blank has no row. Keep its identity for a window still
 // using it, delayed writes, undo and the next request for an empty workspace.
-fn rows(active: &[Workspace], current: Option<WorkspaceId>) -> Vec<WorkspaceRow> {
+pub(in crate::contract) fn rows(
+    active: &[Workspace],
+    current: Option<WorkspaceId>,
+) -> Vec<WorkspaceRow> {
     active
         .iter()
         .filter(|w| {

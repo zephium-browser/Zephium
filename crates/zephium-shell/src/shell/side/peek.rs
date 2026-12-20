@@ -33,6 +33,24 @@ pub(in crate::shell) struct Peek {
 }
 
 impl Shell {
+    pub(super) fn page_peek(&self, id: m::CardId, cx: &App) -> AnyElement {
+        let Some(card) = self.card(id) else {
+            return div().into_any_element();
+        };
+        let board = self.board.borrow();
+        let site = self.store.address(id).and_then(crate::media::site);
+        let peek = Peek {
+            name: self.card_row(card).name,
+            cards: vec![PeekCard {
+                rect: card.bounds.rect(),
+                picture: board.media.picture(id),
+                icon: board.icon(id, site.as_deref()),
+                title: SharedString::default(),
+                sign: Sign::Page,
+            }],
+        };
+        quick_look(&peek, cx)
+    }
     /// What a quick look at another workspace shows.
     pub(in crate::shell) fn peek(&self, w: WorkspaceId) -> Peek {
         let board = self.board.borrow();
