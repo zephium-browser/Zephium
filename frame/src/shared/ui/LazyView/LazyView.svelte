@@ -15,7 +15,6 @@
     loadingLabel: string;
     failureLabel: string;
     retryLabel: string;
-    /** A toolbar control takes no space while loading and offers a single button on failure. */
     inline?: boolean;
     onretry?: () => void;
   } = $props();

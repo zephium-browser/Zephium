@@ -27,7 +27,6 @@
 <svelte:window
   onkeydowncapture={(event) => {
     if (event.key !== "Escape" || event.defaultPrevented || isComposing(event)) return;
-    // The panel handles Escape on the way back up. Unmounting also disposes a live take.
     event.preventDefault();
     onclose();
   }}
