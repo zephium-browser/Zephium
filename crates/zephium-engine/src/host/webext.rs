@@ -26,7 +26,7 @@ use zephium_core::extensions::{
 };
 use zephium_core::geometry::Rect;
 use zephium_core::ids::{ExtensionInstallId, ItemId, ProfileId, WindowId};
-use zephium_core::ports::engine::{EngineEvent, WebExtensionLoad, WebExtensionLoaded};
+use zephium_core::ports::engine::{EngineEvent, Partition, WebExtensionLoad, WebExtensionLoaded};
 use zephium_webext_macos::{
     DownloadRequest, ExtensionSpec, Grants, Host, LogLevel, Runtime, TabRequest, TabRequestDone,
     TabSnapshot, WindowSnapshot,
@@ -345,7 +345,7 @@ impl WebextHost {
                             .filter(|install| Rc::ptr_eq(&install.auth_load, &auth_load))
                     {
                         #[cfg(all(debug_assertions, feature = "check-app"))]
-                        if host.check_extensions == Some(profile)
+                        if crate::store_allows_extensions(Partition::Ephemeral(profile))
                             && let Some(context) = entry
                                 .runtime
                                 .as_ref()
@@ -2084,7 +2084,8 @@ impl super::EngineHost {
     fn extension_store_ready(&self, profile: ProfileId) -> bool {
         self.profile_persistence_classes.get(&profile)
             != Some(&super::ProfilePersistenceClass::Ephemeral)
-            || (self.is_extension_check(profile) && self.webext.data_store(profile).is_some())
+            || (crate::store_allows_extensions(Partition::Ephemeral(profile))
+                && self.webext.data_store(profile).is_some())
     }
 
     pub(crate) fn load_web_extension(&mut self, profile: ProfileId, load: WebExtensionLoad) {

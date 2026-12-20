@@ -104,18 +104,15 @@ fn told(why: Option<Why>, host: &str) -> Told {
             sign: Sign::Shield,
             tone: Tone::Bad,
             name: "Zephium stopped this page".into(),
-            about: format!("{host} is known for scams or harmful software. Nothing was loaded."),
+            about: "It's on a list of dangerous sites known for scams or harmful software, so nothing was loaded.".into(),
             first: Do::Back,
             then: None,
         },
         Some(Why::Blocked(Block::FilterLists)) => Told {
             sign: Sign::Shield,
             tone: Tone::Plain,
-            name: "This address only follows you".into(),
-            about: format!(
-                "{host} is an address for ads and tracking, so Zephium didn’t open it. Nothing \
-                 was loaded."
-            ),
+            name: "Zephium stopped this page".into(),
+            about: "It's on a list of addresses used for ads and tracking, so nothing was loaded.".into(),
             first: Do::Back,
             then: None,
         },
@@ -273,7 +270,7 @@ impl Shell {
                             | Why::Other
                     )
                 );
-            let mut told = if through_proxy {
+            let told = if through_proxy {
                 Told {
                     sign: Sign::Offline,
                     tone: Tone::Plain,
@@ -290,33 +287,31 @@ impl Shell {
                     let m = m.borrow();
                     m.resident(id).is_some() && !m.core.anonymous(id)
                 });
-            if may_continue {
-                told.about.push_str(if self.store.link.private {
-                    " Continuing allows this site in this private window until you close it."
-                } else {
-                    " Continuing allows this site in this profile until you quit Zephium."
-                });
-            }
             let mut halt = Halt::new("halt", told.sign, told.name, told.about)
                 .tone(told.tone)
                 .address(address.clone())
                 .action(self.halt_button("halt-first", told.first, true, id, &address, cx));
             if may_continue {
                 let stopped = page.clone();
-                halt = halt.aside(
-                    Button::new("continue-blocked", "Continue anyway")
-                        .kind(ButtonKind::Bare)
-                        .on_press(act(cx, move |this, _, cx| {
-                            let allowed =
-                                this.open_page_id() == Some(id)
+                halt = halt
+                    .note(if self.store.link.private {
+                        "Continuing allows this site until you close this private window."
+                    } else {
+                        "Continuing allows this site until you quit Zephium."
+                    })
+                    .aside(
+                        Button::new("continue-blocked", "Continue anyway")
+                            .kind(ButtonKind::Bare)
+                            .on_press(act(cx, move |this, _, cx| {
+                                let allowed = this.open_page_id() == Some(id)
                                     && this.pages.borrow().main.as_ref().is_some_and(|m| {
                                         m.borrow_mut().continue_blocked(id, &stopped)
                                     });
-                            if !allowed {
-                                this.notice("Couldn’t continue to that site. Try again.", cx)
-                            }
-                        })),
-                );
+                                if !allowed {
+                                    this.notice("Couldn’t continue to that site. Try again.", cx)
+                                }
+                            })),
+                    );
             } else if let Some(then) = told.then {
                 halt = halt.aside(self.halt_button("halt-then", then, false, id, &address, cx));
             }

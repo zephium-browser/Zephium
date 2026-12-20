@@ -251,10 +251,12 @@ impl Page {
         let title = &self.playback.title;
         (!title.is_empty() || self.state.audible).then(|| {
             (
-                if title.is_empty() {
+                if !self.state.title.is_empty() {
                     self.state.title.as_str()
-                } else {
+                } else if !title.is_empty() {
                     title.as_str()
+                } else {
+                    "Media"
                 },
                 self.playback.playing || self.state.audible,
             )

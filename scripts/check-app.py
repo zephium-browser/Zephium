@@ -174,7 +174,7 @@ class Site(http.server.BaseHTTPRequestHandler):
             <a style="top:260px" href="/journal.txt" download>Save journal</a>"""
         elif self.path == "/services":
             data = SITE.split(b"<a ")[0] + b"""
-            <button id="listen" style="top:230px" onclick="sample.play().then(() => document.title = 'Playing', e => document.title = e.name)">Play recording</button>
+            <button id="listen" style="top:230px" onclick="sample.play().catch(e => document.title = e.name)">Play recording</button>
             <aside id="banner" style="padding:24px 48px;background:white">Weekly bulletin</aside>
             <audio id="sample" loop src="data:audio/wav;base64,""" + recording() + b""""></audio>"""
         elif self.path == "/long":
@@ -376,7 +376,7 @@ def report(out, log, status, samples, windows, *, camera=True):
     if camera and not pictures:
         failures.append("no pictures")
     if only == "services" and camera:
-        for scene in ("extension", "hiding", "hidden", "restored", "playing", "pause", "play", "camera", "microphone", "stopped"):
+        for scene in ("extension", "extension-hover", "hiding", "hidden", "restored", "playing", "pause", "play", "camera", "microphone", "stopped"):
             for theme in ("light", "dark"):
                 if not (out / f"services-{scene}-{theme}.png").is_file():
                     failures.append(f"missing services-{scene}-{theme}")

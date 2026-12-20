@@ -1568,6 +1568,41 @@ pub fn configure_capture_menu(label: Option<String>) {
     *CAPTURE_MENU_LABEL.write().unwrap() = label;
 }
 
+#[cfg(all(debug_assertions, feature = "check-app"))]
+static CHECK_EXTENSIONS: std::sync::OnceLock<Option<ProfileId>> = std::sync::OnceLock::new();
+
+/// Called once by the services check before the engine prepares its first store.
+#[cfg(all(debug_assertions, feature = "check-app"))]
+pub fn check_extension_profile(profile: ProfileId) -> bool {
+    CHECK_EXTENSIONS.set(Some(profile)).is_ok()
+}
+
+/// The registry and the native controller must agree about the same store.
+pub fn store_allows_extensions(partition: Partition) -> bool {
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    if let Partition::Ephemeral(id) = partition {
+        return CHECK_EXTENSIONS.get() == Some(&Some(id));
+    }
+    !matches!(partition, Partition::Ephemeral(_))
+}
+
+#[test]
+fn private_stores_never_share_the_extension_runtime() {
+    let private = Partition::Ephemeral(ProfileId::generate());
+    assert!(store_allows_extensions(Partition::Persistent(
+        ProfileId::generate()
+    )));
+    assert!(!store_allows_extensions(private));
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    {
+        let nominated = ProfileId::generate();
+        assert!(check_extension_profile(nominated));
+        assert!(store_allows_extensions(Partition::Ephemeral(nominated)));
+        assert!(!check_extension_profile(private.profile()));
+        assert!(!store_allows_extensions(private));
+    }
+}
+
 pub struct WebviewEngine {
     dispatch: MainThreadDispatch,
     sink: EngineEventIngressSink,
@@ -1894,6 +1929,9 @@ pub fn install(
     sink: impl Fn(EngineEvent) + Send + Sync + 'static,
     fatal_security_failure: impl Fn(&'static str) + Send + Sync + 'static,
 ) -> Result<WebviewEngine, String> {
+    // No store can gain extensions once native setup has started.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    CHECK_EXTENSIONS.get_or_init(|| None);
     let retirement = Arc::new(Mutex::new(RetirementGate::default()));
     let event_delivery = Arc::new(EventDeliveryGate::default());
     let fatal_security_failure: Arc<dyn Fn(&'static str) + Send + Sync> =
@@ -2610,17 +2648,6 @@ impl WebviewEngine {
             return NativeDispatch::Rejected;
         }
         self.run_for_active_item(id, move |host| host.surface_scale(id, scale))
-    }
-
-    /// Only the harness's first, throwaway profile may be nominated, before
-    /// any view is bound. Other ephemeral partitions remain private.
-    #[cfg(all(debug_assertions, feature = "check-app"))]
-    pub fn check_extension_profile(&self, id: ProfileId) -> bool {
-        self.run(move || {
-            host::best_effort_with(move |host| {
-                host.nominate_check_profile(id);
-            });
-        })
     }
 
     /// Add one document rule to the local check profile before its next load.

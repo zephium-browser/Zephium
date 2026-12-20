@@ -5,7 +5,6 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-check-app = ["zephium-engine/check-app"]
 watch-check = ["zephium-product/watch-check"]
 
 [target.'cfg(target_os = "macos")'.build-dependencies]

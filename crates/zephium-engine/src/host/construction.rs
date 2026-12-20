@@ -1062,8 +1062,7 @@ impl EngineHost {
             (builder, expected_directory, context_is_new)
         };
         #[cfg(target_os = "windows")]
-        let in_private = matches!(partition, Partition::Ephemeral(_))
-            && !self.is_extension_check(partition.profile());
+        let in_private = !crate::store_allows_extensions(partition);
         #[cfg(target_os = "windows")]
         let mut extension_startup = None;
         #[cfg(target_os = "windows")]
@@ -1216,7 +1215,7 @@ impl EngineHost {
                                 return None;
                             }
                         };
-                    if self.is_extension_check(profile) {
+                    if crate::store_allows_extensions(partition) {
                         self.webext.attach_check(profile, &store, &configuration)?;
                     } else {
                         self.scriptlets.attach_private(profile, &configuration);

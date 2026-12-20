@@ -220,7 +220,7 @@ impl EngineHost {
         }
         match partition {
             #[cfg(all(debug_assertions, feature = "check-app"))]
-            Partition::Ephemeral(_) if self.is_extension_check(profile) => {
+            Partition::Ephemeral(_) if crate::store_allows_extensions(partition) => {
                 if let Ok(store) = super::profiles::profile_scoped_value(
                     &mut self.macos_ephemeral_data_stores,
                     profile,

@@ -3,7 +3,7 @@
 use super::*;
 use crate::owner::{Owner, Result, STALE};
 use std::sync::{Arc, OnceLock, Weak};
-use zephium_core::ports::engine::{Engine, NativeDispatch};
+use zephium_core::ports::engine::{Engine, NativeDispatch, Partition};
 use zephium_engine::WebviewEngine;
 use zephium_webext::{limits, package, permissions};
 
@@ -112,15 +112,18 @@ fn registry(ext: &WebExtensions, id: ProfileId) -> Result<(Registry, String)> {
 }
 pub(crate) fn new(
     root: &Path,
-    profile: ProfileId,
+    partition: Partition,
     engine: Arc<OnceLock<Weak<WebviewEngine>>>,
-    private: bool,
 ) -> ExtensionOwner {
     use ExtensionAsk::*;
+    let profile = partition.profile();
     let ext = WebExtensions::new(root);
     let mut pending: Option<Pending> = None;
     Owner::new(Extensions::default(), move |ask, _| {
-        if private {
+        if matches!(ask, List) && engine.get().and_then(Weak::upgrade).is_none() {
+            return Ok(Extensions::default());
+        }
+        if !zephium_engine::store_allows_extensions(partition) {
             return match ask {
                 List => Ok(Extensions::default()),
                 _ => Err("Extensions are unavailable in private pages."),
@@ -517,6 +520,28 @@ fn stage(
     })
 }
 
+#[tokio::test]
+async fn private_windows_never_get_the_services_extension_runtime() {
+    use ExtensionAsk::{List, ReviewFile};
+    let root = tempfile::tempdir().unwrap();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../zephium-webext-windows/fixtures/popup");
+    let owner = new(
+        root.path(),
+        Partition::Ephemeral(ProfileId::generate()),
+        Arc::default(),
+    );
+    owner.ask(List).unwrap().await.unwrap().unwrap();
+    assert!(owner.latest().value.installed.is_empty());
+    assert_eq!(
+        owner.ask(ReviewFile(fixture)).unwrap().await.unwrap(),
+        Err("Extensions are unavailable in private pages.")
+    );
+    assert!(owner.latest().value.review.is_none());
+    assert!(root.path().read_dir().unwrap().next().is_none());
+    assert!(owner.drain().await);
+}
+
 #[cfg(test)]
 #[tokio::test]
 async fn confirmation_requires_the_reviewed_ticket_and_unchanged_files() {
@@ -528,7 +553,7 @@ async fn confirmation_requires_the_reviewed_ticket_and_unchanged_files() {
     )
     .unwrap();
     let profile = ProfileId::generate();
-    let owner = new(root.path(), profile, Arc::default(), false);
+    let owner = new(root.path(), Partition::Persistent(profile), Arc::default());
     owner
         .ask(ExtensionAsk::ReviewFile(source.path().to_owned()))
         .unwrap()

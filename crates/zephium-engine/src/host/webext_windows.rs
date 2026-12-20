@@ -23,7 +23,7 @@ use zephium_core::extensions::{ExtensionActionRequest, ExtensionActionSettlement
 use zephium_core::extensions::{ExtensionRuntimeGeneration, ExtensionRuntimeInstance};
 use zephium_core::ids::ItemId;
 use zephium_core::ids::{ExtensionInstallId, ProfileId};
-use zephium_core::ports::engine::{EngineEvent, WebExtensionLoad, WebExtensionLoaded};
+use zephium_core::ports::engine::{EngineEvent, Partition, WebExtensionLoad, WebExtensionLoaded};
 
 struct ExtensionView {
     crash_observer: Option<crate::platform::imp::CrashObserver>,
@@ -426,7 +426,9 @@ impl super::EngineHost {
 
     fn extension_directory(&self, profile: ProfileId) -> Result<std::path::PathBuf, String> {
         let root = match self.profile_persistence_classes.get(&profile) {
-            Some(super::ProfilePersistenceClass::Ephemeral) if self.is_extension_check(profile) => {
+            Some(super::ProfilePersistenceClass::Ephemeral)
+                if crate::store_allows_extensions(Partition::Ephemeral(profile)) =>
+            {
                 self.private_runtime.root()
             }
             Some(super::ProfilePersistenceClass::Ephemeral) => {

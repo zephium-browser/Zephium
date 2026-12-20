@@ -212,6 +212,19 @@ impl<H: Capture> Check<'_, H> {
         self.extension_popup(page).await
     }
 
+    fn move_pointer(&mut self, position: gpui::Point<gpui::Pixels>) -> Result<()> {
+        self.cx.update(|w, cx| {
+            w.dispatch_event(
+                PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                    position,
+                    pressed_button: None,
+                    modifiers: Default::default(),
+                }),
+                cx,
+            );
+        })
+    }
+
     async fn extension_popup(&mut self, page: CardId) -> Result<()> {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../zephium-webext-windows/fixtures/popup");
@@ -272,8 +285,14 @@ impl<H: Capture> Check<'_, H> {
         let pin = self
             .update(|s, _, _| s.services.pin.get())?
             .context("button missing")?;
+        self.move_pointer(pin)?;
+        self.picture("services-extension-hover", Some(page)).await?;
         self.click(pin).await?;
         self.pause(600).await;
+        ensure!(
+            self.update(|s, w, cx| !s.field.open && !s.field.focused(w, cx))?,
+            "extension press opened the address"
+        );
         let (key, tab) = self
             .update(|s, _, _| s.services.popup)?
             .context("button did not invoke popup")?;
@@ -319,7 +338,6 @@ impl<H: Capture> Check<'_, H> {
         })
         .await??;
         record("native popup", true);
-        self.picture("services-extension", Some(page)).await?;
         let shown = |press| {
             let (send, receive) = tokio::sync::oneshot::channel();
             engine.check_popup_escape(key, tab, press, move |result| {
@@ -339,8 +357,23 @@ impl<H: Capture> Check<'_, H> {
                     self.update(|s, _, _| s.open_page_id() == Some(page))?,
                     "Escape closed the page"
                 );
+                ensure!(
+                    self.wait("page has the native keyboard after Escape", |s| {
+                        s.pages.borrow().native_keyboard(page)
+                    })
+                    .await?
+                );
+                ensure!(
+                    self.update(|s, w, cx| !s.field.open
+                        && !s.field.focused(w, cx)
+                        && s.pages.borrow().has_keyboard(page, w, cx))?,
+                    "page lost the keyboard"
+                );
                 record("popup dismissed", true);
-                return Ok(());
+                // The camera substitutes stills for native views. Only do that
+                // after checking the actual responder.
+                self.move_pointer(gpui::Point::default())?;
+                return self.picture("services-extension", Some(page)).await;
             }
         }
         anyhow::bail!("Escape did not dismiss the native popup")

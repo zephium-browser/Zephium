@@ -147,6 +147,12 @@ fn main() -> Result<()> {
         #[cfg(feature = "measure")]
         println!("MEASURE directory");
         let mut profile = Profile::prepare_for_shell(dir, layout).await?;
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if checking && std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("services") {
+            anyhow::ensure!(
+                profile.temporary() && zephium_page_surface::check_extension_profile(profile.id())
+            );
+        }
         let updates =
             update_root.map(|root| profile.start_updates(root, env!("CARGO_PKG_VERSION")));
         #[cfg(feature = "measure")]

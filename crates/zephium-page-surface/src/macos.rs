@@ -436,6 +436,18 @@ impl Host {
         hit.isDescendantOf(&page).then_some(hit)
     }
 
+    // A background check can inspect its own first responder without
+    // activating the app. Sending a key still requires the key window.
+    pub(super) fn native_keyboard(&self) -> bool {
+        self.scaler
+            .window()
+            .and_then(|w| w.firstResponder())
+            .as_ref()
+            .and_then(|r| r.downcast_ref::<NSView>())
+            .zip(page_in(&self.root))
+            .is_some_and(|(v, page)| v.isDescendantOf(&page))
+    }
+
     pub(super) fn ready_for_input(&self) -> bool {
         let size = self.scaler.bounds().size;
         self.page_hit(NSPoint::new(size.width / 2., size.height / 2.))
@@ -491,16 +503,7 @@ impl Host {
         use objc2_foundation::{NSProcessInfo, NSString};
         let window = self.scaler.window().context("missing window")?;
         ensure!(window.isKeyWindow(), "page window is not key");
-        let holder = window.firstResponder();
-        ensure!(
-            holder
-                .as_ref()
-                .and_then(|r| r.downcast_ref::<NSView>())
-                .zip(page_in(&self.root))
-                .is_some_and(|(v, page)| v.isDescendantOf(&page)),
-            "page does not have the keyboard, {:?} has",
-            holder.map(|r| r.class().name())
-        );
+        ensure!(self.native_keyboard(), "page does not have the keyboard");
         // HIToolbox Events.h, kVK_ANSI_* for the fixture's keys.
         let code = match letter {
             'a' => 0x00,

@@ -1,7 +1,8 @@
 //! Controls belonging to the current address, and native access decisions.
 use super::{places::SettingsGroup, Shell};
 use gpui::{
-    div, Anchor, AnyElement, Bounds, Context, IntoElement, ParentElement, Pixels, Styled, Window,
+    div, Anchor, AnyElement, Bounds, Context, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Styled, Window,
 };
 use std::sync::Arc;
 use zephium_core::{
@@ -11,7 +12,7 @@ use zephium_core::{
 };
 use zephium_host::extensions::{ExtensionAsk, SiteAccess};
 use zephium_ui::{
-    parts::{Body, Button, ButtonSize, Menu, MenuItem, Opens},
+    parts::{Body, Button, ButtonSize, Lead, Menu, MenuItem, Opens},
     sign::Sign,
     tokens::size,
 };
@@ -81,7 +82,12 @@ impl Shell {
             .and_then(|s| url::Url::parse(&s.url).ok())
             .and_then(|u| u.host_str().map(str::to_owned));
         let mut entries = Vec::new();
-        let mut buttons = div().flex().flex_none().items_center();
+        // The field also listens for a press. Only the button should arm a click.
+        let mut buttons = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
         let mut pins = 0;
         let menu_anchor = Mark::default();
         let limit =
@@ -135,16 +141,19 @@ impl Shell {
                             {
                                 this.services.popup = Some((action.runtime(), snapshot.tab()));
                             }
+                            if this.open_page_id() != Some(id) {
+                                return;
+                            }
+                            // The transient popup returns focus to its previous owner.
+                            this.return_focus(window, cx);
                             let main = this.pages.borrow().main.clone();
-                            if this.open_page_id() != Some(id)
-                                || !main.is_some_and(|m| {
-                                    let mut m = m.borrow_mut();
-                                    anchor.get().is_some_and(|at| {
-                                        m.engine.set_parent(window)
-                                            && m.invoke_extension(&snapshot, &action, at)
-                                    })
+                            if !main.is_some_and(|m| {
+                                let mut m = m.borrow_mut();
+                                anchor.get().is_some_and(|at| {
+                                    m.engine.set_parent(window)
+                                        && m.invoke_extension(&snapshot, &action, at)
                                 })
-                            {
+                            }) {
                                 this.notice("This page changed. Try the extension again.", cx)
                             }
                         }
@@ -436,13 +445,13 @@ fn capture_button(camera: bool, microphone: bool) -> Button {
         .on(true)
 }
 
-fn playback_line(index: usize, name: &str, playing: bool) -> MenuItem {
+fn playback_line(index: usize, playing: bool) -> MenuItem {
     let (sign, verb) = if playing {
         (Sign::Pause, "Pause")
     } else {
         (Sign::Play, "Play")
     };
-    MenuItem::new(("player-toggle", index), format!("{verb} · {name}")).sign(sign)
+    MenuItem::new(("player-toggle", index), verb).sign(sign)
 }
 
 fn page_line(index: usize) -> MenuItem {
@@ -520,7 +529,7 @@ impl Shell {
             title.get_or_insert_with(|| name.to_owned());
             let nav = p.state_navigation();
             let toggle =
-                playback_line(i, name, playing).on_press(self.on_shell(cx, move |this, _, cx| {
+                playback_line(i, playing).on_press(self.on_shell(cx, move |this, _, cx| {
                     if !this.set_playing(card, item, nav, !playing) {
                         this.notice("Playback changed. Try again.", cx)
                     }
@@ -549,7 +558,13 @@ impl Shell {
                     this.jump_to_media(card, scope, app, w, cx)
                 }
             }));
-            menu = menu.group(vec![toggle, jump]);
+            let site = crate::media::site(&p.url);
+            let lead = self
+                .board
+                .borrow()
+                .icon(card, site.as_deref())
+                .map_or(Lead::Sign(Sign::Page), Lead::Picture);
+            menu = menu.titled_with(lead, name.to_owned(), vec![toggle, jump]);
         }
         let mut controls = div().flex().flex_none().items_center();
         if let Some(title) = title {
