@@ -20,7 +20,6 @@ export function sourceLines(text: string): SourceLines {
   const shown = body.split(/\r\n?|\n/u, MAX_LINES);
   let total = shown.length;
   if (total === MAX_LINES) {
-    // Count line breaks without allocating a string for every hidden line.
     total = 1;
     for (let i = 0; i < body.length; i++) {
       if (body[i] === "\n" || (body[i] === "\r" && body[i + 1] !== "\n")) total++;
