@@ -70,8 +70,6 @@
   function key(event: KeyboardEvent) {
     if (disabled) return;
     const jump = event.shiftKey ? step * 10 : step;
-    // The track runs right to left in RTL, so a sideways arrow moves the way
-    // it points there; up and down keep their meaning.
     const rtl =
       (event.key === "ArrowRight" || event.key === "ArrowLeft") &&
       getComputedStyle(event.currentTarget as HTMLElement).direction === "rtl";

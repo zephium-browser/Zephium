@@ -37,7 +37,6 @@ test("in RTL only the sideways arrows follow the drawn scale", async () => {
   try {
     const screen = await render(Slider, { label: "Zoom", value: 2, min: 0, max: 4, step: 1 });
     const track = screen.getByRole("slider", { name: "Zoom" }).element() as HTMLElement;
-    // The track starts on the right in RTL, so Right moves toward the minimum.
     press(track, "ArrowRight");
     await expect
       .element(screen.getByRole("slider", { name: "Zoom" }))
@@ -46,7 +45,6 @@ test("in RTL only the sideways arrows follow the drawn scale", async () => {
     await expect
       .element(screen.getByRole("slider", { name: "Zoom" }))
       .toHaveAttribute("aria-valuenow", "2");
-    // Vertical arrows keep their meaning in either direction.
     press(track, "ArrowUp");
     await expect
       .element(screen.getByRole("slider", { name: "Zoom" }))
