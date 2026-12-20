@@ -17,7 +17,6 @@
   import { IS_MAC } from "$shared/platform";
   import { fullscreen } from "$shared/lib/fullscreen.svelte";
 
-  // Keep the labels and keyboard targets available while the artwork loads.
   const glyphs = loadSectionIcons().catch(() => null);
   let identity = $state.raw(loadIdentity());
 
