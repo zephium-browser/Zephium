@@ -305,6 +305,11 @@ mod tests {
     #[test]
     fn a_removal_reads_bounded_origin_names() {
         use serde_json::json;
+        let limit = format!(
+            "const MAX_REMOVED_ORIGINS = {};",
+            super::MAX_REMOVED_ORIGINS
+        );
+        assert!(crate::compat::SCRIPT.contains(&limit));
         assert_eq!(
             super::removed_origins(&json!({"origins": ["*://a.test/*", 4, "*://b.test/*"]})),
             ["*://a.test/*", "*://b.test/*"]
