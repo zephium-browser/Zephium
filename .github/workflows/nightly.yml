@@ -201,6 +201,20 @@ jobs:
             --features native-agentic-semantic-probe \
             --bin windows-agentic-semantic-probe
 
+  intel-macos:
+    name: Intel macOS graph
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --profile minimal --target x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: intel-macos
+      - run: cargo check --workspace --locked --target x86_64-apple-darwin
+
   coverage:
     name: Coverage
     runs-on: macos-15
