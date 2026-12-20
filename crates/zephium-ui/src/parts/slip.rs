@@ -12,7 +12,7 @@ use gpui::{
 use super::slide::slide;
 use crate::material::{Outline, Reach, Relief};
 use crate::movement::Slab;
-use crate::tokens::{ActiveLook, Look, Pieces};
+use crate::tokens::{space, ActiveLook, Look, Pieces};
 
 /// Where the chosen row lies. The row says so as it is laid out.
 #[derive(Clone, Default)]
@@ -146,7 +146,14 @@ impl RenderOnce for Slip {
                 );
                 let look = cx.look();
                 let raised = ground.raised(&look);
-                window.with_content_mask(Some(ContentMask { bounds: ends }), |window| {
+                // Let a fully visible sidebar row cast past the list's ends.
+                // A row scrolling out of view still stops at the viewport.
+                let bounds = if raised && ends.intersect(&slip) == slip {
+                    ends.dilate(space::s8())
+                } else {
+                    ends
+                };
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     if raised {
                         let corners = gpui::Corners::all(corner);
                         window.paint_drop_shadows(slip, corners, &look.shadow(look.slip_depth()));

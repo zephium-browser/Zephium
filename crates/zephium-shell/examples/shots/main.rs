@@ -40,6 +40,9 @@ thread_local! {
 enum Shot {
     Start,
     Canvas,
+    Narrow,
+    Drag,
+    Swipe,
     Field,
     Open,
     Hidden,
@@ -137,6 +140,9 @@ impl Shot {
         match self {
             Shot::Start => "start".into(),
             Shot::Canvas => "canvas".into(),
+            Shot::Narrow => "narrow".into(),
+            Shot::Drag => "drag".into(),
+            Shot::Swipe => "swipe".into(),
             Shot::Field => "field".into(),
             Shot::Open => "open".into(),
             Shot::Hidden => "hidden".into(),
@@ -232,6 +238,9 @@ impl Shot {
 const ALL: &[Shot] = &[
     Shot::Start,
     Shot::Canvas,
+    Shot::Narrow,
+    Shot::Drag,
+    Shot::Swipe,
     Shot::Field,
     Shot::Open,
     Shot::Hidden,
@@ -526,11 +535,42 @@ async fn prepare(
             .await
             .map_err(|e| anyhow::anyhow!("could not prepare workspace: {e:?}"))
     };
-    let (product, writer) = connect().await?;
+    if shot == Shot::Narrow {
+        use zephium_core::preferences::{Preference, PreferenceValue};
+        use zephium_host::settings::SettingChange;
+        profile
+            .settings
+            .ask(SettingChange::Set(
+                Preference::Sidebar,
+                PreferenceValue::Text("compact".into()),
+            ))
+            .map_err(anyhow::Error::msg)?
+            .await?
+            .map_err(anyhow::Error::msg)?;
+    }
+    let (mut product, writer) = connect().await?;
     if shot == Shot::FirstRun {
         return Ok((product, writer, Sample::default()));
     }
-    let (scope, revision) = product.scope();
+    if shot == Shot::Swipe {
+        use zephium_host::contract::{Ask, Outcome};
+        let home = product.scope().0.space;
+        for ask in [
+            Ask::NewSpace("Studio".into()),
+            Ask::Edit(Intent::CreateWorkspace("Letterpress".into())),
+            Ask::Edit(Intent::CreateWorkspace("Spring catalogue".into())),
+            Ask::Today(home),
+        ] {
+            let reply = product.link.ask(ask);
+            anyhow::ensure!(
+                matches!(reply.settled.await?, Outcome::Done(_)),
+                "could not prepare spaces"
+            );
+            product.link.advance();
+        }
+    }
+    let frame = product.link.current();
+    let (scope, revision) = (frame.canvas.scope, frame.revision);
     drop(product);
     anyhow::ensure!(writer.finish().await, "could not finish setup");
     let mut seed = Seed {
@@ -704,6 +744,9 @@ impl Seed {
             self.page(Site::Mail, "Inbox", "https://mail.example/inbox", None)
                 .await?;
             return Ok(());
+        }
+        if matches!(shot, Shot::Narrow | Shot::Drag | Shot::Swipe) {
+            return self.crowd(8).await;
         }
         if let Shot::Count(n) = shot {
             return self.crowd(n).await;
@@ -1783,7 +1826,7 @@ fn render(
             s.set_workflows(workflows(), cx);
             s.type_in_field("/", w, cx);
         })?,
-        Shot::Count(_) => {
+        Shot::Count(_) | Shot::Narrow | Shot::Drag | Shot::Swipe => {
             act(&mut cx, &|s, _, cx| s.show_everything(cx))?;
             for _ in 0..6 {
                 wait(&cx, Duration::from_millis(100));
@@ -1805,6 +1848,47 @@ fn render(
     for _ in 0..4 {
         wait(&cx, Duration::from_millis(60));
         draw(&mut cx)?;
+    }
+    if matches!(shot, Shot::Drag | Shot::Swipe) {
+        use zephium_ui::tokens::{size, space};
+        // The first page below the app tiles, space name and Today.
+        let position = point(
+            size::sidebar() / 2.,
+            size::sidebar_top() + size::control_l() + space::s12() + size::row() * 2.5,
+        );
+        let send = |cx: &mut HeadlessAppContext, event| -> anyhow::Result<()> {
+            cx.update_window(any, |_, w, cx| w.dispatch_event(event, cx))?;
+            frame(cx)
+        };
+        if shot == Shot::Drag {
+            send(
+                &mut cx,
+                PlatformInput::MouseDown(MouseDownEvent {
+                    position,
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+            )?;
+            send(
+                &mut cx,
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: position + point(space::s12(), size::row() * 3.),
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                }),
+            )?;
+        } else {
+            send(
+                &mut cx,
+                PlatformInput::Scroll(ScrollEvent {
+                    position,
+                    delta: ScrollDelta::Pixels(point(-size::sidebar() * 0.56, px(0.))),
+                    touch_phase: TouchPhase::Started,
+                    ..Default::default()
+                }),
+            )?;
+        }
     }
     anyhow::ensure!(!timing, "missing sample");
     if let Some((group, adjust)) = group {

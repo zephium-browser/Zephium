@@ -22,8 +22,14 @@ impl Shell {
         matches!(self.store.state.settings.value.values.get(&P::Sidebar),Some(V::Text(mode)) if mode=="compact")
     }
 
+    pub(super) fn side_icons_only(&self) -> bool {
+        self.narrow_side()
+            && self.side.renaming.is_none()
+            && !(self.side.floating && self.sidebar.target() == 0.)
+    }
+
     pub(in crate::shell) fn side_width(&self) -> Pixels {
-        if self.narrow_side() && self.side.renaming.is_none() {
+        if self.side_icons_only() {
             return size::control_l() + space::s12() * 2.;
         }
         if let Some(width) = self.side.resize {

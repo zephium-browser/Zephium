@@ -65,7 +65,7 @@ pub struct SideState {
     targets: zephium_ui::parts::sidebar::DropAreas,
     outline: Outline,
     swipe: Swipe,
-    swipe_end: Option<gpui::Task<()>>,
+    swipe_frame: bool,
 
     dropped: bool,
     pub pinned: Option<WorkspaceId>,
@@ -105,7 +105,7 @@ impl SideState {
             targets: Default::default(),
             outline: Outline::load(choices),
             swipe: Swipe::default(),
-            swipe_end: None,
+            swipe_frame: false,
 
             dropped: false,
             pinned: None,
@@ -448,6 +448,7 @@ impl Shell {
             .w(edge)
             .overflow_hidden();
         if !floating && self.sidebar.value() <= 0. {
+            self.side.swipe.hide();
             self.side.laid_out = false;
             return self.edge_sensor(window, cx);
         }
@@ -459,7 +460,7 @@ impl Shell {
         let slot = self
             .side_surface(slot, floating, cx)
             .child(self.track_pointer(cx));
-        self.advance_swipe(window, cx);
+        self.prepare_neighbours(cx);
         let mut model = self.sidebar_model(window, cx);
         let lifted = self.carrying(&mut model, window, cx);
         let list = self.side.list.clone();
@@ -517,10 +518,7 @@ impl Shell {
                 .into_any_element()
         });
         let sidebar = Sidebar::new(model, self.sidebar_actions(cx))
-            .width(
-                width,
-                self.narrow_side() && !floating && self.side.renaming.is_none(),
-            )
+            .width(width, self.side_icons_only())
             .slide(self.swipe_offset(), self.neighbour(), self.reduce())
             .over_foot(download)
             .editor(editor)
@@ -696,7 +694,10 @@ impl Shell {
 
     /// Arrow keys walk the outline. Return opens the focused item.
     fn sidebar_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.cancel_key(e, cx) || self.side.renaming.is_some() {
+        if self.cancel_key(e, cx)
+            || self.side.renaming.is_some()
+            || !self.side.focus.is_focused(window)
+        {
             return;
         }
         let model = self.sidebar_model(window, cx);

@@ -234,7 +234,20 @@ impl Shell {
         let targets = self.side.targets.clone();
         gpui::canvas(
             move |_, _, _| targets.clear(),
-            move |_, _, window, _| {
+            move |bounds, _, window, _| {
+                // A touchpad reports the lift at the current pointer position.
+                let swipe = owner.clone();
+                window.on_mouse_event(move |e: &gpui::ScrollEvent, phase, w, cx| {
+                    if phase == DispatchPhase::Capture
+                        && matches!(
+                            e.touch_phase,
+                            gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled
+                        )
+                        && !bounds.contains(&e.position)
+                    {
+                        let _ = swipe.update(cx, |s, cx| s.swipe_space(e, w, cx));
+                    }
+                });
                 let moving = owner.clone();
                 window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture

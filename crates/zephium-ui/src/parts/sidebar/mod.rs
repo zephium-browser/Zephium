@@ -212,7 +212,8 @@ impl Sidebar {
             return None;
         }
         let gap = space::s6();
-        let room = self.width - space::s8() * 2.;
+        let side = space::s8();
+        let room = self.width - side * 2.;
         let limit = if self.narrow {
             1
         } else {
@@ -302,13 +303,19 @@ impl Sidebar {
                 .id("sidebar-apps")
                 .role(Role::Toolbar)
                 .aria_label("Apps")
-                .max_h(size::sidebar_top() * 3.)
+                // Keep the shadows inside the scroll mask on all four sides.
+                .mx(-side)
+                .mt(-side)
+                .mb(space::s12() - side)
+                .p(side)
+                .min_h(size::control_l() + side * 2.)
+                .max_h(size::sidebar_top() * 3. + side * 2.)
                 .overflow_y_scroll()
+                .restrict_scroll_to_axis()
                 .flex()
                 .flex_col()
-                .flex_none()
+                .flex_initial()
                 .gap(gap)
-                .mb(space::s12())
                 .children(lines)
                 .into_any_element(),
         )
@@ -816,6 +823,18 @@ impl RenderOnce for Sidebar {
         let tiles = self.tiles(cx);
         let space = self.space();
         let margin = self.over_foot.is_none();
+        // Let the app grid scroll before it crowds out the workspace list.
+        let header = if self.narrow {
+            size::row() * 2.
+        } else {
+            size::row()
+        };
+        let minimum = header
+            + if margin {
+                size::row() * 2. + space::s8()
+            } else {
+                size::row()
+            };
         // While sliding, the sheet cannot accept a press, drop or hover.
         let actions = (self.offset != gpui::px(0.)).then(|| std::mem::take(&mut self.actions));
         let list = self.tree(&place, margin, cx);
@@ -888,7 +907,7 @@ impl RenderOnce for Sidebar {
                 div()
                     .relative()
                     .flex_1()
-                    .min_h_0()
+                    .min_h(minimum)
                     .mx(-side)
                     .overflow_hidden()
                     .child(current)

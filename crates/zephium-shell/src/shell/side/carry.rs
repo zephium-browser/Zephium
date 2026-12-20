@@ -188,30 +188,66 @@ mod tests {
         })
     }
 
+    fn frames(b: &mut Bench) -> anyhow::Result<()> {
+        for _ in 0..60 {
+            b.cx.run_until_parked();
+            b.cx.advance_clock(std::time::Duration::from_secs_f32(1. / 60.));
+            b.cx.update_window(b.window, |_, w, cx| w.simulate_next_frame(cx))?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn only_the_fingers_move_between_spaces_and_not_the_glide() -> anyhow::Result<()> {
         use TouchPhase::{Ended, Moved, Started};
         run(|b| {
             b.update(Shell::create_space)?;
             b.settle(|_| true, |s| s.store.state.places.spaces.len() == 2)?;
-            assert_eq!(here(b), Some(1));
+            let middle = b.read(|s| s.store.state.places.space);
+            b.update(Shell::create_space)?;
+            b.settle(|_| true, |s| s.store.state.places.spaces.len() == 3)?;
+            b.settle(|_| true, |s| s.side.swipe.pages.contains_key(&middle))?;
+            assert_eq!(here(b), Some(2));
             // A short swipe stays, however far it glides.
             swipe(b, &[(Started, 1.), (Moved, 2.), (Ended, 0.), (Moved, 400.)])?;
-            b.settle(|_| true, |s| s.swipe_offset() == px(0.))?;
-            assert_eq!(here(b), Some(1));
+            frames(b)?;
+            assert_eq!(b.read(Shell::swipe_offset), px(0.));
+            assert_eq!(here(b), Some(2));
             // A long one moves once, as the fingers lift.
-            swipe(
-                b,
-                &[(Started, 10.), (Moved, 200.), (Ended, 0.), (Moved, 400.)],
-            )?;
+            swipe(b, &[(Started, 10.), (Moved, 200.)])?;
+            let held = b.read(Shell::swipe_offset);
+            assert!(held > b.read(Shell::side_width) / 2.);
+            frames(b)?;
+            assert_eq!(b.read(Shell::swipe_offset), held);
+            assert_eq!(here(b), Some(2));
+            // The pointer can leave the sidebar before the fingers lift.
+            b.cx.update_window(b.window, |_, w, cx| {
+                w.dispatch_event(
+                    gpui::PlatformInput::Scroll(ScrollEvent {
+                        position: point(size::sidebar() * 2., size::row()),
+                        delta: ScrollDelta::Pixels(point(px(0.), px(0.))),
+                        touch_phase: Ended,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            })?;
+            swipe(b, &[(Moved, 400.)])?;
+            // The sidebar can be out of sight before the landing finishes.
+            b.update(|s, _, cx| {
+                s.sidebar.jump(0.);
+                cx.notify();
+            })?;
+            frames(b)?;
             b.settle(
                 |_| true,
-                |s| {
-                    let places = &s.store.state.places;
-                    places.spaces.first().is_some_and(|v| v.id == places.space)
-                },
+                |s| s.store.state.places.space == middle && s.swipe_offset() == px(0.),
             )?;
-            b.settle(|_| true, |s| s.swipe_offset() == px(0.))?;
+            // Inertia can outlast the landing. There is still a space beyond.
+            swipe(b, &[(Moved, 400.)])?;
+            frames(b)?;
+            assert_eq!(here(b), Some(1));
+            assert_eq!(b.read(Shell::swipe_offset), px(0.));
             Ok(())
         })
     }

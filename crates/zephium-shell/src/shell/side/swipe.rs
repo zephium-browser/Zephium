@@ -17,9 +17,19 @@ pub(super) struct Swipe {
 
 #[derive(Default)]
 struct Hand {
+    wheel: bool,
+    wheel_end: Option<gpui::Task<()>>,
     x: f32,
     last: Option<Instant>,
     velocity: f32,
+}
+
+impl Swipe {
+    pub(super) fn hide(&mut self) {
+        if self.hand.as_ref().is_some_and(|hand| !hand.wheel) {
+            self.hand = None;
+        }
+    }
 }
 
 impl Hand {
@@ -86,6 +96,7 @@ impl Shell {
             return;
         }
         if self.sidebar.target() == 0. {
+            self.side.swipe = Swipe::default();
             self.select_space(space, w, cx);
             return;
         }
@@ -98,18 +109,19 @@ impl Shell {
         self.side.swipe.hand = None;
         self.side.swipe.destination = (i != here).then_some(space);
         self.side.swipe.landing = Some(spring);
-        self.side.swipe_end = None;
-        gpui::App::notify(cx, self.side.layer.entity_id());
+        self.schedule_landing(w, cx);
     }
 
-    fn prepare_neighbours(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn prepare_neighbours(&mut self, cx: &mut Context<Self>) {
+        if self.store.link.private {
+            return;
+        }
         let here = self.store.state.places.space;
         if self.side.swipe.source != Some(here) {
             self.side.swipe = Swipe {
                 source: Some(here),
                 ..Default::default()
             };
-            self.side.swipe_end = None;
         }
         let places = Arc::downgrade(&self.store.state.places);
         if !self.side.swipe.places.ptr_eq(&places) {
@@ -152,20 +164,33 @@ impl Shell {
         }
     }
 
-    pub(super) fn advance_swipe(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.store.link.private {
+    // A landing belongs to the window. The sidebar can disappear between
+    // release and arrival, or a new hand can catch the spring in flight.
+    fn schedule_landing(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.side.swipe_frame, true) {
             return;
         }
-        self.prepare_neighbours(cx);
+        let owner = cx.weak_entity();
+        w.on_next_frame(move |w, cx| {
+            let _ = owner.update(cx, |s, cx| {
+                s.side.swipe_frame = false;
+                s.advance_swipe(w, cx);
+            });
+        });
+    }
+
+    fn advance_swipe(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let swipe = &mut self.side.swipe;
-        if swipe.waiting {
+        if self.store.link.private || swipe.source != Some(self.store.state.places.space) {
+            self.side.swipe = Swipe::default();
             return;
         }
         let Some(spring) = &mut swipe.landing else {
             return;
         };
+        gpui::App::notify(cx, self.side.layer.entity_id());
         if spring.step(cx.background_executor().now()) {
-            w.request_animation_frame();
+            self.schedule_landing(w, cx);
         } else if let Some(id) = swipe.destination {
             swipe.waiting = true;
             self.leave_space(w, cx);
@@ -249,8 +274,7 @@ impl Shell {
         })
     }
 
-    fn end_swipe(&mut self, cancel: bool, cx: &mut Context<Self>) {
-        self.side.swipe_end = None;
+    fn end_swipe(&mut self, cancel: bool, w: &mut Window, cx: &mut Context<Self>) {
         let x = f32::from(self.swipe_offset());
         let Some(hand) = self.side.swipe.hand.take() else {
             return;
@@ -273,17 +297,17 @@ impl Shell {
             0.
         };
         spring.fling(target, speed, false);
-        self.side.swipe.landing = Some(spring);
         self.side.swipe.destination = dest;
-        gpui::App::notify(cx, self.side.layer.entity_id());
+        self.side.swipe.landing = Some(spring);
+        self.schedule_landing(w, cx);
     }
 
     pub(super) fn swipe_space(&mut self, e: &ScrollEvent, w: &mut Window, cx: &mut Context<Self>) {
         if self.store.link.private || self.side.swipe.waiting {
             return;
         }
-        // A tilted wheel supplies steps without a release. What glides on after
-        // the fingers lift moves nothing here.
+        // Windows sends line steps without a release. Touchpads send pixel
+        // phases, including Ended before inertia, even after a long pause.
         let wheel = cfg!(windows) && matches!(e.delta, ScrollDelta::Lines(_));
         let delta = match e.delta {
             ScrollDelta::Pixels(delta) => delta,
@@ -300,9 +324,10 @@ impl Shell {
         if e.touch_phase == TouchPhase::Started
             || (wheel && self.side.swipe.hand.is_none() && delta.x.abs() > delta.y.abs())
         {
-            self.side.swipe_end = None;
+            self.prepare_neighbours(cx);
             let x = f32::from(self.swipe_offset());
             self.side.swipe.hand = Some(Hand {
+                wheel,
                 x,
                 ..Default::default()
             });
@@ -312,22 +337,25 @@ impl Shell {
         let Some(hand) = &mut self.side.swipe.hand else {
             return;
         };
+        if hand.wheel != wheel {
+            return;
+        }
         if hand.last.is_none() && delta.x.abs() <= delta.y.abs() {
             if delta.y != px(0.)
                 || matches!(e.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled)
             {
-                self.end_swipe(true, cx);
+                self.end_swipe(true, w, cx);
             }
             return;
         }
         hand.push(f32::from(delta.x), cx.background_executor().now(), width);
         match e.touch_phase {
-            TouchPhase::Cancelled => self.end_swipe(true, cx),
-            TouchPhase::Ended => self.end_swipe(false, cx),
+            TouchPhase::Cancelled => self.end_swipe(true, w, cx),
+            TouchPhase::Ended => self.end_swipe(false, w, cx),
             _ if wheel => {
-                self.side.swipe_end = Some(cx.spawn_in(w, async move |this, cx| {
+                hand.wheel_end = Some(cx.spawn_in(w, async move |this, cx| {
                     cx.background_executor().timer(motion::FADE).await;
-                    let _ = this.update(cx, |s, cx| s.end_swipe(false, cx));
+                    let _ = this.update_in(cx, |s, w, cx| s.end_swipe(false, w, cx));
                 }));
             }
             _ => {}
