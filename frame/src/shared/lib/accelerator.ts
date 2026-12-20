@@ -145,10 +145,6 @@ const MODIFIER_CODES = new Set([
   "Fn",
 ]);
 
-/** The accelerator a key press spells, or null while only modifiers are held.
- *  A Latin letter is the one the layout types there, because the native key
- *  tables follow the layout for letters; every other key is its physical code,
- *  which keeps punctuation and non-Latin layouts as they were. */
 export function acceleratorFrom(event: KeyboardEvent, mac: boolean): string | null {
   if (event.isComposing || event.keyCode === 229 || !event.code || MODIFIER_CODES.has(event.code))
     return null;
