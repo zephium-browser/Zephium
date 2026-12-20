@@ -250,12 +250,18 @@ impl Shell {
     }
 
     fn restore_scope(&mut self, scope: Scope) -> Vec<Effect> {
-        let splits = scope.splits.and_then(|tree| {
-            tree.tabs()
-                .into_iter()
-                .filter(|id| !self.item_in_scope(*id, scope.profile, scope.space))
-                .try_fold(tree, Pane::remove)
-                .filter(|rest| rest.tabs().len() > 1)
+        let mut front = scope
+            .active
+            .filter(|id| self.item_in_scope(*id, scope.profile, scope.space));
+        let splits = scope.splits.and_then(|mut tree| {
+            for id in tree.tabs() {
+                if self.item_in_scope(id, scope.profile, scope.space) {
+                    front.get_or_insert(id);
+                } else {
+                    tree = tree.remove(id)?;
+                }
+            }
+            matches!(tree, Pane::Branch { .. }).then_some(tree)
         });
         let Some(win) = self.windows.focused_mut() else {
             return Vec::new();
@@ -264,13 +270,9 @@ impl Shell {
         win.space = scope.space;
         win.active = None;
         win.splits = splits;
-        let front = scope
-            .active
-            .filter(|id| self.item_in_scope(*id, scope.profile, scope.space))
-            .or_else(|| self.keyboard_tabs(scope.space).first().copied());
         match front {
             Some(id) => self.focus_tab(id),
-            None => Vec::new(),
+            None => self.take_over(scope.profile, scope.space, None),
         }
     }
 

@@ -355,9 +355,12 @@ fn going_back_from_a_page_in_front_returns_to_browse_first() {
 }
 
 #[test]
-fn returning_to_a_side_whose_front_tab_closed_meanwhile_shows_another() {
+fn returning_to_a_closed_split_pane_focuses_its_surviving_sibling() {
     let (mut shell, _engine, screen, _store) = browsed();
+    let outside = active_id(&screen);
+    shell.handle(Command::Open);
     let kept = active_id(&screen);
+    assert_ne!(kept, outside);
     shell.handle(Command::Open);
     let closed = active_id(&screen);
     assert_ne!(closed, kept);
@@ -390,4 +393,21 @@ fn closing_the_private_window_returns_to_a_front_tab_of_the_regular_side() {
     shell.handle(Command::Run("window.closePrivate".into()));
 
     assert_eq!(active_id(&screen), kept);
+}
+
+#[test]
+fn returning_to_an_empty_regular_space_opens_a_new_tab() {
+    let (mut shell, _engine, screen, _store) = browsed();
+    let regular = profile(&shell);
+    let closed = active_id(&screen);
+    shell.handle(Command::Run("window.newPrivate".into()));
+    shell.close_in_any_space(closed);
+    assert!(shell.items.tab(closed).is_none());
+
+    shell.handle(Command::Run("window.showRegular".into()));
+
+    let fresh = active_id(&screen);
+    assert_eq!(profile(&shell), regular);
+    assert_ne!(fresh, closed);
+    assert!(shell.is_new_tab_stand_in(fresh));
 }
