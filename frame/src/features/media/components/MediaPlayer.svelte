@@ -28,8 +28,6 @@
     now = performance.now();
     return everyWhileVisible(1000, () => (now = performance.now()));
   });
-  // A scheduled seek can still leave the page unchanged. Preview it only
-  // until the next report or the end of the command's observation window.
   let sought = $state.raw<{ for: object; seconds: number } | null>(null);
   let position = $derived(
     sought && sought.for === player ? sought.seconds : mediaPlayer.position(now),
