@@ -149,7 +149,6 @@ export class TimeSession {
     this.failed = false;
     this.overview = overview;
     this.report = narrowed?.kind === "report" ? narrowed : site === null ? overview : null;
-    // A failed focus read keeps the days already shown; only a new period clears them.
     if (focused?.kind === "focus_days") this.focus = focused.days;
     this.now = Date.now();
   }
