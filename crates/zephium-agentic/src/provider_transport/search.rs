@@ -270,7 +270,6 @@ impl OpenAiPublicSearch {
         Ok(self)
     }
 
-    /// `None`: no response arrived. `Some((status, None))`: a response the
     async fn post(&self, body: Vec<u8>) -> Option<(u16, Option<Vec<u8>>)> {
         let credential =
             sensitive_header(AgentProviderKind::OpenAiResponses, &self.credential.secret).ok()?;

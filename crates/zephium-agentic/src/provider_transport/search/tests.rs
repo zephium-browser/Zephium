@@ -170,19 +170,12 @@ async fn insufficient_budget_is_not_dispatched() {
     ));
     assert!(!provider.transport.shared.shutdown.is_cancelled());
 }
-#[tokio::test]
-async fn dispatched_transport_failure_is_charged_at_ceiling_and_keeps_transport() {
-    let provider = adapter("http://127.0.0.1:9/v1/responses");
+async fn assert_rejected_at_ceiling(endpoint: &str) {
+    let provider = adapter(endpoint);
+    let bytes = request(&provider.config, "public query", &[]).unwrap();
     let ceiling = provider
         .config
-        .reservation(
-            u32::try_from(
-                request(&provider.config, "public query", &[])
-                    .unwrap()
-                    .len(),
-            )
-            .unwrap(),
-        )
+        .reservation(u32::try_from(bytes.len()).unwrap())
         .unwrap();
     assert!(matches!(
         provider.search("public query", &[], limits()).await,
@@ -190,54 +183,30 @@ async fn dispatched_transport_failure_is_charged_at_ceiling_and_keeps_transport(
     ));
     assert!(!provider.transport.shared.shutdown.is_cancelled());
 }
+
+#[tokio::test]
+async fn dispatched_transport_failure_is_charged_at_ceiling_and_keeps_transport() {
+    assert_rejected_at_ceiling("http://127.0.0.1:9/v1/responses").await;
+}
+
 #[tokio::test]
 async fn unadmitted_response_body_is_charged_at_ceiling_and_keeps_transport() {
     let mut body = response();
     body["output"][0]["action"]["type"] = json!("code_interpreter");
     let (endpoint, server, _seen, _release) =
-        server_with(false, serde_json::to_vec(&body).unwrap());
-    let provider = adapter(&endpoint);
-    let ceiling = provider
-        .config
-        .reservation(
-            u32::try_from(
-                request(&provider.config, "public query", &[])
-                    .unwrap()
-                    .len(),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    assert!(matches!(
-        provider.search("public query", &[], limits()).await,
-        Err(WorkPublicSearchError::Rejected(usage)) if usage == ceiling
-    ));
+        server_with(false, serde_json::to_vec(&body).unwrap(), 0);
+    assert_rejected_at_ceiling(&endpoint).await;
     server.join().unwrap();
-    assert!(!provider.transport.shared.shutdown.is_cancelled());
 }
+
 #[tokio::test]
 async fn a_body_ending_before_its_declared_length_is_charged_not_accepted() {
     let body = serde_json::to_vec(&response()).unwrap();
-    let (endpoint, server, _seen, _release) = server_declaring(false, body, 1);
-    let provider = adapter(&endpoint);
-    let ceiling = provider
-        .config
-        .reservation(
-            u32::try_from(
-                request(&provider.config, "public query", &[])
-                    .unwrap()
-                    .len(),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    assert!(matches!(
-        provider.search("public query", &[], limits()).await,
-        Err(WorkPublicSearchError::Rejected(usage)) if usage == ceiling
-    ));
+    let (endpoint, server, _seen, _release) = server_with(false, body, 1);
+    assert_rejected_at_ceiling(&endpoint).await;
     server.join().unwrap();
-    assert!(!provider.transport.shared.shutdown.is_cancelled());
 }
+
 #[test]
 fn several_search_calls_in_one_response_each_carry_a_fee() {
     let mut r = response();
@@ -264,37 +233,19 @@ fn several_search_calls_in_one_response_each_carry_a_fee() {
     }
     assert!(decode(&serde_json::to_vec(&r).unwrap(), &config(), 1000).is_none());
 }
-fn server(
-    hold: bool,
-) -> (
+
+type TestServer = (
     String,
     std::thread::JoinHandle<Vec<u8>>,
     std::sync::mpsc::Receiver<()>,
     std::sync::mpsc::Sender<()>,
-) {
-    server_with(hold, serde_json::to_vec(&response()).unwrap())
+);
+
+fn server(hold: bool) -> TestServer {
+    server_with(hold, serde_json::to_vec(&response()).unwrap(), 0)
 }
-fn server_with(
-    hold: bool,
-    response: Vec<u8>,
-) -> (
-    String,
-    std::thread::JoinHandle<Vec<u8>>,
-    std::sync::mpsc::Receiver<()>,
-    std::sync::mpsc::Sender<()>,
-) {
-    server_declaring(hold, response, 0)
-}
-fn server_declaring(
-    hold: bool,
-    response: Vec<u8>,
-    extra: usize,
-) -> (
-    String,
-    std::thread::JoinHandle<Vec<u8>>,
-    std::sync::mpsc::Receiver<()>,
-    std::sync::mpsc::Sender<()>,
-) {
+
+fn server_with(hold: bool, response: Vec<u8>, extra_bytes: usize) -> TestServer {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let endpoint = format!("http://{}/v1/responses", listener.local_addr().unwrap());
@@ -335,7 +286,7 @@ fn server_declaring(
         }
         let head = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            response.len() + extra
+            response.len() + extra_bytes
         );
         let _ = socket.write_all(head.as_bytes());
         let _ = socket.write_all(&response);
