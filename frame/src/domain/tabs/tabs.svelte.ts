@@ -91,8 +91,6 @@ async function initialize(generation: number) {
   };
   initialized = true;
 
-  // Tauri may not have installed the shell on a cold first run. A failed
-  // final invoke must not let either window announce readiness.
   for (let attempt = 1; attempt <= 20 && generation === lifecycle; attempt++) {
     try {
       await Promise.race([snapshot, commands.tabsBootstrap()]);
@@ -109,22 +107,17 @@ async function initialize(generation: number) {
 }
 
 async function confirmSession(snapshot: Promise<void>) {
-  // A void reply only tells us that the command ran. Bootstrap on an
-  // existing window resends its full session without restoring it again.
   for (const delay of [2000, 4000]) {
     const result = await observe(snapshot, delay);
     if (result.state === "received" || firstSession !== snapshot) return;
     try {
       await Promise.race([snapshot, commands.tabsBootstrap()]);
     } catch {
-      // The first projection can still arrive after a failed retry.
     }
   }
-  // The native startup watchdog owns the deadline, including slow restores.
   await snapshot;
 }
 
-/** Gate the browser and onboarding reveal on this document's first session. */
 export function waitForSession(): Promise<void> {
   if (!firstSession) return Promise.reject(new Error("tab listeners not installed"));
   return (confirming ??= confirmSession(firstSession));
