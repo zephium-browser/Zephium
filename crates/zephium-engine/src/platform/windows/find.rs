@@ -40,8 +40,6 @@ impl Drop for FindSession {
     }
 }
 
-/// WebView2 reports one-based positions. Count and index events arrive
-/// separately, so a stale index can briefly fall outside the current count.
 fn active_position(active: i32, matches: u32) -> Option<u32> {
     u32::try_from(active)
         .ok()
