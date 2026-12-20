@@ -122,6 +122,13 @@ const player = () => ({
   const lower = page(JSON.stringify(player()));
   lower.zephiumJsonPruneFetchResponse('adSlots', '', 'propsToMatch', 'method:POST');
   assert.equal((await (await lower.fetch('/x', { method: 'post' })).json()).adSlots, undefined);
+  const post = new Request('https://example.test/x', { method: 'POST' });
+  assert.equal((await (await lower.fetch(post, { method: undefined })).json()).adSlots, undefined);
+  assert.ok((await (await lower.fetch(post, { method: 'get' })).json()).adSlots);
+  const inherited = Object.create({ method: 'post' });
+  assert.equal((await (await lower.fetch('/x', inherited)).json()).adSlots, undefined);
+  lower.Request = class extends Request {};
+  assert.equal((await (await lower.fetch(post)).json()).adSlots, undefined);
 }
 
 // json-prune-xhr-response: text and json response types.

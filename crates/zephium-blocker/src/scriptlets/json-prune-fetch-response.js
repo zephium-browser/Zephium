@@ -10,13 +10,25 @@ function zephiumJsonPruneFetchResponse(removeList = '', requireList = '', ...opt
         const upper = text.toUpperCase();
         return ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT'].includes(upper) ? upper : text;
     };
+    const toString = Object.prototype.toString;
     const details = (resource, init) => {
-        const request = typeof Request === 'function' && resource instanceof Request ? resource : null;
-        const found = { url: request !== null ? request.url : String(resource), method: 'GET' };
-        const source = Object.assign({}, request !== null ? { method: request.method, mode: request.mode, credentials: request.credentials } : {}, init);
-        for (const [name, value] of Object.entries(source)) {
+        const request = Reflect.apply(toString, resource, []) === '[object Request]' ? resource : null;
+        const verb = init?.method;
+        const found = {
+            url: request !== null ? request.url : String(resource),
+            method: verb === undefined ? request?.method ?? 'GET' : method(String(verb)),
+        };
+        if (request !== null) {
+            found.mode = request.mode;
+            found.credentials = request.credentials;
+        }
+        for (const name of Object.keys(init ?? {})) {
+            if (name === 'method' || name === 'url') {
+                continue;
+            }
+            const value = init[name];
             if (typeof value === 'string') {
-                found[name] = name === 'method' ? method(value) : value;
+                found[name] = value;
             }
         }
         return found;
