@@ -237,8 +237,6 @@
     void control;
     const before = untrack(() => trigger);
     if (!before || document.activeElement !== before) return;
-    // Chromium blurs the outgoing button before Svelte binds its replacement.
-    // Keep an empty Work composer engaged through that handoff.
     const field = before.closest(".surface")?.querySelector("textarea");
     field?.focus({ preventScroll: true });
     void tick().then(() => {
