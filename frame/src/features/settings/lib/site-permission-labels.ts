@@ -2,7 +2,6 @@ import * as m from "$shared/i18n/messages";
 import type { SitePermissionKindView } from "$shared/ipc/bindings";
 import { IS_WINDOWS } from "$shared/platform";
 
-// The catalog is searchable before the current profile's saved decisions arrive.
 const shared = {
   camera: m.pref_privacy_camera,
   microphone: m.pref_privacy_microphone,

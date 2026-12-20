@@ -55,7 +55,6 @@
           { value: "block", label: m.permission_block() },
         ];
 
-  // A queued read can finish after the view owning activeProfile has gone.
   const current = (profile: string, scope: number) =>
     scope === generation && profile === activeProfile;
 
