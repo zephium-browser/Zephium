@@ -901,8 +901,12 @@ export class NoteSession {
   /** What each `[[target]]` currently points at; cached until notes appear
    *  or disappear. */
   async resolveTargets(targets: string[]): Promise<Record<string, NoteSummary | null>> {
-    const unique = new Map(targets.map((target) => [linkKey(target), target]));
-    const missing = [...unique].filter(([key]) => !this.#targets.has(key)).map(([, raw]) => raw);
+    const unique = new SvelteMap<string, string>();
+    for (const target of targets) {
+      const key = linkKey(target);
+      if (!this.#targets.has(key)) unique.set(key, target);
+    }
+    const missing = [...unique.values()];
     for (let at = 0; at < missing.length; at += 128) {
       const result = await this.#call({ kind: "resolve", targets: missing.slice(at, at + 128) });
       if (result.kind !== "targets") break;
