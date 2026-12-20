@@ -109,6 +109,11 @@ class Watch:
             self.looks += 1
 
     def end(self):
+        # A busy computer looks slowly. The proxies are still off, and a
+        # connection no one answers stays listed, so go on until enough looks.
+        late = time.monotonic() + 15
+        while self.looks <= 20 and time.monotonic() < late:
+            time.sleep(0.05)
         self.over.set()
         self.thread.join(6)
         return f"{int(self.works)} {self.looks} {self.seen}"
