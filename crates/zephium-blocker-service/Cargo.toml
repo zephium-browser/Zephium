@@ -8,6 +8,7 @@ license.workspace = true
 default = []
 official-https = ["zephium-blocker-update/official-https"]
 tuf = ["zephium-blocker-update/tuf"]
+test-official-store = ["zephium-blocker-update/test-official-store"]
 
 [dependencies]
 flate2 = "=1.1.9"
