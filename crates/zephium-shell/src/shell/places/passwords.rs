@@ -106,10 +106,8 @@ impl Shell {
 
     pub(super) fn password_rows(&mut self, cx: &mut Context<Self>) -> Vec<Row> {
         if !FORMS {
-            let row = SettingRow::new("passwords-windows", "Passwords").about(
-                "The part of Windows that draws pages offers to save passwords and fills them \
-                 in. Zephium can’t list them here yet.",
-            );
+            let row = SettingRow::new("passwords-windows", "Passwords")
+                .about("Windows offers to save passwords and fills them in for you.");
             return vec![("passwords saved sign in".into(), row.into_any_element())];
         }
         let offers = self.is_on(P::KeepPasswords, true);

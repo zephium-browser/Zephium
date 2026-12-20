@@ -6,6 +6,7 @@ pub use owner::{Fate, RunAsk, RunView, RunsView};
 mod browser;
 mod pages;
 pub(super) use browser::Reader;
+pub use pages::public_page;
 mod model;
 #[cfg(debug_assertions)]
 pub mod replay;

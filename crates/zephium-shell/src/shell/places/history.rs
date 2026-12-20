@@ -48,7 +48,9 @@ pub(super) struct Lines {
 pub(super) enum Clear {
     Hour,
     Today,
+    Day,
     Week,
+    FourWeeks,
     All,
 }
 
@@ -222,6 +224,8 @@ impl Shell {
                 crate::pages::workflows::Clock::day_start().unwrap_or_else(|| now() - 86_400),
                 "Cleared today",
             ),
+            Clear::Day => (now() - 86_400, "Cleared the last 24 hours"),
+            Clear::FourWeeks => (now() - 28 * 86_400, "Cleared the last 4 weeks"),
             Clear::Week => (now() - 7 * 86_400, "Cleared the last 7 days"),
             Clear::All => {
                 self.everyday.sure = true;
@@ -244,7 +248,9 @@ impl Shell {
             .group(vec![
                 item("clear-hour", "The last hour", Clear::Hour),
                 item("clear-today", "Today", Clear::Today),
+                item("clear-day", "The last 24 hours", Clear::Day),
                 item("clear-week", "The last 7 days", Clear::Week),
+                item("clear-month", "The last 4 weeks", Clear::FourWeeks),
             ])
             .group(vec![item("clear-all", "All history…", Clear::All).danger()]);
         Opens::new(

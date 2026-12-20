@@ -13,6 +13,7 @@ pub mod dress;
 pub mod material;
 pub mod movement;
 pub mod parts;
+pub mod recipe;
 pub mod sign;
 pub mod tokens;
 pub mod typeface;

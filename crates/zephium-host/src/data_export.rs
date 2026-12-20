@@ -1,5 +1,4 @@
-//! Taking bookmarks or history out of the browser as a file. The shell reads
-//! the focused profile and formats the file; this asks where to put it.
+//! Export bookmarks or history for the window that opened the file picker.
 
 use serde::{Deserialize, Serialize};
 use zephium_core::export::{ExportKind, ExportRefusal};
@@ -89,6 +88,119 @@ pub(crate) fn write_export(
     file.as_file().sync_all()?;
     file.persist(path).map_err(|error| error.error)?;
     Ok(())
+}
+
+/// Captured from the requesting window, never from whichever profile is
+/// active when the picker closes.
+pub struct Source {
+    pub(crate) store: std::sync::Weak<zephium_store::SqliteStore>,
+    pub(crate) profile: zephium_core::ids::ProfileId,
+    pub(crate) window: zephium_core::ids::WindowId,
+    pub(crate) windows: tokio::sync::watch::Receiver<
+        Vec<(zephium_core::ids::WindowId, zephium_core::product::Scope)>,
+    >,
+}
+
+impl Source {
+    fn current(&self) -> bool {
+        self.windows
+            .borrow()
+            .iter()
+            .any(|(id, scope)| *id == self.window && scope.profile == self.profile)
+    }
+
+    pub async fn save(self, kind: ExportKindView, path: std::path::PathBuf) -> ExportOutcomeView {
+        use zephium_core::{
+            bookmarks::{BookmarkReply, BookmarkRequest},
+            export::bookmarks_html,
+            ports::store::Store,
+        };
+        if !self.current() {
+            return ExportOutcomeView::Failed;
+        }
+        if kind == ExportKindView::Bookmarks {
+            let store = self.store.clone();
+            let id = self.profile;
+            return export_browser_data(
+                || self.current(),
+                kind,
+                path,
+                async move |_| {
+                    tokio::task::spawn_blocking(move || {
+                        let store = store.upgrade().ok_or(ExportRefusal::Unavailable)?;
+                        match store.bookmarks(id, BookmarkRequest::All) {
+                            BookmarkReply::Nodes(nodes) => Ok(bookmarks_html(&nodes)),
+                            _ => Err(ExportRefusal::Unavailable),
+                        }
+                    })
+                    .await
+                    .map_err(|_| ExportRefusal::Unavailable)?
+                },
+            )
+            .await;
+        }
+        let Ok(permit) = ADMISSION.try_acquire() else {
+            return ExportOutcomeView::Failed;
+        };
+        let reader = History {
+            source: self,
+            deadline: std::time::Instant::now() + READ_DEADLINE,
+            bytes: std::io::Cursor::new(zephium_core::export::HISTORY_CSV_HEADER.to_owned()),
+            before: None,
+            count: 0,
+        };
+        match tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            write_export(&path, reader)
+        })
+        .await
+        {
+            Ok(Ok(())) => ExportOutcomeView::Saved,
+            _ => ExportOutcomeView::Failed,
+        }
+    }
+}
+
+/// Keep only the current page of the CSV in memory. An interrupted read
+/// leaves the original destination intact.
+struct History {
+    source: Source,
+    bytes: std::io::Cursor<String>,
+    deadline: std::time::Instant,
+    before: Option<i64>,
+    count: usize,
+}
+impl std::io::Read for History {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use zephium_core::{
+            export::{push_history_rows, MAX_EXPORT_VISITS},
+            ports::store::Store,
+        };
+        let stopped = || std::io::Error::other("History export stopped");
+        if !self.source.current() || std::time::Instant::now() >= self.deadline {
+            return Err(stopped());
+        }
+        let n = self.bytes.read(buf)?;
+        if n > 0 || buf.is_empty() {
+            return Ok(n);
+        }
+        let store = self.source.store.upgrade().ok_or_else(stopped)?;
+        let visits = store
+            .history_page_checked(self.source.profile, "", None, self.before, 128)
+            .map_err(|_| stopped())?;
+        let Some(last) = visits.last() else {
+            return Ok(0);
+        };
+        self.count += visits.len();
+        if self.count > MAX_EXPORT_VISITS || self.before.is_some_and(|id| last.id >= id) {
+            return Err(stopped());
+        }
+        self.before = Some(last.id);
+        self.bytes.set_position(0);
+        self.bytes.get_mut().clear();
+        push_history_rows(&visits, self.bytes.get_mut());
+        self.bytes.read(buf)
+    }
 }
 
 #[cfg(test)]

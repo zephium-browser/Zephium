@@ -92,6 +92,7 @@ impl Shell {
     /// Asks the owners for what settings shows, when it opens.
     pub(super) fn read_settings(&mut self, cx: &mut Context<Self>) {
         self.everyday.settings.owned.all_sites = false;
+        self.locate_notices(cx);
         self.download_setting(DownloadCall::Preferences, cx);
         self.browse(Ask::Site(SiteAsk::List), cx);
         // A library that can't be read says so where extensions are shown.
@@ -256,8 +257,11 @@ impl Shell {
         } else {
             "What you decided when a site asked. Take one away, and the site asks again."
         });
-        let words = "what sites may do permissions camera microphone location notifications pop-up"
-            .to_owned();
+        let mut words = "what sites may do permissions camera microphone location notifications pop-up clipboard sensors downloads music fonts".to_owned();
+        for site in sites.keys() {
+            words.push(' ');
+            words.push_str(site);
+        }
         if sites.is_empty() {
             return Some((words, row.into_any_element()));
         }

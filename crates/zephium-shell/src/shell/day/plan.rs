@@ -60,9 +60,14 @@ fn title() -> f32 {
     f(text::heading().line + space::s4() + text::body().line)
 }
 
-/// How high a tile with the result of some work is.
+pub(super) const RESULT_LINES: usize = 3;
+
+/// Match the tile's two gaps and padding, even when both type and spacing grow.
 pub(super) fn result() -> f32 {
-    f(size::table_row()) * 2. + f(frame() * 2. + space::s16())
+    f((frame() + space::s8() + space::s2()) * 2.
+        + text::label().line
+        + text::small().line * RESULT_LINES as f32
+        + text::caption().line)
 }
 
 /// How high a first example is, `wide` across.

@@ -482,6 +482,61 @@ where
     }
 }
 
+thread_local! {
+    static RECIPE: Cell<crate::recipe::Recipe> = const { Cell::new(crate::recipe::ORIGINAL) };
+}
+
+pub(crate) fn set_recipe(value: crate::recipe::Recipe) {
+    RECIPE.set(value);
+}
+pub(crate) fn recipe() -> crate::recipe::Recipe {
+    RECIPE.get()
+}
+
+macro_rules! adjusted {
+    (text, family, $value:expr) => {
+        $value
+    };
+    (text, $name:ident, $value:expr) => {{
+        use crate::recipe::Type;
+        let mut step = $value;
+        let delta = match recipe().text {
+            Type::Small => -1.,
+            Type::Regular => 0.,
+            Type::Large => 2.,
+        };
+        step.size = (step.size + px(delta)).max(px(10.));
+        step.line += px(delta);
+        step
+    }};
+    (radius, $name:ident, $value:expr) => {{
+        use crate::recipe::Corners;
+        $value
+            * match recipe().corners {
+                Corners::Small => 0.65,
+                Corners::Medium => 1.,
+                Corners::Round => 1.35,
+            }
+    }};
+    (space, $name:ident, $value:expr) => {{
+        use crate::recipe::Density;
+        let base = $value;
+        if base < px(8.) {
+            base
+        } else {
+            (base
+                * match recipe().density {
+                    Density::Compact => 0.8,
+                    Density::Regular => 1.,
+                    Density::Spacious => 1.2,
+                })
+            .round()
+        }
+    }};
+    ($module:ident, $name:ident, $value:expr) => {
+        $value
+    };
+}
 /// Sets of numbers: `size::row()` is what `row` says under `[size]`.
 macro_rules! numbers {
     ($($module:ident: $Set:ident { $($name:ident: $Type:ty,)* } $(+ { $($more:item)* })?)*) => {$(
@@ -490,7 +545,7 @@ macro_rules! numbers {
         struct $Set { $($name: Checked<$Type>,)* }
         pub mod $module {
             use super::*;
-            $(pub fn $name() -> $Type { now().$module.$name.0 })*
+            $(pub fn $name() -> $Type { adjusted!($module,$name,now().$module.$name.0) })*
             $($($more)*)?
         }
     )*};
@@ -603,6 +658,7 @@ numbers! {
         icon: f32,
     }
     motion: Motions {
+        switch: Duration,
         lead: Duration,
         trail: Duration,
         open: Duration,
@@ -714,4 +770,24 @@ impl File {
         NOW.set(Some(file));
         file
     }
+}
+
+pub(crate) fn accent_colour(
+    accent: crate::recipe::Accent,
+    custom: Option<[u8; 3]>,
+    dark: bool,
+) -> Hsla {
+    if let Some([r, g, b]) = custom {
+        return gpui::rgb(u32::from_be_bytes([0, r, g, b])).into();
+    }
+    use crate::recipe::Accent;
+    let (h, s) = match accent {
+        Accent::Blue => (0.585, 0.81),
+        Accent::Moss => (0.39, 0.45),
+        Accent::Rust => (0.042, 0.64),
+        Accent::Ocean => (0.51, 0.58),
+        Accent::Honey => (0.106, 0.72),
+        Accent::Graphite => (0., 0.),
+    };
+    gpui::hsla(h, s, if dark { 0.65 } else { 0.38 }, 1.)
 }

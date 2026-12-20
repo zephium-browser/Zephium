@@ -329,15 +329,21 @@ impl Search {
         self.settings.borrow().value.search_engine()
     }
 
-    /// A direct page. The field uses this before offering a web search.
-    pub fn shortcut(&self, words: &str) -> Option<Suggestion> {
+    /// The page a search shortcut names, opened without a search.
+    pub fn shortcut(&self, words: &str) -> Option<url::Url> {
         if !words.contains([' ', '!']) {
             return None;
         }
-        Suggestion::shortcut(&self.settings.borrow().value.shortcuts(), words)
+        match Suggestion::shortcut(&self.settings.borrow().value.shortcuts(), words)?.action {
+            zephium_search::Action::Address(url) => Some(url),
+            _ => None,
+        }
     }
 
     pub fn field_target(&self, words: &str) -> Option<url::Url> {
+        if let Some(url) = self.shortcut(words) {
+            return Some(url);
+        }
         use zephium_core::preferences::{Preference, PreferenceValue};
         let PreferenceValue::Text(template) =
             self.settings.borrow().value.value(Preference::CustomSearch)

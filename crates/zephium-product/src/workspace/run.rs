@@ -1110,6 +1110,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 let kind = match c.kind {
                     CardKind::Page(_) => "page",
                     CardKind::Note(_) => "note",
+                    CardKind::Task(_) => "task",
                     CardKind::Image(_) => "image",
                     CardKind::File(_) => "file",
                     CardKind::Search(_) => "search",

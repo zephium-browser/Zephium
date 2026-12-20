@@ -30,11 +30,11 @@ impl Settings {
         for spec in SETTINGS {
             let key = spec.key;
             match key {
-                Appearance | Accent | Material | Motion | Language | Density | Contrast | Theme
-                | CustomTheme | ThemeContrast | Tint | Font | FontSize | CodeFont | Sidebar
-                | Width | Engine | Map | Shortcuts | CustomSearch | Zoom | Position | External
-                | Close | CloseButton | SwitchOpen | Proxy | ProxyAddress | Protection | Sleep
-                | After | Memory | Exceptions | Blocked => {
+                Appearance | Accent | Material | Motion | Styles | Language | Density
+                | Contrast | Theme | CustomTheme | ThemeContrast | Tint | Font | FontSize
+                | CodeFont | Sidebar | Width | Engine | Map | Shortcuts | CustomSearch | Zoom
+                | Position | External | Close | CloseButton | SwitchOpen | Proxy | ProxyAddress
+                | Protection | Sleep | After | Memory | Exceptions | Blocked => {
                     if let Some(value) = self.values.get(&key) {
                         values.insert(key, value.clone());
                     }
@@ -126,6 +126,13 @@ impl Settings {
         }
     }
 }
+pub fn search_shortcuts(
+    entries: &[zephium_core::search::SearchShortcut],
+) -> Option<PreferenceValue> {
+    let encoded = serde_json::to_string(entries).ok()?;
+    Preference::Shortcuts.decode(&encoded)
+}
+
 #[derive(Clone)]
 pub enum SettingChange {
     Refresh,
@@ -314,6 +321,7 @@ pub(crate) fn load_scoped(
 #[tokio::test]
 async fn shortcut_collision_preserves_the_original_binding_and_settings_reopen() {
     let store = Arc::new(SqliteStore::in_memory().unwrap());
+    assert!(store.set_app_setting("ui.text-size".into(), "large".into()));
     let open = || load(store.clone(), Arc::default()).unwrap().0;
     let settings = open();
     let initial = settings.latest();
@@ -359,5 +367,25 @@ async fn shortcut_collision_preserves_the_original_binding_and_settings_reopen()
             expected.accelerator
         );
     }
+    assert!(matches!(
+        value.value.value(Preference::FontSize),
+        PreferenceValue::Number(15)
+    ));
+    assert!(reopened
+        .ask(SettingChange::Set(
+            Preference::Zoom,
+            Preference::Zoom.spec().default_value()
+        ))
+        .unwrap()
+        .await
+        .unwrap()
+        .is_ok());
     assert!(reopened.drain().await);
+    let restored = open();
+    assert_eq!(restored.latest().value.zoom(), 100);
+    assert!(matches!(
+        restored.latest().value.value(Preference::FontSize),
+        PreferenceValue::Number(15)
+    ));
+    assert!(restored.drain().await);
 }

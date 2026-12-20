@@ -212,6 +212,8 @@ impl Queue {
         Arc::new(Frame {
             window: self.id,
             settings: feeds.settings.borrow().clone(),
+            levels: feeds.levels.borrow().clone(),
+            lists: feeds.lists.borrow().clone(),
             sites: feeds.sites.borrow().clone(),
             extensions: feeds.extensions.borrow().clone(),
             downloads: feeds.downloads.borrow().clone(),

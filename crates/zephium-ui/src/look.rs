@@ -98,7 +98,7 @@ pub struct Palette {
 
 impl Palette {
     /// The same roles in the colours of the look file.
-    fn of(look: &tokens::Look) -> Self {
+    pub(crate) fn of(look: &tokens::Look) -> Self {
         let tokens::Look {
             tone,
             ink,
@@ -296,6 +296,7 @@ pub enum Elevation {
 /// What the platform says about the person's settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Platform {
+    pub high_contrast: bool,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
 }

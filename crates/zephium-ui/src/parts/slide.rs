@@ -11,7 +11,7 @@ use gpui::{
     Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Toggled, Window,
 };
 
-use super::{held, Changed, Handler, Held, Pointer, Touch, Warm};
+use super::{held, Changed, Held, Touch, Warm};
 use crate::material::{focus_ring, mix, Edge, Outline, Reach, Relief};
 use crate::movement::Slab;
 use crate::tokens::{line, motion, opacity, size, ActiveLook, Depth, Look};
@@ -111,16 +111,58 @@ impl Switch {
     }
 }
 
+#[derive(Default)]
+struct Thumb {
+    grab: Option<Pixels>,
+    drag: Option<f32>,
+    part: f32,
+    start: Option<(std::time::Instant, f32, bool)>,
+}
+
+impl Thumb {
+    fn position(&mut self, on: bool, reduce: bool, window: &mut Window, cx: &App) -> f32 {
+        if let Some(part) = self.drag {
+            self.start = None;
+            self.part = part;
+            return part;
+        }
+        let target = f32::from(on);
+        if reduce || self.part == target {
+            self.start = None;
+            self.part = target;
+            return target;
+        }
+        let now = cx.background_executor().now();
+        if self.start.is_none_or(|(_, _, to)| to != on) {
+            self.start = Some((now, self.part, on));
+        }
+        if let Some((start, from, _)) = self.start {
+            let t =
+                (now.duration_since(start).as_secs_f32() / motion::switch().as_secs_f32()).min(1.);
+            self.part = target + (from - target) * (1. - t).powi(3);
+            if t < 1. {
+                window.request_animation_frame();
+            } else {
+                self.start = None;
+            }
+        }
+        self.part
+    }
+}
+
 impl RenderOnce for Switch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let touch = Touch::new(&self.id, self.held, window, cx);
-        let pointer = touch.pointer(cx);
-        let slab = window.use_keyed_state((self.id.clone(), "slab"), cx, |_, _| None);
+        let warm = touch.warm(window, cx);
         let on = self.on;
-        let press = self
-            .change
-            .map(|change| -> Handler { Rc::new(move |window, cx| change(!on, window, cx)) });
+        let thumb = window.use_keyed_state((self.id.clone(), "thumb"), cx, move |_, _| Thumb {
+            part: f32::from(on),
+            ..Default::default()
+        });
+        let state = thumb.clone();
+        let change = self.change.filter(|_| !self.held.disabled);
+        let active = change.is_some();
         let inset = size::groove_inset();
         let width = size::switch_slab();
         let run = size::switch_w() - inset * 2. - width;
@@ -144,27 +186,56 @@ impl RenderOnce for Switch {
                         canvas(
                             |_, _, _| (),
                             move |bounds, _, window, cx| {
-                                // Pushed, the slab stretches into its way.
-                                let squeeze = if pointer == Pointer::Down {
+                                let part = state.update(cx, |v, cx| {
+                                    v.position(on, look.reduce_motion, window, cx)
+                                });
+                                if active && state.read(cx).grab.is_some() {
+                                    let state = state.clone();
+                                    window.on_mouse_event(
+                                        move |e: &MouseMoveEvent, phase, _, cx| {
+                                            if phase != gpui::DispatchPhase::Capture {
+                                                return;
+                                            }
+                                            state.update(cx, |v, cx| {
+                                                let Some(start) = v.grab else { return };
+                                                if e.pressed_button != Some(MouseButton::Left) {
+                                                    v.grab = None;
+                                                    v.drag = None;
+                                                    cx.notify();
+                                                    return;
+                                                }
+                                                let dx = e.position.x - start;
+                                                if v.drag.is_some() || dx.abs() > inset {
+                                                    v.drag = Some(
+                                                        (f32::from(on) + dx / run).clamp(0., 1.),
+                                                    );
+                                                    cx.notify();
+                                                }
+                                            });
+                                        },
+                                    );
+                                }
+                                let squeeze = if warm.down {
                                     size::switch_stretch()
                                 } else {
                                     px(0.)
                                 };
-                                let left = if on { inset + run - squeeze } else { inset };
-                                let at = slide(&slab, left, width + squeeze, window, cx);
-                                let part = f32::from(at.left() - inset) / f32::from(run);
-                                let part = part.clamp(0., 1.);
-                                window
-                                    .paint_quad(fill(bounds, look.fill.groove).corner_radii(round));
+                                let at = Slab::at(inset + (run - squeeze) * part, width + squeeze);
+                                let groove =
+                                    warm.tone(look.fill.groove, look.fill.hover, look.fill.pressed);
+                                window.paint_quad(fill(bounds, groove).corner_radii(round));
+                                Outline::rounded(bounds, round)
+                                    .paint(&look.edge(Relief::Sunken, Reach::Control), window);
                                 // The ink runs to the far side of the slab and
                                 // shares its corners.
-                                let ink = (part * motion::ink_comes()).min(1.);
+                                let ink = part;
                                 let filled = Bounds::new(
                                     bounds.origin,
                                     area(at.left() + at.width() + inset, bounds.size.height),
                                 );
                                 window.paint_quad(
-                                    fill(filled, look.ink.primary.opacity(ink)).corner_radii(round),
+                                    fill(filled, look.accent.solid.opacity(ink))
+                                        .corner_radii(round),
                                 );
                                 let piece = Bounds::new(
                                     bounds.origin + point(at.left(), inset),
@@ -176,8 +247,9 @@ impl RenderOnce for Switch {
                                 paint_shadow(bounds, piece, ends, &look, window);
                                 window.paint_quad(fill(piece, tone).corner_radii(end));
                                 // A piece in the ink needs no light to stand out.
-                                let edge =
-                                    look.edge(Relief::Raised, Reach::Control).gain(1. - part);
+                                let edge = look
+                                    .edge(Relief::Raised, Reach::Control)
+                                    .gain(1. + warm.heat * 0.3);
                                 Outline::rounded(piece, end).paint(&edge.turned(at.lean()), window);
                             },
                         )
@@ -187,7 +259,41 @@ impl RenderOnce for Switch {
                         el.child(focus_ring(round, &look))
                     }),
             );
-        touch.wire(el, press)
+        let el = touch.wire(el, None);
+        let Some(change) = change else { return el };
+        let release = |outside: bool| {
+            let thumb = thumb.clone();
+            let change = change.clone();
+            move |_: &gpui::MouseUpEvent, w: &mut Window, cx: &mut App| {
+                let next = thumb.update(cx, |v, cx| {
+                    v.grab.take()?;
+                    cx.notify();
+                    v.drag
+                        .take()
+                        .map(|p| p >= 0.5)
+                        .or_else(|| (!outside).then_some(!on))
+                });
+                if let Some(next) = next.filter(|n| *n != on) {
+                    change(next, w, cx);
+                }
+            }
+        };
+        el.on_mouse_up(MouseButton::Left, release(false))
+            .on_mouse_up_out(MouseButton::Left, release(true))
+            .on_mouse_down(MouseButton::Left, move |e, _, cx| {
+                thumb.update(cx, |v, cx| {
+                    v.grab = Some(e.position.x);
+                    v.drag = None;
+                    cx.notify();
+                });
+            })
+            .on_click(move |e, w, cx| {
+                // A pointer release has already resolved its drag above.
+                if !matches!(e, gpui::ClickEvent::Mouse(_)) {
+                    cx.stop_propagation();
+                    change(!on, w, cx);
+                }
+            })
     }
 }
 
@@ -202,6 +308,7 @@ pub struct Slider {
     value: f32,
     width: Pixels,
     scale: f32,
+    intervals: Option<usize>,
     held: Held,
     change: Option<Changed<f32>>,
 }
@@ -216,9 +323,15 @@ impl Slider {
             value: value.clamp(0., 1.),
             width: size::slider(),
             scale: 1.,
+            intervals: None,
             held: Held::default(),
             change: None,
         }
+    }
+    /// Snap the pointer and arrow keys to the same visible stops.
+    pub fn stops(mut self, count: usize) -> Self {
+        self.intervals = Some(count.clamp(2, 64) - 1);
+        self
     }
     pub fn width(mut self, width: Pixels) -> Self {
         self.width = width;
@@ -241,19 +354,28 @@ impl RenderOnce for Slider {
         let touch = Touch::new(&self.id, self.held, window, cx);
         let warm = touch.warm(window, cx);
         let focus = touch.shows_focus(window);
-        let (value, width) = (self.value, self.width);
+        let intervals = self.intervals;
+        let snap = move |x: f32| intervals.map_or(x, |n| (x * n as f32).round() / n as f32);
+        let step = intervals.map_or(STEP, |n| 1. / n as f32);
+        let (value, width) = (snap(self.value), self.width);
         let grown = self.scale;
         let slab = area(size::slider_slab_w(), size::slider_slab_h()).map(|s| s * grown);
         let channel_h = size::channel() * grown;
         let corner = slab.height / 2.;
         let place = Rc::new(Cell::new(Bounds::<Pixels>::default()));
         let seen = place.clone();
-        let pick = move |x: Pixels| {
-            let b = seen.get();
+        let grab = window.use_keyed_state((self.id.clone(), "slide-drag"), cx, |_, _| {
+            None::<Bounds<Pixels>>
+        });
+        let pick = move |b: Bounds<Pixels>, x: Pixels| {
             let run = f32::from(b.size.width - slab.width).max(1.);
-            (f32::from(x - b.left() - slab.width / 2.) / run).clamp(0., 1.)
+            snap((f32::from(x - b.left() - slab.width / 2.) / run).clamp(0., 1.))
         };
         let change = self.change.filter(|_| !self.held.disabled);
+        // Keep the original track while changing spacing moves the layout.
+        // A drag that began over a different control must never edit this one.
+        let tracking = grab.clone();
+        let drag = change.clone();
         let el = div()
             .id(self.id)
             .role(Role::Slider)
@@ -269,7 +391,21 @@ impl RenderOnce for Slider {
             .child(
                 canvas(
                     move |bounds, _, _| place.set(bounds),
-                    move |bounds, _, window, _| {
+                    move |bounds, _, window, cx| {
+                        if let Some(drag) = drag
+                            && tracking.read(cx).is_some()
+                        {
+                            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                                if phase != gpui::DispatchPhase::Capture {
+                                    return;
+                                }
+                                if e.pressed_button != Some(MouseButton::Left) {
+                                    tracking.update(cx, |v, _| *v = None);
+                                } else if let Some(track) = *tracking.read(cx) {
+                                    drag(pick(track, e.position.x), window, cx);
+                                }
+                            });
+                        }
                         let y = bounds.center().y;
                         let channel = Bounds::new(
                             point(bounds.left(), y - channel_h / 2.),
@@ -283,6 +419,25 @@ impl RenderOnce for Slider {
                             area(x - bounds.left() + corner, channel_h),
                         );
                         window.paint_quad(fill(amount, look.ink.primary).corner_radii(round));
+                        if let Some(n) = intervals {
+                            let dot = channel_h * 0.6;
+                            for i in 0..=n {
+                                let stop = i as f32 / n as f32;
+                                let center = bounds.left()
+                                    + slab.width / 2.
+                                    + (bounds.size.width - slab.width) * stop;
+                                let mark = Bounds::new(
+                                    point(center - dot / 2., y - dot / 2.),
+                                    area(dot, dot),
+                                );
+                                let ink = if stop < value {
+                                    look.tone.well
+                                } else {
+                                    look.ink.secondary
+                                };
+                                window.paint_quad(fill(mark, ink).corner_radii(dot / 2.));
+                            }
+                        }
                         let piece = Bounds::new(point(x, y - slab.height / 2.), slab);
                         paint_slab(
                             &Piece {
@@ -313,24 +468,31 @@ impl RenderOnce for Slider {
         let Some(change) = change else {
             return el;
         };
-        let (drag, keys) = (change.clone(), change.clone());
-        let pick_drag = pick.clone();
-        el.on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
-            change(pick(e.position.x), window, cx)
-        })
-        .on_mouse_move(move |e: &MouseMoveEvent, window, cx| {
-            if e.dragging() {
-                drag(pick_drag(e.position.x), window, cx)
+        let keys = change.clone();
+        let release = {
+            let grab = grab.clone();
+            move |_: &gpui::MouseUpEvent, _: &mut Window, cx: &mut App| {
+                grab.update(cx, |value, _| *value = None);
             }
-        })
-        .on_key_down(move |e, window, cx| {
-            let by = match e.keystroke.key.as_str() {
-                "left" | "down" => -STEP,
-                "right" | "up" => STEP,
-                _ => return,
-            };
-            cx.stop_propagation();
-            keys((value + by).clamp(0., 1.), window, cx);
-        })
+        };
+        el.on_mouse_up(MouseButton::Left, release.clone())
+            .on_mouse_up_out(MouseButton::Left, release)
+            .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
+                grab.update(cx, |value, cx| {
+                    *value = Some(seen.get());
+                    cx.notify();
+                });
+                window.refresh();
+                change(pick(seen.get(), e.position.x), window, cx)
+            })
+            .on_key_down(move |e, window, cx| {
+                let by = match e.keystroke.key.as_str() {
+                    "left" | "down" => -step,
+                    "right" | "up" => step,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                keys((value + by).clamp(0., 1.), window, cx);
+            })
     }
 }

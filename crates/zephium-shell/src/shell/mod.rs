@@ -124,6 +124,7 @@ pub mod actions {
     pub struct Home(pub HomeKey);
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub enum HomeKey {
+        Page,
         App(usize),
         LastApp,
         Space(usize),
@@ -475,6 +476,10 @@ impl Shell {
             cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                 let active = window.is_window_active();
                 zephium_ui::theme::set_caret_live(active, cx);
+                #[cfg(windows)]
+                if active {
+                    zephium_ui::theme::set_platform(crate::system::read(), cx);
+                }
                 if !active {
                     this.leave_map(cx);
                     this.field.suggestions = None;
@@ -741,6 +746,15 @@ impl Shell {
     /// it; a first one stands beside what is already there. Results added
     /// later never move the view.
     pub fn begin_search(&mut self, s: search::Search, cx: &mut Context<Self>) {
+        if self
+            .pages
+            .borrow()
+            .search()
+            .and_then(|source| source.shortcut(&s.query))
+            .is_some()
+        {
+            return;
+        }
         self.begin_map(s, None, cx);
     }
 

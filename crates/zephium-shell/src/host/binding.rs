@@ -316,12 +316,31 @@ impl Shell {
                 }
             }
         }));
-        if let Some(front) = self.store.restore.take() {
-            if let Some(id) = front {
-                self.show_page(id, window, cx);
-            }
+        let startup = if self.store.launching && !self.store.link.private {
+            self.store.state.settings.value.value(Preference::Startup)
         } else {
-            self.restore_open(window, cx);
+            Preference::Startup.spec().default_value()
+        };
+        if matches!(&startup,PreferenceValue::Text(v) if v=="pages") {
+            if let PreferenceValue::Text(words) = self
+                .store
+                .state
+                .settings
+                .value
+                .value(Preference::StartupPages)
+            {
+                for url in zephium_core::preferences::startup_pages(&words) {
+                    self.open_page(url, Origin::Field);
+                }
+            }
+        } else if matches!(&startup,PreferenceValue::Text(v) if v=="continue") {
+            if let Some(front) = self.store.restore.take() {
+                if let Some(id) = front {
+                    self.show_page(id, window, cx);
+                }
+            } else {
+                self.restore_open(window, cx);
+            }
         }
         self.restore_scroll();
         self.ask_visible();

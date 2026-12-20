@@ -315,8 +315,8 @@ badge_pad = 7
 key = 18
 # A key that is drawn.
 key_sign = 12
-switch_w = 46
-switch_slab = 27
+switch_w = 50
+switch_slab = 28
 switch_h = 24
 # How much wider its piece grows under the finger.
 switch_stretch = 4
@@ -390,6 +390,7 @@ icon = 1.2
 # needs to cover most of its way.
 [motion]
 # The side of a slab that leads.
+switch = 150
 lead = 170
 # The side that follows, so a slab stretches as it goes.
 trail = 270

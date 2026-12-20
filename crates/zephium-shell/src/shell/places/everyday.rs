@@ -98,7 +98,10 @@ impl Shell {
             self.titled = title;
         }
         let same = |f: fn(&Frame) -> *const ()| old.as_ref().is_some_and(|o| f(o) == f(view));
-        if !same(|v| std::sync::Arc::as_ptr(&v.settings).cast()) {
+        if !std::sync::Arc::ptr_eq(&self.store.state.settings, &view.settings)
+            || old.is_none()
+            || self.store.state.places.space != view.places.space
+        {
             // Another window in front may belong to another profile.
             let here = window.window_handle();
             if cx.active_window().is_none_or(|front| front == here) {
@@ -113,6 +116,9 @@ impl Shell {
         if !same(|v| std::sync::Arc::as_ptr(&v.bookmarks).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.profiles).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.bringing).cast())
+            || !same(|v| std::sync::Arc::as_ptr(&v.credentials).cast())
+            || !same(|v| std::sync::Arc::as_ptr(&v.levels).cast())
+            || !same(|v| std::sync::Arc::as_ptr(&v.lists).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.sites).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.extensions).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.downloads).cast())

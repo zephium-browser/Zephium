@@ -14,9 +14,16 @@ struct Settings {
     /// Reduced motion asked for in Zephium itself, on top of the system's.
     prefer_reduced_motion: bool,
     typeface: bool,
+    recipe: Option<crate::recipe::Recipe>,
+    transition: Option<(std::time::Instant, gpui::Hsla)>,
 }
 
 impl Global for Settings {}
+
+pub(crate) fn high_contrast(cx: &App) -> bool {
+    cx.try_global::<Settings>()
+        .is_some_and(|s| s.platform.high_contrast)
+}
 
 /// Sets the active look. Call after `gpui_component::init` and on every
 /// appearance change.
@@ -26,6 +33,11 @@ pub fn install(appearance: Appearance, cx: &mut App) {
     let mut look = Look::with(appearance, &settings.platform);
     look.reduce_motion |= settings.prefer_reduced_motion;
     look.material = material;
+    let recipe = settings.recipe.unwrap_or(crate::recipe::ORIGINAL);
+    tokens::set_recipe(recipe);
+    let mut paint = tokens::Look::new(appearance.into());
+    recipe.apply(&mut paint, settings.platform.high_contrast);
+    look.palette = crate::Palette::of(&paint);
     cx.set_global(look);
     cx.set_reduce_motion(look.reduce_motion);
     if !settings.typeface {
@@ -45,7 +57,7 @@ pub fn install(appearance: Appearance, cx: &mut App) {
     let p = look.palette;
     Theme::update(cx, |theme| {
         theme.font_family = SharedString::new_static(text::family());
-        theme.font_size = text::BODY.size;
+        theme.font_size = tokens::text::body().size;
         theme.mono_font_family = SharedString::new_static(text::mono());
         theme.radius = radius::CONTROL;
         theme.radius_lg = radius::PANEL;
@@ -112,15 +124,63 @@ pub fn install(appearance: Appearance, cx: &mut App) {
 /// The new look in the same appearance. Where the system shows no blurred
 /// desktop, or the person wants none, the window's material is whole.
 fn wear(look: Look, cx: &mut App) {
-    let new = tokens::Look {
+    let mut new = tokens::Look {
         reduce_motion: look.reduce_motion,
         ..tokens::Look::new(look.appearance.into())
     };
+    tokens::recipe().apply(
+        &mut new,
+        cx.default_global::<Settings>().platform.high_contrast,
+    );
     cx.set_global(if look.material && !look.reduce_transparency {
         new
     } else {
         new.solid()
     });
+}
+
+pub fn use_recipe(recipe: crate::recipe::Recipe, previous: gpui::Hsla, cx: &mut App) -> bool {
+    let now = cx.background_executor().now();
+    let settings = cx.default_global::<Settings>();
+    if settings.recipe == Some(recipe) {
+        return false;
+    }
+    settings.transition = settings
+        .recipe
+        .filter(|old| {
+            !settings.platform.high_contrast
+                && !settings.platform.reduce_motion
+                && !settings.prefer_reduced_motion
+                && recipe.contrast != crate::recipe::Contrast::High
+                && old.contrast != crate::recipe::Contrast::High
+        })
+        .map(|_| (now, previous));
+    settings.recipe = Some(recipe);
+    again(cx);
+    cx.refresh_windows();
+    true
+}
+
+/// One short veil over the changing well. Never retain a copy of the window.
+pub(crate) fn transition(window: &mut gpui::Window, cx: &mut App) -> Option<gpui::Hsla> {
+    let settings = cx.try_global::<Settings>()?;
+    let (start, from) = settings.transition?;
+    let t = cx
+        .background_executor()
+        .now()
+        .saturating_duration_since(start)
+        .as_secs_f32()
+        / tokens::motion::lead().as_secs_f32();
+    if t >= 1.
+        || settings.platform.high_contrast
+        || settings.platform.reduce_motion
+        || settings.prefer_reduced_motion
+    {
+        cx.default_global::<Settings>().transition = None;
+        return None;
+    }
+    window.request_animation_frame();
+    Some(from.opacity(0.32 * (1. - t).powi(2)))
 }
 
 /// Puts the look on again, after its file has changed.

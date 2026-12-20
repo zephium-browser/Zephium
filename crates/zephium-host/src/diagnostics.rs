@@ -126,7 +126,9 @@ fn diagnostics_reject_free_text_and_rotate() {
     let tmp = tempfile::tempdir().unwrap();
     let file = tmp.path().join("session.log");
     std::fs::write(&file, b"1 https://example.test/secret?token=key page text").unwrap();
+    assert!(counts(tmp.path()).is_none());
     record(tmp.path(), Event::Interrupted).unwrap();
+    assert_eq!(counts(tmp.path()), Some((0, 1, 0, 0)));
     for p in [&file, &tmp.path().join(CRASH_REPORT)] {
         assert!(valid(&std::fs::read(p).unwrap()));
     }
@@ -179,4 +181,49 @@ pub fn reveal() -> bool {
         let _ = dir;
         false
     }
+}
+
+/// A summary that can leave the computer. Even a modified log can only
+/// contribute counts, never strings, paths, times or a panic payload.
+pub fn summary(version: &'static str) -> String {
+    let mut report = format!(
+        "Zephium {version} · {} · {}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    if let Some(duration) = uptime() {
+        report.push_str(&format!("\nRunning for {} min", duration.as_secs() / 60));
+    }
+    if let Some((started, interrupted, panic, unsaved)) = log_dir().and_then(counts) {
+        report.push_str(&format!("\nRecent launches {started} · Interruptions {interrupted}\nCrashes {panic} · Unsaved exits {unsaved}"));
+    } else {
+        report.push_str("\nSession history unavailable.");
+    }
+    report
+}
+
+fn counts(dir: &Path) -> Option<(usize, usize, usize, usize)> {
+    use std::{fs, io::Read};
+    let path = dir.join("session.log");
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > LIMIT {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > LIMIT as usize || !valid(&bytes) {
+        return None;
+    }
+    let log = std::str::from_utf8(&bytes).ok()?;
+    let count = |event: &str| log.lines().filter(|line| line.ends_with(event)).count();
+    Some((
+        count("Started"),
+        count("Interrupted"),
+        count("Panic"),
+        count("Unsaved"),
+    ))
 }

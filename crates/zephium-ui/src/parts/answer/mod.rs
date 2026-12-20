@@ -93,10 +93,7 @@ pub fn words(
             weight: step.weight,
         })
         .text_color(ink)
-        .map(|el| match lines {
-            1 => el.one_line(),
-            _ => el.line_clamp(lines).text_ellipsis(),
-        })
+        .lines(lines)
         .child(words)
 }
 

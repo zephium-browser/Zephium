@@ -39,6 +39,7 @@ known! {
         "nav.back" GoBack "Back"
         "nav.forward" GoForward "Forward"
         "nav.reload" Reload "Reload"
+        "nav.home" Home(HomeKey::Page) "Go home"
         "find.show" FindWords "Find in page"
         "find.next" FindNext "Find the next one"
         "find.previous" FindPrevious "Find the one before"
@@ -272,6 +273,16 @@ impl Shell {
 /// What these places do from a key or a menu.
 pub(in crate::shell) fn wire(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stateful<Div> {
     el.on_action(cx.listener(|this, key: &Home, window, cx| match key.0 {
+        HomeKey::Page => {
+            this.show_panel(None, cx);
+            if let Some(url) = zephium_core::preferences::home_page(
+                &this.word(zephium_core::preferences::Preference::Home, ""),
+            ) {
+                this.open_page(url, crate::model::Origin::Field);
+            } else {
+                this.go_back(window, cx);
+            }
+        }
         HomeKey::LastApp => this.open_app_at(
             this.store.state.places.apps.len().saturating_sub(1),
             window,

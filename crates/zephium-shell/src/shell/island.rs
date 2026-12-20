@@ -489,7 +489,7 @@ impl Shell {
                         .rounded_full()
                         .bg(look.ink.faint),
                 )
-                .child(div().flex_1().min_w_0().line_clamp(2).child(step.clone()))
+                .child(div().flex_1().min_w_0().lines(2).child(step.clone()))
         });
         let steer = match line {
             RunLine::Starting { id, .. } | RunLine::Working { id, .. } if *id != 0 => Some(*id),
@@ -510,7 +510,7 @@ impl Shell {
                 div()
                     .step(text::label())
                     .text_color(look.ink.primary)
-                    .line_clamp(3)
+                    .lines(3)
                     .child(super::answer::short(
                         running.view.asked.lines().next().unwrap_or_default(),
                         180,
@@ -529,7 +529,7 @@ impl Shell {
                             .min_w_0()
                             .step(text::body())
                             .text_color(look.ink.primary)
-                            .line_clamp(3)
+                            .lines(3)
                             .child(detail),
                     )
                     .child(self.run_actions(line, cx)),

@@ -77,20 +77,18 @@ impl RenderOnce for SettingRow {
             .flex()
             .flex_col()
             .flex_none()
-            .gap(space::s12())
+            .gap(space::s8())
             .px(space::s12())
-            // A bare name needs less room than one with a sentence under it.
-            .py(if about.is_some() || self.lead.is_some() {
-                space::s8() + space::s2()
-            } else {
-                space::s2()
-            })
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(space::s24())
-                    .min_h(size::control_l())
+                    .min_h(if self.under.is_some() {
+                        size::control_s()
+                    } else {
+                        size::control_m()
+                    })
                     .children(self.lead.map(|lead| {
                         // Nearer to its name than the control is.
                         div().flex_none().mr(-space::s12()).child(lead)

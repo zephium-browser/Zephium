@@ -139,7 +139,7 @@ impl RenderOnce for Spoken {
                     .min_w_0()
                     .step(text::body())
                     .text_color(look.ink.primary)
-                    .line_clamp(2)
+                    .lines(2)
                     .child(self.words),
             )
     }

@@ -164,6 +164,7 @@ fn main() -> Result<()> {
         .map_err(|_| anyhow::anyhow!("workspace unavailable"))?;
         #[cfg(feature = "measure")]
         println!("MEASURE product");
+        product.launching = !interrupted;
         product.restore = first.as_ref().map(|v| v.front);
         Ok::<_, anyhow::Error>(Startup {
             saved,

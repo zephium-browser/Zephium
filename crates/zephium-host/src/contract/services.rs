@@ -10,6 +10,7 @@ type SendAsk<A> = Box<dyn Fn(A) -> Reply + Send + Sync>;
 pub(super) struct Services {
     pub feeds: Feeds,
     settings: SendAsk<SettingChange>,
+    zoom: Weak<crate::page_tools::Zoom>,
     sites: SendAsk<SiteAsk>,
     extensions: SendAsk<ExtensionAsk>,
     downloads: Weak<downloads::Library>,
@@ -25,6 +26,7 @@ impl Services {
         Self {
             feeds,
             settings: Box::new(profile.settings.weak_ask()),
+            zoom: Arc::downgrade(&profile.zoom),
             sites: Box::new(profile.controls.weak_ask()),
             extensions: Box::new(profile.extensions.weak_ask()),
             downloads: Arc::downgrade(&profile.downloads),
@@ -41,6 +43,7 @@ impl Services {
         matches!(
             ask,
             Ask::Set(_)
+                | Ask::ResetSiteZoom(_)
                 | Ask::Site(_)
                 | Ask::Extension(_)
                 | Ask::Download(_)
@@ -56,6 +59,14 @@ impl Services {
     pub fn submit(&self, ask: &Ask) -> Option<Reply> {
         Some(match ask {
             Ask::Set(change) => (self.settings)(change.clone()),
+            Ask::ResetSiteZoom(site) => {
+                self.zoom.upgrade().ok_or(owner::CLOSED).and_then(|levels| {
+                    if !levels.latest().value.iter().any(|v| v.site == *site) {
+                        return Err(owner::STALE);
+                    }
+                    levels.ask(crate::page_tools::ZoomChange::Save(site.clone(), None))
+                })
+            }
             Ask::Site(change) => (self.sites)(change.clone()),
             Ask::Extension(change) => (self.extensions)(change.clone()),
             Ask::Download(change) => self
@@ -101,6 +112,14 @@ pub(super) async fn settle(entry: Command, reply: Reply, revision: Revision) -> 
     (entry, outcome)
 }
 impl Window {
+    pub fn export_source(&self) -> Option<crate::data_export::Source> {
+        (!self.private).then(|| crate::data_export::Source {
+            store: self.export_store.clone(),
+            window: self.queue.id,
+            windows: self.queue.windows.subscribe(),
+            profile: self.issued.canvas.scope.profile,
+        })
+    }
     /// Native passkey approval requires the foreground thread and an explicit action.
     pub fn credential(
         &self,
