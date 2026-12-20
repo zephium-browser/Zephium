@@ -93,12 +93,14 @@ export class Reorder {
       Math.min(last.top - dragged.rect.top, y - this.#startY),
     );
     const centre = dragged.rect.top + dragged.rect.height / 2 + travel;
+    // A tie counts as passed only on the way down: travel stops with the row's
+    // centre on the last row's, and the first row must be reachable too.
+    const down = y > this.#startY;
     let index = 0;
     for (const [at, slot] of this.#slots.entries()) {
       if (at === this.#from) continue;
-      // A tie counts as passed: travel stops with the row's centre on the
-      // last row's, and the end of the list must still be reachable.
-      if (slot.rect.top + slot.rect.height / 2 <= centre) index += 1;
+      const middle = slot.rect.top + slot.rect.height / 2;
+      if (down ? middle <= centre : middle < centre) index += 1;
     }
     dragged.element.style.transform =
       index === this.#from ? "" : `translateY(${(index - this.#from) * this.#step}px)`;
