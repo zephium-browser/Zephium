@@ -42,6 +42,6 @@ test("Enter in the time field keeps the typed time and closes the menu", async (
   await screen.getByRole("button", { name: "Due" }).click();
   await screen.getByRole("textbox").fill("9:30");
   await userEvent.keyboard("{Enter}");
-  await expect.element(page.getByRole("grid")).not.toBeVisible();
+  await expect.element(page.getByRole("grid")).not.toBeInTheDocument();
   expect(onselect).toHaveBeenCalledWith("2026-12-10", "09:30");
 });
