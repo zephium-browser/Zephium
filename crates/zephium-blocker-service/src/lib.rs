@@ -43,6 +43,8 @@ pub use release_seed::{
     EmbeddedReleaseAsset, ReleaseCatalogSeed, ReleaseSeedAssetManifest, ReleaseSeedCompression,
     ReleaseSeedError, ReleaseSeedManifest,
 };
+#[cfg(feature = "test-official-store")]
+pub use zephium_blocker_update::stage_test_update;
 pub use zephium_blocker_update::{LicensePolicy, UpdateLimits};
 
 const NORMAL_REFRESH_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);

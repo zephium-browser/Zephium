@@ -10252,7 +10252,6 @@ dependencies = [
  "zephium-agents",
  "zephium-blocker",
  "zephium-blocker-service",
- "zephium-blocker-update",
  "zephium-control",
  "zephium-core",
  "zephium-credentials",
