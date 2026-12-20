@@ -1223,6 +1223,7 @@ impl Shell {
             return;
         }
         match card.kind {
+            CardKind::Calendar => self.open_calendar(false, window, cx),
             CardKind::Task(task) => self.open_pin(task, window, cx),
             CardKind::Note(note) if !new_note && !self.store.link.private => {
                 let view = self.area().view;

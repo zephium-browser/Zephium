@@ -1,7 +1,5 @@
 //! How the day's sheet looks.
 
-use std::sync::Arc;
-
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, px, AnyElement, Context, Corners, Div, InteractiveElement as _, IntoElement,
@@ -10,13 +8,12 @@ use gpui::{
 };
 use zephium_canvas::model::{Point, Rect};
 use zephium_ui::material::focus_ring;
-use zephium_ui::parts::card::{close_at, frame, pane, pane_corner, piece_at, Hold};
+use zephium_ui::parts::card::{frame, pane, pane_corner, Hold};
 use zephium_ui::parts::{Check, Checked, RunMark, RunState, Tone, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Look, Near, Step};
 
-use super::example::{self, Album};
-use super::gather::{Day, Done, Left, Start};
+use super::gather::{Day, Done, Left};
 use super::plan::{listed, Item, RESULTS};
 use super::DayLayer;
 use crate::shell::paint;
@@ -172,7 +169,7 @@ impl Sheet {
     }
 
     /// Finished work: its picture, its name and what came of it.
-    fn done(&self, done: &Done, high: Pixels, hold: Hold) -> Div {
+    fn done(&self, done: &Done, high: Pixels) -> Div {
         let Self { look, near, .. } = *self;
         let inside = high - frame() * 2.;
         let corner = near.of(pane_corner());
@@ -218,65 +215,21 @@ impl Sheet {
                     .children(line),
             )
             .child(self.line(foot.join(" · "), text::caption(), look.ink.tertiary));
-        let tile = piece_at(hold, near, &look)
+        div()
+            .flex()
             .size_full()
             .flex_row()
             .p(near.of(frame()))
             .children(picture)
-            .child(words);
-        close_at(tile, hold, near, &look)
+            .child(words)
     }
 
     fn left(&self, left: &Left, wide: Pixels, hold: Hold) -> Div {
         left.peek
             .tile(wide, left.about.clone(), hold, self.near, &self.look)
     }
-
-    /// An example of what Zephium does, with the words it starts from.
-    fn start(&self, start: Start, album: Option<Arc<Album>>, hold: Hold) -> Div {
-        let Self { look, near, .. } = *self;
-        let (name, words) = start.words();
-        let corner = near.of(pane_corner());
-        let picture = pane(
-            example::picture(start, album, look).size_full(),
-            corner,
-            &look,
-        )
-        .flex_1()
-        .min_h_0()
-        .rounded(corner)
-        .bg(look.tone.well);
-        let tile = piece_at(hold, near, &look)
-            .size_full()
-            .p(near.of(frame()))
-            .child(picture)
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .flex_col()
-                    .gap(near.of(space::s2()))
-                    .p(near.of(space::s8()))
-                    .child(self.line(name, text::label(), look.ink.primary))
-                    .child(self.line(words, text::small(), look.ink.tertiary)),
-            );
-        close_at(tile, hold, near, &look)
-    }
 }
-
 impl DayLayer {
-    /// Reads the pictures of the examples for a first day and lets them go
-    /// after it.
-    pub(super) fn keep_album(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !shown {
-            if let Some(album) = self.album.take() {
-                album.forget(window, cx);
-            }
-        } else if self.album.is_none() {
-            self.album = Album::read(cx).map(Arc::new);
-        }
-    }
-
     /// Something that can be chosen, in its place.
     fn choice(&self, sheet: &Sheet, at: Rect, item: Item, cx: &mut Context<Self>) -> Stateful<Div> {
         let shell = self.shell.clone();
@@ -288,7 +241,7 @@ impl DayLayer {
             Item::MoreDone => ("day-results", 0),
             Item::Done(i) => ("day-done", i),
             Item::Left(i) => ("day-left", i),
-            Item::Start(i) => ("day-start", i),
+            Item::Change(i) => ("day-change", i),
         };
         sheet
             .place(at)
@@ -382,19 +335,19 @@ impl DayLayer {
             }
             Item::Done(i) => {
                 let done = day.done.get(i)?;
-                let tile = sheet.done(done, px(at.size.y), hold);
-                (done.task.title.clone(), tile)
+                let tile = sheet.done(done, px(at.size.y));
+                (done.task.title.clone(), self.on_row(tile, item, sheet))
             }
             Item::Left(i) => {
                 let left = day.left.get(i)?;
                 let tile = sheet.left(left, px(at.size.x), hold);
                 (left.peek.name.clone(), tile)
             }
-            Item::Start(i) => {
-                let start = *day.starts.get(i)?;
+            Item::Change(i) => {
+                let need = day.changes.get(i)?;
                 (
-                    start.words().0.into(),
-                    sheet.start(start, self.album.clone(), hold),
+                    need.asks.clone(),
+                    self.on_row(sheet.need(need), item, sheet),
                 )
             }
         };
@@ -404,7 +357,7 @@ impl DayLayer {
 }
 
 impl Render for DayLayer {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = div().absolute().inset_0();
         // The shell supplies the sheet. Camera changes only reproject it.
         let _ = self.shell.read_with(cx, |_, _| ());
@@ -426,7 +379,7 @@ impl Render for DayLayer {
         if !Rect::new(at.x, at.y, on_screen.size.x, on_screen.size.y).overlaps(room) {
             return root;
         }
-        self.keep_album(!day.starts.is_empty(), window, cx);
+
         let sheet = Sheet {
             look: cx.look(),
             near: Near(camera.zoom()),
@@ -458,14 +411,12 @@ impl Render for DayLayer {
             .iter()
             .filter(|(at, _)| sees(*at))
             .map(|(at, name)| {
-                let hold = Hold::default();
-                let piece = piece_at(hold, near, &look).size_full().child(
+                sheet.place(*at).child(
                     sheet
                         .line(*name, text::label(), look.ink.secondary)
                         .pl(near.of(space::s16()))
-                        .pt(near.of(space::s12())),
-                );
-                sheet.place(*at).child(close_at(piece, hold, near, &look))
+                        .pt(near.of(space::s8())),
+                )
             });
         let heads = plan
             .heads

@@ -169,7 +169,7 @@ impl AnswerLayer {
         } else {
             title.clone()
         };
-        Some(Drawn::new(name, grid).from(sources.clone()))
+        Some(Drawn::new(name, look::Living::grid(grid)).from(sources.clone()))
     }
 }
 

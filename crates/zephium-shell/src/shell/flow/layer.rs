@@ -89,7 +89,10 @@ fn body_height(piece: &PieceView, width: f32) -> f32 {
                 + 8.
         }
         Reading::List(rows) => rows.len().min(6) as f32 * ROW + 4.,
-        Reading::Table(rows) => rows.len().min(6) as f32 * ROW + 4.,
+        Reading::Table(rows) => {
+            (rows.len().clamp(5, 6) as f32 + 1.) * f32::from(text::body().line + space::s12())
+                + f32::from(space::s8())
+        }
         Reading::Picture => {
             let aspect = piece.picture.as_ref().map_or(1.6, |p| p.aspect());
             width / aspect + 8.
@@ -294,7 +297,7 @@ fn piece_card(
         .child(
             div()
                 .flex_1()
-                .child(reading(piece, ink, width - PAD * 2., look, cx)),
+                .child(reading(piece, ink, width - PAD * 2., look, "card", cx)),
         )
         .child(
             div()
@@ -326,7 +329,6 @@ fn piece_part(
     cx: &mut Context<FlowLayer>,
 ) -> AnyElement {
     let z = ink.z;
-    let stale = matches!(piece.fresh, Fresh::Stale { .. });
     let (at, at_ink) = when(piece, look);
     div()
         .size_full()
@@ -355,11 +357,15 @@ fn piece_part(
                     1,
                     look.ink.secondary,
                 )))
-                .when(stale, |el| {
-                    el.child(words(ink, at, text::small(), 1, at_ink))
-                }),
+                .child(words(
+                    ink,
+                    format!("{} · {at}", piece.site),
+                    text::small(),
+                    1,
+                    at_ink,
+                )),
         )
-        .child(reading(piece, ink, width, look, cx))
+        .child(reading(piece, ink, width, look, "board", cx))
         .into_any_element()
 }
 
@@ -368,6 +374,7 @@ fn reading(
     ink: &Ink,
     width: f32,
     look: &Look,
+    owner: &str,
     cx: &mut Context<FlowLayer>,
 ) -> AnyElement {
     let z = ink.z;
@@ -458,22 +465,12 @@ fn reading(
                 )))
             }))
             .into_any_element(),
-        Reading::Table(rows) => div()
-            .children(rows.iter().take(6).enumerate().map(|(i, row)| {
-                line(i).children(row.iter().take(4).enumerate().map(|(c, cell)| {
-                    let (step, color) = if i == 0 {
-                        (text::small(), look.ink.tertiary)
-                    } else {
-                        (text::body(), strong)
-                    };
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .when(c > 0, |el| el.flex().justify_end())
-                        .child(words(ink, cell.clone(), step, 1, color))
-                }))
-            }))
-            .into_any_element(),
+        Reading::Table(rows) => zephium_ui::parts::answer::Living::table(
+            format!("{owner}-reading-{}", piece.id).into(),
+            rows.clone(),
+            zephium_ui::parts::answer::Scale(z.0),
+        )
+        .into_any_element(),
         Reading::Picture => match &piece.picture {
             Some(pic) => {
                 let h = width / pic.aspect();

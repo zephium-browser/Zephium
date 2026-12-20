@@ -597,6 +597,7 @@ fn page(text: &str) -> Source {
         text: text.into(),
         changed: 1,
         detail: None,
+        read_ms: None,
         dated: None,
         picture: None,
         extraction: zephium_core::work::WorkArtifactId::generate(),

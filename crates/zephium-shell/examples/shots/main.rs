@@ -74,6 +74,7 @@ enum Shot {
     /// Today for someone who has used it for a month: whole, crowded, quiet,
     /// with its first card beside it, and with the arrow keys on it.
     Day(u8),
+    Morning(u8),
     Grab(u8),
     Pieces,
     Recorder,
@@ -183,6 +184,15 @@ impl Shot {
             Shot::First(i) => format!("first-card-{i}"),
             Shot::Loading => "loading".into(),
             Shot::StartBare => "start-bare".into(),
+            Shot::Morning(i) => [
+                "morning",
+                "morning-empty",
+                "calendar-day",
+                "calendar-week",
+                "table-living",
+                "chart-living",
+            ][i as usize]
+                .into(),
             Shot::Day(k) => format!(
                 "day-{}",
                 ["whole", "crowded", "quiet", "card", "keys"][k.min(4) as usize]
@@ -303,6 +313,12 @@ const ALL: &[Shot] = &[
     Shot::First(3),
     Shot::Loading,
     Shot::StartBare,
+    Shot::Morning(0),
+    Shot::Morning(1),
+    Shot::Morning(2),
+    Shot::Morning(3),
+    Shot::Morning(4),
+    Shot::Morning(5),
     Shot::Day(0),
     Shot::Day(1),
     Shot::Day(2),
@@ -412,7 +428,10 @@ fn main() -> anyhow::Result<()> {
         .build()?;
     let _guard = runtime.enter();
     let timing = std::env::var_os("SHOTS_TIMING").is_some();
-    if matches!(only.as_deref(), Some("settings-rest" | "account")) {
+    if matches!(
+        only.as_deref(),
+        Some("settings-rest" | "account" | "morning-set")
+    ) {
         return settings(&runtime, &dir);
     }
     let drawn = if timing {
@@ -743,6 +762,9 @@ impl Seed {
         if std::env::var_os("SHOTS_TIMING").is_some() {
             return Ok(());
         }
+        if matches!(shot, Shot::Morning(1..)) {
+            return Ok(());
+        }
         let today = self.scope.workspace;
         if let Shot::Watch(name) = shot {
             return watches::pages(self, name).await;
@@ -791,7 +813,7 @@ impl Seed {
         }
         if !matches!(
             shot,
-            Shot::Start | Shot::StartBare | Shot::Day(_) | Shot::First(_)
+            Shot::Start | Shot::StartBare | Shot::Morning(_) | Shot::Day(_) | Shot::First(_)
         ) {
             let parent = self
                 .page(
@@ -1365,6 +1387,113 @@ fn render(
             }
         }
         Shot::Loading | Shot::StartBare => {}
+        Shot::Morning(0) => {
+            act(&mut cx, &|s, _, cx| {
+                s.set_travel(Duration::ZERO, cx);
+                s.set_today(task_day, cx);
+                let mut tasks = day_tasks(other, home, 0);
+                let sample: zephium_core::tasks::Date = TODAY.parse().expect("sample date");
+                for t in &mut tasks.tasks {
+                    t.due = t
+                        .due
+                        .and_then(|d| d.add_days(task_day.epoch_days() - sample.epoch_days()));
+                    if t.title == "/morning" {
+                        t.by = Some("/morning".into());
+                    }
+                    if let Some(result) = &mut t.outcome {
+                        result.picture = None;
+                    }
+                }
+                s.set_tasks(tasks, cx);
+                s.show_everything(cx);
+                s.set_visits(
+                    other.map(|w| (w, "Yesterday".into())).into_iter().collect(),
+                    cx,
+                );
+            })?;
+        }
+        Shot::Morning(1) => {}
+        Shot::Morning(i @ 2..=3) => {
+            use zephium_core::product::{Agenda, Event, Planned};
+            let day: zephium_core::tasks::Date =
+                "2026-12-16".parse().map_err(anyhow::Error::msg)?;
+            act(&mut cx, &|s, w, cx| {
+                s.set_today(day, cx);
+                s.open_calendar(i == 3, w, cx);
+                let tasks = [
+                    ("Call the printer", 0, None),
+                    ("Book the studio", 0, None),
+                    ("Review proofs", 0, Some("09:00")),
+                    ("Ship samples", 0, Some("11:30")),
+                    ("Layout review", -1, Some("10:00")),
+                    ("Print run", 1, Some("09:30")),
+                    ("Sign off", 2, Some("12:30")),
+                    ("Check stock", -2, Some("08:00")),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (title, d, time))| Planned {
+                    id: (i as u128 + 1).into(),
+                    title: title.into(),
+                    date: day.add_days(d),
+                    time: time.map(String::from),
+                    minutes: Some(if i == 2 { 45 } else { 30 }),
+                })
+                .collect();
+                s.present_calendar(
+                    Agenda {
+                        revision: 0,
+                        tasks,
+                        events: vec![
+                            Event {
+                                date: day,
+                                minute: 505,
+                                minutes: Some(25),
+                                title: "Focus".into(),
+                            },
+                            Event {
+                                date: day,
+                                minute: 610,
+                                minutes: None,
+                                title: "Paper is back in stock".into(),
+                            },
+                        ],
+                        more: false,
+                    },
+                    cx,
+                );
+            })?;
+        }
+        Shot::Morning(i) => {
+            let spot = cx.update_window(any, |_, _, cx| shell.read(cx).free_spot())?;
+            let layer = cx.update_window(any, |_, _, cx| shell.read(cx).flow_layer())?;
+            let mut item = pieces().remove(3);
+            item.name = "Orders shipped".into();
+            item.site = "studio.example".into();
+            item.icon = None;
+            let mut rows = vec![vec![s("Day"), s("Orders"), s("Returns")]];
+            for (n, (count, returns)) in [(32, 1), (56, 3), (44, 1), (68, 0), (84, 2)]
+                .into_iter()
+                .enumerate()
+            {
+                rows.push(vec![
+                    if i == 5 {
+                        format!("2026-12-{}", n + 14).into()
+                    } else {
+                        s(["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"][n])
+                    },
+                    count.to_string().into(),
+                    returns.to_string().into(),
+                ]);
+            }
+            item.reading = flow::Reading::Table(rows);
+            let area = Rect::new(spot.x, spot.y, 460., flow::piece_height(&item, 460.));
+            cx.update(|cx| layer.update(cx, |l, cx| l.set_pieces(vec![(item, area)], cx)));
+            act(&mut cx, &|s, _, cx| {
+                s.set_travel(Duration::ZERO, cx);
+                s.look_at(area, cx);
+            })?;
+        }
         Shot::Day(k) => {
             act(&mut cx, &|s, _, cx| {
                 s.set_today(TODAY.parse().expect("a day"), cx);
@@ -1953,7 +2082,11 @@ fn render(
             }
         }
     }
-    for _ in 0..4 {
+    for _ in 0..if matches!(shot, Shot::Morning(_)) {
+        12
+    } else {
+        4
+    } {
         wait(&cx, Duration::from_millis(60));
         draw(&mut cx)?;
     }
@@ -2138,6 +2271,27 @@ fn settings(runtime: &tokio::runtime::Runtime, dir: &Path) -> anyhow::Result<()>
                 },
             )?
             .save(dir.join(format!("{group:?}-narrow.png")))?;
+        }
+        return Ok(());
+    }
+    if std::env::args().nth(2).as_deref() == Some("morning-set") {
+        for (appearance, name) in [(Appearance::Light, "Light"), (Appearance::Dark, "Carbon")] {
+            let mut recipe = THEMES.iter().find(|t| t.0 == name).unwrap_or(&THEMES[0]).1;
+            if name == "Carbon" {
+                recipe.text = Type::Large;
+                recipe.density = Density::Spacious;
+                WIDTH.with(|w| w.set(860.));
+            }
+            for i in 0..6 {
+                let shot = Shot::Morning(i);
+                if std::env::var("SHOTS_ONLY")
+                    .is_ok_and(|list| !list.split(',').any(|n| n == shot.name()))
+                {
+                    continue;
+                }
+                draw(shot, None, appearance, recipe)?
+                    .save(dir.join(format!("{name}-{}.png", shot.name())))?;
+            }
         }
         return Ok(());
     }

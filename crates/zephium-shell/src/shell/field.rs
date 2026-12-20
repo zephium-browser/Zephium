@@ -48,6 +48,10 @@ pub enum Pick {
     App(ResourceId),
     Note(String),
     Workflow(ResourceId),
+    Calendar,
+    Morning,
+    MorningPage(CardId),
+    MorningAddress(String),
     Record,
     Talk,
     Agent(String),
@@ -499,7 +503,7 @@ impl Shell {
             words if !here && Some(words) == self.field.address.as_deref() => Vec::new(),
             words if words.len() > 4096 => Vec::new(),
             words if here && words.starts_with('/') && !self.store.link.private => {
-                self.commands(words)
+                self.commands(typed.trim_start())
             }
             words => self
                 .direct(&typed)
@@ -696,6 +700,7 @@ impl Shell {
         // The choice is made: the keyboard goes back to where the work is.
         self.return_focus(window, cx);
         use crate::model::{Ask, Intent, Open};
+        let morning = matches!(pick, Pick::MorningAddress(_));
         let create = move |this: &mut Self, ask, words: String, cx: &mut Context<Self>| {
             let page = matches!(&ask, Ask::Edit(Intent::Open { .. }));
             let asked = if spoken {
@@ -712,6 +717,9 @@ impl Shell {
                             this.accepted_creation(at, &words, w, cx);
                         }
                         if page {
+                            if morning && let Some(id) = done.as_ref().and_then(|d| d.card) {
+                                this.prepare_morning(id, cx);
+                            }
                             this.page_saved(Origin::Field, None, done, w, cx)
                         } else {
                             this.note_saved(done, w, cx)
@@ -743,7 +751,13 @@ impl Shell {
                 sent = self.pages.borrow_mut().navigate(id, &url);
                 self.return_focus(window, cx);
             }
-            (Pick::Go(url) | Pick::Site(url) | Pick::Search { url, .. }, Target::New) => {
+            (
+                Pick::MorningAddress(url)
+                | Pick::Go(url)
+                | Pick::Site(url)
+                | Pick::Search { url, .. },
+                Target::New,
+            ) => {
                 return create(
                     self,
                     Ask::Edit(Intent::Open {
@@ -792,6 +806,22 @@ impl Shell {
                 self.flow_intent(super::flow::FlowIntent::Run(id), cx);
             }
             (Pick::Talk, _) => self.open_talk(window, cx),
+            (Pick::Calendar, _) => self.open_calendar(false, window, cx),
+            (Pick::Morning, _) => {
+                self.new_field(window, cx);
+                self.type_in_field("/morning ", window, cx);
+                return;
+            }
+            (Pick::MorningPage(id), _) => {
+                if self.card(id).is_none() {
+                    return;
+                }
+                self.prepare_morning(id, cx);
+                if self.open_page_id() != Some(id) {
+                    self.open_card(id, window, cx);
+                }
+            }
+            (Pick::MorningAddress(_), _) => return,
             (Pick::Record, _) => {
                 self.flow_intent(super::flow::FlowIntent::Record, cx);
             }

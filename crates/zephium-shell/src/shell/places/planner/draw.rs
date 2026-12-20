@@ -79,6 +79,9 @@ impl Shell {
         if self.places.planner.runs {
             return self.render_runs(column(room), window, cx);
         }
+        if self.places.planner.calendar.is_some() {
+            return self.render_calendar(room, cx);
+        }
         self.load_list(cx);
         if !cx.has_active_drag() {
             self.places.planner.gap = None;
@@ -164,6 +167,10 @@ impl Shell {
         }
         let icon = |id, sign, name| Button::icon(id, sign, name).kind(ButtonKind::Bare);
         head = head
+            .child(
+                icon("calendar", Sign::Calendar, "Calendar")
+                    .on_press(act(cx, |s, w, cx| s.open_calendar(false, w, cx))),
+            )
             .child(
                 icon(
                     "split-tasks",

@@ -696,6 +696,7 @@ impl Window {
                 match q {
                     Query::SuggestTask(_)
                     | Query::TaskList(..)
+                    | Query::Calendar(_)
                     | Query::TaskProjects
                     | Query::TaskDetail(_) => !self.private,
                     Query::Card(id) => c.bindings.cards.contains_key(&id),

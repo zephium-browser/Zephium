@@ -52,6 +52,9 @@ impl Date {
                 == 366;
         Self::year_start(i32::from(self.year)) + before + i32::from(leap) + i32::from(self.day) - 1
     }
+    pub fn epoch_days(self) -> i32 {
+        self.ordinal() - Self::year_start(1970)
+    }
     pub fn weekday(self) -> u8 {
         (self.ordinal() % 7) as u8
     }

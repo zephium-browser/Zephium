@@ -87,6 +87,9 @@ impl Shell {
                 about: about.join(" · ").into(),
             }
         };
+        self.needs().into_iter().map(short).collect()
+    }
+    pub(in crate::shell) fn day_changes(&self) -> Vec<DayNeed> {
         self.findings()
             .into_iter()
             .take(3)
@@ -100,7 +103,6 @@ impl Shell {
                     about: details.into(),
                 }
             })
-            .chain(self.needs().into_iter().map(short))
             .collect()
     }
 

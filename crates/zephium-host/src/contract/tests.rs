@@ -1686,6 +1686,26 @@ async fn returning_a_live_task_card_leaves_the_task_and_its_state() {
     assert_eq!(link.current().canvas.pins[&card].state, TaskState::Done);
     done(&mut link, Ask::Remove(vec![card])).await;
     assert!(!link.current().canvas.pins.contains_key(&card));
+    let rev = link.current().revision;
+    done(
+        &mut link,
+        Ask::Planner(
+            rev,
+            PlannerEdit::Calendar(Bounds {
+                x: 0,
+                y: 0,
+                width: 300,
+                height: 220,
+            }),
+        ),
+    )
+    .await;
+    assert!(link
+        .current()
+        .canvas
+        .cards
+        .iter()
+        .any(|c| c.kind == CardKind::Calendar));
     assert!(
         matches!(link.read(Query::TaskDetail(id)).await.unwrap(),View::Task(t) if t.state==TaskState::Done)
     );

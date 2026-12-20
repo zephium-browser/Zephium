@@ -344,6 +344,9 @@ pub struct Source {
     pub detail: Option<Detail>,
     pub text: String,
     pub page: Option<(String, String)>,
+    /// Capture time belongs to the evidence, including when a later answer cites it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_ms: Option<i64>,
     /// The day the page says it is from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dated: Option<String>,

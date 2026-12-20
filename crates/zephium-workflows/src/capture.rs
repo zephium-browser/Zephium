@@ -195,6 +195,24 @@ impl Value {
         })
     }
 
+    pub fn change(collection: &Collection, piece: &Piece) -> Option<f32> {
+        let number = |v: Self| match v {
+            Self::Number(n) | Self::Money { amount: n, .. } => n.parse::<f64>().ok(),
+            Self::Count { amount, .. } => Some(amount as f64),
+            _ => None,
+        };
+        let old = number(Self::stored(
+            collection,
+            &Piece {
+                value: piece.previous.clone()?,
+                ..piece.clone()
+            },
+        )?)?;
+        let new = number(Self::stored(collection, piece)?)?;
+        let pct = ((new - old) / old.abs() * 100.) as f32;
+        pct.is_finite().then_some(pct)
+    }
+
     pub fn stored(collection: &Collection, piece: &Piece) -> Option<Self> {
         if piece.id != collection.id {
             return None;
