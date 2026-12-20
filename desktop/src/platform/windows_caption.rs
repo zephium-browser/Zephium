@@ -1,5 +1,3 @@
-//! A native caption that reveals the buttons alone in the window's corner
-//! or translates the page without reflow for a full-width drag strip.
 //! A cached alpha surface exposes the owner's backdrop material. Native buttons
 //! retain keyboard/accessibility behavior on a separate, nearly transparent
 //! input host.
@@ -81,8 +79,6 @@ enum CaptionMode {
 }
 
 impl CaptionMode {
-    // Choose once per reveal. Crossing the controls or reversing a fade
-    // must not move the page under the pointer.
     fn hover(self, expanded: bool, opacity: u8, at_controls: impl FnOnce() -> bool) -> Self {
         if expanded || opacity != 0 {
             self
@@ -330,7 +326,6 @@ pub fn set_suppressed(window: &WebviewWindow, cause: Suppression, suppressed: bo
 }
 
 /// The shell's admitted chrome boundary, in logical coordinates. Internal
-/// pages need only the corner controls; a web page can also reveal a drag strip.
 pub fn set_page_left(window: &WebviewWindow, page_left: Option<f64>) {
     // SAFETY: see `state_of`.
     unsafe {
@@ -498,7 +493,6 @@ unsafe fn render(p: *mut State) -> bool {
     }
     ok
 }
-/// The left edge of the input region and the logical offset of the page, if it moves.
 fn caption_placement(
     page_left: Option<f64>,
     mode: CaptionMode,
@@ -1928,7 +1922,6 @@ mod tests {
     fn a_reveal_keeps_its_mode_until_the_caption_disappears() {
         let mode = Strip.hover(false, 0, || true);
         assert_eq!(mode, Corner);
-        // A second hover before the first frame and a reversal during fade-out.
         assert_eq!(mode.hover(true, 0, || false), Corner);
         assert_eq!(mode.hover(false, 90, || false), Corner);
         let next = mode.hover(false, 0, || false);

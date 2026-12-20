@@ -10,7 +10,6 @@ pub const PADDING: f64 = 3.0;
 pub struct Appearance {
     pub dpi: u32,
     pub dark: bool,
-    /// Opaque menu color (COLORREF) when a web page stays under the controls.
     pub backing: Option<u32>,
     pub active: bool,
     pub maximized: bool,
