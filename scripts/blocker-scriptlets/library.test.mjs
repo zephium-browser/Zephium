@@ -7,7 +7,8 @@ import vm from 'node:vm';
 const library = new URL('../../crates/zephium-blocker/src/scriptlets/', import.meta.url);
 const source = (name) => readFileSync(new URL(name, library), 'utf8')
   .split('\n').filter((line) => !line.startsWith('//')).join('\n');
-const files = ['pattern.js', 'json-pruner.js', 'request-matcher.js', 'timer-booster.js', 'text-replacer.js',
+const files = ['pattern.js', 'constant.js', 'json-pruner.js', 'request-matcher.js', 'timer-booster.js', 'text-replacer.js',
+  'set-constant.js',
   'json-prune.js', 'json-prune-fetch-response.js', 'json-prune-xhr-response.js', 'nano-settimeout-booster.js',
   'nano-setinterval-booster.js', 'trusted-replace-fetch-response.js', 'trusted-replace-xhr-response.js',
   'trusted-prevent-dom-bypass.js', 'no-xhr-if.js', 'object-editor.js', 'trusted-edit-inbound-object.js',
@@ -86,6 +87,33 @@ const player = () => ({
   assert.ok(context.zephiumPattern('player')('/v1/player'));
   assert.ok(context.zephiumPattern('')('anything'));
   assert.ok(!context.zephiumPattern('/(/')('anything'));
+}
+
+{
+  const context = page('{}');
+  vm.runInContext('var target = {};', context);
+  const pinned = (chain, raw, expected) => {
+    context.zephiumSetConstant(chain, raw);
+    assert.equal(vm.runInContext(chain, context), expected, `${JSON.stringify(raw)}`);
+    vm.runInContext(`${chain} = 7`, context);
+    assert.equal(vm.runInContext(chain, context), expected, `${JSON.stringify(raw)} after assignment`);
+  };
+  pinned('target.positive', '42', 42);
+  pinned('target.negative', '-1', -1);
+  pinned('target.largest', '32767', 32767);
+  pinned('target.empty', '', '');
+  pinned('target.missing', undefined, '');
+  pinned('target.quoted', "''", '');
+  pinned('target.boolean', 'true', true);
+  context.zephiumSetConstant('target.tooLarge', '32768');
+  context.zephiumSetConstant('target.tooSmall', '-32768');
+  assert.equal(vm.runInContext('target.tooLarge', context), undefined);
+  assert.equal(vm.runInContext('target.tooSmall', context), undefined);
+  context.zephiumSetConstant('later.value', '-2');
+  vm.runInContext('later = { value: 1 };', context);
+  assert.equal(vm.runInContext('later.value', context), -2);
+  vm.runInContext('later = { value: 3 };', context);
+  assert.equal(vm.runInContext('later.value', context), -2);
 }
 
 // json-prune: JSON.parse and Response.json.

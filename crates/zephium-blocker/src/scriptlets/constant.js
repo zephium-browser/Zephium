@@ -6,7 +6,7 @@ function zephiumConstant(raw) {
         case 'false': return { value: false };
         case 'true': return { value: true };
         case 'null': return { value: null };
-        case "''": case 'emptyStr': return { value: '' };
+        case "''": case 'emptyStr': case '': return { value: '' };
         case '[]': case 'emptyArr': return { value: [] };
         case '{}': case 'emptyObj': return { value: {} };
         case 'noopFunc': return { value: function () {} };
@@ -14,7 +14,7 @@ function zephiumConstant(raw) {
         case 'falseFunc': return { value: function () { return false; } };
         case 'throwFunc': return { value: function () { throw new TypeError(); } };
         default:
-            if (/^\d+$/.test(text) && Number(text) <= 32767) {
+            if (/^-?\d+$/.test(text) && Math.abs(Number(text)) <= 32767) {
                 return { value: Number(text) };
             }
             return null;
