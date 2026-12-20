@@ -82,7 +82,7 @@ pub struct ManagedBlocker {
     supply: SupplyMode,
     state: Mutex<ServiceState>,
     source_material_signal: Arc<SourceMaterialSignal>,
-    transition_completion: Arc<Mutex<Option<CatalogTransitionCompletion>>>,
+    transitions: Arc<TransitionSignal>,
     maintenance_serial: Mutex<()>,
     shutdown_serial: Mutex<()>,
     shutdown_result: Mutex<Option<BlockerShutdownOutcome>>,
@@ -207,6 +207,26 @@ enum CatalogTransitionCompletion {
     Discarded(CatalogIdentity, bool),
 }
 
+#[derive(Default)]
+struct TransitionSignal {
+    pending: Mutex<Option<CatalogTransitionCompletion>>,
+    waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl TransitionSignal {
+    fn publish(&self, value: CatalogTransitionCompletion) {
+        *self.pending.lock().unwrap_or_else(|p| p.into_inner()) = Some(value);
+        self.wake();
+    }
+
+    fn wake(&self) {
+        let wake = self.waker.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+}
+
 impl SourceMaterialRepair {
     fn source_identity(&self) -> &CatalogIdentity {
         match self {
@@ -297,7 +317,7 @@ impl ManagedBlocker {
                 official_verification: None,
             }),
             source_material_signal: Arc::new(SourceMaterialSignal::new()),
-            transition_completion: Arc::new(Mutex::new(None)),
+            transitions: Arc::default(),
             maintenance_serial: Mutex::new(()),
             shutdown_serial: Mutex::new(()),
             shutdown_result: Mutex::new(None),
@@ -350,7 +370,7 @@ impl ManagedBlocker {
             supply: SupplyMode::ReleaseSeed,
             state: Mutex::new(state),
             source_material_signal: Arc::new(SourceMaterialSignal::new()),
-            transition_completion: Arc::new(Mutex::new(None)),
+            transitions: Arc::default(),
             maintenance_serial: Mutex::new(()),
             shutdown_serial: Mutex::new(()),
             shutdown_result: Mutex::new(None),
@@ -442,7 +462,7 @@ impl ManagedBlocker {
             supply: SupplyMode::OfficialHttps { fallback_manifest },
             state: Mutex::new(state),
             source_material_signal: Arc::new(SourceMaterialSignal::new()),
-            transition_completion: Arc::new(Mutex::new(None)),
+            transitions: Arc::default(),
             maintenance_serial: Mutex::new(()),
             shutdown_serial: Mutex::new(()),
             shutdown_result: Mutex::new(None),
@@ -512,7 +532,7 @@ impl ManagedBlocker {
             supply: SupplyMode::TufRepository,
             state: Mutex::new(state),
             source_material_signal: Arc::new(SourceMaterialSignal::new()),
-            transition_completion: Arc::new(Mutex::new(None)),
+            transitions: Arc::default(),
             maintenance_serial: Mutex::new(()),
             shutdown_serial: Mutex::new(()),
             shutdown_result: Mutex::new(None),
@@ -560,7 +580,8 @@ impl ManagedBlocker {
         };
 
         let completion = self
-            .transition_completion
+            .transitions
+            .pending
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
@@ -725,7 +746,7 @@ impl ManagedBlocker {
                     );
                     return;
                 }
-                let completion = Arc::clone(&self.transition_completion);
+                let completion = Arc::clone(&self.transitions);
                 let native_validation = self.native_validation.clone();
                 let dispatch = self.compiler.prepare_catalog_rules(
                     identity.manifest_sha256,
@@ -738,20 +759,42 @@ impl ManagedBlocker {
                                 let _ = std::fs::remove_file(marker);
                             }
                         };
-                        let publish=move |value| {completion.lock().unwrap_or_else(|p|p.into_inner()).replace(value);};
-                        match outcome {
-                            Err(failure)=>{clear_marker();publish(CatalogTransitionCompletion::Prepared(callback_identity,CatalogPreparationOutcome::Failed(failure)))},
-                            Ok(rules)=>if let Some(validate)=native_validation {
-                                validate(rules,zephium_core::ports::engine::ContentRuleValidationCompletion::new(move |outcome| {
-                                    use zephium_core::ports::engine::ContentRuleValidationOutcome;
-                                    clear_marker();
-                                    publish(match outcome {
-                                        ContentRuleValidationOutcome::Valid=>CatalogTransitionCompletion::Prepared(callback_identity,CatalogPreparationOutcome::Prepared),
-                                        ContentRuleValidationOutcome::Unavailable=>CatalogTransitionCompletion::NativeUnavailable(callback_identity),
-                                        ContentRuleValidationOutcome::Rejected(_)=>CatalogTransitionCompletion::Prepared(callback_identity,CatalogPreparationOutcome::Failed(BlockerCompileFailure::InvalidSource)),
+                        use zephium_core::ports::engine::{
+                            ContentRuleValidationCompletion, ContentRuleValidationOutcome,
+                        };
+                        let finish = move |result| {
+                            clear_marker();
+                            completion.publish(match result {
+                                Some(outcome) => CatalogTransitionCompletion::Prepared(
+                                    callback_identity,
+                                    outcome,
+                                ),
+                                None => CatalogTransitionCompletion::NativeUnavailable(
+                                    callback_identity,
+                                ),
+                            });
+                        };
+                        match (outcome, native_validation) {
+                            (Err(failure), _) => {
+                                finish(Some(CatalogPreparationOutcome::Failed(failure)))
+                            }
+                            (Ok(_), None) => finish(Some(CatalogPreparationOutcome::Prepared)),
+                            (Ok(rules), Some(validate)) => validate(
+                                rules,
+                                ContentRuleValidationCompletion::new(move |outcome| {
+                                    finish(match outcome {
+                                        ContentRuleValidationOutcome::Valid => {
+                                            Some(CatalogPreparationOutcome::Prepared)
+                                        }
+                                        ContentRuleValidationOutcome::Unavailable => None,
+                                        ContentRuleValidationOutcome::Rejected(_) => {
+                                            Some(CatalogPreparationOutcome::Failed(
+                                                BlockerCompileFailure::InvalidSource,
+                                            ))
+                                        }
                                     });
-                                }));
-                            } else {clear_marker();publish(CatalogTransitionCompletion::Prepared(callback_identity,CatalogPreparationOutcome::Prepared));},
+                                }),
+                            ),
                         }
                     }),
                 );
@@ -778,17 +821,14 @@ impl ManagedBlocker {
             }
             Action::Commit(identity) => {
                 let callback_identity = identity.clone();
-                let completion = Arc::clone(&self.transition_completion);
+                let completion = Arc::clone(&self.transitions);
                 let dispatch = self.lock_updater().as_ref().map_or(
                     CandidateCommitDispatch::Terminal,
                     |updater| {
                         updater.commit_candidate(
                             identity.clone(),
                             Box::new(move |outcome| {
-                                let mut slot = completion
-                                    .lock()
-                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                                let _ = slot.replace(CatalogTransitionCompletion::Committed(
+                                completion.publish(CatalogTransitionCompletion::Committed(
                                     callback_identity,
                                     outcome,
                                 ));
@@ -824,14 +864,11 @@ impl ManagedBlocker {
             }
             Action::Activate(identity) => {
                 let callback_identity = identity.clone();
-                let completion = Arc::clone(&self.transition_completion);
+                let completion = Arc::clone(&self.transitions);
                 let dispatch = self.compiler.activate_prepared_catalog(
                     identity.manifest_sha256,
                     Box::new(move |success| {
-                        let mut slot = completion
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        let _ = slot.replace(CatalogTransitionCompletion::Activated(
+                        completion.publish(CatalogTransitionCompletion::Activated(
                             callback_identity,
                             success,
                         ));
@@ -857,7 +894,7 @@ impl ManagedBlocker {
             }
             Action::Reject(identity, failure, reason) => {
                 let callback_identity = identity.clone();
-                let completion = Arc::clone(&self.transition_completion);
+                let completion = Arc::clone(&self.transitions);
                 let dispatch = self.lock_updater().as_ref().map_or(
                     CandidateRejectDispatch::Terminal,
                     |updater| {
@@ -866,10 +903,7 @@ impl ManagedBlocker {
                             failure,
                             reason,
                             Box::new(move |outcome| {
-                                let mut slot = completion
-                                    .lock()
-                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                                let _ = slot.replace(CatalogTransitionCompletion::Rejected(
+                                completion.publish(CatalogTransitionCompletion::Rejected(
                                     callback_identity,
                                     outcome,
                                 ));
@@ -899,14 +933,11 @@ impl ManagedBlocker {
             }
             Action::Discard(identity) => {
                 let callback_identity = identity.clone();
-                let completion = Arc::clone(&self.transition_completion);
+                let completion = Arc::clone(&self.transitions);
                 let dispatch = self.compiler.discard_prepared_catalog(
                     identity.manifest_sha256,
                     Box::new(move |discarded| {
-                        let mut slot = completion
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        let _ = slot.replace(CatalogTransitionCompletion::Discarded(
+                        completion.publish(CatalogTransitionCompletion::Discarded(
                             callback_identity,
                             discarded,
                         ));
@@ -943,16 +974,13 @@ impl ManagedBlocker {
         explicit_retry: bool,
     ) -> CandidateRepairDispatch {
         let callback_identity = identity.clone();
-        let completion = Arc::clone(&self.transition_completion);
+        let completion = Arc::clone(&self.transitions);
         let dispatch =
             self.lock_updater()
                 .as_ref()
                 .map_or(CandidateRepairDispatch::Terminal, |updater| {
                     let done = Box::new(move |outcome| {
-                        let mut slot = completion
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        let _ = slot.replace(CatalogTransitionCompletion::Repaired(
+                        completion.publish(CatalogTransitionCompletion::Repaired(
                             callback_identity,
                             outcome,
                         ));
@@ -1824,6 +1852,11 @@ impl BlockerCatalog for ManagedBlocker {
     }
 
     fn set_change_waker(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        *self
+            .transitions
+            .waker
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(wake.clone());
         if let Some(updater) = self
             .updater
             .lock()
@@ -1969,14 +2002,17 @@ impl BlockerCompiler for ManagedBlocker {
                 .startup_candidate_yield
                 .as_ref()
                 .filter(|_| config.enabled)
-                .map(|(_, compiled)| Arc::clone(compiled));
+                .map(|(_, compiled)| (Arc::clone(compiled), Arc::clone(&self.transitions)));
             self.compiler.compile(
                 profile,
                 generation,
                 config,
                 Box::new(move |outcome| {
-                    if let Some(compiled) = profile_compiled {
-                        compiled.store(true, Ordering::Release);
+                    // The first profile releases a waiting startup candidate.
+                    if let Some((compiled, transitions)) = profile_compiled
+                        && !compiled.swap(true, Ordering::AcqRel)
+                    {
+                        transitions.wake();
                     }
                     if matches!(
                         &outcome,
@@ -3712,12 +3748,7 @@ mod tests {
         rx.recv_timeout(CANDIDATE_COMPILED)
             .unwrap()
             .finish(ContentRuleValidationOutcome::Valid);
-        let completion = service
-            .transition_completion
-            .lock()
-            .unwrap()
-            .take()
-            .unwrap();
+        let completion = service.transitions.pending.lock().unwrap().take().unwrap();
         service.lock_state().apply_transition_completion(completion);
         assert!(matches!(
             service.lock_state().transition,
