@@ -82,7 +82,6 @@ test("Ctrl release commits only keyboard sessions and failures are visible", asy
 });
 
 test("only visible tabs keep previews and unmount removes keyboard listeners", async () => {
-  // Native fits two columns and three rows here, with a peek at the fourth row.
   await page.viewport(436, 540);
   const snapshot = {
     ...state,
