@@ -68,6 +68,7 @@ const MAX_RECORD_BYTES: usize = RECORD_HEADER_BYTES
 pub struct CompiledArtifactCacheConfig {
     root: PathBuf,
     pub(crate) elsewhere: Option<CompileElsewhere>,
+    pub(crate) compiler_process: bool,
 }
 
 /// Fills the cache from another process, so this one never holds the
@@ -101,6 +102,7 @@ impl CompiledArtifactCacheConfig {
         Ok(Self {
             root,
             elsewhere: None,
+            compiler_process: false,
         })
     }
 
@@ -304,6 +306,16 @@ impl PersistentArtifactCache {
         target: CompileTarget,
         limits: CompileLimits,
     ) -> Result<Option<LoadedArtifact>, CacheError> {
+        self.load_with(key, target, limits, false)
+    }
+
+    pub(crate) fn load_with(
+        &self,
+        key: CacheKey,
+        target: CompileTarget,
+        limits: CompileLimits,
+        parallel: bool,
+    ) -> Result<Option<LoadedArtifact>, CacheError> {
         let max_record_bytes = max_record_bytes(target);
         for name in [CURRENT_FILE, PREVIOUS_FILE] {
             #[cfg(feature = "webkit")]
@@ -325,7 +337,7 @@ impl PersistentArtifactCache {
             let Some(record) = decode_record(&bytes, key, target) else {
                 continue;
             };
-            if let Some(artifact) = validate_payload(record, limits) {
+            if let Some(artifact) = validate_payload(record, limits, parallel)? {
                 return Ok(Some(artifact));
             }
         }
@@ -420,6 +432,8 @@ pub(crate) enum CacheError {
     Io,
     Unsafe,
     Invalid,
+    #[cfg(feature = "runtime")]
+    Decoder,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -902,40 +916,85 @@ fn webkit_artifact_digest_prefix() -> Sha256 {
     digest
 }
 
-fn validate_payload(record: DecodedRecord<'_>, limits: CompileLimits) -> Option<LoadedArtifact> {
-    if !coverage_within_limits(record.coverage, limits) {
-        return None;
+#[cfg(feature = "runtime")]
+fn decode_parts<C: Send, M>(
+    parallel: bool,
+    cosmetics: impl FnOnce() -> Option<C> + Send,
+    matchers: impl FnOnce() -> Option<M> + std::panic::UnwindSafe,
+) -> Result<Option<(C, M)>, CacheError> {
+    if !parallel {
+        return Ok(cosmetics().and_then(|c| matchers().map(|m| (c, m))));
     }
-    let cosmetics = if record.cosmetics.is_empty() {
-        None
-    } else {
-        Some(
-            PreparedCosmetics::new(
-                crate::CosmeticPolicy::decode(record.cosmetics).ok()?,
-                record.target,
-            )
-            .ok()?,
-        )
-    };
-    match record.target {
-        CompileTarget::Runtime => validate_runtime_payload(record, limits, cosmetics),
-        // WebKit records stream through `load_webkit_record` instead.
-        CompileTarget::WebKit => None,
-    }
+    std::thread::scope(|scope| {
+        let helper = std::thread::Builder::new()
+            .name("zephium-blocker-cosmetics".into())
+            .spawn_scoped(scope, cosmetics)
+            .map_err(|_| CacheError::Decoder)?;
+        let matched = std::panic::catch_unwind(matchers);
+        // Always join, even on a matcher miss. Invalid cosmetics used to
+        // stop the reader before the matcher could run.
+        let Some(prepared) = helper
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        else {
+            return Ok(None);
+        };
+        let matched = matched.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        Ok(matched.map(|rules| (prepared, rules)))
+    })
 }
 
 #[cfg(feature = "runtime")]
-fn validate_runtime_payload(
+fn validate_payload(
     record: DecodedRecord<'_>,
     limits: CompileLimits,
-    cosmetics: Option<PreparedCosmetics>,
-) -> Option<LoadedArtifact> {
-    if record.rule_count != 0
+    parallel: bool,
+) -> Result<Option<LoadedArtifact>, CacheError> {
+    // WebKit records stream through `load_webkit_record` instead.
+    if record.target != CompileTarget::Runtime
+        || !coverage_within_limits(record.coverage, limits)
+        || record.rule_count != 0
         || record.native_digest != [0; 32]
         || record.coverage.platform_attribution_approximated_rules != 0
     {
-        return None;
+        return Ok(None);
     }
+    let matchers = || decode_matchers(&record, limits);
+    let live = crate::cosmetics::reuse_live_policy(record.cosmetics);
+    let (cosmetics, (engine, navigation)) = if record.cosmetics.is_empty() || live.is_some() {
+        let Ok(prepared) = live
+            .map(|policy| PreparedCosmetics::new(policy, record.target))
+            .transpose()
+        else {
+            return Ok(None);
+        };
+        let Some(rules) = matchers() else {
+            return Ok(None);
+        };
+        (prepared, rules)
+    } else {
+        let Ok(decode) = PreparedCosmetics::runtime_decoder(record.cosmetics) else {
+            return Ok(None);
+        };
+        let Some((prepared, rules)) = decode_parts(parallel, decode, matchers)? else {
+            return Ok(None);
+        };
+        (Some(prepared), rules)
+    };
+    Ok(Some(LoadedArtifact::Runtime {
+        digest: ContentRuleDigest::from_bytes(record.policy_digest),
+        coverage: record.coverage,
+        rules: Box::new(CachedRuntimeRules::new(engine, limits)),
+        cosmetics,
+        navigation,
+    }))
+}
+
+#[cfg(feature = "runtime")]
+fn decode_matchers(
+    record: &DecodedRecord<'_>,
+    limits: CompileLimits,
+) -> Option<(adblock::Engine, Option<Box<CachedRuntimeRules>>)> {
     // The lists' matcher leaves the badware list's blocks to the kept
     // navigation matcher, and the coverage counts both.
     let navigation = decode_navigation(record.navigation, limits)?;
@@ -948,23 +1007,16 @@ fn validate_runtime_payload(
     if u64::try_from(blocking_entries).ok()? != record.coverage.blocking_rule_entries {
         return None;
     }
-    let navigation = navigation.map(|(rules, _)| rules);
-    Some(LoadedArtifact::Runtime {
-        digest: ContentRuleDigest::from_bytes(record.policy_digest),
-        coverage: record.coverage,
-        rules: Box::new(CachedRuntimeRules::new(engine, limits)),
-        cosmetics,
-        navigation,
-    })
+    Some((engine, navigation.map(|(rules, _)| rules)))
 }
 
 #[cfg(not(feature = "runtime"))]
-fn validate_runtime_payload(
+fn validate_payload(
     _record: DecodedRecord<'_>,
     _limits: CompileLimits,
-    _cosmetics: Option<PreparedCosmetics>,
-) -> Option<LoadedArtifact> {
-    None
+    _parallel: bool,
+) -> Result<Option<LoadedArtifact>, CacheError> {
+    Ok(None)
 }
 
 fn coverage_within_limits(coverage: ContentRuleCoverage, limits: CompileLimits) -> bool {
@@ -2374,7 +2426,7 @@ mod tests {
                 let loaded_navigation = match target {
                     CompileTarget::Runtime => {
                         let decoded = decode_record(&record, cache_key, target).unwrap();
-                        match validate_payload(decoded, CompileLimits::default()) {
+                        match validate_payload(decoded, CompileLimits::default(), true).unwrap() {
                             Some(LoadedArtifact::Runtime { navigation, .. }) => navigation,
                             _ => panic!("runtime record did not load"),
                         }
@@ -2422,7 +2474,9 @@ mod tests {
             assert_eq!(decoded.policy_digest, *compiled.digest().as_bytes());
             match target {
                 CompileTarget::Runtime => {
-                    assert!(validate_payload(decoded, CompileLimits::default()).is_some());
+                    assert!(validate_payload(decoded, CompileLimits::default(), true)
+                        .unwrap()
+                        .is_some());
                 }
                 CompileTarget::WebKit => {
                     let (_root, loaded) = load_webkit_bytes(&record, cache_key);
@@ -2527,11 +2581,224 @@ mod tests {
 
     #[cfg(feature = "runtime")]
     #[test]
+    fn runtime_cosmetics_match_the_compiled_policy_without_replacing_the_live_one() {
+        use zephium_core::blocker::DocumentStyleProvider;
+
+        let key = key(4);
+        let target = CompileTarget::Runtime;
+        let (original, coverage) = runtime_record(key);
+        let matcher = decode_record(&original, key, target).unwrap().payload;
+        let compiled = crate::CosmeticPolicy::compile_with_trust([(
+            "##.ad\nexample.com##.banner\nexample.com#@#.ad\nexample.com##+js(set-constant, a.b, 1)",
+            crate::ScriptletTrust::Trusted,
+        )])
+        .unwrap();
+        let bytes = compiled.encode().unwrap();
+        let record = encode_record_with_cosmetics(
+            key,
+            target,
+            [9; 32],
+            [0; 32],
+            coverage,
+            0,
+            matcher,
+            &bytes,
+            &[],
+        )
+        .unwrap();
+        let read = |parallel| {
+            let decoded = decode_record(&record, key, target).unwrap();
+            let hit = validate_payload(decoded, CompileLimits::default(), parallel)
+                .unwrap()
+                .unwrap();
+            hit.cosmetics().unwrap().policy.clone()
+        };
+        assert!(std::sync::Arc::ptr_eq(&read(true), &compiled));
+        assert_eq!(compiled.encode().unwrap(), bytes);
+        let current = crate::CosmeticPolicy::compile(["##.current"]).unwrap();
+        for parallel in [false, true] {
+            let loaded = read(parallel);
+            assert_eq!(loaded.encode(), Err(crate::CosmeticError::EncodingReleased));
+            assert_eq!(loaded.fingerprint(), compiled.fingerprint());
+            assert_eq!(loaded.scriptlet_program(), compiled.scriptlet_program());
+            let page = "https://www.example.com/";
+            assert_eq!(
+                loaded.document_plan(page).unwrap(),
+                compiled.document_plan(page).unwrap()
+            );
+            assert!(std::sync::Arc::ptr_eq(
+                &crate::cosmetics::live_policy().unwrap(),
+                &current
+            ));
+        }
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    fn damaged_runtime_parts_fall_back_to_the_previous_record() {
+        let root = private_root();
+        let config = CompiledArtifactCacheConfig::new(root.path()).unwrap();
+        let cache = PersistentArtifactCache::open(&config).unwrap();
+        let key = key(4);
+        let target = CompileTarget::Runtime;
+        let (original, coverage) = runtime_record(key);
+        let record = decode_record(&original, key, target).unwrap();
+        let bytes = crate::CosmeticPolicy::compile(["##.banner"])
+            .unwrap()
+            .encode()
+            .unwrap();
+        let damaged = String::from_utf8(bytes.clone())
+            .unwrap()
+            .replace(".banner", ".ad{}");
+        let mut noncanonical = bytes.clone();
+        noncanonical.push(b' ');
+        for (cosmetics, payload, navigation) in [
+            (damaged.as_bytes(), record.payload, &[][..]),
+            (&noncanonical, record.payload, &[]),
+            (&bytes, b"broken", &[]),
+            (&bytes, record.payload, b"broken"),
+            (damaged.as_bytes(), b"broken", &[]),
+        ] {
+            // Both checksums are good. The inner decoders must refuse the hit.
+            let bad = encode_record_with_cosmetics(
+                key, target, [9; 32], [0; 32], coverage, 0, payload, cosmetics, navigation,
+            )
+            .unwrap();
+            assert!(decode_record(&bad, key, target).is_some());
+            cache.persist_record(&original, PersistFault::None).unwrap();
+            cache.persist_record(&bad, PersistFault::None).unwrap();
+            let hit = cache
+                .load_with(key, target, CompileLimits::default(), true)
+                .unwrap()
+                .unwrap();
+            let digest = match hit {
+                LoadedArtifact::Runtime { digest, .. } => digest,
+                #[cfg(feature = "webkit")]
+                LoadedArtifact::WebKit { .. } => panic!("wrong target"),
+            };
+            assert_eq!(digest.as_bytes(), &record.policy_digest);
+        }
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    fn runtime_hit_waits_for_both_parts_in_either_completion_order() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        const TIMEOUT: Duration = Duration::from_secs(5);
+        for slow in ["cosmetics", "matcher"] {
+            let (events, received) = mpsc::channel();
+            let (release, gate) = mpsc::channel();
+            let gate = std::sync::Mutex::new(gate);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let part = |name| {
+                        if name == slow {
+                            events.send("waiting").unwrap();
+                            gate.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+                        }
+                        events.send(name).unwrap();
+                        Some(name)
+                    };
+                    let hit = decode_parts(
+                        true,
+                        || part("cosmetics"),
+                        std::panic::AssertUnwindSafe(|| part("matcher")),
+                    );
+                    assert_eq!(hit, Ok(Some(("cosmetics", "matcher"))));
+                    events.send("delivered").unwrap();
+                });
+                let next = || received.recv_timeout(TIMEOUT).unwrap();
+                let mut first = [next(), next()];
+                first.sort();
+                let fast = if slow == "matcher" {
+                    "cosmetics"
+                } else {
+                    "matcher"
+                };
+                assert_eq!(first, [fast, "waiting"]);
+                assert_eq!(received.try_recv(), Err(mpsc::TryRecvError::Empty));
+                release.send(()).unwrap();
+                assert_eq!(next(), slow);
+                assert_eq!(next(), "delivered");
+            });
+        }
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    fn a_cosmetics_panic_fails_the_worker_job_even_on_a_matcher_miss() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+        use zephium_core::blocker::{BlockerConfig, ContentPolicyGeneration};
+        use zephium_core::ids::ProfileId;
+        use zephium_core::ports::blocker::{
+            BlockerCompileFailure, BlockerCompileOutcome, BlockerCompiler, BlockerDispatch,
+            BlockerShutdownOutcome,
+        };
+
+        let (matched, matcher) = mpsc::channel();
+        let catalog = crate::PolicyCatalog::deferred([7; 32], move || {
+            let _ = decode_parts(
+                true,
+                || -> Option<()> { panic!("failed cosmetics") },
+                || {
+                    matched.send(()).unwrap();
+                    None::<()>
+                },
+            );
+            Err(BlockerCompileFailure::SourceUnavailable)
+        });
+        let root = private_root();
+        let config = CompiledArtifactCacheConfig::new(root.path()).unwrap();
+        let worker = crate::WorkerBlocker::start_with_policy_catalog(catalog, config).unwrap();
+        let (done, outcomes) = mpsc::channel();
+        assert_eq!(
+            worker.compile(
+                ProfileId::generate(),
+                ContentPolicyGeneration::new(1).unwrap(),
+                BlockerConfig { enabled: true },
+                Box::new(move |outcome| done.send(outcome).unwrap()),
+            ),
+            BlockerDispatch::Scheduled
+        );
+        assert!(matches!(
+            outcomes.recv_timeout(Duration::from_secs(5)).unwrap(),
+            BlockerCompileOutcome::Failed(BlockerCompileFailure::Internal)
+        ));
+        matcher.try_recv().unwrap();
+        assert_eq!(
+            worker.shutdown_until(Instant::now() + Duration::from_secs(5)),
+            BlockerShutdownOutcome::Clean
+        );
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    fn invalid_cosmetics_still_take_precedence_over_a_matcher_panic() {
+        for parallel in [false, true] {
+            assert_eq!(
+                decode_parts(
+                    parallel,
+                    || None::<()>,
+                    || -> Option<()> { panic!("failed matcher") }
+                ),
+                Ok(None)
+            );
+        }
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
     fn runtime_loader_revalidates_preparation_and_structural_block_count() {
         let cache_key = CacheKey([4; 32]);
         let (record, coverage) = runtime_record(cache_key);
         let decoded = decode_record(&record, cache_key, CompileTarget::Runtime).unwrap();
-        let rules = match validate_payload(decoded, CompileLimits::default()).unwrap() {
+        let rules = match validate_payload(decoded, CompileLimits::default(), true)
+            .unwrap()
+            .unwrap()
+        {
             LoadedArtifact::Runtime { rules, .. } => rules,
             #[cfg(feature = "webkit")]
             LoadedArtifact::WebKit { .. } => panic!("runtime cache returned a WebKit artifact"),
@@ -2561,7 +2828,9 @@ mod tests {
         )
         .unwrap();
         let decoded = decode_record(&forged, cache_key, CompileTarget::Runtime).unwrap();
-        assert!(validate_payload(decoded, CompileLimits::default()).is_none());
+        assert!(validate_payload(decoded, CompileLimits::default(), true)
+            .unwrap()
+            .is_none());
     }
 
     #[test]

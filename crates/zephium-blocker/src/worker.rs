@@ -1418,6 +1418,9 @@ impl ArtifactCache {
     ) -> Option<BlockerCompileOutcome> {
         let cosmetics = loaded.cosmetics().map(|cosmetics| cosmetics.policy.clone());
         let rules = adapt_loaded_rules(loaded)?;
+        if let Some(policy) = &cosmetics {
+            crate::cosmetics::set_live_policy(policy);
+        }
         #[cfg(test)]
         {
             self.persistent_hits += 1;
@@ -1475,12 +1478,19 @@ impl ArtifactCache {
             }
         };
         if let Some(cache) = persistent.as_ref().filter(|_| load_cached) {
-            match cache.load(cache_key, target, compiler.limits()) {
+            // Speculative updates and their compiler process stay entirely
+            // on the worker that owns cancellation and background priority.
+            let parallel = purpose == Resolution::Deliver && !cache.config.compiler_process;
+            match cache.load_with(cache_key, target, compiler.limits(), parallel) {
                 Ok(Some(loaded)) => match self.adopt(loaded, purpose) {
                     Some(outcome) => return outcome,
                     None => *persistent = None,
                 },
                 Ok(None) => {}
+                #[cfg(feature = "runtime")]
+                Err(crate::cache::CacheError::Decoder) => {
+                    return BlockerCompileOutcome::Failed(BlockerCompileFailure::Internal);
+                }
                 Err(_) => *persistent = None,
             }
         }
@@ -1887,7 +1897,6 @@ fn release_cosmetic_encoding(cosmetics: Option<&crate::cosmetics::PreparedCosmet
 }
 
 fn adapt_loaded_rules(loaded: LoadedArtifact) -> Option<Arc<ContentRules>> {
-    release_cosmetic_encoding(loaded.cosmetics());
     match loaded {
         #[cfg(feature = "runtime")]
         LoadedArtifact::Runtime {
@@ -1913,6 +1922,7 @@ fn adapt_loaded_rules(loaded: LoadedArtifact) -> Option<Arc<ContentRules>> {
             #[cfg(feature = "runtime")]
             navigation,
         } => {
+            release_cosmetic_encoding(cosmetics.as_ref());
             let rules = ContentRules::declarative_with_digest(
                 digest,
                 coverage,
@@ -2335,13 +2345,14 @@ fn compile_elsewhere(
 /// process; its own cache configuration must not compile elsewhere.
 pub fn compile_into_cache(
     input: &[u8],
-    cache: CompiledArtifactCacheConfig,
+    mut cache: CompiledArtifactCacheConfig,
 ) -> Option<Arc<ContentRules>> {
     let (manifest, catalog) = StaticPolicyCatalog::decode(input)?;
     let catalog = match manifest {
         Some(manifest) => PolicyCatalog::authenticated(manifest, catalog),
         None => PolicyCatalog::eager(catalog),
     };
+    cache.compiler_process = true;
     let worker = WorkerBlocker::start_with_policy_catalog(catalog, cache).ok()?;
     let (send, receive) = mpsc::sync_channel(1);
     let scheduled = worker.compile(
