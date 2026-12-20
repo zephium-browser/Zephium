@@ -133,9 +133,25 @@ impl Shell {
     }
 
     fn show_agents(&self) -> bool {
-        let active = &self.store.state.runs.active;
-        !active.is_empty()
-            && (active.len() > 1 || self.connected.agent.key != active.first().copied())
+        self.store
+            .state
+            .runs
+            .active
+            .iter()
+            .any(|key| Some(*key) != self.connected.agent.key)
+    }
+
+    fn island_runs(&self) -> impl Iterator<Item = &crate::pages::runs::Key> {
+        let beside = self
+            .talking_here()
+            .then_some(self.connected.agent.key)
+            .flatten();
+        self.store
+            .state
+            .runs
+            .active
+            .iter()
+            .filter(move |key| Some(**key) != beside)
     }
 
     /// What the island holds now, and what it looks like.
@@ -158,7 +174,7 @@ impl Shell {
             return if self.island.open {
                 (Over::Agents, Some(self.agents_part(wide, cx)))
             } else {
-                let count = self.store.state.runs.active.len();
+                let count = self.island_runs().count();
                 let says = if count == 1 {
                     "1 agent at work".into()
                 } else {
@@ -171,15 +187,16 @@ impl Shell {
         let Some(line) = self.run_line() else {
             return (Over::Nothing, None);
         };
-        // On the page itself it is asked there.
-        let elsewhere = match &line {
-            RunLine::Asking { page, .. } => page.is_none() || *page != self.front_card(),
-            _ => false,
+        let quiet = match &line {
+            // The page itself already shows its own permission question.
+            RunLine::Asking {
+                page: Some(page), ..
+            } => Some(*page) == self.front_card(),
+            RunLine::Asking { .. } => false,
+            _ if self.connected.agent.page.is_some() => self.talking_here(),
+            _ => over_page && self.focus_status().is_none(),
         };
-        if over_page
-            && !elsewhere
-            && (self.focus_status().is_none() || matches!(line, RunLine::Asking { .. }))
-        {
+        if quiet {
             return (Over::Nothing, None);
         }
         if matches!(line, RunLine::Done { id, .. } if self.island.had == Some(id)) {
@@ -216,7 +233,12 @@ impl Shell {
         }
         let beside = self.beside_card(cx);
         let has_tools = self.has_tools(cx);
-        let most = well.width - space::s16() * 2.;
+        let room = if self.talking_here() {
+            self.first_width(well.width)
+        } else {
+            well.width
+        };
+        let most = room - space::s16() * 2.;
         let wide = size::ask().min(most - Island::pad() * 2.);
         let (over, held) = self.with_focus(wide, window, cx);
         let reduce = self.reduce();
@@ -278,10 +300,7 @@ impl Shell {
                 }));
             (el.into_any_element(), px(over_w), island.words.part())
         });
-        let at = point(
-            (well.width - now_w) / 2.,
-            well.height - space::s16() - now_h,
-        );
+        let at = point((room - now_w) / 2., well.height - space::s16() - now_h);
         let covers = Bounds::new(at, area(now_w, now_h));
         let seen = match (over, self.place) {
             (Over::Nothing, _) | (_, Place::Canvas) => beside,
@@ -380,9 +399,8 @@ impl Shell {
     fn agents_part(&self, wide: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let look = cx.look();
         let runs = &self.store.state.runs;
-        let runs: Vec<_> = runs
-            .active
-            .iter()
+        let runs: Vec<_> = self
+            .island_runs()
             .map(|&key| {
                 let Some(run) = runs.entries.get(&key.run) else {
                     let name = self

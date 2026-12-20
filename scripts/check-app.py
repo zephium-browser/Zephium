@@ -73,13 +73,21 @@ class Site(http.server.BaseHTTPRequestHandler):
     def html(self, data):
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'self'")
+        policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'self'"
+        if self.path == "/a7-iii":
+            policy += "; connect-src 'self'"
+        self.send_header("Content-Security-Policy", policy)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
+        if self.path == "/a7-iii" and length == 0 and hasattr(self.server, "agent_tick"):
+            self.server.agent_tick.touch()
+            self.send_response(204)
+            self.end_headers()
+            return
         if self.path == "/next" and length == 0:
             return self.html(sign_in("Password only", secret="fixture-one", split=True))
         if self.path == "/try" and 0 < length <= 128:
@@ -117,8 +125,21 @@ class Site(http.server.BaseHTTPRequestHandler):
             body = ("A7C II | price: 2199 USD | resolution: 33 MP" if self.path == "/a7c-ii"
                     else "A7 III | price: 1499 USD | resolution: 24 MP")
             name = body.split(" |")[0]
-            data = (f'<title>{name} body</title><main><p>product: {body} | body only</p><label>'
+            # Live captures verify the same green as Field notes. Leave enough
+            # room to move away from the cited passage before clicking it.
+            style = ""
+            if os.getenv("ZEPHIUM_CHECK_ONLY") == "talk":
+                style = ' style="background:#174c42;color:white;padding:48px;min-height:250vh;font:20px system-ui"'
+            data = (f'<title>{name} body</title><main{style}><p>product: {body} | body only</p><label>'
                     '<input type="checkbox" aria-label="Compare body">Compare body</label></main>').encode()
+            if self.path == "/a7-iii" and hasattr(self.server, "agent_tick"):
+                data += b"""<script>
+                let ticks = 0;
+                const timer = setInterval(() => {
+                    if (++ticks >= 180) clearInterval(timer);
+                    fetch(location.pathname, {method: "POST", credentials: "omit"});
+                }, 250);
+                </script>"""
         elif self.path == "/results":
             data = b"""<!doctype html><title>Lume</title><main>
             <article><h2><a href="https://lume.example.org/">Lume</a></h2>
@@ -236,19 +257,28 @@ def report(out, log, status, samples, windows):
         failures.append(f"process exit {status}")
     agent = ("live agent", "live adjustment") if os.getenv("ZEPHIUM_MODEL_ORIGIN") else ("not set up",)
     passwords = ("saved passwords", "private sign in") if os.name != "nt" else ()
-    for required in (*passwords, "clean quit", "journey complete", "Today", *agent, "agent refused",
+    talk = os.getenv("ZEPHIUM_CHECK_ONLY") == "talk"
+    required_steps = (
+        "clean quit", "journey complete", "camera ready", "open page", "margin opened", "local questions",
+        "composer retained focus", "answer streaming",
+        "page answer", "passage lit", "passage clicked", "passage scrolled", "follow up",
+        "answer pending", "answer stopped", "navigation accepted",
+        "page changed", "margin closed", "page thread restored", "note on canvas", "note kept", "kept opens note",
+    ) if talk else (*passwords, "clean quit", "journey complete", "Today", *agent, "agent refused",
                      "agent allowed", "agent paused", "agent replay", "budget changed", "opening rewritten",
+                     "agent page runs on Today", "agent page released on Today",
                      "recording", "grab preview", "workflow review", "workflow saved", "workflow run",
                      "download refused", "tasks", "knowledge corrected", "knowledge forgotten", "search map",
                      "page place kept", "page stopped", "page reloaded",
-                     "page place restored"):
+                     "page place restored")
+    for required in required_steps:
         if required not in passes and required not in failures:
             failures.append(f"missing {required}")
     if windows is not None:
         walked, broken = check_windows.verdict(windows)
         passes += walked
         failures += broken
-    if not {5, 60} <= set(samples) or elapsed == "missing":
+    if not talk and (not {5, 60} <= set(samples) or elapsed == "missing"):
         failures.append("missing measurements")
     if errors:
         failures.append(f"{len(errors)} diagnostics ({', '.join(sorted(set(errors)))})")
@@ -342,6 +372,7 @@ def run(binary, out, sample=None, windows=False):
     scenes = threading.Event()
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, \
             http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as other:
+        site.agent_tick = out / "agent-tick"
         threading.Thread(target=other.serve_forever, daemon=True).start()
         threading.Thread(target=site.serve_forever, daemon=True).start()
         env = dict(os.environ, GPUI_A11Y_ACTIVE="1", ZEPHIUM_CHECK_OTHER_PORT=str(other.server_port), ZEPHIUM_CHECK_PORT=str(site.server_port), ZEPHIUM_CHECK_OUT=str(out))

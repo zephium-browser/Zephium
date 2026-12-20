@@ -120,6 +120,68 @@ impl Sight {
 }
 
 impl AnswerLayer {
+    pub(in crate::shell) fn margin(
+        &mut self,
+        doc: &AnswerView,
+        width: f32,
+        marks: Vec<Vec<AnyElement>>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        use zephium_ui::{
+            parts::Typed as _,
+            tokens::{space, text},
+        };
+        let sight = Sight {
+            camera: Camera::default(),
+            view: Rect::new(0., 0., width, width),
+            scale: Scale(1.),
+            look: cx.look(),
+        };
+        doc.blocks
+            .iter()
+            .zip(marks)
+            .filter_map(|(block, mut marks)| {
+                let mut section = div()
+                    .id(("talk-part", block.id as usize))
+                    .flex()
+                    .flex_col()
+                    .gap(space::s8());
+                match &block.part {
+                    Part::Text {
+                        title, text: words, ..
+                    } if !marks.is_empty() => {
+                        if !title.is_empty() {
+                            section = section.child(div().step(text::title()).child(title.clone()));
+                        }
+                        section = section.child(zephium_ui::parts::answer::cited_text(
+                            words.clone(),
+                            std::mem::take(&mut marks),
+                            &sight.look,
+                        ));
+                    }
+                    Part::Text { .. }
+                    | Part::Excerpt { .. }
+                    | Part::Figures { .. }
+                    | Part::Table { .. } => {
+                        let drawn = self.part(doc, block, width, &sight, cx)?;
+                        if !drawn.name.is_empty() {
+                            section = section.child(div().step(text::title()).child(drawn.name));
+                        }
+                        section = section.child(drawn.body);
+                    }
+                    _ => {
+                        section =
+                            section.child(div().step(text::reading()).child(block.part.kept()?))
+                    }
+                }
+                if !marks.is_empty() {
+                    section = section.child(div().flex().flex_wrap().children(marks));
+                }
+                Some(section.into_any_element())
+            })
+            .collect()
+    }
+
     pub fn new(canvas: Entity<Canvas>, cx: &mut Context<Self>) -> Self {
         Self::with_frame(canvas.read(cx).projection.frame.clone())
     }

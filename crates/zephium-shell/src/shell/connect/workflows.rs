@@ -26,7 +26,7 @@ pub(in crate::shell) struct Workflow {
     pub(in crate::shell) pointing: bool,
 }
 impl Workflow {
-    pub(super) fn busy(&self) -> bool {
+    pub(in crate::shell) fn busy(&self) -> bool {
         self.playback.as_ref().is_some_and(|p| p.live)
             || self.action.is_some()
             || self.recorder.is_some()

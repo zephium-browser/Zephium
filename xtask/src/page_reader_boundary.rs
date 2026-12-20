@@ -218,7 +218,11 @@ fn check_recipes(source: &str) -> Result<(), String> {
             return Err(format!("the recipes lost {required}"));
         }
     }
-    if compact.matches("\"Q1:").count() != 14 {
+    if !compact.contains(r#"if(encoded==="Q1:captions")returncaptions();"#)
+        || compact.contains(".mode=")
+        || !compact.contains(r#"if(encoded==="Q1:kind")returnpageKind();"#)
+        || compact.matches("\"Q1:").count() != 16
+    {
         return Err("the recipes gained an invocation".to_owned());
     }
     for forbidden in PAGE_FORBIDDEN
@@ -313,7 +317,13 @@ fn check_recipe_grammar(source: &str) -> Result<(), String> {
     if !compact.contains("constTOUCHED:&str=\"Q1:touched\";") {
         return Err("the recipe grammar lost the person's-input recipe".to_owned());
     }
-    if compact.matches("Self{kind:Kind::").count() != 14 {
+    if !compact.contains(r#"Self{kind:Kind::Captions,encoded:"Q1:captions".to_owned(),}"#)
+        || !compact.contains("Kind::Captions=>128*1024+2,")
+        || !compact.contains(r#"Self{kind:Kind::Category,encoded:"Q1:kind".to_owned(),}"#)
+        || !compact.contains("Kind::Category=>10,")
+        || !compact.contains("Kind::Category=>crate::page_reader::PageKind::parse(text)")
+        || compact.matches("Self{kind:Kind::").count() != 16
+    {
         return Err("the recipe grammar gained an invocation".to_owned());
     }
     Ok(())

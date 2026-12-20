@@ -83,6 +83,7 @@ impl Ask {
                 self,
                 Self::Planner(..)
                     | Self::Note { .. }
+                    | Self::KeepNote(..)
                     | Self::Remove(_)
                     | Self::Undo
                     | Self::Reorder { .. }

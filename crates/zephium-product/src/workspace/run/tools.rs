@@ -44,7 +44,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             other => other?,
         };
-        if let Some(quote) = s.quote {
+        if !self.state.request.beside
+            && let Some(quote) = s.quote
+        {
             require(quote == reading.text && reading.actions.is_empty())?;
         }
         let page = if let CardKind::Page(id) = item.kind {
@@ -90,7 +92,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let search = matches!(item.kind, CardKind::Search(_));
         let id = item.id;
         let page_read = page.is_some();
-        let source = match self.evidence(item, reading.text, page, detail) {
+        // Number live passages separately. Citations resolve against exactly the
+        // text the model saw, without a second, fuzzy search for a relevant line.
+        let beside = self.state.request.beside && mode == ReadMode::Workspace && page_read;
+        let mut lines = reading.text.lines().filter(|l| !l.trim().is_empty());
+        let first = if beside {
+            lines.next().ok_or(Error::Invalid)?
+        } else {
+            &reading.text
+        };
+        let source = match self.evidence(item.clone(), first.to_owned(), page.clone(), detail) {
             // A full evidence budget ends reading, not the run: the model
             // is told and answers from what it has.
             Err(Error::Capacity) => {
@@ -110,12 +121,26 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             other => other?,
         };
+        if beside {
+            for line in lines.take(12) {
+                if self
+                    .evidence(item.clone(), line.to_owned(), page.clone(), None)
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
         let read = Activity::Read(id, source);
         if search {
             // A result list is where reading starts, not a page that was read.
             self.state.record.push(read);
         } else {
             self.log(read);
+        }
+        if beside && !self.state.request.asks_to_act() {
+            self.actions.clear();
+            return Ok(());
         }
         self.actions = reading
             .actions
@@ -460,6 +485,20 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         ) && self.state.queue.len() >= MAX_CONTEXT_ITEMS
         {
             return Err(why("Wait for the current reads to finish".into()));
+        }
+        if self.state.request.beside {
+            match &tool {
+                Tool::Use { .. } if !self.state.request.asks_to_act() => {
+                    return Err(Error::Invalid)
+                }
+                Tool::Note { .. }
+                | Tool::Arrange { .. }
+                | Tool::Learned { .. }
+                | Tool::ProposeWatch { .. }
+                | Tool::NameWorkspace { .. }
+                | Tool::Workflow { .. } => return Err(Error::Invalid),
+                _ => {}
+            }
         }
         match tool {
             Tool::NameWorkspace { name } => {

@@ -186,6 +186,12 @@ pub struct AnswerView {
     pub next: Option<SharedString>,
 }
 
+impl Block {
+    pub(in crate::shell) fn citations(&self) -> Vec<Cite> {
+        parts::cited(&self.part)
+    }
+}
+
 impl AnswerView {
     fn source(&self, n: Cite) -> Option<&Source> {
         self.sources.get(usize::from(n).checked_sub(1)?)

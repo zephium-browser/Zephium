@@ -108,6 +108,7 @@ impl CardPages {
             || matches!(event,PresentationPending{navigation,..}|PresentationReady{navigation,..} if Some(*navigation)!=p.document)
         {
             p.acknowledged = false;
+            p.tools.presented(false);
             self.visible.revoke(id)
         }
         if anonymous {
@@ -146,6 +147,10 @@ impl CardPages {
                 .ok()
         };
         let q = match event {
+            LoadingChanged { loading: false, .. } => {
+                p.tools.observe(event);
+                return None;
+            }
             LoadingChanged { loading: true, .. } if p.panel.is_some() => None,
             UrlChanged { url, .. } => {
                 if p.url == *url {

@@ -66,7 +66,7 @@ impl<H: Capture> Check<'_, H> {
     fn flow(&mut self, intent: FlowIntent) -> Result<()> {
         self.update(|s, _, cx| s.flow_intent(intent, cx))
     }
-    fn run_button(&mut self, make: impl FnOnce(u64) -> RunIntent) -> Result<()> {
+    pub(super) fn run_button(&mut self, make: impl FnOnce(u64) -> RunIntent) -> Result<()> {
         self.update(|s, w, cx| {
             let id = s.running.as_ref().context("missing run")?.view.id;
             s.run_intent(make(id), w, cx);
@@ -153,7 +153,103 @@ impl<H: Capture> Check<'_, H> {
         Ok(())
     }
 
-    pub(super) async fn agent(&mut self, port: u16) -> Result<()> {
+    /// The second camera page posts to the local site from its own timer.
+    /// Sample across separate seconds so a request in flight cannot pass.
+    async fn agent_on_today(&mut self, today: WorkspaceId, script: &Scripted) -> Result<()> {
+        let (key, page) = self
+            .update(|s, _, _| {
+                let run = s.connected.agent.projected.as_ref()?;
+                Some((run.key, run.needs_page.or(run.show)?))
+            })?
+            .context("missing agent page")?;
+        let camera = format!("{}a7-iii", self.url);
+        ensure!(
+            self.wait("agent page presented", |s| {
+                s.board.borrow().needed == Some(page)
+                    && s.pages.borrow().presented(page)
+                    && s.store
+                        .address(page)
+                        .is_some_and(|url| core::page_url(url) == camera)
+            })
+            .await?
+        );
+        self.update(|s, w, cx| s.switch_workspace(today, w, cx))?;
+        ensure!(
+            self.wait("Today during run", |s| s.workspace() == Some(today)
+                && s.is_today())
+                .await?
+        );
+        let marker = self.out.join("agent-tick");
+        let tick = || std::fs::metadata(&marker).and_then(|m| m.modified()).ok();
+        self.pause(600).await;
+        let mut last = tick();
+        let mut running = true;
+        for _ in 0..3 {
+            self.pause(1100).await;
+            let now = tick();
+            running &= last.is_some()
+                && now > last
+                && self.shell.read_with(self.cx, |s, _| {
+                    s.is_today()
+                        && s.store.state.runs.active.contains(&key)
+                        && s.board.borrow().needed == Some(page)
+                        && s.pages.borrow().presented(page)
+                })?;
+            last = now;
+        }
+        record("agent page runs on Today", running);
+
+        // Stop belongs to the run's workspace. Leave again with the page out
+        // of view, so a visible card cannot keep it up after the run stops.
+        self.update(|s, w, cx| s.switch_workspace(key.workspace, w, cx))?;
+        ensure!(
+            self.wait("back at running agent", |s| s.connected.agent.key
+                == Some(key)
+                && s.connected.agent.live)
+                .await?
+        );
+        self.run_button(RunIntent::Stop)?;
+        ensure!(
+            self.wait("agent paused", |s| {
+                matches!(
+                    s.running.as_ref().map(|r| &r.view.now),
+                    Some(Now::Stopped(_))
+                ) && !s.store.state.runs.active.contains(&key)
+                    && s.board.borrow().needed.is_none()
+            })
+            .await?
+        );
+        self.picture("23-island-paused", None).await?;
+        self.update(|s, w, cx| s.switch_workspace(today, w, cx))?;
+        ensure!(
+            self.wait("Today after stop", |s| s.workspace() == Some(today))
+                .await?
+        );
+        // A switch briefly hides every page. Check after the new frame settles.
+        self.pause(1100).await;
+        record(
+            "agent page released on Today",
+            self.shell.read_with(self.cx, |s, _| {
+                s.is_today()
+                    && s.board.borrow().needed.is_none()
+                    && !s.pages.borrow().presented(page)
+            })?,
+        );
+        self.update(|s, w, cx| s.switch_workspace(key.workspace, w, cx))?;
+        ensure!(
+            self.wait("back at paused agent", |s| s.connected.agent.key
+                == Some(key)
+                && matches!(
+                    s.running.as_ref().map(|r| &r.view.now),
+                    Some(Now::Stopped(_))
+                ))
+            .await?
+        );
+        // Changing workspaces clears the field's scripted client too.
+        self.update(|s, _, _| s.connected.agent.script = Some(script.clone()))
+    }
+
+    pub(super) async fn agent(&mut self, port: u16, today: WorkspaceId) -> Result<()> {
         self.fresh().await?;
         let words = "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?";
         let agent = |p: &Pick| matches!(p, Pick::Agent(_));
@@ -208,15 +304,7 @@ impl<H: Capture> Check<'_, H> {
                 .await?
         );
         self.working_island().await?;
-        self.run_button(RunIntent::Stop)?;
-        ensure!(
-            self.wait("agent paused", |s| matches!(
-                s.running.as_ref().map(|r| &r.view.now),
-                Some(Now::Stopped(_))
-            ))
-            .await?
-        );
-        self.picture("23-island-paused", None).await?;
+        self.agent_on_today(today, &script).await?;
         self.run_button(RunIntent::Continue)?;
         ensure!(
             self.wait("answer complete", |s| {

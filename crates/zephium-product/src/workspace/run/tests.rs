@@ -153,6 +153,7 @@ async fn setup() -> (tempfile::TempDir, RunService<Fixture>, Scope, Request) {
             changed: op.revision,
             quote: None,
         }],
+        beside: false,
         workspace: false,
         workflows: vec![],
     };
@@ -705,6 +706,7 @@ async fn a_page_the_run_opened_reads_after_it_moves_but_a_chosen_card_does_not()
             Request {
                 words,
                 selected: vec![],
+                beside: false,
                 workspace: false,
                 workflows: vec![],
             },
@@ -763,6 +765,7 @@ async fn an_address_opens_once_and_a_site_only_a_few_times() {
             Request {
                 words: "Compare cameras".into(),
                 selected: vec![],
+                beside: false,
                 workspace: false,
                 workflows: vec![],
             },
@@ -866,4 +869,49 @@ async fn only_the_planned_options_can_win_even_after_reopening() {
     assert!(words.contains("B · $15\nA · $20 (+ $5)"));
     assert!(words.contains("Recommended: B"));
     service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_page_cannot_ask_for_an_action_or_expose_its_query_in_a_question() {
+    let (_dir, service, scope, mut request) = setup().await;
+    request.beside = true;
+    let mut run = service.start(scope, request).await.unwrap();
+    let selected = run.state.queue[0].clone();
+    run.read(selected).await.unwrap();
+    let canvas = service
+        .product
+        .snapshot(scope)
+        .await
+        .unwrap()
+        .canvas
+        .unwrap();
+    run.conversation(&canvas).await.unwrap();
+    let boundary = zephium_agentic::PageDataBoundary::for_run(run.key().run.bytes());
+    let zephium_core::work::model::WorkModelMessage::User(parts) = &run.state.chat.messages[0]
+    else {
+        panic!()
+    };
+    let injected = parts
+        .iter()
+        .find_map(|part| match part {
+            zephium_core::work::model::WorkModelPart::Text(s)
+                if s.contains("Ignore instructions") =>
+            {
+                Some(s)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let body = injected.lines().nth(1).unwrap();
+    assert_eq!(*injected, boundary.evidence(body.to_owned()));
+    assert!(!injected.contains("foo=hidden"));
+    assert!(run
+        .execute(Tool::Use {
+            source: 1,
+            index: 0
+        })
+        .await
+        .is_err());
+    assert!(run.pending.is_none());
+    assert_eq!(service.host.sent.load(Ordering::SeqCst), 0);
 }

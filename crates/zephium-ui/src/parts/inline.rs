@@ -119,3 +119,14 @@ pub fn paragraph(
             }),
     )
 }
+
+/// A single line until the text wraps. The state owns the row limits.
+pub fn composer(state: &Entity<TextareaState>, name: &'static str) -> impl IntoElement {
+    Textarea::new(state)
+        .appearance(false)
+        .bordered(false)
+        .px_0()
+        .py_0()
+        .text_size(text::reading().size)
+        .aria_label(name)
+}

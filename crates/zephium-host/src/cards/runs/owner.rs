@@ -23,7 +23,7 @@ pub enum RunAsk {
     Adjust(Key, u16, i64),
     Rewrite(Key),
     #[cfg(debug_assertions)]
-    Script(replay::Scripted, String, Option<Key>),
+    Script(replay::Scripted, Request, Option<Key>),
 }
 impl RunAsk {
     pub(crate) fn key(&self) -> Option<Key> {
@@ -352,9 +352,9 @@ impl Book {
             ),
             Continue(k) => (String::new(), runs.continue_run(k).await),
             #[cfg(debug_assertions)]
-            Script(script, words, resume) => (
-                words.clone(),
-                script.start(runs.clone(), words, resume).await,
+            Script(script, request, resume) => (
+                request.words.clone(),
+                script.start(runs.clone(), request, resume).await,
             ),
             _ => return Err(Refusal::Invalid),
         };

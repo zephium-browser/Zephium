@@ -8,6 +8,7 @@ mod look;
 mod passwords;
 mod profiles;
 mod searches;
+mod talk;
 pub mod windows;
 mod work;
 use anyhow::{ensure, Context as _, Result};
@@ -962,6 +963,11 @@ pub async fn run<H: Capture>(
     }
     let profile = check.update(|s, _, _| s.store.scope().0.profile)?;
     ensure!(zephium_page_surface::check_fixture(profile, port));
+    if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| only == "talk") {
+        check.talk(port).await?;
+        println!("PASS journey complete");
+        return Ok(());
+    }
     // Only the page in front, for work on it.
     if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| only == "front") {
         if check.front().await.is_err() {
@@ -991,7 +997,7 @@ pub async fn run<H: Capture>(
     {
         let part = match only {
             "browse" => check.browse().await,
-            "agent" => check.agent(port).await,
+            "agent" => check.agent(port, today).await,
             _ => check.workflow().await,
         };
         if let Err(why) = part {
@@ -1027,7 +1033,7 @@ pub async fn run<H: Capture>(
             || (std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_some()
                 && search == "http://127.0.0.1:8787")
     );
-    if check.agent(port).await.is_err() {
+    if check.agent(port, today).await.is_err() {
         record("agent interrupted", false);
     }
     if check.workflow().await.is_err() {

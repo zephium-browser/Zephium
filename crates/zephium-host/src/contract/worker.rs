@@ -650,6 +650,7 @@ impl Worker {
                     Ask::Planner(_, edit) => CanvasEdit::Planner(edit),
                     Ask::Edit(intent) => CanvasEdit::Intent(intent),
                     Ask::DropText(text, bounds) => CanvasEdit::DropText(text, bounds),
+                    Ask::KeepNote(answer, text) => CanvasEdit::KeepNote(answer, text),
                     Ask::Note { note, text } => CanvasEdit::Note {
                         note,
                         text: text.to_string(),

@@ -67,9 +67,23 @@ fn priced(text: &str) -> bool {
         || split(text).any(|w| matches!(w.as_str(), "eur" | "usd" | "gbp" | "euro" | "euros"))
 }
 
+/// Keep complete passages addressable by a citation, even late in a long document.
+pub fn page_passages(passages: &[Passage], question: &str, room: usize) -> String {
+    ranked(
+        passages,
+        &Terms::new(std::iter::once(question)),
+        room.min(PAGE_ROOM),
+        12,
+    )
+}
+
 /// The lines that answer the question, in their reading order, each with
 /// the heading it stands under.
 pub(super) fn cut(passages: &[Passage], terms: &Terms, room: usize) -> String {
+    ranked(passages, terms, room, usize::MAX)
+}
+
+fn ranked(passages: &[Passage], terms: &Terms, room: usize, mut remaining: usize) -> String {
     // Long paragraphs are weighed sentence by sentence.
     let mut lines: Vec<(bool, String)> = Vec::new();
     for p in passages {
@@ -90,7 +104,7 @@ pub(super) fn cut(passages: &[Passage], terms: &Terms, room: usize) -> String {
         }
     }
     let total: usize = lines.iter().map(|(_, t)| t.len() + 1).sum();
-    if total <= room {
+    if total <= room && lines.len() <= remaining {
         return joined(lines.iter().map(|(_, t)| t.as_str()));
     }
     let hits: Vec<Vec<usize>> = lines.iter().map(|(_, t)| terms.within(t)).collect();
@@ -146,14 +160,25 @@ pub(super) fn cut(passages: &[Passage], terms: &Terms, room: usize) -> String {
     for (_, i) in scored {
         let head = above[i].filter(|h| !keep[*h]);
         let need = lines[i].1.len() + 1 + head.map_or(0, |h| lines[h].1.len() + 1);
-        if need > left {
+        let slots = 1 + usize::from(head.is_some());
+        if need > left || slots > remaining {
             continue;
         }
+        remaining -= slots;
         left -= need;
         keep[i] = true;
         if let Some(h) = head {
             keep[h] = true;
         }
+    }
+    if !keep.iter().any(|k| *k) {
+        return joined(
+            lines
+                .iter()
+                .filter(|(_, l)| l.len() < room)
+                .take(1)
+                .map(|(_, l)| l.as_str()),
+        );
     }
     joined(
         lines
@@ -406,6 +431,13 @@ mod tests {
         let text = cut(&page, &terms, 600);
         assert!(text.len() <= 600);
         assert!(text.contains("Airport transfer\nThe metro from Lisbon airport costs €1.90"));
+        let beside = page_passages(
+            &page,
+            "How much is the metro from Lisbon airport?",
+            PAGE_ROOM,
+        );
+        assert!(beside.contains("Airport transfer\nThe metro from Lisbon airport costs €1.90"));
+        assert!(beside.lines().count() <= 12 && beside.len() <= PAGE_ROOM);
         // A short page is kept whole.
         assert_eq!(cut(&page[..2], &terms, 600).lines().count(), 2);
     }

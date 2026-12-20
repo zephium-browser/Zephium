@@ -90,12 +90,19 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 
     /// Pages read so far, each once.
     pub(super) fn pages(&self) -> usize {
-        self.state
+        let pages = self
+            .state
             .sources
             .iter()
             .skip(self.state.earlier.sources)
-            .filter(|s| s.page.is_some() && !matches!(s.kind, CardKind::Image(_)))
-            .count()
+            .filter(|s| s.page.is_some() && !matches!(s.kind, CardKind::Image(_)));
+        if !self.state.request.beside {
+            return pages.count();
+        }
+        pages
+            .map(|s| &s.page)
+            .collect::<std::collections::HashSet<_>>()
+            .len()
     }
 
     pub(super) async fn advance_inner(&mut self, model: &LeadModel) -> Result<()> {
@@ -210,7 +217,15 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 // Do not preview a web draft that the second reading can
                 // contradict. Local prose streams only up to the first
                 // formatting boundary, so no partial link can appear.
-                if self.pages() == 0
+                let local = self.state.request.beside
+                    && self
+                        .state
+                        .sources
+                        .iter()
+                        .skip(self.state.earlier.sources)
+                        .filter(|s| s.page.is_some())
+                        .all(|s| self.state.chosen().any(|c| c.card == s.card));
+                if (local || self.pages() == 0)
                     && let Some(prefix) = speech::preview(&text)
                 {
                     self.events.push(Event::Text(prefix.to_owned()));
@@ -758,6 +773,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.host.reads_results(),
             self.state.chat.unnamed,
             last || review.as_ref().is_some_and(|r| r.prepare),
+            &self.state.request,
         );
         let host = self.host.clone();
         if pages > 0
@@ -1003,13 +1019,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return Ok(());
         };
         let partial = turn.model.text.borrow().clone();
-        if !partial.is_empty() && self.pages() == 0 {
+        if !partial.is_empty() {
             self.events.push(Event::Text(String::new()));
         }
         let ended = match ended {
             Ok(e) => e,
             Err(e) => {
-                let interrupted = safe(&partial, 32768);
+                let interrupted = turn.received == 0 && safe(&partial, 32768);
                 if interrupted {
                     self.speak(&partial).await?;
                     self.state
@@ -1064,7 +1080,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
             })
             .collect::<String>();
-        let text = if text.is_empty() {
+        // Stream deltas preview a turn. A tool call can replace that draft
+        // entirely, including when it published the answer itself.
+        let text = if text.is_empty() && turn.received == 0 {
             partial.as_str()
         } else {
             text.as_str()
