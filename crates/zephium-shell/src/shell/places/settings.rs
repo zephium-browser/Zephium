@@ -24,6 +24,7 @@ use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
 mod account;
 mod agent;
+mod auth;
 mod browser;
 mod controls;
 mod destinations;
@@ -117,6 +118,7 @@ pub(in crate::shell) struct Place {
     expanded: bool,
     controls: controls::Controls,
     account: account::State,
+    auth: Option<auth::Form>,
     agent: agent::State,
     clearing_memory: bool,
     adjusting: bool,
@@ -1367,12 +1369,7 @@ impl Shell {
                 }
                 Group::Search => self.search_rows(window, cx),
                 Group::Privacy => self.privacy_rows(window, cx),
-                Group::Agent => {
-                    let mut rows = self.agent_rows(cx);
-                    rows.extend(self.voice_rows(cx));
-                    rows.extend(self.access_rows(window, cx));
-                    rows
-                }
+                Group::Agent => self.access_rows(only.is_some(), window, cx),
                 Group::Extensions => self.extension_rows(window, cx),
                 Group::Keys => self.key_rows(cx),
                 Group::About => self.about_rows(cx),

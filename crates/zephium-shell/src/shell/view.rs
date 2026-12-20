@@ -195,6 +195,10 @@ impl Shell {
             overlays.push(b);
             el
         });
+        let account = self.account_sheet(cx);
+        if account.is_some() {
+            overlays.push(gpui::Bounds::new(Default::default(), well.size))
+        }
         let downloads = self.render_downloads(cw, ch, cx).map(|(el, b)| {
             overlays.push(b);
             el
@@ -293,6 +297,7 @@ impl Shell {
                     .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                         let plain = !e.keystroke.modifiers.modified();
                         if plain
+                            && !this.account_open()
                             && this.place == Place::Canvas
                             && this.dock.target() < 0.5
                             && if this.is_today() {
@@ -306,6 +311,7 @@ impl Shell {
                     }))
                     .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                         if matches!(e.keystroke.key.as_str(), "backspace" | "delete")
+                            && !this.account_open()
                             && this.place == Place::Canvas
                         {
                             this.close_card(window, cx);
@@ -373,7 +379,8 @@ impl Shell {
             .children(downloads)
             .children(notices)
             .children(said)
-            .children(permission);
+            .children(permission)
+            .children(account);
 
         // A real window has its own corners.
         let mut parts = vec![ground::material(whole, well, px(0.), &look).into_any_element()];

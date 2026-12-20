@@ -817,6 +817,11 @@ fn classify(status: StatusCode, headers: &HeaderMap, body: &[u8]) -> AccountErro
             retry_after: retry_after(headers),
         },
         (401, _) => AccountError::SignedOut,
+        (503, "email_unavailable") if headers.contains_key(RETRY_AFTER) => {
+            AccountError::RateLimited {
+                retry_after: retry_after(headers),
+            }
+        }
         (429, _) => AccountError::RateLimited {
             retry_after: retry_after(headers),
         },
@@ -906,6 +911,10 @@ mod tests {
         assert_eq!(
             classify(StatusCode::SERVICE_UNAVAILABLE, &HeaderMap::new(), taken),
             AccountError::Unavailable
+        );
+        assert_eq!(
+            classify(StatusCode::SERVICE_UNAVAILABLE, &headers, taken),
+            AccountError::RateLimited { retry_after: 42 }
         );
     }
 

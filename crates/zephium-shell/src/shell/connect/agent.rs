@@ -55,6 +55,7 @@ pub(in crate::shell) struct Agent {
     pub(in crate::shell) page: Option<CardId>,
     pub(in crate::shell) words: String,
     serial: u64,
+    pending: Option<(p::Scope, RunAsk)>,
     stop_after_start: Option<bool>,
     /// Sites whose icons were asked for.
     icons: std::collections::HashSet<String>,
@@ -146,6 +147,7 @@ impl Shell {
         } else {
             ask
         };
+        self.connected.agent.pending = Some((self.store.state.canvas.scope, ask.clone()));
         let ticket = self.track(self.store.link.ask(m::Ask::Run(ask)), true, None);
         self.question_serial += 1;
         let a = &mut self.connected.agent;
@@ -178,14 +180,29 @@ impl Shell {
         let agent = &mut self.connected.agent;
         if agent.start == Some(ticket) {
             agent.start = None;
+            let pending = agent.pending.take();
+            let serial = agent.serial;
+            let sign_in = matches!(result, Outcome::Refused(Refusal::SignIn))
+                && agent.stop_after_start.is_none()
+                && self.store.link.persistent();
             let ok = matches!(result, Outcome::Done(_));
-            if agent.page.is_none() {
+            let draft = if agent.page.is_some() {
+                None
+            } else if sign_in {
+                self.field.pending.take()
+            } else {
                 self.field_accepted(ok, w, cx);
-            }
+                None
+            };
             if !ok {
-                self.hand_over();
+                let task = if sign_in {
+                    self.connected.place.starting.take()
+                } else {
+                    self.hand_over();
+                    None
+                };
                 let now = match result {
-                    Outcome::Refused(Refusal::NotSetUp) => Now::NotSetUp,
+                    Outcome::Refused(Refusal::NotSetUp | Refusal::SignIn) => Now::NotSetUp,
                     Outcome::Refused(Refusal::Off) => Now::Failed {
                         what: "The agent is turned off. Turn it on in Settings, under Agent."
                             .into(),
@@ -206,6 +223,44 @@ impl Shell {
                     w,
                     cx,
                 );
+                if sign_in
+                    && let Some((scope, ask)) = pending
+                    && scope == self.store.state.canvas.scope
+                {
+                    self.sign_in(w, cx, move |this, w, cx| {
+                        let agent = &this.connected.agent;
+                        if this.store.state.canvas.scope != scope
+                            || agent.serial != serial
+                            || agent.start.is_some()
+                            || this.connected.workflow.busy()
+                            || !this.running.as_ref().is_some_and(|r| {
+                                r.view.id == serial && matches!(r.view.now, Now::NotSetUp)
+                            })
+                        {
+                            return this
+                                .notice("Signed in. The workspace changed, so ask again.", cx);
+                        }
+                        // Only a refusal before launch reaches here. The host checks
+                        // the original selections and their revisions again.
+                        let words = agent.words.clone();
+                        let ticket = this.track(this.store.link.ask(m::Ask::Run(ask)), true, None);
+                        this.connected.place.starting = task;
+                        if draft.is_some() {
+                            this.field.pending = draft;
+                        }
+                        this.connected.agent.start = Some(ticket);
+                        this.set_run(
+                            Some(RunView {
+                                id: serial,
+                                asked: words.into(),
+                                now: Now::Starting,
+                                pages: vec![],
+                            }),
+                            w,
+                            cx,
+                        );
+                    });
+                }
                 return;
             }
             if let Outcome::Done(done) = result {

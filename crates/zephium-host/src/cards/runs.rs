@@ -51,6 +51,7 @@ pub(crate) use crate::door::presentation::{Page, Presentation};
 #[derive(Debug, PartialEq, Eq)]
 pub enum StartError {
     NotSetUp,
+    SignIn,
     /// The person turned the agent off.
     Off,
     Run(Error),

@@ -14,7 +14,7 @@ pub(in crate::shell) struct Waiting {
     /// Suggestions whose answer is being stored.
     deciding: std::collections::HashSet<p::ResourceId>,
     /// An agent's task whose run has not begun yet.
-    starting: Option<p::ResourceId>,
+    pub(super) starting: Option<p::ResourceId>,
 }
 
 impl Shell {

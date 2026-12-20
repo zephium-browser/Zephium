@@ -303,6 +303,7 @@ pub struct Done {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     NotSetUp,
+    SignIn,
     /// The person turned the agent off.
     Off,
     Run(runs::Error),
