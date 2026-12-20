@@ -114,7 +114,6 @@ export class HistorySession {
 
   /** Loads the first page, or appends the next one. */
   async reload(more = false) {
-    // Scroll events must not keep retrying a failed page.
     if (more && (this.exhausted || this.capped || this.loading || this.busy || this.moreFailed))
       return;
     if (!more) {
