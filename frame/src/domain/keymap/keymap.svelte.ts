@@ -26,7 +26,6 @@ async function refresh(generation: number) {
   return true;
 }
 
-// Only retry reads. An empty native result is authoritative.
 async function sync(generation: number, attempt = 0) {
   if (generation !== epoch) return;
   const previous = entries;
