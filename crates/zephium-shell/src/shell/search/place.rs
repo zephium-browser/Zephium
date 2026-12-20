@@ -261,6 +261,13 @@ impl SearchLayer {
                 .facts
                 .iter()
                 .map(|(n, v)| (n.clone().into(), v.clone().into()))
+                .chain(
+                    self.reads
+                        .credit
+                        .iter()
+                        .filter(|_| matches!(self.subject_seen(), Seen::Ready(_)))
+                        .map(|(name, site)| ((*name).into(), site.clone().into())),
+                )
                 .collect(),
             picture,
             state: state.map(|(words, _)| words.into()),
@@ -279,7 +286,8 @@ impl SearchLayer {
         if about.url.is_none() && now.looking() {
             return Seen::None;
         }
-        self.reads.look(key("subject"), about.waiting)
+        self.reads
+            .look(key("subject"), about.waiting || now.media_pending)
     }
 
     pub(super) fn subject_picture(&self) -> Option<Arc<RenderImage>> {
@@ -332,7 +340,7 @@ impl SearchLayer {
     /// Works out where everything stands now.
     pub(super) fn lay(&mut self, cx: &mut Context<Self>) {
         let Some(now) = &self.now else { return };
-        let before = self.here();
+        let mut before = self.here();
         let mode = now.search.mode;
         let subject_seen = self.subject_seen();
         let mut arms = Vec::new();
@@ -463,6 +471,7 @@ impl SearchLayer {
                 }
             }
             let mut arm = Arm {
+                media: matches!(topic, Topic::Videos | Topic::Pictures),
                 far: topic.far() || mode == Mode::Shopping && topic == Topic::Views,
                 wide: grid,
                 body,
@@ -571,6 +580,11 @@ impl SearchLayer {
         }
         let changed = self.laid.map.bounds() != map.bounds() || self.laid.map.past != map.past;
 
+        // The looking card and the first result have different frames.
+        // Do not interpolate the result from the old camera's coordinates.
+        if engine && self.laid.arms.is_empty() && !arms.is_empty() {
+            before.remove(&key("subject"));
+        }
         self.laid.map = map;
         if changed {
             cx.emit(LaidOut);

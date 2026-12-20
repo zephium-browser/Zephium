@@ -387,6 +387,16 @@ impl Story {
         story
     }
 
+    /// A review or still is evidence only for the model it actually names.
+    pub fn model_media(&self) -> impl Iterator<Item = (Topic, &Entry)> {
+        let model = words::tokens(&self.about.name);
+        [Topic::Views, Topic::Videos]
+            .into_iter()
+            .filter_map(|topic| self.branch(topic))
+            .flat_map(|branch| branch.entries.iter().map(|e| (branch.topic, e)))
+            .filter(move |(_, entry)| words::names(&entry.title, &model))
+    }
+
     /// Candidates can be useful for identifying a subject without being safe
     /// illustrations. Only display those vouched for by a matching page.
     pub fn select_pictures(&mut self, subject: &Subject, details: &Details) {

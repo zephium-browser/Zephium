@@ -54,6 +54,8 @@ pub struct Arm {
     pub far: bool,
     /// Over both columns.
     pub wide: bool,
+    /// Fold a media group into the subject links when no row fits.
+    pub media: bool,
     pub body: Body,
     /// There is more than is shown.
     pub more: bool,
@@ -341,6 +343,31 @@ pub fn search_map(plan: &SearchPlan) -> SearchMap {
         // A folded group is a continuation of the column, without a
         // second heading or a cable of its own.
         if cells.is_empty() && more {
+            // A whole group can fit as a single link, even when its first
+            // picture is too tall. Keep the same More target for keyboard use.
+            let link_y = below - APART + CELL_GAP;
+            if arm.media && plan.bottom.is_some_and(|end| link_y + MORE <= end) {
+                let line = Rect::new(
+                    offset + indent,
+                    link_y,
+                    width.min(subject.size.x - indent),
+                    MORE,
+                );
+                let stem_x = offset + indent / 2.;
+                let cable = vec![
+                    Point::new(stem_x, above),
+                    Point::new(stem_x, line.center().y),
+                    Point::new(line.origin.x - OFF, line.center().y),
+                ];
+                below = line.end().y + APART;
+                arms.push(ArmPlace {
+                    head: line,
+                    cells,
+                    more: Some(line),
+                    cable,
+                });
+                continue;
+            }
             let at = if y > 0. { y - APART + CELL_GAP } else { y };
             let line = Rect::new(x, at, width, MORE);
             arms.push(ArmPlace {

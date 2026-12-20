@@ -528,7 +528,7 @@ impl SearchLayer {
                 }
                 Spot::Subject => {
                     let Some(now) = &self.now else { continue };
-                    let waiting = now.story.about.waiting;
+                    let waiting = now.story.about.waiting || now.media_pending;
                     if let Some(icon) = now.story.about.icon.clone() {
                         self.load_icon(&icon, cx);
                     }
@@ -580,6 +580,10 @@ impl SearchLayer {
                     let laid = &self.laid.arms[arm];
                     let words = if laid.open {
                         "Fewer".to_owned()
+                    } else if laid.slots.is_empty()
+                        && matches!(laid.topic, Topic::Pictures | Topic::Videos)
+                    {
+                        format!("{}, {}", laid.topic.name(), laid.hidden)
                     } else if laid.slots.is_empty() {
                         laid.topic.name().into()
                     } else {

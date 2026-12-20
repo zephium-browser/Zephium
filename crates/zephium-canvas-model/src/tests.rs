@@ -78,6 +78,7 @@ fn group_growth_pushes_a_chain_but_never_a_placed_card() {
 fn a_search_map_grows_without_moving_anything_seen() {
     use search::{search_map, Arm, Body, SearchPlan, Spot, Way};
     let arm = |far, wide, body| Arm {
+        media: false,
         far,
         wide,
         body,
@@ -218,6 +219,7 @@ fn a_dropped_card_lands_beside_what_is_there() {
 fn the_island_never_splits_a_row_or_strands_the_last_control() {
     use search::{search_map, Arm, Body, SearchPlan, Spot};
     let arm = |body| Arm {
+        media: false,
         far: false,
         wide: false,
         more: true,
@@ -237,6 +239,7 @@ fn the_island_never_splits_a_row_or_strands_the_last_control() {
             ],
             ..Default::default()
         };
+        plan.arms[2].media = true;
         let expanded = search_map(&plan);
         for bottom in (325..850).step_by(15) {
             plan.bottom = Some(bottom as f32);
@@ -246,6 +249,12 @@ fn the_island_never_splits_a_row_or_strands_the_last_control() {
             let meanings = map.rect(Spot::More(1)).unwrap();
             assert_eq!(meanings.origin.y, last.end().y + search::CELL_GAP);
             let n = map.arms[2].cells.len();
+            if n == 0 && bottom >= 340 {
+                let link = map.rect(Spot::More(2)).unwrap();
+                assert!(link.end().x <= map.subject.end().x);
+                assert!(link.origin.y >= map.subject.end().y);
+                assert_eq!(map.arms[2].cable.last().unwrap().y, link.center().y);
+            }
             assert!(
                 n == 0
                     || n == 8

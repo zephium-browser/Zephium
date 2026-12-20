@@ -153,6 +153,19 @@ fn full_maps_fit_what_arrived_and_keep_keyboard_targets() -> anyhow::Result<()> 
                     layer.go(Spot::Cell(a, i), cx);
                 }
                 let before = layer.laid.map.clone();
+                let origin = layer.rect(Spot::Subject).unwrap().origin;
+                assert_eq!(origin, before.subject.origin, "{words}");
+                if words == "sony a7c ii" {
+                    let story = Story::new(&with_videos, &Default::default());
+                    let mut reads = reads::Reads::default();
+                    reads.assign(&story);
+                    let url = reads.picture(key("subject")).unwrap().url.clone();
+                    assert_eq!(url.path(), "/vi/abcdefghijk/hqdefault.jpg");
+                    assert_eq!(reads.credit, Some(("Video still", "youtube.com".into())));
+                    reads.prime(url.clone(), 42);
+                    let first = &story.branch(Topic::Videos).unwrap().entries[0];
+                    assert_eq!(reads.look(key(&first.id), false), reads::Seen::Ready(url));
+                }
                 let pictures = || {
                     full.hits()
                         .iter()
@@ -164,6 +177,9 @@ fn full_maps_fit_what_arrived_and_keep_keyboard_targets() -> anyhow::Result<()> 
                 layer.media_started();
                 let first_tab = if narrow { &with_images } else { &with_videos };
                 layer.add_media(Arc::new(first_tab.clone()), cx);
+                if site.is_some() {
+                    assert_eq!(layer.rect(Spot::Subject).unwrap().origin, origin, "{words}");
+                }
                 let placed: Vec<_> = layer
                     .laid
                     .arms
@@ -199,6 +215,10 @@ fn full_maps_fit_what_arrived_and_keep_keyboard_targets() -> anyhow::Result<()> 
                     layer.receive_detail(url, Some(detail.clone()), cx);
                 }
                 layer.settle(cx);
+                if site.is_some() {
+                    assert_eq!(layer.laid.map.subject.origin, origin, "{words}");
+                    assert_eq!(layer.rect(Spot::Subject).unwrap().origin, origin, "{words}");
+                }
                 let first = layer.first_view().unwrap();
                 if mode == zephium_search::Mode::Everything {
                     let zoom = (width / first.size.x).clamp(0.6, 1.);

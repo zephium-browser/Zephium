@@ -202,3 +202,56 @@ pub fn summary(s: &Story) -> String {
     );
     after.replace(char::is_control, " ")
 }
+
+// Armed by a single temporary-profile check for the current case only.
+static OUTLINE: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+
+pub fn begin_outline(query: &str) {
+    if let Ok(mut slot) = OUTLINE.lock() {
+        *slot = Some((query.to_owned(), String::new()));
+    }
+}
+
+pub fn take_outline() -> Option<String> {
+    OUTLINE.lock().ok()?.take().map(|(_, outline)| outline)
+}
+
+pub(crate) fn unreadable(query: &str, html: &str) {
+    if let Ok(mut slot) = OUTLINE.lock()
+        && let Some((expected, outline)) = slot.as_mut()
+        && query == expected
+        && let Some((_, rows)) = html.rsplit_once("<!--outline:")
+        && let Some(rows) = rows.strip_suffix("-->")
+    {
+        *outline = sanitize(rows);
+    }
+}
+
+fn sanitize(rows: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for row in rows.lines().take(512) {
+        let mut parts = row.split(".c");
+        let Some(
+            tag @ ("main" | "article" | "section" | "div" | "ol" | "ul" | "li" | "h1" | "h2" | "h3"
+            | "h4" | "a" | "p" | "span" | "form" | "button" | "img"),
+        ) = parts.next()
+        else {
+            continue;
+        };
+        out.push_str(tag);
+        for id in parts.take(4).filter_map(|s| s.parse::<u8>().ok()) {
+            let _ = write!(out, ".c{id}");
+        }
+        out.push('\n');
+    }
+    out
+}
+
+#[test]
+fn outline_cannot_echo_page_data() {
+    assert_eq!(
+        sanitize("article.c1.csecret.c2\na.c4 https://private.test\nsecret\nimg.c256"),
+        "article.c1.c2\na\nimg\n"
+    );
+}

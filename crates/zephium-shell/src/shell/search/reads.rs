@@ -46,6 +46,7 @@ pub(super) struct Reads {
     next_face: u64,
     /// One owner per photograph, even when it came from several results.
     assigned: HashMap<u64, Picture>,
+    pub(super) credit: Option<(&'static str, String)>,
     /// Drawn in this frame, so never let go for another.
     used: HashSet<Url>,
 }
@@ -161,6 +162,7 @@ impl Reads {
         self.captured.clear();
         self.pages.clear();
         self.assigned.clear();
+        self.credit = None;
         self.used.clear();
     }
 
@@ -239,6 +241,30 @@ impl Reads {
                         (b.topic == Topic::Videos).then_some(entry),
                     );
                 }
+            }
+        }
+        // Reuse the review photo or the same video tile, including a
+        // captured frame. No second request or duplicate decoded image.
+        self.credit = None;
+        let subject = key("subject");
+        if story.about.model && !assigned.contains_key(&subject) {
+            for (topic, entry) in story.model_media() {
+                let id = key(&entry.id);
+                let Some(picture) = assigned.get(&id).cloned() else {
+                    continue;
+                };
+                let Some(site) = entry.url.as_ref().and_then(Url::host_str) else {
+                    continue;
+                };
+                let label = if topic == Topic::Videos {
+                    "Video still"
+                } else {
+                    assigned.remove(&id);
+                    "Photo"
+                };
+                assigned.insert(subject, picture);
+                self.credit = Some((label, site.trim_start_matches("www.").to_owned()));
+                break;
             }
         }
         self.assigned = assigned;

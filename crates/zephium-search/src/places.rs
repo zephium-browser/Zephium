@@ -58,6 +58,7 @@ fn resizing_a_map_replaces_only_the_measured_layout() {
     let mut plan = SearchPlan {
         subject: 120.,
         arms: vec![Arm {
+            media: false,
             far: true,
             wide: false,
             more: false,

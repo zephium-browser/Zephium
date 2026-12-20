@@ -841,8 +841,19 @@ impl Shell {
             return;
         };
         if matches!(self.place, Place::Canvas | Place::Closing(_)) {
+            // The first engine results and their camera appear together.
+            let duration = if self
+                .search
+                .read(cx)
+                .subject()
+                .is_some_and(|subject| subject.engine().is_some() && !subject.hits().is_empty())
+            {
+                std::time::Duration::ZERO
+            } else {
+                motion::lead()
+            };
             self.canvas
-                .update(cx, |c, cx| c.frame_view(to, motion::lead(), cx));
+                .update(cx, |c, cx| c.frame_view(to, duration, cx));
         }
         cx.notify();
     }

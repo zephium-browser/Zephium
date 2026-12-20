@@ -222,13 +222,19 @@ fn extract(page: ResultsPage, engine: SearchEngine, query: String) -> Result<Fir
         return Err(Error::Limit);
     }
     let doc = parse_results_page(&page).map_err(|_| Error::Protocol)?;
-    let query = read_query(&query).map_err(|_| Error::Invalid)?;
-    match read_results(engine, page.url.host_str(), &query, &doc) {
+    let words = read_query(&query).map_err(|_| Error::Invalid)?;
+    match read_results(engine, page.url.host_str(), &words, &doc) {
         ResultsRead::FirstLayer { layer } => Ok(layer),
         ResultsRead::Wall {
             wall: Wall::NoResults,
         } => Ok(FirstLayer::default()),
-        ResultsRead::Wall { wall } => Err(Error::Wall(wall)),
+        ResultsRead::Wall { wall } => {
+            #[cfg(feature = "check-pages")]
+            if wall == Wall::Unreadable {
+                crate::capture::unreadable(&query, &page.html);
+            }
+            Err(Error::Wall(wall))
+        }
     }
 }
 
@@ -329,14 +335,20 @@ fn collect(
             about: vec![],
         };
         if item.valid() {
-            subject.append(vec![Record {
+            match subject.append(vec![Record {
                 source: FromSource::Page,
                 part: kind,
                 rank,
                 item,
                 evidence,
-            }])?;
-            publish(subject);
+            }]) {
+                Ok(()) => publish(subject),
+                // The page is untrusted. A rejected row cannot invalidate
+                // its neighbours. All other errors still stop collection.
+                Err(Error::Protocol) => (),
+                Err(Error::Limit) if !subject.hits().is_empty() => (),
+                Err(e) => return Err(e),
+            }
         }
         Ok(())
     };
@@ -456,7 +468,20 @@ impl Source for HiddenPage<'_> {
             .filter(|k| subject.request.accepts(*k))
             .collect();
         publish(&subject);
-        let (layer, tiles) = self.load(&subject.request, false).await?;
+        // Retry only unreadable web results, never a challenge, a refusal,
+        // a media tab or a page which has already published rows.
+        let (layer, tiles) = tokio::time::timeout(Duration::from_secs(21), async {
+            let first = self.load(&subject.request, false).await;
+            if subject.request.parts.is_empty()
+                && matches!(first, Err(Error::Wall(Wall::Unreadable)))
+            {
+                self.load(&subject.request, false).await
+            } else {
+                first
+            }
+        })
+        .await
+        .map_err(|_| Error::Unavailable)??;
         subject.tiles = tiles.into_iter().map(std::sync::Arc::new).collect();
         subject.expected.clear();
         collect(&mut subject, layer, None, publish)?;

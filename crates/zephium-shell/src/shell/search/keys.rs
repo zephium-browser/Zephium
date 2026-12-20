@@ -164,13 +164,25 @@ impl SearchLayer {
         let Some(topic) = self.laid.arms.get(arm).map(|a| a.topic) else {
             return;
         };
+        let folded = self.laid.arms[arm].slots.is_empty()
+            && matches!(topic, Topic::Pictures | Topic::Videos);
         if let Some(now) = &mut self.now
             && !now.unfolded.remove(&topic)
         {
             now.unfolded.insert(topic);
         }
         self.lay(cx);
-        if self.cursor == Some(Spot::More(arm)) && self.laid.map.rect(Spot::More(arm)).is_none() {
+        if folded
+            && let Some(place) = self.laid.map.arms.get(arm)
+            && let Some(first) = place.cells.first()
+        {
+            // The opened group may begin below the island.
+            let area = place.head.union(*first);
+            cx.emit(Reveal(self.world(area.expand(Point::new(16., 16.)))));
+        }
+        if self.cursor == Some(Spot::More(arm))
+            && (folded || self.laid.map.rect(Spot::More(arm)).is_none())
+        {
             self.cursor = Some(Spot::Cell(arm, 0));
         }
     }

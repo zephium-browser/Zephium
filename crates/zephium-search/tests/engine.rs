@@ -594,3 +594,45 @@ async fn localized_query_and_incomplete_snippets_do_not_become_names() {
     assert_eq!(entries[1].title, "Ardia and its sidebar");
     assert!(entries.iter().all(|e| e.text.is_none()));
 }
+
+#[tokio::test]
+async fn only_an_unreadable_first_page_gets_a_second_chance() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Filling(AtomicUsize, &'static str);
+    impl ResultsSource for Filling {
+        fn load(&self, url: url::Url) -> Reading<std::result::Result<ResultsPage, PageFailure>> {
+            let first = self.0.fetch_add(1, Ordering::Relaxed) == 0;
+            Page(if first {
+                self.1
+            } else {
+                r#"<main>
+                <h2><a href="https://one.example/">First</a></h2>
+                <h2><a href="javascript:void(0)">Bad</a></h2>
+                <h2><a href="https://two.example/">Last</a></h2></main>"#
+            })
+            .load(url)
+        }
+    }
+    for (html, tries) in [
+        ("<main>Loading</main>", 2),
+        (fixture!("search/duckduckgo-anomaly"), 1),
+    ] {
+        let reader = Filling(AtomicUsize::new(0), html);
+        let result = HiddenPage {
+            reader: &reader,
+            engine: DuckDuckGo,
+        }
+        .search(
+            Request::new("example", Mode::Everything),
+            Access::Private,
+            |_| {},
+        )
+        .await;
+        assert_eq!(reader.0.load(Ordering::Relaxed), tries);
+        if tries == 2 {
+            assert_eq!(result.unwrap().hits().len(), 2);
+        } else {
+            assert!(matches!(result, Err(Error::Wall(Wall::Challenge))));
+        }
+    }
+}
