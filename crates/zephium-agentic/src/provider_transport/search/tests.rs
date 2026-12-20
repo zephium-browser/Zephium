@@ -218,8 +218,6 @@ async fn unadmitted_response_body_is_charged_at_ceiling_and_keeps_transport() {
 #[tokio::test]
 async fn a_body_ending_before_its_declared_length_is_charged_not_accepted() {
     let body = serde_json::to_vec(&response()).unwrap();
-    // The head declares one byte more than the server sends, so the body
-    // stream fails after yielding a complete-looking document.
     let (endpoint, server, _seen, _release) = server_declaring(false, body, 1);
     let provider = adapter(&endpoint);
     let ceiling = provider
@@ -287,8 +285,6 @@ fn server_with(
 ) {
     server_declaring(hold, response, 0)
 }
-/// `extra` is declared in Content-Length but never sent, so the body ends
-/// before the length the server promised.
 fn server_declaring(
     hold: bool,
     response: Vec<u8>,
