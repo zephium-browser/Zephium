@@ -70,10 +70,9 @@ impl CommandSpec {
         self.keys.on(Platform::CURRENT)
     }
 
-    /// Whether Keyboard settings may rebind it. The launcher owns its own
-    /// recorder, and Work bindings are fixed to the pane.
+    /// Work bindings are fixed to the pane.
     pub fn customizable(&self) -> bool {
-        self.id != "launcher.toggle" && self.group != Group::Work
+        self.group != Group::Work
     }
 }
 
@@ -190,8 +189,20 @@ pub const REGISTRY: &[CommandSpec] = &[
     command(
         "note.new",
         "New Note",
-        mac_only("CmdOrCtrl+Alt+N"),
+        Keys::same("CmdOrCtrl+Shift+D"),
         Group::File,
+    ),
+    command(
+        "page.captureTask",
+        "Capture a task",
+        Keys::NONE,
+        Group::Window,
+    ),
+    command(
+        "page.clipNote",
+        "Save a passage to Notes",
+        Keys::NONE,
+        Group::Window,
     ),
     command("desk.new", "New desk", Keys::NONE, Group::File),
     command(

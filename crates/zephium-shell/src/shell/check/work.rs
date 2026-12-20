@@ -867,7 +867,7 @@ impl<H: Capture> Check<'_, H> {
         self.back().await
     }
     /// Waits for a page to stand at `to`, give or take a pixel of rounding.
-    async fn reaches(&mut self, page: CardId, to: PagePosition) -> Result<bool> {
+    pub(super) async fn reaches(&mut self, page: CardId, to: PagePosition) -> Result<bool> {
         for _ in 0..60 {
             let read = self.host()?.borrow().position(page)?;
             if let Ok(Ok(Some(at))) = tokio::time::timeout(Duration::from_secs(3), read).await

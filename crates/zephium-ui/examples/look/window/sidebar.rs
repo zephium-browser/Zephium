@@ -112,7 +112,7 @@ impl Workspace {
             current: Some(self.here as u128),
             foot: Foot {
                 needs_you: 1,
-                tasks: 3,
+                tasks: Some("3".into()),
                 open: self.here.checked_sub(workspaces).map(|at| FOOT[at]),
                 person: "Crynta".into(),
                 face: Default::default(),

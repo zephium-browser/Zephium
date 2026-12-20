@@ -2,12 +2,14 @@
 //! questions with system side effects are supplied by the harness.
 use super::*;
 mod a11y;
+mod everyday_places;
 mod front;
 mod home;
 mod look;
 #[cfg(feature = "measure")]
 mod memory;
 mod morning;
+mod pages;
 mod passwords;
 mod profiles;
 mod quit;
@@ -36,6 +38,26 @@ pub(super) fn locate(button: impl gpui::IntoElement, target: Target) -> impl gpu
         gpui::canvas(
             |_, _, _| (),
             move |bounds, _, _, _| target.set(Some(bounds.center())),
+        )
+        .absolute()
+        .inset_0(),
+    )
+}
+
+pub(super) fn locate_segment(
+    views: impl gpui::IntoElement,
+    target: Target,
+    index: usize,
+) -> impl gpui::IntoElement {
+    use gpui::{ParentElement, Styled};
+    gpui::div().relative().flex_none().child(views).child(
+        gpui::canvas(
+            |_, _, _| (),
+            move |bounds, _, _, _| {
+                let mut at = bounds.center();
+                at.x = bounds.left() + bounds.size.width * ((index as f32 + 0.5) / 3.);
+                target.set(Some(at));
+            },
         )
         .absolute()
         .inset_0(),
@@ -271,7 +293,7 @@ impl<H: Capture> Check<'_, H> {
             };
             if let Ok(Ok(Some(bytes))) = got
                 && let Some(pixels) =
-                    tokio::task::spawn_blocking(move || media::decode(&bytes, 1800)).await?
+                    tokio::task::spawn_blocking(move || media::screen_page(&bytes)).await?
             {
                 pages.push(Held {
                     id: p.id,
@@ -1088,6 +1110,16 @@ pub async fn run<H: Capture>(
         println!("PASS journey complete");
         return Ok(());
     }
+    if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("pages") {
+        if let Err(why) = check.page_keys().await {
+            println!("SEEN pages interrupted ({why:#})");
+            println!("SEEN {}", check.shell.read_with(check.cx, seen)?);
+            record("part interrupted", false);
+            check.picture("pages-stopped", None).await?;
+        }
+        println!("PASS journey complete");
+        return Ok(());
+    }
     // Only the page in front, for work on it.
     if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| only == "front") {
         if check.front().await.is_err() {
@@ -1112,10 +1144,11 @@ pub async fn run<H: Capture>(
         return Ok(());
     }
     // One part alone, for work on it.
-    if let Ok(only @ ("browse" | "workflow" | "agent" | "morning")) =
+    if let Ok(only @ ("browse" | "workflow" | "agent" | "morning" | "places")) =
         std::env::var("ZEPHIUM_CHECK_ONLY").as_deref()
     {
         let part = match only {
+            "places" => check.everyday_places().await,
             "morning" => check.morning().await,
             "browse" => check.browse(false).await,
             "agent" => check.agent(port, today).await,
@@ -1124,6 +1157,7 @@ pub async fn run<H: Capture>(
         if let Err(why) = part {
             println!("SEEN {only} interrupted ({why:#})");
             record("part interrupted", false);
+            check.picture("part-stopped", None).await?;
         }
         println!("PASS journey complete");
         return Ok(());

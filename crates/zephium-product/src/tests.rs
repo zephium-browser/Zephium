@@ -671,3 +671,60 @@ async fn a_suggestion_can_be_kept_after_its_workspace_changed() {
     );
     assert!(p.proposals_in_space(elsewhere).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn outside_edits_reach_both_notebooks_and_reject_a_stale_save() {
+    use zephium_core::{
+        ids::ResourceId,
+        notes::{NoteCall, NoteResponse},
+    };
+    let (_dir, p, s) = setup().await;
+    let call = |call| p.book(s, Book::Call(call));
+    let NoteResponse::Applied { summary, .. } = call(NoteCall::Create {
+        request_id: ResourceId::generate().to_string(),
+        markdown: "# First".into(),
+    })
+    .await
+    .unwrap() else {
+        panic!()
+    };
+    let (send, path) = oneshot::channel();
+    p.book(s, Book::Locate(summary.id.clone(), send))
+        .await
+        .unwrap();
+    let mut readers = vec![];
+    for _ in 0..2 {
+        let (send, watch) = oneshot::channel();
+        p.book(s, Book::Watch(send)).await.unwrap();
+        readers.push(watch.await.unwrap());
+    }
+    std::fs::write(path.await.unwrap(), "# On disk").unwrap();
+    for mut watch in readers {
+        tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            while let Some(settle) = watch.wait().await {
+                tokio::time::sleep(settle).await;
+                let (refresh, version) = watch.refresh();
+                p.book(s, refresh).await.unwrap();
+                if watch.changed(version.await.unwrap()) {
+                    return;
+                }
+            }
+            panic!("watch closed early");
+        })
+        .await
+        .unwrap();
+    }
+    let NoteResponse::Conflict { current } = call(NoteCall::Write {
+        request_id: ResourceId::generate().to_string(),
+        id: summary.id,
+        markdown: "# In the window".into(),
+        base_revision: summary.revision,
+        settle: true,
+    })
+    .await
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(current.markdown, "# On disk");
+    p.close().await.unwrap();
+}

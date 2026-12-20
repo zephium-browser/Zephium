@@ -1,8 +1,10 @@
 //! Borderless editing that keeps the surrounding line's height and inset.
 use gpui::{div, App, Context, Entity, FontWeight, IntoElement, ParentElement, Styled, Window};
 pub use gpui_base::input::{Rope, RopeExt};
+pub use gpui_component::input::{
+    Enter, Indent, InputEvent, InputState, MoveDown, MoveUp, Redo, TextareaState, Undo,
+};
 use gpui_component::input::{Input, Textarea};
-pub use gpui_component::input::{InputEvent, InputState, TextareaState, Undo};
 use gpui_component::{
     input::{InlineToken, InputContent},
     Size,
@@ -99,6 +101,27 @@ pub fn page_names(
 }
 
 /// The active paragraph in a longer document. Only plain text crosses the paste boundary.
+pub fn quiet_prefix(state: &Entity<TextareaState>, len: usize, color: gpui::Hsla, cx: &mut App) {
+    use gpui_component::input::TextDecoration;
+    let current = state.read(cx).decorations();
+    if len == 0 && current.is_empty() {
+        return;
+    }
+    let marker = TextDecoration::new(
+        0..len,
+        gpui::HighlightStyle {
+            color: Some(color),
+            font_weight: Some(FontWeight::NORMAL),
+            ..Default::default()
+        },
+    );
+    if current != std::slice::from_ref(&marker) {
+        state.update(cx, |input, cx| {
+            input.set_decorations((len != 0).then_some(marker).into_iter().collect(), cx)
+        });
+    }
+}
+
 pub fn paragraph(
     state: &Entity<TextareaState>,
     step: crate::tokens::Step,
@@ -109,6 +132,7 @@ pub fn paragraph(
             .appearance(false)
             .bordered(false)
             .aria_label("Note paragraph")
+            .font_weight(FontWeight(step.weight))
             .text_size(step.size)
             .line_height(step.line)
             .on_paste(move |item, w, cx| {

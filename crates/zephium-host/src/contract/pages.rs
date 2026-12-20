@@ -814,6 +814,20 @@ impl MainThread {
         }
     }
 
+    pub fn inspect(&self, id: CardId) {
+        if let Some(p) = self.resident(id)
+            && !self.core.anonymous(id)
+        {
+            let _ = self.engine.open_devtools(p.item);
+        }
+    }
+    pub fn hard_reload(&mut self, id: CardId) {
+        if let Some(item) = self.resident(id).map(|p| p.item) {
+            self.stopped.remove(&id);
+            self.core.withdraw(id);
+            let _ = self.engine.hard_reload(item);
+        }
+    }
     pub fn reload(&mut self, id: CardId) {
         if !self.canvas.bindings.pages.contains(&id) {
             return;
@@ -1070,6 +1084,45 @@ impl Window {
             })?;
         zephium_core::sign_in::SignInSite::of(&url::Url::parse(&page.url).ok()?)
     }
+    /// Only a live, accepted prompt can mint a remembered grant.
+    pub fn always(
+        &self,
+        main: &mut MainThread,
+        ticket: crate::cards::Ticket,
+    ) -> Option<super::Asked> {
+        use crate::{
+            cards::Question,
+            sites::{Allowed, SiteAsk},
+        };
+        if self.private {
+            return None;
+        }
+        let prompt = self
+            .issued
+            .prompts
+            .entries
+            .iter()
+            .find(|p| p.ticket == ticket)?;
+        if main.core.anonymous(prompt.card) {
+            return None;
+        }
+        let grant = match &prompt.question {
+            Question::Permission(r) if !r.blocked_by_system => Allowed {
+                origin: r.origin.clone(),
+                kind: r.kind,
+            },
+            #[cfg(windows)]
+            Question::Panel(crate::cards::Panel::Location { origin }) => Allowed {
+                origin: origin.clone(),
+                kind: zephium_core::permissions::PagePermissionRequestKind::Single(
+                    zephium_core::permissions::PagePermissionKind::Geolocation,
+                ),
+            },
+            _ => return None,
+        };
+        self.answer(main, ticket, crate::cards::Answer::AllowOnce)
+            .then(|| self.ask(Ask::Site(SiteAsk::Remember(grant))))
+    }
     /// Replies can carry credentials. Consume them on the foreground thread,
     /// without copying them into a queued edit, retry or feed.
     pub fn answer(
@@ -1212,7 +1265,7 @@ impl Window {
 }
 impl MainThread {
     pub fn placed_page(&mut self, id: CardId, stage: WindowId) {
-        if self.frame.len() < 3
+        if self.frame.len() < 4
             && self.can_place(id, stage)
             && let Some(p) = self.pages.get_mut(&id)
         {

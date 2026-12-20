@@ -304,6 +304,14 @@ def report(out, log, status, samples, windows, *, camera=True):
                      "tasks", "knowledge corrected", "knowledge forgotten", "search map",
                      "page place kept", "page stopped", "page reloaded",
                      "page place restored")
+    if only == "pages":
+        required_steps = ("clean quit", "journey complete", "previous page", "next page",
+                          "return after close", "recently closed in field", "reopened in place",
+                          "edit address", "second document", "reopened scroll and zoom",
+                          "reopened back", "reopened forward", "background field", "background open",
+                          "switcher opened", "switcher arrow", "switcher return", "switcher close",
+                          "second reopen", "notes key", "tasks key", "time key", "ask key",
+                          "blank note key", "three page previews", "four live pages")
     if only == "browse":
         required_steps = ("clean quit", "journey complete", "loopback address", "address card",
                           "typed address went straight to the page", "document ready", "page kept the canvas",
@@ -323,6 +331,12 @@ def report(out, log, status, samples, windows, *, camera=True):
     watch = only == "watch"
     if watch:
         required_steps = ("clean quit", "journey complete", "watch saved", "watch baseline", "watch changed", "watch seen")
+    if only == "places":
+        required_steps = ("clean quit", "journey complete", "blank notebook", "slash quote", "undo note text",
+                          "redo note text", "heading shortcut", "saved board task", "board opened",
+                          "moved to active", "second board task", "two tasks today", "reordered by keyboard",
+                          "formatted note", "matching task count", "board columns",
+                          "time recorded today", "earlier time report", "saved typed bookmark")
     morning = only == "morning"
     if morning:
         required_steps = ("clean quit", "journey complete", "captured a task for today", "calendar loaded the task",
@@ -351,7 +365,8 @@ def report(out, log, status, samples, windows, *, camera=True):
         walked, broken = check_windows.verdict(windows)
         passes += walked
         failures += broken
-    full = not (talk or voice or watch or morning or press or quitting or only in ("browse", "workflow", "agent"))
+    full = not (talk or voice or watch or morning or press or quitting
+                or only in ("browse", "workflow", "agent", "pages", "places"))
     if (full and not {5, 60} <= set(samples)) or ((full or only == "browse") and elapsed == "missing"):
         failures.append("missing measurements")
     if errors:

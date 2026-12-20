@@ -221,7 +221,8 @@ fn results_pixels(cg: &CGImage) -> Option<crate::ResultsFrame> {
 
 pub(crate) fn capture(
     view: &wry::WebView,
-    background: bool,
+    timing: crate::TabPreviewTiming,
+    screen: bool,
     done: Box<dyn FnOnce(Option<Vec<u8>>) + Send>,
 ) {
     let Some(mtm) = MainThreadMarker::new() else {
@@ -229,7 +230,9 @@ pub(crate) fn capture(
         return;
     };
     let page = view.webview();
-    if !background && (page.window().is_none() || page.isHiddenOrHasHiddenAncestor()) {
+    if timing != crate::TabPreviewTiming::Background
+        && (page.window().is_none() || page.isHiddenOrHasHiddenAncestor())
+    {
         done(None);
         return;
     }
@@ -238,6 +241,19 @@ pub(crate) fn capture(
         .window()
         .map(|window| window.backingScaleFactor())
         .unwrap_or(1.0);
+    if screen {
+        let size = bounds.size;
+        if !(1.0..=16_000_000.).contains(&(size.width * size.height * scale * scale)) {
+            return done(None);
+        }
+        let configuration = unsafe { WKSnapshotConfiguration::new(mtm) };
+        // With no width override the snapshot uses the backing scale.
+        unsafe {
+            configuration.setRect(bounds);
+            configuration.setAfterScreenUpdates(false);
+        }
+        return snapshot(&page, &configuration, done, |cg| encode_image(cg, None));
+    }
     let Some(width) = snapshot_width(bounds.size, scale) else {
         done(None);
         return;
@@ -247,7 +263,8 @@ pub(crate) fn capture(
     unsafe {
         configuration.setRect(bounds);
         configuration.setSnapshotWidth(Some(&width));
-        configuration.setAfterScreenUpdates(!background);
+        // A departing view may be hidden before its next presentation.
+        configuration.setAfterScreenUpdates(timing == crate::TabPreviewTiming::AfterLayout);
     }
     snapshot(&page, &configuration, done, encode);
 }

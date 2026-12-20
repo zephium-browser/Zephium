@@ -8,6 +8,7 @@ license.workspace = true
 watch-check = []
 
 [dependencies]
+notify = { version = "=8.2.2", default-features = false, features = ["macos_fsevent"] }
 zephium-core.workspace = true
 zephium-control.workspace = true
 zephium-agentic.workspace = true

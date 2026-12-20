@@ -17,7 +17,13 @@ use zephium_engine::WebviewEngine;
 use zephium_store::SqliteStore;
 
 #[derive(Clone)]
+pub struct Allowed {
+    pub(crate) origin: PageOrigin,
+    pub(crate) kind: PagePermissionRequestKind,
+}
+#[derive(Clone)]
 pub enum SiteAsk {
+    Remember(Allowed),
     List,
     RefreshLists,
     Revoke(SitePermission),
@@ -181,6 +187,49 @@ impl Service {
     fn apply(&self, ask: SiteAsk, old: &SiteState) -> Result<SiteState> {
         let id = self.partition.profile();
         let origin = match &ask {
+            SiteAsk::Remember(grant) => {
+                if matches!(self.partition, Partition::Ephemeral(_)) {
+                    return Err(UNSUPPORTED);
+                }
+                use PagePermissionKind::*;
+                use PagePermissionRequestKind::*;
+                let decision = Some(RememberedPagePermission::Allow);
+                if grant.kind == CameraAndMicrophone && !cfg!(windows) {
+                    let catalog = self.catalog(id)?;
+                    let mut changes = Vec::new();
+                    for kind in [SitePermissionKind::Camera, SitePermissionKind::Microphone] {
+                        changes.extend_from_slice(
+                            patch(&catalog, &grant.origin, kind, decision)?.changes(),
+                        );
+                    }
+                    self.save_permissions(
+                        id,
+                        catalog,
+                        PagePermissionPatch::new(changes).map_err(|_| WRITE)?,
+                    )?;
+                } else {
+                    for kind in [
+                        Camera,
+                        Microphone,
+                        Geolocation,
+                        Notifications,
+                        ClipboardRead,
+                    ] {
+                        if !grant.kind.contains(kind) {
+                            continue;
+                        }
+                        let site = match kind {
+                            Notifications => SitePermissionKind::Notifications,
+                            ClipboardRead => SitePermissionKind::ClipboardRead,
+                            _ => SitePermissionKind::from_page(kind).ok_or(UNSUPPORTED)?,
+                        };
+                        self.permission(id, &grant.origin, site, decision)?;
+                    }
+                }
+                let mut next = old.clone();
+                next.grants = self.list(id)?.into();
+                return Ok(next);
+            }
             SiteAsk::RefreshLists => {
                 use zephium_core::ports::blocker::BlockerCatalogRefreshDispatch::*;
                 let blocker = self.blocker.get().ok_or("Protection is still starting.")?;
@@ -326,6 +375,7 @@ impl Service {
             | SiteAsk::Pause(_) => {
                 unreachable!()
             }
+            SiteAsk::Remember(_) => return Err(STALE),
             SiteAsk::Inspect(_) => {}
             SiteAsk::Permission { kind, decision, .. } => {
                 self.permission(id, &origin, kind, decision)?
@@ -544,24 +594,33 @@ impl Service {
             _ => {
                 let catalog = self.catalog(id)?;
                 let patch = patch(&catalog, origin, kind, decision)?;
-                let next = catalog
-                    .as_ref()
-                    .clone()
-                    .apply_patch(&patch)
-                    .map_err(|_| STALE)?;
-                self.permissions.publish(None);
-                let result = wait(|done| {
-                    self.store
-                        .mutate_page_permission_catalog(id, catalog.revision(), patch, done)
-                })?;
-                if !matches!(result,PagePermissionCatalogMutationOutcome::Applied(ref a) if a.catalog_revision==next.catalog().revision())
-                {
-                    return Err(WRITE);
-                }
-                self.permissions
-                    .publish(Some(Arc::new(next.into_parts().0)));
+                self.save_permissions(id, catalog, patch)?;
             }
         }
+        Ok(())
+    }
+    fn save_permissions(
+        &self,
+        id: ProfileId,
+        catalog: Arc<PagePermissionCatalog>,
+        patch: PagePermissionPatch,
+    ) -> Result<()> {
+        let next = catalog
+            .as_ref()
+            .clone()
+            .apply_patch(&patch)
+            .map_err(|_| STALE)?;
+        self.permissions.publish(None);
+        let result = wait(|done| {
+            self.store
+                .mutate_page_permission_catalog(id, catalog.revision(), patch, done)
+        })?;
+        if !matches!(result,PagePermissionCatalogMutationOutcome::Applied(ref a) if a.catalog_revision==next.catalog().revision())
+        {
+            return Err(WRITE);
+        }
+        self.permissions
+            .publish(Some(Arc::new(next.into_parts().0)));
         Ok(())
     }
 }
@@ -680,6 +739,26 @@ async fn revocation_through_the_window_removes_only_the_selected_grant() {
         saved.grants()[0].origin.as_str(),
         "https://example.org:8443"
     );
+    let origin = PageOrigin::parse_exact("https://example.org").unwrap();
+    let grant = Allowed {
+        origin: origin.clone(),
+        kind: PagePermissionRequestKind::CameraAndMicrophone,
+    };
+    assert!(matches!(
+        link.ask(Ask::Site(SiteAsk::Remember(grant)))
+            .settled
+            .await
+            .unwrap(),
+        Outcome::Done(_)
+    ));
+    let saved = load_permissions(&store, id).unwrap();
+    assert_eq!(saved.grants().len(), 3);
+    for kind in [PagePermissionKind::Camera, PagePermissionKind::Microphone] {
+        assert_eq!(
+            saved.decision(&origin, kind),
+            Some(RememberedPagePermission::Allow)
+        );
+    }
     assert!(writer.finish().await && profile.close().await);
 }
 

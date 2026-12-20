@@ -3,6 +3,7 @@ use std::time::Instant;
 use zephium_core::{ids::WindowId, time::*};
 
 pub enum Clock {
+    Clear,
     Report(TimeQuery, Option<u32>),
     Options(FocusOptions),
     Finished(Round),
@@ -10,6 +11,7 @@ pub enum Clock {
 
 #[derive(Default)]
 pub(super) struct Meter {
+    retention: Option<u16>,
     tracker: Tracker,
     owner: Option<(WindowId, WorkspaceId)>,
 }
@@ -35,6 +37,7 @@ impl State {
         let next = window.zip(workspace).filter(|_| place.is_some());
         let meter = &mut self.meter;
         let current = meter.owner;
+        let days = meter.retention.unwrap_or(90);
         if next.is_none() && window.is_some() && window != current.map(|c| c.0) {
             return;
         }
@@ -56,11 +59,11 @@ impl State {
         if let Some((_, w)) = current
             && !ledger.is_empty()
         {
-            let _ = self.store.spend(w, &ledger.take(profile), wall);
+            let _ = self.store.spend(w, &ledger.take(profile), wall, days);
         }
         if let (Some((_, w)), Some((_, site))) = (next, transition.opened) {
             ledger.open(profile, site, wall);
-            let _ = self.store.spend(w, &ledger.take(profile), wall);
+            let _ = self.store.spend(w, &ledger.take(profile), wall, days);
         }
     }
     pub(super) fn finish_attention(&mut self) {
@@ -74,10 +77,18 @@ impl ProductService {
         window: WindowId,
         workspace: WorkspaceId,
         place: Option<Place>,
+        days: u16,
     ) -> Result<(), Error> {
+        if !matches!(days, 30 | 90 | 365) {
+            return Err(Error::Invalid);
+        }
         let at = Instant::now();
         let wall = local_ms();
         self.send(Request::Job(Box::new(move |s| {
+            if s.meter.retention != Some(days) && s.store.spend(workspace, &[], wall, days).is_ok()
+            {
+                s.meter.retention = Some(days);
+            }
             s.account(Some(window), Some(workspace), place, at, wall)
         })))
     }
@@ -89,6 +100,13 @@ impl ProductService {
                     return Err(Error::Missing);
                 }
                 match call {
+                    Clock::Clear => {
+                        s.meter = Meter {
+                            retention: s.meter.retention,
+                            ..Meter::default()
+                        };
+                        s.store.clear_hours().map(|_| Overview::default())
+                    }
                     Clock::Report(q, chosen) => s.store.overview(q, chosen, local_ms()),
                     Clock::Options(options) => {
                         s.store.save_options(&options).map(|_| Overview::default())

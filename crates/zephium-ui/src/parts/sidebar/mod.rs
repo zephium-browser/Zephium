@@ -51,6 +51,7 @@ pub struct Sidebar {
     editor: Option<AnyElement>,
     space_editor: Option<AnyElement>,
     space_menu: Option<Menu>,
+    space_mark: Option<(Sign, u8)>,
     person_menu: Option<Menu>,
     person_asked: usize,
     over_foot: Option<AnyElement>,
@@ -72,6 +73,7 @@ impl Sidebar {
             editor: None,
             space_editor: None,
             space_menu: None,
+            space_mark: None,
             person_menu: None,
             person_asked: 0,
             over_foot: None,
@@ -99,6 +101,10 @@ impl Sidebar {
     /// The editor drawn in place of the space's name while it is renamed.
     pub fn space_editor(mut self, editor: Option<AnyElement>) -> Self {
         self.space_editor = editor;
+        self
+    }
+    pub fn space_mark(mut self, mark: Option<(Sign, u8)>) -> Self {
+        self.space_mark = mark;
         self
     }
     /// What comes out of the space's name.
@@ -344,6 +350,7 @@ impl Sidebar {
 
     fn space(&mut self) -> AnyElement {
         let name = SpaceName {
+            mark: self.space_mark,
             name: self.model.space.clone(),
             narrow: self.narrow,
             open: false,
@@ -714,10 +721,12 @@ impl Sidebar {
                             .spoken(format!("{name}, {} waiting", foot.needs_you));
                         badge = Some(Badge::new(foot.needs_you.to_string(), Tone::Wait));
                     }
-                    FootPlace::Tasks if foot.tasks > 0 => {
-                        row = row
-                            .end(foot.tasks.to_string())
-                            .spoken(format!("{name}, {} open", foot.tasks));
+                    FootPlace::Tasks => {
+                        if let Some(count) = &foot.tasks {
+                            row = row
+                                .end(count.clone())
+                                .spoken(format!("{name}, {count} today"));
+                        }
                     }
                     _ => {}
                 }

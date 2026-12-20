@@ -213,6 +213,32 @@ impl Desktop {
             opening: None,
             pending: Vec::new(),
         })));
+        let weak = Rc::downgrade(&desktop.0);
+        zephium_shell::launcher::install(cx, move |cx| {
+            let link = weak.upgrade().and_then(|state| {
+                state
+                    .borrow()
+                    .session
+                    .as_ref()?
+                    .windows
+                    .iter()
+                    .rev()
+                    .find(|v| !v.private)
+                    .cloned()
+            });
+            if let Some(link) = link {
+                let _ = link.handle.update(cx, |_, window, cx| {
+                    cx.activate(true);
+                    window.activate_window();
+                    let _ = link.app.update(cx, |app, cx| {
+                        app.shell.update(cx, |s, cx| {
+                            s.show_panel(None, cx);
+                            s.command(zephium_shell::Command::New, window, cx);
+                        })
+                    });
+                });
+            }
+        });
         desktop.mount(&core, product, &mut Some(writer), interrupted, window, cx)?;
         // The workspace can accept input before native page protection settles.
         // Keep the separate protected-frame measurement in App::ready.

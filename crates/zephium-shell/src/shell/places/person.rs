@@ -49,39 +49,9 @@ impl Shell {
         } else {
             here
         };
-        let spaces = state.places.spaces.iter().enumerate().map(|(n, space)| {
-            let id = space.id;
-            let item = MenuItem::new(("person-space", n), space.name.clone()).on_press(act(
-                cx,
-                move |this, window, cx| {
-                    if id != this.store.state.places.space {
-                        this.show_panel(None, cx);
-                        this.select_space(id, window, cx);
-                    }
-                },
-            ));
-            if id == current {
-                item.ticked()
-            } else {
-                item
-            }
-        });
-        let spaces = Menu::new("person-spaces", size::kept() * 1.8)
-            .group(spaces.collect())
-            .group(vec![
-                MenuItem::new("person-new-space", "New space")
-                    .sign(Sign::Add)
-                    .on_press(act(cx, |this, window, cx| {
-                        this.show_panel(None, cx);
-                        this.create_space(window, cx)
-                    })),
-                MenuItem::new("person-name-space", "Rename this space")
-                    .sign(Sign::Rename)
-                    .on_press(act(cx, |this, window, cx| this.rename_space(window, cx))),
-            ]);
         let mut first = vec![MenuItem::new("person-space", "Space")
             .sign(Sign::Canvas)
-            .opens(spaces)];
+            .opens(self.space_menu(cx))];
         match self.profiles_menu(cx) {
             Some(profiles) => first.push(
                 MenuItem::new("person-profile", "Profile")
@@ -89,6 +59,24 @@ impl Shell {
                     .opens(profiles),
             ),
             None => first.push(self.new_profile_line(cx)),
+        }
+        let closed: Vec<_> = state
+            .canvas
+            .closed
+            .iter()
+            .enumerate()
+            .map(|(i, (id, rev, name))| {
+                let key = (*id, *rev);
+                MenuItem::new(("closed-page", i), name.clone())
+                    .on_press(act(cx, move |s, w, cx| s.reopen(Some(key), w, cx)))
+            })
+            .collect();
+        if !closed.is_empty() {
+            first.push(
+                MenuItem::new("closed", "Recently closed")
+                    .sign(Sign::Clock)
+                    .opens(Menu::new("closed-pages", size::menu_wide()).group(closed)),
+            );
         }
         let mut about_zephium = vec![item(
             "person-settings",

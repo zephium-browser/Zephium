@@ -34,6 +34,7 @@ impl Render for Ghost {
 /// The name of the space over its workspaces.
 #[derive(IntoElement)]
 pub(super) struct SpaceName {
+    pub mark: Option<(Sign, u8)>,
     pub narrow: bool,
     pub name: SharedString,
     pub open: bool,
@@ -68,6 +69,16 @@ impl RenderOnce for SpaceName {
             .text_color(ink)
             .whitespace_nowrap()
             .min_w_0()
+            .when_some(self.mark, |el, (sign, color)| {
+                let tint = match color {
+                    1 => look.accent.text,
+                    2 => look.status.good.text,
+                    3 => look.status.wait.text,
+                    4 => look.status.bad.text,
+                    _ => ink,
+                };
+                el.child(Glyph::new(sign).size(size::icon_s()).color(tint))
+            })
             .when(!self.narrow, |el| {
                 el.child(div().min_w_0().child(Name::new(self.name)))
             })

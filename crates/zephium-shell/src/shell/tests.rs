@@ -893,7 +893,7 @@ fn turning_back_drops_the_unseen_page_without_taking_focus() -> anyhow::Result<(
 fn a_new_page_takes_the_keyboard_on_its_first_frame() -> anyhow::Result<()> {
     run(|b| {
         b.update(|s, _, _| s.open_page("https://a.example/".into(), Origin::Field))?;
-        b.settle(|_| true, |s| s.cards().len() == 1)?;
+        b.settle(|_| true, |s| matches!(s.place, Place::Open(_)))?;
         let id = b.read(|s| s.cards()[0].id);
         b.update(|s, w, cx| {
             s.pages.borrow_mut().begin_place(vec![id], w, cx);
@@ -1513,5 +1513,111 @@ fn forty_page_previews_survive_a_round_trip_without_holding_every_full_frame() -
         b.settle(ready, |s| {
             s.workspace() == Some(home) && s.cards().len() == 40
         })
+    })
+}
+
+#[test]
+fn edge_drops_keep_four_disjoint_live_pages_and_close_only_the_focused_one() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, second) = pages(b)?;
+        b.update(|s, _, _| {
+            for url in [
+                "https://c.example/",
+                "https://d.example/",
+                "https://e.example/",
+            ] {
+                s.enqueue(m::Ask::Background(url.into()));
+            }
+        })?;
+        b.settle(|_| true, |s| s.cards().len() == 5)?;
+        b.update(|s, w, cx| s.show_page(first, w, cx))?;
+        b.settle(|_| true, |s| s.place == Place::Open(first))?;
+        let last = b.update(|s, w, cx| {
+            let ids: Vec<_> = s
+                .cards()
+                .iter()
+                .map(|c| c.id)
+                .filter(|id| *id != first && *id != second)
+                .collect();
+            let well = s.well();
+            let at = |x, y| well.origin + gpui::point(well.size.width * x, well.size.height * y);
+            assert!(s.drop_pane(second, at(0.01, 0.5), w, cx));
+            assert!(s.drop_pane(ids[0], at(0.25, 0.98), w, cx));
+            assert!(s.drop_pane(ids[1], at(0.75, 0.1), w, cx));
+            assert!(!s.drop_pane(ids[2], at(0.99, 0.5), w, cx));
+            ids[1]
+        })?;
+        b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
+        b.update(|s, w, cx| {
+            let size = s.well().size;
+            let rooms = s.sides(size.width.into(), size.height.into());
+            assert_eq!(rooms.len(), 4);
+            for (id, room) in &rooms {
+                assert!(s.pages.borrow().presented(*id));
+                assert!(rooms
+                    .iter()
+                    .all(|(other, r)| id == other || room.intersect(r).is_empty()));
+            }
+            assert_eq!(s.front_card(), Some(last));
+            s.close_card(w, cx);
+        })?;
+        b.settle(
+            |s| s.tiled(),
+            |s| s.card(last).is_none() && s.beside_cards().len() == 3,
+        )
+    })
+}
+
+#[test]
+fn closing_the_switcher_selection_keeps_the_front_and_reopens_the_same_page() -> anyhow::Result<()>
+{
+    fn press(b: &mut Bench, key: &'static str) -> anyhow::Result<()> {
+        let key = gpui::Keystroke::parse(key)?;
+        b.cx.update_window(b.window, |_, w, cx| {
+            w.draw(cx).clear(cx);
+            w.dispatch_keystroke(key, cx)
+        })?;
+        Ok(())
+    }
+    run(|b| {
+        b.cx.update(bind_keys);
+        let (first, second) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.show_page(first, w, cx);
+            s.focus.focus(w, cx);
+        })?;
+        b.settle(|_| true, |s| s.place == Place::Open(first))?;
+        press(b, "ctrl-pagedown")?;
+        b.settle(|_| true, |s| s.place == Place::Open(second))?;
+        press(b, "ctrl-tab")?;
+        assert_eq!(b.read(|s| s.switcher), Some(1));
+        press(b, "ctrl-left")?;
+        assert_eq!(b.read(|s| s.switcher), Some(0));
+        press(b, "ctrl-right")?;
+        press(b, "ctrl-w")?;
+        b.settle(
+            |s| s.front_card() == Some(second),
+            |s| s.card(first).is_none(),
+        )?;
+        press(b, "ctrl-enter")?;
+        assert_eq!(b.read(Shell::front_card), Some(second));
+        press(
+            b,
+            if cfg!(windows) {
+                "ctrl-shift-t"
+            } else {
+                "cmd-shift-t"
+            },
+        )?;
+        b.settle(
+            |s| s.card(second).is_some(),
+            |s| s.place == Place::Open(first),
+        )?;
+        b.update(|s, w, cx| {
+            s.new_field(w, cx);
+            s.write_in_field("https://c.example/", w, cx);
+        })?;
+        press(b, "alt-enter")?;
+        b.settle(|s| s.front_card() == Some(first), |s| s.cards().len() == 3)
     })
 }

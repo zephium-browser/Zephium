@@ -11,18 +11,20 @@ use zephium_ui::{
     parts::{
         place::{self, column, Empty},
         sidebar::Carry,
-        Button, ButtonKind, ButtonSize, Check, Checked, ListRow, MenuItem, Typed as _,
+        Button, ButtonKind, ButtonSize, Check, Checked, ListRow, MenuItem, Segment, Segmented,
+        Typed as _,
     },
     sign::{Glyph, Sign},
     tokens::{motion, radius, size, space, text, ActiveLook as _},
 };
 
-const LISTS: [(List, &str, Sign); 5] = [
+const LISTS: [(List, &str, Sign); 6] = [
     (List::Today, "Today", Sign::Today),
     (List::Upcoming, "Upcoming", Sign::Calendar),
     (List::Anytime, "Anytime", Sign::Inbox),
     (List::Someday, "Someday", Sign::Moon),
     (List::Done, "Done", Sign::Tick),
+    (List::Trash, "Trash", Sign::Delete),
 ];
 
 fn bare(id: impl Into<gpui::ElementId>, name: impl Into<SharedString>) -> Button {
@@ -90,8 +92,7 @@ impl Shell {
         let today = self.today();
         let narrow = place::narrow(room);
         let rail = size::menu_choices() - space::s24();
-        let margin = place::inset(room);
-        let width = (room - margin * 2.).min(size::place() + rail);
+        let width = place::content_width(room);
         let wide = if narrow {
             width
         } else {
@@ -109,9 +110,13 @@ impl Shell {
                     .find(|(k, _, _)| *k == list)
                     .map(|(_, n, _)| *n)
             })
-            .unwrap_or("Project");
+            .unwrap_or(if list == List::Board {
+                "Board"
+            } else {
+                "Project"
+            });
         let mut head = place::toolbar()
-            .px(space::s8())
+            .when(!narrow, |el| el.px(space::s8()))
             .child(
                 place::title()
                     .id("task-title")
@@ -161,23 +166,23 @@ impl Shell {
         }
         let icon = |id, sign, name| Button::icon(id, sign, name).kind(ButtonKind::Bare);
         head = head
-            .child(
-                icon("calendar", Sign::Calendar, "Calendar")
-                    .on_press(act(cx, |s, w, cx| s.open_calendar(false, w, cx))),
-            )
+            .child(self.task_views(cx))
+            .child(div().w(space::s4()))
             .child(
                 place::split_button("split-tasks", plan.split)
                     .help_keys("B")
                     .on_press(act(cx, |s, _, cx| s.split_tasks(cx))),
             )
-            .child(
-                icon("task-menu", Sign::More, "Task actions")
-                    .on(plan.menu)
-                    .on_press(act(cx, |s, w, cx| {
-                        s.focus_place(w, cx);
-                        s.task_menu(cx);
-                    })),
-            );
+            .when(list != List::Trash, |el| {
+                el.child(
+                    icon("task-menu", Sign::More, "Task actions")
+                        .on(plan.menu)
+                        .on_press(act(cx, |s, w, cx| {
+                            s.focus_place(w, cx);
+                            s.task_menu(cx);
+                        })),
+                )
+            });
         let mut main = div()
             .relative()
             .flex()
@@ -313,11 +318,13 @@ impl Shell {
         let outside = plan
             .editor
             .as_ref()
-            .filter(|e| !plan.rows().iter().any(|r| r.id == e.task.id));
+            .filter(|e| list == List::Board || !plan.rows().iter().any(|r| r.id == e.task.id));
         if let Some(e) = outside {
             main = main.child(self.task_note(e, None, cx));
         }
-        let body = if plan.rows().is_empty() {
+        let body = if list == List::Board && plan.page.is_some() {
+            self.task_board(wide, cx)
+        } else if plan.rows().is_empty() {
             let empty = if plan.loading.is_some() {
                 Empty::new("Loading tasks…", "")
             } else if plan.page.is_none() {
@@ -342,10 +349,10 @@ impl Shell {
             let scroll = self.places.planner.scroll();
             gpui::list(
                 scroll,
-                cx.processor(move |s, i, w, cx| {
+                cx.processor(move |s, i, _, cx| {
                     div()
                         .w(wide)
-                        .child(s.plan_row(i, compact, w, cx))
+                        .child(s.plan_row(i, compact, cx))
                         .into_any_element()
                 }),
             )
@@ -353,7 +360,9 @@ impl Shell {
             .into_any_element()
         };
         main = main
-            .child(self.render_compose(today, window, cx))
+            .when(list != List::Trash, |el| {
+                el.child(self.render_compose(today, window, cx))
+            })
             .child(
                 div()
                     .id("task-list")
@@ -391,6 +400,52 @@ impl Shell {
             .into_any_element()
     }
 
+    pub(super) fn task_views(&self, cx: &Context<Self>) -> impl IntoElement {
+        let plan = &self.places.planner;
+        let current = if plan.in_calendar() {
+            1
+        } else if plan.list == List::Board {
+            2
+        } else {
+            0
+        };
+        let weak = cx.weak_entity();
+        let views = Segmented::new(
+            "task-views",
+            "Task view",
+            vec![
+                Segment::icon("List", Sign::Task),
+                Segment::icon("Calendar", Sign::Calendar),
+                Segment::icon("Board", Sign::Canvas),
+            ],
+            current,
+        )
+        .on_change(move |i, w, cx| {
+            if current == i {
+                return;
+            }
+            let _ = weak.update(cx, |s, cx| {
+                if i == 1 {
+                    return s.open_calendar(false, w, cx);
+                }
+                s.leave_calendar(cx);
+                let list = s.places.planner.list;
+                if i == 2 || list == List::Board {
+                    s.show_list(if i == 2 { List::Board } else { List::Today }, 0, w, cx);
+                } else {
+                    s.focus_place(w, cx);
+                }
+            });
+        });
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        let views = crate::shell::check::locate_segment(
+            views,
+            self.places.control.clone(),
+            if current == 2 { 0 } else { 2 },
+        );
+        views
+    }
+
     fn task_nav(&self, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
         let look = cx.look();
         let plan = &self.places.planner;
@@ -401,9 +456,7 @@ impl Shell {
             .step(text::body())
             .text_color(look.ink.secondary)
             .child(
-                place::toolbar()
-                    .px(space::s12())
-                    .child(place::title().text_color(look.ink.primary).child("Tasks")),
+                place::toolbar().child(place::title().text_color(look.ink.primary).child("Tasks")),
             );
         let tab = |i: usize, list: List, name: &str, sign: Sign| {
             let change = match list {
@@ -412,6 +465,8 @@ impl Shell {
                 List::Anytime => Change::Schedule(None, None),
                 List::Project(id) => Change::Project(Some(id), None),
                 List::Done => Change::Complete,
+                List::Trash => Change::Remove,
+                List::Board => Change::Reopen,
                 List::Someday => Change::Someday,
             };
             div()
@@ -432,26 +487,14 @@ impl Shell {
                         } else {
                             look.ink.secondary
                         }))
-                        .when(
-                            list == List::Today
-                                && plan.list == list
-                                && plan.filter.is_empty()
-                                && plan.offset == 0
-                                && !plan.rows().is_empty(),
-                            |el| {
+                        .when_some(
+                            self.task_count().filter(|_| list == List::Today),
+                            |el, count| {
                                 el.end(
                                     div()
                                         .step(text::small())
                                         .text_color(look.ink.tertiary)
-                                        .child(format!(
-                                            "{}{}",
-                                            plan.rows().len(),
-                                            if plan.page.as_ref().is_some_and(|p| p.more) {
-                                                "+"
-                                            } else {
-                                                ""
-                                            }
-                                        )),
+                                        .child(count),
                                 )
                             },
                         ),
@@ -513,6 +556,9 @@ impl Shell {
             .iter()
             .copied()
             .filter(|(key, _)| {
+                if matches!(*key, "raise" | "lower") && self.places.planner.list == List::Board {
+                    return false;
+                }
                 !bulk
                     || matches!(
                         *key,
@@ -565,12 +611,17 @@ impl Shell {
                     "up" => "↑",
                     "down" => "↓",
                     "extend" => "Shift ↑ / ↓",
+                    "raise" if cfg!(windows) => "Ctrl Alt ↑",
+                    "lower" if cfg!(windows) => "Ctrl Alt ↓",
+                    "raise" => "⌘⌥↑",
+                    "lower" => "⌘⌥↓",
                     "backspace" if cfg!(windows) => "Backspace",
                     "backspace" => "⌫",
                     _ => key,
                 };
                 let name = match key {
                     "e" if self.places.planner.list == List::Done => "Reopen",
+                    "e" if self.places.planner.list == List::Board => "Done or reopen",
                     "e" => "Mark done",
                     "b" => place::split_label(self.places.planner.split),
                     _ => name,
@@ -594,7 +645,7 @@ impl Shell {
         menu.into_any_element()
     }
 
-    fn plan_row(&self, i: usize, compact: bool, window: &Window, cx: &Context<Self>) -> AnyElement {
+    fn plan_row(&self, i: usize, compact: bool, cx: &Context<Self>) -> AnyElement {
         let plan = &self.places.planner;
         let Some(t) = plan.rows().get(i) else {
             return div().into_any_element();
@@ -611,6 +662,21 @@ impl Shell {
             .ticks
             .iter()
             .any(|tick| tick.scope == self.store.scope().0 && tick.ids.contains(&id));
+        if plan.list == List::Trash {
+            return ListRow::new(("trashed", i), t.title.clone())
+                .chosen(self.places.cursor == Some(id))
+                .end(
+                    bare(("restore", i), "Restore").on_press(act(cx, move |s, _, cx| {
+                        s.commit_plan(Edit::Change(vec![id], Change::Restore), cx)
+                    })),
+                )
+                .on_press(act(cx, move |s, w, cx| {
+                    s.places.cursor = Some(id);
+                    s.focus_place(w, cx);
+                    cx.notify()
+                }))
+                .into_any_element();
+        }
         let checked = done != ticking;
         let date = |t: &p::TaskSummary| t.due.into_iter().chain(t.deadline).min();
         let due = date(t);
@@ -700,16 +766,8 @@ impl Shell {
             .px(space::s8())
             .rounded(radius::row())
             .when(selected || cursor && editor.is_none(), |el| {
-                el.bg(if cursor {
-                    look.fill.quiet_on
-                } else {
-                    look.fill.quiet
-                })
+                el.bg(look.fill.quiet)
             })
-            .when(
-                cursor && window.last_input_was_keyboard() && editor.is_none(),
-                |el| el.border_1().border_color(look.focus),
-            )
             .when(editor.is_none(), |el| {
                 el.hover(|el| el.bg(look.fill.quiet_hover))
             })
@@ -918,5 +976,165 @@ impl Shell {
             );
         }
         block.into_any_element()
+    }
+}
+
+pub(super) const STATES: [(p::TaskState, &str); 4] = [
+    (p::TaskState::Ready, "Open"),
+    (p::TaskState::Running, "Active"),
+    (p::TaskState::Waiting, "Blocked"),
+    (p::TaskState::Done, "Done"),
+];
+pub(super) fn column_for(state: p::TaskState) -> usize {
+    STATES
+        .iter()
+        .position(|(s, _)| *s == state)
+        .unwrap_or_default()
+}
+impl Shell {
+    fn task_board(&self, width: Pixels, cx: &Context<Self>) -> AnyElement {
+        let look = cx.look();
+        let plan = &self.places.planner;
+        let mut board = div()
+            .id("status-board")
+            .track_scroll(&plan.board_scroll)
+            .flex()
+            .size_full()
+            .pt(space::s16())
+            .gap(space::s12())
+            .overflow_x_scroll();
+        let col = ((width - space::s12() * 3.) / 4.).max(size::menu_choices() - space::s32());
+        for (i, (state, name)) in STATES.into_iter().enumerate() {
+            let Some(scroll) = plan.lanes[i].clone() else {
+                continue;
+            };
+            let count = plan.columns[i].len();
+            let lane = div()
+                .id(("column", i))
+                .aria_label(format!("{name}, {count} tasks"))
+                .h_full()
+                .w(col)
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(space::s8())
+                .p(space::s8())
+                .rounded(radius::card())
+                .bg(look.fill.quiet)
+                .border(zephium_ui::tokens::line::edge())
+                .border_color(gpui::transparent_black())
+                .drag_over::<Carry>(move |el, carry, _, _| {
+                    if matches!(carry, Carry::Task(_)) {
+                        el.bg(look.fill.quiet_on).border_color(look.focus)
+                    } else {
+                        el
+                    }
+                })
+                .on_drop(cx.listener(move |s, d: &Carry, _, cx| {
+                    if let Carry::Task(task) = *d
+                        && let Some(row) =
+                            s.places.planner.rows().iter().find(|r| r.id == task.into())
+                        && column_for(row.state) != i
+                    {
+                        s.commit_plan(Edit::Change(vec![row.id], Change::MoveTo(state)), cx)
+                    }
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .p(space::s4())
+                        .gap(space::s8())
+                        .child(div().flex_1().step(text::label()).child(name))
+                        .child(
+                            div()
+                                .step(text::small())
+                                .text_color(look.ink.secondary)
+                                .child(count.to_string()),
+                        ),
+                )
+                .child(
+                    div().flex_1().min_h_0().child(
+                        gpui::list(
+                            scroll,
+                            cx.processor(move |s, at, _, cx| s.board_card(i, at, state, name, cx)),
+                        )
+                        .size_full(),
+                    ),
+                );
+            board = board.child(lane);
+        }
+        board.into_any_element()
+    }
+
+    fn board_card(
+        &self,
+        column: usize,
+        at: usize,
+        state: p::TaskState,
+        name: &'static str,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let plan = &self.places.planner;
+        let Some(&j) = plan.columns[column].get(at) else {
+            return div().into_any_element();
+        };
+        let Some(row) = plan.rows().get(j) else {
+            return div().into_any_element();
+        };
+        let look = cx.look();
+        let id = row.id;
+        let title = row.title.clone();
+        let date = row.due.map(|d| say_day(d, self.today()));
+        div()
+            .w_full()
+            .pb(space::s8())
+            .child(
+                div()
+                    .id(("board-task", j))
+                    .cursor_pointer()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(space::s6())
+                    .bg(look.tone.raised)
+                    .rounded(radius::row())
+                    .p(space::s12())
+                    .border(zephium_ui::tokens::line::edge())
+                    .border_color(look.ink.faint)
+                    .hover(move |e| e.border_color(look.ink.tertiary))
+                    .when(self.places.cursor == Some(id), |el| {
+                        el.border_color(look.ink.secondary)
+                    })
+                    .child(div().step(text::label()).line_clamp(3).child(title.clone()))
+                    .when_some(date, |e, d| {
+                        e.child(
+                            div()
+                                .step(text::small())
+                                .text_color(look.ink.secondary)
+                                .child(d),
+                        )
+                    })
+                    .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
+                        s.places.cursor = Some(id);
+                        s.focus_place(w, cx);
+                        if e.click_count() == 2 {
+                            s.unfold(id, false, w, cx)
+                        }
+                        cx.notify()
+                    }))
+                    .on_drag(
+                        Carry::Task(u128::from_be_bytes(id.bytes())),
+                        move |_, _, _, cx| {
+                            cx.new(|_| Drag {
+                                title: title.clone(),
+                                detail: name.into(),
+                                done: state.closed(),
+                            })
+                        },
+                    ),
+            )
+            .into_any_element()
     }
 }

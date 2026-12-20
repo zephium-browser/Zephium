@@ -245,6 +245,7 @@ fn read(
         canvas::workspace(db, id, Some(scope.space)).map_err(error)?;
     }
     match query {
+            Query::ClosedPages => scope.workspace.ok_or(DbError::InvalidQuery).and_then(|w|window::closed(db,w)).map(View::ClosedPages),
             Query::Outline => scope.workspace.ok_or(DbError::InvalidQuery).and_then(|w|home::outline(db,w)).map(View::Outline),
             Query::Field => canvas::field(db).map(View::Field),
             Query::Workspace(id)=>canvas::workspace(db,id,None).map(View::Workspace),

@@ -31,6 +31,13 @@ pub use zephium_product::Pending as Suggestion;
 mod tests;
 
 type Result<T> = std::result::Result<T, Error>;
+
+/// Window reads may race profile attachment, queue admission or a lost reply.
+/// Use only for reads and operations with durable replay receipts.
+pub fn read_backoff(error: Error, attempt: u32) -> Option<Duration> {
+    (attempt < 5 && matches!(error, Error::Capacity | Error::Unavailable | Error::Missing))
+        .then(|| Duration::from_millis(80 << attempt))
+}
 pub type Feed<T> = watch::Receiver<Arc<T>>;
 #[derive(Clone)]
 pub struct Feeds {
@@ -68,6 +75,7 @@ pub struct Places {
     pub spaces: Vec<Space>,
     pub active: Vec<WorkspaceRow>,
     pub visits: Arc<BTreeMap<WorkspaceId, i64>>,
+    pub removed_space: Option<(SpaceId, Revision, String)>,
     pub removed_workspace: Option<WorkspaceId>,
     pub apps: Vec<App>,
     pub sidebar_scroll: u32,
@@ -144,6 +152,7 @@ pub struct Attention {
 
 #[derive(Clone)]
 pub struct CanvasView {
+    pub closed: Arc<[(CardId, Revision, String)]>,
     pub revision: Revision,
     pub scope: Scope,
     pub workspace: Workspace,
@@ -263,6 +272,8 @@ pub enum Ask {
     Draft(FieldPlace, String),
     Position(ItemId, String, PagePosition),
     Place(Vec<(CardId, Bounds)>),
+    Background(String),
+    Reopen(CardId, Revision),
     Remove(Vec<CardId>),
     Undo,
     Visit(CardId, Revision),
@@ -274,6 +285,9 @@ pub enum Ask {
     RestoreWorkspace(WorkspaceId),
     Enter(WorkspaceId),
     Today(SpaceId),
+    OrderSpace(SpaceId, usize),
+    RemoveSpace(SpaceId),
+    RestoreSpace(SpaceId, Revision),
     NewSpace(String),
     Media(String, Vec<u8>, (i32, i32)),
     External(crate::launch::Target),
@@ -537,7 +551,8 @@ impl Window {
                         | Intent::PageChanged { .. }
                         | Intent::CreateWorkspace(_)
                         | Intent::RenameWorkspace(_)
-                ) | Ask::Visible(_)
+                ) | Ask::Background(_)
+                    | Ask::Visible(_)
                     | Ask::SidebarScroll(_)
                     | Ask::Position(..)
                     | Ask::Draft(..)
@@ -554,6 +569,7 @@ impl Window {
                     | Ask::Today(_)
                     | Ask::Peek(_)
             ))
+            && !matches!(&ask,Ask::RemoveSpace(id) if self.queue.windows.borrow().iter().any(|(_,s)|s.space==*id))
             && crate::door::window(self.queue.id, frame, &ask, clear);
         let mut scope = frame.canvas.scope;
         if matches!(
@@ -620,7 +636,12 @@ impl Window {
         if !crate::door::window_scope(self.queue.id, f.window, !self.private) {
             return Err(Error::Missing);
         }
-        let place = if !active {
+        use zephium_core::preferences::{Preference as P, PreferenceValue as V};
+        let days = match f.settings.value.value(P::Retention) {
+            V::Number(n) => n,
+            _ => 90,
+        };
+        let place = if !active || f.settings.value.value(P::Track) != V::Switch(true) {
             None
         } else if let Some(id) = card {
             f.pages
@@ -632,12 +653,13 @@ impl Window {
         } else {
             Some(Place::Work)
         };
-        self.service.attend(f.window, f.canvas.workspace.id, place)
+        self.service
+            .attend(f.window, f.canvas.workspace.id, place, days)
     }
     pub fn clock(
         &self,
         call: zephium_product::Clock,
-    ) -> impl Future<Output = Result<zephium_core::time::Overview>> + Send + 'static {
+    ) -> impl Future<Output = Result<zephium_core::time::Overview>> + Send + 'static + use<> {
         let service = self.service.clone();
         let allowed = crate::door::window_scope(self.queue.id, self.issued.window, !self.private);
         let scope = self.issued.canvas.scope;
@@ -652,7 +674,8 @@ impl Window {
     pub fn book(
         &self,
         call: zephium_product::Book,
-    ) -> impl Future<Output = Result<zephium_core::notes::NoteResponse>> + Send + 'static {
+    ) -> impl Future<Output = Result<zephium_core::notes::NoteResponse>> + Send + 'static + use<>
+    {
         let allowed = crate::door::window_scope(self.queue.id, self.issued.window, !self.private);
         let reply = allowed.then(|| self.service.book(self.issued.canvas.scope, call));
         async move { reply.ok_or(Error::Missing)?.await }
@@ -685,7 +708,7 @@ impl Window {
         }
     }
 
-    pub fn read(&self, q: Query) -> impl Future<Output = Result<View>> + Send + 'static {
+    pub fn read(&self, q: Query) -> impl Future<Output = Result<View>> + Send + 'static + use<> {
         let service = self.service.clone();
         let c = &self.issued.canvas;
         let scope = c.scope;

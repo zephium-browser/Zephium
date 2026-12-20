@@ -26,7 +26,8 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         frame.field(place)
             && matches!(
                 ask,
-                Ask::Note { note: None, .. }
+                Ask::Background(_)
+                    | Ask::Note { note: None, .. }
                     | Ask::Edit(Intent::Open {
                         origin: Origin::Field,
                         ..
@@ -172,6 +173,8 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         }
         Ask::Position(page, ..) => c.positions.values().any(|v| v.0 == *page),
         Ask::Place(moves) => moves.len() <= MAX_SELECTION && moves.iter().all(|(id, _)| has(id)),
+        Ask::Background(url) => zephium_core::navigation::is_allowed_str(url),
+        Ask::Reopen(id, rev) => c.closed.iter().any(|(card, r, _)| card == id && r == rev),
         Ask::Remove(cards) => {
             cards.len() <= MAX_SELECTION
                 && (cards.iter().all(has)
@@ -190,6 +193,15 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         }
         Ask::Peek(w) | Ask::Reorder { workspace: w, .. } | Ask::RemoveWorkspace(w) => active(w),
         Ask::RestoreWorkspace(w) => frame.places.removed_workspace == Some(*w),
+        Ask::OrderSpace(id, to) => *id == frame.places.space && *to < frame.places.spaces.len(),
+        Ask::RemoveSpace(id) => {
+            *id != frame.places.space && frame.places.spaces.iter().any(|s| s.id == *id)
+        }
+        Ask::RestoreSpace(id, rev) => frame
+            .places
+            .removed_space
+            .as_ref()
+            .is_some_and(|(s, r, _)| s == id && r == rev),
         Ask::Today(s) => frame.places.spaces.iter().any(|space| space.id == *s),
         Ask::Remember(_) | Ask::Undo | Ask::External(_) | Ask::NewSpace(_) | Ask::Media(..) => true,
     };

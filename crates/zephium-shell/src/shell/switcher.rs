@@ -7,11 +7,9 @@ use gpui::{
 };
 use zephium_ui::material::{Lit as _, Reach, Relief};
 use zephium_ui::parts::card::{pane, pane_corner, PageCard};
-use zephium_ui::parts::{covers, Lead, Typed as _};
-use zephium_ui::sign::{Glyph, Sign};
+use zephium_ui::parts::{covers, Typed as _};
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Depth};
 
-use super::field::card_sign;
 use super::Shell;
 use crate::model::CardId;
 
@@ -68,31 +66,14 @@ impl Shell {
 
     fn switcher_tile(&self, id: CardId, lit: bool, cx: &mut Context<Self>) -> AnyElement {
         let look = cx.look();
-        let board = self.board.borrow();
-        let face = board.faces.get(&id);
-        let title = face.map(|face| face.title.clone()).unwrap_or_default();
-        let sign = self.card(id).map_or(Sign::Page, |c| card_sign(&c.kind));
-        let lead = face
-            .and_then(|face| board.icon(id, face.site.as_deref()))
-            .map_or(Lead::Sign(sign), Lead::Picture);
-        let (wide, high) = (tile_width(), tile_width() / SHAPE);
-        let picture = match board.media.picture(id) {
-            Some(picture) => PageCard::picture(picture, area(wide, high)),
-            None => div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(wide)
-                .h(high)
-                .rounded(pane_corner())
-                .bg(look.fill.quiet)
-                .child(
-                    Glyph::new(sign)
-                        .size(size::icon_l())
-                        .color(look.ink.tertiary),
-                )
-                .into_any_element(),
+        let Some(card) = self.card(id) else {
+            return div().into_any_element();
         };
+        let row = self.card_row(card);
+        let (title, lead) = (row.name, row.lead);
+        let (wide, high) = (tile_width(), tile_width() / SHAPE);
+        let picture = self.board.borrow().media.picture(id);
+        let fallback = picture.is_none();
         let ink = if lit {
             look.ink.primary
         } else {
@@ -119,19 +100,33 @@ impl Shell {
                     this.open_card(id, window, cx);
                 }),
             )
-            .child(pane(picture, pane_corner(), &look))
+            .when_some(picture, |el, picture| {
+                el.child(pane(
+                    PageCard::picture(picture, area(wide, high)),
+                    pane_corner(),
+                    &look,
+                ))
+            })
+            .min_h(high + size::icon_m() + space::s24())
+            .justify_center()
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(space::s6())
+                    .when(fallback, |el| el.flex_col().gap(space::s12()))
                     .w(wide)
                     .child(lead.draw(ink, &look))
                     .child(
                         div()
                             .min_w_0()
                             .one_line()
-                            .step(text::small())
+                            .max_w(wide)
+                            .step(if fallback {
+                                text::label()
+                            } else {
+                                text::small()
+                            })
                             .text_color(ink)
                             .child(title),
                     ),

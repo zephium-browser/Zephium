@@ -9,6 +9,7 @@ mod draw;
 
 #[derive(PartialEq)]
 struct Front {
+    policy: (bool, u16),
     active: bool,
     workspace: WorkspaceId,
     card: Option<CardId>,
@@ -18,6 +19,9 @@ struct Front {
 #[derive(Default)]
 pub(super) struct Hours {
     observed: Option<Front>,
+    previous: i32,
+    site: Option<String>,
+    confirm_clear: bool,
     week: bool,
     selected: Option<u32>,
     pinned: Option<u32>,
@@ -38,13 +42,22 @@ pub(super) struct Hours {
 }
 impl Hours {
     pub(super) fn reopen(&mut self, returning: bool) {
+        self.read = None;
         self.loaded = false;
+        self.confirm_clear = false;
         if !returning {
             self.pinned = None;
         }
         self.selected = self.pinned;
         self.detail = None;
     }
+}
+/// A workspace made for a day has no name but its date.
+fn day_named(name: &str) -> Option<zephium_core::product::Date> {
+    let day: jiff::civil::Date = name.parse().ok()?;
+    (day.to_string() == name).then(|| {
+        zephium_core::product::Date::new(day.year() as u16, day.month() as u8, day.day() as u8)
+    })?
 }
 struct Running {
     session: FocusSession,
@@ -82,6 +95,17 @@ fn local() -> i64 {
 }
 
 impl Shell {
+    fn time_policy(&self) -> (bool, u16) {
+        use zephium_core::preferences::{Preference as P, PreferenceValue as V};
+        let settings = &self.store.state.settings.value;
+        (
+            settings.value(P::Track) == V::Switch(true),
+            match settings.value(P::Retention) {
+                V::Number(n) => n,
+                _ => 90,
+            },
+        )
+    }
     pub(in crate::shell) fn account_time(&mut self, w: &Window) {
         if self.store.link.private {
             return;
@@ -92,6 +116,7 @@ impl Shell {
         let active =
             w.is_window_active() && w.is_visible() && self.places.open != Some(Panel::Time);
         let key = Front {
+            policy: self.time_policy(),
             active,
             workspace: self.store.state.canvas.workspace.id,
             card,
@@ -105,7 +130,13 @@ impl Shell {
         }
     }
 
-    pub fn present_time(&mut self, data: Overview, cx: &mut Context<Self>) {
+    pub fn present_time(&mut self, mut data: Overview, cx: &mut Context<Self>) {
+        let today = self.today();
+        for (name, _) in &mut data.workspaces {
+            if let Some(day) = day_named(name) {
+                *name = super::words::say_day(day, today)
+            }
+        }
         let h = &mut self.places.hours;
         h.loaded = true;
         h.options_loaded = true;
@@ -120,28 +151,33 @@ impl Shell {
     fn hours_query(&mut self, cx: &mut Context<Self>) {
         let offset = i64::from((self.today().weekday() + 7 - super::week_start()) % 7);
         let h = &mut self.places.hours;
-        let today = local().div_euclid(24 * HOUR_MS) * 24;
+        let today = local().div_euclid(24 * HOUR_MS) * 24
+            - i64::from(h.previous) * if h.week { 168 } else { 24 };
         let q = TimeQuery {
             from_hour: if h.week { today - offset * 24 } else { today },
             bucket_hours: if h.week { 24 } else { 1 },
             buckets: if h.week { 7 } else { 24 },
-            site: None,
+            site: h.site.clone(),
         };
         let selected = h.selected;
         let week = h.week;
-        let read = self.store.link.clock(Clock::Report(q, selected));
-        h.loaded = true;
+        h.loaded = false;
         h.failed = false;
         let scope = self.store.scope().0;
         h.read = Some(cx.spawn(async move |weak, cx| {
-            let result = read.await;
+            let result = super::load(&weak, cx, scope, |link| {
+                link.clock(Clock::Report(q.clone(), selected))
+            })
+            .await;
             let _ = weak.update(cx, |s, cx| {
                 let same = s.store.scope().0 == scope;
                 let h = &mut s.places.hours;
-                if selected != h.selected || week != h.week {
-                    return;
-                }
                 h.read = None;
+                if !same || selected != h.selected || week != h.week {
+                    h.pending = None;
+                    return cx.notify();
+                }
+                h.loaded = true;
                 let pending = h.pending.take();
                 match result {
                     Ok(mut data) => {
@@ -203,11 +239,13 @@ impl Shell {
         } else {
             h.detail = None;
             h.read = None;
+            h.loaded = true;
             h.failed = false;
         }
         cx.notify()
     }
     fn save_clock(&mut self, call: Clock, cx: &mut Context<Self>) {
+        let clear = matches!(call, Clock::Clear);
         let finished = matches!(call, Clock::Finished(_));
         let write = self.store.link.clock(call);
         let h = &mut self.places.hours;
@@ -222,7 +260,16 @@ impl Shell {
                     if failed {
                         s.places.hours.options_loaded = false;
                         s.notice("Couldn’t save Time changes", cx)
+                    } else if clear {
+                        s.places.hours.observed = None;
+                        s.places.hours.data.report = Default::default();
+                        s.places.hours.reopen(false);
+                        s.hours_query(cx);
+                        cx.notify()
                     } else if finished {
+                        if s.places.open == Some(Panel::Time) {
+                            s.hours_query(cx)
+                        }
                         s.refresh_calendar(cx);
                     }
                 });
@@ -440,6 +487,41 @@ impl Shell {
             r.session.allow(site, r.now());
             self.advance_focus(cx)
         }
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl Shell {
+    pub(in crate::shell) fn record_time(&mut self, on: bool, cx: &mut Context<Self>) {
+        use zephium_core::preferences::{Preference, PreferenceValue};
+        self.set(Preference::Track, PreferenceValue::Switch(on), cx);
+    }
+
+    pub(in crate::shell) fn recording_time(&self) -> bool {
+        self.time_policy().0
+    }
+
+    pub(in crate::shell) fn recorded_today(&self) -> bool {
+        let h = &self.places.hours;
+        h.previous == 0
+            && h.loaded
+            && !h.failed
+            && h.read.is_none()
+            && h.data
+                .report
+                .buckets
+                .iter()
+                .any(|b| b.work_ms + b.browse_ms > 0)
+    }
+}
+
+impl super::PlacesState {
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) fn earlier_report(&self) -> bool {
+        self.hours.previous == 1
+            && self.hours.read.is_none()
+            && !self.hours.failed
+            && self.hours.loaded
     }
 }
 

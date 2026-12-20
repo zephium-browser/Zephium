@@ -105,7 +105,7 @@ impl Positions {
 }
 
 impl MainThread {
-    pub(super) fn sample(&mut self, id: CardId) {
+    pub fn sample(&mut self, id: CardId) {
         if let Some(page) = self.pages.get(&id) {
             self.positions.sample(&self.engine, id, page);
         }

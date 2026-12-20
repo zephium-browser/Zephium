@@ -1172,12 +1172,20 @@ impl Shell {
                 ));
             } else if listening {
                 row = row.about("Escape leaves it as it is. Delete takes the keys away.");
+            } else if id == "launcher.toggle" {
+                row = row.about(
+                    "While Zephium is running. Press Delete while recording to turn it off.",
+                );
             }
             row = row.error(
                 place
                     .refused
                     .filter(|(refused, _)| *refused == id)
-                    .map(|(_, why)| why),
+                    .map(|(_, why)| why)
+                    .or_else(|| {
+                        (id == "launcher.toggle" && crate::launcher::refused(cx))
+                            .then_some("The system refused this shortcut. Choose another.")
+                    }),
             );
             rows.push((
                 format!(

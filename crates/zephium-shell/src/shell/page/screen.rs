@@ -64,8 +64,7 @@ pub(in crate::shell) struct Had {
 
 impl Shell {
     fn on_screen(&self, id: CardId) -> bool {
-        let second = self.front.beside.as_ref().map(|b| b.card);
-        matches!(self.place, Place::Open(first) if first == id || second == Some(id))
+        matches!(self.place, Place::Open(first) if first == id || self.beside_cards().contains(&id))
             && self.card(id).is_some()
             && self.page_state(id).is_some_and(|p| !p.gone && !p.failed)
     }
@@ -167,7 +166,9 @@ impl Shell {
         // A press on either side can reach the page before the next draw.
         // Address and close commands must follow the page now in front.
         if let Some(beside) = &mut self.front.beside {
-            beside.there = beside.card == request.card;
+            if let Some(first) = self.place.card() {
+                beside.focus(first, request.card);
+            }
             let waiting = self.pages.borrow().waiting_beside();
             if let Some(id) = waiting {
                 self.pages.borrow_mut().cancel_focus(id);

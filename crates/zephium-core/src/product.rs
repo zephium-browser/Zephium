@@ -244,6 +244,7 @@ pub struct Snapshot {
     pub spaces: Vec<Space>,
     pub active: Vec<Workspace>,
     /// Most recently removed ordinary workspace in the requested space.
+    pub removed_space: Option<(SpaceId, Revision, String)>,
     pub removed_workspace: Option<WorkspaceId>,
     pub apps: Vec<App>,
     pub home: Box<Home>,
@@ -618,6 +619,7 @@ pub enum Query {
     TaskPin(ResourceId),
     Calendar(Date),
     TaskProjects,
+    ClosedPages,
     Outline,
     WindowTasks,
     Visits,
@@ -646,6 +648,7 @@ pub enum View {
     TaskPin(Option<TaskPin>),
     Calendar(Agenda),
     TaskProjects(Vec<TaskProject>),
+    ClosedPages(Vec<(CardId, Revision, String)>),
     Outline(Vec<CardId>),
     WindowTasks(Vec<WindowTask>),
     Visits(Vec<(WorkspaceId, i64)>),

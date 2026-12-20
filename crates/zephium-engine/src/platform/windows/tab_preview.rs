@@ -199,7 +199,7 @@ fn background(
     }
 }
 
-pub(crate) fn capture(view: &wry::WebView, done: Completion) {
+pub(crate) fn capture(view: &wry::WebView, screen: bool, done: Completion) {
     if PREVIEWS.with_borrow(|previews| previews.stopped.load(Ordering::Acquire)) {
         done(None);
         return;
@@ -235,31 +235,34 @@ pub(crate) fn capture(view: &wry::WebView, done: Completion) {
         let Some((done, shared, _stream)) = callback.borrow_mut().take() else {
             return Ok(());
         };
-        if result.is_err() || shared.failure.get().is_some() {
+        let stopped = PREVIEWS.with_borrow(|previews| previews.stopped.clone());
+        if result.is_err() || shared.failure.get().is_some() || stopped.load(Ordering::Acquire) {
             done(None);
             return Ok(());
         }
         let bytes = shared.buffer.borrow_mut().take_bytes();
+        if screen {
+            done(Some(bytes));
+            return Ok(());
+        }
         let completion = Arc::new(std::sync::Mutex::new(Some(done)));
         let worker_completion = completion.clone();
-        let stopped = PREVIEWS.with_borrow(|previews| previews.stopped.clone());
-        if !stopped.load(Ordering::Acquire)
-            && let Ok(worker) = std::thread::Builder::new()
-                .name("tab-preview".into())
-                .spawn(move || {
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        preview_image::thumbnail(bytes, || stopped.load(Ordering::Acquire))
-                    }))
-                    .ok()
-                    .flatten();
-                    if let Some(done) = worker_completion
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .take()
-                    {
-                        done(result);
-                    }
-                })
+        if let Ok(worker) = std::thread::Builder::new()
+            .name("tab-preview".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    preview_image::thumbnail(bytes, || stopped.load(Ordering::Acquire))
+                }))
+                .ok()
+                .flatten();
+                if let Some(done) = worker_completion
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+                {
+                    done(result);
+                }
+            })
         {
             PREVIEWS.with_borrow_mut(|previews| {
                 previews.workers.retain(|worker| !worker.is_finished());
@@ -279,7 +282,11 @@ pub(crate) fn capture(view: &wry::WebView, done: Completion) {
         || !visible.as_bool()
         || unsafe {
             view.webview().CapturePreview(
-                COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+                if screen {
+                    webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG
+                } else {
+                    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG
+                },
                 &stream,
                 &handler,
             )

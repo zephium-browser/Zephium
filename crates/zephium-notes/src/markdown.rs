@@ -16,7 +16,7 @@ pub struct Outline {
     pub preview: String,
     /// Plain text for full-text search, bounded.
     pub text: String,
-    /// `[[target]]` keys, deduplicated, in first-seen order.
+    /// Wiki and direct note link keys, deduplicated, in first-seen order.
     pub links: Vec<String>,
 }
 
@@ -79,12 +79,21 @@ pub fn outline(markdown: &str) -> Outline {
                     };
                 }
                 if let Tag::Link {
-                    link_type: LinkType::WikiLink { .. },
+                    link_type,
                     dest_url,
                     ..
                 } = tag
                 {
-                    let key = link_key(dest_url);
+                    let key = if matches!(link_type, LinkType::WikiLink { .. }) {
+                        link_key(dest_url)
+                    } else if let Some(id) = dest_url
+                        .strip_prefix("note:")
+                        .and_then(zephium_core::ids::ResourceId::parse)
+                    {
+                        format!("note:{id}")
+                    } else {
+                        String::new()
+                    };
                     if !key.is_empty()
                         && result.links.len() < MAX_LINKS
                         && !result.links.contains(&key)
@@ -163,6 +172,7 @@ pub struct Run {
     pub text: String,
     pub bold: bool,
     pub italic: bool,
+    pub strike: bool,
     pub code: bool,
     pub link: Option<String>,
     pub picture: bool,
@@ -170,8 +180,10 @@ pub struct Run {
 pub fn paragraph(source: &str) -> Vec<Run> {
     let mut run = Run::default();
     let mut out = vec![];
-    for e in Parser::new(source) {
+    for e in Parser::new_ext(source, Options::ENABLE_STRIKETHROUGH) {
         match e {
+            Event::Start(Tag::Strikethrough) => run.strike = true,
+            Event::End(TagEnd::Strikethrough) => run.strike = false,
             Event::Start(Tag::Strong) => run.bold = true,
             Event::Start(Tag::Emphasis) => run.italic = true,
             Event::End(TagEnd::Strong) => run.bold = false,

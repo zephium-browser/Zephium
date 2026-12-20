@@ -276,6 +276,10 @@ impl RenderOnce for Segmented {
                 .role(Role::Tab)
                 .aria_label(segment.name.clone())
                 .aria_selected(here)
+                .when(segment.icon_only, |el| {
+                    let tip = super::menu::Tooltip::new(segment.name.clone());
+                    el.tooltip(move |_, cx| tip.clone().view(cx))
+                })
                 .relative()
                 .flex()
                 .items_center()

@@ -76,6 +76,7 @@ impl std::fmt::Debug for Secret {
 /// The answer to a question, sent back to the page that asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
+    Always,
     Allow,
     Deny,
     Account(usize),
@@ -202,10 +203,10 @@ impl Shell {
     pub(super) fn asked_page(&self) -> Option<CardId> {
         let front = self.front_card()?;
         let asks = |id: &CardId| self.asking.iter().any(|a| a.card == *id);
-        let second = self.front.beside.as_ref().map(|b| b.card);
-        let mut open = [Some(front), self.place.card(), second]
+        let mut open = [Some(front), self.place.card()]
             .into_iter()
-            .flatten();
+            .flatten()
+            .chain(self.beside_cards());
         open.find(asks).or(Some(front))
     }
 
@@ -350,7 +351,13 @@ impl Shell {
         // Over the one of two pages that asks.
         let sides = self.sides(cw, top);
         let side = sides.iter().find(|s| s.0 == card)?.1;
-        let width = size::ask().min(side.size.width - space::s24());
+        let width = size::ask().min(
+            if self.tiled() {
+                px(cw)
+            } else {
+                side.size.width
+            } - space::s24(),
+        );
         let (sign, tone, asks, means) = words(a);
         let shell = cx.entity().downgrade();
         let ticket = a.id;
@@ -469,6 +476,22 @@ impl Shell {
                     ..
                 }
         );
+        if matches!(a.question, Question::Access(_))
+            && !self.store.link.private
+            && self
+                .store
+                .state
+                .prompts
+                .entries
+                .iter()
+                .any(|p| p.ticket.id() == ticket && p.card == card)
+        {
+            sheet = sheet.answer(
+                Button::new("ask-always", "Always")
+                    .kind(ButtonKind::Bare)
+                    .on_press(act(Answer::Always)),
+            );
+        }
         sheet = if gives {
             sheet
                 .answer(button("ask-first", first_label, ButtonKind::Usual, first))
@@ -486,7 +509,12 @@ impl Shell {
             }
             sheet.answer(button("ask-first", first_label, strong, first))
         };
-        Some(self.hang(sheet, width, side.center().x, top))
+        Some(self.hang(
+            sheet,
+            width,
+            side.center().x.clamp(width / 2., px(cw) - width / 2.),
+            top,
+        ))
     }
 
     /// Hangs a sheet under the bar of what it belongs to, around `middle`, and
@@ -711,7 +739,7 @@ pub(super) fn refusal_name(q: &Question) -> &'static str {
 fn primary(q: &Question) -> (&'static str, Answer) {
     match q {
         Question::LocationOff => ("OK", Answer::Deny),
-        Question::Access(_) => ("Allow", Answer::Allow),
+        Question::Access(_) => ("Allow once", Answer::Allow),
         Question::SignIn { .. } => ("Not now", Answer::Cancel),
         Question::Keep { change: true, .. } => ("Change", Answer::Save),
         Question::Keep { .. } => ("Save", Answer::Save),

@@ -43,6 +43,8 @@ pub(in crate::shell) struct Everyday {
     pub(super) asked: Option<String>,
     /// The next part of a long list is on its way.
     pub(super) more: bool,
+    pub(super) older: Option<String>,
+    pub(super) address: bool,
     pub(super) at: Option<usize>,
     /// The one folder all bookmarks are in: the place opens inside it.
     pub(super) sole: Option<i64>,
@@ -57,7 +59,7 @@ pub(in crate::shell) struct Everyday {
     /// Sites whose kept icon was looked for.
     icons: std::cell::RefCell<std::collections::HashSet<String>>,
     /// Taken off the list, and forgotten once it can't be taken back.
-    pub(super) cleared: Vec<SharedString>,
+    pub(super) cleared: std::collections::BTreeSet<SharedString>,
     pub(super) people: super::people::State,
     pub(super) passwords: super::passwords::State,
 }
@@ -203,6 +205,8 @@ impl Shell {
         let day = &mut self.everyday;
         day.asked = None;
         day.more = false;
+        day.older = None;
+        day.address = false;
         day.at = None;
         day.sole = None;
         day.editing = None;
@@ -218,9 +222,7 @@ impl Shell {
         if panel == Some(Panel::Settings) {
             self.read_settings(cx);
         }
-        if panel == Some(Panel::Bookmarks) {
-            self.browse(Ask::Bookmarks(BookmarkAsk::Discover), cx);
-        } else if panel != Some(Panel::History) && self.holds_history() {
+        if panel != Some(Panel::History) && self.holds_history() {
             // The visits read so far need not stay in memory.
             self.browse(Ask::History(HistoryAsk::Close), cx);
         }
@@ -235,6 +237,10 @@ impl Shell {
 
     /// True when Escape had something to leave inside the place.
     pub(super) fn everyday_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.everyday.address {
+            self.dismiss_address(window, cx);
+            return true;
+        }
         if self.leave_setting(window, cx) {
             self.focus_place(window, cx);
             return true;
@@ -249,6 +255,59 @@ impl Shell {
         false
     }
 
+    pub(in crate::shell) fn prompt_address(
+        &mut self,
+        download: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.places.open
+            != Some(if download {
+                Panel::Downloads
+            } else {
+                Panel::Bookmarks
+            })
+        {
+            return;
+        }
+        self.everyday.address = true;
+        self.places.line = None;
+        self.everyday.at = None;
+        self.line("Address", Self::save_address, w, cx);
+        self.focus_line(w, cx);
+        cx.notify()
+    }
+    fn dismiss_address(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.everyday.address = false;
+        self.places.line = None;
+        self.focus_place(w, cx);
+        cx.notify()
+    }
+    fn save_address(&mut self, _: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.everyday.address {
+            return;
+        }
+        let Some(address) = self.places.line.as_ref().and_then(|(input, _)| {
+            zephium_core::navigation::web_address(input.read(cx).value().trim())
+        }) else {
+            return self.notice("Enter a web address", cx);
+        };
+        let title = address.host_str().unwrap_or_default().to_owned();
+        let url = address.to_string();
+        self.dismiss_address(w, cx);
+        match self.places.open {
+            Some(Panel::Downloads) => self.open_from_place(url, title, w, cx),
+            Some(Panel::Bookmarks) => {
+                let parent = self
+                    .everyday
+                    .view
+                    .as_ref()
+                    .and_then(|v| v.bookmarks.value.parent);
+                self.browse(Ask::Bookmarks(BookmarkAsk::Add { parent, title, url }), cx);
+            }
+            _ => {}
+        }
+    }
     /// The line a place is searched on.
     pub(super) fn find_line(
         &mut self,
@@ -257,6 +316,39 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (AnyElement, String) {
+        if self.everyday.address {
+            let download = self.places.open == Some(Panel::Downloads);
+            let line = self.line("Address", Self::save_address, window, cx);
+            let help = if download {
+                "Paste a fresh download link"
+            } else {
+                "Bookmark address"
+            };
+            let editor = div()
+                .flex()
+                .items_center()
+                .gap(space::s6())
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .child(Compose::new(&line, help).sign(Sign::Link)),
+                )
+                .child(
+                    Button::new("save-address", if download { "Try again" } else { "Save" })
+                        .size(ButtonSize::Small)
+                        .on_press(act(cx, |s, w, cx| s.save_address(false, w, cx))),
+                )
+                .child(
+                    Button::icon("close-address", Sign::Close, "Cancel")
+                        .size(ButtonSize::Small)
+                        .on_press(act(cx, |s, w, cx| s.dismiss_address(w, cx))),
+                );
+            return (
+                editor.into_any_element(),
+                self.everyday.asked.clone().unwrap_or_default(),
+            );
+        }
         let line = self.line(placeholder, Self::open_at_cursor, window, cx);
         let words = line.read(cx).value().trim().to_owned();
         let mut compose = Compose::new(&line, placeholder).sign(Sign::Search);
@@ -307,18 +399,18 @@ impl Shell {
     }
 
     /// Return on the search line opens the first thing found.
-    fn open_at_cursor(&mut self, _: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_at_cursor(&mut self, new: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.everyday.at.is_none() {
             self.everyday.at = self.rows_to_choose(cx).first().copied();
         }
-        self.open_row_here(window, cx);
+        self.open_row_here(new, window, cx);
     }
 
-    fn open_row_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_row_here(&mut self, new: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.everyday.at else { return };
         match self.places.open {
-            Some(Panel::History) => self.open_visit(at, window, cx),
-            Some(Panel::Bookmarks) => self.open_bookmark(at, window, cx),
+            Some(Panel::History) => self.open_visit(at, new, window, cx),
+            Some(Panel::Bookmarks) => self.open_bookmark(at, new, window, cx),
             Some(Panel::Downloads) => self.open_download(at, cx),
             _ => {}
         }
@@ -354,7 +446,7 @@ impl Shell {
                     self.step(-1, cx);
                 }
             }
-            "enter" => self.open_row_here(window, cx),
+            "enter" => self.open_row_here(k.modifiers.secondary(cx), window, cx),
             "backspace" | "delete" => {
                 let Some(at) = self.everyday.at else { return };
                 match self.places.open {
@@ -384,8 +476,33 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn visit_address(
+        &mut self,
+        url: String,
+        title: String,
+        new: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !zephium_core::product::valid_url(&url) {
+            return self.notice("This address can’t be opened", cx);
+        }
+        if !new
+            && let Some(id) = self.front_card()
+            && self.store.state.pages.cards.contains_key(&id)
+        {
+            if self.pages.borrow_mut().navigate(id, &url) {
+                self.show_panel(None, cx);
+                self.return_focus(w, cx)
+            } else {
+                self.notice("Couldn’t open this page. Try opening a new page.", cx)
+            }
+        } else {
+            self.open_from_place(url, title, w, cx)
+        }
+    }
     /// Opens an address from one of these places and leaves the place.
-    pub(super) fn open_from_place(
+    pub(in crate::shell) fn open_from_place(
         &mut self,
         url: String,
         title: String,

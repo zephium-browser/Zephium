@@ -28,6 +28,7 @@ check-app = [
 serde_json.workspace = true
 
 [dependencies]
+global-hotkey = "0.8"
 rusqlite = { workspace = true, optional = true }
 sys-locale = "=0.3.2"
 jiff = "=0.2.39"

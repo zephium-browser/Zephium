@@ -2,6 +2,7 @@
 //! It reads its data and asks for every change through [`model::Product`], and
 //! shows pages through [`pages::Surfaces`].
 
+pub mod launcher;
 pub mod material;
 pub mod media;
 pub mod model;

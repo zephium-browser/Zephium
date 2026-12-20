@@ -225,14 +225,17 @@ impl Shell {
             cal.selected = None;
         }
         plan.key = Some(key);
-        let recv = self.store.link.read(p::Query::Calendar(start));
         plan.loading = Some(cx.spawn(async move |weak, cx| {
-            let result = recv.await;
+            let result = super::super::load(&weak, cx, scope, |link| {
+                link.read(p::Query::Calendar(start))
+            })
+            .await;
             let _ = weak.update(cx, |s, cx| {
-                if s.store.scope().0 != scope || s.places.planner.key != Some(key) {
-                    return;
-                }
                 s.places.planner.loading = None;
+                if s.store.scope() != (scope, rev) || s.places.planner.key != Some(key) {
+                    s.places.planner.key = None;
+                    return cx.notify();
+                }
                 if let Ok(p::View::Calendar(agenda)) = result {
                     s.present_calendar(agenda, cx);
                 } else if let Some(cal) = &mut s.places.planner.calendar {
@@ -690,10 +693,8 @@ impl Shell {
         let change = act(cx, move |s, _, cx| s.calendar_page(0, Some(!week), cx));
         let picker = place::period("calendar-mode", week, change);
         let mut bar = place::toolbar()
-            .child(place::task_back("list").on_press(act(cx, |s, w, cx| {
-                s.leave_calendar(cx);
-                s.focus_place(w, cx);
-            })))
+            .flex_wrap()
+            .child(self.task_views(cx))
             .child(
                 place::title()
                     .flex_1()
@@ -755,7 +756,7 @@ impl Shell {
                 }),
             )
             .track_focus(&focus)
-            .capture_key_down(cx.listener(Self::calendar_key))
+            .on_key_down(cx.listener(Self::calendar_key))
             .on_action(cx.listener(|s, _: &crate::shell::actions::Undo, _, cx| s.undo_task(cx)))
             .flex()
             .flex_col()

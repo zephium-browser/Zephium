@@ -19,6 +19,36 @@ use zephium_ui::tokens::{radius, size, space, ActiveLook as _};
 use super::Shell;
 use crate::model::{ResourceId, SpaceId, WorkspaceId};
 
+// Only reads and receipt-backed creation may be replayed. A full writer
+// queue or a lost reply must not leave the first frame permanently empty.
+async fn load<T, F: Future<Output = Result<T, crate::model::Error>>>(
+    weak: &gpui::WeakEntity<Shell>,
+    cx: &gpui::AsyncApp,
+    scope: zephium_core::product::Scope,
+    request: impl Fn(&zephium_host::contract::Window) -> F,
+) -> Result<T, crate::model::Error> {
+    use crate::model::Error;
+    let mut attempt = 0;
+    loop {
+        let read = weak
+            .read_with(cx, |s, _| {
+                (s.store.scope().0 == scope).then(|| request(&s.store.link))
+            })
+            .ok()
+            .flatten()
+            .ok_or(Error::Missing)?;
+        let error = match read.await {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        let Some(delay) = zephium_host::contract::read_backoff(error, attempt) else {
+            return Err(error);
+        };
+        cx.background_executor().timer(delay).await;
+        attempt += 1;
+    }
+}
+
 mod bookmarks;
 pub(super) mod books;
 mod downloads;
@@ -206,10 +236,13 @@ struct Position {
 
 #[derive(Default)]
 pub struct PlacesState {
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(super) control: crate::shell::check::Target,
     scope: Option<zephium_core::product::Scope>,
     trail: Vec<Panel>,
     positions: HashMap<Panel, Position>,
     planner: planner::Planner,
+    today_badge: planner::TodayBadge,
     books: books::Books,
     hours: hours::Hours,
     beside: bool,
@@ -245,6 +278,10 @@ impl PlacesState {
         // A place occurs at most once in the return path. Never carry an
         // editor or its input across a profile, space or workspace change.
         if self.scope != Some(scope) {
+            if self.scope.is_some_and(|old| old.profile != scope.profile) {
+                self.books = Default::default();
+                self.hours = Default::default();
+            }
             self.positions.clear();
             self.trail.clear();
             self.scope = Some(scope);
@@ -357,6 +394,7 @@ impl Shell {
         }
         let scope = self.store.scope().0;
         let places = &mut self.places;
+        places.books.watching = None;
         let returning = places.move_to(panel, scope, cx);
         if panel == Some(Panel::Notes) {
             places.books.reopen(returning);
@@ -547,16 +585,6 @@ impl Shell {
         runs
     }
 
-    /// How many tasks ask for the person's day, for the sidebar.
-    pub(super) fn task_count(&self) -> usize {
-        let today = self.today();
-        let tasks = &self.places.tasks.tasks;
-        tasks
-            .iter()
-            .filter(|t| tasks::Stage::of(t, today) == tasks::Stage::Today)
-            .count()
-    }
-
     #[cfg(feature = "check-app")]
     pub(super) fn has_places(&self) -> (bool, bool) {
         (
@@ -634,7 +662,9 @@ impl Shell {
             Panel::Knows => self.render_system(wide, window, cx),
             Panel::Settings => self.render_settings(px(cw) - space::s24() * 2., window, cx),
             Panel::History => self.render_history(wide, window, cx),
-            Panel::Bookmarks => self.render_bookmarks(wide, window, cx),
+            Panel::Bookmarks => {
+                self.render_bookmarks(zephium_ui::parts::place::content_width(width), window, cx)
+            }
             Panel::Downloads => self.render_downloaded(wide, window, cx),
         };
         // The well stays opaque even on the first frame over a page.

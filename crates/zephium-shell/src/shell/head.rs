@@ -189,12 +189,12 @@ impl Shell {
                 el.child(
                     tool("back", Sign::Back, "Back", Command::Back)
                         .help_keys(self.shortcut("nav.back"))
-                        .disabled(!info.back),
+                        .disabled(!self.can_travel(id, false, info.back)),
                 )
                 .child(
                     tool("forward", Sign::Forward, "Forward", Command::Forward)
                         .help_keys(self.shortcut("nav.forward"))
-                        .disabled(!info.forward),
+                        .disabled(!self.can_travel(id, true, info.forward)),
                 )
                 .child(if info.loading {
                     tool(
@@ -203,6 +203,7 @@ impl Shell {
                         "Stop loading",
                         Command::StopLoading,
                     )
+                    .help_keys(self.shortcut("nav.stop"))
                 } else {
                     tool("reload", Sign::Reload, "Reload", Command::Reload)
                         .help_keys(self.shortcut("nav.reload"))

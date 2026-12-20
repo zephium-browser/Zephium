@@ -36,6 +36,11 @@ pub fn inset(room: Pixels) -> Pixels {
     }
 }
 
+/// The shared leading edge of places with a toolbar and secondary column.
+pub fn content_width(room: Pixels) -> Pixels {
+    (room - inset(room) * 2.).min(size::menu_wide() * 5.)
+}
+
 pub fn toolbar() -> Div {
     div()
         .flex()

@@ -647,6 +647,7 @@ impl Downloads {
         self.active.borrow_mut().insert(
             id,
             Transfer {
+                retry: super::retry_address(&uri),
                 partition,
                 record,
                 native: Native {

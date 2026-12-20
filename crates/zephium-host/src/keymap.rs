@@ -39,8 +39,8 @@ pub const IN_USE: &[&str] = &[
     "find.next",
     "find.previous",
     "page.reader",
-    "tool.tasks",
-    "tool.notes",
+    "page.captureTask",
+    "page.clipNote",
     "note.picture",
     "split.choose",
     "page.copyLink",
@@ -48,6 +48,19 @@ pub const IN_USE: &[&str] = &[
     "page.print",
     "page.viewSource",
     "bookmark.add",
+    "tab.reopen",
+    "tab.next",
+    "tab.previous",
+    "nav.hardReload",
+    "nav.stop",
+    "page.devtools",
+    "window.fullscreen",
+    "tool.notes",
+    "note.new",
+    "tool.tasks",
+    "tool.time",
+    "tool.ai",
+    "launcher.toggle",
     "tool.history",
     "tool.bookmarks",
     "tool.downloads",
@@ -176,7 +189,9 @@ impl Keymap {
         let map_page = !pane && self.map_page_shown.load(Ordering::Acquire);
         self.resolved()
             .iter()
-            .filter(|command| IN_USE.contains(&commands::runs_as(command.id)))
+            .filter(|command| {
+                command.group != Group::Global && IN_USE.contains(&commands::runs_as(command.id))
+            })
             .filter(|command| {
                 command.group != Group::Work
                     || if MAP_PAGE_KEYS.contains(&command.id) {

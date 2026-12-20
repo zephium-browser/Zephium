@@ -2,6 +2,7 @@
 
 mod draw;
 mod find;
+mod local;
 mod quick;
 mod today;
 
@@ -33,6 +34,10 @@ pub enum Target {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pick {
+    Reopen(CardId, i64),
+    Browser(&'static str),
+    Task(String),
+    Notebook(ResourceId),
     Focus(u16),
     Go(String),
     Site(String),
@@ -81,6 +86,7 @@ pub struct FieldState {
     pub target: Target,
     pub rows: Vec<Row>,
     local: Option<(zephium_search::ProfileId, u64, zephium_search::Field)>,
+    notes: Option<gpui::Task<()>>,
     pub(super) suggestions: Option<gpui::Task<()>>,
     pub highlight: usize,
     /// The keyboard chose the row, not the pointer.
@@ -122,6 +128,7 @@ impl FieldState {
             target: Target::New,
             rows: Vec::new(),
             local: None,
+            notes: None,
             suggestions: None,
             highlight: 0,
             by_keys: false,
@@ -180,6 +187,7 @@ impl FieldState {
     /// was typed; an open page's own address is not a draft.
     pub fn close(&mut self, _: &mut Window, _: &mut gpui::App) {
         // What it found is drawn until it has closed.
+        self.notes = None;
         self.suggestions = None;
         self.local = None;
         self.open = false;
@@ -527,6 +535,9 @@ impl Shell {
                 },
             );
         }
+        if !self.store.link.private {
+            self.local_choices(words, here, &mut rows, cx);
+        }
         self.field.rows = rows;
         self.field.highlight = 0;
         self.field.by_keys = true;
@@ -614,13 +625,14 @@ impl Shell {
 
     /// Whether the agent is first: the switch stands on Agent.
     fn agent_first(&self) -> bool {
-        matches!(
-            self.field.rows.first(),
-            Some(Row {
-                pick: Pick::Agent(_),
-                ..
-            })
-        )
+        self.field.agent == Some(true)
+            || matches!(
+                self.field.rows.first(),
+                Some(Row {
+                    pick: Pick::Agent(_),
+                    ..
+                })
+            )
     }
 
     pub(super) fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
@@ -742,6 +754,36 @@ impl Shell {
         // the agent's only once its run is accepted.
         let mut sent = true;
         match (pick, target) {
+            (Pick::Reopen(id, rev), _) => self.reopen(Some((id, rev)), window, cx),
+            (Pick::Task(title), _) => {
+                let written = super::places::words::read(&title, self.today());
+                if written.title.is_empty() || written.labels.len() > 32 {
+                    return self.notice("Give the task a title and at most 32 labels.", cx);
+                }
+                let task = self.written_task(&written, false);
+                let scope = self.store.scope().0;
+                self.then(
+                    Ask::Edit(Intent::SaveTask(Box::new(task))),
+                    move |s, done, w, cx| {
+                        if done.is_some() && s.store.scope().0 == scope {
+                            s.sent_field(at, &typed, w, cx);
+                            s.notice("Task added", cx);
+                        }
+                    },
+                );
+                cx.notify();
+                return;
+            }
+            (Pick::Notebook(id), _) => self.open_notebook(id, Default::default(), window, cx),
+            (Pick::Browser(id), _) => {
+                if let Some(command) = super::places::keys::KNOWN.iter().find(|c| c.id == id) {
+                    let focus = self.focus.clone();
+                    let action = (command.action)();
+                    window.defer(cx, move |w, cx| {
+                        focus.dispatch_action(action.as_ref(), w, cx)
+                    });
+                }
+            }
             (Pick::Focus(n), _) => {
                 self.start_focus(n, None, cx);
                 self.return_focus(window, cx);
@@ -902,6 +944,32 @@ impl Shell {
             return;
         }
         match key {
+            "enter" if e.keystroke.modifiers.alt && !self.field.folded => {
+                if let Some(Pick::Go(url) | Pick::Site(url) | Pick::Search { url, .. }) =
+                    self.field.rows.get(self.field.highlight).map(|r| &r.pick)
+                    && let Some(place) = self.field_place()
+                {
+                    let words = self.field.text(cx);
+                    let asked = self
+                        .store
+                        .link
+                        .from_field(place, crate::model::Ask::Background(url.clone()));
+                    self.track(
+                        asked,
+                        false,
+                        Some(Box::new(move |s, done, w, cx| {
+                            if done.is_some() {
+                                s.accepted_creation(place, &words, w, cx);
+                                s.notice("Opened in the background", cx);
+                            }
+                        })),
+                    );
+                    self.field.close(window, cx);
+                    self.return_focus(window, cx);
+                }
+                cx.stop_propagation();
+                window.prevent_default();
+            }
             "down" if n > 0 => {
                 if self.field.folded {
                     self.field.folded = false;

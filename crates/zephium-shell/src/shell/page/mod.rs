@@ -7,6 +7,7 @@ mod reading;
 pub(super) mod screen;
 mod site;
 mod talk;
+mod tiles;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -348,6 +349,25 @@ impl Shell {
                 .on_press(ask(|| PageAsk::Print)),
         ];
         let under = vec![
+            item("page-inspect", "Inspector", Sign::Code, "page.devtools").on_press(self.on_shell(
+                cx,
+                |s, _, _| {
+                    if let Some(id) = s.open_page_id() {
+                        s.pages.borrow().inspect(id)
+                    }
+                },
+            )),
+            item(
+                "page-hard-reload",
+                "Reload without cache",
+                Sign::Reload,
+                "nav.hardReload",
+            )
+            .on_press(self.on_shell(cx, |s, _, _| {
+                if let Some(id) = s.open_page_id() {
+                    s.pages.borrow_mut().hard_reload(id)
+                }
+            })),
             item("page-source", "View source", Sign::Code, "page.viewSource")
                 .on_press(self.on_shell(cx, |this, _, cx| this.read_source(cx))),
         ];

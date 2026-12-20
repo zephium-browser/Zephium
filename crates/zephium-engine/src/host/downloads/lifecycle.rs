@@ -43,6 +43,9 @@ impl Downloads {
             }
             drop(request);
         }
+        self.retries
+            .borrow_mut()
+            .retain(|(owner, ..)| profile.is_some_and(|id| id != owner.profile()));
         self.recent
             .borrow_mut()
             .retain(|(owner, _)| profile.is_some_and(|profile| owner.profile() != profile));

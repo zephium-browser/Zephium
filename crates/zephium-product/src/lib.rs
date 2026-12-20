@@ -3,7 +3,7 @@
 mod admission;
 mod books;
 mod hours;
-pub use books::Book;
+pub use books::{Book, NoteWatch};
 pub use hours::Clock;
 pub mod authority;
 pub mod connected;
@@ -30,6 +30,7 @@ type Job = Box<dyn FnOnce(&mut State) + Send>;
 
 struct State {
     meter: hours::Meter,
+    folder_watch: Option<books::FolderWatch>,
     library: Option<zephium_notes::Library>,
     root: Option<(PathBuf, ProfileId)>,
     store: ProductStore,
@@ -280,6 +281,7 @@ impl ProductService {
                 let mut worker = State {
                     meter: Default::default(),
                     root: root.map(|p| (p, id)),
+                    folder_watch: None,
                     library: None,
                     store,
                     records,
@@ -299,6 +301,13 @@ impl ProductService {
                     };
                     worker.day = day;
                     worker.now = now.timestamp().as_millisecond();
+                    if worker
+                        .folder_watch
+                        .as_ref()
+                        .is_some_and(books::FolderWatch::idle)
+                    {
+                        worker.folder_watch = None;
+                    }
                     match request {
                         Request::Job(job) => job(&mut worker),
                         Request::Read(scope, query, reply) => {

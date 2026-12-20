@@ -13,7 +13,7 @@ use zephium_core::bookmarks::BookmarkNode;
 use zephium_host::bookmarks::BookmarkAsk;
 use zephium_host::contract::Ask;
 use zephium_ui::material::Lit as _;
-use zephium_ui::parts::place::{Empty, PlaceHead, PlaceRow};
+use zephium_ui::parts::place::{self, Empty, PlaceRow};
 use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Tone, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Depth};
@@ -53,7 +53,7 @@ impl Render for Carried {
 }
 
 impl Shell {
-    fn kept_pages(&self) -> std::sync::Arc<[BookmarkNode]> {
+    pub(in crate::shell) fn kept_pages(&self) -> std::sync::Arc<[BookmarkNode]> {
         let view = self.everyday.view.as_ref();
         view.map(|v| v.bookmarks.value.rows.clone())
             .unwrap_or_default()
@@ -77,6 +77,7 @@ impl Shell {
     pub(super) fn open_bookmark(
         &mut self,
         row: usize,
+        new: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -84,7 +85,7 @@ impl Shell {
             return;
         };
         match node.url {
-            Some(url) => self.open_from_place(url, node.title, window, cx),
+            Some(url) => self.visit_address(url, node.title, new, window, cx),
             None => {
                 self.open_folder(Some(node.id), window, cx);
                 self.focus_place(window, cx);
@@ -378,13 +379,26 @@ impl Shell {
                 ),
             )
         };
-        let end = div().flex().gap(space::s4()).child(
-            Button::new("new-folder", "New folder")
-                .sign(Sign::Add)
-                .kind(ButtonKind::Bare)
-                .size(ButtonSize::Small)
-                .on_press(act(cx, |this, window, cx| this.new_folder(window, cx))),
-        );
+        let end = div()
+            .flex()
+            .gap(space::s4())
+            .child({
+                let button = Button::new("add-address", "Add address")
+                    .sign(Sign::Link)
+                    .kind(ButtonKind::Bare)
+                    .size(ButtonSize::Small)
+                    .on_press(act(cx, |s, w, cx| s.prompt_address(false, w, cx)));
+                #[cfg(all(debug_assertions, feature = "check-app"))]
+                let button = crate::shell::check::locate(button, self.places.control.clone());
+                button
+            })
+            .child(
+                Button::new("new-folder", "New folder")
+                    .sign(Sign::Add)
+                    .kind(ButtonKind::Bare)
+                    .size(ButtonSize::Small)
+                    .on_press(act(cx, |this, window, cx| this.new_folder(window, cx))),
+            );
         let here = path.last().map(|n| n.title.clone());
         let title: SharedString = here.unwrap_or_else(|| "Bookmarks".into()).into();
         let look = cx.look();
@@ -417,11 +431,19 @@ impl Shell {
             .flex_col()
             .gap(space::s16())
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .children(crumbs)
-                    .child(PlaceHead::new(title).end(end)),
+                div().flex().flex_col().children(crumbs).child(
+                    place::toolbar()
+                        .child(
+                            place::title()
+                                .flex_1()
+                                .one_line()
+                                .id("place-name")
+                                .role(gpui::Role::Heading)
+                                .aria_label(title.clone())
+                                .child(title),
+                        )
+                        .child(end),
+                ),
             )
             .child(line)
             .into_any_element();
@@ -469,7 +491,7 @@ impl Shell {
             .lead(lead)
             .cursor(here, here && window.last_input_was_keyboard())
             .on_press(act(cx, move |this, window, cx| {
-                this.open_bookmark(n, window, cx)
+                this.open_bookmark(n, false, window, cx)
             }))
             .action(
                 Button::icon(("rename-mark", node.id as usize), Sign::Rename, "Rename")
@@ -484,7 +506,14 @@ impl Shell {
                     .on_press(act(cx, move |this, _, cx| this.remove_bookmark(n, cx))),
             );
         if let Some(site) = site {
-            row = row.detail(site);
+            if !site.eq_ignore_ascii_case(name.trim()) {
+                row = row.detail(site);
+            }
+            row = row.action(
+                Button::icon(("new-mark", n), Sign::Open, "Open as new page")
+                    .size(ButtonSize::Small)
+                    .on_press(act(cx, move |s, w, cx| s.open_bookmark(n, true, w, cx))),
+            );
         } else if node.is_folder() {
             row = row.end(node.children.to_string(), Tone::Plain);
         }

@@ -112,8 +112,8 @@ impl Shell {
         self.browse_then(
             Ask::Download(call),
             move |this, done, cx| {
-                if done.is_err() {
-                    this.notice("The download setting could not be changed.", cx)
+                if let Err(why) = done {
+                    this.notice(why, cx)
                 }
             },
             cx,
