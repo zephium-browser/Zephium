@@ -3,8 +3,6 @@ import { commands } from "$shared/ipc/bindings";
 import * as m from "$shared/i18n/messages";
 import { notice, show } from "./notice.svelte";
 
-// The tools share one notice. A newer click retires the previous observation,
-// even if it came from a different panel. It never cancels a native navigation.
 let latest: AbortController | undefined;
 
 export function createPageOpener(scope: () => unknown) {
