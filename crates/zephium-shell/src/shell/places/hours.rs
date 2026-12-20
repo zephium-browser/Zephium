@@ -37,10 +37,12 @@ pub(super) struct Hours {
     wake: Option<Task<()>>,
 }
 impl Hours {
-    pub(super) fn reopen(&mut self) {
+    pub(super) fn reopen(&mut self, returning: bool) {
         self.loaded = false;
-        self.selected = None;
-        self.pinned = None;
+        if !returning {
+            self.pinned = None;
+        }
+        self.selected = self.pinned;
         self.detail = None;
     }
 }

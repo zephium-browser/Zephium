@@ -106,6 +106,10 @@ impl TabRow {
         self
     }
     /// Lies in a group, tied to it by a thin line.
+    pub(super) fn inset(depth: usize) -> Pixels {
+        space::s8() + size::indent() * depth as f32
+    }
+
     pub fn inside(mut self, depth: usize) -> Self {
         self.depth = depth;
         self
@@ -229,7 +233,6 @@ impl RenderOnce for TabRow {
         // A slip that slides is drawn by the list.
         let slip = self.chosen && self.place.is_none();
         let tone = ground(slip, self.chosen, warm, &look);
-        let indent = size::indent() * self.depth as f32;
         // With the pointer here, the state of its agent is said in words.
         let no_actions = self.actions.is_empty();
         let end = match (self.run, here) {
@@ -254,7 +257,7 @@ impl RenderOnce for TabRow {
             .gap(space::s8())
             .h(size::row())
             .when(!self.icons_only, |el| {
-                el.pl(space::s8() + indent).pr(space::s8())
+                el.pl(Self::inset(self.depth)).pr(space::s8())
             })
             .when(self.icons_only, |el| el.justify_center())
             .rounded(radius::groove())

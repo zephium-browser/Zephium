@@ -25,6 +25,7 @@ pub(super) struct Books {
     actions: usize,
     pub(super) from: Option<zephium_canvas::model::Rect>,
     folder: bool,
+    before_folder: Option<super::Line>,
     doc: Option<Document>,
     listing: Option<gpui::Task<()>>,
     opening: Option<gpui::Task<()>>,
@@ -35,12 +36,22 @@ pub(super) struct Books {
 }
 
 impl Books {
-    pub(super) fn reopen(&mut self) {
+    pub(super) fn end_folder(&mut self, line: &mut Option<super::Line>) {
+        if std::mem::take(&mut self.folder) {
+            *line = self.before_folder.take();
+        }
+    }
+
+    pub(super) fn reopen(&mut self, returning: bool) {
         self.loaded = false;
         self.from = None;
+        self.before_folder = None;
         self.folder = false;
         self.menu = false;
         self.actions = 0;
+        if returning && self.doc.is_some() {
+            return;
+        }
         self.search.clear();
         if self.saving.is_none() && self.doc.as_ref().is_some_and(|d| !d.dirty) {
             self.resume = self.doc.take().map(|d| d.summary.id);
@@ -536,8 +547,7 @@ impl Shell {
                     .as_ref()
                     .map(|l| l.0.read(cx).value().trim().to_string())
                     .unwrap_or_default();
-                self.places.books.folder = false;
-                self.places.line = None;
+                self.places.books.end_folder(&mut self.places.line);
                 self.book_action(Book::File(id, folder), w, cx);
             }
         } else if let Some(i) = self.places.books.items.first() {

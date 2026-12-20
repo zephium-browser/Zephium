@@ -22,6 +22,9 @@ pub(super) struct Tick {
 #[derive(Default)]
 pub(super) struct Planner {
     calendar: Option<calendar::Calendar>,
+    // The calendar and the list have different Return actions.
+    other_line: Option<super::Line>,
+    before_command: Option<super::Line>,
     pub(super) runs: bool,
     card: Option<p::CardId>,
     quote: String,
@@ -60,6 +63,9 @@ struct Editor {
 
 impl Planner {
     pub(super) fn read(&mut self, text: &str, today: Date) -> Written {
+        if self.command.is_some() || self.in_calendar() {
+            return words::parse(text, today, week_start(), None);
+        }
         self.paste.clear();
         if self
             .literal
@@ -75,6 +81,42 @@ impl Planner {
             self.literal.as_ref().map(|(r, _)| r.clone()),
         )
     }
+    pub(super) fn subview(&self) -> usize {
+        if self.runs {
+            2
+        } else {
+            usize::from(self.in_calendar())
+        }
+    }
+
+    pub(super) fn in_calendar(&self) -> bool {
+        self.calendar.is_some()
+    }
+
+    pub(super) fn has_draft(&self, cx: &Context<Shell>) -> bool {
+        !self.paste.is_empty()
+            || self
+                .before_command
+                .as_ref()
+                .is_some_and(|(l, _)| !l.read(cx).value().is_empty())
+            || self
+                .other_line
+                .as_ref()
+                .is_some_and(|(l, _)| !l.read(cx).value().is_empty())
+    }
+
+    pub(super) fn pause(&mut self) {
+        self.menu = false;
+        self.nav = false;
+        self.loading = None;
+        self.key = None;
+        self.selection = None;
+        self.suggestion = None;
+        if let Some(cal) = self.calendar.as_mut() {
+            cal.pulse = None;
+        }
+    }
+
     pub(super) fn editing(&self) -> bool {
         self.editor.is_some()
     }
@@ -213,15 +255,44 @@ impl Shell {
         self.places.planner.command.is_some() || !self.places.planner.paste.is_empty()
     }
 
-    pub(super) fn cancel_command(&mut self) -> bool {
+    // A project edit or search borrows the composer, never its contents.
+    fn begin_command(&mut self, key: &'static str, w: &mut Window, cx: &mut Context<Self>) {
         let plan = &mut self.places.planner;
-        let active = plan.command.take().is_some()
-            || plan.menu
-            || std::mem::take(&mut plan.nav)
-            || !plan.paste.is_empty();
-        plan.menu = false;
-        plan.paste.clear();
-        active
+        let line = self.places.line.take();
+        if plan.command.replace(key).is_none() {
+            plan.before_command = line;
+        }
+        self.places.written = None;
+        self.line("", Self::write_task, w, cx);
+        self.focus_line(w, cx);
+    }
+
+    fn finish_command(&mut self, cx: &Context<Self>) -> bool {
+        let plan = &mut self.places.planner;
+        if plan.command.take().is_none() {
+            return false;
+        }
+        self.places.line = plan.before_command.take();
+        self.read_line(cx);
+        true
+    }
+
+    pub(super) fn cancel_command(&mut self, cx: &Context<Self>) -> bool {
+        let plan = &mut self.places.planner;
+        if plan.in_calendar() || plan.runs {
+            return false;
+        }
+        if std::mem::take(&mut plan.menu) || std::mem::take(&mut plan.nav) {
+            return true;
+        }
+        if plan.command.is_some() {
+            return self.finish_command(cx);
+        }
+        if !plan.paste.is_empty() {
+            plan.paste.clear();
+            return true;
+        }
+        false
     }
 
     fn load_list(&mut self, cx: &mut Context<Self>) {
@@ -361,11 +432,11 @@ impl Shell {
         plan.selected.clear();
         plan.anchor = None;
         plan.menu = false;
-        plan.command = None;
         plan.loading = None;
         plan.key = None;
         plan.page = None;
         plan.scroll = None;
+        self.finish_command(cx);
         self.places.cursor = None;
         self.focus_place(window, cx);
         cx.notify();
@@ -463,7 +534,6 @@ impl Shell {
                 let read = self.store.link.read(p::Query::SuggestTask(minutes));
                 let scope = self.store.scope();
                 let plan = &mut self.places.planner;
-                plan.command = None;
                 plan.suggestion = Some(cx.spawn(async move |weak, cx| {
                     let reply = read.await;
                     let _ = weak.update(cx, |s, cx| {
@@ -496,9 +566,7 @@ impl Shell {
                         }
                     });
                 }));
-                if command == Some("f") {
-                    self.clear_line(window, cx);
-                }
+                self.finish_command(cx);
                 self.focus_place(window, cx);
                 return;
             }
@@ -508,7 +576,6 @@ impl Shell {
                 }
                 self.places.planner.filter = text.to_owned();
                 self.show_list(self.places.planner.list, 0, window, cx);
-                self.clear_line(window, cx);
                 return;
             }
             Some("project") if !text.is_empty() => Edit::Project(p::TaskProject {
@@ -633,13 +700,13 @@ impl Shell {
             self.places.planner.card = None;
             self.places.planner.quote.clear();
         }
-        self.places.planner.command = None;
-        self.places.planner.paste.clear();
         self.commit_plan(edit, cx);
-        self.places.to_agent = false;
-        self.clear_line(window, cx);
-        if command.is_some() {
+        if self.finish_command(cx) {
             self.focus_place(window, cx);
+        } else {
+            self.places.planner.paste.clear();
+            self.places.to_agent = false;
+            self.clear_line(window, cx);
         }
     }
 
@@ -1129,17 +1196,15 @@ impl Shell {
         }
         if key == "n" {
             plan.after = self.places.cursor;
-            plan.command = None;
+            self.finish_command(cx);
             return self.focus_line(window, cx);
         }
         if key == "?" {
-            plan.command = Some(key);
+            self.begin_command(key, window, cx);
             return self.submit_plan(window, cx);
         }
         if matches!(key, "f" | "/" | "project" | "notes" | "heading") {
-            plan.command = Some(key);
-            self.focus_line(window, cx);
-            return;
+            return self.begin_command(key, window, cx);
         }
         let Some(id) = self
             .places
@@ -1185,9 +1250,7 @@ impl Shell {
             }
             "s" | "d" | "p" | "l" | "m" => {
                 plan.selected = plan.ids(id);
-                plan.command = Some(key);
-                self.focus_line(window, cx);
-                return;
+                return self.begin_command(key, window, cx);
             }
             _ => return,
         };
@@ -1209,20 +1272,20 @@ const COMMANDS: &[(&str, &str)] = &[
     ("d", "Deadline"),
     ("p", "Project"),
     ("l", "Label"),
-    ("1", "Low"),
-    ("2", "Medium"),
-    ("3", "High"),
-    ("4", "Urgent"),
+    ("1", "Low priority"),
+    ("2", "Medium priority"),
+    ("3", "High priority"),
+    ("4", "Urgent priority"),
     ("0", "No priority"),
     ("m", "Move"),
-    ("n", "New"),
+    ("n", "New task"),
     ("x", "Select"),
-    ("backspace", "Remove"),
     ("/", "Find"),
     ("?", "What now"),
     ("f", "Fit to free time"),
     ("b", "Toggle split view"),
     ("undo", "Undo"),
+    ("backspace", "Remove"),
 ];
 
 impl Planner {
@@ -1274,5 +1337,45 @@ impl Shell {
                 }
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn back_from_calendar_restores_the_task_draft_without_submitting_it() -> anyhow::Result<()> {
+        crate::shell::bench::run(|b| {
+            b.update(|s, _, cx| s.show_panel(Some(Panel::Tasks), cx))?;
+            b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
+            b.update(|s, w, cx| {
+                s.write_in_place("Book a train tomorrow", w, cx);
+                s.run_command("/", w, cx);
+                s.write_in_place("Work", w, cx);
+                s.places_escape(w, cx);
+                s.open_calendar(false, w, cx);
+                assert!(s.places.line.is_none());
+                s.show_panel(Some(Panel::Needs), cx);
+                s.places_escape(w, cx);
+                assert!(s.places.planner.in_calendar());
+                s.places_escape(w, cx);
+                assert_eq!(s.places.open, Some(Panel::Tasks));
+                assert_eq!(
+                    s.places.line.as_ref().unwrap().0.read(cx).value().as_ref(),
+                    "Book a train tomorrow"
+                );
+                s.focus_line(w, cx);
+                s.places_escape(w, cx);
+                assert_eq!(s.places.open, Some(Panel::Tasks));
+                s.places_escape(w, cx);
+                assert!(s.places.open.is_none());
+                s.show_panel(Some(Panel::Tasks), cx);
+                assert_eq!(
+                    s.places.line.as_ref().unwrap().0.read(cx).value().as_ref(),
+                    "Book a train tomorrow"
+                );
+            })
+        })
     }
 }

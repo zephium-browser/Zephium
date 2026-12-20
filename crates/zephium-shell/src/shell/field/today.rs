@@ -161,7 +161,7 @@ impl Shell {
         let about = if private {
             "What you open here is forgotten when the window closes. Files you save stay."
         } else {
-            "What you open, search or ask lands here."
+            "Open a page, search the web or ask a question."
         };
         let body = div()
             .id("offers")

@@ -1,10 +1,16 @@
-use super::super::{act, words::say_whole_day};
+use super::super::{
+    act,
+    words::{clock, say_whole_day},
+};
 use super::*;
 use gpui::{div, prelude::*, AnyElement, Pixels, ScrollHandle, SharedString};
 use gpui::{point, Animation, AnimationExt, DragMoveEvent};
 use zephium_ui::{
     material::{edge_layer, Reach, Relief},
-    parts::{place::Compose, Check, Checked, Segment, Segmented, Tooltip},
+    parts::{
+        place::{self, Compose, Empty},
+        Check, Checked, Tooltip,
+    },
     tokens::motion,
 };
 use zephium_ui::{
@@ -17,7 +23,7 @@ pub(super) struct Calendar {
     day: Date,
     cursor: Option<(Date, u16)>,
     writing: Option<(Date, u16)>,
-    _pulse: gpui::Task<()>,
+    pub(super) pulse: Option<gpui::Task<()>>,
     week: bool,
     pub(super) agenda: Option<p::Agenda>,
     selected: Option<ResourceId>,
@@ -30,9 +36,6 @@ fn minute(time: &str) -> Option<u16> {
     let (h, m) = time.split_once(':')?;
     let (h, m) = (h.parse::<u16>().ok()?, m.parse::<u16>().ok()?);
     (h < 24 && m < 60).then(|| h * 60 + m)
-}
-fn clock(m: u16) -> String {
-    format!("{:02}:{:02}", m / 60, m % 60)
 }
 fn column_width(available: Pixels, days: i32) -> Pixels {
     (available / days as f32).max(text::small().size * 7.)
@@ -131,10 +134,51 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.show_panel(Some(Panel::Tasks), cx);
+        if self.places.open != Some(Panel::Tasks) {
+            self.show_panel(Some(Panel::Tasks), cx);
+        } else {
+            self.fold_task(cx);
+        }
         if self.places.planner.editing() {
             return;
         }
+        if !self.places.planner.in_calendar() {
+            self.switch_calendar_line(cx);
+        }
+        self.places.planner.pause();
+        self.places.planner.runs = false;
+        self.places.planner.calendar = Some(Calendar {
+            cursor: None,
+            writing: None,
+            pulse: None,
+            day,
+            week,
+            agenda: None,
+            selected: None,
+            scroll: ScrollHandle::new(),
+            rail: ScrollHandle::new(),
+            across: ScrollHandle::new(),
+        });
+        self.focus_place(w, cx);
+        cx.notify();
+    }
+
+    fn switch_calendar_line(&mut self, cx: &Context<Self>) {
+        std::mem::swap(&mut self.places.line, &mut self.places.planner.other_line);
+        self.read_line(cx);
+    }
+
+    pub(in crate::shell::places) fn leave_calendar(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.places.planner.calendar.take().is_none() {
+            return false;
+        }
+        self.places.planner.pause();
+        self.switch_calendar_line(cx);
+        cx.notify();
+        true
+    }
+
+    fn start_calendar_clock(&mut self, cx: &mut Context<Self>) {
         let mut last = self.today();
         let pulse = cx.spawn(async move |weak, cx| loop {
             let seconds = jiff::Timestamp::now().as_second().rem_euclid(60);
@@ -157,19 +201,9 @@ impl Shell {
                 break;
             }
         });
-        self.places.planner.calendar = Some(Calendar {
-            cursor: None,
-            writing: None,
-            _pulse: pulse,
-            day,
-            week,
-            agenda: None,
-            selected: None,
-            scroll: ScrollHandle::new(),
-            rail: ScrollHandle::new(),
-            across: ScrollHandle::new(),
-        });
-        self.focus_place(w, cx);
+        if let Some(cal) = &mut self.places.planner.calendar {
+            cal.pulse = Some(pulse);
+        }
     }
 
     fn load_calendar(&mut self, cx: &mut Context<Self>) {
@@ -432,7 +466,6 @@ impl Shell {
         {
             return false;
         }
-        self.clear_line(w, cx);
         self.focus_place(w, cx);
         cx.notify();
         true
@@ -458,6 +491,7 @@ impl Shell {
         written.time = Some(clock(m));
         written.later = false;
         let task = self.places.planner.capture(written, self.today());
+        self.clear_line(w, cx);
         self.cancel_slot(w, cx);
         self.commit_plan(Edit::Add(vec![task], None), cx);
     }
@@ -630,6 +664,15 @@ impl Shell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self
+            .places
+            .planner
+            .calendar
+            .as_ref()
+            .is_some_and(|c| c.pulse.is_none())
+        {
+            self.start_calendar_clock(cx);
+        }
         self.load_calendar(cx);
         let focus = self
             .places
@@ -642,35 +685,19 @@ impl Shell {
         let look = cx.look();
         let first = cal.start();
         let week = cal.week;
-        let pad = if room < size::place() {
-            space::s12()
-        } else {
-            space::s32()
-        };
+        let pad = place::inset(room);
         let icon = |id, sign, name| Button::icon(id, sign, name).kind(ButtonKind::Bare);
         let change = act(cx, move |s, _, cx| s.calendar_page(0, Some(!week), cx));
-        let picker = Segmented::new(
-            "calendar-mode",
-            "Calendar",
-            vec![Segment::new("Day"), Segment::new("Week")],
-            usize::from(week),
-        )
-        .on_change(move |_, w, cx| change(w, cx));
-        let mut bar = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::s8())
+        let picker = place::period("calendar-mode", week, change);
+        let mut bar = place::toolbar()
+            .child(place::task_back("list").on_press(act(cx, |s, w, cx| {
+                s.leave_calendar(cx);
+                s.focus_place(w, cx);
+            })))
             .child(
-                icon("list", Sign::Back, "Task list")
-                    .on_press(act(cx, |s, _, cx| s.show_panel(Some(Panel::Tasks), cx))),
-            )
-            .child(
-                div()
+                place::title()
                     .flex_1()
-                    .min_w_0()
                     .one_line()
-                    .step(text::heading())
                     .text_color(look.ink.primary)
                     .child(if week {
                         format!("Week of {}", say_whole_day(first))
@@ -681,24 +708,32 @@ impl Shell {
             .child(picker)
             .child(
                 icon("earlier", Sign::Back, "Earlier")
+                    .help_keys("Page Up")
                     .on_press(act(cx, |s, _, cx| s.calendar_page(-1, None, cx))),
             )
             .child(
                 Button::new("today", "Today")
+                    .help_keys("T")
                     .kind(ButtonKind::Bare)
                     .size(ButtonSize::Small)
                     .on_press(act(cx, |s, _, cx| s.calendar_page(0, None, cx))),
             )
             .child(
                 icon("later", Sign::Forward, "Later")
+                    .help_keys("Page Down")
                     .on_press(act(cx, |s, _, cx| s.calendar_page(1, None, cx))),
             );
         if self.place == crate::shell::Place::Canvas {
-            bar = bar.child(
-                Button::new("pin-calendar", "Pin")
+            let pin = if place::narrow(room) {
+                icon("pin-calendar", Sign::Pin, "Pin to canvas")
+            } else {
+                Button::new("pin-calendar", "Pin to canvas")
                     .sign(Sign::Pin)
                     .kind(ButtonKind::Bare)
                     .size(ButtonSize::Small)
+            };
+            bar = bar.child(
+                pin.help_keys("P")
                     .on_press(act(cx, |s, _, cx| s.pin_calendar(cx))),
             );
         }
@@ -726,20 +761,22 @@ impl Shell {
             .flex_col()
             .size_full()
             .px(pad)
-            .py(space::s16())
+            .pb(space::s16())
             .gap(space::s16())
             .child(bar);
         let Some(a) = self.calendar_agenda() else {
             if self.places.planner.loading.is_some() {
-                return root.child("Loading calendar…").into_any_element();
+                return root
+                    .child(Empty::new("Loading calendar…", ""))
+                    .into_any_element();
             }
             return root
-                .child(
+                .child(Empty::new("Couldn’t load calendar", "").action(
                     Button::new("retry", "Try again").on_press(act(cx, |s, _, cx| {
                         s.places.planner.key = None;
                         cx.notify()
                     })),
-                )
+                ))
                 .into_any_element();
         };
         if let Some((day, m)) = cal.writing

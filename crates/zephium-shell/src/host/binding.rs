@@ -62,27 +62,7 @@ fn apply<T: 'static>(model: &Entity<Arc<T>>, value: &Arc<T>, cx: &mut Context<Sh
 
 impl Shell {
     pub(super) fn shortcut(&self, id: &str) -> gpui::SharedString {
-        let Some(key) = self
-            .store
-            .state
-            .settings
-            .value
-            .keymap
-            .iter()
-            .find(|e| e.id == id)
-            .and_then(|e| e.accelerator.as_ref())
-        else {
-            return gpui::SharedString::default();
-        };
-        if cfg!(target_os = "macos") {
-            key.replace("Cmd+", "⌘")
-                .replace("Option+", "⌥")
-                .replace("Ctrl+", "⌃")
-                .replace("Shift+", "⇧")
-                .into()
-        } else {
-            key.replace('+', " ").into()
-        }
+        self.keys_of(id).unwrap_or_default()
     }
 
     pub fn external(&mut self, target: zephium_host::launch::Target, _cx: &mut Context<Self>) {

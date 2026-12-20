@@ -1780,6 +1780,10 @@ impl Shell {
             return;
         }
         if self.places.open.is_some() {
+            if self.field.open || self.field.focused(window, cx) {
+                self.field_escape(window, cx);
+                return;
+            }
             self.places_escape(window, cx);
             return;
         }

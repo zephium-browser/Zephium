@@ -408,16 +408,14 @@ impl Shell {
         ));
         if needs.is_empty() && self.connected.watch.rows.is_empty() {
             let about = match running {
-                0 => "When a page, an agent or a download waits for your answer, you can give \
-                      it here without looking for it."
-                    .to_owned(),
-                1 => "One thing is running. If it needs an answer, it asks here.".to_owned(),
-                n => format!("{n} things are running. If one needs an answer, it asks here."),
+                0 => "Requests from pages, agents and downloads will appear here.".to_owned(),
+                1 => "One task is running. You’ll see any requests here.".to_owned(),
+                n => format!("{n} tasks are running. You’ll see any requests here."),
             };
             let mut empty = Empty::new("Nothing needs you", about);
             if running > 0 {
                 empty = empty.action(
-                    Button::new("see-tasks", "See what runs").on_press(act(cx, |this, _, cx| {
+                    Button::new("see-tasks", "View tasks").on_press(act(cx, |this, _, cx| {
                         this.show_panel(Some(Panel::Tasks), cx)
                     })),
                 );
@@ -452,18 +450,7 @@ impl Shell {
             }
             list = list.child(card);
         }
-        let focus = self
-            .places
-            .focus
-            .get_or_insert_with(|| cx.focus_handle())
-            .clone();
-        div()
-            .id("needs-place")
-            .key_context("Place")
-            .track_focus(&focus)
-            .flex()
-            .flex_col()
-            .size_full()
+        self.place_frame("needs-place", cx)
             .gap(space::s16())
             .child(
                 div()

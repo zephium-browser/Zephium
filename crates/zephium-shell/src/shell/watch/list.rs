@@ -1,24 +1,16 @@
 use super::*;
+use crate::shell::places::words::{clock, local_date, say_day};
 use gpui::{prelude::FluentBuilder as _, StatefulInteractiveElement, StyledImage};
 
 const PAGE: usize = 8;
 
-fn day(ms: i64) -> (String, String) {
+fn day(ms: i64, today: zephium_core::tasks::Date) -> (String, String) {
     let Ok(t) = jiff::Timestamp::from_millisecond(ms) else {
         return ("Earlier".into(), String::new());
     };
     let t = t.to_zoned(jiff::tz::TimeZone::system());
-    let today = jiff::Zoned::now().date();
-    let day = if t.date() == today {
-        "Today".into()
-    } else if today.yesterday().ok() == Some(t.date()) {
-        "Yesterday".into()
-    } else if today.year() == t.year() {
-        t.strftime("%b %-d").to_string()
-    } else {
-        t.strftime("%b %-d, %Y").to_string()
-    };
-    (day, t.strftime("%H:%M").to_string())
+    let day = local_date(&t).map_or_else(|| "Earlier".to_owned(), |d| say_day(d, today));
+    (day, clock(t.hour() as u16 * 60 + t.minute() as u16))
 }
 
 fn state(row: &Watching, wait: Waiting) -> Option<String> {
@@ -135,7 +127,7 @@ impl Shell {
         } else {
             format!("· {}", f.after)
         };
-        let (date, time) = day(f.at);
+        let (date, time) = day(f.at, self.today());
         let date = if date == "Today" || date == "Yesterday" {
             date.to_lowercase()
         } else {
@@ -523,7 +515,7 @@ impl Shell {
         };
         let mut last = None;
         for (row, f) in hits.iter().skip(page * PAGE).take(PAGE) {
-            let date = day(f.at).0;
+            let date = day(f.at, self.today()).0;
             if last.as_ref() != Some(&date) {
                 last = Some(date.clone());
                 let label = if watches.archive {
@@ -600,11 +592,7 @@ impl Shell {
                 let time = jiff::Timestamp::from_millisecond(f.at)
                     .ok()?
                     .to_zoned(jiff::tz::TimeZone::system());
-                let date = zephium_core::tasks::Date::new(
-                    time.year() as u16,
-                    time.month() as u8,
-                    time.day() as u8,
-                )?;
+                let date = local_date(&time)?;
                 if date < first || date >= first.add_days(days)? {
                     return None;
                 }

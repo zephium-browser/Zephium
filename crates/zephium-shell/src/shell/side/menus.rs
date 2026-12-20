@@ -95,7 +95,10 @@ impl Shell {
                 let open = self.item("open", "Open", cx, move |this, window, cx| {
                     this.switch_workspace(id, window, cx)
                 });
-                let mut first = vec![open.sign(Sign::Open)];
+                let mut first =
+                    vec![open
+                        .sign(Sign::Open)
+                        .keys(if cfg!(windows) { "Enter" } else { "↩" })];
                 if Some(id) == self.workspace() && !self.store.state.canvas.outline.is_empty() {
                     if let Some(label) = self.more_label(id) {
                         first.push(self.item("more", label, cx, move |s, _, cx| {
@@ -147,7 +150,10 @@ impl Shell {
                 let remove = self.item("remove", "Remove", cx, move |this, window, cx| {
                     this.remove_workspace(id, window, cx)
                 });
-                let remove = remove.sign(Sign::Delete).keys(keys("⌫")).danger();
+                let remove = remove
+                    .sign(Sign::Delete)
+                    .keys(keys(if cfg!(windows) { "Delete" } else { "⌫" }))
+                    .danger();
                 Some(menu.group(first).group(vec![remove]))
             }
             RowKey::Item(OutlineKey::Slot(_)) => None,
@@ -161,13 +167,17 @@ impl Shell {
         let open = self.item("open", "Open", cx, move |this, window, cx| {
             this.open_card(id, window, cx)
         });
-        let show = self.item("show", "Show on the canvas", cx, move |this, window, cx| {
+        let show = self.item("show", "Show on canvas", cx, move |this, window, cx| {
             if this.place != Place::Canvas {
                 this.go_back(window, cx);
             }
             this.go_to(id, cx);
         });
-        let mut first = vec![open.sign(Sign::Open), show.sign(Sign::Canvas)];
+        let mut first = vec![
+            open.sign(Sign::Open)
+                .keys(if cfg!(windows) { "Enter" } else { "↩" }),
+            show.sign(Sign::Canvas),
+        ];
         first.push(
             self.item("rename", "Rename", cx, move |s, w, cx| {
                 s.rename_item(id, w, cx)
@@ -181,7 +191,7 @@ impl Shell {
             .map(str::to_owned)
             .or_else(|| self.page_state(id).map(|page| page.url.clone()));
         if let Some(url) = url.filter(|url| !url.is_empty()) {
-            let copy = self.item("copy", "Copy the link", cx, move |_, _, cx| {
+            let copy = self.item("copy", "Copy link", cx, move |_, _, cx| {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone()));
             });
             first.push(copy.sign(Sign::Link));
@@ -241,7 +251,10 @@ impl Shell {
         let remove = self.item("remove", "Remove", cx, move |this, window, cx| {
             this.remove_row(super::card_key(id), window, cx)
         });
-        let remove = remove.sign(Sign::Delete).keys(keys("⌫")).danger();
+        let remove = remove
+            .sign(Sign::Delete)
+            .keys(keys(if cfg!(windows) { "Delete" } else { "⌫" }))
+            .danger();
         Some(menu.group(first).group(vec![remove]))
     }
 
