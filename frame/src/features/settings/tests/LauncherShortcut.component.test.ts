@@ -2,6 +2,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
 import { page, userEvent } from "vitest/browser";
 import { tick } from "svelte";
+import { emitNativeEvent } from "$shared/testing/native-events";
 import "$styles/global.css";
 import type { LauncherTrigger, TriggerChange } from "$shared/ipc/bindings";
 import LauncherShortcut from "../components/LauncherShortcut.svelte";
@@ -134,5 +135,17 @@ test("an unavailable shortcut becomes ready with double tap off", async () => {
   native.state.mockResolvedValueOnce({ ...ready, registered: false }).mockResolvedValue(ready);
   const screen = await render(LauncherShortcut);
   await expect.element(screen.getByText(/Not active/u)).toBeVisible();
-  await expect.element(screen.getByText("Works from any app."), { timeout: 4000 }).toBeVisible();
+  emitNativeEvent("uiCommand", "launcher.shortcut-reclaimed");
+  await expect.element(screen.getByText("Works from any app.")).toBeVisible();
+});
+
+test("pressing the held shortcut ends recording without registering it again", async () => {
+  native.state.mockResolvedValue(trigger("CmdOrCtrl+Shift+Space"));
+  const screen = await render(LauncherShortcut);
+  const recorder = screen.getByRole("button", { name: "Record a shortcut" });
+  await recorder.click();
+  emitNativeEvent("uiCommand", "launcher.shortcut-recorded");
+  await expect.element(recorder).toHaveAttribute("aria-pressed", "false");
+  expect(native.record.mock.calls).toEqual([[true], [false]]);
+  expect(native.set).not.toHaveBeenCalled();
 });

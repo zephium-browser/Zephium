@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import * as m from "$shared/i18n/messages";
   import { commands } from "$shared/ipc/bindings";
+  import { events } from "$shared/ipc/native-events";
   import type { DoubleTap, LauncherTrigger, Rejection } from "$shared/ipc/bindings";
   import { IS_MAC } from "$shared/platform";
   import { acceleratorFrom, acceleratorKeys, heldModifiers } from "$shared/lib/accelerator";
@@ -16,6 +17,7 @@
   let recording = $state(false);
   let applying = $state(false);
   let disposed = false;
+  let revision = 0;
   let held = $state<string[]>([]);
   let rejection = $state<Rejection | null>(null);
   let failed = $state(false);
@@ -44,14 +46,15 @@
   });
 
   async function refresh() {
+    const request = ++revision;
     const previous = trigger;
     try {
       const current = await commands.launcherTrigger();
-      if (disposed || recording || previous !== trigger) return;
+      if (disposed || recording || request !== revision || previous !== trigger) return;
       trigger = current;
       failed = false;
     } catch {
-      if (!disposed && previous === trigger) failed = true;
+      if (!disposed && !recording && request === revision && previous === trigger) failed = true;
     }
   }
 
@@ -92,9 +95,6 @@
         rejection = null;
       } else if (!listening || recording) {
         rejection = change.reason;
-        // A refusal can take native out of recording mode. Resume only
-        // while this recorder still owns the capture.
-        if (recording) await commands.launcherRecordShortcut(true).catch(() => {});
       }
     } catch {
       if (!disposed) {
@@ -135,16 +135,20 @@
   }
 
   onMount(() => {
+    const listening = events.uiCommand.listen(({ payload }) => {
+      if (disposed) return;
+      if (payload === "launcher.shortcut-reclaimed") void refresh();
+      if (payload === "launcher.shortcut-recorded" && recording && !applying) void end();
+    });
     void refresh();
     return () => {
       disposed = true;
+      void listening.then((stop) => stop());
       if (recording) void commands.launcherRecordShortcut(false).catch(() => {});
     };
   });
-  // Permission is granted in System Settings, which tells nobody; look
-  // again while this page is waiting for it, and only then.
   $effect(() => {
-    if (!trigger || recording || applying || (!waiting && trigger.registered)) return;
+    if (!waiting || recording || applying) return;
     const poll = setInterval(() => {
       if (document.visibilityState === "visible") void refresh();
     }, 1500);
