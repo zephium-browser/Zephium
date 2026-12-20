@@ -20,57 +20,69 @@ struct Match {
 }
 
 impl Shell {
-    /// What words lead to: a page whose address they begin, what they do
-    /// themselves, then what is found of the person's own.
+    // A complete address or shortcut owns Return even if a page title,
+    // a draft or the agent switch also matches.
+    pub(super) fn direct(&mut self, input: &str) -> Option<Row> {
+        use zephium_core::navigation;
+        let words = input.trim();
+        if !navigation::is_query(words) {
+            let url = navigation::classify(words)?.to_string();
+            return Some(Row {
+                lead: self.site_lead(&url, words),
+                name: memory::address(&url)
+                    .unwrap_or_else(|| words.to_owned())
+                    .into(),
+                detail: "Open page".into(),
+                tag: None,
+                pick: Pick::Go(url),
+            });
+        }
+        let profile = self.store.scope().0.profile;
+        if let Some(site) = self.local_field().shortcut(profile, input)
+            && let zephium_search::Action::Address(url) = site.action
+        {
+            let query = input.split_once(' ').map_or("", |(_, q)| q.trim());
+            return Some(Row {
+                lead: self.site_lead(url.as_str(), &site.title),
+                name: if query.is_empty() {
+                    format!("Open {}", site.title)
+                } else {
+                    format!("Search {}", site.title)
+                }
+                .into(),
+                detail: if query.is_empty() {
+                    "Type to search this site".into()
+                } else {
+                    query.to_owned().into()
+                },
+                tag: None,
+                pick: Pick::Site(url.into()),
+            });
+        }
+        zephium_search::instant(words, None).map(|answer| Row::answer(answer.quick(words)))
+    }
+
     pub(super) fn offer(&mut self, words: &str, here: bool) -> Vec<Row> {
         let mut found = self.find(words, here);
         let target = match self.pages.borrow().search() {
             Some(source) => source.field_target(words),
             None => zephium_core::navigation::classify(words),
         };
-        let go = target.map(|url| {
-            let url = url.to_string();
-            if zephium_core::navigation::is_query(words) {
-                Row {
-                    pick: Pick::Search {
-                        url,
-                        words: words.to_owned(),
-                    },
-                    lead: Lead::Sign(Sign::Search),
-                    name: "Search the web".into(),
-                    detail: words.to_owned().into(),
-                    tag: None,
-                }
-            } else {
-                Row {
-                    lead: Lead::Sign(Sign::Page),
-                    name: memory::address(&url).unwrap_or_else(|| url.clone()).into(),
-                    detail: "Open the site".into(),
-                    tag: None,
-                    pick: Pick::Go(url),
-                }
-            }
+        let go = target.map(|url| Row {
+            pick: Pick::Search {
+                url: url.into(),
+                words: words.to_owned(),
+            },
+            lead: Lead::Sign(Sign::Search),
+            name: "Search the web".into(),
+            detail: words.to_owned().into(),
+            tag: None,
         });
-        // An address written in full is that address. It is offered once,
-        // and where it is open it is gone to.
-        let whole = match &go {
-            Some(Row {
-                pick: Pick::Go(url),
-                ..
-            }) => {
-                let address = memory::address(url);
-                let same = |m: &Match| address.is_some() && m.row.address() == address;
-                let at = found.iter().position(same);
-                at.map(|at| found.remove(at))
-            }
-            _ => None,
-        };
         let begins = found.iter().position(|m| m.goes).filter(|_| {
             self.field.agent != Some(true)
                 && matches!(&go, Some(row) if matches!(row.pick, Pick::Search { .. }))
         });
         let begins = begins.map(|at| found.remove(at).row);
-        let go = whole.map(|m| m.row).or(go);
         let mut rows: Vec<Row> = begins.into_iter().collect();
         if here && !self.store.link.private {
             let ask = Row {
@@ -105,7 +117,7 @@ impl Shell {
         if rows.iter().any(|r| matches!(r.pick, Pick::Search { .. })) {
             self.complete_sites(words, &mut rows);
         }
-        if here {
+        if here && !zephium_search::currency_query(words) {
             rows.push(Row {
                 pick: Pick::Note(words.to_owned()),
                 lead: Lead::Sign(Sign::Note),
@@ -187,15 +199,16 @@ impl Shell {
         self.field.suggestions = None;
         let settings = &self.store.state.settings;
         let words = self.field.text(cx);
+        let money = zephium_search::currency_query(&words);
         if self.store.link.private
-            || !settings.value.enabled(Preference::Suggestions)
+            || !(money || settings.value.enabled(Preference::Suggestions))
             || !window.is_window_active()
             || !self.field.focused(window, cx)
             || !matches!(
                 self.field.rows.first().map(|r| &r.pick),
                 Some(Pick::Search { .. })
             )
-            || !remote_query_allowed(&words)
+            || !money && !remote_query_allowed(&words)
         {
             return;
         }
@@ -205,6 +218,22 @@ impl Shell {
         let engine = settings.value.search_engine();
         let revision = settings.revision;
         let scope = self.store.scope().0;
+        if money {
+            self.field.suggestions = Some(cx.spawn(async move |this, cx| {
+                let mut work = tokio::task::JoinSet::new();
+                let input = words.clone();
+                work.spawn(async move { source.answer(&input).await });
+                if let Some(Ok(Some(answer))) = work.join_next().await {
+                    let _ = this.update(cx, |s, cx| {
+                        if s.store.scope().0 == scope && s.store.state.settings.revision == revision
+                        {
+                            s.show_rate(&words, answer, cx);
+                        }
+                    });
+                }
+            }));
+            return;
+        }
         self.field.suggestions = Some(cx.spawn(async move |this, cx| {
             let mut work = tokio::task::JoinSet::new();
             let input = words.clone();
@@ -250,6 +279,26 @@ impl Shell {
                 }
             });
         }));
+    }
+
+    /// The quote belongs to the exact edit that requested it.
+    pub fn show_rate(
+        &mut self,
+        words: &str,
+        answer: zephium_search::InstantAnswer,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if self.field.open
+            && !self.field.folded
+            && self.field.highlight == 0
+            && self.field.text(cx) == words
+            && !self.agent_first()
+            && matches!(answer, zephium_search::InstantAnswer::Currency { .. })
+        {
+            self.field.rows = vec![Row::answer(answer.quick(words))];
+            self.field.other = None;
+            cx.notify();
+        }
     }
 
     fn is_question(&mut self, words: &str) -> bool {
@@ -394,6 +443,16 @@ impl Shell {
 }
 
 impl Row {
+    fn answer(answer: zephium_search::Quick) -> Self {
+        Self {
+            lead: Lead::Sign(Sign::Copy),
+            name: answer.value.clone().into(),
+            detail: answer.label.clone().into(),
+            tag: None,
+            pick: Pick::Copy(Box::new(answer)),
+        }
+    }
+
     /// The page it opens, as its address is read.
     fn address(&self) -> Option<String> {
         match &self.pick {

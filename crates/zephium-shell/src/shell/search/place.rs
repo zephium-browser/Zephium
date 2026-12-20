@@ -15,8 +15,6 @@ use zephium_ui::parts::found::{
 use zephium_ui::parts::Handler;
 use zephium_ui::tokens::{motion, ActiveLook};
 
-/// A map must become this much shorter before a part changes its column.
-const UNEVEN: f32 = 70.;
 /// How high a row of pictures may be, the least first.
 const ROWS: [f32; 5] = [104., 132., 168., 208., 250.];
 /// The most of one topic that is ever drawn.
@@ -48,7 +46,7 @@ impl Laid {
     pub(super) fn moving(&self) -> bool {
         self.glide
             .as_ref()
-            .is_some_and(|g| g.at.elapsed() < motion::fold())
+            .is_some_and(|g| g.at.elapsed() < motion::lead())
     }
 }
 
@@ -94,44 +92,6 @@ fn height(topic: Topic, first: bool, bare: bool, e: &Entry, width: f32, cx: &App
         | Topic::Other
         | Topic::Products
         | Topic::Pictures => View::height(ViewKind::Row, &e.title, width, cx),
-    }
-}
-
-/// The part at the end of the longer column, if the map is clearly shorter
-/// with it in the other.
-fn better(plans: &[Arm], laid: &[LaidArm], ends: [f32; 2]) -> Option<usize> {
-    let far = ends[1] > ends[0];
-    // What is about something else stays where it is, under the rest.
-    let i = (0..plans.len())
-        .rev()
-        .find(|i| (plans[*i].wide || plans[*i].far == far) && laid[*i].topic != Topic::Other)?;
-    let after = ends[usize::from(!far)] + search::arm_height(&plans[i]);
-    let longer = ends[usize::from(far)];
-    (!plans[i].wide && after + UNEVEN < longer).then_some(i)
-}
-
-/// Once everything is there, pictures at the end of a column take the room
-/// beside the other one.
-fn grow(plans: &mut [Arm], ends: [f32; 2]) {
-    let last = |i: usize, far: bool| plans[i + 1..].iter().all(|a| a.far != far && !a.wide);
-    let Some(i) = (0..plans.len()).find(|i| {
-        let arm = &plans[*i];
-        !arm.wide && matches!(arm.body, Body::Mosaic { .. }) && last(*i, arm.far)
-    }) else {
-        return;
-    };
-    let arm = &mut plans[i];
-    let own = usize::from(arm.far);
-    let room = ends[1 - own].max(460.) - (ends[own] - search::arm_height(arm));
-    for row in ROWS {
-        let before = arm.body.clone();
-        if let Body::Mosaic { wish, .. } = &mut arm.body {
-            *wish = row;
-        }
-        if row > ROWS[0] && search::arm_height(arm) > room {
-            arm.body = before;
-            break;
-        }
     }
 }
 
@@ -219,10 +179,19 @@ impl SearchLayer {
 
     pub(super) fn query_only(&self) -> bool {
         self.now.as_ref().is_some_and(|n| {
-            n.story.about.url.is_none()
-                && n.subject
-                    .as_ref()
-                    .is_some_and(|s| s.engine().is_some() && !s.hits().is_empty())
+            let about = &n.story.about;
+            n.subject.as_ref().is_some_and(|s| {
+                !s.hits().is_empty()
+                    && (s.engine().is_some() && about.url.is_none()
+                        || n.search.mode == Mode::Everything
+                            && !about.official
+                            && about.id.is_none()
+                            && about.text.is_none()
+                            && about.url.is_some()
+                            && n.story
+                                .branch(Topic::Views)
+                                .is_some_and(|b| b.entries.iter().any(|e| e.url == about.url)))
+            })
         })
     }
 
@@ -241,7 +210,6 @@ impl SearchLayer {
         let open = match (&state, &about.url) {
             _ if self.wall().is_some() => Some(("Open search page".into(), press)),
             (Some((_, true)), _) => Some(("Try again".into(), press)),
-            (_, Some(_)) => Some(("Open".into(), press)),
             _ => None,
         };
         let found = now.subject.as_ref();
@@ -261,7 +229,18 @@ impl SearchLayer {
                     .url
                     .as_ref()
                     .and_then(|u| self.site_icon(u, about.icon.as_ref(), dark)),
-                name: about.source.clone().unwrap_or_default().into(),
+                name: about
+                    .url
+                    .as_ref()
+                    .and_then(|u| u.host_str())
+                    .map(|host| host.strip_prefix("www.").unwrap_or(host))
+                    .map(|host| match about.kind {
+                        Some(kind) if !kind.is_empty() => format!("{kind} · {host}"),
+                        _ => host.to_owned(),
+                    })
+                    .or_else(|| about.source.clone())
+                    .unwrap_or_default()
+                    .into(),
                 end: end.to_owned().into(),
             },
             words: about.text.clone().unwrap_or_default().into(),
@@ -476,6 +455,9 @@ impl SearchLayer {
                 if engine || topic != Topic::Pictures {
                     arm.far = *sides.entry(topic).or_insert(arm.far);
                 }
+                if mode == Mode::Everything && !now.centered.unwrap_or(false) {
+                    arm.far = false;
+                }
                 ends[usize::from(arm.far)] += tall;
             }
             plans.push(arm);
@@ -493,28 +475,6 @@ impl SearchLayer {
                 sides.insert(arm.topic, false);
             }
             ends.swap(0, 1);
-        }
-        let mut moved = now.moved.clone();
-        // Once all of it is there and nobody has unfolded anything, what ends
-        // the longer column goes to the other.
-        let balance = !looking
-            && !now.media_pending
-            && !self.narrow
-            && !(engine && arms.iter().any(|a| a.topic == Topic::Pictures));
-        if balance
-            && now.unfolded.is_empty()
-            && let Some(i) = better(&plans, &arms, ends)
-            && moved.insert(arms[i].topic)
-        {
-            let tall = search::arm_height(&plans[i]);
-            let from = usize::from(plans[i].far);
-            ends[from] -= tall;
-            ends[1 - from] += tall;
-            plans[i].far = !plans[i].far;
-            sides.insert(arms[i].topic, plans[i].far);
-        }
-        if balance {
-            grow(&mut plans, ends);
         }
         let still = match subject_seen {
             Seen::None => Still::None,
@@ -543,6 +503,8 @@ impl SearchLayer {
                 subject
             },
             compact,
+            centered: now.centered.unwrap_or(false),
+            local: now.story.about.parts.len(),
             needs,
             parts: self.parts().count(),
             part: PartRow::HEIGHT,
@@ -580,7 +542,6 @@ impl SearchLayer {
         let keys: Vec<u64> = after.into_keys().collect();
         if let Some(now) = &mut self.now {
             now.sides = sides;
-            now.moved = moved;
             for key in keys {
                 now.born.entry(key).or_insert(seen);
             }
@@ -641,7 +602,7 @@ impl SearchLayer {
             return to;
         };
         let t = arrival(
-            glide.at.elapsed().as_secs_f32() / motion::fold().as_secs_f32(),
+            glide.at.elapsed().as_secs_f32() / motion::lead().as_secs_f32(),
             0.,
         );
         Rect {
@@ -686,13 +647,26 @@ impl SearchLayer {
         all.into_iter().map(|r| self.world(r)).collect()
     }
 
-    /// What should be in view when a search starts: the room for the subject
-    /// and its first branches, whether they are there yet or not, and the
-    /// searches before it.
+    /// An arrival only counts once the result has actually been drawn.
+    pub(in crate::shell) fn unseen(&self) -> bool {
+        self.now.is_some() && self.card().is_none_or(|id| !self.presented.contains(&id))
+    }
+
+    pub(super) fn subject_in(&self, view: Rect) -> bool {
+        self.subject_bounds()
+            .is_some_and(|r| view.overlaps(Rect::between(r.center(), r.center())))
+    }
+
+    pub(in crate::shell) fn subject_bounds(&self) -> Option<Rect> {
+        self.now.as_ref()?;
+        Some(self.world(self.laid.map.subject))
+    }
+
     pub fn first_view(&self) -> Option<Rect> {
         self.now.as_ref()?;
-        let columns = if self.narrow { 1. } else { 2. };
-        let width = search::SUBJECT + (search::GUTTER + search::COLUMN) * columns;
+        let map = &self.laid.map;
+        // A two-sided map may still be waiting for either side.
+        let width = map.bounds().size.x.max(map.subject.center().x * 2.);
         let over = if self.trail.is_empty() {
             0.
         } else {

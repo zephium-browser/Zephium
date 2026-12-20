@@ -70,11 +70,7 @@ impl SearchLayer {
             out.push(look);
         } else if !self.marked.is_empty() {
             out.push(self.marked_panel(view, cx));
-        } else if self.can_deepen()
-            && self.now.as_ref().is_some_and(|n| {
-                !n.run_search || self.bounds().is_some_and(|b| b.overlaps(sight.seen))
-            })
-        {
+        } else if self.can_deepen() && self.subject_in(sight.seen) {
             out.push(
                 div()
                     .absolute()
@@ -225,7 +221,7 @@ impl SearchLayer {
         let t = if look.reduce_motion {
             1.
         } else {
-            let t = self.looked.elapsed().as_secs_f32() / motion::fold().as_secs_f32();
+            let t = self.looked.elapsed().as_secs_f32() / motion::lead().as_secs_f32();
             arrival(t.min(1.), 0.)
         };
         // It comes out of the thing, sideways.

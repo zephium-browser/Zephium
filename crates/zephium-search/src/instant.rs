@@ -14,6 +14,7 @@ mod phrases;
 mod rates;
 mod wording;
 pub use rates::Rates;
+pub use wording::Quick;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstantAnswer {
@@ -403,7 +404,7 @@ fn clock(s: &str, now: &Zoned) -> Option<InstantAnswer> {
         return Some(InstantAnswer::Time {
             from: None,
             zone: place.into(),
-            origin: None,
+            origin: Some(calculation::clock(now)),
             destination: calculation::clock(&z),
             day_change,
         });

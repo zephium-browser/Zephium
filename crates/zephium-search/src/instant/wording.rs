@@ -201,3 +201,91 @@ impl InstantAnswer {
         }
     }
 }
+
+/// The short labels stay separate so the field can fit both sides of a
+/// conversion and copy just the answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Quick {
+    pub from: Option<(String, String)>,
+    pub label: String,
+    pub value: String,
+    pub copy: String,
+}
+
+impl InstantAnswer {
+    pub fn quick(&self, input: &str) -> Quick {
+        let local = self.local();
+        let mut card = Quick {
+            from: None,
+            label: String::new(),
+            value: local.clone(),
+            copy: local,
+        };
+        match self {
+            Self::Time {
+                from,
+                zone,
+                origin,
+                destination,
+                day_change,
+            } => {
+                let stamp = |name: &str, clock: &Clock| {
+                    let mut label = place(name, 0);
+                    if *day_change != 0
+                        && let Some((date, _)) = clock.local.split_once(' ')
+                        && let Ok(d) = date.parse::<Date>()
+                    {
+                        label += &d.strftime(" · %a %d %b").to_string();
+                    }
+                    let value = clock
+                        .local
+                        .split_once(' ')
+                        .map_or(&clock.local[..], |(_, t)| t);
+                    (label, value.to_owned())
+                };
+                card.from = origin
+                    .as_ref()
+                    .map(|time| stamp(from.as_deref().unwrap_or("Local time"), time));
+                (card.label, card.value) = stamp(zone, destination);
+                card.copy.clone_from(&card.value);
+                if *day_change != 0 {
+                    card.copy += &format!(" · {}", card.label);
+                }
+            }
+            Self::Measure { .. } | Self::Currency { .. } => {
+                let money = matches!(self, Self::Currency { .. });
+                let source = normalized(input)
+                    .and_then(|s| {
+                        let (number, unit, _) = pair(&s)?;
+                        let label = if money {
+                            unit.to_uppercase()
+                        } else {
+                            unit.to_owned()
+                        };
+                        Some(format!("{number} {label}"))
+                    })
+                    .unwrap_or_else(|| input.trim().to_owned());
+                card.from = Some(("From".into(), source));
+                card.label = "To".into();
+                if let Self::Currency { as_of, .. } = self {
+                    card.label = as_of.strftime("Rate on %d %b %Y").to_string();
+                    card.value = card.value.split(" · ").next().unwrap_or_default().into();
+                    card.copy.clone_from(&card.value);
+                }
+            }
+            Self::Date(d) => card.label = d.strftime("%A").to_string(),
+            Self::Tip { .. } => {
+                if let Some((tip, total)) = card.value.split_once(" · ") {
+                    card.from = Some((
+                        "Tip".into(),
+                        tip.split_whitespace().next().unwrap_or_default().into(),
+                    ));
+                    card.label = "Total".into();
+                    card.value = total.split_whitespace().next().unwrap_or_default().into();
+                }
+            }
+            Self::Sum(_) | Self::Days(_) | Self::Amount { .. } | Self::Difference { .. } => {}
+        }
+        card
+    }
+}

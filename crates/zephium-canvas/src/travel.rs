@@ -1,4 +1,4 @@
-//! The way of the view, and of a card that opens into it. Both are one
+//! The view can follow a timed transition. When carrying a card it uses a
 //! critically damped spring, solved exactly: the same at any frame rate, and
 //! turned round at any moment without a stop or a jump.
 
@@ -42,6 +42,7 @@ pub(crate) struct Travel {
     to: Place,
     speed: Parts,
     last: Option<Instant>,
+    timed: Option<(Place, Instant, Duration)>,
 }
 
 impl Travel {
@@ -51,6 +52,14 @@ impl Travel {
             to,
             speed: before.map_or(Parts::default(), |before| before.speed),
             last: before.and_then(|before| before.last),
+            timed: None,
+        }
+    }
+
+    pub fn timed(from: Place, to: Place, duration: Duration) -> Self {
+        Self {
+            timed: Some((from, Instant::now(), duration)),
+            ..Self::new(to, None)
         }
     }
 
@@ -68,6 +77,18 @@ impl Travel {
     ) -> (Place, bool) {
         if response.is_zero() {
             return (self.to, true);
+        }
+        if let Some((from, start, duration)) = self.timed {
+            let passed = now.duration_since(start);
+            if passed >= duration {
+                return (self.to, true);
+            }
+            let t = 1. - (1. - passed.as_secs_f32() / duration.as_secs_f32()).powi(3);
+            let (a, b) = (from.parts(), self.to.parts());
+            return (
+                Place::of(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)),
+                false,
+            );
         }
         let passed = self.last.map_or(FIRST, |last| now.duration_since(last));
         self.last = Some(now);

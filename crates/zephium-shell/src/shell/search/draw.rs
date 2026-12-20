@@ -105,7 +105,7 @@ impl SearchLayer {
                     1.
                 } else {
                     arrival(
-                        at.elapsed().as_secs_f32() / motion::fold().as_secs_f32(),
+                        at.elapsed().as_secs_f32() / motion::lead().as_secs_f32(),
                         0.,
                     )
                 };
@@ -120,19 +120,15 @@ impl SearchLayer {
 
     /// How far a thing has come in since it was first there.
     pub(super) fn arrived(&self, spot: Spot, look: &Look) -> f32 {
-        if look.reduce_motion {
+        if look.reduce_motion || spot == Spot::Subject {
             return 1.;
         }
         let born = self
             .spot_key(spot)
             .and_then(|k| self.now.as_ref()?.born.get(&k));
-        let after = match spot {
-            Spot::Cell(_, i) | Spot::Part(i) => i.min(6) as f32 * 0.12,
-            _ => 0.,
-        };
         born.map_or(1., |at| {
-            let t = at.elapsed().as_secs_f32() / motion::fold().as_secs_f32();
-            arrival((t - after).clamp(0., 1.), 0.)
+            let t = at.elapsed().as_secs_f32() / motion::lead().as_secs_f32();
+            arrival(t.min(1.), 0.)
         })
     }
 
@@ -164,16 +160,10 @@ impl SearchLayer {
     }
 
     /// The mark beside a place of the subject's own, such as its channel.
-    /// Either all of them have one or none shows it.
     fn place_icon(&self, part: usize, dark: bool) -> Option<Arc<RenderImage>> {
         let about = &self.now.as_ref()?.story.about;
-        let mark = |p: &zephium_search::Part| self.site_icon(&p.url, None, dark);
         let place = about.places.get(part.checked_sub(about.parts.len())?)?;
-        about
-            .places
-            .iter()
-            .all(|p| mark(p).is_some())
-            .then(|| mark(place))?
+        self.site_icon(&place.url, None, dark)
     }
 
     fn source(&mut self, e: &Entry, end: SharedString, cx: &mut Context<Self>) -> Source {
@@ -551,6 +541,10 @@ impl SearchLayer {
                     };
                     let icon = self.place_icon(i, look.is_dark());
                     let row = PartRow {
+                        account: self
+                            .now
+                            .as_ref()
+                            .is_some_and(|n| i >= n.story.about.parts.len()),
                         name: part.name.clone().into(),
                         icon,
                         lit,
@@ -647,14 +641,13 @@ impl SearchLayer {
         if look.reduce_motion {
             return turning;
         }
-        // The last of a group starts a little after the first.
-        let whole = motion::fold() * 2;
+        let whole = motion::lead();
         let arriving = self
             .now
             .as_ref()
             .is_some_and(|n| n.born.values().any(|at| at.elapsed() < whole));
-        let looking = self.look.is_some() && self.looked.elapsed() < motion::fold();
-        self.glides() || turning || arriving || looking || self.reads.arriving(motion::fold())
+        let looking = self.look.is_some() && self.looked.elapsed() < motion::lead();
+        self.glides() || turning || arriving || looking || self.reads.arriving(motion::lead())
     }
 }
 
@@ -697,6 +690,17 @@ impl Render for SearchLayer {
             scale: Scale(camera.zoom()),
             look,
         };
+        let canvas = self.canvas.read(cx);
+        if let Some(id) = self.card()
+            && self.unseen()
+            && canvas.entered().is_none()
+            && !canvas.travelling()
+            && self.subject_in(sight.seen)
+            && self.subject().is_some_and(|s| !s.hits().is_empty())
+        {
+            self.presented.push_front(id);
+            self.presented.truncate(256);
+        }
         self.read_on(sight.seen, cx);
         self.reads.frame();
         if self.moving(&look) {

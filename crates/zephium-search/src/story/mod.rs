@@ -136,6 +136,7 @@ impl Topic {
 #[derive(Clone, Default)]
 pub struct About {
     pub official: bool,
+    pub kind: Option<&'static str>,
     /// The result it was taken from, when there is one.
     pub id: Option<String>,
     pub name: String,
@@ -361,6 +362,33 @@ impl Story {
             }
         }
         story
+    }
+
+    /// Candidates can be useful for identifying a subject without being safe
+    /// illustrations. Only display those vouched for by a matching page.
+    pub fn select_pictures(&mut self, subject: &Subject, details: &Details) {
+        let request = subject.request();
+        let query = words::tokens(&words::asked(&request.query, request.mode).0);
+        let home = self.about.url.as_ref().filter(|_| self.about.official);
+        let mut allowed = HashSet::new();
+        for record in subject.hits().iter().flat_map(|hit| hit.records()) {
+            let item = &record.item;
+            let own = home.is_some_and(|url| {
+                crate::matches_site(&item.url, url)
+                    && (url.path() == "/" || sort::same(&item.url, url))
+            });
+            if own || words::names(&item.title, &query) {
+                allowed.extend(item.picture.iter().map(|p| &p.url));
+                if let Some(detail) = details.get(&item.url) {
+                    allowed.extend(detail.picture.iter().map(|p| &p.url));
+                }
+            }
+        }
+        let keep = |picture: &Picture| allowed.contains(&picture.url);
+        self.about.pictures.retain(keep);
+        for entry in self.branches.iter_mut().flat_map(|b| &mut b.entries) {
+            entry.pictures.retain(keep);
+        }
     }
 
     /// A delayed read can fill a row, never move it or add another.

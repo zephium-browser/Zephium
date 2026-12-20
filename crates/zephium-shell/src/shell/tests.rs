@@ -111,6 +111,84 @@ fn a_refused_place_returns_and_a_second_step_starts_from_the_first() -> anyhow::
 }
 
 #[test]
+fn explicit_destinations_do_not_become_web_queries() -> anyhow::Result<()> {
+    use super::field::Pick;
+    run(|b| {
+        b.update(|s, w, cx| {
+            s.field.agent = Some(true);
+            s.type_in_field("apple.com/support", w, cx);
+            assert!(matches!(
+                &s.field.rows[..],
+                [field::Row { pick: Pick::Go(url), .. }] if url == "https://apple.com/support"
+            ));
+            for key in ["yt", "w", "gh"] {
+                s.type_in_field(&format!("{key} "), w, cx);
+                assert!(matches!(s.field.rows[0].pick, Pick::Site(_)));
+                s.type_in_field(key, w, cx);
+                assert!(!matches!(s.field.rows[0].pick, Pick::Site(_)));
+            }
+            s.type_in_field("12 mi in km", w, cx);
+            assert!(matches!(s.field.rows[0].pick, Pick::Copy(_)));
+        })
+    })
+}
+
+#[test]
+fn arriving_frames_an_unseen_map_only_once() -> anyhow::Result<()> {
+    run(|b| {
+        draw(b)?;
+        let far = Camera::new(Point::new(-9000., -9000.), 1.);
+        let subject = zephium_search::replay(
+            zephium_search::Request::new(
+                "rust programming language",
+                zephium_search::Mode::Everything,
+            ),
+            [include_bytes!("../../../zephium-search/tests/fixtures/rust.sse").as_slice()],
+            |_| {},
+        )?;
+        let id = CardId::generate();
+        let arrive = |s: &mut Shell, cx: &mut Context<Shell>| {
+            s.canvas.update(cx, |c, cx| c.set_camera(far, cx));
+            s.left = s.workspace();
+            s.come_in(cx);
+        };
+        b.update(|s, _, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            s.begin_search(
+                search::Search {
+                    query: "rust programming language".into(),
+                    mode: search::Mode::Everything,
+                },
+                cx,
+            );
+            s.search.update(cx, |l, cx| {
+                l.fill(Some(id), Arc::new(subject), Default::default(), cx);
+                l.finish(None, cx);
+            });
+            // The workspace transition replaces the pending map glide before a frame.
+            assert!(s.search.read(cx).unseen());
+            arrive(s, cx);
+            let r = s.search.read(cx).subject_bounds().unwrap();
+            let camera = s.canvas.read(cx).camera();
+            assert!(
+                camera::shows(camera, r, s.area()),
+                "{camera:?} {r:?} free {:?} unseen {} travel {}",
+                s.area().free,
+                s.search.read(cx).unseen(),
+                s.canvas.read(cx).travelling()
+            );
+        })?;
+        draw(b)?;
+        draw(b)?;
+        b.update(|s, _, cx| {
+            assert!(!s.search.read(cx).unseen());
+            arrive(s, cx);
+            assert_eq!(s.canvas.read(cx).camera(), far);
+        })
+    })
+}
+
+#[test]
 fn refreshing_the_field_keeps_return_on_the_visible_destination() -> anyhow::Result<()> {
     use super::field::Pick;
     run(|b| {

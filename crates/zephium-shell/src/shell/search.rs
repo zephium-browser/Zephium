@@ -204,9 +204,7 @@ struct Now {
     unfolded: HashSet<Topic>,
     /// Which column each topic was given when it was first there.
     sides: HashMap<Topic, bool>,
-    /// The topics that have since gone to where more room was.
-    moved: HashSet<Topic>,
-    // After interaction late answers can fill slots but cannot move targets.
+    centered: Option<bool>,
     pinned: bool,
     media_pending: bool,
     remeasure: bool,
@@ -275,6 +273,8 @@ pub struct SearchLayer {
     _keys: Subscription,
     focus: gpui::FocusHandle,
     now: Option<Now>,
+    /// Retained across workspace changes, scoped to this window.
+    presented: std::collections::VecDeque<CardId>,
     /// Earlier searches, the oldest first.
     trail: Vec<Folded>,
     /// The earlier searches that do not stand beside the map are listed.
@@ -330,6 +330,7 @@ impl SearchLayer {
             _keys: keys,
             focus: cx.focus_handle().tab_stop(true),
             now: None,
+            presented: Default::default(),
             trail: Vec::new(),
             listed: false,
             reads: Default::default(),
@@ -371,6 +372,17 @@ impl SearchLayer {
     /// Starts a search with its subject at `origin`. `narrow` gives it one
     /// column instead of two.
     pub fn begin(&mut self, search: Search, origin: Point, narrow: bool, cx: &mut Context<Self>) {
+        self.resume(search, None, origin, narrow, cx);
+    }
+
+    pub(super) fn resume(
+        &mut self,
+        search: Search,
+        card: Option<CardId>,
+        origin: Point,
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) {
         #[cfg(feature = "check-app")]
         {
             self.first_results = None;
@@ -406,14 +418,14 @@ impl SearchLayer {
             search,
             state: State::Looking,
             origin,
-            card: None,
+            card,
             subject: None,
             details: Details::default(),
             story: Story::default(),
             places: SearchPlaces::default(),
             unfolded: HashSet::new(),
             sides: HashMap::new(),
-            moved: HashSet::new(),
+            centered: None,
             pinned: false,
             media_pending: false,
             remeasure: false,
@@ -534,7 +546,7 @@ impl SearchLayer {
             places: past.places,
             unfolded: HashSet::new(),
             sides: HashMap::new(),
-            moved: HashSet::new(),
+            centered: None,
             pinned: false,
             media_pending: false,
             remeasure: false,
@@ -723,6 +735,14 @@ impl SearchLayer {
                         .unwrap_or(usize::MAX)
                 });
             }
+            if now.story.branches.is_empty() && now.search.mode == Mode::Everything {
+                story.branches.sort_by_key(|b| b.topic != Topic::Views);
+            }
+            story.select_pictures(subject, &now.details);
+            if !subject.hits().is_empty() {
+                now.centered
+                    .get_or_insert(story.about.official && !story.compact());
+            }
             now.story = story;
         } else {
             now.story.about.name = now.search.query.to_string();
@@ -774,7 +794,9 @@ impl SearchLayer {
     fn can_deepen(&self) -> bool {
         self.offers_deeper
             && self.now.as_ref().is_some_and(|n| n.state == State::Done)
-            && self.subject().is_some_and(|s| s.engine().is_some())
+            && self
+                .subject()
+                .is_some_and(|s| s.engine().is_some() && !s.hits().is_empty())
     }
 
     fn deepen(&mut self, cx: &mut Context<Self>) {

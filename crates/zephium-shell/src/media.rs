@@ -147,7 +147,7 @@ pub fn bundled_mark(site: &str) -> Option<RenderImage> {
             return Some(render(RgbaImage::from_raw(32, 32, pixels)?));
         }
         "app.slack.com" | "slack.com" => mark!("slack.png"),
-        "notion.so" => mark!("notion.png"),
+        "notion.so" | "notion.com" => mark!("notion.png"),
         "linear.app" => mark!("linear.png"),
         "figma.com" => mark!("figma.png"),
         "chatgpt.com" => mark!("chatgpt.png"),

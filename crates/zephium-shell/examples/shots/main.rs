@@ -1,5 +1,8 @@
 //! Renders the shell with made-up pages to PNG files, light and dark.
 //! `cargo run -p zephium-shell --example shots -- <dir> [only]`
+//! Set SHOTS_FIELD for field text, or SHOTS_SEARCHES for a saved search.
+//! SHOTS_TIMING measures a field edit and optional immediate replay on an
+//! empty canvas, without a GPU, page reads or PNG output.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -330,6 +333,13 @@ fn main() -> anyhow::Result<()> {
         _ => vec![Appearance::Light, Appearance::Dark],
     };
     match args.get(4).map(String::as_str) {
+        Some("compact") => WIDTH.with(|w| {
+            w.set(if only.as_deref() == Some("field") {
+                460.
+            } else {
+                720.
+            })
+        }),
         Some("narrow") => WIDTH.with(|w| w.set(1000.)),
         Some("small") => WIDTH.with(|w| w.set(1280.)),
         _ => {}
@@ -340,7 +350,16 @@ fn main() -> anyhow::Result<()> {
         .enable_all()
         .build()?;
     let _guard = runtime.enter();
-    let drawn = sites::draw_all()?;
+    let timing = std::env::var_os("SHOTS_TIMING").is_some();
+    let drawn = if timing {
+        anyhow::ensure!(
+            std::env::var_os("SHOTS_READ").is_none(),
+            "timing is offline"
+        );
+        Vec::new()
+    } else {
+        sites::draw_all()?
+    };
     PAGES.with(|p| *p.borrow_mut() = drawn);
     let replays = std::env::var_os("SHOTS_RUNS").into_iter();
     let replays = replays.flat_map(|_| Moment::ALL.map(Shot::Replay));
@@ -354,6 +373,15 @@ fn main() -> anyhow::Result<()> {
         .chain(islands)
         .chain(replays)
     {
+        if timing && !matches!(shot, Shot::Field | Shot::Search(_)) {
+            continue;
+        }
+        if std::env::var_os("SHOTS_FIELD").is_some()
+            && only.as_deref() == Some("field")
+            && shot != Shot::Field
+        {
+            continue;
+        }
         if only
             .as_deref()
             .is_some_and(|o| o != "all" && !shot.name().starts_with(o))
@@ -603,6 +631,9 @@ impl Seed {
     }
 
     async fn populate(&mut self, shot: Shot) -> anyhow::Result<()> {
+        if std::env::var_os("SHOTS_TIMING").is_some() {
+            return Ok(());
+        }
         let today = self.scope.workspace;
         if let Shot::Count(n) = shot {
             return self.crowd(n).await;
@@ -735,10 +766,17 @@ fn render(
     sample: Sample,
 ) -> anyhow::Result<()> {
     product.link.private = matches!(shot, Shot::Private(_));
+    let timing = std::env::var_os("SHOTS_TIMING").is_some();
     let mut cx = HeadlessAppContext::with_platform(
         gpui_platform::current_text_system(),
         Arc::new(zephium_ui::Assets),
-        gpui_platform::current_headless_renderer,
+        || {
+            if std::env::var_os("SHOTS_TIMING").is_some() {
+                Ok(None)
+            } else {
+                gpui_platform::current_headless_renderer()
+            }
+        },
     );
     cx.update(|cx| {
         gpui_component::init(cx);
@@ -779,14 +817,18 @@ fn render(
         anyhow::bail!("no shell");
     };
     let any: AnyWindowHandle = handle.into();
+    let frame = |cx: &mut HeadlessAppContext| -> anyhow::Result<()> {
+        cx.run_until_parked();
+        cx.update_window(any, |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.take_answers(window, cx));
+            window.refresh();
+            window.draw(cx).clear(cx)
+        })?;
+        Ok(())
+    };
     let draw = |cx: &mut HeadlessAppContext| -> anyhow::Result<()> {
         for _ in 0..3 {
-            cx.run_until_parked();
-            cx.update_window(any, |_, window, cx| {
-                shell.update(cx, |shell, cx| shell.take_answers(window, cx));
-                window.refresh();
-                window.draw(cx).clear(cx)
-            })?;
+            frame(cx)?;
         }
         Ok(())
     };
@@ -852,6 +894,19 @@ fn render(
             shell.update(cx, |s, cx| f(s, window, cx))
         })
     };
+    let edit = |cx: &mut HeadlessAppContext, input: &str| -> anyhow::Result<std::time::Instant> {
+        let mut prefix = input.to_owned();
+        prefix.pop();
+        act(cx, &|s, w, cx| s.type_in_field(&prefix, w, cx))?;
+        draw(cx)?;
+        wait(cx, Duration::from_millis(210));
+        draw(cx)?;
+        let started = std::time::Instant::now();
+        act(cx, &|s, w, cx| s.type_in_field(input, w, cx))?;
+        frame(cx)?;
+        eprintln!("last edit to draw {:?}", started.elapsed());
+        Ok(started)
+    };
     match shot {
         Shot::Start | Shot::Windows => {}
         Shot::Canvas => {
@@ -859,7 +914,22 @@ fn render(
                 act(&mut cx, &|s, _, cx| s.select(id, cx))?;
             }
         }
-        Shot::Field => act(&mut cx, &|s, w, cx| s.type_in_field("gpui", w, cx))?,
+        Shot::Field => {
+            let input = std::env::var("SHOTS_FIELD").unwrap_or_else(|_| "gpui".into());
+            edit(&mut cx, &input)?;
+            if timing {
+                return Ok(());
+            }
+            if zephium_search::currency_query(&input) {
+                let rates = zephium_search::Rates::parse(include_bytes!(
+                    "../../../zephium-search/tests/fixtures/rates.json"
+                ));
+                let now = "2026-12-19T12:00:00+01:00[Europe/Warsaw]".parse()?;
+                if let Some(answer) = zephium_search::answer_at(&input, rates.as_ref(), &now) {
+                    act(&mut cx, &|s, _, cx| s.show_rate(&input, answer.clone(), cx))?;
+                }
+            }
+        }
         Shot::Open | Shot::HiddenOpen => {
             if shot == Shot::HiddenOpen {
                 act(&mut cx, &|s, w, cx| s.command(Command::Sidebar, w, cx))?;
@@ -899,6 +969,18 @@ fn render(
             wait(&cx, Duration::from_secs_f32(at));
         }
         Shot::Search(_) | Shot::Trail | Shot::Offline | Shot::Nothing => {
+            let started = if timing {
+                let named = std::env::var("SHOTS_SEARCHES")?;
+                let words = named
+                    .split('|')
+                    .nth(1)
+                    .ok_or_else(|| anyhow::anyhow!("missing query"))?;
+                let started = edit(&mut cx, words)?;
+                act(&mut cx, &|s, w, cx| s.command(Command::Escape, w, cx))?;
+                started
+            } else {
+                std::time::Instant::now()
+            };
             let searches = match shot {
                 Shot::Search(mode) => searches::one(mode)?,
                 Shot::Trail => searches::many()?,
@@ -929,6 +1011,14 @@ fn render(
                         l.finish(failed, cx);
                     })
                 });
+                frame(&mut cx)?;
+                if timing {
+                    eprintln!("last edit to map draw {:?}", started.elapsed());
+                    return Ok(());
+                }
+                if matches!(shot, Shot::Search(_)) {
+                    eprintln!("replay to first draw {:?}", started.elapsed());
+                }
                 // Pages and pictures come over the network.
                 let mut still = 0;
                 for _ in 0..if reads { 150 } else { 4 } {
@@ -1589,6 +1679,7 @@ fn render(
         wait(&cx, Duration::from_millis(60));
         draw(&mut cx)?;
     }
+    anyhow::ensure!(!timing, "missing sample");
     let image = cx.capture_screenshot(any)?;
     let suffix = if appearance == Appearance::Dark {
         "dark"

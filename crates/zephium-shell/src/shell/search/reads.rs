@@ -396,7 +396,8 @@ impl SearchLayer {
             now.story.fill_page(&page, detail.as_ref());
         }
         now.details.insert(page, detail);
-        if engine {
+        if let Some(subject) = now.subject.as_ref().filter(|_| engine) {
+            now.story.select_pictures(subject, &now.details);
             self.reads.assign(&now.story);
             now.remeasure = true;
             cx.notify();
