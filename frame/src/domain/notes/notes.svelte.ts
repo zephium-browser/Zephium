@@ -330,10 +330,7 @@ export class NoteSession {
       this.linksRevision++;
     } else if (links.length) {
       for (const [target, found] of this.#targets)
-        if (
-          links.includes(target) ||
-          (found && notes.some((changed) => changed.id === found.id))
-        )
+        if (links.includes(target) || (found && notes.some((changed) => changed.id === found.id)))
           this.#targets.delete(target);
       this.linksRevision++;
     }
