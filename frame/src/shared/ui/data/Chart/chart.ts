@@ -90,7 +90,7 @@ export function seriesColor(order: number): string {
 
 const NUMBER = String.raw`[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?`;
 const SYMBOL = String.raw`[$€£¥]`;
-const SIGNED_SYMBOL = new RegExp(`^([-+])\\s*(${SYMBOL})`, "u");
+const SIGNED_SYMBOL = new RegExp(`(^|(?:-|–|—|to)\\s*)([-+])\\s*(${SYMBOL})`, "gu");
 const ONE = new RegExp(`^(${SYMBOL})?\\s*(${NUMBER})\\s*(%)?$`, "u");
 const RANGE = new RegExp(
   `^(${SYMBOL})?\\s*(${NUMBER})\\s*(%)?\\s*(?:-|–|—|to)\\s*(${SYMBOL})?\\s*(${NUMBER})\\s*(%)?$`,
@@ -101,8 +101,9 @@ export type ParsedValue = { y: number; y2?: number; currency?: string; percent?:
 
 /** A plain or ranged decimal, or null when a plot would misstate it. */
 export function parseValue(text: string): ParsedValue | null {
-  const value = text.trim().replace(SIGNED_SYMBOL, "$2$1");
-  if (!value || value.length > 128) return null;
+  if (text.length > 128) return null;
+  const value = text.trim().replace(SIGNED_SYMBOL, "$1$3$2");
+  if (!value) return null;
   const one = ONE.exec(value);
   if (one) {
     const y = exact(one[2]!);
