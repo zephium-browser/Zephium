@@ -381,11 +381,6 @@ const NOT_FOR_APPS: &[&str] = &[
 /// Application link grants one profile keeps.
 pub const MAX_APP_LINK_SITES: usize = 512;
 
-/// Whether `scheme` names an application protocol rather than a Windows drive.
-/// `C:\Windows\System32\calc.exe` and `C:/Windows/System32/calc.exe` both parse
-/// as a URL with the one-letter scheme `c`, and the Windows launcher reads such
-/// a string as a file path and starts it. A drive letter therefore never enters
-/// application link admission, whatever the card currently offers.
 fn application_scheme(scheme: &str) -> bool {
     (2..=64).contains(&scheme.len())
         && !NOT_FOR_APPS.contains(&scheme)
@@ -765,8 +760,6 @@ mod tests {
 
     #[test]
     fn drive_letter_paths_are_not_application_links() {
-        // `c:` is a Windows drive, not an application protocol: the launcher
-        // would run the path it names instead of opening an app.
         for target in [
             r"C:\Windows\System32\calc.exe",
             "C:/Windows/System32/calc.exe",
