@@ -24,7 +24,6 @@
     );
   }
 
-  // A poll for another extension can replace the row without changing its state.
   $effect.pre(() => {
     const row = startupIssue?.row;
     if (
@@ -39,7 +38,6 @@
     startupIssue = null;
     const problem = await (target === "retry" ? webext.retry(row) : webext.setEnabled(row, target));
     if (problem && sameInstallation(row)) {
-      // Startup can finish while the registry is saving this change.
       startupIssue = {
         row: extension,
         message: problem.kind === "refused" ? problem.message : m.settings_save_error(),

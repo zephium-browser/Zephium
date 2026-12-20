@@ -11,8 +11,6 @@ export async function writeRegistry(
     const request = issue();
     const reply = await observe(request, 5_000);
     if (reply.state === "timeout") {
-      // The write can still land after the first readback. A newer click may
-      // already have changed the value again, so read it instead of replaying.
       void request.then(readLate, readLate).catch(() => {});
     }
     if (reply.state === "received") {
@@ -23,7 +21,6 @@ export async function writeRegistry(
       }
     }
   } catch {
-    // A missing reply tells us nothing about the saved value.
   }
   return { kind: "unconfirmed" };
 }

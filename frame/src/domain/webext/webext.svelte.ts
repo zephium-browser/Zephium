@@ -125,7 +125,6 @@ async function readExtensions() {
   const read = ++listRead;
   clearTimeout(refreshTimer);
   const result = await readRegistry();
-  // Give an incomplete first snapshot after confirmation exactly one more poll.
   if (result.status === "incomplete" && read === confirmationRead) {
     if (read === listRead) followStartup();
     return;
@@ -136,8 +135,6 @@ async function readExtensions() {
     publishedList = read;
     installed = result.data;
     if (settling !== null && named(settling)?.state !== "starting") settling = null;
-    // A fresh starting row can survive one missed poll. A retained row
-    // must not keep scheduling reads while the registry is unavailable.
     if (installed.some((row) => row.state === "starting")) {
       retryableStartupRead = read + 1;
       followStartup();
@@ -206,8 +203,6 @@ export function cancel(reviewId: string): void {
   void commands.webExtensionCancel(reviewId);
 }
 
-// A startup poll can overtake our read. Wait for the current list even if
-// the older request never returns. A timeout does not retry the write.
 function readAfterWrite(): Promise<void> {
   return new Promise((resolve) => {
     const finish = () => {
@@ -256,7 +251,6 @@ async function changeState(
   const item = current(row);
   if (!item || isChanging(row)) return null;
   if (target === "retry") {
-    // Native can only prepare one retry at a time, across installations.
     if (retrying || item.state !== "failed") return null;
     retrying = true;
   } else if (item.enabled === target || item.enabled !== row.enabled) return null;
@@ -270,7 +264,6 @@ async function changeState(
         : commands.webExtensionSetEnabled(row.id, target),
     );
     if (!current(row)) return null;
-    // The registry supplies the new runtime state, including startup errors.
     const before = publishedList;
     await readAfterWrite();
     const updated = current(row);
@@ -299,12 +292,9 @@ export async function setPinned(id: string, pinned: boolean): Promise<WriteFailu
     if (!current(row)) return null;
     if (problem?.kind === "refused") return problem;
     if (!problem) {
-      // Native returns success only after saving the registry.
       installed = installed.map((item) => (item.id === id ? { ...item, pinned } : item));
       if (publishedList === listRead) return null;
     }
-    // A reply was lost or an older list is still in flight. Read after the
-    // write so a stale snapshot cannot move the button back.
     await readAfterWrite();
     const item = current(row);
     return item && item.pinned !== pinned ? { kind: "unconfirmed" } : null;
