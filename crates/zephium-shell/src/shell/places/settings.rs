@@ -23,6 +23,7 @@ use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
 mod browser;
+mod controls;
 mod destinations;
 mod permissions;
 mod themes;
@@ -99,6 +100,13 @@ struct Clash {
 pub(in crate::shell) struct Place {
     group: Group,
     expanded: bool,
+    controls: controls::Controls,
+    clearing_memory: bool,
+    adjusting: bool,
+    naming: bool,
+    custom: bool,
+    preview: Option<zephium_ui::recipe::Library>,
+    edit_generation: u64,
     inspected: Option<zephium_core::permissions::PageOrigin>,
     editing: Option<String>,
     transfer: Option<gpui::Task<()>>,
@@ -126,6 +134,10 @@ impl Place {
     pub(super) fn turn(&mut self) {
         self.find = None;
         self.expanded = false;
+        self.adjusting = false;
+        self.naming = false;
+        self.custom = false;
+        self.controls = Default::default();
         self.inspected = None;
         self.transfer = None;
         self.listens = None;
@@ -193,7 +205,8 @@ impl Shell {
 
     pub(super) fn settings_escape(&mut self, cx: &mut Context<Self>) -> bool {
         let place = &mut self.everyday.settings;
-        let left = place.listens.take().is_some()
+        let left = std::mem::take(&mut place.adjusting)
+            | place.listens.take().is_some()
             | place.clash.take().is_some()
             | place.refused.take().is_some();
         if left {
@@ -728,6 +741,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Vec<(String, AnyElement)> {
         let mut rows = self.blocking_rows(window, cx);
+        rows.push(self.protection_lists(cx));
         rows.extend(self.given_row(cx));
         if !self.show_more(&mut rows, "History, site data and connection", cx) {
             return rows;
@@ -1106,9 +1120,11 @@ impl Shell {
                 ),
             ));
         }
+        rows.push(self.diagnostics_row(cx));
         if !self.show_more(&mut rows, "Credits and licences", cx) {
             return rows;
         }
+        rows.push(self.licences_row(cx));
         let credit = |n: usize, name: &'static str, about: &'static str, url: &'static str| {
             (
                 "credits licence license open source thanks".to_owned(),
@@ -1164,6 +1180,7 @@ impl Shell {
     fn items(
         &mut self,
         only: Option<Group>,
+        columns: u16,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Item> {
@@ -1174,7 +1191,7 @@ impl Shell {
             }
             let rows = match group {
                 Group::General => self.general(window, cx),
-                Group::Look => self.look_rows(window, cx),
+                Group::Look => self.look_rows(columns, window, cx),
                 Group::Profiles => self.profile_rows(cx),
                 Group::Passwords
                     if only.is_none() && self.everyday.settings.group != Group::Passwords =>
@@ -1201,6 +1218,7 @@ impl Shell {
                 Group::Privacy => self.privacy_rows(window, cx),
                 Group::Agent => {
                     let mut rows = self.agent_rows(cx);
+                    rows.extend(self.access_rows(window, cx));
                     rows.push((
                         "other outside agents connect access".into(),
                         self.switch(
@@ -1227,10 +1245,11 @@ impl Shell {
 
     pub(super) fn render_settings(
         &mut self,
-        wide: Pixels,
+        room: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let wide = size::place().min(room);
         let find = match &self.everyday.settings.find {
             Some(find) => find.clone(),
             None => {
@@ -1248,10 +1267,31 @@ impl Shell {
         };
         let words = find.read(cx).value().trim().to_lowercase();
         let group = self.everyday.settings.group;
+        let adjusting =
+            words.is_empty() && group == Group::Look && self.everyday.settings.adjusting;
+        let side = size::kept() * 2.6;
+        let beside = adjusting && room >= wide + side + space::s24();
         let narrow = wide < size::place() * 0.7;
-        let body = if words.is_empty() {
-            let rows = self.items(Some(group), window, cx);
-            let mut page = div().flex().flex_col();
+        let rail_width = size::kept() * 1.35;
+        let content_width = wide
+            - if narrow {
+                Pixels::ZERO
+            } else {
+                rail_width + space::s24()
+            };
+        let columns =
+            ((content_width - space::s12()) / (size::kept() + space::s24() + space::s12())) as u16;
+        let columns = columns.clamp(1, 3);
+        let wide = if beside {
+            wide + side + space::s24()
+        } else {
+            wide
+        };
+        let body = if adjusting && !beside {
+            self.adjustments(window, cx)
+        } else if words.is_empty() {
+            let rows = self.items(Some(group), columns, window, cx);
+            let mut page = div().flex().flex_col().gap(space::s16()).pt(space::s4());
             let mut under = "";
             for (n, item) in rows.into_iter().enumerate() {
                 if group == Group::Keys && n < KNOWN.len() && KNOWN[n].group != under {
@@ -1262,7 +1302,7 @@ impl Shell {
             }
             page
         } else {
-            self.found_settings(&words, window, cx)
+            self.found_settings(columns, &words, window, cx)
         };
         let look = cx.look();
         let rail = Group::ALL.map(|g| {
@@ -1316,7 +1356,7 @@ impl Shell {
                 .flex_col()
                 .flex_none()
                 .gap(space::s2())
-                .w(size::kept() * 1.35)
+                .w(rail_width)
                 .children(rail)
         };
         let sure = self
@@ -1344,7 +1384,18 @@ impl Shell {
                     .w(wide)
                     .mx_auto()
                     .child(groups)
-                    .child(content),
+                    .child(content)
+                    .when(beside, |el| {
+                        el.child(
+                            div()
+                                .id("theme-editor")
+                                .w(side)
+                                .flex_none()
+                                .h_full()
+                                .overflow_y_scroll()
+                                .child(self.adjustments(window, cx).pb(space::s32())),
+                        )
+                    }),
             )
             .children(said)
             .children(sure)
@@ -1373,13 +1424,14 @@ impl Shell {
     /// Settings with these words anywhere, under the groups they belong to.
     fn found_settings(
         &mut self,
+        columns: u16,
         words: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let mut page = div().flex().flex_col();
+        let mut page = div().flex().flex_col().gap(space::s16()).pt(space::s4());
         let mut under = None;
-        let items = self.items(None, window, cx);
+        let items = self.items(None, columns, window, cx);
         let mut rows = Vec::new();
         for item in items {
             let text = format!("{} {}", item.words, item.group.name()).to_lowercase();

@@ -308,6 +308,7 @@ pub struct Slider {
     value: f32,
     width: Pixels,
     scale: f32,
+    intervals: Option<usize>,
     held: Held,
     change: Option<Changed<f32>>,
 }
@@ -322,9 +323,15 @@ impl Slider {
             value: value.clamp(0., 1.),
             width: size::slider(),
             scale: 1.,
+            intervals: None,
             held: Held::default(),
             change: None,
         }
+    }
+    /// Snap the pointer and arrow keys to the same visible stops.
+    pub fn stops(mut self, count: usize) -> Self {
+        self.intervals = Some(count.clamp(2, 64) - 1);
+        self
     }
     pub fn width(mut self, width: Pixels) -> Self {
         self.width = width;
@@ -347,19 +354,28 @@ impl RenderOnce for Slider {
         let touch = Touch::new(&self.id, self.held, window, cx);
         let warm = touch.warm(window, cx);
         let focus = touch.shows_focus(window);
-        let (value, width) = (self.value, self.width);
+        let intervals = self.intervals;
+        let snap = move |x: f32| intervals.map_or(x, |n| (x * n as f32).round() / n as f32);
+        let step = intervals.map_or(STEP, |n| 1. / n as f32);
+        let (value, width) = (snap(self.value), self.width);
         let grown = self.scale;
         let slab = area(size::slider_slab_w(), size::slider_slab_h()).map(|s| s * grown);
         let channel_h = size::channel() * grown;
         let corner = slab.height / 2.;
         let place = Rc::new(Cell::new(Bounds::<Pixels>::default()));
         let seen = place.clone();
-        let pick = move |x: Pixels| {
-            let b = seen.get();
+        let grab = window.use_keyed_state((self.id.clone(), "slide-drag"), cx, |_, _| {
+            None::<Bounds<Pixels>>
+        });
+        let pick = move |b: Bounds<Pixels>, x: Pixels| {
             let run = f32::from(b.size.width - slab.width).max(1.);
-            (f32::from(x - b.left() - slab.width / 2.) / run).clamp(0., 1.)
+            snap((f32::from(x - b.left() - slab.width / 2.) / run).clamp(0., 1.))
         };
         let change = self.change.filter(|_| !self.held.disabled);
+        // Keep the original track while changing spacing moves the layout.
+        // A drag that began over a different control must never edit this one.
+        let tracking = grab.clone();
+        let drag = change.clone();
         let el = div()
             .id(self.id)
             .role(Role::Slider)
@@ -375,7 +391,21 @@ impl RenderOnce for Slider {
             .child(
                 canvas(
                     move |bounds, _, _| place.set(bounds),
-                    move |bounds, _, window, _| {
+                    move |bounds, _, window, cx| {
+                        if let Some(drag) = drag
+                            && tracking.read(cx).is_some()
+                        {
+                            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                                if phase != gpui::DispatchPhase::Capture {
+                                    return;
+                                }
+                                if e.pressed_button != Some(MouseButton::Left) {
+                                    tracking.update(cx, |v, _| *v = None);
+                                } else if let Some(track) = *tracking.read(cx) {
+                                    drag(pick(track, e.position.x), window, cx);
+                                }
+                            });
+                        }
                         let y = bounds.center().y;
                         let channel = Bounds::new(
                             point(bounds.left(), y - channel_h / 2.),
@@ -389,6 +419,25 @@ impl RenderOnce for Slider {
                             area(x - bounds.left() + corner, channel_h),
                         );
                         window.paint_quad(fill(amount, look.ink.primary).corner_radii(round));
+                        if let Some(n) = intervals {
+                            let dot = channel_h * 0.6;
+                            for i in 0..=n {
+                                let stop = i as f32 / n as f32;
+                                let center = bounds.left()
+                                    + slab.width / 2.
+                                    + (bounds.size.width - slab.width) * stop;
+                                let mark = Bounds::new(
+                                    point(center - dot / 2., y - dot / 2.),
+                                    area(dot, dot),
+                                );
+                                let ink = if stop < value {
+                                    look.tone.well
+                                } else {
+                                    look.ink.secondary
+                                };
+                                window.paint_quad(fill(mark, ink).corner_radii(dot / 2.));
+                            }
+                        }
                         let piece = Bounds::new(point(x, y - slab.height / 2.), slab);
                         paint_slab(
                             &Piece {
@@ -419,24 +468,31 @@ impl RenderOnce for Slider {
         let Some(change) = change else {
             return el;
         };
-        let (drag, keys) = (change.clone(), change.clone());
-        let pick_drag = pick.clone();
-        el.on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
-            change(pick(e.position.x), window, cx)
-        })
-        .on_mouse_move(move |e: &MouseMoveEvent, window, cx| {
-            if e.dragging() {
-                drag(pick_drag(e.position.x), window, cx)
+        let keys = change.clone();
+        let release = {
+            let grab = grab.clone();
+            move |_: &gpui::MouseUpEvent, _: &mut Window, cx: &mut App| {
+                grab.update(cx, |value, _| *value = None);
             }
-        })
-        .on_key_down(move |e, window, cx| {
-            let by = match e.keystroke.key.as_str() {
-                "left" | "down" => -STEP,
-                "right" | "up" => STEP,
-                _ => return,
-            };
-            cx.stop_propagation();
-            keys((value + by).clamp(0., 1.), window, cx);
-        })
+        };
+        el.on_mouse_up(MouseButton::Left, release.clone())
+            .on_mouse_up_out(MouseButton::Left, release)
+            .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| {
+                grab.update(cx, |value, cx| {
+                    *value = Some(seen.get());
+                    cx.notify();
+                });
+                window.refresh();
+                change(pick(seen.get(), e.position.x), window, cx)
+            })
+            .on_key_down(move |e, window, cx| {
+                let by = match e.keystroke.key.as_str() {
+                    "left" | "down" => -step,
+                    "right" | "up" => step,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                keys((value + by).clamp(0., 1.), window, cx);
+            })
     }
 }

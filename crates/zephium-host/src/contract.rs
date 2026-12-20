@@ -35,6 +35,7 @@ pub type Feed<T> = watch::Receiver<Arc<T>>;
 pub struct Feeds {
     pub settings: Feed<owner::State<crate::settings::Settings>>,
     pub levels: Feed<owner::State<Vec<zephium_core::zoom::SavedLevel>>>,
+    pub lists: Feed<Option<crate::sites::Lists>>,
     pub sites: Feed<owner::State<crate::sites::SiteState>>,
     pub extensions: Feed<owner::State<crate::extensions::Extensions>>,
     pub downloads: Feed<owner::State<crate::downloads::Downloads>>,
@@ -307,6 +308,7 @@ pub struct PendingView {
 pub struct Frame {
     pub settings: Arc<owner::State<crate::settings::Settings>>,
     pub levels: Arc<owner::State<Vec<zephium_core::zoom::SavedLevel>>>,
+    pub lists: Arc<Option<crate::sites::Lists>>,
     pub sites: Arc<owner::State<crate::sites::SiteState>>,
     pub extensions: Arc<owner::State<crate::extensions::Extensions>>,
     pub downloads: Arc<owner::State<crate::downloads::Downloads>>,
@@ -526,6 +528,19 @@ impl Window {
             service.read(scope, q).await
         }
     }
+    /// Only the names applicable to the issued scope. No instructions go to the window.
+    pub fn skills(&self) -> impl Future<Output = Result<Vec<String>>> + Send + 'static {
+        let service = self.service.clone();
+        let scope = self.issued.canvas.scope;
+        let allowed = crate::door::window_scope(self.queue.id, self.issued.window, !self.private);
+        async move {
+            if !allowed {
+                return Err(Error::Missing);
+            }
+            service.skills(scope).await
+        }
+    }
+
     /// Only the image referenced by this issued result, in its own space.
     pub fn outcome_picture(
         &self,

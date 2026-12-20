@@ -20,6 +20,11 @@ struct Settings {
 
 impl Global for Settings {}
 
+pub(crate) fn high_contrast(cx: &App) -> bool {
+    cx.try_global::<Settings>()
+        .is_some_and(|s| s.platform.high_contrast)
+}
+
 /// Sets the active look. Call after `gpui_component::init` and on every
 /// appearance change.
 pub fn install(appearance: Appearance, cx: &mut App) {

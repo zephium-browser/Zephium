@@ -35,6 +35,7 @@ impl Publisher {
         let feeds = Feeds {
             settings: profile.settings.feed(),
             levels: profile.zoom.feed(),
+            lists: profile.lists.subscribe(),
             sites: profile.controls.feed(),
             extensions: profile.extensions.feed(),
             downloads: profile.downloads.feed(),
@@ -894,6 +895,7 @@ impl Worker {
                 Ok(())=changes.searches.changed()=>{queue.signal();continue;}
                 Ok(())=changes.settings.changed()=>{queue.signal();continue;}
                 Ok(())=changes.levels.changed()=>{queue.signal();continue;}
+                Ok(())=changes.lists.changed()=>{queue.signal();continue;}
                 Ok(())=changes.sites.changed()=>{queue.signal();continue;}
                 Ok(())=changes.extensions.changed()=>{queue.signal();continue;}
                 Ok(())=changes.downloads.changed()=>{queue.signal();continue;}

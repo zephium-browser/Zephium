@@ -772,7 +772,14 @@ impl File {
     }
 }
 
-pub(crate) fn accent_colour(accent: crate::recipe::Accent, dark: bool) -> Hsla {
+pub(crate) fn accent_colour(
+    accent: crate::recipe::Accent,
+    custom: Option<[u8; 3]>,
+    dark: bool,
+) -> Hsla {
+    if let Some([r, g, b]) = custom {
+        return gpui::rgb(u32::from_be_bytes([0, r, g, b])).into();
+    }
     use crate::recipe::Accent;
     let (h, s) = match accent {
         Accent::Blue => (0.585, 0.81),

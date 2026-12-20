@@ -25,8 +25,6 @@ use crate::shell::places::{DayNeed, TaskRow, TaskState};
 
 /// How wide a finished thing's picture is, as a part of its height.
 const PICTURE: f32 = 1.15;
-/// The most lines a result takes.
-const RESULT: usize = 3;
 
 /// Places things of the sheet in the window.
 #[derive(Clone, Copy)]
@@ -185,7 +183,7 @@ impl Sheet {
                     paint::cover(window, at, Corners::all(corner), picture.clone())
                 },
             )
-            .w(near.of((inside * PICTURE).round()))
+            .w(near.of((inside.min(size::kept() - space::s16()) * PICTURE).round()))
             .h(near.of(inside));
             pane(shown, corner, &look)
         });
@@ -216,7 +214,7 @@ impl Sheet {
                     .overflow_hidden()
                     .step(near.step(text::small()))
                     .text_color(look.ink.secondary)
-                    .line_clamp(RESULT)
+                    .lines(super::plan::RESULT_LINES)
                     .children(line),
             )
             .child(self.line(foot.join(" · "), text::caption(), look.ink.tertiary));

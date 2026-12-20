@@ -49,7 +49,14 @@ fn load(settings: &zephium_host::settings::Settings) -> Library {
 impl Shell {
     fn library(&self) -> (Library, String) {
         let frame = self.everyday.view.as_deref().unwrap_or(&self.store.state);
-        (load(&frame.settings.value), frame.places.space.to_string())
+        (
+            self.everyday
+                .settings
+                .preview
+                .clone()
+                .unwrap_or_else(|| load(&frame.settings.value)),
+            frame.places.space.to_string(),
+        )
     }
 
     pub(super) fn wear_theme(&mut self, cx: &mut Context<Self>) {
@@ -76,18 +83,35 @@ impl Shell {
             return;
         }
         if let Some(raw) = book.encode() {
-            self.set(P::Styles, V::Text(raw), cx);
+            let place = &mut self.everyday.settings;
+            place.edit_generation = place.edit_generation.wrapping_add(1);
+            let generation = place.edit_generation;
+            place.preview = Some(book);
+            self.wear_theme(cx);
+            let here = cx.active_window();
+            self.browse_then(
+                Ask::Set(SettingChange::Set(P::Styles, V::Text(raw))),
+                move |this, result, cx| {
+                    if this.everyday.settings.edit_generation == generation {
+                        this.everyday.settings.preview = None;
+                        if cx.active_window() == here {
+                            this.wear_theme(cx);
+                        }
+                        if let Err(message) = result {
+                            this.notice(message, cx);
+                        }
+                    }
+                },
+                cx,
+            );
+            cx.notify();
         } else {
             self.notice("Remove a theme before adding another.", cx);
         }
     }
 
     fn adjust(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Recipe)) {
-        self.change_library(cx, |book, id| {
-            let mut r = book.current(id).recipe;
-            edit(&mut r);
-            book.select(id, r, None);
-        });
+        self.change_library(cx, |book, id| book.adjust(id, edit));
     }
 
     fn save_copy(&mut self, file: ThemeFile, cx: &mut Context<Self>) {
@@ -108,6 +132,8 @@ impl Shell {
             self.notice("Choose a different name. You already have this theme.", cx);
             return;
         }
+        self.everyday.settings.naming = false;
+        self.everyday.settings.typed.remove("theme-name");
         self.change_library(cx, |book, id| {
             book.select(id, file.theme, Some(file.name.clone()));
             book.saved.insert(file.name, file.theme);
@@ -198,60 +224,221 @@ impl Shell {
         }));
     }
 
+    fn choose_theme(&mut self, name: &str, theme: Recipe, cx: &mut Context<Self>) {
+        self.everyday.settings.custom = false;
+        self.everyday.settings.naming = false;
+        self.everyday.settings.typed.remove("accent-code");
+        self.everyday.settings.typed.remove("theme-name");
+        self.change_library(cx, |book, id| book.select(id, theme, Some(name.into())));
+    }
+
+    pub fn edit_theme(&mut self, naming: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.turn_group(Group::Look, window, cx);
+        self.everyday.settings.adjusting = true;
+        self.everyday.settings.naming = naming;
+        cx.notify();
+    }
+
+    fn tile(
+        &self,
+        i: usize,
+        name: &str,
+        recipe: Recipe,
+        chosen: bool,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        let label = name.to_owned();
+        let card = SceneCard::new(("theme", i), Scene::Theme(recipe), label.clone(), chosen)
+            .on_press(act(cx, move |this, _, cx| {
+                this.choose_theme(&label, recipe, cx)
+            }));
+        let label = name.to_owned();
+        let export = name.to_owned();
+        let mut actions = vec![
+            MenuItem::new(("copy-theme", i), "Make a copy…").on_press(act(
+                cx,
+                move |this, w, cx| {
+                    this.choose_theme(&label, recipe, cx);
+                    this.edit_theme(true, w, cx);
+                },
+            )),
+            MenuItem::new(("export-theme", i), "Export…").on_press(act(cx, move |this, _, cx| {
+                this.share_theme(
+                    ThemeFile {
+                        name: export.clone(),
+                        theme: recipe,
+                    },
+                    cx,
+                )
+            })),
+            MenuItem::new(("import-theme", i), "Import…")
+                .on_press(act(cx, |this, _, cx| this.import_theme(cx))),
+        ];
+        if i >= THEMES.len() {
+            let name = name.to_owned();
+            actions.push(
+                MenuItem::new(("remove-theme", i), "Remove…")
+                    .danger()
+                    .on_press(act(cx, move |this, w, cx| {
+                        let name = name.clone();
+                        this.confirm_setting(
+                            w,
+                            format!("Remove “{name}” from your themes?"),
+                            move |this, cx| {
+                                this.change_library(cx, |book, _| {
+                                    book.saved.remove(&name);
+                                    for s in book.spaces.values_mut().chain([&mut book.default]) {
+                                        if s.name.as_deref() == Some(&name) {
+                                            s.name = None;
+                                        }
+                                    }
+                                })
+                            },
+                            cx,
+                        )
+                    })),
+            );
+        }
+        let menu = Menu::new(("theme-actions", i), size::kept() * 1.5).group(actions);
+        let title = format!("Options for {name}");
+        let more = Opens::new(
+            ("theme-menu", i),
+            move |open, press| {
+                Button::icon(("theme-more", i), Sign::More, title.clone())
+                    .kind(ButtonKind::Bare)
+                    .size(ButtonSize::Small)
+                    .on(open)
+                    .on_press(move |w, cx| press(w, cx))
+            },
+            Body::Menu(menu),
+        )
+        .anchor(gpui::Anchor::TopRight);
+        div()
+            .relative()
+            .flex()
+            .child(card)
+            .child(div().absolute().bottom_0().right_0().child(more))
+    }
+
+    fn save_named_theme(&mut self, field: &Entity<InputState>, cx: &mut Context<Self>) {
+        let (book, id) = self.library();
+        self.save_copy(
+            ThemeFile {
+                name: field.read(cx).value().trim().to_owned(),
+                theme: book.current(&id).recipe,
+            },
+            cx,
+        )
+    }
+
+    fn keep_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let (input, _) = self
+            .everyday
+            .settings
+            .typed
+            .entry("theme-name")
+            .or_insert_with(|| {
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder("Theme name"));
+                let sub = cx.subscribe(&input, |this, field, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.save_named_theme(&field, cx);
+                    }
+                });
+                (input, sub)
+            });
+        let input = input.clone();
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(space::s8())
+            .child(TextField::new(&input, "Theme name", size::kept() * 1.35))
+            .child(
+                Button::new("save-theme", "Save")
+                    .kind(ButtonKind::Main)
+                    .on_press(act(cx, move |this, _, cx| {
+                        this.save_named_theme(&input, cx)
+                    })),
+            )
+    }
+
     pub(super) fn look_rows(
         &mut self,
+        columns: u16,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<(String, AnyElement)> {
         let (book, id) = self.library();
         let current = book.current(&id).recipe;
+        let (name, base) = book.source(&id);
+        let changed = current != base;
         let local = book.spaces.contains_key(&id);
-        let themes = THEMES
+        let mut words = String::from(
+            "theme choose preset colours adjust save name copy import export share file remove ",
+        );
+        let mut picks = div().grid().grid_cols(columns).gap(space::s12());
+        for (i, (n, r)) in THEMES
             .into_iter()
-            .chain(book.saved.iter().map(|(n, r)| (n.as_str(), *r)));
-        let matches = || {
-            themes
-                .clone()
-                .filter(|(_, r)| *r == current)
-                .map(|(n, _)| n)
-        };
-        let selected = book
-            .current(&id)
-            .name
-            .as_deref()
-            .filter(|name| matches().any(|n| n == *name))
-            .or_else(|| matches().next());
-        let name = selected.unwrap_or("Custom").to_owned();
-        let mut words = String::from("theme choose preset colours ");
-        let mut picks = div().flex().flex_wrap().gap(space::s8());
-        for (i, (n, r)) in themes.enumerate() {
+            .chain(book.saved.iter().map(|(n, r)| (n.as_str(), *r)))
+            .enumerate()
+        {
             words.push_str(n);
             words.push(' ');
-            let label = n.to_owned();
-            picks = picks.child(
-                Button::new(("theme", i), n.to_owned())
-                    .when(Some(n) == selected, |b| {
-                        b.kind(ButtonKind::Main).sign(Sign::Tick).on(true)
-                    })
-                    .on_press(act(cx, move |this, _, cx| {
-                        this.change_library(cx, |book, id| book.select(id, r, Some(label.clone())))
-                    })),
-            );
+            picks = picks.child(self.tile(i, n, r, name == n, cx).min_w_0());
         }
-        let mut rows = vec![(
-            words,
-            SettingRow::new("themes", "Theme")
-                .under(picks)
-                .into_any_element(),
-        )];
+        picks = picks.child(
+            div().flex().min_w_0().child(
+                SceneCard::new("new-theme", Scene::New, "New theme", false)
+                    .on_press(act(cx, |this, w, cx| this.edit_theme(true, w, cx))),
+            ),
+        );
+        let adjust = Button::new("adjust-theme", "Adjust")
+            .sign(Sign::Tune)
+            .size(ButtonSize::Small)
+            .on_press(act(cx, |this, w, cx| this.edit_theme(false, w, cx)));
+        let mut heading = SettingRow::new(
+            "themes",
+            if changed && !self.everyday.settings.adjusting {
+                format!("{name}, changed")
+            } else {
+                "Theme".into()
+            },
+        );
+        if !self.everyday.settings.adjusting {
+            let mut controls = div().flex().items_center().gap(space::s6());
+            if changed {
+                let back = name.to_owned();
+                controls = controls
+                    .child(
+                        Button::new("revert", "Put back")
+                            .kind(ButtonKind::Bare)
+                            .size(ButtonSize::Small)
+                            .on_press(act(cx, move |this, _, cx| {
+                                this.choose_theme(&back, base, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("keep", "Save as…")
+                            .size(ButtonSize::Small)
+                            .on_press(act(cx, |this, w, cx| this.edit_theme(true, w, cx))),
+                    );
+            }
+            heading = heading.control(controls.child(adjust));
+        }
+        let mut rows = vec![(words, heading.under(picks).into_any_element())];
+        let places = &self.store.state.places;
+        let space_name = places
+            .spaces
+            .iter()
+            .find(|s| s.id == places.space)
+            .map_or("this space", |s| s.name.as_str());
         let shell = cx.weak_entity();
         rows.push((
             "space private work theme".into(),
             SettingRow::new("space-style", "Use a separate theme for this space")
                 .about(if local {
-                    "Changes here apply only to this space."
+                    format!("Only {space_name} looks like this.")
                 } else {
-                    "Changes apply to all spaces that share this theme."
+                    format!("Only {space_name} will look like this.")
                 })
                 .control(Switch::new("use-local", "Separate theme", local).on_change(
                     move |on, _, cx| {
@@ -268,29 +455,21 @@ impl Shell {
                 ))
                 .into_any_element(),
         ));
-        let mut cards = div().flex().gap(space::s12());
-        for (scene, mode) in [
-            (Scene::System, Light::System),
-            (Scene::Light, Light::Light),
-            (Scene::Dark, Light::Dark),
-        ] {
-            cards = cards.child(
-                SceneCard::new(
-                    mode.label(),
-                    scene,
-                    mode.label(),
-                    mode == current.appearance,
-                )
-                .on_press(act(cx, move |this, _, cx| {
-                    this.adjust(cx, |r| r.appearance = mode)
-                })),
-            );
+        let mut appearance = SettingRow::new("appearance", "Appearance").under(segments(
+            "appearance-choice",
+            Light::ALL.iter().map(|v| v.label()),
+            current.appearance as usize,
+            cx,
+            |r, i| r.appearance = Light::ALL[i],
+        ));
+        if current.appearance != base.appearance {
+            appearance = appearance.control(reset("appearance", cx, move |r| {
+                r.appearance = base.appearance
+            }));
         }
         rows.push((
             "appearance dark light system mode".into(),
-            SettingRow::new("appearance", "Appearance")
-                .under(cards)
-                .into_any_element(),
+            appearance.into_any_element(),
         ));
         rows.push((
             "less movement animation reduce motion accessibility".into(),
@@ -306,119 +485,6 @@ impl Shell {
                 cx,
             ),
         ));
-        let input = self.typed(
-            "theme-name",
-            "Theme name",
-            String::new(),
-            |_, _, _| false,
-            window,
-            cx,
-        );
-        let copy = input.clone();
-        let actions = div()
-            .flex()
-            .flex_wrap()
-            .gap(space::s8())
-            .child(TextField::new(&input, "Theme name", size::kept() * 1.4))
-            .child(Button::new("copy-theme", "Save a copy").on_press(act(
-                cx,
-                move |this, _, cx| {
-                    let name = copy.read(cx).value().trim().to_owned();
-                    this.save_copy(
-                        ThemeFile {
-                            name,
-                            theme: current,
-                        },
-                        cx,
-                    );
-                },
-            )))
-            .child(
-                Button::new("share-theme", "Export…").on_press(act(cx, move |this, _, cx| {
-                    this.share_theme(
-                        ThemeFile {
-                            name: name.clone(),
-                            theme: current,
-                        },
-                        cx,
-                    )
-                })),
-            )
-            .child(
-                Button::new("import-theme", "Import…")
-                    .on_press(act(cx, |this, _, cx| this.import_theme(cx))),
-            );
-        rows.push((
-            "save name copy import export share file".into(),
-            SettingRow::new("files", "Your themes")
-                .under(actions)
-                .into_any_element(),
-        ));
-
-        if !self.show_more(&mut rows, "Adjust colours, spacing and canvas", cx) {
-            return rows;
-        }
-        macro_rules! option {
-            ($field:ident,$ty:ident,$title:literal,$terms:literal) => {{
-                let selected = current.$field;
-                let mut choices = vec![];
-                let mut words = String::from(concat!($title, " ", $terms));
-                for (i, &v) in $ty::ALL.iter().enumerate() {
-                    words.push(' ');
-                    words.push_str(v.label());
-                    let item = MenuItem::new((concat!("theme-", stringify!($field)), i), v.label())
-                        .on_press(act(cx, move |this, _, cx| {
-                            this.adjust(cx, |r| r.$field = v)
-                        }));
-                    choices.push(if v == selected { item.ticked() } else { item });
-                }
-                let menu = Menu::new(concat!("menu-", $title), size::kept() * 1.5).group(choices);
-                let pick = Opens::new(
-                    concat!("pick-", $title),
-                    move |open, press| {
-                        MenuButton::new(concat!("button-", $title), selected.label())
-                            .open(open)
-                            .on_press(move |w, cx| press(w, cx))
-                    },
-                    Body::Menu(menu),
-                )
-                .anchor(gpui::Anchor::TopRight);
-                let controls = div()
-                    .flex()
-                    .items_center()
-                    .gap(space::s8())
-                    .when(selected != ORIGINAL.$field, |el| {
-                        el.child(
-                            Button::new(concat!("reset-", $title), "Reset")
-                                .kind(ButtonKind::Bare)
-                                .size(ButtonSize::Small)
-                                .on_press(act(cx, |this, _, cx| {
-                                    this.adjust(cx, |r| r.$field = ORIGINAL.$field)
-                                })),
-                        )
-                    })
-                    .child(pick);
-                rows.push((
-                    words,
-                    SettingRow::new($title, $title)
-                        .control(controls)
-                        .into_any_element(),
-                ));
-            }};
-        }
-        option!(accent, Accent, "Accent", "color colour link");
-        option!(warmth, Warmth, "Warmth", "tone neutrals");
-        option!(contrast, Contrast, "Contrast", "accessibility");
-        option!(
-            material,
-            Material,
-            "Sidebar material",
-            "transparency blur solid"
-        );
-        option!(corners, Corners, "Corners", "round radius");
-        option!(density, Density, "Spacing", "density");
-        option!(text, Type, "Text size", "type font larger");
-        option!(pattern, Pattern, "Canvas pattern", "background none");
         let hidden = self.word(P::Sidebar, "default") == "hidden";
         rows.push((
             "sidebar show hide collapse expanded".into(),
@@ -434,50 +500,296 @@ impl Shell {
                 cx,
             ),
         ));
-        for (i, n) in book.saved.keys().cloned().enumerate() {
-            let label = n.clone();
-            rows.push((
-                format!("remove saved theme {n}"),
-                SettingRow::new(("saved", i), label.clone())
-                    .control(
-                        div()
-                            .flex()
-                            .gap(space::s8())
-                            .child(Button::new(("export-theme", i), "Export…").on_press(act(
-                                cx,
-                                move |this, _, cx| {
-                                    if let Some(theme) = this.library().0.saved.get(&label) {
-                                        this.share_theme(
-                                            ThemeFile {
-                                                name: label.clone(),
-                                                theme: *theme,
-                                            },
-                                            cx,
-                                        );
-                                    }
-                                },
-                            )))
-                            .child(
-                                Button::new(("remove-theme", i), "Remove…")
-                                    .kind(ButtonKind::Bare)
-                                    .on_press(act(cx, move |this, w, cx| {
-                                        let n = n.clone();
-                                        this.confirm_setting(
-                                            w,
-                                            format!("Remove “{n}” from your saved themes?"),
-                                            move |this, cx| {
-                                                this.change_library(cx, |book, _| {
-                                                    book.saved.remove(&n);
-                                                });
-                                            },
-                                            cx,
-                                        )
-                                    })),
-                            ),
-                    )
-                    .into_any_element(),
-            ));
+        if self
+            .everyday
+            .settings
+            .find
+            .as_ref()
+            .is_some_and(|find| !find.read(cx).value().trim().is_empty())
+        {
+            rows.extend(self.tuning(current, base, window, cx));
         }
         rows
     }
+
+    pub(super) fn adjustments(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let (book, id) = self.library();
+        let (name, base) = book.source(&id);
+        let current = book.current(&id).recipe;
+        let changed = current != base;
+        let mut head = SettingRow::new(
+            "edit-theme",
+            if changed {
+                format!("{name}, changed")
+            } else {
+                name.into()
+            },
+        )
+        .control(
+            Button::new("finish-theme", "Done")
+                .size(ButtonSize::Small)
+                .on_press(act(cx, |this, _, cx| {
+                    this.settings_escape(cx);
+                    this.places.scroll = Default::default();
+                })),
+        );
+        if self.everyday.settings.naming {
+            head = head.under(self.keep_theme(window, cx));
+        } else {
+            let name = name.to_owned();
+            head = head.under(
+                div()
+                    .flex()
+                    .gap(space::s8())
+                    .child(
+                        Button::new("save-as", "Save as…").on_press(act(cx, |this, _, cx| {
+                            this.everyday.settings.naming = true;
+                            cx.notify();
+                        })),
+                    )
+                    .when(changed, |el| {
+                        el.child(
+                            Button::new("undo-theme", "Put back")
+                                .kind(ButtonKind::Bare)
+                                .on_press(act(cx, move |this, _, cx| {
+                                    this.choose_theme(&name, base, cx)
+                                })),
+                        )
+                    }),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::s16())
+            .pt(space::s4())
+            .child(head)
+            .children(
+                self.tuning(current, base, window, cx)
+                    .into_iter()
+                    .map(|(_, el)| el),
+            )
+    }
+
+    fn tuning(
+        &mut self,
+        current: Recipe,
+        base: Recipe,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<(String, AnyElement)> {
+        use zephium_ui::parts::{Slider, Swatch};
+        let swatches = Accent::ALL.iter().map(|&a| {
+            Swatch::new(
+                a,
+                current.accent == a && current.custom.is_none(),
+                act(cx, move |this, _, cx| {
+                    this.everyday.settings.custom = false;
+                    this.everyday.settings.typed.remove("accent-code");
+                    this.adjust(cx, |r| {
+                        r.accent = a;
+                        r.custom = None;
+                    });
+                }),
+            )
+        });
+        let mut colors = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(space::s8())
+            .children(swatches)
+            .child(
+                Button::new("free-accent", "Other…")
+                    .when(current.custom.is_some(), |b| b.sign(Sign::Tick).on(true))
+                    .kind(ButtonKind::Bare)
+                    .size(ButtonSize::Small)
+                    .on_press(act(cx, |this, _, cx| {
+                        this.everyday.settings.custom = true;
+                        cx.notify();
+                    })),
+            );
+        if self.everyday.settings.custom || current.custom.is_some() {
+            let initial = current
+                .custom
+                .map(|[r, g, b]| format!("#{r:02X}{g:02X}{b:02X}"))
+                .unwrap_or_default();
+            let input = self.typed(
+                "accent-code",
+                "Hex colour",
+                initial,
+                |this, words, cx| {
+                    if words.is_empty() {
+                        return false;
+                    }
+                    let hex = words.strip_prefix('#').unwrap_or(&words);
+                    if hex.len() == 6
+                        && hex.bytes().all(|c| c.is_ascii_hexdigit())
+                        && let Ok(value) = u32::from_str_radix(hex, 16)
+                    {
+                        let [_, r, g, b] = value.to_be_bytes();
+                        this.adjust(cx, |theme| theme.custom = Some([r, g, b]));
+                    } else {
+                        this.notice("Use six digits, like #54806A.", cx);
+                    }
+                    false
+                },
+                window,
+                cx,
+            );
+            colors = colors.child(
+                div()
+                    .flex()
+                    .gap(space::s8())
+                    .items_center()
+                    .child(TextField::new(&input, "Hex colour", size::kept()))
+                    .when(current.custom.is_some(), |el| {
+                        el.child(
+                            div()
+                                .size(size::control_s())
+                                .rounded_full()
+                                .bg(cx.look().accent.solid),
+                        )
+                    }),
+            );
+        }
+        let mut accent = SettingRow::new("accent", "Accent").under(colors);
+        if (current.accent, current.custom) != (base.accent, base.custom) {
+            accent = accent.control(
+                Button::new("accent-reset", "Reset")
+                    .kind(ButtonKind::Bare)
+                    .size(ButtonSize::Small)
+                    .on_press(act(cx, move |this, _, cx| {
+                        this.everyday.settings.custom = false;
+                        this.everyday.settings.typed.remove("accent-code");
+                        this.adjust(cx, |r| {
+                            r.accent = base.accent;
+                            r.custom = base.custom;
+                        });
+                    })),
+            );
+        }
+        let mut rows = vec![(
+            "accent color colour link hex blue moss rust ocean honey graphite".into(),
+            accent.into_any_element(),
+        )];
+        macro_rules! option {
+            ($field:ident,$ty:ident,$title:literal,$terms:literal,$control:expr) => {{
+                let mut row = SettingRow::new(concat!("edit-", $title), $title).under($control);
+                if current.$field != base.$field {
+                    row = row.control(reset($title, cx, move |r| r.$field = base.$field));
+                }
+                let mut words = String::from(concat!($title, " ", $terms));
+                for v in $ty::ALL {
+                    words.push(' ');
+                    words.push_str(v.label());
+                }
+                rows.push((words, row.into_any_element()));
+            }};
+        }
+        macro_rules! slider {
+            ($field:ident,$ty:ident,$title:literal,$terms:literal) => {{
+                let shell = cx.weak_entity();
+                let stops = $ty::ALL;
+                let last = (stops.len() - 1) as f32;
+                let selected = current.$field;
+                let slider = Slider::new(
+                    $title,
+                    format!("{}, {}", $title, selected.label()),
+                    selected as usize as f32 / last,
+                )
+                .stops(stops.len())
+                .width(size::kept() * 1.5)
+                .on_change(move |v, _, cx| {
+                    let next = stops[(v * last).round() as usize];
+                    if next != selected {
+                        let _ = shell.update(cx, |this, cx| this.adjust(cx, |r| r.$field = next));
+                    }
+                });
+                option!(
+                    $field,
+                    $ty,
+                    $title,
+                    $terms,
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(space::s8())
+                        .items_center()
+                        .justify_between()
+                        .child(slider)
+                        .child(
+                            div()
+                                .step(text::small())
+                                .text_color(cx.look().ink.secondary)
+                                .child(selected.label())
+                        )
+                );
+            }};
+        }
+        slider!(warmth, Warmth, "Warmth", "tone neutrals");
+        slider!(contrast, Contrast, "Contrast", "accessibility");
+        slider!(corners, Corners, "Corners", "round radius");
+        slider!(density, Density, "Spacing", "density");
+        slider!(text, Type, "Text size", "type font larger");
+        option!(
+            pattern,
+            Pattern,
+            "Canvas pattern",
+            "background none",
+            div()
+                .flex()
+                .gap(space::s8())
+                .children(Pattern::ALL.iter().map(|&v| {
+                    SceneCard::new(
+                        v.label(),
+                        Scene::Pattern(v),
+                        v.label(),
+                        v == current.pattern,
+                    )
+                    .on_press(act(cx, move |this, _, cx| {
+                        this.adjust(cx, |r| r.pattern = v)
+                    }))
+                }))
+        );
+        option!(
+            material,
+            Material,
+            "Sidebar material",
+            "transparency blur solid",
+            segments(
+                "material-choice",
+                Material::ALL.iter().map(|v| v.label()),
+                current.material as usize,
+                cx,
+                |r, i| r.material = Material::ALL[i]
+            )
+        );
+        rows
+    }
+}
+
+fn reset(id: &'static str, cx: &Context<Shell>, edit: impl Fn(&mut Recipe) + 'static) -> Button {
+    Button::new(format!("reset-{id}"), "Reset")
+        .kind(ButtonKind::Bare)
+        .size(ButtonSize::Small)
+        .on_press(act(cx, move |this, _, cx| this.adjust(cx, &edit)))
+}
+
+fn segments(
+    id: &'static str,
+    names: impl Iterator<Item = &'static str>,
+    index: usize,
+    cx: &Context<Shell>,
+    edit: fn(&mut Recipe, usize),
+) -> impl IntoElement {
+    use zephium_ui::parts::{Segment, Segmented};
+    let shell = cx.weak_entity();
+    div().flex().child(
+        Segmented::new(id, id, names.map(Segment::new).collect(), index).on_change(
+            move |i, _, cx| {
+                let _ = shell.update(cx, |this, cx| this.adjust(cx, |r| edit(r, i)));
+            },
+        ),
+    )
 }

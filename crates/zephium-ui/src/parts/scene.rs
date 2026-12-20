@@ -10,13 +10,15 @@ use gpui::{
 
 use super::{Handler, Held, Touch, Typed};
 use crate::material::{focus_ring, Edge, Lit, Reach, Relief};
+use crate::recipe::{Corners, Density, Light, Pattern, Recipe};
+use crate::sign::{Glyph, Sign};
 use crate::tokens::{line, radius, size, space, text, ActiveLook, Depth, Look, Mode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scene {
-    System,
-    Light,
-    Dark,
+    Theme(Recipe),
+    Pattern(Pattern),
+    New,
 }
 
 #[derive(IntoElement)]
@@ -50,8 +52,44 @@ impl SceneCard {
 }
 
 /// The whole small window in one look.
-fn window(mode: Mode) -> Div {
-    let look = Look::new(mode);
+fn canvas(pattern: Pattern, look: Look) -> Div {
+    div().relative().size_full().bg(look.tone.well).child(
+        gpui::canvas(
+            |_, _, _| (),
+            move |at, _, win, _| {
+                super::ground::paint_pattern(
+                    at,
+                    gpui::Point::default(),
+                    f32::from(size::grid()) / 3.,
+                    1.,
+                    pattern,
+                    look.grid,
+                    win,
+                );
+            },
+        )
+        .absolute()
+        .inset_0(),
+    )
+}
+
+fn window(recipe: Recipe, active: Look, cx: &App) -> Div {
+    let mut look = Look::new(match recipe.appearance {
+        Light::Dark => Mode::Dark,
+        Light::Light => Mode::Light,
+        Light::System => active.mode,
+    });
+    recipe.apply(&mut look, crate::theme::high_contrast(cx));
+    let corner = match recipe.corners {
+        Corners::Small => space::s2(),
+        Corners::Medium => space::s4(),
+        Corners::Round => space::s6(),
+    };
+    let gap = match recipe.density {
+        Density::Compact => space::s4(),
+        Density::Regular => space::s6(),
+        Density::Spacious => space::s8(),
+    };
     let bar = |part: f32, ink| {
         div()
             .h(space::s4())
@@ -69,24 +107,25 @@ fn window(mode: Mode) -> Div {
             .p(space::s6())
             .bg(look.tone.raised)
             .shadow(look.shadow(Depth::Control))
-            .lit(radius::mark(), look.edge(Relief::Level, Reach::Control))
+            .lit(corner, look.edge(Relief::Level, Reach::Control))
             .child(bar(ink, look.ink.secondary.opacity(0.5)))
             .child(bar(ink * 0.6, look.ink.faint))
     };
     div()
         .flex()
         .size_full()
+        .rounded(radius::groove())
         .bg(look.tone.material)
         .child(
             div()
                 .flex()
                 .flex_col()
                 .flex_none()
-                .w(size::control_l())
+                .w(gpui::relative(0.23))
                 .gap(space::s6())
                 .p(space::s8())
                 .pt(space::s12())
-                .child(bar(1., look.ink.secondary.opacity(0.5)))
+                .child(bar(1., look.accent.solid))
                 .child(bar(0.7, look.ink.faint))
                 .child(bar(0.85, look.ink.faint)),
         )
@@ -97,12 +136,18 @@ fn window(mode: Mode) -> Div {
                 .flex_1()
                 .my(space::s4())
                 .mr(space::s4())
-                .gap(space::s6())
-                .px(space::s8())
+                .gap(gap)
+                .px(gap)
                 .pt(space::s16() + space::s4())
                 .pb(space::s8())
-                .bg(look.tone.well)
-                .lit(radius::mark(), look.edge(Relief::Level, Reach::Panel))
+                .overflow_hidden()
+                .child(
+                    canvas(recipe.pattern, look)
+                        .rounded(corner)
+                        .absolute()
+                        .inset_0(),
+                )
+                .lit(corner, look.edge(Relief::Level, Reach::Panel))
                 .child(card(0.8))
                 .child(card(0.6))
                 .child(
@@ -112,7 +157,7 @@ fn window(mode: Mode) -> Div {
                         .left(gpui::relative(0.22))
                         .w(gpui::relative(0.56))
                         .h(space::s8() + space::s2())
-                        .rounded_b(radius::mark())
+                        .rounded_b(corner)
                         .bg(look.tone.overlay)
                         .shadow(look.shadow(Depth::Control)),
                 ),
@@ -130,36 +175,31 @@ impl RenderOnce for SceneCard {
         } else {
             warm.edge(rest, rest.gain(look.edge.hover_gain), rest)
         };
+        let theme = matches!(self.scene, Scene::Theme(_));
+        let pattern = matches!(self.scene, Scene::Pattern(_));
         let scene = match self.scene {
-            Scene::Light => window(Mode::Light),
-            Scene::Dark => window(Mode::Dark),
-            // One window, half of it in each.
-            Scene::System => div()
-                .relative()
+            Scene::Theme(r) => window(r, look, cx),
+            Scene::Pattern(p) => canvas(p, look).rounded(radius::groove()),
+            Scene::New => div()
                 .size_full()
-                .child(div().absolute().inset_0().child(window(Mode::Light)))
+                .rounded(radius::groove())
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(look.fill.quiet)
                 .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .right_0()
-                        .w(gpui::relative(0.5))
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .bottom_0()
-                                .right_0()
-                                .w(gpui::relative(2.))
-                                .child(window(Mode::Dark)),
-                        ),
+                    Glyph::new(Sign::Add)
+                        .size(size::icon_m())
+                        .color(look.ink.secondary),
                 ),
         };
         let el = div()
             .id(self.id)
-            .role(Role::RadioButton)
+            .role(if self.scene == Scene::New {
+                Role::Button
+            } else {
+                Role::RadioButton
+            })
             .aria_label(self.name.clone())
             .aria_selected(self.chosen)
             .flex()
@@ -167,12 +207,16 @@ impl RenderOnce for SceneCard {
             .flex_1()
             .min_w_0()
             .items_center()
-            .gap(space::s8())
+            .gap(space::s4())
             .child(
                 div()
                     .relative()
                     .w_full()
-                    .h(size::kept())
+                    .h(if pattern {
+                        size::control_l()
+                    } else {
+                        size::kept() * 0.72
+                    })
                     .child(
                         div()
                             .size_full()
@@ -187,14 +231,92 @@ impl RenderOnce for SceneCard {
             )
             .child(
                 div()
-                    .step(text::label())
+                    .w_full()
+                    .h(size::control_s())
+                    .flex()
+                    .items_center()
+                    .gap(space::s4())
+                    .when(theme, |el| el.pr(size::control_s()))
+                    .when(pattern, |el| el.justify_center())
+                    .when(self.chosen, |el| {
+                        el.child(
+                            Glyph::new(Sign::Tick)
+                                .size(size::icon_s())
+                                .color(look.ink.primary),
+                        )
+                    })
+                    .step(if pattern {
+                        text::small()
+                    } else {
+                        text::label()
+                    })
                     .text_color(if self.chosen {
                         look.ink.primary
                     } else {
                         look.ink.secondary
                     })
-                    .child(self.name),
+                    .child(div().min_w_0().one_line().child(self.name)),
             );
         touch.wire(el, self.press)
+    }
+}
+
+/// A colour choice whose mark stays legible against either a light or a dark swatch.
+#[derive(IntoElement)]
+pub struct Swatch {
+    accent: crate::recipe::Accent,
+    chosen: bool,
+    press: Handler,
+}
+
+impl Swatch {
+    pub fn new(
+        accent: crate::recipe::Accent,
+        chosen: bool,
+        press: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            accent,
+            chosen,
+            press: Rc::new(press),
+        }
+    }
+}
+
+impl RenderOnce for Swatch {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let id = ElementId::from(("accent", self.accent as usize));
+        let touch = Touch::new(&id, Held::default(), window, cx);
+        let warm = touch.warm(window, cx);
+        let ink = crate::tokens::accent_colour(self.accent, None, look.is_dark());
+        let dot = size::control_s();
+        let el = div()
+            .id(id)
+            .role(Role::RadioButton)
+            .aria_label(self.accent.label())
+            .aria_selected(self.chosen)
+            .relative()
+            .size(dot)
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(ink)
+            .lit(
+                dot / 2.,
+                look.edge(Relief::Raised, Reach::Control)
+                    .gain(1. + warm.heat),
+            )
+            .when(self.chosen, |el| {
+                el.child(
+                    Glyph::new(Sign::Tick)
+                        .size(size::icon_s())
+                        .color(look.tone.well),
+                )
+            })
+            .when(touch.shows_focus(window), |el| {
+                el.child(focus_ring(dot / 2., &look))
+            });
+        touch.wire(el, Some(self.press))
     }
 }

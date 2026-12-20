@@ -20,7 +20,6 @@ pub use needs::{Budget, Choice, Needs};
 pub use picture::{ground_for, Pane, Still};
 pub use subject::{PartRow, SubjectCard};
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, px, App, Div, Hsla, IntoElement, ParentElement, Pixels, RenderImage, SharedString, Styled,
     TextRun, WindowTextSystem,
@@ -79,10 +78,7 @@ pub fn say(
         .min_w_0()
         .step(shown)
         .text_color(color)
-        .map(|el| match lines {
-            1 => el.one_line(),
-            _ => el.line_clamp(lines).text_ellipsis(),
-        })
+        .lines(lines)
         .child(words)
 }
 

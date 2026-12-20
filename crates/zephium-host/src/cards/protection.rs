@@ -1,15 +1,26 @@
 use super::*;
+
+pub(super) struct Supply<F> {
+    pub seed: Option<tokio::process::Child>,
+    pub start: F,
+    pub policy: tokio::sync::watch::Receiver<zephium_core::blocker::ProfileBlockerConfig>,
+    pub lists: tokio::sync::watch::Sender<Arc<Option<crate::sites::Lists>>>,
+}
+
 pub(super) async fn protect(
     profiles: [ProfileId; 2],
     store: Arc<SqliteStore>,
     dir: Option<PathBuf>,
     engine: Arc<WebviewEngine>,
     mut changes: Option<tokio::sync::watch::Receiver<Arc<BlockerSitePreferences>>>,
-    (seed, start, mut policy): (
-        Option<tokio::process::Child>,
+    Supply {
+        seed,
+        start,
+        mut policy,
+        lists,
+    }: Supply<
         impl FnOnce() -> Result<(Arc<ManagedBlocker>, Arc<PreparedBlockerSites>)> + Send + 'static,
-        tokio::sync::watch::Receiver<zephium_core::blocker::ProfileBlockerConfig>,
-    ),
+    >,
     mut shutdown: oneshot::Receiver<()>,
 ) -> Result<()> {
     let id = profiles[0];
@@ -44,11 +55,29 @@ pub(super) async fn protect(
     })
     .await??;
     install_sites(&engine, id, sites).await?;
+    let wake = Arc::new(tokio::sync::Notify::new());
+    if changes.is_none() {
+        let signal = wake.clone();
+        blocker.set_change_waker(Arc::new(move || signal.notify_one()));
+    }
     let mut revision = 0;
     let mut installed = None;
     loop {
         let config = policy.borrow_and_update().config;
         let catalog = blocker.maintain();
+        let status = crate::sites::Lists {
+            phase: catalog.phase,
+            count: catalog.source_count,
+            revision: catalog.package_revision,
+            refresh: catalog.refresh_supported && !catalog.enabled_policy_terminal,
+        };
+        lists.send_if_modified(|old| {
+            if **old == Some(status) {
+                return false;
+            }
+            *old = Arc::new(Some(status));
+            true
+        });
         ensure!(
             !config.enabled || !catalog.enabled_policy_terminal,
             "policy unavailable"
@@ -66,6 +95,7 @@ pub(super) async fn protect(
         tokio::select! {
             _ = &mut shutdown => return Ok(()),
             Ok(()) = policy.changed() => {},
+            _ = wake.notified() => {},
             sites = async {
                 let Some(changes) = &mut changes else { return std::future::pending().await };
                 changes.changed().await?;

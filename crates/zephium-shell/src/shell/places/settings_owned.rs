@@ -92,6 +92,7 @@ impl Shell {
     /// Asks the owners for what settings shows, when it opens.
     pub(super) fn read_settings(&mut self, cx: &mut Context<Self>) {
         self.everyday.settings.owned.all_sites = false;
+        self.locate_notices(cx);
         self.download_setting(DownloadCall::Preferences, cx);
         self.browse(Ask::Site(SiteAsk::List), cx);
         // A library that can't be read says so where extensions are shown.

@@ -118,6 +118,7 @@ impl Shell {
             || !same(|v| std::sync::Arc::as_ptr(&v.bringing).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.credentials).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.levels).cast())
+            || !same(|v| std::sync::Arc::as_ptr(&v.lists).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.sites).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.extensions).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.downloads).cast())

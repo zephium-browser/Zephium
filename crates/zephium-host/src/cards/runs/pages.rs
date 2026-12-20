@@ -103,7 +103,7 @@ impl Drop for Waiting<'_> {
     }
 }
 
-pub(super) fn public_page(url: &url::Url) -> bool {
+pub fn public_page(url: &url::Url) -> bool {
     page_reader::public_target(url.as_str()) && !super::super::sensitive_page(url.as_str())
 }
 impl Web {

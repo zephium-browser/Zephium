@@ -95,6 +95,7 @@ pub struct Profile {
     /// Starts behind the window, once a first launch's cache is compiled.
     blocker: Arc<OnceLock<Arc<ManagedBlocker>>>,
     blocker_ready: tokio::sync::watch::Sender<bool>,
+    pub(crate) lists: tokio::sync::watch::Sender<Arc<Option<crate::sites::Lists>>>,
     seed: Option<tokio::process::Child>,
     /// The binary dispatches the blocker helpers, see [`Profile::prepare_for_shell`].
     helper: bool,
@@ -584,6 +585,7 @@ impl Profile {
             validator,
             blocker,
             blocker_ready: tokio::sync::watch::channel(false).0,
+            lists: tokio::sync::watch::channel(Arc::new(None)).0,
             seed: None,
             helper: false,
             permissions,
@@ -1116,6 +1118,7 @@ impl CardHost {
             let engine = engine.clone();
             let notify = tx.clone();
             let policy = profile.policy.clone();
+            let lists = profile.lists.clone();
             let mut changes = profile.sites.clone();
             let sites = changes.borrow_and_update().clone();
             let seed = profile.seed.take();
@@ -1129,9 +1132,9 @@ impl CardHost {
                         _=&mut shutdown=>return,
                     }
                 }
-                let blocker = (
+                let blocker = protection::Supply {
                     seed,
-                    move || {
+                    start: move || {
                         if let Some((shared, _)) = shared {
                             let blocker = shared.get().context("policy unavailable")?.clone();
                             let _ = local.set(blocker.clone());
@@ -1144,7 +1147,8 @@ impl CardHost {
                         }
                     },
                     policy,
-                );
+                    lists,
+                };
                 if protection::protect(
                     [id, public.profile()],
                     store,

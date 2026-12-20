@@ -431,7 +431,7 @@ impl Shell {
             Panel::Needs => self.render_needs(wide, cx),
             Panel::Tasks => self.render_tasks(wide, window, cx),
             Panel::Knows => self.render_system(wide, window, cx),
-            Panel::Settings => self.render_settings(wide, window, cx),
+            Panel::Settings => self.render_settings(px(cw) - space::s24() * 2., window, cx),
             Panel::History => self.render_history(wide, window, cx),
             Panel::Bookmarks => self.render_bookmarks(wide, window, cx),
             Panel::Downloads => self.render_downloaded(wide, window, cx),

@@ -114,11 +114,27 @@ pub fn paint_dots(
         near *= 2.;
     }
     let pitch = step * near;
+    let detail = ((pitch - CLOSEST) / (step - CLOSEST)).clamp(0., 1.);
+    paint_pattern(well, pan, pitch, detail, pattern, ink, window);
+}
+
+pub(super) fn paint_pattern(
+    well: Bounds<Pixels>,
+    pan: Point<Pixels>,
+    pitch: f32,
+    detail: f32,
+    pattern: crate::recipe::Pattern,
+    ink: gpui::Hsla,
+    window: &mut Window,
+) {
+    use crate::recipe::Pattern;
+    if pattern == Pattern::Plain {
+        return;
+    }
     let scale = window.scale_factor();
     let radius = f32::from(line::dot()) / 2.;
     // Keep parity across a wrap, so the surviving dots never change places.
     let phase = [pan.x, pan.y].map(|p| (f32::from(p).rem_euclid(2. * pitch) + radius) * scale);
-    let detail = ((pitch - CLOSEST) / (step - CLOSEST)).clamp(0., 1.);
     let dots = pattern_dots(ink, pitch * scale, radius * scale, phase, detail);
     let rim = point(line::dot(), line::dot());
     let mask = Bounds::from_corners(well.origin + rim, well.bottom_right());

@@ -713,7 +713,7 @@ fn render(
     appearance: Appearance,
     mut product: Product,
     sample: Sample,
-    group: Option<places::SettingsGroup>,
+    group: Option<(places::SettingsGroup, bool)>,
 ) -> anyhow::Result<RgbaImage> {
     let restored = product.restore.is_some();
     product.link.private = matches!(shot, Shot::Private(_));
@@ -1491,8 +1491,13 @@ fn render(
         wait(&cx, Duration::from_millis(60));
         draw(&mut cx)?;
     }
-    if let Some(group) = group {
-        act(&mut cx, &|s, _, cx| s.show_settings(group, cx))?;
+    if let Some((group, adjust)) = group {
+        act(&mut cx, &|s, w, cx| {
+            s.show_settings(group, cx);
+            if adjust {
+                s.edit_theme(false, w, cx);
+            }
+        })?;
         for _ in 0..4 {
             wait(&cx, Duration::from_millis(70));
             draw(&mut cx)?;
@@ -1505,11 +1510,21 @@ fn settings(runtime: &tokio::runtime::Runtime, dir: &Path) -> anyhow::Result<()>
     use places::SettingsGroup as G;
     use zephium_core::preferences::{Preference, PreferenceValue};
     use zephium_host::settings::SettingChange;
-    use zephium_ui::recipe::{Light, THEMES};
-    let draw = |shot, group, appearance, recipe| -> anyhow::Result<RgbaImage> {
+    use zephium_ui::recipe::{Density, Light, Type, THEMES};
+    let draw = |shot,
+                group,
+                appearance,
+                recipe: zephium_ui::recipe::Recipe|
+     -> anyhow::Result<RgbaImage> {
         let (directory, temp) = zephium_host::ProfileDirectory::throwaway()?;
         let profile = runtime.block_on(Profile::prepare(directory))?;
-        let raw = zephium_ui::recipe::Library::new(recipe)
+        let mut book = zephium_ui::recipe::Library::new(recipe);
+        if matches!(group, Some((G::Look, true))) {
+            book.default.name = Some("Slate".into());
+            book.saved
+                .insert("Garden after the rain".into(), THEMES[3].1);
+        }
+        let raw = book
             .encode()
             .ok_or_else(|| anyhow::anyhow!("Invalid theme"))?;
         let reply = profile
@@ -1521,8 +1536,16 @@ fn settings(runtime: &tokio::runtime::Runtime, dir: &Path) -> anyhow::Result<()>
             .map_err(anyhow::Error::msg)?;
         runtime.block_on(reply)?.map_err(anyhow::Error::msg)?;
         let (mut product, writer, sample) = runtime.block_on(prepare(&profile, shot))?;
-        if shot == Shot::Open {
-            product.restore = Some(sample.pages.first().map(|(id, _)| *id));
+        if matches!(group, Some((G::Agent, false))) {
+            use zephium_host::contract::{Ask, Outcome};
+            for fact in [
+                "I prefer trains for short trips.",
+                "For furniture, show measurements in centimetres.",
+            ] {
+                let added = product.link.ask(Ask::Remember(fact.into()));
+                anyhow::ensure!(matches!(runtime.block_on(added.settled)?, Outcome::Done(_)));
+                product.link.advance();
+            }
         }
         let result = render(shot, appearance, product, sample, group);
         anyhow::ensure!(runtime.block_on(writer.finish()));
@@ -1536,35 +1559,27 @@ fn settings(runtime: &tokio::runtime::Runtime, dir: &Path) -> anyhow::Result<()>
         } else {
             Appearance::Dark
         };
-        for (shot, label, group) in [
-            (Shot::Day(0), "today", None),
-            (Shot::Open, "page", None),
-            (Shot::Start, "settings", Some(G::Look)),
-        ] {
-            let path = dir.join(format!("{name}-{label}.png"));
-            draw(shot, group, mode, recipe)?.save(&path)?;
-            println!("{}", path.display());
-        }
+        draw(Shot::Day(0), None, mode, recipe)?.save(dir.join(format!("{name}-today.png")))?;
     }
-    for group in [
-        G::General,
-        G::Look,
-        G::Profiles,
-        G::Passwords,
-        G::Search,
-        G::Privacy,
-        G::Agent,
-        G::Extensions,
-        G::Keys,
-        G::About,
-    ] {
-        let light = draw(Shot::Start, Some(group), Appearance::Light, THEMES[0].1)?;
-        let dark = draw(Shot::Start, Some(group), Appearance::Dark, THEMES[0].1)?;
-        let mut pair = RgbaImage::new(light.width(), light.height() + dark.height());
-        image::imageops::replace(&mut pair, &light, 0, 0);
-        image::imageops::replace(&mut pair, &dark, 0, i64::from(light.height()));
-        pair.save(dir.join(format!("settings-{group:?}.png")))?;
+    let large = zephium_ui::recipe::Recipe {
+        text: Type::Large,
+        density: Density::Spacious,
+        ..THEMES[0].1
+    };
+    for (mode, label) in [(Appearance::Light, "light"), (Appearance::Dark, "dark")] {
+        draw(Shot::Day(0), None, mode, large)?.save(dir.join(format!("large-{label}.png")))?;
+        draw(Shot::Start, Some((G::Look, false)), mode, THEMES[0].1)?
+            .save(dir.join(format!("look-{label}.png")))?;
+        draw(Shot::Start, Some((G::Look, true)), mode, large)?
+            .save(dir.join(format!("adjust-{label}.png")))?;
     }
+    for group in [G::Agent, G::Privacy, G::About] {
+        draw(Shot::Start, Some((group, false)), Appearance::Dark, large)?
+            .save(dir.join(format!("settings-{group:?}.png")))?;
+    }
+    WIDTH.with(|w| w.set(900.));
+    draw(Shot::Start, Some((G::Look, true)), Appearance::Light, large)?
+        .save(dir.join("adjust-narrow.png"))?;
     Ok(())
 }
 

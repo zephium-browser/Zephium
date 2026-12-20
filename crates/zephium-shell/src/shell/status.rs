@@ -354,7 +354,7 @@ impl Shell {
                             .mt(space::s2())
                             .step(text::label())
                             .text_color(look.ink.primary)
-                            .line_clamp(3)
+                            .lines(3)
                             .child(running.view.asked.clone()),
                     )
                     .when_some(detail, |el, detail: SharedString| {

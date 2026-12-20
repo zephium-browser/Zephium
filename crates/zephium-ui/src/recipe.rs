@@ -21,7 +21,7 @@ macro_rules! choices {
 choices! {
     Light { System, Light, Dark }
     Accent { Blue, Moss, Rust, Ocean, Honey, Graphite }
-    Warmth { Cool, Neutral, Warm }
+    Warmth { Cool, Sage, Neutral, Warm }
     Contrast { Soft, Normal, High }
     Material { Blurred, Solid }
     Corners { Small, Medium, Round }
@@ -35,6 +35,13 @@ choices! {
 pub struct Recipe {
     pub appearance: Light,
     pub accent: Accent,
+    /// Optional RGB seed. The same contrast constraints apply as for presets.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "channels"
+    )]
+    pub custom: Option<[u8; 3]>,
     pub warmth: Warmth,
     pub contrast: Contrast,
     pub material: Material,
@@ -44,9 +51,19 @@ pub struct Recipe {
     pub pattern: Pattern,
 }
 
+// Read the entire list before accepting it. A fixed-size tuple visitor
+// can stop after its third item without rejecting a trailing channel.
+fn channels<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<[u8; 3]>, D::Error> {
+    Vec::<u8>::deserialize(input)?
+        .try_into()
+        .map(Some)
+        .map_err(|_| serde::de::Error::custom("expected three colour channels"))
+}
+
 pub const ORIGINAL: Recipe = Recipe {
     appearance: Light::System,
     accent: Accent::Blue,
+    custom: None,
     warmth: Warmth::Neutral,
     contrast: Contrast::Normal,
     material: Material::Blurred,
@@ -88,7 +105,7 @@ pub const THEMES: [(&str, Recipe); 6] = [
             appearance: Light::Light,
             accent: Accent::Moss,
             contrast: Contrast::Soft,
-            warmth: Warmth::Cool,
+            warmth: Warmth::Sage,
             corners: Corners::Round,
             density: Density::Spacious,
             ..ORIGINAL
@@ -149,7 +166,7 @@ impl ThemeFile {
         // escaped payloads, array nesting or external references.
         if source
             .chars()
-            .any(|c| !(c.is_alphanumeric() || " _-=[]\"\r\n\t".contains(c)))
+            .any(|c| !(c.is_alphanumeric() || " _-=[],\"\r\n\t".contains(c)))
         {
             return None;
         }
@@ -207,6 +224,7 @@ impl Recipe {
             let (h, s) = match self.warmth {
                 Warmth::Neutral => (0., 0.),
                 Warmth::Warm => (0.085, 0.27),
+                Warmth::Sage => (0.25, 0.21),
                 Warmth::Cool => (0.57, 0.24),
             };
             let offset = if high {
@@ -266,7 +284,7 @@ impl Recipe {
             look.edge.raised.base = 0.6;
             look.edge.sunken.base = 0.6;
         }
-        let accent = check(crate::tokens::accent_colour(self.accent, dark));
+        let accent = check(crate::tokens::accent_colour(self.accent, self.custom, dark));
         look.accent.text = accent;
         look.accent.solid = accent;
         look.accent.wash = accent.opacity(look.accent.wash.a);
@@ -329,6 +347,25 @@ impl Library {
     pub fn current(&self, id: &str) -> &Selection {
         self.spaces.get(id).unwrap_or(&self.default)
     }
+    /// A named choice keeps its source through edits, including across relaunch.
+    pub fn source(&self, id: &str) -> (&str, Recipe) {
+        let selection = self.current(id);
+        let all = THEMES
+            .into_iter()
+            .chain(self.saved.iter().map(|(n, r)| (n.as_str(), *r)));
+        all.clone()
+            .find(|(n, _)| Some(*n) == selection.name.as_deref())
+            .or_else(|| all.into_iter().find(|(_, r)| *r == selection.recipe))
+            .unwrap_or(THEMES[0])
+    }
+
+    pub fn adjust(&mut self, id: &str, edit: impl FnOnce(&mut Recipe)) {
+        let mut current = self.current(id).recipe;
+        let name = self.source(id).0.to_owned();
+        edit(&mut current);
+        self.select(id, current, Some(name));
+    }
+
     pub fn select(&mut self, id: &str, recipe: Recipe, name: Option<String>) {
         *self.spaces.get_mut(id).unwrap_or(&mut self.default) = Selection { recipe, name };
     }
@@ -347,15 +384,25 @@ mod tests {
         .encode()
         .unwrap();
         assert_eq!(ThemeFile::parse(text.as_bytes()).unwrap().theme, ORIGINAL);
+        let mut file = ThemeFile::parse(text.as_bytes()).unwrap();
+        file.theme.custom = Some([255, 0, 127]);
+        assert_eq!(
+            ThemeFile::parse(file.encode().unwrap().as_bytes())
+                .unwrap()
+                .theme,
+            file.theme
+        );
         for bad in [
             text.replace("blue", "unknown"),
+            format!("{text}custom = [0, 0, 256]"),
+            format!("{text}custom = [1, 2, 3, 4]"),
             text.replace("My paper", "https://example.org"),
             text.replace("regular", "999"),
             format!("{text}\nscript = \"run\""),
             format!("{text}# link"),
             " ".repeat(2049),
         ] {
-            assert!(ThemeFile::parse(bad.as_bytes()).is_none());
+            assert!(ThemeFile::parse(bad.as_bytes()).is_none(), "{bad}");
         }
     }
     #[test]
@@ -367,6 +414,11 @@ mod tests {
         book.select("work", paper, Some("Notebook".into()));
         let mut next = Library::parse(&book.encode().unwrap()).unwrap();
         assert_eq!(next.current("work").name.as_deref(), Some("Notebook"));
+        next.adjust("work", |r| r.text = Type::Small);
+        let mut next = Library::parse(&next.encode().unwrap()).unwrap();
+        assert_eq!(next.source("work"), ("Notebook", paper));
+        assert_ne!(next.current("work").recipe, paper);
+        next.adjust("work", |r| r.text = paper.text);
         next.saved.clear();
         assert_eq!(next.current("work").recipe, paper);
         assert_eq!(next.current("home").recipe, ORIGINAL);
@@ -376,7 +428,12 @@ mod tests {
     #[test]
     fn text_survives_every_surface_and_extreme() {
         for mode in [Mode::Dark, Mode::Light] {
-            for (_, recipe) in THEMES {
+            for recipe in THEMES.map(|(_, r)| r).into_iter().chain(
+                [[0; 3], [255; 3], [0, 255, 0], [0, 0, 255]].map(|rgb| Recipe {
+                    custom: Some(rgb),
+                    ..ORIGINAL
+                }),
+            ) {
                 for &warmth in Warmth::ALL {
                     for &contrast in Contrast::ALL {
                         let mut l = Look::new(mode);

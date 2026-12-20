@@ -46,7 +46,7 @@ pub use name::{whole_words, Name};
 pub use notice::Notice;
 pub use person::{Avatar, Face, FaceChoice};
 pub use row::{Fold, ListRow, TabRow};
-pub use scene::{Scene, SceneCard};
+pub use scene::{Scene, SceneCard, Swatch};
 pub use setting::{KeyPlate, SettingRow};
 pub use slide::{Slider, Switch};
 pub use slip::{Ground, Place, Slip};
@@ -312,6 +312,15 @@ pub trait Typed: Styled + Sized {
         static TABULAR: LazyLock<FontFeatures> =
             LazyLock::new(|| FontFeatures::new(FontFeatureTag::new(*b"tnum").map(|tag| (tag, 1))));
         self.font_features(TABULAR.clone())
+    }
+
+    /// Keep a whole number of lines, with an ellipsis on the last one.
+    fn lines(self, count: usize) -> Self {
+        if count == 1 {
+            self.one_line()
+        } else {
+            self.line_clamp(count).text_ellipsis()
+        }
     }
 
     /// One line that ends in an ellipsis.
