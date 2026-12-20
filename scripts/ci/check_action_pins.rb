@@ -42,7 +42,7 @@ workflows.each do |path|
     pinned_lines += 1
     match = USES_LINE.match(line.chomp)
     ref = match && match[:ref]
-    next if ref&.start_with?("./")
+    next if ref&.start_with?("./", "docker://")
 
     if ref.nil? || !PINNED_ACTION.match?(ref)
       errors << "#{name}:#{number}: action is not pinned to a full commit SHA: #{line.strip}"
