@@ -508,7 +508,6 @@ pub fn is_dangerous_file(name: &str) -> bool {
 
 pub fn is_dangerous_file_on(name: &str, windows: bool) -> bool {
     let name = name.trim_end_matches(['.', ' ']);
-    // A filename can consist solely of an extension, e.g. .bat.
     name.rsplit_once('.').is_some_and(|(_, extension)| {
         let known = |list: &[&str]| {
             list.iter()
