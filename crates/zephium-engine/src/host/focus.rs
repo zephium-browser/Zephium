@@ -1,10 +1,16 @@
 use super::*;
 use zephium_core::time::FocusGate;
 
-pub(super) type SharedFocusGate = std::sync::Arc<std::sync::RwLock<Option<FocusGate>>>;
+use zephium_core::ids::ProfileId;
+#[derive(Default)]
+pub(super) struct Gates {
+    global: Option<FocusGate>,
+    profiles: std::collections::HashMap<ProfileId, FocusGate>,
+}
+pub(super) type SharedFocusGate = std::sync::Arc<std::sync::RwLock<Gates>>;
 
 /// Whether a focus round shuts this top-level target right now.
-pub(super) fn focus_shuts(gate: &SharedFocusGate, target: &str) -> bool {
+pub(super) fn focus_shuts(gate: &SharedFocusGate, profile: ProfileId, target: &str) -> bool {
     let Ok(url) = url::Url::parse(target) else {
         return false;
     };
@@ -19,18 +25,28 @@ pub(super) fn focus_shuts(gate: &SharedFocusGate, target: &str) -> bool {
         .map_or(0, |elapsed| {
             i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
         });
-    gate.read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
+    let gates = gate.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+    gates
+        .profiles
+        .get(&profile)
+        .or(gates.global.as_ref())
         .is_some_and(|gate| gate.blocks(host, now_ms))
 }
 
 impl EngineHost {
     pub(crate) fn set_focus_gate(&mut self, gate: Option<FocusGate>) {
-        *self
-            .focus_gate
+        self.focus_gate
             .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = gate;
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .global = gate;
+    }
+    pub(crate) fn set_profile_focus(&self, id: ProfileId, gate: Option<FocusGate>) {
+        let mut gates = self.focus_gate.write().unwrap_or_else(|p| p.into_inner());
+        if let Some(gate) = gate {
+            gates.profiles.insert(id, gate);
+        } else {
+            gates.profiles.remove(&id);
+        }
     }
 
     pub(crate) fn set_media_suspended(&self, id: ItemId, suspended: bool) {

@@ -8,7 +8,7 @@ use gpui::{
 };
 use zephium_ui::parts::{Button, Name, Private, Typed as _};
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _};
+use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
 use super::flow::FlowIntent;
 use super::side;
@@ -30,7 +30,10 @@ impl Shell {
     /// on the right.
     fn window_buttons(&self) -> (Pixels, Pixels) {
         match self.chrome {
-            Chrome::Mac => (size::window_buttons() * self.away(), px(0.)),
+            Chrome::Mac => (
+                (size::window_buttons() - self.side_width() * self.sidebar.value()).max(px(0.)),
+                px(0.),
+            ),
             Chrome::Windows => (px(0.), size::caption_button() * 3. - size::rim()),
         }
     }
@@ -135,6 +138,9 @@ impl Shell {
             // Less than this says nothing.
             let fits = room > size::control_l() * 2.;
             let name = (fits && self.dock.target() > 0.5).then(|| self.workspace_name());
+            if name.is_some() {
+                head = head.bg(cx.look().tone.well.opacity(beside));
+            }
             head = head.children(name.map(|name| {
                 div()
                     .opacity(beside)
@@ -143,9 +149,6 @@ impl Shell {
                     .px(space::s8())
                     .py(space::s4())
                     .ml(-space::s2())
-                    // Cards that pass beneath it don't run into it.
-                    .rounded(radius::row())
-                    .bg(cx.look().tone.well)
                     .step(text::title())
                     .text_color(cx.look().ink.primary)
                     .child(Name::new(name))

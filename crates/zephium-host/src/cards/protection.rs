@@ -244,7 +244,7 @@ mod tests {
     impl Run {
         async fn start(candidate: &str) -> Self {
             let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
-            blocker_service::stage_test_update(
+            zephium_blocker_service::stage_test_update(
                 root.path().join("blocker-official-v1"),
                 "||always.invalid^\n||old.invalid^",
                 candidate,

@@ -54,11 +54,27 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
                     _ => true,
                 }
         }
+        Ask::DropInto(cards, target) => {
+            target.window == id
+                && frame.places.spaces.iter().any(|s| s.id == target.space)
+                && !cards.is_empty()
+                && cards.len() <= zephium_core::product::MAX_SELECTION
+                && cards.iter().all(has)
+        }
         Ask::SidebarScroll(_) => true,
         Ask::DropText(text, bounds) => {
             !text.trim().is_empty() && text.len() <= 65536 && bounds.valid()
         }
         Ask::Visible(ids) => ids.len() <= 128 && ids.iter().all(has),
+        Ask::ReorderRows(ids, after) => {
+            !ids.is_empty()
+                && ids.len() <= zephium_core::product::MAX_SELECTION
+                && ids.iter().all(|id| c.outline.contains(id))
+                && after.is_none_or(|id| c.outline.contains(&id) && !ids.contains(&id))
+        }
+        Ask::RenameRow(id, name) => {
+            c.outline.contains(id) && has(id) && zephium_core::product::bounded(name, 1024)
+        }
         Ask::ReorderRow { card, after } => {
             c.outline.contains(card) && after.is_none_or(|id| c.outline.contains(&id))
         }

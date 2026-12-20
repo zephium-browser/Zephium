@@ -93,7 +93,10 @@ pub struct SidebarRow {
     pub end: Option<SharedString>,
     /// An agent that works in it, or is it.
     pub run: Option<RunState>,
+    /// What is open in this window.
     pub chosen: bool,
+    /// Part of the canvas selection, independently of navigation.
+    pub selected: bool,
     /// Its name stands out from its neighbours.
     pub strong: bool,
     /// Whether what is in it shows. `None` draws no arrow.
@@ -114,6 +117,7 @@ impl SidebarRow {
             end: None,
             run: None,
             chosen: false,
+            selected: false,
             strong: false,
             arrow: None,
             moves: false,
@@ -125,7 +129,7 @@ impl SidebarRow {
     /// group while its arrow says so.
     pub(super) fn is_open(&self, current: Option<u128>) -> bool {
         match self.key {
-            RowKey::Workspace(id) => current == Some(id),
+            RowKey::Workspace(id) => self.arrow.unwrap_or(current == Some(id)),
             RowKey::Item(_) => self.arrow.unwrap_or(true),
         }
     }
@@ -152,16 +156,26 @@ impl SidebarRow {
 pub enum FootPlace {
     NeedsYou,
     Tasks,
+    Notes,
+    Time,
     System,
 }
 
 impl FootPlace {
-    pub(super) const ALL: [Self; 3] = [Self::NeedsYou, Self::Tasks, Self::System];
+    pub(super) const ALL: [Self; 5] = [
+        Self::NeedsYou,
+        Self::Tasks,
+        Self::Notes,
+        Self::Time,
+        Self::System,
+    ];
 
     pub(super) fn about(self) -> (&'static str, Sign) {
         match self {
             Self::NeedsYou => ("Needs you", Sign::NeedsYou),
             Self::Tasks => ("Tasks", Sign::Task),
+            Self::Notes => ("Notes", Sign::Note),
+            Self::Time => ("Time", Sign::Clock),
             Self::System => ("System", Sign::Settings),
         }
     }
@@ -263,7 +277,7 @@ pub enum Carry {
     Row { id: u128, page: bool },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Tile(usize),
     Apps,
@@ -299,8 +313,13 @@ pub struct SidebarActions {
     pub on_row: Option<Changed<(RowKey, usize)>>,
     /// A row's arrow was pressed.
     pub on_fold: Option<Changed<RowKey>>,
+    pub on_close: Option<Changed<RowKey>>,
     /// A row's menu was asked for, at this point in the window.
     pub on_menu: Option<Changed<(RowKey, Point<Pixels>)>>,
+    pub pickup: Option<Changed<(Carry, Point<Pixels>)>>,
+    pub targets: DropAreas,
+    pub moving: Option<Carry>,
+    pub over: Option<Target>,
     pub on_drop: Option<Changed<(Carry, Target)>>,
     pub on_app_menu: Option<Changed<(u128, Point<Pixels>)>>,
     pub on_hide: Option<Handler>,
@@ -308,6 +327,45 @@ pub struct SidebarActions {
     pub on_key: Option<KeyHandler>,
     /// A quick look at another workspace, shown while the pointer rests on it.
     pub peek: Option<PeekView>,
+    pub page_peek: Option<PeekView>,
+    pub warm: bool,
+    pub preview_change: Option<Changed<(u128, bool)>>,
+}
+
+type HitRegion = (Target, gpui::Bounds<Pixels>);
+
+/// Hit regions from the last layout, shared with the drag crossing the canvas edge.
+#[derive(Clone, Default)]
+pub struct DropAreas(Rc<std::cell::RefCell<Vec<HitRegion>>>);
+
+impl DropAreas {
+    pub fn clear(&self) {
+        self.0.borrow_mut().clear();
+    }
+    pub fn at(&self, p: Point<Pixels>) -> Option<Target> {
+        self.0
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(_, b)| b.contains(&p))
+            .map(|(target, _)| *target)
+    }
+    pub fn area(&self, target: Target) -> impl gpui::IntoElement + use<> {
+        use gpui::Styled as _;
+        let areas = self.clone();
+        gpui::canvas(
+            move |b, w, _| {
+                areas
+                    .0
+                    .borrow_mut()
+                    .push((target, b.intersect(&w.content_mask().bounds)));
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+        .size_full()
+    }
 }
 
 /// Names that tell siblings apart: the name, then its kind, then its place.

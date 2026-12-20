@@ -63,6 +63,24 @@ impl Shell {
     }
 
     pub(super) fn offer(&mut self, words: &str, here: bool) -> Vec<Row> {
+        if let Some(minutes) = words
+            .trim()
+            .strip_prefix("focus ")
+            .and_then(|s| s.trim().parse::<u16>().ok())
+            && (zephium_core::time::FocusPlan {
+                minutes,
+                breaks: false,
+            })
+            .valid()
+        {
+            return vec![Row {
+                pick: Pick::Focus(minutes),
+                lead: Lead::Sign(Sign::Clock),
+                name: format!("Focus for {minutes} minutes").into(),
+                detail: "This workspace".into(),
+                tag: None,
+            }];
+        }
         let mut found = self.find(words, here);
         let target = match self.pages.borrow().search() {
             Some(source) => source.field_target(words),

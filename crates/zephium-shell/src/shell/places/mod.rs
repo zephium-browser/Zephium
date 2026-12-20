@@ -19,10 +19,12 @@ use super::Shell;
 use crate::model::{ResourceId, SpaceId, WorkspaceId};
 
 mod bookmarks;
+pub(super) mod books;
 mod downloads;
 pub(super) mod everyday;
 mod halt;
 mod history;
+mod hours;
 pub(super) mod keys;
 mod lexicon;
 mod needs;
@@ -73,6 +75,8 @@ pub use words::Written;
 pub enum Panel {
     Needs,
     Tasks,
+    Notes,
+    Time,
     Knows,
     Settings,
     History,
@@ -189,6 +193,9 @@ pub enum PlaceIntent {
 #[derive(Default)]
 pub struct PlacesState {
     planner: planner::Planner,
+    books: books::Books,
+    hours: hours::Hours,
+    beside: bool,
     ticks: Vec<planner::Tick>,
     pub(super) open: Option<Panel>,
     pub(super) today: Option<Date>,
@@ -257,6 +264,13 @@ impl Shell {
         }
         let places = &mut self.places;
         places.planner = Default::default();
+        places.beside = false;
+        if panel == Some(Panel::Notes) && places.open != panel {
+            places.books.reopen();
+        }
+        if panel == Some(Panel::Time) {
+            places.hours.reopen();
+        }
         places.arriving = panel.is_some() && places.open != panel;
         places.open = panel;
         places.editing = None;
@@ -437,6 +451,15 @@ impl Shell {
         size::menu_wide() * 2.
     }
 
+    pub fn split_panel(&mut self, cx: &mut Context<Self>) {
+        self.places.beside = !self.places.beside;
+        cx.notify()
+    }
+    pub(super) fn panel_beside(&self) -> bool {
+        self.tasks_beside()
+            || self.places.beside && matches!(self.places.open, Some(Panel::Notes | Panel::Time))
+    }
+
     pub(super) fn tasks_beside(&self) -> bool {
         self.places.open == Some(Panel::Tasks) && self.places.planner.split
     }
@@ -451,7 +474,7 @@ impl Shell {
     ) -> Option<(AnyElement, gpui::Bounds<gpui::Pixels>)> {
         let panel = self.places.open?;
         let look = cx.look();
-        let split = self.tasks_beside();
+        let split = self.panel_beside();
         let width = if split {
             Self::task_width().min(px(cw))
         } else {
@@ -467,6 +490,8 @@ impl Shell {
             }
             Panel::Needs => self.render_needs(wide, cx),
             Panel::Tasks => self.render_tasks(width, window, cx),
+            Panel::Notes => self.render_books(width, window, cx),
+            Panel::Time => self.render_hours(width, window, cx),
             Panel::Knows => self.render_system(wide, window, cx),
             Panel::Settings => self.render_settings(px(cw) - space::s24() * 2., window, cx),
             Panel::History => self.render_history(wide, window, cx),
@@ -485,8 +510,29 @@ impl Shell {
             .overflow_hidden()
             .bg(look.tone.well)
             .pt(size::field_bar() + space::s32())
-            .child(body)
-            .into_any_element();
+            .child(body);
+        let el = if panel == Panel::Notes
+            && !split
+            && !self.reduce()
+            && let Some(start) = self.places.books.from
+        {
+            use gpui::AnimationExt as _;
+            let view = self.area().view;
+            el.with_animation(
+                "note-from-card",
+                gpui::Animation::new(zephium_ui::tokens::motion::open()),
+                move |el, t| {
+                    let remain = (1. - t).powi(3);
+                    el.left(px((start.origin.x - view.origin.x) * remain))
+                        .top(px((start.origin.y - view.origin.y) * remain))
+                        .w(px(cw + (start.size.x - cw) * remain))
+                        .h(px(ch + (start.size.y - ch) * remain))
+                },
+            )
+            .into_any_element()
+        } else {
+            el.into_any_element()
+        };
         let room = gpui::Bounds::new(
             gpui::point(px(cw) - width, px(0.)),
             gpui::size(width, px(ch)),

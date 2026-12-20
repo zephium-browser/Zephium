@@ -63,6 +63,17 @@ impl Shell {
         );
     }
 
+    pub(super) fn rename_item(
+        &mut self,
+        id: m::CardId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(card) = self.card(id) {
+            self.start_rename(Renaming::Item(id), card.title.clone(), window, cx);
+        }
+    }
+
     fn start_rename(
         &mut self,
         what: Renaming,
@@ -71,6 +82,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let placeholder = match what {
+            Renaming::Item(_) => "Name this card",
             Renaming::Workspace(_) => "Name this workspace",
             Renaming::Space(_) => "Name this space",
         };
@@ -110,6 +122,7 @@ impl Shell {
                 Some(m::Ask::Edit(Intent::RenameWorkspace(name)))
             }
             Renaming::Workspace(_) => None,
+            Renaming::Item(id) => self.card(id).map(|_| m::Ask::RenameRow(id, name)),
             Renaming::Space(id) => {
                 let mut space = self
                     .store
@@ -176,6 +189,7 @@ impl Shell {
                         .h(text::body().line)
                         .text_size(text::body().size)
                         .aria_label(match what {
+                            Renaming::Item(_) => "Card name",
                             Renaming::Workspace(_) => "Workspace name",
                             Renaming::Space(_) => "Space name",
                         }),

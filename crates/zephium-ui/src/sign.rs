@@ -103,6 +103,7 @@ signs! {
     Person => "user-rounded",
     Picture => "gallery",
     Pin => "map-point",
+    Pushpin => "pushpin",
     Pause => "pause",
     Pip => "picture-in-picture",
     Play => "play",

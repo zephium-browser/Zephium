@@ -314,7 +314,7 @@ fn step(from: Camera, zoom: bool, i: usize) -> Camera {
     }
 }
 
-fn stats(mut samples: Vec<f64>) -> Result<String> {
+pub(super) fn stats(mut samples: Vec<f64>) -> Result<String> {
     let n = samples.len();
     anyhow::ensure!(n > 0, "no frames recorded");
     samples.sort_by(f64::total_cmp);
@@ -328,6 +328,9 @@ fn stats(mut samples: Vec<f64>) -> Result<String> {
 
 /// Headless, with system text and a throwaway store. No platform window.
 pub fn canvas_cost() -> Result<()> {
+    if std::env::var_os("ZEPHIUM_NOTE_COST").is_some() {
+        return places::books::cost();
+    }
     for (n, extra) in [
         (0, ""),
         (12, ""),

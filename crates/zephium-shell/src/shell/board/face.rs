@@ -38,6 +38,7 @@ const LINES: usize = 6;
 /// allocate the whole note again on every frame.
 #[derive(Clone, Debug)]
 pub struct NotePreview {
+    heading: bool,
     lines: Arc<[SharedString]>,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub text: SharedString,
@@ -50,9 +51,19 @@ impl From<&SharedString> for NotePreview {
             .skip(1)
             .filter(|l| !l.trim().is_empty())
             .take(LINES)
-            .map(|line| SharedString::new(&line[..line.floor_char_boundary(2048)]))
+            .map(|line| {
+                if line.starts_with("![") {
+                    return "Picture".into();
+                }
+                zephium_host::product::paragraph(&line[..line.floor_char_boundary(2048)])
+                    .into_iter()
+                    .map(|run| run.text)
+                    .collect::<String>()
+                    .into()
+            })
             .collect();
         Self {
+            heading: text.starts_with("# "),
             lines,
             #[cfg(all(debug_assertions, feature = "check-app"))]
             text: text.clone(),
@@ -310,20 +321,24 @@ fn note(plan: &Plan, face: &Face, look: &Look, window: &mut Window, cx: &mut App
     let pad = (space::s16() * plan.near).max(space::s6());
     let room = plan.card.size.width - pad * 2.;
     let (x, foot) = (plan.card.left() + pad, plan.card.bottom() - pad);
-    let title = text::title();
+    let title = if face.body.as_ref().is_some_and(|p| p.heading) {
+        text::heading()
+    } else {
+        text::reading()
+    };
     let size = plan.text(title);
     let mut y = plan.card.top() + pad + title.line * (size / title.size) / 2.;
     Words {
         words: face.title.clone(),
         at: (x, y),
         size,
-        weight: FontWeight::SEMIBOLD,
+        weight: FontWeight(title.weight),
         ink: look.ink.primary,
         room,
     }
     .paint(window, cx);
     y += title.line * (size / title.size) / 2. + space::s6() * plan.near;
-    let body = text::body();
+    let body = text::reading();
     let (size, high) = (body.size * plan.near, body.line * plan.near);
     for words in face.body.iter().flat_map(|preview| preview.lines.iter()) {
         if y + high > foot {
@@ -335,8 +350,8 @@ fn note(plan: &Plan, face: &Face, look: &Look, window: &mut Window, cx: &mut App
                 words: words.clone(),
                 at: (x, middle),
                 size,
-                weight: FontWeight::NORMAL,
-                ink: look.ink.secondary,
+                weight: FontWeight(body.weight),
+                ink: look.ink.primary,
                 room,
             }
             .paint(window, cx);
@@ -675,20 +690,23 @@ fn task_face(
         return div().into_any_element();
     };
     let done = pin.state.closed();
-    let mut detail = vec![match pin.state {
-        TaskState::Inbox | TaskState::Ready => "To do",
+    let state = match pin.state {
+        TaskState::Inbox | TaskState::Ready => "",
         TaskState::Done => "Done",
         TaskState::Cancelled => "Removed",
         TaskState::Running => "Working",
         TaskState::NeedsYou => "Needs you",
         TaskState::Waiting => "Waiting",
-    }
-    .to_owned()];
-    if let Some(date) = pin.date {
-        detail.push(crate::shell::places::words::say_day(
-            date,
-            shell.read_with(cx, |s, _| s.today()).unwrap_or(date),
-        ));
+    };
+    let mut detail: Vec<String> = (!state.is_empty())
+        .then(|| state.to_owned())
+        .into_iter()
+        .collect();
+    if let Some(date) = pin.date
+        && let Ok(today) = shell.read_with(cx, |s, _| s.today())
+        && today != date
+    {
+        detail.push(crate::shell::places::words::say_day(date, today));
     }
     if let Some((_, name)) = &pin.project {
         detail.push(name.clone());
@@ -737,7 +755,7 @@ fn task_face(
                 .one_line()
                 .child(title),
         );
-    if plan.card.size.height >= text::reading().line * 2. {
+    if !detail.is_empty() && plan.card.size.height >= text::reading().line * 2. {
         words = words.child(
             div()
                 .mt(space::s4())

@@ -524,6 +524,20 @@ impl FocusSession {
         true
     }
 
+    /// The countdown displays whole remaining minutes. An allowance can end sooner.
+    pub fn next_wake(&self, now: i64) -> std::time::Duration {
+        // The first site due back and the round have independent minute boundaries.
+        let minute = |end: i64| {
+            let left = end.saturating_sub(now);
+            if left <= 0 {
+                0
+            } else {
+                1 + (left - 1) % MINUTE_MS
+            }
+        };
+        let delay = minute(self.phase_ends_ms).min(minute(self.next_change_ms()));
+        std::time::Duration::from_millis(delay as u64)
+    }
     /// The next moment the session changes on its own.
     pub fn next_change_ms(&self) -> i64 {
         self.allowances
@@ -541,6 +555,38 @@ impl FocusSession {
             completed,
         }
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FocusOptions {
+    pub shut: Vec<String>,
+    pub breaks: bool,
+    pub goal: Option<u16>,
+}
+impl FocusOptions {
+    pub fn valid(&self) -> bool {
+        self.shut.len() <= MAX_BLOCKED_SITES
+            && self
+                .shut
+                .iter()
+                .all(|v| normalize_site(v).as_ref() == Some(v))
+            && self.goal.is_none_or(|n| (1..=1440).contains(&n))
+    }
+}
+#[derive(Clone, Debug, Default)]
+pub struct Overview {
+    pub report: TimeReport,
+    pub last_week: i64,
+    pub workspaces: Vec<(String, i64)>,
+    pub focused_today: i64,
+    pub options: FocusOptions,
+}
+#[derive(Clone, Debug)]
+pub struct Round {
+    pub started: i64,
+    pub ended: i64,
+    pub workspace: Option<crate::product::WorkspaceId>,
+    pub task: Option<crate::ids::ResourceId>,
 }
 
 #[cfg(test)]
@@ -840,6 +886,12 @@ mod tests {
             breaks: false,
         };
         let mut session = FocusSession::start(plan, 0);
+        session.allow("x.com".into(), MINUTE_MS / 2);
+        assert_eq!(
+            session.next_wake(MINUTE_MS).as_millis(),
+            (MINUTE_MS / 2) as u128
+        );
+        session.advance(23 * MINUTE_MS);
         session.allow("x.com".into(), 23 * MINUTE_MS);
         assert_eq!(session.next_change_ms(), 25 * MINUTE_MS);
     }

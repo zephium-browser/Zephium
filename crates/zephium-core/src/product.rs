@@ -65,6 +65,8 @@ impl Default for Camera {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Workspace {
+    /// Host of the first kept page, without path, credentials or query.
+    pub site: Option<String>,
     /// Display only, derived from content while the workspace is unnamed.
     pub hint: Option<std::sync::Arc<str>>,
     pub id: WorkspaceId,
@@ -635,7 +637,7 @@ pub enum View {
     Outline(Vec<CardId>),
     WindowTasks(Vec<WindowTask>),
     Visits(Vec<(WorkspaceId, i64)>),
-    Snapshot(Snapshot),
+    Snapshot(Box<Snapshot>),
     Field(Vec<FieldEntry>),
     Workspaces(Vec<Workspace>),
     Workspace(Workspace),

@@ -157,6 +157,49 @@ pub fn link_key(target: &str) -> String {
     key.trim().to_string()
 }
 
+/// Inline runs for one visible paragraph. HTML remains inert text.
+#[derive(Default, Clone)]
+pub struct Run {
+    pub text: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub code: bool,
+    pub link: Option<String>,
+    pub picture: bool,
+}
+pub fn paragraph(source: &str) -> Vec<Run> {
+    let mut run = Run::default();
+    let mut out = vec![];
+    for e in Parser::new(source) {
+        match e {
+            Event::Start(Tag::Strong) => run.bold = true,
+            Event::Start(Tag::Emphasis) => run.italic = true,
+            Event::End(TagEnd::Strong) => run.bold = false,
+            Event::End(TagEnd::Emphasis) => run.italic = false,
+            Event::Start(Tag::Link { dest_url, .. }) => run.link = Some(dest_url.to_string()),
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                run.link = Some(dest_url.to_string());
+                run.picture = true;
+            }
+            Event::End(TagEnd::Link | TagEnd::Image) => {
+                run.link = None;
+                run.picture = false;
+            }
+            Event::Code(t) => out.push(Run {
+                text: t.to_string(),
+                code: true,
+                ..run.clone()
+            }),
+            Event::Text(t) | Event::Html(t) | Event::InlineHtml(t) => out.push(Run {
+                text: t.to_string(),
+                ..run.clone()
+            }),
+            _ => {}
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

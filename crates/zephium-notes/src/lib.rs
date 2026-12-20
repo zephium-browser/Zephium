@@ -9,4 +9,6 @@ mod markdown;
 mod names;
 mod service;
 
+pub use library::Library;
+pub use markdown::paragraph;
 pub use service::{Host, NoteService};

@@ -475,7 +475,20 @@ fn long(names: &[&str], i: usize) -> String {
 
 /// A day the way a person says it from today.
 pub fn say_day(date: Date, today: Date) -> String {
-    let near = |n: i32| today.add_days(n) == Some(date);
+    relative_day(date, today, true)
+}
+pub(super) fn note_date(date: Date, today: Date, first: u8) -> String {
+    let offset = (today.weekday() + 7 - first) % 7;
+    if today
+        .add_days(-i32::from(offset))
+        .is_some_and(|start| start <= date && date <= today)
+    {
+        return short(&DAYS, date.weekday().into());
+    }
+    relative_day(date, today, false)
+}
+fn relative_day(date: Date, today: Date, relative: bool) -> String {
+    let near = |n: i32| relative && today.add_days(n) == Some(date);
     if near(0) {
         return "Today".into();
     } else if near(1) {

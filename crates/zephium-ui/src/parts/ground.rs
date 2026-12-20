@@ -12,7 +12,11 @@ use crate::tokens::{line, radius, size, space, ActiveLook, Look};
 /// The canvas inside a window, beside as much of the sidebar as shows, from 0
 /// to 1.
 pub fn well(window: Size<Pixels>, sidebar: f32) -> Bounds<Pixels> {
-    let left = size::rim() + (size::sidebar() - size::rim()) * sidebar;
+    well_with_width(window, sidebar, size::sidebar())
+}
+
+pub fn well_with_width(window: Size<Pixels>, sidebar: f32, width: Pixels) -> Bounds<Pixels> {
+    let left = size::rim() + (width - size::rim()) * sidebar;
     Bounds::from_corners(
         point(left.round(), size::rim()),
         point(window.width - size::rim(), window.height - size::rim()),

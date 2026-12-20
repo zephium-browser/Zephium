@@ -28,6 +28,7 @@ impl Shell {
         let mut removed = Vec::new();
         let mut changed = Vec::new();
         let mut refresh = Vec::new();
+        let mut changed_notes = Vec::new();
         let mut shapes = old.is_none_or(|o| !Arc::ptr_eq(&o.groups, &view.groups));
         let switched = old.is_some_and(|o| o.scope != view.scope);
         let mut board = self.board.borrow_mut();
@@ -81,7 +82,12 @@ impl Shell {
             }
             let kind = match c.kind {
                 CardKind::Page(_) => Kind::Page,
-                CardKind::Note(_) => Kind::Note,
+                CardKind::Note(id) => {
+                    if previous.is_some() {
+                        changed_notes.push(id);
+                    }
+                    Kind::Note
+                }
                 CardKind::Task(id) => Kind::Task(
                     id,
                     view.pins.get(&c.id).cloned().map(Box::new),
@@ -142,6 +148,9 @@ impl Shell {
             self.update_shapes(&changed, &removed, cx)
         } else {
             self.canvas.update(cx, |_, cx| cx.notify())
+        }
+        for note in changed_notes {
+            self.canvas_note_changed(note, window, cx)
         }
         for id in refresh {
             self.read_card(id, window, cx)
@@ -294,7 +303,9 @@ impl Shell {
                             let Some(note) = note else { return };
                             let body = gpui::SharedString::from(text);
                             if let Some(face) = this.board.borrow_mut().faces.get_mut(&id) {
-                                face.title = note_title(&body).into();
+                                if face.title.is_empty() {
+                                    face.title = note_title(&body).into();
+                                }
                                 face.body = Some((&body).into());
                             }
                             let replace = this.notes.get(&id).is_none_or(|(view, _)| {
