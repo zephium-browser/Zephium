@@ -34,7 +34,6 @@ afterEach(() => {
   document.body.style.background = "";
 });
 
-// Disposing the listeners keeps the last tab projection, even between tests.
 let projection = 0;
 const shot = (name: string) => page.screenshot({ path: `../../../../../target/look/${name}.png` });
 const settle = () => new Promise((resolve) => setTimeout(resolve, 450));
