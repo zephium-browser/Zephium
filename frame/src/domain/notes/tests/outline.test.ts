@@ -53,6 +53,7 @@ test("heading emphasis preserves identifiers, long link labels and literal runs"
 });
 
 test("only a spaced hash run closes a heading", () => {
+  expect(outline("# ###")).toEqual({ heading: null, preview: "" });
   expect(outline("# C#").heading).toBe("C#");
   expect(outline("# C #").heading).toBe("C");
   expect(outline("# C # #").heading).toBe("C #");

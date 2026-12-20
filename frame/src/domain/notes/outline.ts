@@ -104,9 +104,10 @@ export function outline(markdown: string): { heading: string | null; preview: st
     if (!seen) {
       if (line.trim() === "") continue;
       seen = true;
-      const title = /^\s{0,3}#{1,6}(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*\r?$/u.exec(line);
+      const title = /^ {0,3}#{1,6}(?:[ \t]+(.*))?\r?$/u.exec(line);
       if (title) {
-        heading = plain(title[1] ?? "") || null;
+        const content = (title[1] ?? "").trimEnd().replace(/(?:^|[ \t])#+$/u, "");
+        heading = plain(content) || null;
         continue;
       }
       held = line;
