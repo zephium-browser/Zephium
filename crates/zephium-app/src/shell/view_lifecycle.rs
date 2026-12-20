@@ -561,16 +561,16 @@ impl Shell {
     }
 
     pub(super) fn request_manual_sleep(&mut self, id: ItemId) -> bool {
-        if !self.items.tab(id).is_some_and(TabState::has_view)
-            || self.discard_protected_leaves().contains(&id)
-            || self.site_kept_awake(id, false)
-            || self.keeps_running(id)
-        {
+        if self.residency.discard_probes.contains_key(&id) {
             return false;
         }
         self.residency.manual_sleep.insert(id);
         self.maintain_views();
-        true
+        let pending = self.residency.discard_probes.contains_key(&id);
+        if !pending {
+            self.residency.manual_sleep.remove(&id);
+        }
+        pending
     }
 
     /// Only a foreground intent may wait for an acknowledged safe close. The
@@ -1073,7 +1073,7 @@ impl Shell {
         if self.site_kept_awake(id, false) || self.keeps_running(id) {
             return false;
         }
-        if self.residency.manual_sleep.contains(&id) {
+        if self.residency.sleeping && self.residency.manual_sleep.contains(&id) {
             return true;
         }
         if self.discard_is_urgent(live_count) {
@@ -1149,6 +1149,7 @@ impl Shell {
     }
 
     pub(super) fn cancel_discard_probe(&mut self, id: ItemId) {
+        self.residency.manual_sleep.remove(&id);
         match self.residency.discard_probes.get_mut(&id) {
             Some(PendingDiscardProbe::Closing {
                 probe, recreate, ..
@@ -1218,6 +1219,7 @@ impl Shell {
             || !self.candidate_is_still_discardable(id, &committed_url)
         {
             self.residency.discard_probes.remove(&id);
+            self.residency.manual_sleep.remove(&id);
             if !can_discard || deadline <= std::time::Instant::now() {
                 self.protect_discard_candidate(id);
             }
@@ -1555,7 +1557,6 @@ impl Shell {
 
     pub(super) fn touch(&mut self, id: ItemId) {
         self.cancel_discard_probe(id);
-        self.residency.manual_sleep.remove(&id);
         self.residency
             .last_focus
             .insert(id, std::time::Instant::now());
