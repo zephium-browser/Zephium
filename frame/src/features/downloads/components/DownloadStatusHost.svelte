@@ -15,13 +15,10 @@
     const next = new DownloadSession(profile);
     session = next;
     announced = null;
-    // Read one bounded native snapshot, then listen without idle polling.
     void next.start(false);
     return () => next.stop();
   });
 
-  // Raise the sidebar as soon as a transfer starts or needs a decision,
-  // even if the first card is still loading.
   $effect(() => {
     const starting = active.some(
       (entry) =>
