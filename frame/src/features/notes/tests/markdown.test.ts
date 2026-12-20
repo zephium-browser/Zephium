@@ -291,6 +291,18 @@ describe("text that looks like syntax", () => {
   });
 });
 
+describe("character references", () => {
+  test.each(["constructor", "toString", "valueOf", "hasOwnProperty"])(
+    "a reference named like an object member stays as written (%s)",
+    (name) => {
+      const markdown = `&${name};`;
+      expect(load(markdown).document.json.content).toEqual([
+        { type: "paragraph", content: [{ type: "rawInline", attrs: { source: markdown } }] },
+      ]);
+    },
+  );
+});
+
 describe("structures the editor builds", () => {
   const cases: [string, JSONContent, string][] = [
     [
