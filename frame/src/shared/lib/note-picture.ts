@@ -3,6 +3,10 @@ import { noteOpening } from "./note-opening";
 export const IMAGE_BYTES = 512 * 1024;
 export const LONG_EDGE = 1024;
 
+const ACTL = 0x6163544c;
+const IDAT = 0x49444154;
+const IEND = 0x49454e44;
+
 export function staticPng(bytes: Uint8Array, limit: number) {
   if (bytes.length < 33) return false;
   const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -21,9 +25,9 @@ export function staticPng(bytes: Uint8Array, limit: number) {
     const length = data.getUint32(at);
     if (length > bytes.length - at - 12) return false;
     const type = data.getUint32(at + 4);
-    if (type === 0x6163544c) return false; // acTL, animated PNG
-    if (type === 0x49444154 && length) pixels = true; // IDAT
-    if (type === 0x49454e44) return pixels && !length && at + 12 === bytes.length; // IEND
+    if (type === ACTL) return false;
+    if (type === IDAT && length) pixels = true;
+    if (type === IEND) return pixels && !length && at + 12 === bytes.length;
     at += 12 + length;
   }
   return false;
