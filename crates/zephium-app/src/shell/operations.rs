@@ -1072,8 +1072,6 @@ impl Shell {
             "tab.reopen" => {
                 let from = self.windows.focused().map(|window| window.space);
                 let result = self.operation_reopen_closed_tab(None);
-                // The caller already saw Deferred on a chrome return. A cross-space
-                // restore also retires the requesting list before it can report failure.
                 if matches!(
                     result.outcome,
                     OperationOutcome::Rejected | OperationOutcome::NativeAdmissionFailed

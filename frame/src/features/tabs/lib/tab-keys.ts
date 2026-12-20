@@ -6,7 +6,6 @@ import { IS_MAC } from "$shared/platform";
 
 const scope = () => JSON.stringify([tabs.profile()?.id, tabs.activeSpaceId()]);
 
-/** Undo belongs to the tab buttons only. Editors and page views keep their own history. */
 export async function undoTabClose(event: KeyboardEvent) {
   const primary = IS_MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   if (
@@ -32,7 +31,6 @@ export async function undoTabClose(event: KeyboardEvent) {
 
 const shownRows = "[data-zephium-tab-id]:not(.hidden, .hidden *)";
 
-/** The native snapshot may change before the old rows leave the DOM. */
 export function tabFocus() {
   let origin: string | undefined;
 
@@ -52,7 +50,6 @@ export function tabFocus() {
       return;
     const row = focused.closest<HTMLElement>(shownRows);
     if (!row || tabs.tabs().some((tab) => tab.id === row.dataset.zephiumTabId)) return;
-    // Pinned and Today are separate lists on the same sheet.
     const region = list.closest<HTMLElement>("[data-tabs-drop]") ?? list;
     const rows = [...region.querySelectorAll<HTMLElement>("[data-zephium-tab-id]")];
     const visible = rows.filter((entry) => entry.matches(shownRows));
@@ -60,7 +57,6 @@ export function tabFocus() {
     const candidates = [...visible.slice(index + 1), ...visible.slice(0, index).reverse()].map(
       (entry) => entry.dataset.zephiumTabId,
     );
-    // Activating a survivor can unfold its folder. Don't focus a new replacement tab.
     const active = tabs.activeId();
     if (
       active &&

@@ -153,7 +153,6 @@
   // is measured at all.
   let list = $state<HTMLUListElement>();
   const focus = tabFocus();
-  // Removing a member can leave a split's motion key unchanged.
   $effect.pre(() => {
     void visibleOrder;
     untrack(() => focus.restore(list));
