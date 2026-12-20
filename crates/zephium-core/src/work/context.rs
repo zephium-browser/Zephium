@@ -396,7 +396,6 @@ impl std::fmt::Debug for WorkAdmittedContext {
 
 const NOTE_PNG: &str = "data:image/png;base64,";
 
-/// Match only the single-line form Notes writes, without decoding the image.
 fn picture_label<'a>(image: &'a str, url: &str) -> Option<&'a str> {
     let data = url.strip_prefix(NOTE_PNG)?;
     if !data.starts_with("iVBORw0KGgoAAAANSUhEU") {
@@ -411,8 +410,6 @@ fn picture_label<'a>(image: &'a str, url: &str) -> Option<&'a str> {
         return None;
     }
     let body = data.trim_end_matches('=');
-    // PNG's final IEND chunk at each base64 alignment. An unfinished
-    // destination stays literal, even if it starts with the PNG header.
     let (trailer, padding) = match body.len() % 4 {
         0 => ("AAAAAElFTkSuQmCC", ""),
         2 => ("AAAABJRU5ErkJggg", "=="),
@@ -430,8 +427,6 @@ fn picture_label<'a>(image: &'a str, url: &str) -> Option<&'a str> {
     Some(alt)
 }
 
-/// Keep the note's original Markdown outside inline pictures, including image
-/// examples in code and ordinary links whose labels contain image markers.
 pub fn note_text(markdown: &str) -> Cow<'_, str> {
     use pulldown_cmark::{Event, LinkType, Parser, Tag};
 
@@ -740,12 +735,11 @@ mod tests {
 
     #[test]
     fn note_text_skips_only_complete_inline_png_destinations() {
-        let multiple = format!("![]({PIXEL})A ![一]({PIXEL})B");
+        let multiple = format!("![]({PIXEL})A ![é]({PIXEL})B");
         assert_eq!(
             note_text(&multiple),
-            "[image omitted]A [image omitted (一)]B"
+            "[image omitted]A [image omitted (é)]B"
         );
-        // One, two and no padding characters. Atob also accepts no padding.
         for image in [
             PIXEL,
             "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgBAAAAwACS/Xd6gAAAABJRU5ErkJggg==",
