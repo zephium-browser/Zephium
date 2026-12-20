@@ -1247,7 +1247,9 @@ mod action_barrier_tests {
     #[test]
     fn switching_tabs_preserves_the_last_launcher_height() {
         let mut state = presented();
-        state.content_height = 250.0;
+        let measured = 317.0;
+        assert_ne!(measured, geometry::INITIAL_HEIGHT);
+        state.content_height = measured;
         let switcher = geometry::Placement::switcher(1440.0, 875.0, 0.0, 6);
         state.placement = Some(switcher);
         state.model.show_switcher(zephium_ipc::TabSwitcherState {
@@ -1261,10 +1263,10 @@ mod action_barrier_tests {
             state.current_size(),
             Some((switcher.width, switcher.height(f64::INFINITY)))
         );
-        state.model.search();
+        state.begin();
         let launcher = geometry::Placement::new(1440.0, 875.0, 0.0);
         state.placement = Some(launcher);
-        assert_eq!(state.current_size(), Some((launcher.width, 250.0)));
+        assert_eq!(state.current_size(), Some((launcher.width, measured)));
     }
 
     #[test]
