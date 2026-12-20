@@ -9,7 +9,6 @@ import { commands } from "$shared/ipc/bindings";
 import { observe } from "$shared/lib/observe";
 
 type ReadCall = Extract<BookmarkCall, { kind: "list" | "search" | "reveal" }>;
-// Leave room for the eight-second native deadline.
 const RESPONSE_DEADLINE_MS = 9000;
 
 function validRows(rows: BookmarkCrumb[]) {
@@ -122,7 +121,6 @@ export class BookmarksSession {
     }
   }
 
-  /** Retry a read only. A timed-out write may already have reached the store. */
   retry() {
     if (this.loading || this.lifetime.signal.aborted) return;
     return this.failedRead ? this.read(this.failedRead) : this.refresh();
