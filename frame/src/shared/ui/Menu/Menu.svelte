@@ -158,7 +158,12 @@
     onopenchange?.(open);
   }}
 >
-  <DropdownMenu.Trigger bind:ref={triggerElement} class={triggerClass} aria-label={label} {disabled}>
+  <DropdownMenu.Trigger
+    bind:ref={triggerElement}
+    class={triggerClass}
+    aria-label={label}
+    {disabled}
+  >
     {@render trigger()}
   </DropdownMenu.Trigger>
   <DropdownMenu.Portal>
