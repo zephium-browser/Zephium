@@ -44,7 +44,7 @@ use zephium_page_surface::{PageSurface, Placement, Round, Surface, Under};
 
 #[cfg(all(debug_assertions, feature = "check-app"))]
 #[path = "host/check.rs"]
-mod check;
+pub(crate) mod check;
 
 #[derive(PartialEq)]
 enum When {
@@ -231,25 +231,11 @@ impl Surfaces {
     pub fn answer(&mut self, link: &Link, ticket: Ticket, answer: Answer) -> bool {
         let Some(main) = &self.main else { return false };
         let mut main = main.borrow_mut();
-        // Only script dialogs and the throwaway sign-in fixture can be accepted.
         #[cfg(all(debug_assertions, feature = "check-app"))]
         if std::env::args_os().any(|a| a == "--check-app")
             && !matches!(answer, Answer::Deny)
-            && !link.current().prompts.entries.iter().any(|q| {
-                q.ticket == ticket
-                    && match &q.question {
-                        Question::Panel(Panel::Dialog { .. }) => true,
-                        Question::KeepPassword { site, .. } => {
-                            main.core.fixture().is_some()
-                                && std::env::var("ZEPHIUM_CHECK_PORT").is_ok_and(|port| {
-                                    site.as_str() == format!("http://127.0.0.1:{port}")
-                                })
-                        }
-                        _ => false,
-                    }
-            })
+            && !check::allow_answer(&main, link, ticket, &answer)
         {
-            println!("FAIL unexpected native prompt");
             return link.answer(&mut main, ticket, Answer::Deny);
         }
         link.answer(&mut main, ticket, answer)

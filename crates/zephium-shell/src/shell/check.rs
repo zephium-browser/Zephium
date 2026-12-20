@@ -8,6 +8,7 @@ mod look;
 mod morning;
 mod passwords;
 mod profiles;
+mod quit;
 mod resize;
 mod searches;
 mod talk;
@@ -971,6 +972,14 @@ pub async fn run<H: Capture>(
         .context("no workspace")?;
     #[cfg(feature = "measure")]
     println!("MEASURE scenes");
+    if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("quit") {
+        let profile = check.update(|s, _, _| s.store.scope().0.profile)?;
+        ensure!(zephium_page_surface::check_fixture(profile, port));
+        check.quit_with(port).await?;
+        // The caller goes straight to App::close and request_quit.
+        println!("PASS journey complete");
+        return Ok(());
+    }
     if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("voice") {
         let profile = check.update(|s, _, _| s.store.scope().0.profile)?;
         ensure!(zephium_page_surface::check_fixture(profile, port));

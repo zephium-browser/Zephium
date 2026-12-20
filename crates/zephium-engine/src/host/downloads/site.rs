@@ -75,7 +75,7 @@ impl Downloads {
         fallback: &PageOrigin,
         clicked: bool,
     ) -> SiteAdmission {
-        // The temporary check may exercise refusal, never publish a file.
+        // The temporary check always asks, even for a single download.
         #[cfg(all(debug_assertions, feature = "check-app"))]
         let clicked = if crate::host::workflow::CHECK_PAGE
             .get()
@@ -238,6 +238,24 @@ impl Downloads {
                 hold.preferences
             }
         };
+        // Keep the quit check's one-file grant away from the person's Downloads.
+        // Use the real destination worker, native transfer and cancellation.
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if preferences.is_some()
+            && std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("quit")
+            && self.active.borrow().get(&id).is_some_and(|t| {
+                crate::host::workflow::CHECK_PAGE
+                    .get()
+                    .is_some_and(|(profile, _)| t.partition == Partition::Ephemeral(*profile))
+            })
+        {
+            if let Some(out) = std::env::var_os("ZEPHIUM_CHECK_OUT") {
+                self.prepare(id, PathBuf::from(out).join("journal.txt"), None);
+            } else {
+                self.cancel(id, None);
+            }
+            return true;
+        }
         match preferences {
             Some(preferences) => self.choose_destination(id, preferences),
             None => self.cancel(id, None),
