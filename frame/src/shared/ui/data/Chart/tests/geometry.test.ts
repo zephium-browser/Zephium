@@ -5,7 +5,10 @@ test("a linear scale maps and inverts, and a flat domain lands mid-range", () =>
   const scale = linear([0, 40], [200, 0]);
   expect(scale(10)).toBe(150);
   expect(scale.invert(150)).toBe(10);
-  expect(linear([5, 5], [0, 100])(5)).toBe(50);
+  const flat = linear([5, 5], [0, 100]);
+  expect(flat(5)).toBe(50);
+  expect(flat.invert(0)).toBe(5);
+  expect(flat.invert(100)).toBe(5);
 });
 
 test("bands share the range with gaps between them and half-gaps at the ends", () => {
