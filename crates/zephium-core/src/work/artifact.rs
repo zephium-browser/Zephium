@@ -570,8 +570,18 @@ pub struct WorkCodeNote {
     pub text: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Validation {
+    New,
+    Stored,
+    Owned,
+}
+
 impl WorkArtifactV1 {
     pub fn validate(&self) -> Result<(), WorkError> {
+        self.validate_with(Validation::New)
+    }
+    pub(super) fn validate_with(&self, validation: Validation) -> Result<(), WorkError> {
         if self.version != 1 || self.evidence.len() > 64 {
             return Err(WorkError::Invalid);
         }
@@ -593,7 +603,7 @@ impl WorkArtifactV1 {
                 return Err(WorkError::Invalid);
             }
         }
-        self.data.validate(self.evidence.len())
+        self.data.validate_with(self.evidence.len(), validation)
     }
 }
 struct TextBudget(usize);
@@ -981,22 +991,24 @@ impl WorkArtifactDataV1 {
     /// `evidence_len` is the artifact's evidence array length; claim-level
     /// indices must address it.
     pub fn validate(&self, evidence_len: usize) -> Result<(), WorkError> {
+        self.validate_with(evidence_len, Validation::New)
+    }
+    pub(super) fn validate_with(
+        &self,
+        evidence_len: usize,
+        validation: Validation,
+    ) -> Result<(), WorkError> {
         self.check(
             evidence_len,
             &mut WorkArtifactField::Content,
             &mut None,
-            false,
+            validation,
         )
     }
     /// `validate` for the person's own object, which may stand empty while
     /// they fill it.
     pub fn validate_owned(&self, evidence_len: usize) -> Result<(), WorkError> {
-        self.check(
-            evidence_len,
-            &mut WorkArtifactField::Content,
-            &mut None,
-            true,
-        )
+        self.validate_with(evidence_len, Validation::Owned)
     }
     /// The first part that fails `validate`, for a notice the model can act on.
     pub fn fault(&self, evidence_len: usize) -> Option<WorkArtifactField> {
@@ -1006,7 +1018,7 @@ impl WorkArtifactDataV1 {
     pub fn fault_at(&self, evidence_len: usize) -> Option<WorkObjectFault> {
         let mut at = WorkArtifactField::Content;
         let mut detail = None;
-        match self.check(evidence_len, &mut at, &mut detail, false) {
+        match self.check(evidence_len, &mut at, &mut detail, Validation::New) {
             Ok(()) => None,
             Err(WorkError::Capacity) => Some(WorkObjectFault::of(WorkArtifactField::Text)),
             Err(_) => Some(detail.unwrap_or(WorkObjectFault::of(at))),
@@ -1127,16 +1139,12 @@ impl WorkArtifactDataV1 {
         evidence_len: usize,
         at: &mut WorkArtifactField,
         detail: &mut Option<WorkObjectFault>,
-        owned: bool,
+        validation: Validation,
     ) -> Result<(), WorkError> {
         use WorkArtifactField as F;
         let mut budget = TextBudget(0);
         let subjects_ok = validate_subjects;
-        let mut object = if owned {
-            super::objects::Budget::owned()
-        } else {
-            super::objects::Budget::new()
-        };
+        let mut object = super::objects::Budget::new(validation);
         let mut objects = |checked: Result<(), WorkObjectFault>| match checked {
             Ok(()) => Ok(()),
             Err(fault) => {
@@ -1689,7 +1697,7 @@ impl WorkArtifactDataV1 {
                     return Err(WorkError::Invalid);
                 }
                 budget.text(markdown)?;
-                if let Some(field) = answer_faults(markdown).first() {
+                if let Some(field) = markdown_faults(markdown, validation).first() {
                     *at = *field;
                     return Err(WorkError::Invalid);
                 }
@@ -1919,7 +1927,16 @@ impl WorkArtifactDataV1 {
 /// in line order. A line scanner, not a parser: code fences and code spans are
 /// passed over, and everything else is read only for what the subset refuses.
 pub fn answer_faults(markdown: &str) -> Vec<WorkArtifactField> {
+    markdown_faults(markdown, Validation::New)
+}
+
+pub(super) fn markdown_faults(markdown: &str, validation: Validation) -> Vec<WorkArtifactField> {
     use WorkArtifactField as F;
+    struct Paragraph {
+        quotes: usize,
+        column: usize,
+        item_start: bool,
+    }
     let mut faults = Vec::new();
     let mut fault = |field| {
         if !faults.contains(&field) {
@@ -1929,7 +1946,7 @@ pub fn answer_faults(markdown: &str) -> Vec<WorkArtifactField> {
     let mut fence: Option<(u8, usize)> = None;
     // Marker indents of the open list, outermost first.
     let mut levels: Vec<usize> = Vec::new();
-    let mut prose = false;
+    let mut prose: Option<Paragraph> = None;
     for line in markdown.lines() {
         let trimmed = line.trim_start_matches([' ', '\t']);
         let indent = line.len() - trimmed.len();
@@ -1941,7 +1958,7 @@ pub fn answer_faults(markdown: &str) -> Vec<WorkArtifactField> {
             continue;
         }
         let Some(&first) = body.first() else {
-            prose = false;
+            prose = None;
             continue;
         };
         if matches!(first, b'`' | b'~') && run(body, first) >= 3 {
@@ -1953,14 +1970,18 @@ pub fn answer_faults(markdown: &str) -> Vec<WorkArtifactField> {
                 fault(F::AnswerFence);
             }
             fence = Some((first, length));
-            prose = false;
+            prose = None;
             continue;
         }
         let mut content = body;
+        let mut quotes = 0;
+        let mut column = indent_width(&line.as_bytes()[..indent]);
         while let Some(rest) = content.strip_prefix(b">") {
+            quotes += 1;
             content = rest.trim_ascii_start();
+            column = indent_width(&rest[..rest.len() - content.len()]).saturating_sub(1);
         }
-        let quoted = content.len() != body.len();
+        let quoted = quotes > 0;
         let heading = content.first() == Some(&b'#') && {
             let level = run(content, b'#');
             let heading = content.get(level).is_none_or(|b| matches!(b, b' ' | b'\t'));
@@ -1969,14 +1990,21 @@ pub fn answer_faults(markdown: &str) -> Vec<WorkArtifactField> {
             }
             heading
         };
-        if prose && !content.is_empty() && content.iter().all(|b| *b == b'=') {
+        let previous = prose.as_ref().filter(|p| p.quotes == quotes);
+        let base = previous.map_or(0, |p| p.column);
+        if previous
+            .is_some_and(|p| validation == Validation::New || (!p.item_start && content.len() >= 2))
+            && (base..base + 4).contains(&column)
+            && !content.is_empty()
+            && content.iter().all(|b| *b == b'=')
+        {
             fault(F::AnswerHeading);
         }
         if table_row(content) {
             fault(F::AnswerTable);
         }
         let item = list_item(content);
-        if item && !quoted {
+        if item.is_some() && !quoted {
             while levels.last().is_some_and(|level| *level > indent) {
                 levels.pop();
             }
@@ -1990,7 +2018,27 @@ pub fn answer_faults(markdown: &str) -> Vec<WorkArtifactField> {
             levels.clear();
         }
         inline_faults(content, &mut fault);
-        prose = !heading && !item;
+        prose = if heading || content.is_empty() {
+            None
+        } else if let Some(text) = item {
+            let prefix = &content[..content.len() - text.len()];
+            let width = indent_width(prefix);
+            let marker = prefix
+                .iter()
+                .take_while(|b| !b.is_ascii_whitespace())
+                .count();
+            (column < base + 4 && width <= marker + 4 && !text.is_empty()).then_some(Paragraph {
+                quotes,
+                column: column + width,
+                item_start: true,
+            })
+        } else {
+            (column < base + 4).then_some(Paragraph {
+                quotes,
+                column: base,
+                item_start: false,
+            })
+        };
     }
     if fence.is_some() {
         fault(F::AnswerFence);
@@ -2008,16 +2056,27 @@ fn table_row(content: &[u8]) -> bool {
                 .iter()
                 .all(|b| matches!(b, b'|' | b':' | b'-' | b' ' | b'\t')))
 }
-fn list_item(content: &[u8]) -> bool {
-    let spaced = |at: usize| content.get(at).is_none_or(|b| matches!(b, b' ' | b'\t'));
-    match content.first() {
-        Some(b'-' | b'*' | b'+') => spaced(1),
-        Some(b) if b.is_ascii_digit() => {
+fn indent_width(prefix: &[u8]) -> usize {
+    prefix
+        .iter()
+        .fold(0, |n, b| if *b == b'\t' { n + 4 - n % 4 } else { n + 1 })
+}
+fn list_item(content: &[u8]) -> Option<&[u8]> {
+    let marker = match content.first()? {
+        b'-' | b'*' | b'+' => 1,
+        b if b.is_ascii_digit() => {
             let digits = content.iter().take_while(|b| b.is_ascii_digit()).count();
-            digits <= 9 && matches!(content.get(digits), Some(b'.' | b')')) && spaced(digits + 1)
+            if digits > 9 || !matches!(content.get(digits), Some(b'.' | b')')) {
+                return None;
+            }
+            digits + 1
         }
-        _ => false,
-    }
+        _ => return None,
+    };
+    let rest = &content[marker..];
+    rest.first()
+        .is_none_or(|b| matches!(b, b' ' | b'\t'))
+        .then(|| rest.trim_ascii_start())
 }
 /// Links, images, bare URLs and HTML tags outside code spans on one line.
 fn inline_faults(content: &[u8], fault: &mut impl FnMut(WorkArtifactField)) {
@@ -2709,6 +2768,10 @@ mod tests {
             ("#### Deep", F::AnswerHeading),
             ("> # Quoted title", F::AnswerHeading),
             ("Ownership\n=", F::AnswerHeading),
+            ("> Ownership\n> =", F::AnswerHeading),
+            ("- alpha\n  =", F::AnswerHeading),
+            ("1. alpha\n   =", F::AnswerHeading),
+            ("- alpha\n  beta\n  =", F::AnswerHeading),
             ("Ownership\n===", F::AnswerHeading),
             (
                 "See [the book](https://doc.rust-lang.org/book/).",
@@ -2738,11 +2801,26 @@ mod tests {
             "- one\n  - two\n- three",
             "##No space is text, and #hashtags are prose",
             "Setext two\n---",
+            "a\n> =",
+            "> a\n=",
+            "    a\n    =",
+            "a\n\t=",
+            "    - code\n      =",
+            "-     code\n      =",
+            "- alpha\n=",
+            "1. alpha\n  =",
+            "a\n\n=",
+            "~~~rust\nx\n=\n~~~",
             "a | b is a pipe in prose",
             "~~~python\nprint('<b>')\n~~~",
             "Escaped \\[not](a link) and \\<b>",
         ] {
             assert_eq!(answer(fine).validate(0), Ok(()), "{fine}");
+        }
+        for invalid in ["# Ownership", "Ownership\n==", "https://x.test/", "<b>"] {
+            assert!(answer(invalid)
+                .validate_with(0, Validation::Stored)
+                .is_err());
         }
         assert!(answer("Read https://x.test/").claims_observed_links());
         assert!(!answer("`https://x.test/` in code").claims_observed_links());
