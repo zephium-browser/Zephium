@@ -254,8 +254,6 @@ impl ShortcutRegistry {
 }
 
 impl SearchShortcut {
-    /// General search engines still search the whole web. A site shortcut
-    /// includes the bare host and its subdomains even when Home uses www.
     pub fn local_site(&self) -> Option<&str> {
         if SearchEngine::from_id(&self.id).is_some()
             || matches!(self.id.as_str(), "kagi" | "startpage")
@@ -280,7 +278,6 @@ impl SearchShortcut {
     }
 }
 
-/// A shortcut's domain must match whole labels of the address's host.
 pub fn on_shortcut_site(url: &Url, domain: &str) -> bool {
     url.host_str().is_some_and(|host| {
         host == domain

@@ -802,8 +802,6 @@ pub(crate) fn read_suggestions(
     query: &str,
     sources: Sources,
 ) -> (Vec<HistoryHit>, Vec<BookmarkHit>) {
-    // Narrow the store query before the candidate limits. A domain can
-    // match a title or a path too, so the shell still checks the URL host.
     let scoped = sources.site.map(|domain| format!("{domain} {query}"));
     let query = scoped.as_deref().unwrap_or(query);
     let hits = if sources.history {
