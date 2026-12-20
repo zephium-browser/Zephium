@@ -217,7 +217,15 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 // Do not preview a web draft that the second reading can
                 // contradict. Local prose streams only up to the first
                 // formatting boundary, so no partial link can appear.
-                if self.pages() == 0
+                let local = self.state.request.beside
+                    && self
+                        .state
+                        .sources
+                        .iter()
+                        .skip(self.state.earlier.sources)
+                        .filter(|s| s.page.is_some())
+                        .all(|s| self.state.chosen().any(|c| c.card == s.card));
+                if (local || self.pages() == 0)
                     && let Some(prefix) = speech::preview(&text)
                 {
                     self.events.push(Event::Text(prefix.to_owned()));

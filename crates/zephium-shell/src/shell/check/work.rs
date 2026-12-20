@@ -66,7 +66,7 @@ impl<H: Capture> Check<'_, H> {
     fn flow(&mut self, intent: FlowIntent) -> Result<()> {
         self.update(|s, _, cx| s.flow_intent(intent, cx))
     }
-    fn run_button(&mut self, make: impl FnOnce(u64) -> RunIntent) -> Result<()> {
+    pub(super) fn run_button(&mut self, make: impl FnOnce(u64) -> RunIntent) -> Result<()> {
         self.update(|s, w, cx| {
             let id = s.running.as_ref().context("missing run")?.view.id;
             s.run_intent(make(id), w, cx);

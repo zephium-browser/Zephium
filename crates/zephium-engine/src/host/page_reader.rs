@@ -467,10 +467,11 @@ impl EngineHost {
             epoch,
             recipe,
             Box::new(move |answer| {
-                done(matches!(
-                    answer.as_deref().and_then(mark_outcome),
-                    Some(MarkOutcome::Marked | MarkOutcome::Scrolled)
-                ));
+                done(match answer.as_deref().and_then(mark_outcome) {
+                    Some(MarkOutcome::Marked) => true,
+                    Some(MarkOutcome::Scrolled) => scroll,
+                    _ => false,
+                });
             }),
         );
     }

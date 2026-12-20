@@ -168,7 +168,7 @@ async fn camera_replays_keep_publishing_after_a_page_action() {
 
 #[tokio::test]
 async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
-    let (dir, _temp) = ProfileDirectory::throwaway().unwrap();
+    let (dir, temp) = ProfileDirectory::throwaway().unwrap();
     let profile = Profile::prepare(dir).await.unwrap();
     let (link, writer) = Window::connect(&profile).await.unwrap();
     let mut scope = link.current().canvas.scope;
@@ -184,29 +184,54 @@ async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
     let script = Scripted(Arc::new(Script(AtomicUsize::new(0), Replay::Talk)));
     let lead = model(script.0.clone());
     let mut page = None;
-    for question in ["Open the A7C II body", "What resolution does it have?"] {
+    let mut previous = None;
+    let mut saved = Vec::new();
+    for question in [
+        "Open the A7C II body",
+        "What resolution does it have?",
+        "And how much does it cost?",
+    ] {
         let request = Request {
             words: question.into(),
             beside: page.is_some(),
-            selected: page.clone().into_iter().collect(),
+            selected: page.clone().into_iter().chain(previous.take()).collect(),
             workspace: false,
             workflows: vec![],
         };
         let mut run = service.start(scope, request).await.unwrap();
+        let mut streamed = false;
         tokio::time::timeout(Duration::from_secs(10), async {
             while run.status_now() != p::TaskState::Done {
-                run.advance(&lead).await.unwrap();
+                for event in run.advance(&lead).await.unwrap() {
+                    if let Event::Text(text) = event {
+                        streamed |= !text.is_empty() && run.status_now() == p::TaskState::Running;
+                    }
+                }
             }
         })
         .await
         .unwrap();
+        if question == "What resolution does it have?" {
+            assert!(streamed);
+        }
         let answer = run.answer_card().unwrap().0;
         let doc = service.document(scope, answer).await.unwrap();
         let canvas = product.snapshot(scope).await.unwrap().canvas.unwrap();
-        let source = &doc.sources[0];
+        saved.push((answer, question));
+        let source = doc
+            .sources
+            .iter()
+            .find(|source| source.page.is_some())
+            .unwrap();
         assert!(source.text.contains("33 MP"));
         if let Some(Selection { card, .. }) = page {
             assert_eq!(source.card, card);
+            let earlier = canvas.cards.iter().find(|c| c.id == answer).unwrap();
+            previous = Some(Selection {
+                card: answer,
+                changed: earlier.changed,
+                quote: None,
+            });
             assert!(canvas
                 .cards
                 .iter()
@@ -220,9 +245,58 @@ async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
             quote: None,
         });
     }
-    assert_eq!(script.calls(), 5);
+    let mut pending = service
+        .start(
+            scope,
+            Request {
+                words: "What is included?".into(),
+                beside: true,
+                selected: page.into_iter().chain(previous).collect(),
+                workspace: false,
+                workflows: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while pending.status_now() == p::TaskState::Running {
+            for event in pending.advance(&lead).await.unwrap() {
+                if matches!(event, Event::Text(text) if !text.is_empty()) {
+                    pending.control().pause().unwrap();
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(pending.status_now(), p::TaskState::Waiting);
+    let stopped = pending.key();
+    drop(pending);
+    assert_eq!(script.calls(), 8);
     assert_eq!(host.1.load(Ordering::SeqCst), 0);
+    drop(service);
+    drop(product);
+    drop(host);
     drop(link);
     assert!(writer.finish().await);
     assert!(profile.close().await);
+    let reopened = Profile::prepare(ProfileDirectory::temporary(&temp).unwrap())
+        .await
+        .unwrap();
+    let service = reopened
+        .product()
+        .runs(Arc::new(Cameras(reopened.product(), AtomicUsize::new(0))));
+    assert!(service
+        .history(stopped)
+        .await
+        .unwrap()
+        .contains(&Activity::Paused));
+    for (answer, question) in saved {
+        assert_eq!(
+            service.document(scope, answer).await.unwrap().request(),
+            question
+        );
+    }
+    drop(service);
+    assert!(reopened.close().await);
 }

@@ -1282,6 +1282,7 @@ impl Shell {
                 self.board.borrow_mut().open = Some(id);
                 self.top.set(1., self.reduce());
                 if self.open_page_id() == Some(id)
+                    && self.front.talk.is_none()
                     && !self.field.open
                     && !self.asking.iter().any(|a| a.card == id)
                 {
@@ -1447,6 +1448,7 @@ impl Shell {
             matches!(self.place, Place::Open(_))
                 && self.screen.card().is_none_or(|shown| shown == *id)
                 && !self.side.focus.is_focused(w)
+                && self.front.talk.is_none()
                 && !self.page_state(*id).is_some_and(|p| p.gone || p.failed)
                 && !self.asking.iter().any(|a| a.card == *id)
                 && !self.field.open

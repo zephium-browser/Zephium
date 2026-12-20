@@ -46,12 +46,31 @@ impl WorkModelClient for Script {
                 (true, n) if n >= 6 => n - 2,
                 _ => i,
             };
+            if self.1 == Replay::Talk && matches!(turn, 3 | 7) {
+                events(WorkModelEvent::Text("The body has".into()));
+                if turn == 7 {
+                    return std::future::pending().await;
+                }
+                tokio::time::sleep(Duration::from_millis(600)).await;
+            }
             let (name, arguments) = match turn {
+                5 if self.1 == Replay::Talk => {
+                    let Some(WorkModelMessage::User(parts)) = request.messages.first() else {
+                        return Err(WorkModelError::Protocol);
+                    };
+                    if !parts.iter().any(|p| matches!(p, WorkModelPart::Text(t) if t.contains("earlier_answer") && t.contains("33 MP"))) {
+                        return Err(WorkModelError::BadRequest);
+                    }
+                    publish(
+                        1,
+                        json!({"kind":"text","sources":[2],"text":"The body costs 2199 USD."}),
+                    )
+                }
                 1 | 3 if self.1 == Replay::Talk => publish(
                     1,
                     json!({"kind":"text","sources":[1],"text":"The body has a resolution of 33 MP."}),
                 ),
-                2 | 4 if self.1 == Replay::Talk => ("finish", json!({})),
+                2 | 4 | 6 if self.1 == Replay::Talk => ("finish", json!({})),
                 9 => ("use", json!({"source":2,"index":0})),
                 0 => (
                     "web_fetch",

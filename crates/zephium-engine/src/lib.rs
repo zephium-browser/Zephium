@@ -2270,7 +2270,7 @@ impl WebviewEngine {
     }
 
     /// Marks `quote` in the current document, optionally scrolling to it, without
-    /// the find bar. `done` says whether the quote was found.
+    /// the find bar. `done` reports a visible mark or the requested scroll fallback.
     #[cfg(feature = "agentic-browser")]
     pub fn page_highlight(
         &self,

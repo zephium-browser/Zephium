@@ -133,7 +133,7 @@ impl Shell {
     fn take_tools(&mut self, tools: Arc<Tools>, cx: &mut Context<Self>) {
         let old = std::mem::replace(&mut self.front.tools, tools);
         if self.front.talk.is_some()
-            && (old.epoch != self.front.tools.epoch || old.presented != self.front.tools.presented)
+            && (old.epoch != self.front.tools.epoch || self.front.tools.needs_about())
         {
             self.refresh_talk(cx);
         }

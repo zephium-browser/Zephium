@@ -117,7 +117,12 @@ class Site(http.server.BaseHTTPRequestHandler):
             body = ("A7C II | price: 2199 USD | resolution: 33 MP" if self.path == "/a7c-ii"
                     else "A7 III | price: 1499 USD | resolution: 24 MP")
             name = body.split(" |")[0]
-            data = (f'<title>{name} body</title><main><p>product: {body} | body only</p><label>'
+            # Live captures verify the same green as Field notes. Leave enough
+            # room to move away from the cited passage before clicking it.
+            style = ""
+            if os.getenv("ZEPHIUM_CHECK_ONLY") == "talk":
+                style = ' style="background:#174c42;color:white;padding:48px;min-height:250vh;font:20px system-ui"'
+            data = (f'<title>{name} body</title><main{style}><p>product: {body} | body only</p><label>'
                     '<input type="checkbox" aria-label="Compare body">Compare body</label></main>').encode()
         elif self.path == "/results":
             data = b"""<!doctype html><title>Lume</title><main>
@@ -237,7 +242,13 @@ def report(out, log, status, samples, windows):
     agent = ("live agent", "live adjustment") if os.getenv("ZEPHIUM_MODEL_ORIGIN") else ("not set up",)
     passwords = ("saved passwords", "private sign in") if os.name != "nt" else ()
     talk = os.getenv("ZEPHIUM_CHECK_ONLY") == "talk"
-    required_steps = ("clean quit", "journey complete", "page answer", "page thread restored") if talk else (*passwords, "clean quit", "journey complete", "Today", *agent, "agent refused",
+    required_steps = (
+        "clean quit", "journey complete", "camera ready", "open page", "margin opened", "local questions",
+        "composer retained focus", "answer streaming",
+        "page answer", "passage lit", "passage clicked", "passage scrolled", "follow up",
+        "answer pending", "answer stopped", "navigation accepted",
+        "page changed", "margin closed", "page thread restored", "note kept",
+    ) if talk else (*passwords, "clean quit", "journey complete", "Today", *agent, "agent refused",
                      "agent allowed", "agent paused", "agent replay", "budget changed", "opening rewritten",
                      "recording", "grab preview", "workflow review", "workflow saved", "workflow run",
                      "download refused", "tasks", "knowledge corrected", "knowledge forgotten", "search map",

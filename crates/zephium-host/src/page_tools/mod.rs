@@ -14,7 +14,10 @@ use zephium_core::{
     zoom,
 };
 pub use zephium_engine::page_reader::{PagePassage, PageRole};
-use zephium_engine::WebviewEngine;
+use zephium_engine::{
+    page_reader::{self, PageReadFailure},
+    WebviewEngine,
+};
 use zephium_store::SqliteStore;
 
 pub enum PageAsk {
@@ -61,15 +64,79 @@ pub struct PageState {
     pub epoch: u64,
     pub presented: bool,
     pub about: Option<About>,
+    pub passage: Option<PassageResult>,
     about_id: Option<u64>,
     passage_id: Option<u64>,
     pending: Option<u64>,
     zoom_request: Option<(ZoomRequestId, bool)>,
 }
+impl PageState {
+    pub fn needs_about(&self) -> bool {
+        self.presented && self.about.is_none() && self.about_id.is_none()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PassageResult {
+    Previewed,
+    Scrolled,
+    Missing,
+}
+
 #[derive(Clone, Default)]
 pub struct About {
+    pub failure: Option<PageReadFailure>,
     pub marked: Option<Arc<str>>,
     pub questions: &'static [&'static str],
+}
+
+// A presentation acknowledgement can precede the reader's document handshake.
+// Wait off the UI thread, bounded by the owner and cancelled on hide or navigation.
+async fn read_about(
+    engine: Weak<WebviewEngine>,
+    id: ItemId,
+    epoch: u64,
+    url: &str,
+) -> std::result::Result<About, PageReadFailure> {
+    use tokio::{
+        sync::oneshot,
+        time::{sleep, Duration},
+    };
+    use PageReadFailure::*;
+    let mut delay = Duration::from_millis(32);
+    let mut empty = 0;
+    loop {
+        if page_reader::committed_epoch(id).is_some_and(|e| e != epoch) {
+            return Err(PageChanged);
+        }
+        if page_reader::readable(id) {
+            let engine = engine.upgrade().ok_or(Unavailable)?;
+            let (send, read) = oneshot::channel();
+            engine.page_read(id, epoch, move |v| {
+                let _ = send.send(v);
+            });
+            match read.await.map_err(|_| Unavailable)? {
+                Ok(r) if r.epoch != epoch => return Err(PageChanged),
+                Ok(r) if r.passages.is_empty() && empty < 3 => empty += 1,
+                Ok(r) => {
+                    let (send, selection) = oneshot::channel();
+                    engine.page_selection(id, epoch, move |v| {
+                        let _ = send.send(v);
+                    });
+                    let marked = tokio::time::timeout(Duration::from_secs(1), selection)
+                        .await
+                        .ok()
+                        .and_then(|v| v.ok())
+                        .flatten();
+                    return Ok(about(url, &r.passages, marked));
+                }
+                Err(NotReady) => (),
+                Err(failure) => return Err(failure),
+            }
+        }
+        sleep(delay).await;
+        delay = (delay * 2).min(Duration::from_millis(400));
+    }
 }
 
 fn about(url: &str, parts: &[PagePassage], marked: Option<String>) -> About {
@@ -124,7 +191,11 @@ fn about(url: &str, parts: &[PagePassage], marked: Option<String>) -> About {
             "What’s left unanswered?",
         ]
     };
-    About { marked, questions }
+    About {
+        marked,
+        questions,
+        failure: None,
+    }
 }
 
 #[derive(Clone)]
@@ -263,10 +334,25 @@ impl Tools {
             }
         });
     }
-    pub(crate) fn presented(&self, epoch: u64) {
-        if self.epoch == epoch && !self.tx.borrow().presented {
-            update(&self.tx, |state| state.presented = true);
+    // Being painted isn't sufficient. Page tools can only run while the
+    // window is active and this exact document is on screen.
+    pub(crate) fn presented(&mut self, shown: bool) {
+        let presented = shown && self.epoch != 0;
+        if self.tx.borrow().presented == presented {
+            return;
         }
+        if !presented && let Some(task) = self.about.take() {
+            task.abort();
+        }
+        update(&self.tx, |state| {
+            state.presented = presented;
+            state.about_id = None;
+            state.passage_id = None;
+            state.passage = None;
+            if !presented {
+                state.about = None;
+            }
+        });
     }
 
     pub(crate) fn document(&mut self, engine: &Arc<WebviewEngine>, epoch: u64, url: &str) {
@@ -343,7 +429,7 @@ impl Tools {
             }
         }));
     }
-    pub(crate) fn ask(&mut self, engine: &WebviewEngine, ask: PageAsk) -> Result<()> {
+    pub(crate) fn ask(&mut self, engine: &Arc<WebviewEngine>, ask: PageAsk) -> Result<()> {
         if self.epoch == 0 {
             return Err(STALE);
         }
@@ -357,6 +443,7 @@ impl Tools {
                     update(&self.tx, |s| {
                         s.about_id = None;
                         s.passage_id = None;
+                        s.passage = None;
                         s.about = None;
                     });
                     return Ok(());
@@ -368,39 +455,31 @@ impl Tools {
                     s.about_id = Some(token);
                     s.about = None;
                 });
-                let (send, selection) = tokio::sync::oneshot::channel();
-                engine.page_selection(id, epoch, move |v| {
-                    let _ = send.send(v);
-                });
-                let (send, read) = tokio::sync::oneshot::channel();
-                engine.page_read(id, epoch, move |v| {
-                    let _ = send.send(v);
-                });
+                let engine = Arc::downgrade(engine);
                 let url = self.url.clone();
                 self.about = Some(tokio::spawn(async move {
-                    let result = tokio::time::timeout(std::time::Duration::from_secs(8), async {
-                        (selection.await, read.await)
-                    })
+                    let result = tokio::time::timeout(
+                        std::time::Duration::from_secs(8),
+                        read_about(engine, id, epoch, &url),
+                    )
                     .await;
-                    let info = match result {
-                        Ok((marked, read)) => {
-                            let read = read.ok().and_then(|r| r.ok()).filter(|r| r.epoch == epoch);
-                            about(
-                                &url,
-                                read.as_ref().map_or(&[], |r| r.passages.as_slice()),
-                                marked.ok().flatten(),
-                            )
-                        }
-                        Err(_) => About::default(),
-                    };
-                    if tx.borrow().about_id == Some(token) {
-                        update(&tx, |s| {
-                            if s.about_id == Some(token) {
-                                s.about = Some(info);
-                                s.about_id = None;
-                            }
+                    let info = result
+                        .unwrap_or(Err(PageReadFailure::NotReady))
+                        .unwrap_or_else(|failure| About {
+                            failure: Some(failure),
+                            ..About::default()
                         });
-                    }
+                    tx.send_if_modified(|state| {
+                        if state.about_id != Some(token) || state.epoch != epoch || !state.presented
+                        {
+                            return false;
+                        }
+                        let state = Arc::make_mut(state);
+                        state.revision += 1;
+                        state.about = Some(info);
+                        state.about_id = None;
+                        true
+                    });
                 }));
             }
             PageAsk::Passage {
@@ -415,16 +494,29 @@ impl Tools {
                 let token = serial();
                 update(&tx, |s| {
                     s.passage_id = Some(token);
+                    s.passage = None;
                     s.error = None;
                 });
                 engine.page_highlight(id, epoch, quote, scroll, move |found| {
-                    if !found && tx.borrow().passage_id == Some(token) {
-                        update(&tx, |s| {
-                            if s.passage_id == Some(token) {
-                                s.error = Some("This passage is no longer on the page.");
+                    tx.send_if_modified(|state| {
+                        if state.passage_id != Some(token) || state.epoch != epoch {
+                            return false;
+                        }
+                        let state = Arc::make_mut(state);
+                        state.revision += 1;
+                        state.passage_id = None;
+                        state.passage = Some(if !found {
+                            if scroll {
+                                state.error = Some("This passage is no longer on the page.");
                             }
+                            PassageResult::Missing
+                        } else if scroll {
+                            PassageResult::Scrolled
+                        } else {
+                            PassageResult::Previewed
                         });
-                    }
+                        true
+                    });
                 });
             }
             PageAsk::Find { query, forward } if !query.is_empty() && query.len() <= 1024 => {
@@ -526,6 +618,15 @@ impl Tools {
     pub(crate) fn observe(&mut self, event: &EngineEvent) {
         use EngineEvent::*;
         match event {
+            // A slow document can finish after the initial bounded read.
+            LoadingChanged { loading: false, .. }
+                if self.tx.borrow().about.as_ref().is_some_and(|a| {
+                    a.questions.is_empty()
+                        && matches!(a.failure, None | Some(PageReadFailure::NotReady))
+                }) =>
+            {
+                update(&self.tx, |state| state.about = None);
+            }
             DocumentRead { read, result, .. } if self.tx.borrow().pending == Some(read.0) => {
                 let reading = result
                     .as_ref()

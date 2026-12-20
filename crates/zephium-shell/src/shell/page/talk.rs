@@ -26,12 +26,18 @@ pub(in crate::shell) struct Talk {
     _subscription: gpui::Subscription,
     scroll: ScrollHandle,
     epoch: u64,
-    changed: bool,
+    pub(in crate::shell) changed: bool,
     last: String,
     mentions: Vec<(CardId, String)>,
     pub(super) compare: Option<CardId>,
     shown: usize,
     requested: Vec<m::ResourceId>,
+    #[cfg(debug_assertions)]
+    sample: Option<(answer::AnswerView, String)>,
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) citation: crate::shell::check::Target,
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) keep: crate::shell::check::Target,
 }
 
 impl Shell {
@@ -108,9 +114,33 @@ impl Shell {
             compare: None,
             shown: 4,
             requested: vec![],
+            #[cfg(debug_assertions)]
+            sample: None,
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            citation: Default::default(),
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            keep: Default::default(),
         });
         self.refresh_talk(cx);
         cx.notify();
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn pretend_talk(
+        &mut self,
+        about: zephium_host::page_tools::About,
+        sample: Option<(answer::AnswerView, String)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_talk(w, cx);
+        if let Some(talk) = &mut self.front.talk {
+            talk.sample = sample;
+            let tools = Arc::make_mut(&mut self.front.tools);
+            tools.about = Some(about);
+            tools.presented = true;
+            tools.epoch = 1;
+        }
     }
 
     fn turns(&self, page: CardId) -> Vec<runs::Key> {
@@ -143,16 +173,19 @@ impl Shell {
             return;
         };
         let epoch = self.front.tools.epoch;
-        let Some(talk) = self.front.talk.as_mut() else {
+        let Some(talk) = &self.front.talk else {
             return;
         };
         let shown = talk.shown;
-        if self.front.tools.presented && epoch != 0 && epoch != talk.epoch {
-            talk.changed |= talk.epoch != 0;
+        if self.front.tools.presented
+            && epoch != 0
+            && (epoch != talk.epoch || self.front.tools.needs_about())
+            && !self.store.link.private
+            && self.ask_page(PageAsk::About, cx)
+            && let Some(talk) = &mut self.front.talk
+        {
+            talk.changed |= talk.epoch != 0 && talk.epoch != epoch;
             talk.epoch = epoch;
-            if !self.store.link.private {
-                self.ask_page(PageAsk::About, cx);
-            }
         }
         for key in self.turns(id).into_iter().take(shown) {
             if self.store.state.runs.entries.contains_key(&key.run) {
@@ -373,125 +406,19 @@ impl Shell {
         wide: Pixels,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let look = cx.look();
         let mut body = div().flex().flex_col().gap(space::s12()).flex_none();
-        let doc = row.document.as_ref();
-        let source = doc
-            .and_then(|d| d.sources.iter().find(|s| s.card == page))
-            .and_then(|s| s.page.as_ref());
-        if let Some((_, title)) = source {
-            body = body.child(
-                div()
-                    .step(text::small())
-                    .text_color(look.ink.tertiary)
-                    .truncate()
-                    .child(title.clone()),
-            );
-        }
-        body = body.child(div().step(text::title()).child(row.words.clone()));
-        if let (Some(card), Some(doc)) = (row.answer, doc) {
+        if let (Some(card), Some(doc)) = (row.answer, &row.document) {
             let view = self.answer_view(card, doc);
-            let parts = self
-                .answer_layer
-                .update(cx, |layer, cx| layer.margin(&view, wide.into(), cx));
-            for (index, (part, cites)) in parts.into_iter().enumerate() {
-                body = body.child(part);
-                let mut seen = Vec::new();
-                for n in cites {
-                    if seen.contains(&n) {
-                        continue;
-                    }
-                    seen.push(n);
-                    let Some(s) = doc.sources.get(usize::from(n).wrapping_sub(1)) else {
-                        continue;
-                    };
-                    let Some((url, title)) = &s.page else {
-                        continue;
-                    };
-                    // A marked selection can be longer than the reader's highlight limit.
-                    let quote = s.text[..s.text.floor_char_boundary(2048)].to_owned();
-                    let epoch = self.front.tools.epoch;
-                    let card = s.card;
-                    let label = if card == page {
-                        format!("[{n}] {}", answer::short(&quote, 55))
-                    } else {
-                        format!("[{n}] {title}")
-                    };
-                    let target = url.clone();
-                    let hover = quote.clone();
-                    let current = self.page_address(page).is_some_and(|address| {
-                        address.split(['?', '#']).next() == Some(url.as_str())
-                    });
-                    let click = self.on_shell(cx, move |s, w, cx| {
-                        if page == card {
-                            if !current {
-                                return s.notice("This passage belongs to the previous page.", cx);
-                            }
-                            s.ask_page(
-                                PageAsk::Passage {
-                                    quote: quote.clone(),
-                                    scroll: true,
-                                    epoch,
-                                },
-                                cx,
-                            );
-                        } else if s.card(card).is_some() {
-                            s.open_card(card, w, cx)
-                        } else {
-                            s.open_page(target.clone(), m::Origin::Field);
-                        }
-                    });
-                    body = body.child(
-                        div()
-                            .id(("talk-source", index * 64 + n as usize))
-                            .on_hover(cx.listener(move |s, over: &bool, _, cx| {
-                                if *over && current && card == page {
-                                    s.ask_page(
-                                        PageAsk::Passage {
-                                            quote: hover.clone(),
-                                            scroll: false,
-                                            epoch,
-                                        },
-                                        cx,
-                                    );
-                                }
-                            }))
-                            .child(ListRow::new("source", label).on_press(click)),
-                    );
-                }
-            }
-            if !row.live && !view.blocks.is_empty() {
-                let mut words = view.kept();
-                if let Some((url, title)) = source {
-                    words.push_str(&format!("\n\n{title}\n{url}"));
-                }
-                let copy = words.clone();
-                let title = view.asked.to_string();
-                body = body.child(
-                    div()
-                        .flex()
-                        .gap(space::s4())
-                        .child(
-                            Button::icon("talk-copy", Sign::Copy, "Copy answer with source")
-                                .on_press(self.on_shell(cx, move |s, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                                    s.notice("Answer copied", cx)
-                                })),
-                        )
-                        .child(
-                            Button::icon("talk-note", Sign::Note, "Keep as a note with source")
-                                .on_press(
-                                    self.on_shell(cx, move |s, _, _| s.new_note(words.clone())),
-                                ),
-                        )
-                        .child(
-                            Button::icon("talk-task", Sign::Task, "Make a task from this answer")
-                                .on_press(self.on_shell(cx, move |_, _, cx| {
-                                    cx.emit(AnswerIntent::Task(card, title.clone()))
-                                })),
-                        ),
-                );
-            }
+            body = body.child(self.talk_answer(
+                page,
+                &view,
+                |index| doc.sources.get(index).map(|s| s.text.as_str()),
+                row.live,
+                wide,
+                cx,
+            ));
+        } else {
+            body = body.child(div().step(text::title()).child(row.words.clone()));
         }
         if row.live && !row.streaming.is_empty() {
             body = body.child(div().step(text::reading()).child(row.streaming.to_string()));
@@ -501,6 +428,147 @@ impl Shell {
                 div()
                     .step(text::small())
                     .child("Couldn’t finish this answer. Press ↑ to edit and try again."),
+            );
+        }
+        body.into_any_element()
+    }
+
+    fn talk_answer<'a>(
+        &self,
+        page: CardId,
+        view: &answer::AnswerView,
+        passage: impl Fn(usize) -> Option<&'a str>,
+        live: bool,
+        wide: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let look = cx.look();
+        let card = view.card;
+        let mut body = div().flex().flex_col().gap(space::s12()).flex_none();
+        let source = view.sources.iter().find(|s| s.card == Some(page));
+        if let Some(s) = source {
+            body = body.child(
+                div()
+                    .step(text::small())
+                    .text_color(look.ink.tertiary)
+                    .truncate()
+                    .child(s.title.clone()),
+            );
+        }
+        body = body.child(div().step(text::title()).child(view.asked.clone()));
+        let parts = self
+            .answer_layer
+            .update(cx, |layer, cx| layer.margin(view, wide.into(), cx));
+        for (index, (part, cites)) in parts.into_iter().enumerate() {
+            body = body.child(part);
+            let mut seen = Vec::new();
+            for n in cites {
+                if seen.contains(&n) {
+                    continue;
+                }
+                seen.push(n);
+                let at = usize::from(n).wrapping_sub(1);
+                let Some(s) = view.sources.get(at) else {
+                    continue;
+                };
+                let (Some(url), Some(words)) = (&s.url, passage(at)) else {
+                    continue;
+                };
+                let title = &s.title;
+                let quote = words[..words.floor_char_boundary(2048)].to_owned();
+                let epoch = self.front.tools.epoch;
+                let card = s.card;
+                let label = if card == Some(page) {
+                    format!("[{n}] {}", answer::short(&quote, 55))
+                } else {
+                    format!("[{n}] {title}")
+                };
+                let target = url.to_string();
+                let hover = quote.clone();
+                let current = self
+                    .page_address(page)
+                    .is_some_and(|address| address.split(['?', '#']).next() == Some(url.as_ref()));
+                let click = self.on_shell(cx, move |s, w, cx| {
+                    if Some(page) == card {
+                        if !current {
+                            return s.notice("This passage belongs to the previous page.", cx);
+                        }
+                        s.ask_page(
+                            PageAsk::Passage {
+                                quote: quote.clone(),
+                                scroll: true,
+                                epoch,
+                            },
+                            cx,
+                        );
+                    } else if let Some(card) = card.filter(|id| s.card(*id).is_some()) {
+                        s.open_card(card, w, cx)
+                    } else {
+                        s.open_page(target.clone(), m::Origin::Field);
+                    }
+                });
+                let row = div()
+                    .id(("talk-source", index * 64 + n as usize))
+                    .on_hover(cx.listener(move |s, over: &bool, _, cx| {
+                        if *over && current && card == Some(page) {
+                            s.ask_page(
+                                PageAsk::Passage {
+                                    quote: hover.clone(),
+                                    scroll: false,
+                                    epoch,
+                                },
+                                cx,
+                            );
+                        }
+                    }))
+                    .child(ListRow::new("source", label).on_press(click));
+                #[cfg(all(debug_assertions, feature = "check-app"))]
+                if let Some(t) = &self.front.talk
+                    && index == 0
+                    && seen.len() == 1
+                {
+                    body = body.child(crate::shell::check::locate(row, t.citation.clone()));
+                    continue;
+                }
+                body = body.child(row);
+            }
+        }
+        if !live && !view.blocks.is_empty() {
+            let mut words = view.kept();
+            if let Some(source) = source
+                && let Some(url) = &source.url
+            {
+                words.push_str(&format!("\n\n{}\n{url}", source.title));
+            }
+            let copy = words.clone();
+            let keep = Button::icon("talk-note", Sign::Note, "Keep as a note with source")
+                .on_press(self.on_shell(cx, move |s, _, _| s.new_note(words.clone())));
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            let keep = if let Some(t) = &self.front.talk {
+                crate::shell::check::locate(keep, t.keep.clone()).into_any_element()
+            } else {
+                keep.into_any_element()
+            };
+            let title = view.asked.to_string();
+            body = body.child(
+                div()
+                    .flex()
+                    .gap(space::s4())
+                    .child(
+                        Button::icon("talk-copy", Sign::Copy, "Copy answer with source").on_press(
+                            self.on_shell(cx, move |s, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                                s.notice("Answer copied", cx)
+                            }),
+                        ),
+                    )
+                    .child(keep)
+                    .child(
+                        Button::icon("talk-task", Sign::Task, "Make a task from this answer")
+                            .on_press(self.on_shell(cx, move |_, _, cx| {
+                                cx.emit(AnswerIntent::Task(card, title.clone()))
+                            })),
+                    ),
             );
         }
         body.into_any_element()
@@ -552,6 +620,9 @@ impl Shell {
             );
         let mut body = div().flex().flex_col().gap(space::s16()).py(space::s16());
         let turns = self.turns(page);
+        let empty = turns.is_empty();
+        #[cfg(debug_assertions)]
+        let empty = empty && t.sample.is_none();
         let tools = &self.front.tools;
         let stopped = self.page_state(page).is_some_and(|p| p.failed || p.gone);
         let can_ask = !self.store.link.private
@@ -563,6 +634,8 @@ impl Shell {
             Some("This app has no workspace card. Open the page in a workspace to ask about it.")
         } else if stopped {
             Some("This page stopped. Copy its link or reload it to ask a question.")
+        } else if tools.about.as_ref().is_some_and(|a| a.failure.is_some()) {
+            Some("Couldn’t read this page. You can paste a passage below.")
         } else if tools.about.as_ref().is_some_and(|a| a.questions.is_empty()) {
             Some(
                 if self
@@ -574,7 +647,7 @@ impl Shell {
                     "No readable text here. Paste a passage to ask about it."
                 },
             )
-        } else if tools.epoch == 0 && self.page_state(page).is_none_or(|p| !p.loading) {
+        } else if tools.epoch == 0 && self.page_state(page).is_some_and(|p| !p.loading) {
             Some("This page isn’t ready to read. You can still copy its link.")
         } else if tools.about.is_none() {
             Some("Reading the page…")
@@ -583,6 +656,10 @@ impl Shell {
         };
         let pad = space::s16();
         let wide = width - pad * 2.;
+        #[cfg(debug_assertions)]
+        if let Some((view, quote)) = &t.sample {
+            body = body.child(self.talk_answer(page, view, |_| Some(quote), false, wide, cx));
+        }
         if turns.len() > t.shown {
             body = body.child(
                 Button::new("earlier-talk", "Earlier questions")
@@ -636,7 +713,7 @@ impl Shell {
                         .child(answer::short(marked, 320)),
                 );
             }
-            if turns.is_empty() && !self.talking_here() && t.input.read(cx).value().is_empty() {
+            if empty && !self.talking_here() && t.input.read(cx).value().is_empty() {
                 for (i, &question) in about.questions.iter().enumerate() {
                     body = body.child(ListRow::new(("ask-page", i), question).on_press(
                         self.on_shell(cx, move |s, w, cx| {
