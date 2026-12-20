@@ -92,7 +92,6 @@ export class DownloadSession {
     if (!this.requestError && this.updateError) return this.reconcileHistory();
     if (this.loading) return;
     if (this.retryMore && !this.canLoadMore) {
-      // A live update filled the last slot. Keep the cursor for when space opens up.
       this.retryMore = false;
       this.requestError = null;
       return;
@@ -193,8 +192,6 @@ export class DownloadSession {
     }
   }
 
-  // Native gives these reads 15 seconds. Bound a lost transport reply too,
-  // without timing out the interactive folder picker or replaying a write.
   private async read(call: Extract<DownloadCall, { kind: "list" | "preferences" }>) {
     const reply = await observe(
       commands.downloadCall(this.profile, call),
