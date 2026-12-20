@@ -861,8 +861,6 @@ export class NoteSession {
     return result.kind === "page" ? result.items.filter((item) => item.id !== this.note?.id) : [];
   }
 
-  /** A null entry is a confirmed miss. Without a reply the target stays
-   *  unknown, so following it must not create another file. */
   async resolveTargets(targets: string[]): Promise<Record<string, NoteSummary | null | undefined>> {
     const epoch = this.#epoch;
     const revision = this.linksRevision;
