@@ -87,7 +87,27 @@ impl Shell {
                 about: about.join(" · ").into(),
             }
         };
-        self.needs().into_iter().map(short).collect()
+        self.findings()
+            .into_iter()
+            .take(3)
+            .map(|(r, f)| DayNeed {
+                key: format!("watch-{}", f.id).into(),
+                sign: Sign::Show,
+                tone: Tone::Plain,
+                asks: crate::shell::answer::short(
+                    &format!("{} → {}", f.before.as_deref().unwrap_or("New"), f.after),
+                    96,
+                )
+                .into(),
+                about: r
+                    .plan
+                    .as_ref()
+                    .map(|p| p.options.words.clone())
+                    .unwrap_or_default()
+                    .into(),
+            })
+            .chain(self.needs().into_iter().map(short))
+            .collect()
     }
 
     /// Goes to where this is answered: the work or the page itself, else the
@@ -370,7 +390,8 @@ impl Shell {
             .w(wide)
             .mx_auto()
             .pb(space::s32());
-        if needs.is_empty() {
+        list = list.children(self.watch_list(wide, cx));
+        if needs.is_empty() && self.connected.watch.rows.is_empty() {
             let about = match running {
                 0 => "When a page, an agent or a download waits for your answer, you can give \
                       it here without looking for it."

@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+watch-check = []
+
 [dependencies]
 zephium-core.workspace = true
 zephium-control.workspace = true

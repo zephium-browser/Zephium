@@ -331,3 +331,141 @@ async fn an_existing_accepted_check_gets_a_deadline_and_waits_for_review() {
     assert_eq!(evidence[0].display.as_deref(), Some("Available"));
     p.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn finding_and_seen_state_follow_the_profile_and_are_removed_together() {
+    let (dir, p, s) = setup().await;
+    let start = price(&p, s).await;
+    let mut options = Options {
+        card: start.card,
+        at: PagePlace {
+            url: URL.into(),
+            selector: "main".into(),
+            quote: String::new(),
+        },
+        words: "this is under $900".into(),
+        minutes: LOCAL_MINUTES,
+        until: None,
+        urgent: false,
+        signed: false,
+        account: Some("owner".into()),
+        complete: None,
+    };
+    options.signed = true;
+    assert!(options.target().is_none());
+    options.signed = false;
+    options.account = None;
+    p.change_watch(s, WatchAsk::Pin(start.changed, Box::new(options)))
+        .await
+        .unwrap();
+    for amount in ["950", "899", "875"] {
+        let row = p.next_watch().await.unwrap().unwrap();
+        look(&p, &row, row.next_ms, usd(amount)).await.unwrap();
+    }
+    let p = reopen(&dir, p, s).await;
+    let row = p.next_watch().await.unwrap().unwrap();
+    let hits = &row.plan.unwrap().findings;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].before.as_deref(), Some("950 USD"));
+    p.change_watch(s, WatchAsk::Seen(row.key, hits[0].id.clone(), false))
+        .await
+        .unwrap();
+    assert!(p.change_watch(s, WatchAsk::Stop(row.key)).await.is_err());
+    let p = reopen(&dir, p, s).await;
+    let row = p.next_watch().await.unwrap().unwrap();
+    let hit = &row.plan.unwrap().findings[0];
+    assert!(hit.seen);
+    p.change_watch(s, WatchAsk::MakeTask(row.key, hit.id.clone()))
+        .await
+        .unwrap();
+    let row = p.next_watch().await.unwrap().unwrap();
+    let saved = row.plan.as_ref().unwrap().findings[0].task.unwrap();
+    let View::Task(task) = p.read(s, Query::Task(saved)).await.unwrap() else {
+        panic!()
+    };
+    assert!(task.notes.contains("950 USD → 899 USD"));
+    assert!(p
+        .change_watch(s, WatchAsk::MakeTask(row.key, hit.id.clone()))
+        .await
+        .is_err());
+    p.change_watch(s, WatchAsk::Stop(row.key)).await.unwrap();
+    let p = reopen(&dir, p, s).await;
+    assert!(p.watches(s).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn only_an_unambiguous_merge_finishes_the_attached_task() {
+    let (_dir, p, s) = setup().await;
+    let src = price(&p, s).await;
+    let task = ResourceId::generate();
+    let at = PagePlace {
+        url: URL.into(),
+        selector: "main".into(),
+        quote: String::new(),
+    };
+    p.save_task(
+        s,
+        src.changed,
+        Task {
+            id: task,
+            title: "Land the change".into(),
+            notes: "Keep this".into(),
+            due: None,
+            due_time: None,
+            deadline: None,
+            repeat: None,
+            project: None,
+            plan: Default::default(),
+            context: TaskContext {
+                owner: Owner::Person,
+                workspace: s.workspace,
+                cards: vec![src.card],
+                source: Some(at.clone()),
+                watch: None,
+            },
+            state: TaskState::Ready,
+            run: false,
+            review: false,
+        },
+        0,
+    )
+    .await
+    .unwrap();
+    let options = Options {
+        card: src.card,
+        at,
+        words: "the pull request is merged".into(),
+        minutes: LOCAL_MINUTES,
+        until: None,
+        urgent: false,
+        signed: false,
+        account: None,
+        complete: Some(task),
+    };
+    p.change_watch(s, WatchAsk::Pin(src.changed, Box::new(options)))
+        .await
+        .unwrap();
+    for state in [vec!["Open"], vec!["Open", "Merged"], vec!["Merged"]] {
+        let row = p.next_watch().await.unwrap().unwrap();
+        let View::Task(t) = p.read(s, Query::Task(task)).await.unwrap() else {
+            panic!()
+        };
+        assert_eq!(t.state, TaskState::Ready);
+        look(
+            &p,
+            &row,
+            row.next_ms,
+            Ok(Reading::Passages(
+                state.into_iter().map(String::from).collect(),
+            )),
+        )
+        .await
+        .unwrap();
+    }
+    let View::Task(t) = p.read(s, Query::Task(task)).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(t.state, TaskState::Done);
+    assert!(t.notes.starts_with("Keep this") && t.notes.contains("Open → Merged"));
+    assert!(p.next_watch().await.unwrap().is_none());
+}

@@ -239,6 +239,50 @@ impl Browser {
     }
 
     /// The visit ends with this read. No actions, picture or retained page.
+    pub async fn watch_passages(
+        engine: Arc<WebviewEngine>,
+        partition: Partition,
+        url: &str,
+    ) -> Result<Vec<String>, Error> {
+        let browser = Self {
+            engine,
+            partition,
+            actions: None,
+        };
+        let page = browser.visit(url).await?;
+        let d = &page.doc;
+        let (tx, rx) = oneshot::channel();
+        browser.engine.page_read(d.tab, d.epoch, move |read| {
+            let _ = tx.send(read);
+        });
+        let read = receive(rx)
+            .await?
+            .map_err(|_| Reason::DocumentUnavailable)?;
+        if read.epoch != d.epoch {
+            return Err(Reason::DocumentChanged.into());
+        }
+        let mut left = 32768usize;
+        Ok(read
+            .passages
+            .into_iter()
+            .filter(|p| {
+                p.region == 0
+                    && p.verbatim
+                    && matches!(
+                        p.role,
+                        PageRole::Heading(_) | PageRole::Text | PageRole::ListItem | PageRole::Cell
+                    )
+            })
+            .map(|p| p.text)
+            .filter(|s| !s.trim().is_empty() && s.len() <= 1024)
+            .take(128)
+            .take_while(|s| {
+                left = left.saturating_sub(s.len());
+                left > 0
+            })
+            .collect())
+    }
+
     pub async fn read_place(
         engine: Arc<WebviewEngine>,
         partition: Partition,

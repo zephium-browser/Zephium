@@ -11,6 +11,7 @@ pub enum RecordTable {
     AgentResults,
     AgentLog,
     TaskDetails,
+    Watches,
     TaskEvidence,
     Proposals,
     KnowledgeDetails,
@@ -21,11 +22,12 @@ pub enum RecordTable {
 }
 
 impl RecordTable {
-    const ALL: [(Self, &'static str); 11] = [
+    const ALL: [(Self, &'static str); 12] = [
         (Self::OutsideRuns, "outside_runs"),
         (Self::AgentResults, "agent_results"),
         (Self::AgentLog, "agent_log"),
         (Self::TaskDetails, "task_details"),
+        (Self::Watches, "watches"),
         (Self::TaskEvidence, "task_evidence"),
         (Self::Proposals, "proposals"),
         (Self::KnowledgeDetails, "knowledge_details"),

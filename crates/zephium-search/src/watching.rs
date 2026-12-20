@@ -122,6 +122,56 @@ fn read_price(doc: &Doc, product: Option<&str>) -> Result<(Money, PriceReading),
     Ok((one.price, PriceReading::Guide))
 }
 
+impl Pictures {
+    pub async fn allows_watch(&self, url: &Url) -> bool {
+        self.robots.allows(&self.io, url).await
+    }
+
+    /// Keep a bounded, visible excerpt. A missing or ambiguous status never
+    /// counts as evidence that the associated task finished.
+    pub async fn watched_text(&self, url: &Url) -> Result<Vec<String>, PageFailure> {
+        use zephium_map::doc::Role;
+        let expected = url.clone();
+        media::read_destination(&self.io, &self.robots, url, detail::LIMITS, move |doc| {
+            if doc.page() != &expected {
+                return Err(PageFailure::External);
+            }
+            if let Some(wall) = zephium_map::site::access_wall(doc) {
+                return Err(wall.into());
+            }
+            let mut left = 32768usize;
+            let lines: Vec<_> = doc
+                .nodes()
+                .iter()
+                .filter(|n| {
+                    !n.hidden
+                        && matches!(
+                            n.role,
+                            Role::Heading { .. }
+                                | Role::Paragraph
+                                | Role::Text
+                                | Role::ListItem
+                                | Role::Cell
+                        )
+                })
+                .map(|n| n.text.trim())
+                .filter(|s| !s.is_empty() && s.len() <= 1024)
+                .take(128)
+                .take_while(|s| {
+                    left = left.saturating_sub(s.len());
+                    left > 0
+                })
+                .map(String::from)
+                .collect();
+            if lines.is_empty() {
+                return Err(PageFailure::Unreadable);
+            }
+            Ok(lines)
+        })
+        .await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

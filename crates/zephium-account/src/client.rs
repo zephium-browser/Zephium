@@ -1,7 +1,10 @@
 //! HTTP calls to the account service. Bodies are bounded, redirects refused,
 //! and nothing a server says is logged or passed on as text.
 
+#[path = "client_watch.rs"]
+mod watching;
 use std::time::Duration;
+pub use watching::WatchCall;
 
 use reqwest::header::{
     HeaderMap, HeaderValue, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_NONE_MATCH,

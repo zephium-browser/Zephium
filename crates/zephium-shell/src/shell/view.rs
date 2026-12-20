@@ -423,8 +423,10 @@ impl Render for Shell {
                         .map(IntoElement::into_any_element),
                 );
                 let start = self.render_start(window, cx);
-                let starting = start.is_some();
+                let watch = self.render_watch(window.viewport_size().width, cx);
+                let starting = start.is_some() || watch.is_some();
                 parts.extend(start.map(IntoElement::into_any_element));
+                parts.extend(watch);
                 let owner = cx.weak_entity();
                 // Native pages must yield to the sidebar, menus and other overlays,
                 // even when the canvas was reused for this frame.
@@ -553,6 +555,14 @@ impl Shell {
                 this.open_card(id, window, cx)
             });
             with.push(open.sign(Sign::Open).keys("↩"));
+            if self.watchable(id).is_some() {
+                with.push(
+                    self.item("watch", "Watch this", cx, move |s, w, cx| {
+                        s.watch_card(id, "this changes", None, w, cx)
+                    })
+                    .sign(Sign::Show),
+                );
+            }
         }
         let pages = selected
             .iter()

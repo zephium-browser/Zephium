@@ -107,6 +107,8 @@ pub(super) fn list(
     let mut query=db.prepare_cached(&format!("SELECT id,title,due_date,due_time,task_deadline,task_priority,task_duration,labels,heading,status,task_steps_done,task_steps,task_owner,task_run,
     (SELECT state FROM runs WHERE runs.id=user_resources.task_run),task_context->>'$.workspace',task_project
     FROM user_resources INDEXED BY {index} WHERE {LIVE} AND {AREA} AND {membership}
+    AND NOT EXISTS (SELECT 1 FROM watches WHERE watches.id=user_resources.id
+                    AND ordinal=0 AND json_type(body,'$.plan')='object')
     AND (?3='' OR instr(lower(title),lower(?3)) OR instr(lower(labels),lower(?3)))
     ORDER BY {rank},{secondary},id LIMIT ?4 OFFSET ?5"))?;
     let mut rows = query

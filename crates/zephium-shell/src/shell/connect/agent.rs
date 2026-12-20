@@ -82,6 +82,16 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(condition) = crate::shell::watch::request(&words)
+            && let Some(id) = selected
+                .first()
+                .map(|v| v.card)
+                .or_else(|| self.open_page_id())
+                .or_else(|| resume.and_then(|k| self.thread_page(k.run)))
+                .or_else(|| self.canvas_selection(cx).first().copied())
+        {
+            return self.watch_card(id, condition, None, window, cx);
+        }
         if self.connected.agent.start.is_some() || self.connected.workflow.busy() {
             self.field_accepted(false, window, cx);
             return self.notice("Finish the current run first", cx);
@@ -295,7 +305,7 @@ impl Shell {
     }
 
     /// The address of a card the run opened.
-    pub(super) fn card_url(&self, card: p::CardId) -> Option<String> {
+    pub(in crate::shell) fn card_url(&self, card: p::CardId) -> Option<String> {
         self.board.borrow().faces.get(&card)?.url.clone()
     }
 

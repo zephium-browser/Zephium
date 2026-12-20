@@ -1057,3 +1057,55 @@ async fn removing_cancels_an_upload_under_way_before_it_is_sent() {
     assert!(order[0].starts_with("PUT ") && order[1].starts_with("DELETE "));
     assert_eq!(held.account.view().avatar, None);
 }
+
+#[tokio::test]
+async fn watches_bind_the_session_and_reject_bad_cursors_and_routes() {
+    use crate::{Client, Origin, WatchCall};
+    let (origin, seen) = server(Box::new(|r| {
+        if !r.headers.contains("authorization: bearer token-1") {
+            return refusal(401, "unauthorized");
+        }
+        if r.is("GET /v1/watches/findings?cursor=19") {
+            return ok(r#"{"schema_version":1,"items":[],"cursor":"19","more":false}"#);
+        }
+        if r.is("POST /v1/watches/findings/7/ignore") {
+            return (204, String::new(), String::new());
+        }
+        if r.is("POST /v1/watches")
+            && r.headers
+                .contains("idempotency-key: 2e297857-c49d-4c06-b940-fc552b939989")
+        {
+            return ok(r#"{"schema_version":1,"generation":1}"#);
+        }
+        ok(r#"{"schema_version":2}"#)
+    }))
+    .await;
+    let client = Client::new(Origin::parse(&origin).unwrap()).unwrap();
+    let token = AccountToken::new("token-1".into()).unwrap();
+    assert!(client.watches(&token, WatchCall::List).await.is_err());
+    let created = client
+        .watches(
+            &token,
+            WatchCall::Create(
+                "2e297857-c49d-4c06-b940-fc552b939989".into(),
+                serde_json::json!({"minutes":60}),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created["generation"], 1);
+    let list = client
+        .watches(&token, WatchCall::Findings(19))
+        .await
+        .unwrap();
+    assert_eq!(list["cursor"], "19");
+    client
+        .watches(&token, WatchCall::Seen(7, true))
+        .await
+        .unwrap();
+    assert!(client
+        .watches(&token, WatchCall::Delete("../account".into()))
+        .await
+        .is_err());
+    assert_eq!(seen.lock().unwrap().len(), 4);
+}

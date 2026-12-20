@@ -1,0 +1,65 @@
+use super::*;
+use zephium_host::watching::WatchAsk;
+
+impl<H: Capture> Check<'_, H> {
+    pub(super) async fn watch(&mut self) -> Result<()> {
+        self.fresh().await?;
+        let url = format!("{}watch", self.url);
+        let id = self.enter(&url).await?;
+        ensure!(
+            self.wait("first price", |s| s
+                .page_state(id)
+                .is_some_and(|p| p.title == "Camera · $949"))
+                .await?
+        );
+        self.update(|s, w, cx| s.watch_card(id, "this is under $900", None, w, cx))?;
+        self.picture("watch-sheet", None).await?;
+        self.update(|s, w, cx| s.keep_watch(w, cx))?;
+        ensure!(
+            self.wait("watch saved", |s| s.connected.watch.rows.len() == 1)
+                .await?
+        );
+        for amount in ["949", "849"] {
+            if amount == "849" {
+                ensure!(self.update(|s, _, _| s.pages.borrow().navigate(id, &url))?);
+                ensure!(
+                    self.wait("second price", |s| s
+                        .page_state(id)
+                        .is_some_and(|p| p.title == "Camera · $849"))
+                        .await?
+                );
+            }
+            let read = self.update(|s, _, _| {
+                s.store.link.check_price(
+                    s.page_state(id)
+                        .map(|p| p.title.clone())
+                        .unwrap_or_default(),
+                )
+            })?;
+            ensure!(read.await.is_ok());
+            self.update(|s, _, cx| s.load_watches(cx))?;
+            if amount == "949" {
+                ensure!(
+                    self.wait("watch baseline", |s| s.findings().is_empty()
+                        && s.connected
+                            .watch
+                            .rows
+                            .first()
+                            .and_then(|r| r.0.last_value())
+                            .is_some_and(|v| v.value == "949 USD"))
+                        .await?
+                );
+            }
+        }
+        ensure!(self.wait("watch changed",|s|matches!(s.findings().as_slice(),[(_,f)] if f.before.as_deref()==Some("949 USD") && f.after=="849 USD")).await?);
+        self.update(|s, _, cx| s.show_panel(Some(places::Panel::Needs), cx))?;
+        self.picture("watch-finding", None).await?;
+        self.update(|s, _, _| {
+            if let Some((r, f)) = s.findings().first() {
+                s.enqueue(m::Ask::Watch(WatchAsk::Seen(r.key, f.id.clone(), false)));
+            }
+        })?;
+        ensure!(self.wait("watch seen", |s| s.findings().is_empty()).await?);
+        Ok(())
+    }
+}

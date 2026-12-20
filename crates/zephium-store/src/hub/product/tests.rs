@@ -7,6 +7,9 @@ use zephium_core::{
 };
 
 fn before_time(db: &Connection) {
+    db.execute_batch("DROP TABLE watches; PRAGMA user_version=67;")
+        .unwrap();
+    crate::migrations::verify_product(db).unwrap();
     db.execute_batch("DROP TABLE workspace_hours; DROP TABLE focus_sessions; DROP TABLE focus_options; PRAGMA user_version=66;").unwrap();
     crate::migrations::verify_product(db).unwrap();
 }

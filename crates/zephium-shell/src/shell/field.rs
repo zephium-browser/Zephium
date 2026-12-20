@@ -623,6 +623,17 @@ impl Shell {
         let target = self.field.target;
         let Some(at) = self.field_place() else { return };
         self.show_panel(None, cx);
+        if let Pick::Agent(words) | Pick::Search { words, .. } = &pick
+            && let Some(condition) = super::watch::request(words)
+        {
+            if let Some(id) = self
+                .open_page_id()
+                .or_else(|| self.canvas_selection(cx).first().copied())
+            {
+                return self.watch_card(id, condition, None, window, cx);
+            }
+            return self.notice("Choose a page or a piece to watch first.", cx);
+        }
         if let Pick::Copy(answer) = &pick {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(answer.copy.clone()));
             self.notice("Result copied", cx);

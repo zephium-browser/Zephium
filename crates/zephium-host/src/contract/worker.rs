@@ -251,6 +251,7 @@ impl Window {
             Self {
                 slot: slot.0,
                 private: profile.private,
+                temporary: profile.temporary(),
                 runs: profile.runs.clone(),
                 searches: Arc::downgrade(&profile.searches),
                 app_views: profile.app_views.clone(),

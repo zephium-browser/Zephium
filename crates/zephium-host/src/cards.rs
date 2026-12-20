@@ -445,7 +445,10 @@ impl Profile {
             Product::open(
                 dir.path.clone(),
                 profile,
-                matches!(partition, Partition::Persistent(_)),
+                matches!(partition, Partition::Persistent(_))
+                    || (cfg!(all(debug_assertions, feature = "watch-check"))
+                        && dir.temporary
+                        && std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("watch")),
             )
             .await
         }

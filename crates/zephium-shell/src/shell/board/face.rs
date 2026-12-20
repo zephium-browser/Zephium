@@ -508,7 +508,8 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
     let tools = face.kind == Kind::Page
         && plan.head >= size::badge()
         && (used || frame.over && run.is_none());
-    if !loads && run.is_none() && !tools {
+    let watching = board.watches.get(&id).filter(|_| run.is_none() && !tools);
+    if watching.is_none() && !loads && run.is_none() && !tools {
         return None;
     }
     let rise = px(motion::lift_by() * frame.lift);
@@ -523,6 +524,29 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
         .items_center()
         .children(loads.then(|| RunMark::new(RunState::Working(Turning::Going)).size(plan.mark())))
         .child(div().flex_1())
+        .children(watching.map(|value| {
+            div()
+                .max_w(plan.card.size.width / 2.)
+                .bg(look.tone.raised)
+                .pl(space::s8())
+                .flex()
+                .items_center()
+                .gap(space::s4())
+                .child(
+                    zephium_ui::sign::Glyph::new(Sign::Show)
+                        .size(plan.mark())
+                        .color(look.ink.secondary),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .one_line()
+                        .step(text::small())
+                        .text_size(plan.text(text::small()))
+                        .text_color(look.ink.secondary)
+                        .child(value.clone()),
+                )
+        }))
         .children(tools.then(|| tools_for(id, used, plan.head, board, &look)))
         .children(run.map(|(state, words)| {
             let state = run_state(*state);

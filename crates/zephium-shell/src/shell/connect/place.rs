@@ -189,7 +189,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn project_places(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn project_places(&mut self, cx: &mut Context<Self>) {
         self.outcome_pictures(cx);
         let date = self.today();
         let zone = self.connected.place.zone.as_ref();
@@ -212,6 +212,14 @@ impl Shell {
             // What a person removed stays away; a run that was stopped is
             // part of what happened.
             .filter(|(_, (t, _))| t.run || t.state != p::TaskState::Cancelled)
+            .filter(|(id, _)| {
+                !self
+                    .connected
+                    .watch
+                    .rows
+                    .iter()
+                    .any(|(r, _)| r.plan.is_some() && r.key.task == **id)
+            })
             .map(|(&id, (t, ws))| {
                 use p::TaskState as T;
                 let state_of = match t.state {

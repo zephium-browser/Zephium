@@ -42,6 +42,9 @@ fn device_label(version: &str) -> String {
 pub(super) struct Hosted(Arc<Service>);
 
 impl Hosted {
+    pub(crate) fn session(&self) -> &Service {
+        &self.0
+    }
     pub fn base(&self) -> String {
         self.0.origin()
     }

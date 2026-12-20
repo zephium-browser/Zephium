@@ -1,9 +1,13 @@
 //! One serial, cancellable reader per ordinary profile.
+mod cloud;
+mod system;
 use crate::{
     cards::{CardPages, Profile, Search},
     contract::Frame,
     door::Product,
 };
+pub(crate) use cloud::allowance;
+pub use cloud::Allowance;
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -11,6 +15,7 @@ use std::{
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use system::battery;
 use tokio::sync::{watch, Notify};
 use zephium_core::{
     ports::engine::Partition,
@@ -19,7 +24,8 @@ use zephium_core::{
 };
 use zephium_engine::WebviewEngine;
 pub use zephium_product::watching::{
-    Key, Method, Sample, Start, Target, Waiting, WatchAsk, Watching, HOURLY,
+    public_address, watch_address, Finding, Key, Method, Options, Rule, Sample, Start, Target,
+    Waiting, WatchAsk, Watching, HOURLY, LOCAL_LIMIT, LOCAL_MINUTES,
 };
 use zephium_product::watching::{Problem, Reading};
 use zephium_public_fetch::PublicReader;
@@ -31,6 +37,8 @@ pub(crate) type Status = watch::Sender<Option<(Key, Waiting)>>;
 
 pub(crate) fn permitted(frame: &Frame, ask: &WatchAsk) -> bool {
     match ask {
+        WatchAsk::Pin(changed, o) => frame.canvas.bindings.cards.get(&o.card) == Some(changed),
+        WatchAsk::Edit(..) | WatchAsk::Seen(..) | WatchAsk::MakeTask(..) => true,
         WatchAsk::Start(start) => {
             frame.canvas.bindings.cards.get(&start.card) == Some(&start.changed)
         }
@@ -62,7 +70,7 @@ pub(crate) async fn list(
         .map(|row| {
             let waiting = match status {
                 Some((key, wait)) if key == row.key => wait,
-                Some((_, wait @ (Waiting::Disabled | Waiting::Offline)))
+                Some((_, wait @ (Waiting::Disabled | Waiting::Battery | Waiting::Offline)))
                     if row.waiting(time, true) == Waiting::Due =>
                 {
                     wait
@@ -88,6 +96,7 @@ pub(crate) fn start(
         return None;
     }
     let clock = Clock {
+        store: profile.store.clone(),
         service: profile.product(),
         engine: pages.engine(),
         ready: pages.ready.clone(),
@@ -109,6 +118,7 @@ pub(crate) fn start(
 }
 
 struct Clock {
+    store: Arc<zephium_store::SqliteStore>,
     service: Product,
     engine: Arc<WebviewEngine>,
     ready: Arc<AtomicBool>,
@@ -157,11 +167,15 @@ impl Clock {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 continue;
             }
-            let waiting = row.waiting(now(), connected().await);
-            if waiting == Waiting::Offline {
-                self.service
-                    .watching
-                    .send_replace(Some((row.key, Waiting::Offline)));
+            let waiting = if battery().await {
+                Waiting::Battery
+            } else if !connected().await {
+                Waiting::Offline
+            } else {
+                Waiting::Due
+            };
+            if waiting != Waiting::Due {
+                self.service.watching.send_replace(Some((row.key, waiting)));
                 tokio::select! {
                     _=changed(&mut changes,None)=>{},
                     _=settings.changed()=>{},
@@ -170,8 +184,15 @@ impl Clock {
                 }
                 continue;
             }
-            if waiting != Waiting::Due {
-                continue;
+            if row.remote().is_none() {
+                tokio::select! {
+                    _=changed(&mut changes,Some(row.key))=>continue,
+                    _=settings.changed()=>continue,
+                    _=system::reserve(&row)=>{},
+                }
+                if battery().await {
+                    continue;
+                }
             }
             self.service
                 .watching
@@ -187,6 +208,26 @@ impl Clock {
                 continue;
             }
             let stored = self.service.finish_look(&row, reading).await;
+            if stored.is_ok()
+                && row
+                    .plan
+                    .as_ref()
+                    .is_some_and(|p| p.options.urgent && !p.muted)
+                && let Ok(rows) = self.service.watches(row.scope).await
+                && let Some(plan) = rows
+                    .iter()
+                    .find(|r| r.key == row.key)
+                    .and_then(|r| r.plan.as_ref())
+                && plan.findings.iter().any(|f| {
+                    !f.seen
+                        && row
+                            .plan
+                            .as_ref()
+                            .is_some_and(|p| !p.findings.iter().any(|old| old.id == f.id))
+                })
+            {
+                system::notify().await;
+            }
             self.service.watching.send_replace(None);
             // Overdue watches after sleep share one slot, separated even on fast replies.
             tokio::time::sleep(Duration::from_secs(if stored.is_err() { 15 } else { 2 })).await;
@@ -194,22 +235,56 @@ impl Clock {
     }
 
     async fn read(&self, row: &Watching) -> Result<Reading, Problem> {
+        if row.remote().is_some() {
+            return cloud::sync(self.store.clone(), row).await;
+        }
+        if row.ended(now()) {
+            return Err(Problem::Changed);
+        }
         match &row.target {
             Target::Place(w) => {
                 if !zephium_engine::page_reader::public_target(&w.at.url) {
                     return Err(Problem::Unsafe);
+                }
+                let address = url::Url::parse(&w.at.url).map_err(|_| Problem::Unsafe)?;
+                let pages = Pictures::new(&self.reader);
+                if !row.signed_in && w.at.selector == "main" && row.plan.is_some() {
+                    return pages
+                        .watched_text(&address)
+                        .await
+                        .map(Reading::Passages)
+                        .map_err(|e| match e {
+                            PageFailure::Robots | PageFailure::Denied => Problem::Blocked,
+                            PageFailure::LoginRequired => Problem::SignIn,
+                            PageFailure::Client => Problem::Gone,
+                            PageFailure::Unreadable => Problem::Changed,
+                            _ => Problem::Unavailable,
+                        });
+                }
+                if !pages.allows_watch(&address).await {
+                    return Err(Problem::Blocked);
                 }
                 let partition = if row.signed_in {
                     self.signed_in
                 } else {
                     self.public
                 };
-                match Browser::read_place(self.engine.clone(), partition, w).await {
-                    Ok((value, display)) => Ok(Reading::Place(value, display)),
+                let result = if w.at.selector == "main" && row.plan.is_some() {
+                    Browser::watch_passages(self.engine.clone(), partition, &w.at.url)
+                        .await
+                        .map(Reading::Passages)
+                } else {
+                    Browser::read_place(self.engine.clone(), partition, w)
+                        .await
+                        .map(|(value, display)| Reading::Place(value, display))
+                };
+                match result {
+                    Ok(reading) => Ok(reading),
                     Err(zephium_workflows::Error::Refused(why)) => match why {
                         Reason::ItemGone if w.condition == Condition::Appeared => {
                             Ok(Reading::Absent)
                         }
+                        Reason::HttpError => Err(Problem::Gone),
                         Reason::SignIn => Err(Problem::SignIn),
                         Reason::Challenge => Err(Problem::Person),
                         Reason::Timeout | Reason::TimeLimit => Err(Problem::Timeout),
@@ -241,6 +316,7 @@ impl Clock {
                             .ok_or(Problem::Changed)?;
                         Ok(Reading::Price(price, PriceReading::Result))
                     }
+                    Err(PageFailure::Client) => Err(Problem::Gone),
                     Err(PageFailure::LoginRequired) => Err(Problem::SignIn),
                     Err(PageFailure::Challenge | PageFailure::Consent) => Err(Problem::Person),
                     Err(PageFailure::Denied | PageFailure::Robots) => Err(Problem::Blocked),

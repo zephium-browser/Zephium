@@ -391,6 +391,7 @@ fn schema_manifest(conn: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
         65 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 78,
         66 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 86,
         67 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 89,
+        68 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 90,
         _ => MAX_SCHEMA_OBJECTS,
     };
     if !(0..=max_objects).contains(&count) {
@@ -3101,7 +3102,7 @@ pub(crate) fn product_prefix(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     validate_manifest(tx, PROFILE, 55)
 }
 
-pub(crate) const PRODUCT_STEPS: [(i64, &str); 11] = [
+pub(crate) const PRODUCT_STEPS: [(i64, &str); 12] = [
     (57, include_str!("hub/product/edits.sql")),
     (58, include_str!("hub/product/window.sql")),
     (59, include_str!("hub/product/workflow_spaces.sql")),
@@ -3113,6 +3114,7 @@ pub(crate) const PRODUCT_STEPS: [(i64, &str); 11] = [
     (65, include_str!("hub/product/home.sql")),
     (66, include_str!("hub/product/planner.sql")),
     (67, include_str!("hub/product/time.sql")),
+    (68, include_str!("hub/product/watches.sql")),
 ];
 
 pub(crate) fn verify_product(db: &Connection) -> rusqlite::Result<()> {
@@ -3165,12 +3167,12 @@ mod tests {
 
     #[test]
     fn product_schemas_answer_in_any_order_and_refuse_unknown_versions() {
-        let newest = product_manifest(67).unwrap();
+        let newest = product_manifest(68).unwrap();
         let first = product_manifest(56).unwrap();
         assert_ne!(first, newest);
-        assert_eq!(product_manifest(67).unwrap(), newest);
+        assert_eq!(product_manifest(68).unwrap(), newest);
         assert_eq!(product_manifest(56).unwrap(), first);
-        for version in [55, 68, -1] {
+        for version in [55, 69, -1] {
             assert!(product_manifest(version).is_err());
         }
     }
