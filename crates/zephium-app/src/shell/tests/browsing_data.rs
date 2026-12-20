@@ -689,3 +689,51 @@ fn a_site_removal_whose_origin_scan_stopped_short_or_was_refused_is_partial() {
         assert_eq!(engine.data_calls.lock().unwrap().len(), 1);
     }
 }
+
+#[test]
+fn a_closed_tab_without_a_time_survives_a_dated_clear() {
+    let store = Arc::new(FakeStore::default());
+    let (mut shell, _engine, screen, queue) = browsed(store.clone());
+    let profile = focused_profile(&shell);
+    let legacy = visit(&mut shell, &screen, "legacy.example");
+    let recent = visit(&mut shell, &screen, "recent.example");
+    shell.handle(Command::Close(legacy));
+    shell.handle(Command::Close(recent));
+    let now_ms = u64::try_from(jiff::Timestamp::now().as_millisecond()).unwrap();
+    for entry in &mut shell.recently_closed {
+        entry.closed_at_ms = if entry.url.contains("legacy.example") {
+            None
+        } else {
+            Some(now_ms)
+        };
+    }
+
+    let answer = dispatch(
+        &mut shell,
+        profile,
+        clear(Range::Hour, [true, false, false, false]),
+    );
+    drain_reads(&mut shell, store.clone(), queue);
+    assert_eq!(answered(&answer), BrowsingDataResponse::Cleared);
+    let urls: Vec<_> = shell
+        .recently_closed
+        .iter()
+        .map(|entry| entry.url.clone())
+        .collect();
+    assert_eq!(
+        urls,
+        ["https://legacy.example/"],
+        "a tab with no recorded close time goes only with all history"
+    );
+
+    let queue = crate::store_reads::StoreReadQueue::new();
+    shell.store_reads = Some(queue.clone());
+    let answer = dispatch(
+        &mut shell,
+        profile,
+        clear(Range::Everything, [true, false, false, false]),
+    );
+    drain_reads(&mut shell, store, queue);
+    assert_eq!(answered(&answer), BrowsingDataResponse::Cleared);
+    assert!(shell.recently_closed.is_empty());
+}
