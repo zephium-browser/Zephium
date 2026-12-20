@@ -153,15 +153,14 @@ fn parse_with_budget(bytes: &[u8], profile: &str, budget: usize) -> Result<Sideb
         let ids = space
             .get("newContainerIDs")
             .or_else(|| space.get("containerIDs"));
-        if !tree.take_node() {
-            break;
-        }
+        let reserved = tree.remaining.min(1);
+        tree.remaining -= reserved;
         let pinned: Vec<ImportNode> = marked_ids(ids, "pinned")
             .into_iter()
             .flat_map(|id| tree.children(id, &mut HashSet::new(), 0))
             .collect();
         if pinned.is_empty() {
-            tree.remaining += 1;
+            tree.remaining += reserved;
             continue;
         }
         let title = space
@@ -259,10 +258,6 @@ impl Tree<'_> {
     }
 
     fn children(&mut self, id: &str, seen: &mut HashSet<String>, depth: usize) -> Vec<ImportNode> {
-        if depth > crate::MAX_TREE_DEPTH {
-            self.partial = true;
-            return Vec::new();
-        }
         if !seen.insert(id.to_owned()) {
             return Vec::new();
         }
@@ -276,6 +271,10 @@ impl Tree<'_> {
             .into_iter()
             .flatten()
         {
+            if depth > crate::MAX_TREE_DEPTH {
+                self.partial = true;
+                break;
+            }
             if !self.take_node() {
                 break;
             }
@@ -529,7 +528,9 @@ mod tests {
         );
         assert!(profile_dir(&locations, "Profile 1").is_err());
         assert!(profile_dir(&locations, "../Default").is_err());
-        assert_eq!(bookmarks(&locations, "Profile 2").unwrap().len(), 1);
+        let (folders, partial) = bookmarks(&locations, "Profile 2").unwrap();
+        assert_eq!(folders.len(), 1);
+        assert!(!partial);
         assert_eq!(essentials(&locations, "Default").unwrap().len(), 1);
     }
 
@@ -578,10 +579,11 @@ mod tests {
     fn favorites_and_repeated_pinned_roots_share_one_budget() {
         let file = br#"{"sidebar":{"containers":[{
             "topAppsContainerIDs":[{"default":true},"top"],
-            "spaces":[{"containerIDs":["pinned","root","pinned","root"]}],
+            "spaces":[{"containerIDs":["pinned","root","pinned","root"]},{"containerIDs":["pinned","empty"]},{}],
             "items":[
                 {"id":"top","childrenIds":["tab"]},
                 {"id":"root","childrenIds":["tab","tab"]},
+                {"id":"empty","childrenIds":[]},
                 {"id":"tab","data":{"tab":{"savedURL":"https://example.org/"}}}
             ]
         }]}}"#;
@@ -592,6 +594,24 @@ mod tests {
             matches!(&sidebar.spaces[..], [ImportNode::Folder { children, .. }] if children.len() == 3)
         );
         assert!(!parse_with_budget(file, DEFAULT, 6).unwrap().partial);
+    }
+
+    #[test]
+    fn an_empty_container_beyond_the_depth_limit_loses_nothing() {
+        let empty = serde_json::json!({"childrenIds": []});
+        let full = serde_json::json!({"childrenIds": ["tab"]});
+        let items = HashMap::from([("empty", &empty), ("full", &full)]);
+        let mut tree = Tree {
+            items: &items,
+            remaining: 1,
+            partial: false,
+        };
+        let mut seen = HashSet::new();
+        let depth = crate::MAX_TREE_DEPTH + 1;
+        assert!(tree.children("empty", &mut seen, depth).is_empty());
+        assert!(!tree.partial);
+        assert!(tree.children("full", &mut seen, depth).is_empty());
+        assert!(tree.partial);
     }
 
     #[test]
