@@ -34,8 +34,6 @@
   function key(event: KeyboardEvent) {
     let step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
     if (step === undefined) return;
-    // The row runs right to left in RTL, so a sideways arrow steps the way it
-    // points there; up and down keep their meaning.
     const sideways = event.key === "ArrowRight" || event.key === "ArrowLeft";
     if (sideways && getComputedStyle(group).direction === "rtl") step = -step;
     event.preventDefault();

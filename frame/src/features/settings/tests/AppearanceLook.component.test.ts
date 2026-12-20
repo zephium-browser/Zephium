@@ -187,7 +187,6 @@ test("the mode pictures mirror the sideways arrows in a right-to-left window", a
     const system = modes.getByRole("radio", { name: "System" });
     const press = async (from: typeof dark, key: string, to: typeof dark) => {
       from.element().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
-      // The write reaches the mock before the preference has been read back.
       await expect.element(to).toBeChecked();
       await expect.element(to).toHaveFocus();
     };
