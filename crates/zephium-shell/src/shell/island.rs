@@ -25,7 +25,7 @@ use super::{Place, Shell};
 
 mod focus;
 mod tools;
-mod voice;
+pub(super) mod voice;
 
 /// The single turn shown in the island.
 #[derive(Clone)]
@@ -125,6 +125,14 @@ fn noted(note: impl Fn(gpui::Size<Pixels>) -> bool + 'static) -> impl IntoElemen
 impl Shell {
     /// Shows someone speaking, or no longer.
     pub fn show_voice(&mut self, voice: Option<Voice>, cx: &mut Context<Self>) {
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if matches!(
+            voice,
+            Some(Voice::Issue(zephium_host::voice::Fault::NeedsConsent))
+        ) {
+            println!("FAIL voice speech permission requested");
+            return self.cancel_voice(cx);
+        }
         self.island.voice = voice;
         cx.notify();
     }

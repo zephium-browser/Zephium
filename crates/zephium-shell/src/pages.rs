@@ -340,6 +340,11 @@ impl Surfaces {
             None => Err("This page can’t be filled in."),
         }
     }
+    pub(crate) fn owns_item(&self, id: CardId, item: zephium_core::ids::ItemId) -> bool {
+        self.main
+            .as_ref()
+            .is_some_and(|m| m.borrow().resident(id).is_some_and(|p| p.item == item))
+    }
     /// The keyboard is in this page.
     pub fn has_keyboard(&self, id: CardId, window: &Window, cx: &App) -> bool {
         #[cfg(test)]
