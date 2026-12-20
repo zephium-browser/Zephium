@@ -7,7 +7,6 @@ export function formatLocale(): string {
   return region?.toLowerCase().startsWith(`${language.toLowerCase()}-`) ? region : language;
 }
 
-/** Reuse the formatter across rows until the interface language or region changes. */
 function localized<T>(make: (locale: string) => (value: T) => string) {
   let cached: { locale: string; format: (value: T) => string } | undefined;
   return (value: T) => {
