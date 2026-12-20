@@ -127,7 +127,6 @@ export class CanvasPlacing {
     return true;
   }
 
-  /** A replay can confirm the add after the original reply was lost. */
   clearPlacedLink() {
     const refusal = this.#refusal;
     if (!refusal?.link || !refusal.current()) return;
@@ -203,7 +202,6 @@ export class CanvasPlacing {
     return this.place(link, "link", null);
   }
 
-  /** Only claim a single explicit link. The edit still goes through Work's URL checks. */
   async pasteLink(event: ClipboardEvent) {
     const data = event.clipboardData;
     if (!data || data.files.length || this.#deps.busy()) return;

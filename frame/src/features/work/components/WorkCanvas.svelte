@@ -803,7 +803,6 @@
     if (still || !host?.isConnected || event.defaultPrevented) return false;
     const active = document.activeElement;
     if (active === document.body ? !engaged : !host.contains(active)) return false;
-    // A window paste may target the body while a card editor still owns the keyboard.
     const editor = "input, textarea, select, [contenteditable], [role='textbox'], [role='dialog']";
     return (
       !active?.closest(editor) && !(event.target instanceof Element && event.target.closest(editor))
