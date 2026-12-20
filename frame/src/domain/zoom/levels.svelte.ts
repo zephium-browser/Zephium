@@ -70,7 +70,6 @@ export class ZoomLevelsSession {
     try {
       const result = await this.read(call);
       if (signal.aborted) return false;
-      // Reset all may have changed only some sites. Read back once, never replay the reset.
       const current =
         result ?? (call.kind === "levels" ? null : await this.read({ kind: "levels" }));
       if (signal.aborted) return false;
