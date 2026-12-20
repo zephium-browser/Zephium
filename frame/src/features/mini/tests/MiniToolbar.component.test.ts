@@ -112,7 +112,6 @@ test.each(["controls", "lights"] as const)(
       onAction,
       onSpaceMenu,
     });
-    // MINI_WINDOW_MIN_SIZE.width and MINI_TOOLBAR_HEIGHT in the native shell.
     screen.container.style.cssText = "width:360px;height:40px;overflow:hidden";
     const bar = screen.container.querySelector("header")!;
     expect(bar.clientWidth).toBe(360);

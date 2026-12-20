@@ -246,7 +246,6 @@
     display: none;
   }
 
-  /* At the minimum width a translated label can push Close outside the window. */
   @container (width < 500px) {
     .mini-open {
       padding-inline: 8px;
