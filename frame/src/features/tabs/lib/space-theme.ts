@@ -41,12 +41,10 @@ export function applySpaceTheme(space: string | null, key: string, apply: () => 
   let transition: ViewTransition;
   try {
     transition = document.startViewTransition(() => {
-      // Appearance can change while the browser captures the old window.
       if (request === revision) apply();
     });
   } catch {
     return apply();
   }
-  // Skipping the animation rejects ready but still runs the update.
   void transition.ready.catch(() => undefined);
 }
