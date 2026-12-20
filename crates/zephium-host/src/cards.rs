@@ -661,9 +661,12 @@ impl Profile {
     ) -> bool {
         progress.enter(ShutdownStep::Jobs);
         self.searches.shutdown().await;
+        progress.enter(ShutdownStep::Migration);
         let migration = tokio::time::timeout_at(deadline.into(), self.migration.drain())
             .await
             .unwrap_or(false);
+        progress.check(migration);
+        progress.enter(ShutdownStep::History);
         let drained = if let Some(history) = Arc::into_inner(self.history) {
             tokio::time::timeout_at(deadline.into(), history.drain())
                 .await
@@ -671,6 +674,8 @@ impl Profile {
         } else {
             false
         };
+        progress.check(drained);
+        progress.enter(ShutdownStep::Services);
         let drained = tokio::time::timeout_at(deadline.into(), async {
             let (a, b, c, d, e, f, g) = tokio::join!(
                 async {
@@ -687,6 +692,8 @@ impl Profile {
                 self.extensions.drain(),
                 self.passwords.drain()
             );
+            progress.check(a && b && c && d && e && f && g);
+            progress.enter(ShutdownStep::Zoom);
             let z = if let Some(z) = Arc::into_inner(self.zoom) {
                 z.drain().await
             } else {
@@ -703,7 +710,7 @@ impl Profile {
         let engine_stopped = progress.stop_engine(deadline, engine).await;
         progress.check(engine_stopped);
         let deadline = progress.deadline(deadline);
-        progress.enter(ShutdownStep::Store);
+        progress.enter(ShutdownStep::Product);
         let product = progress.check(self.product.close().await.is_ok());
         let stopped = tokio::task::spawn_blocking(move || {
             let blocker = self
@@ -1284,7 +1291,7 @@ impl CardHost {
         // The shared engine outlives a joined profile. Retire its disposable
         // public views too, keeping the named profile's persistent data.
         if !self.primary {
-            progress.enter(ShutdownStep::EngineProcesses);
+            progress.enter(ShutdownStep::Erasure);
             let private = self.profile.private.then_some(self.profile.id());
             for id in private.into_iter().chain([public]) {
                 let (send, receive) = oneshot::channel();
@@ -1310,7 +1317,7 @@ impl CardHost {
                 Box::new(move |ok| {
                     let _ = send.send(ok);
                 }),
-                move |waiting| watch.process_wait(deadline, waiting),
+                move |milestone| watch.milestone(deadline, milestone),
             );
             recv.await.unwrap_or(false)
         };
@@ -1338,9 +1345,12 @@ mod tests {
         let deadline = Instant::now() + SHUTDOWN_WORK;
         let engine = async {
             tokio::time::pause();
-            progress.process_wait(deadline, true);
+            progress.milestone(deadline, zephium_engine::ShutdownMilestone::Processes);
             tokio::time::sleep(Duration::from_secs(10)).await;
-            progress.process_wait(deadline, false);
+            progress.milestone(
+                deadline,
+                zephium_engine::ShutdownMilestone::Exited { clean: true },
+            );
             true
         };
         let clean = profile
@@ -1385,7 +1395,7 @@ mod tests {
         assert!(!clean);
         assert!(matches!(
             progress.steps(),
-            Some((ShutdownStep::Store, Some(ShutdownStep::Jobs)))
+            Some((ShutdownStep::Store, Some(ShutdownStep::History)))
         ));
     }
 
@@ -1491,6 +1501,8 @@ async fn cold_profile_measurement() {
     assert!(profile.close().await);
 }
 
+#[cfg(windows)]
+pub use zephium_engine::release_main_thread_host;
 pub use zephium_engine::MainThreadDispatch;
 #[cfg(target_os = "macos")]
 pub use zephium_engine::{compile_piped_rules, use_rule_helper, RULE_HELPER};

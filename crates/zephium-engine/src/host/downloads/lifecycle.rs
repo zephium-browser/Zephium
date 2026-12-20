@@ -57,6 +57,18 @@ impl Downloads {
             self.begin_retirement_recovery(profile);
         } else {
             self.begin_shutdown_recovery();
+            // The final join also waits for the runtime. An idle manager can
+            // settle its half now, using the same recovery and persistence
+            // checks as a timer tick, without waiting another 200 ms.
+            #[cfg(windows)]
+            if self.work.get() == 0
+                && self.active.borrow().is_empty()
+                && self.calls.borrow().is_empty()
+                && !self.recovery_busy(None)
+            {
+                self.tick();
+                return;
+            }
         }
         self.ensure_timer();
     }

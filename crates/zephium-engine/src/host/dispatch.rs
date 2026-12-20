@@ -1753,9 +1753,24 @@ fn enqueue_bounded_pending(pending: &mut VecDeque<QueuedHostTask>, queued: Queue
     false
 }
 
+/// Called on the owning STA once the application has drained its dispatcher
+/// and finished profile cleanup, including on an unsuccessful quit. In
+/// particular, the exit observers must live through the browser proof wait,
+/// but removing them from a TLS destructor can wait on an already dead pool.
+#[cfg(windows)]
+pub fn release_main_thread_host() -> bool {
+    seal_ingress();
+    let Ok(host) = HOST.with(|cell| cell.try_borrow_mut().map(|mut slot| slot.take())) else {
+        return false;
+    };
+    // Native destructors may pump messages. Leave no borrow or live host.
+    drop(host);
+    true
+}
+
 pub(crate) fn shutdown(
     done: Box<dyn FnOnce(bool) + Send>,
-    waiting: impl Fn(bool) + Send + 'static,
+    waiting: impl Fn(crate::ShutdownMilestone) + Send + 'static,
 ) {
     #[cfg(not(windows))]
     drop(waiting);
@@ -1818,12 +1833,16 @@ pub(crate) fn shutdown(
                             "windows-work-shutdown: stage=process_wait_start obligations={} provenance_valid={process_provenance_valid}; content=redacted",
                             browser_processes.len());
                     }
-                    waiting(true);
+                    use crate::ShutdownMilestone;
+                    waiting(ShutdownMilestone::Processes);
                     let (process_exit_proven, process_exit_clean) = crate::platform::imp::wait_for_browser_process_shutdown(
                             browser_processes,
                             std::time::Duration::from_secs(20),
+                            || waiting(ShutdownMilestone::Handles),
                         );
-                    waiting(false);
+                    waiting(ShutdownMilestone::Exited {
+                        clean: process_provenance_valid && process_exit_proven && process_exit_clean,
+                    });
                     #[cfg(all(debug_assertions, feature = "native-agentic-work-lifetime-diagnostic"))]
                     {
                         use std::io::Write as _;
@@ -1854,6 +1873,7 @@ pub(crate) fn shutdown(
                         let _ = writeln!(std::io::stderr().lock(),
                             "windows-work-shutdown: stage=private_cleanup_complete clean={cleaned}; content=redacted");
                     }
+                    waiting(ShutdownMilestone::Cleaned { clean: cleaned });
                     finish(cleaned && process_exit_clean);
                 });
             if let Err(error) = spawned {
@@ -2193,6 +2213,29 @@ mod tests {
             "an unavailable host must not admit close"
         )));
         assert!(PENDING.with(|pending| pending.borrow().is_empty()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_shutdown_releases_the_host_before_thread_exit() {
+        let _root = install_empty_host_for_release_test();
+        let owner = HOST.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            let host = slot.as_mut().unwrap();
+            host.native_resource_accounting_failed = true;
+            Arc::downgrade(&host.native_open_authority)
+        });
+        let (send, receive) = std::sync::mpsc::channel();
+        shutdown(Box::new(move |clean| send.send(clean).unwrap()), |_| {});
+        let clean = receive
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(!clean);
+        assert!(owner.upgrade().is_some());
+        assert!(release_main_thread_host());
+        assert!(owner.upgrade().is_none());
+        assert!(!try_with(|_| panic!("late work after host release")));
+        make_unavailable_for_test();
     }
 
     #[test]

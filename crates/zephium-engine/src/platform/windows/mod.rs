@@ -2086,6 +2086,7 @@ impl BrowserProcessShutdownObligation {
 pub(crate) fn wait_for_browser_process_shutdown(
     obligations: Vec<BrowserProcessShutdownObligation>,
     timeout: std::time::Duration,
+    waiting_for_handles: impl FnOnce(),
 ) -> (bool, bool) {
     let deadline = std::time::Instant::now() + timeout;
     for obligation in &obligations {
@@ -2104,6 +2105,7 @@ pub(crate) fn wait_for_browser_process_shutdown(
     let clean = obligations
         .iter()
         .all(|obligation| obligation.exit_proof.exited_cleanly());
+    waiting_for_handles();
     let exited = obligations.into_iter().all(|obligation| {
         let raw = HANDLE(obligation.process.handle.as_raw_handle());
         // An Environment5 callback can arrive just before its original process
@@ -2582,7 +2584,7 @@ mod process_exit_tests {
         // Shared ownership does not prove exit or turn a pending Environment5
         // registration into a clean zero-obligation shutdown.
         assert_eq!(
-            wait_for_browser_process_shutdown(vec![shutdown], std::time::Duration::ZERO),
+            wait_for_browser_process_shutdown(vec![shutdown], std::time::Duration::ZERO, || {}),
             (false, false)
         );
     }

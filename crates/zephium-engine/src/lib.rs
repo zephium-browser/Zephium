@@ -31,6 +31,8 @@ mod haptics;
 mod history_list;
 mod host;
 pub use host::panels;
+#[cfg(windows)]
+pub use host::release_main_thread_host;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use host::{stage_screen_bounds, ResultsFrame, ResultsRegion};
 #[cfg(target_os = "windows")]
@@ -4475,13 +4477,20 @@ impl Engine for WebviewEngine {
     }
 }
 
+/// Windows shutdown milestones from the worker. Only the event and handle
+/// waits share the process deadline. Cleanup and download receipts are app work.
+pub enum ShutdownMilestone {
+    Processes,
+    Handles,
+    Exited { clean: bool },
+    Cleaned { clean: bool },
+}
+
 impl WebviewEngine {
-    /// Report only the Windows process-group proof wait, excluding dispatch,
-    /// controller teardown, private storage cleanup and download completion.
     pub fn shutdown_with_process_wait(
         &self,
         done: Box<dyn FnOnce(bool) + Send>,
-        waiting: impl Fn(bool) + Send + 'static,
+        waiting: impl Fn(ShutdownMilestone) + Send + 'static,
     ) {
         #[cfg(feature = "agentic-browser")]
         self.agent_context_port.seal();

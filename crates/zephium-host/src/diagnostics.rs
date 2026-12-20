@@ -13,21 +13,25 @@ static STARTED: OnceLock<Instant> = OnceLock::new();
 
 const LIMIT: u64 = 64 * 1024;
 #[derive(Clone, Copy, Debug)]
-enum Event {
+enum Event<'a> {
     Started,
     Interrupted,
     CleanQuit,
     Unsaved,
     Panic,
+    Timing(&'a str),
 }
 
-fn record(dir: &Path, event: Event) -> std::io::Result<()> {
+fn record(dir: &Path, event: Event<'_>) -> std::io::Result<()> {
     use std::{fs, io::Write, time::SystemTime};
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let line = format!("{now} {event:?}\n");
+    let line = match event {
+        Event::Timing(timing) => format!("{now} {timing}\n"),
+        _ => format!("{now} {event:?}\n"),
+    };
     if matches!(event, Event::Interrupted) && !dir.join(CRASH_REPORT).exists() {
         write_private(&dir.join(CRASH_REPORT), line.as_bytes())?;
     }
@@ -52,13 +56,45 @@ fn valid(log: &[u8]) -> bool {
         text.lines().all(|s| {
             s.split_once(' ').is_some_and(|(stamp, event)| {
                 stamp.parse::<u64>().is_ok()
-                    && matches!(
+                    && (matches!(
                         event,
                         "Started" | "Interrupted" | "CleanQuit" | "Unsaved" | "Panic"
-                    )
+                    ) || valid_timing(event))
             })
         })
     })
+}
+
+fn valid_timing(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("Browser shutdown ") else {
+        return false;
+    };
+    let mut fields = rest.split(' ');
+    for label in
+        std::iter::once("total").chain(crate::cards::ShutdownStep::ALL.iter().map(|s| s.label()))
+    {
+        if !label.split(' ').all(|word| fields.next() == Some(word)) {
+            return false;
+        }
+        let Some(ms) = fields.next().and_then(|s| s.strip_suffix("ms")) else {
+            return false;
+        };
+        if ms.is_empty() || ms.len() > 10 || !ms.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+    }
+    fields.next().is_none()
+}
+
+/// The check owns its stdout. Installed profiles retain only slow or failed drains.
+pub fn shutdown_timing(progress: &crate::cards::ShutdownProgress, clean: bool, checking: bool) {
+    if let Some(line) = progress.take_timing(clean, checking) {
+        if checking {
+            println!("{line}");
+        } else if let Some(dir) = log_dir() {
+            let _ = record(dir, Event::Timing(&line));
+        }
+    }
 }
 
 pub fn install(root: PathBuf, version: &'static str) {
@@ -226,4 +262,24 @@ fn counts(dir: &Path) -> Option<(usize, usize, usize, usize)> {
         count("Panic"),
         count("Unsaved"),
     ))
+}
+
+#[cfg(windows)]
+#[test]
+fn shutdown_timing_preserves_counts_and_rejects_injected_text() {
+    use crate::cards::ShutdownProgress;
+    let tmp = tempfile::tempdir().unwrap();
+    let progress = ShutdownProgress::watch();
+    assert!(progress.take_timing(true, false).is_none());
+    let line = progress.take_timing(false, false).unwrap();
+    assert!(progress.take_timing(false, true).is_none());
+    record(tmp.path(), Event::Timing(&line)).unwrap();
+    record(tmp.path(), Event::Unsaved).unwrap();
+    assert_eq!(counts(tmp.path()), Some((0, 0, 0, 1)));
+    assert!(std::fs::read_to_string(tmp.path().join("session.log"))
+        .unwrap()
+        .contains(&line));
+    assert!(!valid_timing(&line.replace("pages", "secret")));
+    assert!(!valid_timing(&line.replacen("ms", "private ms", 1)));
+    assert!(!valid_timing(&format!("{line} more")));
 }
