@@ -216,7 +216,9 @@ impl SearchLayer {
             Topic::Views | Topic::Videos if first => size.x,
             _ => 120.,
         };
-        let picture = if reads::shows_picture(topic) {
+        let picture = if reads::shows_picture(topic)
+            && (topic != Topic::Videos || self.laid.arms[arm].video_pictures)
+        {
             self.still(key(&e.id), e.waiting, wide, &sight.look, cx)
         } else {
             Still::None
@@ -281,7 +283,13 @@ impl SearchLayer {
             }
             .into_any_element(),
             Topic::Pictures => Plate {
-                title,
+                title: e
+                    .url
+                    .as_ref()
+                    .and_then(|u| u.host_str())
+                    .map(|host| host.trim_start_matches("www.").to_owned())
+                    .unwrap_or_default()
+                    .into(),
                 picture,
                 shelf,
                 scale,
@@ -460,9 +468,19 @@ impl SearchLayer {
             let Some(head) = self.head(arm).map(|r| self.world(r)) else {
                 continue;
             };
+            if self.laid.arms[arm].topic == Topic::Other && !self.laid.arms[arm].open {
+                continue;
+            }
             if sight.seen.overlaps(head) {
                 let t = self.arrived(Spot::Cell(arm, 0), &look) * self.light(Some(arm));
-                let name = self.laid.arms[arm].topic.name();
+                let topic = self.laid.arms[arm].topic;
+                let name = if topic == Topic::Views
+                    && self.now.as_ref().is_some_and(|n| n.story.about.model)
+                {
+                    "Reviews"
+                } else {
+                    topic.name()
+                };
                 out.push(
                     placed(heading(name, None, &look, scale), sight.at(head))
                         .opacity(t)
@@ -480,7 +498,7 @@ impl SearchLayer {
                     .into_any_element(),
             );
         }
-        for spot in self.spots() {
+        for &(spot, id) in self.laid.spots.clone().iter() {
             let Some(rect) = self.rect(spot).map(|r| self.world(r)) else {
                 continue;
             };
@@ -510,15 +528,14 @@ impl SearchLayer {
                     continue;
                 }
                 Spot::Subject => {
-                    let Some(about) = self.now.as_ref().map(|n| n.story.about.clone()) else {
-                        continue;
-                    };
-                    if let Some(icon) = &about.icon {
-                        self.load_icon(icon, cx);
+                    let Some(now) = &self.now else { continue };
+                    let waiting = now.story.about.waiting;
+                    if let Some(icon) = now.story.about.icon.clone() {
+                        self.load_icon(&icon, cx);
                     }
                     let still = match self.subject_seen() {
                         Seen::None => Still::None,
-                        _ => self.still(key("subject"), about.waiting, map::SUBJECT, &look, cx),
+                        _ => self.still(key("subject"), waiting, map::SUBJECT, &look, cx),
                     };
                     let weak = cx.weak_entity();
                     let press: Handler = std::rc::Rc::new(move |_, cx| {
@@ -533,7 +550,8 @@ impl SearchLayer {
                     else {
                         continue;
                     };
-                    (card.into_any_element(), about.name)
+                    let name = card.name.to_string();
+                    (card.into_any_element(), name)
                 }
                 Spot::Part(i) => {
                     let Some(part) = self.parts().nth(i).cloned() else {
@@ -563,12 +581,10 @@ impl SearchLayer {
                     let laid = &self.laid.arms[arm];
                     let words = if laid.open {
                         "Fewer".to_owned()
+                    } else if laid.topic == Topic::Other {
+                        "Other meanings".into()
                     } else {
-                        match (laid.topic, laid.hidden) {
-                            (Topic::Other, 1) => "1 page about something else".into(),
-                            (Topic::Other, n) => format!("{n} pages about something else"),
-                            (_, n) => format!("{n} more"),
-                        }
+                        format!("{} more", laid.hidden)
                     };
                     (
                         more(words.clone(), lit, &look, scale).into_any_element(),
@@ -599,10 +615,10 @@ impl SearchLayer {
                 && scale.0 > 0.7
                 && (spot == Spot::Subject || self.has_page(spot) || self.can_compare(spot));
             out.push(
-                self.wire(placed(div(), at), spot, &name, cx)
+                self.wire(placed(div(), at), spot, id, &name, cx)
                     .opacity(seen)
                     .child(face)
-                    .when(acts, |el| el.child(self.actions(spot, scale, cx)))
+                    .when(acts, |el| el.child(self.actions(spot, id, scale, cx)))
                     .into_any_element(),
             );
         }
@@ -657,7 +673,7 @@ impl Render for SearchLayer {
             self.look = None;
         }
         let root = div()
-            .id("map")
+            .id(("map", cx.entity_id().as_u64()))
             .track_focus(&self.focus)
             .on_scroll(cx.listener(|this, _, _, _| this.pin()))
             .on_key_down(cx.listener(|this, e, window, cx| {
@@ -670,7 +686,7 @@ impl Render for SearchLayer {
             .left_0()
             .size_full()
             .on_drop(cx.listener(|this, carried: &Carried, window, cx| {
-                if carried.is_from(this.card()) {
+                if carried.is_from(this) {
                     let at = window.mouse_position();
                     let canvas = this.canvas.read(cx);
                     let at = Point::new(at.x.into(), at.y.into());

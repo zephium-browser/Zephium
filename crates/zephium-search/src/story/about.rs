@@ -330,7 +330,36 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
         }
         (own, _) => own.or(maker),
     };
+    let numbered = engine
+        && sorted
+            .query
+            .iter()
+            .any(|q| q.contains(|c: char| c.is_ascii_digit()));
+    let mut offers = sorted
+        .pages
+        .iter()
+        .map(|h| &h.first.item)
+        .filter(|i| numbered && is_shop(&i.url) && names(&i.title, &sorted.query));
+    let offer = offers.next();
     let Some(main) = own.or(told) else {
+        // With no identifiable maker page, two independent sellers and
+        // a matching review can still identify a model. Cite the review.
+        if let Some(first) = offer
+            && offers.any(|i| label(&i.url) != label(&first.url))
+            && let Some(review) = sorted.pages.iter().map(|h| &h.first.item).find(|i| {
+                !is_shop(&i.url)
+                    && !is_talk(&i.url)
+                    && names(&i.title, &sorted.query)
+                    && words::tokens(&i.title).iter().any(|w| w == "review")
+            })
+        {
+            from_item(sorted, review, &mut about);
+            about.model = true;
+            about.name = words::spelled(&query, titles(sorted));
+            about.pictures.extend(review.picture.clone());
+            sorted.taken.insert(review.id.clone());
+            return about;
+        }
         if engine {
             return words_only();
         }
@@ -341,6 +370,18 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
         }
         return about;
     };
+    // A reference with the same spelling is not evidence that it is
+    // describing the owner of the selected site.
+    let model_reference = told.filter(|hit| {
+        numbered
+            && own.is_some()
+            && joined(&words::title(
+                &hit.first.item.title,
+                &hit.first.item.url,
+                None,
+            )) == whole
+    });
+    let told = told.filter(|_| own.is_none());
     let item = &main.first.item;
     from_item(sorted, item, &mut about);
     about.name = name(sorted, item, told.map(|h| &h.first.item), &query);
@@ -379,7 +420,13 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
                 210,
             )
         })
-        .or_else(|| overheard(sorted));
+        .or_else(|| {
+            if own.is_none() {
+                overheard(sorted)
+            } else {
+                None
+            }
+        });
 
     if let Some(d) = told_detail {
         let most = match sorted.mode() {
@@ -450,10 +497,7 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
     } else {
         about.parts.truncate(crate::detail::MAX_PARTS);
     }
-    if about.text.is_none() {
-        about.text = item.text.as_deref().map(|text| words::brief(text, 210));
-    }
-    if engine && let (Some(_), Some(article)) = (own, told) {
+    if let Some(article) = model_reference {
         let reference = &article.first.item;
         about.parts.push(crate::Part {
             name: sorted
@@ -461,6 +505,10 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
                 .unwrap_or_else(|| reference.title.clone()),
             url: reference.url.clone(),
         });
+        sorted.taken.insert(reference.id.clone());
+    }
+    if about.text.is_none() {
+        about.text = item.text.as_deref().map(|text| words::brief(text, 210));
     }
     if engine {
         about.end = item.published.as_deref().and_then(words::when);
@@ -475,6 +523,15 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
             || sorted.query.contains(&joined(label(&item.url)))
                 && names(&item.title, &sorted.query));
     if about.official {
+        if offer.is_some() {
+            about.model = true;
+            if let Some((model, description)) = item.title.split_once(" - ")
+                && names(model, &sorted.query)
+                && description.split_whitespace().count() >= 3
+            {
+                about.text = Some(words::brief(description, 100));
+            }
+        }
         if let Some(site) = catalog
             .iter()
             .find(|s| crate::catalog::agrees(**s, &item.url))
@@ -487,6 +544,7 @@ pub(super) fn about(sorted: &mut Sorted) -> About {
             about.add_links(d)
         }
     }
+    sorted.separate_images(&about);
     about.pictures = pictures(sorted, main, own_detail, told_detail);
 
     for hit in [own, told].into_iter().flatten() {

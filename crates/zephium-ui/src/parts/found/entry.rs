@@ -84,7 +84,7 @@ pub struct View {
 }
 
 impl View {
-    const PICTURE: f32 = 156.;
+    const PICTURE: f32 = 182.;
     const SMALL: (f32, f32) = (92., 60.);
     const WORDS: usize = 4;
 
@@ -100,13 +100,16 @@ impl View {
     }
 
     /// A row that is only words.
-    pub fn bare(words: bool) -> f32 {
+    pub fn bare(title: &str, words: bool, width: f32, cx: &App) -> f32 {
         let said = if words {
-            high(text::small(), 1) + 2.
+            high(text::small(), 2) + 2.
         } else {
             0.
         };
-        high(text::label(), 1) + said + 2. + high(text::small(), 1)
+        high(text::label(), lines(title, text::label(), width, 2, cx))
+            + said
+            + 2.
+            + high(text::small(), 1)
     }
 
     /// A lead that is only words, as high as they are.
@@ -193,9 +196,9 @@ impl RenderOnce for View {
                         .flex()
                         .flex_col()
                         .gap(s.of(space::s2()))
-                        .child(title(text::label(), if bare { 1 } else { 2 }, self.title))
+                        .child(title(text::label(), 2, self.title))
                         .when(bare && !self.words.is_empty(), |el| {
-                            el.child(say(self.words, text::small(), 1, look.ink.secondary, s))
+                            el.child(say(self.words, text::small(), 2, look.ink.secondary, s))
                         })
                         .child(self.source.draw(&look, s)),
                 ),
@@ -338,7 +341,7 @@ pub struct Film {
 
 impl Film {
     pub fn height(width: f32) -> f32 {
-        width * 9. / 16. + 10. + high(text::label(), 1) + 4. + high(text::small(), 1)
+        width * 9. / 16. + 10. + high(text::label(), 2) + 4. + high(text::small(), 1)
     }
 }
 
@@ -428,7 +431,7 @@ impl RenderOnce for Film {
                                 el.child(duration(self.length, s))
                             }),
                     )
-                    .child(say(self.title, text::label(), 1, look.ink.primary, s).flex_none())
+                    .child(say(self.title, text::label(), 2, look.ink.primary, s).flex_none())
                     .child(
                         div()
                             .flex_none()

@@ -26,7 +26,15 @@ fn workspaces() -> String {
     format!(
         "SELECT w.id,w.space_id,w.name,w.day,w.camera,nullif(w.opened_ms,0),w.seen,w.changed,
         CASE WHEN w.day IS NULL AND w.name='' THEN (
-            SELECT json_array(json(c.kind),c.title) FROM placements p JOIN cards c ON c.id=p.card
+            SELECT json_array(json(c.kind),
+                CASE WHEN c.kind ->> '$.Search' IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM placements other JOIN cards result ON result.id=other.card
+                    WHERE other.workspace=w.id AND other.removed=0
+                      AND result.kind ->> '$.Search' IS NOT NULL
+                      AND trim(result.title)<>trim(c.title) COLLATE NOCASE
+                ) THEN 'Searches · ' || date(w.created_ms / 1000, 'unixepoch', 'localtime')
+                ELSE c.title END)
+            FROM placements p JOIN cards c ON c.id=p.card
             WHERE p.workspace=w.id AND p.removed=0
             ORDER BY ({}) DESC,p.ordinal,c.id LIMIT 1
         ) END FROM live_workspaces w",

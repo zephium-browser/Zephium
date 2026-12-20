@@ -158,7 +158,7 @@ pub struct Offer {
 }
 
 impl Offer {
-    pub const HEIGHT: f32 = 44.;
+    pub const HEIGHT: f32 = 56.;
 }
 
 impl RenderOnce for Offer {
@@ -185,7 +185,7 @@ impl RenderOnce for Offer {
                         .flex_1()
                         .min_w_0()
                         .child(say(self.shop, text::label(), 1, look.ink.primary, s))
-                        .child(say(self.title, text::small(), 1, look.ink.tertiary, s)),
+                        .child(say(self.title, text::small(), 2, look.ink.tertiary, s)),
                 )
                 // Beside the price, never over it.
                 .when(marked, |el| {

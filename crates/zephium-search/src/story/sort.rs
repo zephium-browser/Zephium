@@ -147,8 +147,15 @@ pub(super) struct Sorted<'a> {
     /// Results about something else that shares the words.
     pub others: Vec<&'a Hit>,
     pub images: Vec<&'a Hit>,
+    ambiguous: bool,
     /// Pages the subject itself took.
     pub taken: HashSet<String>,
+}
+
+fn dictionary(url: &Url) -> bool {
+    let host = host(url);
+    host.starts_with("dictionary.")
+        || matches!(label(url), "merriam-webster" | "dictionary" | "wiktionary")
 }
 
 fn speaks(item: &Item, query: &[String]) -> bool {
@@ -215,6 +222,7 @@ impl<'a> Sorted<'a> {
             pages,
             others,
             images,
+            ambiguous: false,
             taken,
         }
     }
@@ -435,6 +443,12 @@ impl<'a> Sorted<'a> {
             }
             let mut entry = self.entry(hit);
             let mut topic = self.topic(item);
+            if self.other_meaning(about, item) {
+                entry.pictures.clear();
+                entry.waiting = false;
+                put(Topic::Other, entry);
+                continue;
+            }
             if matches!(self.mode(), Mode::Companies)
                 && matches!(topic, Topic::News | Topic::Views)
                 && who::money(&item.title)
@@ -517,7 +531,10 @@ impl<'a> Sorted<'a> {
             }
         }
         for hit in &self.others {
-            put(Topic::Other, self.entry(hit));
+            let mut entry = self.entry(hit);
+            entry.pictures.clear();
+            entry.waiting = false;
+            put(Topic::Other, entry);
         }
         let sold: HashSet<&Url> = goods.iter().filter_map(|e| e.url.as_ref()).collect();
         for entry in self.mosaic(about) {
@@ -574,11 +591,137 @@ impl<'a> Sorted<'a> {
             .collect()
     }
 
+    pub(super) fn separate_images(&mut self, about: &About) {
+        if !about.official {
+            return;
+        }
+        // When an ordinary word also names an app, a picture or a
+        // reference article needs more evidence than the word alone.
+        self.ambiguous = self.query.len() == 1
+            && about.kind.is_some()
+            && self.pages.iter().any(|h| dictionary(&h.first.item.url));
+        let mut images = std::mem::take(&mut self.images);
+        images.retain(|hit| {
+            if self.other_meaning(about, &hit.first.item) {
+                self.others.push(hit);
+                false
+            } else {
+                true
+            }
+        });
+        self.images = images;
+    }
+
+    fn other_meaning(&self, about: &About, item: &Item) -> bool {
+        if !about.official
+            || about
+                .url
+                .as_ref()
+                .is_some_and(|u| crate::matches_site(&item.url, u))
+        {
+            return false;
+        }
+        let host = host(&item.url);
+        let title = item.title.to_lowercase();
+        if about.model
+            && (is_shop(&item.url) || matches!(item.kind, Kind::Image | Kind::Video))
+            && title.chars().any(|c| c.is_ascii_digit())
+            && !names(&title, &self.query)
+        {
+            return true;
+        }
+        if about.kind.is_none() {
+            return false;
+        }
+        if dictionary(&item.url)
+            || [
+                "definition & meaning",
+                "dictionary",
+                "english meaning",
+                " (band)",
+                " (group)",
+            ]
+            .iter()
+            .any(|p| title.contains(p))
+        {
+            return true;
+        }
+        let software = about.kind.is_some_and(|kind| {
+            kind.contains("software") || kind.contains("platform") || kind.contains("service")
+        });
+        if !software {
+            return false;
+        }
+        let text = item.text.as_deref().unwrap_or_default().to_lowercase();
+        if [
+            "algebra",
+            "equation",
+            "polynomial",
+            "regression",
+            "mathematics",
+            "linear function",
+            "pop group",
+        ]
+        .iter()
+        .any(|w| title.contains(w) || text.contains(w))
+        {
+            return true;
+        }
+        if self.ambiguous
+            && (matches!(item.kind, Kind::Image | Kind::Video)
+                || host.ends_with(".wikipedia.org")
+                || label(&item.url).starts_with(&self.query[0]))
+        {
+            return ![
+                "software",
+                "app",
+                "project",
+                "issue",
+                "workspace",
+                "workflow",
+                "product development",
+                "integration",
+                "tutorial",
+                "team",
+                "roadmap",
+                "sprint",
+                "bug tracking",
+            ]
+            .iter()
+            .any(|w| title.contains(w) || text.contains(w));
+        }
+        self.query.len() == 1
+            && joined(label(&item.url)) == self.query[0]
+            && about.url.as_ref().is_some_and(|home| {
+                zephium_map::SiteKey::from_url(home) != zephium_map::SiteKey::from_url(&item.url)
+            })
+    }
+
     /// Pictures with something to see: large enough, not the subject's own
     /// again, and no more than two from one page.
     fn mosaic(&self, about: &About) -> Vec<Entry> {
         let mut pages: HashMap<&str, usize> = HashMap::new();
         let shown = about.pictures.first().map(|p| &p.url);
+        let mark = |item: &Item| {
+            item.title
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| {
+                    ["logo", "logos", "icon", "wordmark", "logotype"]
+                        .iter()
+                        .any(|w| word.eq_ignore_ascii_case(w))
+                })
+                || item
+                    .picture
+                    .as_ref()
+                    .is_some_and(|p| p.url.path().to_lowercase().contains("logo"))
+        };
+        let mut logo = shown.is_some_and(|url| {
+            url.path().to_lowercase().contains("logo")
+                || self.images.iter().any(|hit| {
+                    let item = &hit.first.item;
+                    item.picture.as_ref().is_some_and(|p| &p.url == url) && mark(item)
+                })
+        });
         let mut all: Vec<Entry> = self
             .images
             .iter()
@@ -590,6 +733,9 @@ impl<'a> Sorted<'a> {
                 large && picture.map(|p| &p.url) != shown
             })
             .filter(|h| {
+                if mark(&h.first.item) && std::mem::replace(&mut logo, true) {
+                    return false;
+                }
                 let from = pages.entry(h.first.item.url.as_str()).or_default();
                 *from += 1;
                 *from <= 2

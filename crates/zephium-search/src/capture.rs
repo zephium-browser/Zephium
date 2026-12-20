@@ -140,7 +140,10 @@ pub fn save(subject: &Subject, query: &str) -> Option<Vec<u8>> {
         return None;
     }
     let engine = subject.engine()?;
-    let before = summary(&rebuild(query, engine, rows.clone()).ok()?);
+    let before = summary(&Story::new(
+        &rebuild(query, engine, rows.clone()).ok()?,
+        &Details::default(),
+    ));
     serde_json::to_vec(&Page {
         query: query.into(),
         engine,
@@ -150,6 +153,11 @@ pub fn save(subject: &Subject, query: &str) -> Option<Vec<u8>> {
     .ok()
 }
 pub fn replay_page(bytes: &[u8], query: &str) -> Result<(String, Story)> {
+    let (before, subject) = replay_subject(bytes, query)?;
+    Ok((before, Story::new(&subject, &Details::default())))
+}
+
+pub fn replay_subject(bytes: &[u8], query: &str) -> Result<(String, Subject)> {
     if bytes.len() > 4 * 1024 * 1024 {
         return Err(Error::Limit);
     }
@@ -159,11 +167,11 @@ pub fn replay_page(bytes: &[u8], query: &str) -> Result<(String, Story)> {
     }
     Ok((page.before, rebuild(query, page.engine, page.rows)?))
 }
-fn rebuild(query: &str, engine: SearchEngine, rows: Vec<Record>) -> Result<Story> {
+fn rebuild(query: &str, engine: SearchEngine, rows: Vec<Record>) -> Result<Subject> {
     let mut subject = Subject::new(Request::new(query, Mode::Everything))?;
     subject.engine = Some(engine);
     subject.append(rows)?;
-    Ok(Story::new(&subject, &Details::default()))
+    Ok(subject)
 }
 
 pub fn summary(s: &Story) -> String {

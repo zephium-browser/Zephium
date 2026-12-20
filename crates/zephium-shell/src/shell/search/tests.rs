@@ -151,12 +151,13 @@ fn full_maps_fit_what_arrived_and_keep_keyboard_targets() -> anyhow::Result<()> 
                     layer.go(Spot::Cell(a, i), cx);
                 }
                 let before = layer.laid.map.clone();
-                for picture in full
-                    .hits()
-                    .iter()
-                    .filter_map(|h| h.first.item.picture.as_ref())
-                {
-                    layer.reads.prime(picture.url.clone());
+                let pictures = || {
+                    full.hits()
+                        .iter()
+                        .filter_map(|h| h.first.item.picture.as_ref())
+                };
+                for (n, picture) in pictures().enumerate() {
+                    layer.reads.prime(picture.url.clone(), n as u8);
                 }
                 layer.media_started();
                 let first_tab = if narrow { &with_images } else { &with_videos };
@@ -264,6 +265,23 @@ fn full_maps_fit_what_arrived_and_keep_keyboard_targets() -> anyhow::Result<()> 
                 // No usable photographs on the next visit. The subject and
                 // the gallery must give up their space together.
                 let pictured = layer.laid.map.subject.size.y;
+                // Identical pixels served from different addresses use one slot.
+                for picture in pictures() {
+                    layer.reads.prime(picture.url.clone(), 0);
+                }
+                layer.reads.assign(&layer.now.as_ref().unwrap().story);
+                let repeated = layer
+                    .spots()
+                    .filter(|spot| match *spot {
+                        Spot::Subject => layer.subject_picture().is_some(),
+                        Spot::Cell(a, i) => matches!(
+                            layer.entry_seen(layer.entry(a, i).unwrap()),
+                            reads::Seen::Ready(_)
+                        ),
+                        _ => false,
+                    })
+                    .count();
+                assert_eq!(repeated, 1, "{words}");
                 layer.reads.clear(None, cx);
                 layer.media_started();
                 assert!(!layer.settle(cx));
@@ -283,6 +301,81 @@ fn full_maps_fit_what_arrived_and_keep_keyboard_targets() -> anyhow::Result<()> 
                     );
                 }
             }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn shared_address_does_not_transfer_a_press_between_targets() -> anyhow::Result<()> {
+    use zephium_search::{Branch, Entry, Part};
+    super::super::tests::with_map(|layer, cx| {
+        let url = url::Url::parse("https://github.com/")?;
+        let link = Part {
+            name: "GitHub".into(),
+            url: url.clone(),
+        };
+        let mut previous = HashSet::new();
+        let prior = Arc::new(zephium_search::replay(
+            Request::new(
+                "rust programming language",
+                zephium_search::Mode::Everything,
+            ),
+            [include_bytes!("../../../../zephium-search/tests/fixtures/rust.sse").as_slice()],
+            |_| {},
+        )?);
+        for round in 0..2 {
+            layer.begin(
+                Search {
+                    query: "GitHub".into(),
+                    mode: Mode::Everything,
+                },
+                Point::default(),
+                false,
+                cx,
+            );
+            let story = &mut layer.now.as_mut().unwrap().story;
+            story.about.parts.push(link.clone());
+            story.about.places.push(link.clone());
+            story.branches.push(Branch {
+                topic: Topic::Views,
+                entries: (0..8)
+                    .map(|i| Entry {
+                        id: if i == 0 {
+                            url.to_string()
+                        } else {
+                            i.to_string()
+                        },
+                        title: format!("Link {i}"),
+                        url: Some(url.clone()),
+                        ..Default::default()
+                    })
+                    .collect(),
+            });
+            layer.lay(cx);
+            let spots = layer.laid.spots.clone();
+            let ids: HashMap<_, _> = spots.iter().copied().collect();
+            assert!(ids.contains_key(&Spot::More(0)));
+            assert_eq!(ids.contains_key(&Spot::Past(0)), round == 1);
+            for target in [Spot::Part(0), Spot::Part(1), Spot::Cell(0, 0)] {
+                assert!(ids.contains_key(&target));
+            }
+            assert!(ids.values().all(|id| previous.insert(*id)));
+            // A late local link shifts the account by one row.
+            layer.now.as_mut().unwrap().story.about.parts.push(Part {
+                name: "Docs".into(),
+                url: url.join("docs")?,
+            });
+            layer.lay(cx);
+            let next: HashMap<_, _> = layer.laid.spots.iter().copied().collect();
+            assert_eq!(ids[&Spot::Part(1)], next[&Spot::Part(2)]);
+            assert_ne!(ids[&Spot::Part(1)], next[&Spot::Part(1)]);
+            layer.press(Spot::More(0), cx);
+            assert!(layer
+                .laid
+                .spots
+                .contains(&(Spot::More(0), ids[&Spot::More(0)])));
+            layer.fill(None, prior.clone(), Default::default(), cx);
         }
         Ok(())
     })

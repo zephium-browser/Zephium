@@ -87,6 +87,14 @@ pub fn lines(words: &str, step: Step, width: f32, most: usize, cx: &App) -> usiz
     if words.is_empty() {
         return 0;
     }
+    // A short label fits even at the widest Latin advance. Avoid a
+    // separate text layout before the window shapes it for painting.
+    if most == 1
+        || (words.len() as f32 * f32::from(step.size) * 1.25 <= width
+            && words.bytes().all(|b| b.is_ascii_graphic() || b == b' '))
+    {
+        return 1;
+    }
     // Shaped as it is drawn, so a line that just fits is not counted as two.
     let run = TextRun {
         len: words.len(),
