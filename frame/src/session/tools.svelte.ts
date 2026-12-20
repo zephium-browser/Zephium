@@ -21,7 +21,6 @@ export function open(kind: ToolKind) {
   }
   // The column widens at once; native slides the page aside to make room.
   tool = kind;
-  // Work keeps its rail and opens the tool over the canvas.
   if (browser.currentPage() !== "work") setPanelExtent(extentOf(kind));
 }
 export function close() {

@@ -10,7 +10,6 @@
 
   let { profile }: { profile: string } = $props();
 
-  // Tasks already has a panel on the canvas.
   const titles = {
     notes: m.tool_notes,
     ai: m.tool_zephium,
@@ -53,7 +52,6 @@
   }
   function keydown(event: KeyboardEvent) {
     if (event.key !== "Escape" || event.defaultPrevented || isComposing(event)) return;
-    // The assistant handles Escape in its own sheet and composer first.
     if (host?.querySelector('[data-assist], [aria-haspopup][aria-expanded="true"]')) return;
     event.preventDefault();
     close();
@@ -63,7 +61,6 @@
   }
 </script>
 
-<!-- A native pane sits above the frame. Wait for it to leave before taking focus. -->
 {#if panel && !layout.workPane()}
   {@const kind = panel}
   {#key kind}

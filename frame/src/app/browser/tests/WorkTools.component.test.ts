@@ -52,7 +52,6 @@ vi.mock("$shared/ipc/bindings", async () => {
   });
 });
 
-// Exercise Shell, Sidebar, WorkWorkspace and the real tool. The canvas doesn't need a runtime.
 vi.mock("$features/work", async (original) => ({
   ...(await original<typeof import("$features/work")>()),
   loadWorkEnvironmentWorkspace: () => import("./StageStub.svelte"),

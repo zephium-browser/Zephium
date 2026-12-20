@@ -103,7 +103,6 @@ export class AssistSession {
     this.active = true;
     const stops = await listenAll([
       events.pageAssistChanged.listen(({ payload }) => this.receive(payload)),
-      // A disabled composer cannot refresh on focus after the picker saves a model.
       events.workModelsChanged.listen(() => {
         if (this.active) this.refresh();
       }),

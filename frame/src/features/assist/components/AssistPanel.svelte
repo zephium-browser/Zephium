@@ -47,7 +47,6 @@
   });
   // One conversation per Space; the tab in front is what the page chip offers.
   const space = $derived(tabs.activeSpaceId() ?? null);
-  // Work covers the selected tab. It is not part of a new question unless explicitly added.
   const inWork = $derived(surface.currentPage() === "work");
   const active = $derived(inWork ? null : (tabs.activeId() ?? null));
   $effect(() => session?.follow(space, active));
