@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
-import { Mic01Icon } from "@hugeicons/core-free-icons";
+import { Camera01Icon, Mic01Icon } from "@hugeicons/core-free-icons";
 import Icon from "../../Icon/Icon.svelte";
 import CaptureControl from "../CaptureControl.svelte";
 
@@ -27,7 +27,7 @@ test("a live camera reads as recording and opens its menu under itself", async (
   expect(y).toBe(rect.bottom);
 });
 
-test("a muted camera beside a live microphone draws the microphone", async () => {
+test("the mark follows the live device as capture changes", async () => {
   const screen = await render(CaptureControl, {
     onOpen: vi.fn(),
     site: "https://call.example/",
@@ -38,6 +38,15 @@ test("a muted camera beside a live microphone draws the microphone", async () =>
   });
   await expect.element(control).toHaveAttribute("data-live");
   const reference = await render(Icon, { icon: Mic01Icon, size: 13 });
+  expect(drawn(control.element())).toBe(drawn(reference.container));
+
+  await screen.rerender({ capture: { camera: "active", microphone: "muted" } });
+  await reference.rerender({ icon: Camera01Icon });
+  await expect.element(control).toHaveAttribute("data-live");
+  expect(drawn(control.element())).toBe(drawn(reference.container));
+
+  await screen.rerender({ capture: { camera: "muted", microphone: "muted" } });
+  await expect.element(control).not.toHaveAttribute("data-live");
   expect(drawn(control.element())).toBe(drawn(reference.container));
 });
 
