@@ -134,7 +134,6 @@ pub struct TabState {
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub zoom: f64,
-    /// A preview belongs to this tab for its lifetime, never to the saved session.
     pub page_preview: Option<crate::layout::PagePreview>,
     pub lifecycle: Lifecycle,
     /// When the person last had this tab in front, in Unix milliseconds.

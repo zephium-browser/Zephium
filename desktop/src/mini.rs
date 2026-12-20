@@ -85,7 +85,6 @@ fn routed(id: &str) -> Option<Routed> {
         "mini.openInMain" => Routed::Act(MiniAction::OpenInMain),
         "mini.keepOnTop" => Routed::Act(MiniAction::KeepOnTop(None)),
         "url.focus" => Routed::EditAddress,
-        // A preview cannot resize the main tab behind this window.
         "page.togglePreview"
         | "page.rotatePreview"
         | "page.previewPhone"

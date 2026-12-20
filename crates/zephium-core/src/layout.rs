@@ -90,7 +90,6 @@ pub struct Layout {
     pub content: Option<Rect>,
 }
 
-/// A tab-local viewport in CSS pixels. It never changes the site's zoom.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PagePreview {
     width: u16,
@@ -111,7 +110,6 @@ impl PagePreview {
         height: 1024,
     };
 
-    /// One setting for both dimensions so the shortcut never applies half an edit.
     pub fn from_setting(value: &str) -> Option<Self> {
         fn pixels(raw: &str) -> Option<u16> {
             if raw.len() > 4
@@ -129,7 +127,6 @@ impl PagePreview {
         })
     }
 
-    /// Rotate the requested viewport before fitting it to the available space.
     #[must_use]
     pub const fn rotated(self) -> Self {
         Self {
@@ -138,8 +135,6 @@ impl PagePreview {
         }
     }
 
-    /// Keep each dimension that fits, even when the window is too short
-    /// for the whole device. The sidebar and title band stay outside it.
     pub fn fit(self, region: Rect, zoom: f64) -> Rect {
         if !zoom.is_finite() || zoom <= 0.0 {
             return region;

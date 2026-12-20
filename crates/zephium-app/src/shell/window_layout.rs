@@ -56,8 +56,6 @@ impl Shell {
         }
     }
 
-    // Only a standalone web tab owns this space. Splits, fullscreen and Work
-    // keep their own geometry without discarding the tab's preview choice.
     fn preview_tab(&self, tree: &Pane) -> Option<(ItemId, &TabState)> {
         let Pane::Leaf(id) = tree else {
             return None;
