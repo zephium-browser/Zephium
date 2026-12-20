@@ -66,7 +66,6 @@
     const { id } = visit;
     if (!open || !id || id !== profile || !chosen || pending) return;
     failure = null;
-    // Keep this profile's choices locked even if the person switches away and back.
     const request = { range, kinds: { ...kinds } };
     requests.set(id, request);
     const outcome = await clearBrowsingData(id, request.range, request.kinds, lifetime.signal);

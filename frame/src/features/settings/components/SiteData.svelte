@@ -55,7 +55,6 @@
   async function load() {
     const read = ++attempt;
     view = { state: "loading" };
-    // A reopened dialog only waits for a deletion in its own profile.
     if (mutation) await mutation.done;
     if (!current(read)) return;
     const list = profile ? await listSites(profile) : null;
@@ -86,7 +85,6 @@
 
     if (site === null) confirmingAll = false;
     if (outcome !== "cleared") {
-      // A partially removed site still holds data, so keep its row.
       failure = { site, partial: outcome === "partial" };
     } else if (site === null) {
       await load();

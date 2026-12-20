@@ -34,7 +34,6 @@ async function call(
   const unavailable = { kind: "error", error: "unavailable" } as const;
   if (signal?.aborted) return unavailable;
   try {
-    // The host waits up to 45 seconds. Losing its reply must not repeat a removal.
     const result = await observe(commands.browsingDataCall(profile, request), 50000, signal);
     return result.state === "received" && result.value ? result.value : unavailable;
   } catch {
