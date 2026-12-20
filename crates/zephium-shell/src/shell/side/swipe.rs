@@ -51,6 +51,18 @@ impl Hand {
         self.x = (self.x + dx).clamp(-width, width);
     }
     fn release(&self, now: Instant, width: f32) -> (isize, f32) {
+        // A Windows tilt is a step, even when the configured character
+        // count moves less than half the sidebar. Its parts share one timer.
+        if self.wheel {
+            return (
+                if self.x == 0. {
+                    0
+                } else {
+                    -self.x.signum() as isize
+                },
+                0.,
+            );
+        }
         let velocity = if self
             .last
             .is_some_and(|then| now.saturating_duration_since(then) < motion::FADE)
