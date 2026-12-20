@@ -276,7 +276,6 @@ test.each(["board", "list"] as const)(
     await page.viewport(1200, 900);
     const board = mode === "board";
     const view = { scope: "all", trashed: false, board, list: null } as const;
-    // A returning session already has rows. No empty state unmounts the list.
     const previous = nextProfile();
     const owner = native.profile;
     setPageView(view, owner);

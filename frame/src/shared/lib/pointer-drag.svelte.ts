@@ -12,7 +12,6 @@ export type DragPosition = { x: number; y: number };
 const THRESHOLD = 4;
 
 export function createPointerDrag<T>(options: {
-  /** A change of profile, folder or list cancels the gesture. */
   scope: () => unknown;
   /** Where the pointer let go. `target` is whatever sits under it. */
   ondrop: (item: T, target: Element | null, at: DragPosition) => void;
@@ -31,7 +30,6 @@ export function createPointerDrag<T>(options: {
   } | null = null;
   let queued: DragPosition = { x: 0, y: 0 };
   let frame = 0;
-  // Capture can be lost before the release click, or the click may never come.
   let dragged: number | null = null;
 
   function reset() {
@@ -64,7 +62,6 @@ export function createPointerDrag<T>(options: {
     get at() {
       return at;
     },
-    /** Ignore the release click, never a keyboard activation or a different pointer. */
     absorbClick(event?: MouseEvent) {
       if (dragged === null || !event?.detail || event.button !== 0) return false;
       if (event instanceof PointerEvent && event.pointerId !== dragged) return false;
@@ -82,8 +79,6 @@ export function createPointerDrag<T>(options: {
       const { signal } = listeners;
       const origin = { x: event.clientX, y: event.clientY };
       press = { pointerId: event.pointerId, source, origin, item, listeners };
-      // Before capture a quick release may land outside the row. The row
-      // handles a real drop before the event bubbles up to the window.
       window.addEventListener("pointerup", cancel, { signal });
       window.addEventListener("pointercancel", cancel, { signal });
       window.addEventListener("blur", reset, { signal });
@@ -108,7 +103,6 @@ export function createPointerDrag<T>(options: {
         try {
           source.setPointerCapture(event.pointerId);
         } catch {
-          // The pointer can be gone by the time the move reaches its row.
           reset();
           return;
         }
