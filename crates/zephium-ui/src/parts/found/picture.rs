@@ -47,8 +47,33 @@ pub fn ground_for(dark_mark: bool) -> Hsla {
 /// How much of what a tall picture loses is lost above: faces are up there.
 const ABOVE: f32 = 0.15;
 
-/// Fills its place with the picture. What does not fit is cut evenly at the
-/// sides, but mostly below.
+/// Keep a share card whole when filling its slot would cut into its text.
+/// Sample the opposing edges that meet the uncovered bands (BGRA pixels).
+fn edge(image: &RenderImage, w: usize, h: usize, wide: bool) -> Option<gpui::Rgba> {
+    let bytes = image.as_bytes(0)?;
+    let mut sum = [0u32; 3];
+    let mut weight = 0;
+    for i in 0..=8 {
+        let x = i * (w - 1) / 8;
+        let y = i * (h - 1) / 8;
+        let samples = if wide {
+            [x, (h - 1) * w + x]
+        } else {
+            [y * w, (y + 1) * w - 1]
+        };
+        for index in samples {
+            let p = bytes.get(index * 4..index * 4 + 4)?;
+            let alpha = u32::from(p[3]);
+            weight += alpha;
+            for k in 0..3 {
+                sum[k] += u32::from(p[k]) * alpha;
+            }
+        }
+    }
+    let [b, g, r] = sum.map(|v| v as f32 / weight.max(1) as f32 / 255.);
+    (weight > 0).then_some(gpui::Rgba { r, g, b, a: 1. })
+}
+
 fn cover(image: Arc<RenderImage>, corner: Pixels) -> impl IntoElement {
     canvas(
         |_, _, _| (),
@@ -58,10 +83,16 @@ fn cover(image: Arc<RenderImage>, corner: Pixels) -> impl IntoElement {
             if w < 1. || h < 1. {
                 return;
             }
-            let by = (f32::from(place.size.width) / w).max(f32::from(place.size.height) / h);
+            let x = f32::from(place.size.width) / w;
+            let y = f32::from(place.size.height) / h;
+            let fit = x.min(y) < x.max(y) * 0.93;
+            if fit && let Some(color) = edge(&image, w as usize, h as usize, x < y) {
+                window.paint_quad(gpui::fill(place, color).corner_radii(corner));
+            }
+            let by = if fit { x.min(y) } else { x.max(y) };
             let whole = size(px(w * by), px(h * by));
             let over = place.size - whole;
-            let above = if h >= w { ABOVE } else { 0.5 };
+            let above = if !fit && h >= w { ABOVE } else { 0.5 };
             let from = point(over.width * 0.5, over.height * above);
             let bounds = Bounds::new(place.origin + from, whole);
             // A picture the window cannot hold now is tried again when drawn.

@@ -283,6 +283,7 @@ pub struct SearchLayer {
     laid: place::Laid,
     /// The window has room for one column only.
     narrow: bool,
+    pub(super) room: Point,
     over: Option<Spot>,
     cursor: Option<Spot>,
     /// What was pointed at last, whose path stays bright while the rest
@@ -336,6 +337,7 @@ impl SearchLayer {
             reads: Default::default(),
             laid: Default::default(),
             narrow: false,
+            room: Point::default(),
             over: None,
             cursor: None,
             path: None,
@@ -453,7 +455,22 @@ impl SearchLayer {
         self.wanted.clear();
         self.pulled.clear();
         self.laid = Default::default();
-        let face = self.subject_picture();
+        let face = self
+            .now
+            .as_ref()
+            .and_then(|now| {
+                let about = &now.story.about;
+                let mark = about
+                    .icon
+                    .as_ref()
+                    .and_then(|icon| self.reads.ready(icon))
+                    .map(|r| r.0.clone());
+                mark.or_else(|| {
+                    self.icons
+                        .bundled(about.url.as_ref()?.host_str()?.trim_start_matches("www."))
+                })
+            })
+            .or_else(|| self.subject_picture());
         self.reads.clear(face.as_ref(), cx);
         let Some(now) = self.now.take() else { return };
         let Some(subject) = now
@@ -739,6 +756,14 @@ impl SearchLayer {
             {
                 story.branches.sort_by_key(|b| b.topic != Topic::Views);
             }
+            if let Some(other) = story.branches.iter().position(|b| b.topic == Topic::Other)
+                && story.branch(Topic::Views).is_some()
+            {
+                let other = story.branches.remove(other);
+                if let Some(reading) = story.branches.iter().position(|b| b.topic == Topic::Views) {
+                    story.branches.insert(reading + 1, other);
+                }
+            }
             story.select_pictures(subject, &now.details);
             if !subject.hits().is_empty() {
                 now.centered
@@ -856,8 +881,9 @@ impl SearchLayer {
     }
 
     /// A window that became narrower or wider gives the map its columns.
-    pub fn set_narrow(&mut self, narrow: bool, cx: &mut Context<Self>) {
-        if self.narrow != narrow {
+    pub fn set_room(&mut self, narrow: bool, room: Point, cx: &mut Context<Self>) {
+        if self.narrow != narrow || self.room != room {
+            self.room = room;
             self.narrow = narrow;
             self.lay(cx);
         }

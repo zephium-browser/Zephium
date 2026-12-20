@@ -11,7 +11,8 @@ struct Measured {
 impl SearchPlaces {
     pub fn place(&self, plan: SearchPlan) -> Option<Arc<SearchMap>> {
         let size = |n: f32| n.is_finite() && (0.0..=16384.).contains(&n);
-        if !size(plan.subject)
+        if plan.bottom.is_some_and(|b| !size(b))
+            || !size(plan.subject)
             || !size(plan.part)
             || !size(plan.needs)
             || plan.parts > 256

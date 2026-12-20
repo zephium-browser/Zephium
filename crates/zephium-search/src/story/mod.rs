@@ -294,6 +294,13 @@ impl About {
     }
 }
 
+impl Entry {
+    /// An address-derived poster belongs only to its own video row.
+    pub fn video_still(&self) -> Option<Picture> {
+        sort::film(self.url.as_ref()?)
+    }
+}
+
 impl Story {
     /// Count only visible destinations. A lone result or a small group
     /// fits beside the question without laying out a full map.
@@ -393,6 +400,12 @@ impl Story {
                 crate::matches_site(&item.url, url)
                     && (url.path() == "/" || sort::same(&item.url, url))
             });
+            if item.kind == Kind::Video && item.picture.as_ref().is_some_and(|p| p.url == item.url)
+            {
+                // A captured frame belongs to this video even when its
+                // title omits a word of the query.
+                allowed.insert(&item.url);
+            }
             if own || words::names(&item.title, &query) {
                 allowed.extend(item.picture.iter().map(|p| &p.url));
                 if let Some(detail) = details.get(&item.url) {
@@ -414,6 +427,15 @@ impl Story {
         }
         let about = &mut self.about;
         let detail = detail.filter(|d| {
+            if about.model
+                && let Some(name) = &d.title
+                && (about.url.as_ref() == Some(url) || sort::is_shop(url))
+            {
+                let model: Vec<_> = words::tokens(&about.name).into_iter().skip(1).collect();
+                if !model.is_empty() && !words::names(name, &model) {
+                    return false;
+                }
+            }
             d.url
                 .as_ref()
                 .is_none_or(|actual| crate::matches_site(actual, url))
@@ -439,7 +461,16 @@ impl Story {
                     about.pictures.retain(|p| p.url != picture.url);
                     about.pictures.insert(0, picture.clone());
                 }
-                let price = d.price.as_ref().map(price);
+                let price = d.price.as_ref().map(|amount| {
+                    let price = price(amount);
+                    if about.model
+                        && let Some(site) = url.host_str()
+                    {
+                        format!("{price} at {}", site.trim_start_matches("www."))
+                    } else {
+                        price
+                    }
+                });
                 let rating = d.rating.map(|(n, _)| format!("{}.{} of 5", n / 10, n % 10));
                 let date = d.published.as_deref().and_then(words::when);
                 let facts = [price, rating, date]
@@ -460,6 +491,14 @@ impl Story {
         {
             entry.waiting = false;
             if let Some(d) = detail {
+                if words::clipped(&entry.title)
+                    && let Some(name) = d
+                        .title
+                        .as_deref()
+                        .filter(|name| !words::clipped(name) && !name.trim().is_empty())
+                {
+                    entry.title = words::title(name, url, d.site.as_deref());
+                }
                 // A video host's own name must not replace the channel.
                 if d.site.is_some() && (topic != Topic::Videos || entry.source.is_none()) {
                     entry.source = words::source(url, d.site.as_deref());
@@ -496,12 +535,12 @@ impl Story {
             .filter(|e| words::names(&e.title, &query))
             .filter_map(|e| Some((e, e.source.as_deref().or_else(|| e.url.as_ref()?.domain())?)))
             .collect();
-        if self.about.pictures.is_empty() {
-            self.about.pictures.extend(
-                matching
-                    .iter()
-                    .find_map(|(e, _)| e.pictures.first().cloned()),
-            );
+        // Keep alternatives when the maker's or the first seller's image
+        // is inaccessible. Reads try one candidate at a time.
+        for picture in matching.iter().flat_map(|(e, _)| &e.pictures) {
+            if !self.about.pictures.iter().any(|p| p.url == picture.url) {
+                self.about.pictures.push(picture.clone());
+            }
         }
         let rating = matching.iter().find_map(|(e, shop)| {
             let (n, _) = e.rating?;

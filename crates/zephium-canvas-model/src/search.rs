@@ -109,6 +109,10 @@ pub struct SearchPlan {
     pub arms: Vec<Arm>,
     /// One column only, for a narrow window.
     pub narrow: bool,
+    /// Last unobscured coordinate on a folded map.
+    pub bottom: Option<f32>,
+    /// Keep a fixed allowance until both media groups have arrived.
+    pub arriving: bool,
     /// How many earlier searches stand as cards.
     pub past: usize,
     /// How many more are listed over those.
@@ -288,7 +292,7 @@ pub fn search_map(plan: &SearchPlan) -> SearchMap {
     // arms, or the last one that takes both columns.
     let mut pass = rail;
     let mut arms = Vec::with_capacity(plan.arms.len());
-    for arm in &plan.arms {
+    for (index, arm) in plan.arms.iter().enumerate() {
         let wide = arm.wide && !plan.narrow;
         let gallery = !plan.compact && !arm.wide && matches!(arm.body, Body::Mosaic { .. });
         let far = arm.far && !plan.narrow && !wide;
@@ -311,12 +315,52 @@ pub fn search_map(plan: &SearchPlan) -> SearchMap {
         };
         let width = if wide { column * 2. + GUTTER } else { column };
         let from = Point::new(x, y + HEAD + UNDER);
-        let cells: Vec<Rect> = cells(&arm.body, width)
+        let mut cells: Vec<Rect> = cells(&arm.body, width)
             .into_iter()
             .map(|r| r.translated(from))
             .collect();
+        let mut more = arm.more;
+        if let Some(bottom) = plan.bottom {
+            // Reserve a single line for each following collapsed group.
+            let following = if plan.arriving {
+                2
+            } else {
+                plan.arms[index + 1..]
+                    .iter()
+                    .filter(|next| !under && (plan.narrow || next.far == far || next.wide))
+                    .count()
+            };
+            let limit = bottom - following as f32 * (CELL_GAP + MORE);
+            let room = if more { CELL_GAP + MORE } else { 0. };
+            if cells.last().is_some_and(|r| r.end().y + room > limit) {
+                more = true;
+                // All cells in a mosaic row share the same lower edge.
+                cells.retain(|r| r.end().y + CELL_GAP + MORE <= limit);
+            }
+        }
+        // A folded group is a continuation of the column, without a
+        // second heading or a cable of its own.
+        if cells.is_empty() && more {
+            let at = if y > 0. { y - APART + CELL_GAP } else { y };
+            let line = Rect::new(x, at, width, MORE);
+            arms.push(ArmPlace {
+                head: line,
+                cells,
+                more: Some(line),
+                cable: Vec::new(),
+            });
+            let next = line.end().y + APART;
+            if under {
+                below = next;
+            } else if wide {
+                ends = [next; 2];
+            } else {
+                ends[usize::from(far)] = next;
+            }
+            continue;
+        }
         let mut end = cells.iter().map(|r| r.end().y).fold(from.y, f32::max);
-        let more = arm.more.then(|| {
+        let more = more.then(|| {
             let gap = if cells.is_empty() { 0. } else { CELL_GAP };
             let r = Rect::new(x, end + gap, width, MORE);
             end = r.end().y;

@@ -809,11 +809,10 @@ impl Shell {
         let first = self.search.read(cx).first_view()?;
         let area = self.area();
         let free = area.free;
-        // Fill spare height without cutting off either column. Long maps
-        // continue below the fold instead of shrinking the type indefinitely.
+        // The folded layout already reserves space above the island.
         let width = free.size.x / first.size.x;
         let height = free.size.y / first.size.y;
-        let z = width.min(height.max(width * 0.9)).clamp(0.6, 1.);
+        let z = width.min(height).clamp(0.6, 1.);
         let left = free.origin.x + (free.size.x - first.size.x * z) / 2.;
         let from = area.view.center() - Point::new(left, free.origin.y);
         Some(Camera::new(first.origin + from.scaled(1. / z), z))

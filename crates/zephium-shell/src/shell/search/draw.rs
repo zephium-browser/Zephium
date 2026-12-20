@@ -216,10 +216,11 @@ impl SearchLayer {
             Topic::Views | Topic::Videos if first => size.x,
             _ => 120.,
         };
-        let picture = if reads::shows_picture(topic)
-            && (topic != Topic::Videos || self.laid.arms[arm].video_pictures)
-        {
-            self.still(key(&e.id), e.waiting, wide, &sight.look, cx)
+        let picture = if reads::shows_picture(topic) {
+            match self.still(key(&e.id), e.waiting, wide, &sight.look, cx) {
+                Still::None if topic == Topic::Videos => Still::Coming,
+                still => still,
+            }
         } else {
             Still::None
         };
@@ -331,7 +332,7 @@ impl SearchLayer {
                 scale,
             }
             .into_any_element(),
-            Topic::Videos if first && !picture.is_none() => Film {
+            Topic::Videos if first => Film {
                 title,
                 length,
                 source: self.source(e, when, cx),
@@ -376,22 +377,16 @@ impl SearchLayer {
             | Topic::Companies
             | Topic::Related
             | Topic::Other => View {
-                kind: if first && topic == Topic::Views {
+                kind: if topic == Topic::Videos {
+                    ViewKind::Video
+                } else if first && topic == Topic::Views {
                     ViewKind::Lead
                 } else {
                     ViewKind::Row
                 },
                 title,
                 words,
-                source: self.source(
-                    e,
-                    if topic == Topic::Videos && picture.is_none() && !length.is_empty() {
-                        length.clone()
-                    } else {
-                        when
-                    },
-                    cx,
-                ),
+                source: self.source(e, when, cx),
                 length: if topic == Topic::Videos {
                     length
                 } else {
@@ -447,7 +442,11 @@ impl SearchLayer {
                 picture: past.face.and_then(|f| self.reads.face(f)).cloned().map_or(
                     Still::None,
                     |image| Still::Ready {
-                        image,
+                        image: if image.size(0).width == image.size(0).height {
+                            self.icons.tune(image, sight.look.is_dark())
+                        } else {
+                            image
+                        },
                         ground: None,
                         seen: 1.,
                     },
@@ -468,7 +467,7 @@ impl SearchLayer {
             let Some(head) = self.head(arm).map(|r| self.world(r)) else {
                 continue;
             };
-            if self.laid.arms[arm].topic == Topic::Other && !self.laid.arms[arm].open {
+            if self.laid.arms[arm].slots.is_empty() {
                 continue;
             }
             if sight.seen.overlaps(head) {
@@ -581,8 +580,8 @@ impl SearchLayer {
                     let laid = &self.laid.arms[arm];
                     let words = if laid.open {
                         "Fewer".to_owned()
-                    } else if laid.topic == Topic::Other {
-                        "Other meanings".into()
+                    } else if laid.slots.is_empty() {
+                        laid.topic.name().into()
                     } else {
                         format!("{} more", laid.hidden)
                     };

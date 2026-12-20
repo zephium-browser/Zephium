@@ -68,6 +68,7 @@ pub enum ViewKind {
     /// The first of its arm, with a wide picture.
     Lead,
     Row,
+    Video,
 }
 
 /// A page that shows the subject from another side.
@@ -95,7 +96,7 @@ impl View {
                 let title = high(text::label(), lines(title, text::label(), width, 2, cx));
                 Self::PICTURE + 10. + title + 4. + high(text::small(), 1)
             }
-            ViewKind::Row => Self::SMALL.1,
+            ViewKind::Row | ViewKind::Video => Self::SMALL.1,
         }
     }
 
@@ -170,13 +171,15 @@ impl RenderOnce for View {
                         .pb(s.at(6.))
                 })
                 .child(div().pt(s.at(4.)).child(self.source.draw(&look, s))),
-            ViewKind::Row => div()
+            ViewKind::Row | ViewKind::Video => div()
                 .size_full()
                 .flex()
                 .items_center()
                 .gap(s.of(space::s12()))
                 .when(!bare, |el| {
                     let (w, h) = Self::SMALL;
+                    let missing =
+                        self.kind == ViewKind::Video && matches!(self.picture, Still::Coming);
                     el.child(
                         div()
                             .flex_none()
@@ -184,6 +187,7 @@ impl RenderOnce for View {
                             .w(s.at(w))
                             .h(s.at(h))
                             .child(pane(self.picture, radius::badge()))
+                            .when(missing, |el| el.child(play(Scale(s.0 * 0.52))))
                             .when(!self.length.is_empty(), |el| {
                                 el.child(duration(self.length, s))
                             }),

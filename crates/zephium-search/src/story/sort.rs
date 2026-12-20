@@ -76,7 +76,7 @@ pub(super) fn is_talk(url: &Url) -> bool {
 }
 
 /// The film a page plays, if that is what it is for.
-fn film(url: &Url) -> Option<Picture> {
+pub(super) fn film(url: &Url) -> Option<Picture> {
     let still = zephium_map::glance::video_still(url)?.picture?;
     Some(Picture {
         url: still,

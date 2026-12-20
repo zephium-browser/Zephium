@@ -207,7 +207,7 @@ impl Reads {
         let mut used = HashSet::new();
         let mut pixels = HashSet::new();
         let mut assigned = HashMap::new();
-        let mut reserve = |id, pictures: &[Picture]| {
+        let mut reserve = |id, pictures: &[Picture], video: Option<&zephium_search::Entry>| {
             let shown = self.assigned.get(&id).filter(|p| {
                 self.ready.get(&p.url).is_some()
                     && pictures.iter().any(|candidate| candidate.url == p.url)
@@ -222,13 +222,22 @@ impl Reads {
                             .is_none_or(|r| pixels.insert(r.revision)))
             }) {
                 assigned.insert(id, p.clone());
+            } else if let Some(still) = video.and_then(zephium_search::Entry::video_still)
+                && !self.failed(&still)
+                && used.insert(still.url.clone())
+            {
+                assigned.insert(id, still);
             }
         };
-        reserve(key("subject"), &story.about.pictures);
+        reserve(key("subject"), &story.about.pictures, None);
         for b in &story.branches {
             if shows_picture(b.topic) {
                 for entry in &b.entries {
-                    reserve(key(&entry.id), &entry.pictures);
+                    reserve(
+                        key(&entry.id),
+                        &entry.pictures,
+                        (b.topic == Topic::Videos).then_some(entry),
+                    );
                 }
             }
         }

@@ -1691,7 +1691,11 @@ fn different_searches_change_only_the_content_hint() {
     search(&mut store, s, "Apple");
     assert_eq!(workspace(&store).hint.as_deref(), Some("Apple"));
     search(&mut store, s, "Lunar eclipse");
-    assert!(workspace(&store).hint.unwrap().starts_with("Searches · "));
+    let hint = workspace(&store).hint.unwrap();
+    assert!(
+        hint.starts_with("Searches, ") && !hint.contains('-'),
+        "{hint}"
+    );
     apply(
         &mut store,
         s,

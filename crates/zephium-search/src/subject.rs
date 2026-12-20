@@ -245,6 +245,7 @@ impl Subject {
         self.index.bytes = bytes;
         for mut r in records {
             r.item.clean_title();
+            r.item.text = r.item.text.filter(|t| !crate::detail::withheld(t));
             let item = &r.item;
             let key_url = if item.kind == Kind::Image {
                 item.picture.as_ref().map_or(&item.url, |p| &p.url)

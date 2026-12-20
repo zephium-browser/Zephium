@@ -2,11 +2,77 @@ use super::*;
 use std::collections::HashSet;
 use zephium_core::{spaces::MAX_PROFILE_SPACES, work::environment::valid_work_coordinates};
 
+#[cfg(target_os = "macos")]
+fn search_day(ms: i64) -> Option<String> {
+    use objc2_foundation::{NSDate, NSDateFormatter, NSString};
+    thread_local! {
+        static FORMAT: objc2::rc::Retained<NSDateFormatter> = {
+            let formatter = NSDateFormatter::new();
+            formatter.setLocalizedDateFormatFromTemplate(&NSString::from_str("MMMMd"));
+            formatter
+        };
+    }
+    let date = NSDate::dateWithTimeIntervalSince1970(ms as f64 / 1000.);
+    Some(FORMAT.with(|format| format.stringFromDate(&date).to_string()))
+}
+
+#[cfg(windows)]
+fn search_day(ms: i64) -> Option<String> {
+    use windows::{
+        core::PCWSTR,
+        Win32::{
+            Foundation::{FILETIME, SYSTEMTIME},
+            Globalization::{GetDateFormatEx, GetLocaleInfoEx, LOCALE_SMONTHDAY},
+            System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
+        },
+    };
+    let ticks = u64::try_from(ms.checked_add(11_644_473_600_000)?)
+        .ok()?
+        .checked_mul(10_000)?;
+    let file = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut utc = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    let mut pattern = [0u16; 128];
+    let mut text = [0u16; 128];
+    // SAFETY: the buffers live through both calls. The locale format
+    // includes its terminator on success. Null selects the user's locale.
+    let len = unsafe {
+        FileTimeToSystemTime(&file, &mut utc).ok()?;
+        SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).ok()?;
+        if GetLocaleInfoEx(PCWSTR::null(), LOCALE_SMONTHDAY, Some(&mut pattern)) == 0 {
+            return None;
+        }
+        GetDateFormatEx(
+            PCWSTR::null(),
+            Default::default(),
+            Some(&local),
+            PCWSTR(pattern.as_ptr()),
+            Some(&mut text),
+            PCWSTR::null(),
+        )
+    };
+    String::from_utf16(text.get(..usize::try_from(len - 1).ok()?)?).ok()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn search_day(_: i64) -> Option<String> {
+    None
+}
+
 fn workspace_row(r: &Row<'_>) -> Result<Workspace> {
     let hint = r
         .get::<_, Option<String>>(8)?
         .map(|s| -> Result<_> {
-            let (kind, title): (CardKind, String) = decode(&s)?;
+            let (kind, title, created): (CardKind, String, Option<i64>) = decode(&s)?;
+            if let Some(ms) = created {
+                return Ok(search_day(ms).map_or_else(
+                    || "Searches".into(),
+                    |day| format!("Searches, {day}").into(),
+                ));
+            }
             Ok(home::hint(kind, &title).into())
         })
         .transpose()?;
@@ -26,14 +92,13 @@ fn workspaces() -> String {
     format!(
         "SELECT w.id,w.space_id,w.name,w.day,w.camera,nullif(w.opened_ms,0),w.seen,w.changed,
         CASE WHEN w.day IS NULL AND w.name='' THEN (
-            SELECT json_array(json(c.kind),
+            SELECT json_array(json(c.kind),c.title,
                 CASE WHEN c.kind ->> '$.Search' IS NOT NULL AND EXISTS (
                     SELECT 1 FROM placements other JOIN cards result ON result.id=other.card
                     WHERE other.workspace=w.id AND other.removed=0
                       AND result.kind ->> '$.Search' IS NOT NULL
                       AND trim(result.title)<>trim(c.title) COLLATE NOCASE
-                ) THEN 'Searches · ' || date(w.created_ms / 1000, 'unixepoch', 'localtime')
-                ELSE c.title END)
+                ) THEN w.created_ms END)
             FROM placements p JOIN cards c ON c.id=p.card
             WHERE p.workspace=w.id AND p.removed=0
             ORDER BY ({}) DESC,p.ordinal,c.id LIMIT 1
