@@ -498,7 +498,7 @@ export function scanCode(text: string, language: string | Family): number[] {
       } else if (c === 123) {
         // Svelte's `{#if …}`, `{:else}`, `{/each}`, `{@render …}`: the block's word is a keyword.
         let j = at(i + 1) === 123 ? i + 2 : i + 1;
-        if ("#:/@".includes(text[j] ?? "")) {
+        if (j < end && "#:/@".includes(text[j]!)) {
           const from = j;
           j += 1;
           while (j < end && word(at(j))) j += 1;
