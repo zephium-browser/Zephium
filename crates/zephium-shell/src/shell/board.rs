@@ -30,6 +30,9 @@ use crate::pages::{Live, Surfaces};
 
 /// The smallest scale at which a page on the canvas is worth reading live.
 pub const READABLE: f32 = 0.42;
+/// A page already live stays so a little longer, so a small zoom back and
+/// forth does not switch it on and off.
+const STILL_READABLE: f32 = 0.39;
 /// The same while an agent works on it: what happens there is followed from
 /// farther off.
 pub const FOLLOWED: f32 = 0.22;
@@ -269,6 +272,7 @@ impl Cards for Painter {
         let least = match state {
             Some(RunState::Working(_) | RunState::Waiting) => FOLLOWED,
             _ if board.needed == Some(id) || board.in_use == Some(id) => FOLLOWED,
+            _ if board.reveals.contains_key(&id) => STILL_READABLE,
             _ => READABLE,
         };
         (slot.size.x / board.doc_width >= least).then_some(slot)
