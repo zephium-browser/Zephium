@@ -146,8 +146,6 @@
         ],
   );
 
-  // Minute refreshes may keep today's values on screen, but never across
-  // a profile switch or a change of local date.
   $effect.pre(() => {
     void profile;
     void today;
