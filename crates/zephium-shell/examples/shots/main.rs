@@ -31,6 +31,7 @@ mod planner;
 mod runs;
 mod searches;
 mod sites;
+mod watches;
 
 thread_local! {
     static PAGES: RefCell<Vec<(Site, RgbaImage)>> = const { RefCell::new(Vec::new()) };
@@ -46,6 +47,7 @@ enum Shot {
     Field,
     Open,
     Talk(u8),
+    Watch(&'static str),
     Hidden,
     /// A private window: empty, without its sidebar, and with a page open.
     Private(u8),
@@ -141,6 +143,7 @@ impl Shot {
         match self {
             Shot::Start => "start".into(),
             Shot::Canvas => "canvas".into(),
+            Shot::Watch(name) => format!("watch-{name}"),
             Shot::Narrow => "narrow".into(),
             Shot::Drag => "drag".into(),
             Shot::Swipe => "swipe".into(),
@@ -248,6 +251,10 @@ const ALL: &[Shot] = &[
     Shot::Swipe,
     Shot::Field,
     Shot::Open,
+    Shot::Watch("sheet"),
+    Shot::Watch("found"),
+    Shot::Watch("many"),
+    Shot::Watch("card"),
     Shot::Talk(0),
     Shot::Talk(1),
     Shot::Talk(2),
@@ -451,6 +458,9 @@ fn main() -> anyhow::Result<()> {
         for &appearance in &appearances {
             let (directory, temp) = zephium_host::ProfileDirectory::throwaway()?;
             let profile = runtime.block_on(zephium_host::cards::Profile::prepare(directory))?;
+            if matches!(shot, Shot::Watch(_)) && appearance == Appearance::Dark {
+                runtime.block_on(watches::carbon(&profile))?;
+            }
             let result = match runtime.block_on(prepare(&profile, shot)) {
                 Ok((product, writer, sample)) => {
                     let result = render(shot, appearance, product, sample, None).and_then(
@@ -734,6 +744,9 @@ impl Seed {
             return Ok(());
         }
         let today = self.scope.workspace;
+        if let Shot::Watch(name) = shot {
+            return watches::pages(self, name).await;
+        }
         if matches!(shot, Shot::Talk(_)) {
             self.page(
                 Site::Wiki,
@@ -900,6 +913,8 @@ fn render(
     sample: Sample,
     group: Option<(places::SettingsGroup, bool)>,
 ) -> anyhow::Result<Option<RgbaImage>> {
+    #[cfg(debug_assertions)]
+    let scope = product.scope().0;
     let restored = product.restore.is_some();
     let task_day = product
         .link
@@ -1057,6 +1072,18 @@ fn render(
     };
     match shot {
         Shot::Start | Shot::Windows => {}
+        #[cfg(debug_assertions)]
+        Shot::Watch(name) => {
+            let rows = watches::rows(scope, &made, name)?;
+            act(&mut cx, &|s, w, cx| {
+                s.pretend_watch(rows.clone(), name == "sheet", w, cx);
+                if matches!(name, "found" | "many") {
+                    s.show_panel(Some(places::Panel::Needs), cx);
+                }
+            })?;
+        }
+        #[cfg(not(debug_assertions))]
+        Shot::Watch(_) => anyhow::bail!("Watch shots require a debug build"),
         Shot::Canvas => {
             if let Some(id) = made.get(1).map(|m| m.0) {
                 act(&mut cx, &|s, _, cx| s.select(id, cx))?;

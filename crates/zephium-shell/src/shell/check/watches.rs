@@ -1,5 +1,4 @@
 use super::*;
-use zephium_host::watching::WatchAsk;
 
 impl<H: Capture> Check<'_, H> {
     pub(super) async fn watch(&mut self) -> Result<()> {
@@ -14,7 +13,7 @@ impl<H: Capture> Check<'_, H> {
         );
         self.update(|s, w, cx| s.watch_card(id, "this is under $900", None, w, cx))?;
         self.picture("watch-sheet", None).await?;
-        self.update(|s, w, cx| s.keep_watch(w, cx))?;
+        self.key("enter")?;
         ensure!(
             self.wait("watch saved", |s| s.connected.watch.rows.len() == 1)
                 .await?
@@ -51,15 +50,27 @@ impl<H: Capture> Check<'_, H> {
                 );
             }
         }
-        ensure!(self.wait("watch changed",|s|matches!(s.findings().as_slice(),[(_,f)] if f.before.as_deref()==Some("949 USD") && f.after=="849 USD")).await?);
+        ensure!(self.wait("watch changed", |s| {
+            matches!(s.findings().as_slice(), [(_,f)] if f.before.as_deref()==Some("949 USD") && f.after=="849 USD")
+        }).await?);
         self.update(|s, _, cx| s.show_panel(Some(places::Panel::Needs), cx))?;
         self.picture("watch-finding", None).await?;
-        self.update(|s, _, _| {
-            if let Some((r, f)) = s.findings().first() {
-                s.enqueue(m::Ask::Watch(WatchAsk::Seen(r.key, f.id.clone(), false)));
-            }
-        })?;
-        ensure!(self.wait("watch seen", |s| s.findings().is_empty()).await?);
+        let at = self
+            .update(|s, _, _| s.connected.watch.seen.get())?
+            .context("missing Seen button")?;
+        self.click(at)?;
+        ensure!(
+            self.wait("watch seen", |s| {
+                s.findings().is_empty()
+                    && s.connected
+                        .watch
+                        .rows
+                        .first()
+                        .and_then(|(r, _)| r.plan.as_ref())
+                        .is_some_and(|p| matches!(p.findings.as_slice(), [f] if f.seen))
+            })
+            .await?
+        );
         Ok(())
     }
 }

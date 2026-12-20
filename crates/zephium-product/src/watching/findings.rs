@@ -96,6 +96,18 @@ impl Worker<'_> {
                     remove = true
                 }
             }
+            WatchAsk::UndoSeen(_, id) => {
+                let f = plan
+                    .findings
+                    .iter_mut()
+                    .find(|f| f.id == id && f.seen && f.task.is_none())
+                    .ok_or(Error::Conflict)?;
+                f.seen = false;
+                // Restore the local inbox even if the server already received its receipt.
+                if let Some(remote) = &mut plan.remote {
+                    remote.feedback.retain(|(key, muted)| *muted || *key != id);
+                }
+            }
             WatchAsk::Seen(_, id, ignore) => {
                 let f = plan
                     .findings

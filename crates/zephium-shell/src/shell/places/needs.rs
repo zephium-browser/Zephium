@@ -90,21 +90,15 @@ impl Shell {
         self.findings()
             .into_iter()
             .take(3)
-            .map(|(r, f)| DayNeed {
-                key: format!("watch-{}", f.id).into(),
-                sign: Sign::Show,
-                tone: Tone::Plain,
-                asks: crate::shell::answer::short(
-                    &format!("{} → {}", f.before.as_deref().unwrap_or("New"), f.after),
-                    96,
-                )
-                .into(),
-                about: r
-                    .plan
-                    .as_ref()
-                    .map(|p| p.options.words.clone())
-                    .unwrap_or_default()
-                    .into(),
+            .map(|(r, f)| {
+                let (title, change, details) = self.finding_words(r, f);
+                DayNeed {
+                    key: format!("watch-{}-{}", r.key.task, f.id).into(),
+                    sign: Sign::Show,
+                    tone: Tone::Plain,
+                    asks: format!("{title} {change}").into(),
+                    about: details.into(),
+                }
             })
             .chain(self.needs().into_iter().map(short))
             .collect()
@@ -118,6 +112,16 @@ impl Shell {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
+        if need.key.starts_with("watch-")
+            && let Some((key, id)) = self
+                .findings()
+                .into_iter()
+                .take(3)
+                .find(|(r, f)| format!("watch-{}-{}", r.key.task, f.id) == need.key.as_ref())
+                .map(|(r, f)| (r.key, f.id.clone()))
+        {
+            return self.read_finding(key, &id, true, window, cx);
+        }
         let mut needs = self.needs().into_iter();
         let there = needs.find(|known| known.key == need.key);
         match there.and_then(|mut known| known.answers.pop()) {
@@ -374,7 +378,12 @@ impl Shell {
         }
     }
 
-    pub(super) fn render_needs(&mut self, wide: Pixels, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_needs(
+        &mut self,
+        wide: Pixels,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let needs = self.needs();
         let running = self
             .places
@@ -390,7 +399,11 @@ impl Shell {
             .w(wide)
             .mx_auto()
             .pb(space::s32());
-        list = list.children(self.watch_list(wide, cx));
+        list = list.children(self.watch_list(
+            wide,
+            window.last_input_was_keyboard() || window.last_input_was_touch(),
+            cx,
+        ));
         if needs.is_empty() && self.connected.watch.rows.is_empty() {
             let about = match running {
                 0 => "When a page, an agent or a download waits for your answer, you can give \

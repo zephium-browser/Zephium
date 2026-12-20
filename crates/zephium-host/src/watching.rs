@@ -38,7 +38,10 @@ pub(crate) type Status = watch::Sender<Option<(Key, Waiting)>>;
 pub(crate) fn permitted(frame: &Frame, ask: &WatchAsk) -> bool {
     match ask {
         WatchAsk::Pin(changed, o) => frame.canvas.bindings.cards.get(&o.card) == Some(changed),
-        WatchAsk::Edit(..) | WatchAsk::Seen(..) | WatchAsk::MakeTask(..) => true,
+        WatchAsk::Edit(..)
+        | WatchAsk::Seen(..)
+        | WatchAsk::UndoSeen(..)
+        | WatchAsk::MakeTask(..) => true,
         WatchAsk::Start(start) => {
             frame.canvas.bindings.cards.get(&start.card) == Some(&start.changed)
         }

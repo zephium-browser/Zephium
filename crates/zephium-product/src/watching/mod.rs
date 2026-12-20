@@ -104,6 +104,7 @@ pub enum WatchAsk {
     Pin(Revision, Box<Options>),
     Edit(Key, Box<Options>),
     Seen(Key, String, bool),
+    UndoSeen(Key, String),
     MakeTask(Key, String),
     Interval(Key, u32),
     Limit(Key, i64),
@@ -208,6 +209,19 @@ impl Watching {
             failures: 0,
             seen: vec![],
         }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn preview(scope: Scope, options: Options, now: i64) -> Option<Self> {
+        let mut row = Self::new(
+            scope,
+            ResourceId::generate(),
+            options.target()?,
+            options.minutes,
+            now,
+        );
+        row.plan = Some(Plan::new(options));
+        Some(row)
     }
 
     pub fn last_value(&self) -> Option<&Sample> {

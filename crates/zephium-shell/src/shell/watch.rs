@@ -6,12 +6,14 @@ use zephium_host::{product as p, watching::*};
 use zephium_ui::{
     parts::{
         inline::{InputEvent, InputState},
-        Ask, Button, ButtonKind, ButtonSize, TextField, Tone,
+        Body, Button, ButtonKind, ButtonSize, Menu, MenuItem, Opens, Typed as _,
     },
-    sign::Sign,
-    tokens::space,
+    sign::{Glyph, Sign},
+    tokens::{radius, space},
 };
+mod actions;
 mod list;
+mod sheet;
 
 #[derive(Default)]
 pub(super) struct Watches {
@@ -21,6 +23,9 @@ pub(super) struct Watches {
     load: Option<Task<()>>,
     removing: Option<Key>,
     page: usize,
+    findings_page: usize,
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub seen: super::check::Target,
     archive: bool,
     pub spot: Option<(CardId, String, String)>,
 }
@@ -89,25 +94,33 @@ impl Shell {
                 if s.store.state.canvas.scope != scope || s.connected.watch.rows == rows {
                     return;
                 }
-                let mut marks = HashMap::new();
-                for (row, _) in &rows {
-                    if let Some(plan) = &row.plan
-                        && !row.remote().is_some_and(|r| r.removing)
-                    {
-                        let value = row.last_value().map_or("Watching", |v| &v.value);
-                        marks.insert(
-                            plan.options.card,
-                            SharedString::from(answer::short(value, 48).to_string()),
-                        );
-                    }
-                }
-                s.board.borrow_mut().watches = marks;
-                s.connected.watch.rows = rows;
+                s.set_watches(rows);
                 s.project_places(cx);
                 s.canvas.update(cx, |_, cx| cx.notify());
                 cx.notify();
             });
         }));
+    }
+    fn set_watches(&mut self, rows: Vec<(Watching, Waiting)>) {
+        let mut marks = HashMap::new();
+        for (row, _) in &rows {
+            if let Some(plan) = &row.plan
+                && !row.remote().is_some_and(|r| r.removing)
+            {
+                let value = if row.paused {
+                    "Paused".into()
+                } else {
+                    row.last_value()
+                        .map_or_else(|| "Watching".into(), |v| value(&v.value))
+                };
+                marks.insert(
+                    plan.options.card,
+                    SharedString::from(answer::short(&value, 48)),
+                );
+            }
+        }
+        self.board.borrow_mut().watches = marks;
+        self.connected.watch.rows = rows;
     }
     pub(super) fn watchable(&self, id: CardId) -> Option<p::PagePlace> {
         if self.store.link.private
@@ -203,7 +216,8 @@ impl Shell {
             i.focus(window, cx);
             i.select_all(window, cx);
         });
-        let eligible = edit.is_none()
+        let eligible = !self.store.link.temporary
+            && edit.is_none()
             && options.at.quote.is_empty()
             && options.at.selector == "main"
             && public_address(&options.at.url);
@@ -294,181 +308,66 @@ impl Shell {
         });
         cx.notify();
     }
-    fn watch_choice(
-        &self,
-        id: &'static str,
-        label: impl Into<SharedString>,
-        cx: &Context<Self>,
-        change: impl Fn(&mut Sheet) + 'static,
-    ) -> Button {
-        Button::new(id, label)
-            .size(ButtonSize::Small)
-            .on_press(self.on_shell(cx, move |s, _, cx| {
-                if let Some(sheet) = &mut s.connected.watch.sheet
-                    && !sheet.busy
-                {
-                    change(sheet);
-                    cx.notify()
-                }
-            }))
+}
+
+fn value(raw: &str) -> String {
+    if let Some((n, c)) = raw.split_once(' ')
+        && !n.is_empty()
+        && n.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+    {
+        match c {
+            "USD" => return format!("${n}"),
+            "GBP" => return format!("£{n}"),
+            "EUR" => return format!("€{n}"),
+            _ => {}
+        }
     }
-    pub(super) fn render_watch(&self, width: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
-        let sheet = self.connected.watch.sheet.as_ref()?;
-        let o = &sheet.options;
-        let cloud = o.account.is_some();
-        let wide = size::ask().min(width - space::s24());
-        let title = if o.complete.is_some() {
-            "Finish this task when"
+    raw.to_owned()
+}
+
+fn site(url: &str) -> String {
+    crate::media::site_name(url)
+        .filter(|name| name.parse::<std::net::IpAddr>().is_err())
+        .unwrap_or_else(|| "Local page".into())
+}
+
+impl Shell {
+    fn watch_icon(&self, o: &Options, cx: &Context<Self>) -> AnyElement {
+        let host = crate::media::site(&o.at.url);
+        if let Some(img) = self.board.borrow().media.icon(o.card, host.as_deref()) {
+            return gpui::img(img)
+                .size(size::icon_m())
+                .flex_none()
+                .into_any_element();
+        }
+        let look = zephium_ui::tokens::ActiveLook::look(&**cx);
+        Glyph::new(Sign::Page)
+            .size(size::icon_m())
+            .color(look.ink.secondary)
+            .into_any_element()
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Shell {
+    pub fn pretend_watch(
+        &mut self,
+        rows: Vec<(Watching, Waiting)>,
+        sheet: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.store.link.temporary || self.store.link.private {
+            return;
+        }
+        self.connected.watch.load = None;
+        if sheet && let Some(o) = rows.first().and_then(|(r, _)| r.plan.as_ref()) {
+            self.watch_sheet(o.options.clone(), None, w, cx);
         } else {
-            "Tell me when"
-        };
-        let every = match o.minutes {
-            60 => "Every hour",
-            360 => "Every 6 hours",
-            720 => "Every 12 hours",
-            _ => "Every day",
-        };
-        let until = o.until.map_or_else(
-            || "Until I stop".to_owned(),
-            |t| format!("Until {}", when(t)),
-        );
-        let choices = div()
-            .flex()
-            .flex_wrap()
-            .gap(space::s6())
-            .child(self.watch_choice("every", every, cx, |s| {
-                s.options.minutes = match s.options.minutes {
-                    60 => 360,
-                    360 => 720,
-                    720 => 1440,
-                    _ if s.options.account.is_some() => 60,
-                    _ => 360,
-                };
-            }))
-            .child(self.watch_choice("until", until, cx, |s| {
-                let day = 86400000;
-                s.options.until = match s.options.until {
-                    None => Some(now() + 7 * day),
-                    Some(t) if t - now() <= 7 * day => Some(now() + 30 * day),
-                    _ => None,
-                }
-            }))
-            .child(self.watch_choice(
-                "urgent",
-                if o.urgent {
-                    "Urgent · notify me"
-                } else {
-                    "Quiet"
-                },
-                cx,
-                |s| s.options.urgent = !s.options.urgent,
-            ));
-        let local=format!("On this device while Zephium is open. Up to {LOCAL_LIMIT} watches, at most once every 6 hours each.");
-        let mut info = if cloud {
-            "Zephium checks this public address in the cloud. Only the address, condition and schedule are sent.".to_owned()
-        } else {
-            local
-        };
-        if o.signed {
-            info.push_str(" Your cookies stay here.");
+            self.set_watches(rows);
+            self.project_places(cx);
+            self.canvas.update(cx, |_, cx| cx.notify());
+            cx.notify();
         }
-        if sheet.loading {
-            info.push_str(" Checking your allowance…");
-        }
-        let mut controls = div().flex().flex_wrap().gap(space::s6());
-        if let Some(a) = &sheet.allowance {
-            info.push_str(&format!(
-                " {} watches · {} of {} monthly checks used.",
-                a.count, a.used, a.limit
-            ));
-            if a.used >= a.limit {
-                info.push_str(" Cloud checks resume next month.");
-            }
-            if !o.signed && a.used < a.limit && a.count < 128 {
-                controls = controls.child(self.watch_choice(
-                    "cloud",
-                    if cloud {
-                        "Use this device"
-                    } else {
-                        "Watch in cloud"
-                    },
-                    cx,
-                    |s| {
-                        let o = &mut s.options;
-                        if o.account.take().is_some() {
-                            o.minutes = o.minutes.max(LOCAL_MINUTES)
-                        } else {
-                            o.account = s.allowance.as_ref().map(|a| a.account.clone())
-                        }
-                    },
-                ));
-            }
-        }
-        if !cloud && !self.store.link.temporary {
-            controls = controls.child(self.watch_choice(
-                "signed",
-                if o.signed {
-                    "Using my sign-in · turn off"
-                } else {
-                    "Use my sign-in for this site"
-                },
-                cx,
-                |s| s.options.signed = !s.options.signed,
-            ));
-        }
-        let mut ask = Ask::new("watch-sheet", Sign::Show, title)
-            .width(wide)
-            .over(o.at.url.clone())
-            .inside(TextField::new(
-                &sheet.input,
-                "Condition",
-                wide - space::s24() * 2.,
-            ))
-            .inside(choices)
-            .inside(controls)
-            .means(sheet.error.map_or(info, String::from));
-        if !o.at.quote.is_empty() {
-            ask = ask.fact("Here", answer::short(&o.at.quote, 120).to_string());
-        }
-        ask = ask
-            .answer(
-                Button::new("cancel-watch", "Cancel")
-                    .kind(ButtonKind::Bare)
-                    .on_press(self.on_shell(cx, |s, w, cx| {
-                        s.close_watch(w, cx);
-                    })),
-            )
-            .answer(
-                Button::new(
-                    "keep-watch",
-                    if sheet.edit.is_some() {
-                        "Save"
-                    } else if cloud {
-                        "Start in cloud"
-                    } else {
-                        "Start watching"
-                    },
-                )
-                .kind(ButtonKind::Main)
-                .disabled(sheet.busy)
-                .on_press(self.on_shell(cx, |s, w, cx| s.keep_watch(w, cx))),
-            );
-        Some(
-            div()
-                .id("watch-cover")
-                .absolute()
-                .inset_0()
-                .occlude()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .bg(zephium_ui::tokens::ActiveLook::look(&**cx)
-                    .tone
-                    .well
-                    .opacity(0.75))
-                .child(ask)
-                .into_any_element(),
-        )
     }
 }

@@ -87,7 +87,10 @@ impl Product {
         ask: watching::WatchAsk,
     ) -> Result<Operation, Error> {
         self.check(scope.profile)?;
-        self.writer.change_watch(scope, ask).await
+        let op = self.writer.change_watch(scope, ask).await?;
+        // Finding state lives in task details. Its visible task can be unchanged.
+        self.watching.send_modify(|_| {});
+        Ok(op)
     }
     pub(crate) async fn finish_look(
         &self,

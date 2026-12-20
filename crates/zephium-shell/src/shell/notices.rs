@@ -20,6 +20,7 @@ const STAYS: Duration = Duration::from_secs(8);
 #[derive(Default)]
 pub(super) struct Notices {
     message: Option<(gpui::SharedString, Sign, gpui::Task<()>)>,
+    pub(super) undo_seen: Option<(zephium_host::product::ResourceId, String)>,
     height: std::rc::Rc<std::cell::Cell<f32>>,
 }
 
@@ -46,11 +47,13 @@ impl Shell {
             cx.background_executor().timer(STAYS).await;
             let _ = this.update(cx, |this, cx| this.quiet(cx));
         });
+        self.notices.undo_seen = None;
         self.notices.message = Some((message, sign, leaves));
         cx.notify();
     }
 
     pub(super) fn quiet(&mut self, cx: &mut Context<Self>) {
+        self.notices.undo_seen = None;
         self.notices.message = None;
         cx.notify();
     }
@@ -96,7 +99,19 @@ impl Shell {
                     .width(width)
             }))
             .children(said.map(|(words, sign)| {
-                Notice::new("said", sign, words).width(width).action(
+                let notice = Notice::new("said", sign, words).width(width);
+                if let Some((task, id)) = &self.notices.undo_seen {
+                    let (task, id) = (*task, id.clone());
+                    return notice.action(
+                        Button::new("undo-seen", "Undo")
+                            .size(ButtonSize::Small)
+                            .on_press(self.on_shell(cx, move |s, _, cx| {
+                                s.quiet(cx);
+                                s.undo_seen(task, &id, cx);
+                            })),
+                    );
+                }
+                notice.action(
                     Button::icon("notice", Sign::Close, "Close")
                         .size(ButtonSize::Small)
                         .on_press(move |_, cx| {

@@ -491,7 +491,7 @@ impl Shell {
             _ if self.store.link.private && panel != Panel::Downloads => {
                 self.render_not_here(panel, wide, cx)
             }
-            Panel::Needs => self.render_needs(wide, cx),
+            Panel::Needs => self.render_needs(wide, window, cx),
             Panel::Tasks => self.render_tasks(width, window, cx),
             Panel::Notes => self.render_books(width, window, cx),
             Panel::Time => self.render_hours(width, window, cx),

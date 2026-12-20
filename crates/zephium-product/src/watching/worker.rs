@@ -203,6 +203,7 @@ impl Worker<'_> {
                 return self.save_watch(row, title, revision);
             }
             WatchAsk::Seen(k, ..)
+            | WatchAsk::UndoSeen(k, _)
             | WatchAsk::Edit(k, _)
             | WatchAsk::MakeTask(k, ..)
             | WatchAsk::Pause(k, _)

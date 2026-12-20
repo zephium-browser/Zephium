@@ -375,6 +375,18 @@ async fn finding_and_seen_state_follow_the_profile_and_are_removed_together() {
     let row = p.next_watch().await.unwrap().unwrap();
     let hit = &row.plan.unwrap().findings[0];
     assert!(hit.seen);
+    let undo = WatchAsk::UndoSeen(row.key, hit.id.clone());
+    p.change_watch(s, undo.clone()).await.unwrap();
+    assert!(p.change_watch(s, undo).await.is_err());
+    let p = reopen(&dir, p, s).await;
+    let row = p.next_watch().await.unwrap().unwrap();
+    let hit = &row.plan.unwrap().findings[0];
+    assert!(!hit.seen);
+    p.change_watch(s, WatchAsk::Seen(row.key, hit.id.clone(), false))
+        .await
+        .unwrap();
+    let row = p.next_watch().await.unwrap().unwrap();
+    assert!(row.plan.as_ref().unwrap().findings[0].seen);
     p.change_watch(s, WatchAsk::MakeTask(row.key, hit.id.clone()))
         .await
         .unwrap();
