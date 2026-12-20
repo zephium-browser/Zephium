@@ -30,32 +30,21 @@ test("slider exposes its value and steps from the keyboard", async () => {
 });
 
 test("in RTL only the sideways arrows follow the drawn scale", async () => {
-  const previous = document.documentElement.getAttribute("dir");
-  document.documentElement.dir = "rtl";
-  const press = (target: HTMLElement, key: string) =>
-    target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
-  try {
-    const screen = await render(Slider, { label: "Zoom", value: 2, min: 0, max: 4, step: 1 });
-    const track = screen.getByRole("slider", { name: "Zoom" }).element() as HTMLElement;
-    press(track, "ArrowRight");
-    await expect
-      .element(screen.getByRole("slider", { name: "Zoom" }))
-      .toHaveAttribute("aria-valuenow", "1");
-    press(track, "ArrowLeft");
-    await expect
-      .element(screen.getByRole("slider", { name: "Zoom" }))
-      .toHaveAttribute("aria-valuenow", "2");
-    press(track, "ArrowUp");
-    await expect
-      .element(screen.getByRole("slider", { name: "Zoom" }))
-      .toHaveAttribute("aria-valuenow", "3");
-    press(track, "ArrowDown");
-    await expect
-      .element(screen.getByRole("slider", { name: "Zoom" }))
-      .toHaveAttribute("aria-valuenow", "2");
-  } finally {
-    if (previous === null) document.documentElement.removeAttribute("dir");
-    else document.documentElement.setAttribute("dir", previous);
+  const screen = await render(Slider, { label: "Zoom", value: 20, min: 0, max: 40 });
+  screen.container.setAttribute("dir", "rtl");
+  const track = screen.getByRole("slider", { name: "Zoom" });
+  (track.element() as HTMLElement).focus();
+
+  for (const [key, value] of [
+    ["{ArrowRight}", "19"],
+    ["{ArrowLeft}", "20"],
+    ["{ArrowUp}", "21"],
+    ["{ArrowDown}", "20"],
+    ["{Shift>}{ArrowRight}{/Shift}", "10"],
+    ["{PageUp}", "20"],
+  ] as const) {
+    await userEvent.keyboard(key);
+    await expect.element(track).toHaveAttribute("aria-valuenow", value);
   }
 });
 
