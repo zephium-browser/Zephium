@@ -11,6 +11,35 @@ vi.mock("$shared/ipc/bindings", async () => {
 beforeEach(() => vi.resetAllMocks());
 afterEach(() => vi.useRealTimers());
 
+test("retrying a failed next page keeps the visits and reuses the cursor", async () => {
+  const first: HistoryVisitView = {
+    id: "2",
+    url: "https://example.com/",
+    title: "Example",
+    visited_at: "2",
+    icon: null,
+  };
+  const next = { ...first, id: "1", visited_at: "1" };
+  native.call
+    .mockResolvedValueOnce({ kind: "page", visits: [first], next: "2" })
+    .mockResolvedValueOnce({ kind: "error", error: "unavailable" })
+    .mockResolvedValueOnce({ kind: "page", visits: [next], next: null });
+  const session = new HistorySession("profile");
+  await session.start("example");
+  await session.reload(true);
+  expect(session.error).toBe("unavailable");
+
+  await session.retry();
+  expect(native.call).toHaveBeenLastCalledWith(
+    "profile",
+    expect.objectContaining({ kind: "page", query: "example", before: "2" }),
+  );
+  expect(session.visits).toEqual([first, next]);
+  expect(session.exhausted).toBe(true);
+  expect(session.error).toBeNull();
+  session.stop();
+});
+
 test("a new search cannot paginate with the previous query's cursor", async () => {
   vi.useFakeTimers();
   const visit: HistoryVisitView = {
