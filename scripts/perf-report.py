@@ -155,15 +155,26 @@ class Journey:
         self.photos = 0
         self.readback = 0
         self.holdings = {}
+        self.allocations = {}
+        self.phase = ""
 
     def __call__(self, app, line=""):
         with self.lock:
             if self.complete:
                 return
             end = re.fullmatch(r"MEASURE end ([a-z_]{1,32})((?: [0-9]{1,15}){6})", line)
-            if begin := re.fullmatch(r"MEASURE scene ([a-z_]{1,32})", line):
+            sample = re.fullmatch(r"MEASURE memory ([a-z_]{1,32}) ([0-9]{1,3})"
+                                  r"( [0-9]{1,15}(?:(?: [0-9]{1,15}){4})?)", line)
+            if sample:
+                label = sample[1]
+                if not self.scene or label in self.allocations or (label != self.scene and self.scene != "profiles"):
+                    self.invalid = True
+                    return
+                if label != self.scene:
+                    self.phase, self.step = label, ""
+            elif begin := re.fullmatch(r"MEASURE scene ([a-z_]{1,32})", line):
                 self.invalid |= bool(self.scene) or begin[1] in self.levels
-                self.scene, self.step = begin[1], ""
+                self.scene, self.step, self.phase = begin[1], "", ""
             elif view := re.fullmatch(r"MEASURE view ([a-zA-Z0-9_-]{1,80})", line):
                 self.step = view[1]
             elif photo := re.fullmatch(r"MEASURE photo ([a-zA-Z0-9_-]{1,80})", line):
@@ -182,10 +193,13 @@ class Journey:
             except (OSError, ValueError, subprocess.SubprocessError):
                 self.invalid = True
                 return
+            if sample:
+                sizes = [int(n) / 1048576 for n in sample[3].split()]
+                self.allocations[label] = (int(sample[2]), value, *sizes)
             if value > self.peak:
                 self.peak = value
                 self.where = " · ".join(filter(None, (self.scene or "between scenes",
-                                                       self.step, self.photo)))
+                                                       self.phase, self.step, self.photo)))
             if self.scene:
                 levels = self.levels.setdefault(self.scene, [0, None])
                 levels[0] = max(levels[0], value)
@@ -198,7 +212,7 @@ class Journey:
                     return
                 levels[1] = value
                 self.holdings[self.scene] = [int(n) / 1048576 for n in end[2].split()]
-                self.scene = ""
+                self.scene = self.phase = ""
             if line == "PASS journey complete":
                 self.complete = not self.scene and not self.photo and "look" in self.levels
 
@@ -222,7 +236,21 @@ def scene_report(shell, check):
         cells = [f"{value:.1f}" if value is not None else "—"
                  for run in (shell, check) for value in run.levels.get(name, (None, None))]
         rows.append(f"| {name} | " + " | ".join(cells) + " |")
-    rows.extend(["", "### Without camera, after each scene (MiB)", "",
+    if shell.allocations:
+        mac = any(len(sample) == 7 for sample in shell.allocations.values())
+        columns = ["Checkpoint", "Windows", "Shell", "SQLite"]
+        if mac:
+            columns.extend(["Live heap", "Reserved heap", "Graphics", "Media"])
+        rows.extend(["", "### Without camera, all windows (MiB)", "",
+                     "SQLite overlaps the heap. Reserved includes live allocations and can exceed "
+                     "resident memory. Graphics and media are macOS footprint tags including "
+                     "compressed memory. These columns cannot be added together.", "",
+                     "| " + " | ".join(columns) + " |", "|---|" + "---:|" * (len(columns) - 1)])
+        for label, (windows, *values) in shell.allocations.items():
+            cells = [f"{value:.2f}" for value in values]
+            cells.extend(["—"] * (len(columns) - len(cells) - 2))
+            rows.append(f"| {label} | {windows} | " + " | ".join(cells) + " |")
+    rows.extend(["", "### Without camera, first window after each scene (MiB)", "",
                  "The first two columns count distinct textures referenced by images and cached "
                  "glyphs respectively. Shared textures can overlap. The rest count decoded pixels. "
                  "These are selected allocations, not a breakdown of the entire footprint.", "",

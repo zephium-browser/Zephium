@@ -260,30 +260,46 @@ def report(out, log, status, samples, windows, *, camera=True):
             errors.append(next((term for term in ("panic", "shutdown", "cleanup", "workspace", "policy", "page", "window", "profile") if term in line.lower()), "other"))
     if status != 0:
         failures.append(f"process exit {status}")
-    agent = ("live agent", "live adjustment") if os.getenv("ZEPHIUM_MODEL_ORIGIN") else ("not set up",)
+    only = os.getenv("ZEPHIUM_CHECK_ONLY")
+    agent = ("agent refused", "agent allowed", "agent paused", "agent replay", "budget changed",
+             "opening rewritten", "agent page runs on Today", "agent page released on Today")
+    if "ZEPHIUM_MODEL_ORIGIN" not in os.environ:
+        agent += ("not set up",)
+    elif only != "agent":
+        # The scripted agent part ends before the full journey asks live questions.
+        agent += ("live agent", "live adjustment")
+    workflow = ("recording", "grab preview", "workflow review", "workflow saved", "workflow run",
+                "download refused")
     passwords = ("saved passwords", "private sign in") if os.name != "nt" else ()
-    talk = os.getenv("ZEPHIUM_CHECK_ONLY") == "talk"
+    talk = only == "talk"
     required_steps = (
         "clean quit", "journey complete", "camera ready", "open page", "margin opened", "local questions",
         "composer retained focus", "answer streaming",
         "page answer", "passage lit", "passage clicked", "passage scrolled", "follow up",
         "answer pending", "answer stopped", "navigation accepted",
         "page changed", "margin closed", "page thread restored", "note on canvas", "note kept", "kept opens note",
-    ) if talk else (*passwords, "clean quit", "journey complete", "Today", *agent, "agent refused",
-                     "agent allowed", "agent paused", "agent replay", "budget changed", "opening rewritten",
-                     "agent page runs on Today", "agent page released on Today",
-                     "recording", "grab preview", "workflow review", "workflow saved", "workflow run",
-                     "download refused", "tasks", "knowledge corrected", "knowledge forgotten", "search map",
+    ) if talk else (*passwords, "clean quit", "journey complete", "Today", *agent, *workflow,
+                     "tasks", "knowledge corrected", "knowledge forgotten", "search map",
                      "page place kept", "page stopped", "page reloaded",
                      "page place restored")
-    watch = os.getenv("ZEPHIUM_CHECK_ONLY") == "watch"
+    if only == "browse":
+        required_steps = ("clean quit", "journey complete", "loopback address", "address card",
+                          "typed address went straight to the page", "document ready", "page kept the canvas",
+                          "open page", "same page from address and card", "link", "window", "grouped children")
+    if only == "workflow":
+        required_steps = ("clean quit", "journey complete", "workflow page", "download permission",
+                          "picker ready", "piece captured", *workflow)
+    if only == "agent":
+        required_steps = ("clean quit", "journey complete", "host permission", "model waiting",
+                          "answer complete", "adjustment settled", *agent)
+    watch = only == "watch"
     if watch:
         required_steps = ("clean quit", "journey complete", "watch saved", "watch baseline", "watch changed", "watch seen")
-    morning = os.getenv("ZEPHIUM_CHECK_ONLY") == "morning"
+    morning = only == "morning"
     if morning:
         required_steps = ("clean quit", "journey complete", "captured a task for today", "calendar loaded the task",
                           "placed on the nine row", "extended the block", "calendar saved on the canvas")
-    voice = os.getenv("ZEPHIUM_CHECK_ONLY") == "voice"
+    voice = only == "voice"
     if voice:
         required_steps = ("clean quit", "journey complete", "voice scripted only", "voice listening", "voice released",
                           "voice words", "voice inserted", "voice tapped", "voice discarded",
@@ -304,7 +320,8 @@ def report(out, log, status, samples, windows, *, camera=True):
         walked, broken = check_windows.verdict(windows)
         passes += walked
         failures += broken
-    if not (talk or voice or watch or morning) and (not {5, 60} <= set(samples) or elapsed == "missing"):
+    full = not (talk or voice or watch or morning or only in ("browse", "workflow", "agent"))
+    if (full and not {5, 60} <= set(samples)) or ((full or only == "browse") and elapsed == "missing"):
         failures.append("missing measurements")
     if errors:
         failures.append(f"{len(errors)} diagnostics ({', '.join(sorted(set(errors)))})")

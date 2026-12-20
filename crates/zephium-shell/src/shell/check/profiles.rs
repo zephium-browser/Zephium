@@ -57,6 +57,8 @@ impl<H: Capture> Check<'_, H> {
         self.pause(200).await;
         self.update(|s, w, cx| s.name_profile("Studio Norte", w, cx))?;
         self.picture("30-new-profile", None).await?;
+        #[cfg(feature = "measure")]
+        memory::sample("opening_named", there(self.cx).len());
         self.key("enter")?;
         self.wait("profile made", |s| {
             let view = s.everyday.view.as_ref();
@@ -72,7 +74,11 @@ impl<H: Capture> Check<'_, H> {
             "profile of its own",
             name == "Studio Norte" && mine != here
         ));
+        #[cfg(feature = "measure")]
+        memory::sample("named_window", there(self.cx).len());
         other.enter(&self.url).await?;
+        #[cfg(feature = "measure")]
+        memory::sample("named_page", there(self.cx).len());
         other.picture("31-profile-window", None).await?;
         other.back().await?;
 
@@ -84,6 +90,8 @@ impl<H: Capture> Check<'_, H> {
         ensure!(record("one window for it", there(self.cx).len() == 2));
 
         // A private window of that profile.
+        #[cfg(feature = "measure")]
+        memory::sample("opening_private", there(self.cx).len());
         other.update(|_, w, cx| w.dispatch_action(Box::new(actions::PrivateWindow), cx))?;
         let private = self.arrives("private window", 2).await?;
         let mut cx = private.0.update(self.cx, |_, w, cx| w.to_async(cx))?;
@@ -93,7 +101,11 @@ impl<H: Capture> Check<'_, H> {
             private.update(|s, _, _| s.store.link.private)?
         ));
         private.picture("32-private", None).await?;
+        #[cfg(feature = "measure")]
+        memory::sample("private_window", there(self.cx).len());
         private.enter(&format!("{}long", self.url)).await?;
+        #[cfg(feature = "measure")]
+        memory::sample("private_page", there(self.cx).len());
         private.picture("33-private-page", None).await?;
         private.back().await?;
         if zephium_host::passwords::FORMS && private.private_sign_in().await.is_err() {
@@ -107,12 +119,16 @@ impl<H: Capture> Check<'_, H> {
             s.ask_about_profile(1, true, w, cx);
         })?;
         self.picture("34-remove-profile", None).await?;
+        #[cfg(feature = "measure")]
+        memory::sample("removing", there(self.cx).len());
         self.update(|s, w, cx| s.remove_profile(w, cx))?;
         let start = Instant::now();
         while there(self.cx).len() > 1 && start.elapsed() < Duration::from_secs(20) {
             self.pause(50).await;
         }
         record("its windows closed", there(self.cx).len() == 1);
+        #[cfg(feature = "measure")]
+        memory::sample("windows_closed", there(self.cx).len());
         self.within_seconds("profile removed", 30, |s| {
             let view = s.everyday.view.as_ref();
             view.is_some_and(|v| v.profiles.value.profiles.len() == 1)

@@ -5,6 +5,8 @@ mod a11y;
 mod front;
 mod home;
 mod look;
+#[cfg(feature = "measure")]
+mod memory;
 mod morning;
 mod passwords;
 mod profiles;
@@ -390,7 +392,7 @@ impl<H: Capture> Check<'_, H> {
             s.place == Place::Open(id)
                 && s.top.value() == 1.
                 && s.card(id).is_some_and(|c| c.open)
-                && s.pages.borrow().presented(id)
+                && s.pages.borrow().ready_for_input(id)
         })
         .await
     }
@@ -989,6 +991,7 @@ pub async fn run<H: Capture>(
             let result = $work.await;
             #[cfg(feature = "measure")]
             check.update(|s, w, cx| {
+                memory::sample(stringify!($name), cx.windows().len());
                 let (images, glyphs) = w.atlas_texture_bytes();
                 let (cards, snapshots) = s.board.borrow().media.picture_bytes();
                 let answers = s.answer_layer.read(cx).picture_bytes();
