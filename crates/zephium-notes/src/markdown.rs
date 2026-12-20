@@ -148,12 +148,10 @@ pub fn outline(markdown: &str) -> Outline {
 /// anchor, no `.md` suffix, NFC, case-folded, single-spaced.
 pub fn link_key(target: &str) -> String {
     let target = target.split(['#', '^']).next().unwrap_or_default().trim();
-    let target = target
-        .strip_suffix(".md")
-        .or_else(|| target.strip_suffix(".MD"))
-        .unwrap_or(target);
+    let folded = target.nfc().collect::<String>().to_lowercase();
+    let target = folded.strip_suffix(".md").unwrap_or(&folded);
     let mut key = String::new();
-    push_collapsed(&mut key, &target.nfc().collect::<String>().to_lowercase());
+    push_collapsed(&mut key, target);
     key.trim().to_string()
 }
 
@@ -214,5 +212,7 @@ mod tests {
     fn keys_fold_case_and_normalization() {
         assert_eq!(link_key("Cafe\u{301}  Notes"), link_key("CAFÉ notes"));
         assert_eq!(link_key(" Plan.md#Goals "), "plan");
+        assert_eq!(link_key(" Plan.Md#Goals "), "plan");
+        assert_eq!(link_key("Plan.mD"), "plan");
     }
 }

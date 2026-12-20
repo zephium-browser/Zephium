@@ -50,8 +50,9 @@ export type NoteReader = (blocks?: number) => string;
 /** A `[[target]]` as native matches it to a title or a file name. */
 function linkKey(target: string): string {
   const text = target.split(/[#^]/u)[0]!.trim();
-  const stem = text.endsWith(".md") || text.endsWith(".MD") ? text.slice(0, -3) : text;
-  return stem.normalize("NFC").toLowerCase().replace(/\s+/gu, " ").trim();
+  const folded = text.normalize("NFC").toLowerCase();
+  const stem = folded.endsWith(".md") ? folded.slice(0, -3) : folded;
+  return stem.replace(/\s+/gu, " ").trim();
 }
 
 /** The listing's order: pinned first, then most recently changed. */
