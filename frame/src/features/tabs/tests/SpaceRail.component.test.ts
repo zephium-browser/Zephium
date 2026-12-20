@@ -103,6 +103,26 @@ function undo(
   );
 }
 
+test("Undo still reports a refusal after switching to the tab's space", async () => {
+  const screen = await rail();
+  runCommand.mockImplementationOnce(async () => {
+    emitNativeEvent("itemsChanged", {
+      projection_revision: revision((projection += 1)),
+      profile: { id: "p", name: "Personal", kind: "default" },
+      spaces: [spaceFixture("home", "Home"), spaceFixture("studio", "Studio")],
+      active_space_id: "studio",
+      nodes: [],
+      tabs: [],
+      active: null,
+      split_group: null,
+    });
+    return { accepted: false, operation_id: null };
+  });
+  expect(undo(screen)).toBe(false);
+  await expect.poll(() => notices.notice()?.text).toBe("Couldn’t confirm the tab reopened");
+  expect(tabs.activeSpaceId()).toBe("studio");
+});
+
 test.each(["transport", "rejected"])(
   "Undo reports a %s failure once from a focused tab",
   async (failure) => {

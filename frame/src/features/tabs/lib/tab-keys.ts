@@ -22,9 +22,9 @@ export async function undoTabClose(event: KeyboardEvent) {
   )
     return;
   event.preventDefault();
-  const origin = scope();
+  const profile = tabs.profile()?.id;
   const { outcome } = await tabs.reopen();
-  if ((outcome === "failed" || outcome === "rejected") && scope() === origin) {
+  if ((outcome === "failed" || outcome === "rejected") && tabs.profile()?.id === profile) {
     notices.show(m.notice_tab_reopen_unconfirmed(), "warning");
   }
 }
