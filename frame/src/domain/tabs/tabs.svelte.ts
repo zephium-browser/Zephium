@@ -113,6 +113,7 @@ async function confirmSession(snapshot: Promise<void>) {
     try {
       await Promise.race([snapshot, commands.tabsBootstrap()]);
     } catch {
+      continue;
     }
   }
   await snapshot;
