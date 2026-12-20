@@ -20,7 +20,6 @@ export function loadPicture(scene: Scene): Promise<Picture> {
     try {
       await image.decode();
     } catch {
-      // Some WebKit builds have no AVIF decoder. Keep the same sky and framing.
       image.src = FALLBACKS[scene];
       await image.decode();
     }

@@ -1,6 +1,3 @@
-// Bake both sky formats after changing assets/sky (ffmpeg with libsvtav1 and
-// libwebp). Pass avif or webp to refresh just one. Dithering happens on the
-// display grid in src/shared/sky/dither.ts.
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
