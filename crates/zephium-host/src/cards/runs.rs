@@ -350,10 +350,13 @@ impl Runs {
             .and_then(|v| v.picture)
             .ok_or(Error::Missing)?;
         let address = url::Url::parse(url).map_err(|_| Error::Invalid)?;
-        if !pages::public_page(&address) {
+        if !self.allowed_site(address.as_str()) || !pages::public_page(&address) {
             return Err(Error::Invalid);
         }
         self.current()?;
+        if !self.rules().unrestricted() {
+            return Err(Error::Unavailable);
+        }
         let web = pages::Web::by(self.search.routes.clone(), Default::default());
         let bytes = tokio::time::timeout(Duration::from_secs(8), web.picture(address))
             .await

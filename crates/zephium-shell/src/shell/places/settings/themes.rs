@@ -373,7 +373,7 @@ impl Shell {
         let changed = current != base;
         let local = book.spaces.contains_key(&id);
         let mut words = String::from(
-            "theme choose preset colours adjust save name copy import export share file remove ",
+            "theme font size text size type warmth corners spacing contrast canvas pattern colour accent material choose preset colours adjust save name copy import export share file remove ",
         );
         let mut picks = div().grid().grid_cols(columns).gap(space::s12());
         for (i, (n, r)) in THEMES
@@ -394,7 +394,10 @@ impl Shell {
         let adjust = Button::new("adjust-theme", "Adjust")
             .sign(Sign::Tune)
             .size(ButtonSize::Small)
-            .on_press(act(cx, |this, w, cx| this.edit_theme(false, w, cx)));
+            .on_press(act(cx, |this, w, cx| {
+                this.turn_group(Group::Look, w, cx);
+                this.edit_theme(false, w, cx)
+            }));
         let mut heading = SettingRow::new(
             "themes",
             if changed && !self.everyday.settings.adjusting {
@@ -455,7 +458,7 @@ impl Shell {
                 ))
                 .into_any_element(),
         ));
-        let mut appearance = SettingRow::new("appearance", "Appearance").under(segments(
+        let mut appearance = SettingRow::new("appearance", self.tr("Appearance")).under(segments(
             "appearance-choice",
             Light::ALL.iter().map(|v| v.label()),
             current.appearance as usize,

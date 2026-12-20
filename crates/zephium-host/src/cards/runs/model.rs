@@ -25,6 +25,30 @@ fn local_origin(partition: Partition, address: &str) -> Option<&'static str> {
 
 impl Runs {
     pub(super) async fn model(&self) -> std::result::Result<LeadModel, StartError> {
+        use crate::settings::provider;
+        use zephium_core::{
+            preferences::{Preference as P, PreferenceValue as V},
+            work::model::WorkModelReasoning as Effort,
+        };
+        let settings = self.jobs.settings.borrow().value.clone();
+        let V::Text(chosen) = settings.value(P::AnswerModel) else {
+            return Err(StartError::NotSetUp);
+        };
+        if chosen == provider::OWN {
+            if matches!(self.partition, Partition::Ephemeral(_)) {
+                return Err(StartError::NotSetUp);
+            }
+            return Ok(provider::own(self.scope.profile).await?);
+        }
+        let effort = match settings.value(P::Thinking) {
+            V::Text(s) => match s.as_str() {
+                "low" => Some(Effort::Low),
+                "medium" => Some(Effort::Medium),
+                "high" => Some(Effort::High),
+                _ => None,
+            },
+            _ => None,
+        };
         let mut account = None;
         let (origin, credential): (String, Arc<dyn LeadCredential>) = if let Some(local) =
             development(self.partition)
@@ -59,7 +83,12 @@ impl Runs {
             let row = catalog
                 .models
                 .iter()
-                .filter(|r| r.available && r.entry.supports.tools && r.entry.roles.contains(&role))
+                .filter(|r| {
+                    (role != WorkModelRole::Lead || chosen.is_empty() || r.entry.id == chosen)
+                        && r.available
+                        && r.entry.supports.tools
+                        && r.entry.roles.contains(&role)
+                })
                 .max_by_key(|r| (Some(&r.entry.id) == default.as_ref(), r.entry.recommended))
                 .ok_or(StartError::NotSetUp)?;
             let target = LeadTarget::cloud(&origin, row.upstream)?;
@@ -79,7 +108,14 @@ impl Runs {
             }
             Ok(LeadModel {
                 entry: row.entry.clone(),
-                client: Arc::new(client),
+                client: Arc::new(provider::Thinking(
+                    client,
+                    if role == WorkModelRole::Lead && !chosen.is_empty() {
+                        effort
+                    } else {
+                        None
+                    },
+                )),
                 page: None,
             })
         };

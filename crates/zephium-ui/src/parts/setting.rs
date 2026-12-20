@@ -84,11 +84,7 @@ impl RenderOnce for SettingRow {
                     .flex()
                     .items_center()
                     .gap(space::s24())
-                    .min_h(if self.under.is_some() {
-                        size::control_s()
-                    } else {
-                        size::control_m()
-                    })
+                    .min_h(size::control_m())
                     .children(self.lead.map(|lead| {
                         // Nearer to its name than the control is.
                         div().flex_none().mr(-space::s12()).child(lead)

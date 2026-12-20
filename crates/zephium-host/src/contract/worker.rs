@@ -254,6 +254,7 @@ impl Window {
                 runs: profile.runs.clone(),
                 searches: Arc::downgrade(&profile.searches),
                 app_views: profile.app_views.clone(),
+                temporary: profile.temporary(),
                 export_store: Arc::downgrade(&profile.store),
                 credentials: Arc::downgrade(&profile.credentials),
                 passwords: profile.passwords.line(),

@@ -16,6 +16,7 @@ pub use evidence::{access_challenge, page_passages, Passage};
 pub use money::regional;
 pub use run::{Control, Document, Listing, Run, RunService};
 use serde::{Deserialize, Serialize};
+pub use skills::{describe, SkillInfo};
 use std::future::Future;
 use tokio::sync::watch;
 use zephium_core::work::{
@@ -225,6 +226,23 @@ pub trait Host: Send + Sync {
         None
     }
     fn responding(&self) {}
+    fn uses_memory(&self) -> bool {
+        true
+    }
+    fn uses_skill(&self, _name: &str) -> bool {
+        true
+    }
+    fn allows_page(&self, _url: &str) -> bool {
+        true
+    }
+    /// Profile rules can only strengthen the product's decision.
+    fn restrict(
+        &self,
+        _effect: Effect,
+        decision: crate::authority::Decision,
+    ) -> crate::authority::Decision {
+        decision
+    }
     fn read(
         &self,
         key: Key,

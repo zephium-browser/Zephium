@@ -973,14 +973,18 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                         self.state
                             .guides
                             .last()
+                            .filter(|n| self.host.uses_skill(n))
                             .and_then(|n| skills::guide(personal, n))
                     } else {
-                        library.as_ref().and_then(|l| {
-                            l.knowledge
-                                .iter()
-                                .find(|k| Some(&k.page.id) == self.state.recalled.last())
-                                .map(|k| k.page.text.as_str())
-                        })
+                        library
+                            .as_ref()
+                            .filter(|_| self.host.uses_memory())
+                            .and_then(|l| {
+                                l.knowledge
+                                    .iter()
+                                    .find(|k| Some(&k.page.id) == self.state.recalled.last())
+                                    .map(|k| k.page.text.as_str())
+                            })
                     };
                     if let Some(body) = body {
                         r.body = json!(body);

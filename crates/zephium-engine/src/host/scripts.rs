@@ -775,6 +775,7 @@ struct ScopedUserContent {
 
 #[derive(Default)]
 pub(super) struct UserContentRegistry {
+    languages: HashMap<zephium_core::ids::ProfileId, UserScript>,
     scopes: HashMap<ContentScope, ScopedUserContent>,
     high_water: HashMap<ContentScope, UserContentGeneration>,
 }
@@ -907,6 +908,7 @@ impl UserContentRegistry {
     }
 
     pub(super) fn remove_profile(&mut self, profile: zephium_core::ids::ProfileId) {
+        self.languages.remove(&profile);
         self.scopes.remove(&ContentScope::Profile(profile));
         self.high_water.remove(&ContentScope::Profile(profile));
     }
@@ -970,6 +972,7 @@ impl UserContentRegistry {
                 .sum::<usize>();
         let mut out = Vec::with_capacity(capacity);
         out.extend(protected_scripts().iter().cloned());
+        out.extend(self.languages.get(&partition.profile()).cloned());
         for entry in scopes.into_iter().flatten() {
             out.extend(entry.scripts.iter().cloned());
         }
@@ -1015,6 +1018,39 @@ fn platform_refusals(content: &UserContent) -> Vec<UserScriptRefusal> {
 }
 
 impl EngineHost {
+    pub(crate) fn page_languages(
+        &mut self,
+        profile: zephium_core::ids::ProfileId,
+        language: &str,
+        spelling: bool,
+    ) {
+        let mut source = String::new();
+        if language != "system" && zephium_core::preferences::LANGUAGES.contains(&language) {
+            source.push_str(&format!(r#"(()=>{{const tag='{language}',list=Object.freeze([tag,...navigator.languages.filter(v=>v!==tag)]);
+                Object.defineProperties(navigator,{{language:{{get:()=>tag}},languages:{{get:()=>list}}}});}})();"#));
+        }
+        if !spelling {
+            source.push_str("document.addEventListener('DOMContentLoaded',()=>{document.documentElement.spellcheck=false},{once:true});");
+        }
+        let languages = &mut self.user_content.languages;
+        if source.is_empty() {
+            if languages.remove(&profile).is_none() {
+                return;
+            }
+        } else if languages.contains_key(&profile)
+            || languages.len() < zephium_core::session::MAX_SESSION_PROFILES
+        {
+            languages.insert(profile, builtin_script(7, &source, true));
+        }
+        if self
+            .spare
+            .as_ref()
+            .is_some_and(|s| s.partition.profile() == profile)
+        {
+            self.spare = None;
+        }
+    }
+
     pub(super) fn scripts_for(&self, partition: Partition) -> Vec<UserScript> {
         self.user_content.scripts_for(partition)
     }

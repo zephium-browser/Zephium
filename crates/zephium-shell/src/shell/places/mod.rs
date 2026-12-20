@@ -258,6 +258,9 @@ impl Shell {
         if panel.is_none() && self.places.open.is_none() {
             return;
         }
+        if self.places.open == Some(Panel::Settings) && panel != self.places.open {
+            self.leave_account();
+        }
         self.fold_task(cx);
         if self.places.planner.editing() {
             return;

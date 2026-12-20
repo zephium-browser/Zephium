@@ -149,3 +149,68 @@ impl Window {
         async move { system.ok_or(owner::STALE)?.prove(why).await }
     }
 }
+
+impl Window {
+    pub fn persistent(&self) -> bool {
+        !self.private
+            && !self.temporary
+            && !cfg!(test)
+            && crate::door::window_scope(self.queue.id, self.issued.window, true)
+    }
+
+    pub fn account(
+        &self,
+        request: crate::settings::account::Request,
+    ) -> impl Future<Output = owner::Result<crate::settings::account::Reply>> + Send + 'static + use<>
+    {
+        use crate::settings::account::{self, Reply};
+        let store = self
+            .persistent()
+            .then(|| self.export_store.upgrade())
+            .flatten();
+        let private = self.private;
+        async move {
+            if private {
+                return Err(owner::STALE);
+            }
+            let Some(store) = store else {
+                return Ok(Reply::Out);
+            };
+            let failed = "Couldn’t reach your account. Try again.";
+            let runtime = tokio::runtime::Handle::current();
+            let result = tokio::task::spawn_blocking(move || {
+                runtime.block_on(tokio::time::timeout(
+                    std::time::Duration::from_secs(40),
+                    account::request(store, request),
+                ))
+            })
+            .await
+            .map_err(|_| failed)?
+            .map_err(|_| failed)?;
+            match result {
+                Ok(reply) => Ok(reply),
+                Err(zephium_account::AccountError::SignedOut) => Ok(Reply::Out),
+                Err(zephium_account::AccountError::Vault) => {
+                    Err("Couldn’t access your saved sign-in.")
+                }
+                Err(_) => Err(failed),
+            }
+        }
+    }
+
+    pub fn provider(
+        &self,
+        edit: crate::settings::provider::Edit,
+    ) -> impl Future<Output = owner::Result<Option<String>>> + Send + 'static + use<> {
+        let allowed = self.persistent();
+        let profile = self.issued.canvas.scope.profile;
+        async move {
+            if !allowed {
+                return Err("Use a regular profile to save a key.");
+            }
+            tokio::task::spawn_blocking(move || crate::settings::provider::edit(profile, edit))
+                .await
+                .map_err(|_| owner::CLOSED)?
+        }
+    }
+}

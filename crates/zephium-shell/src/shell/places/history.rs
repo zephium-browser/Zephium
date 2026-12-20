@@ -345,7 +345,7 @@ impl Shell {
                 "Try fewer letters, or the name of the site.",
             ))
         };
-        let mut title = PlaceHead::new("History");
+        let mut title = PlaceHead::new(self.tr("History"));
         if none.is_none() && loaded {
             title = title.end(self.clear_menu(cx));
         }

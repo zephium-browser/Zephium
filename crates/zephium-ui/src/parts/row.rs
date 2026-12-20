@@ -517,7 +517,7 @@ impl RenderOnce for ListRow {
                     .child(
                         div()
                             .min_w_0()
-                            .max_w(gpui::relative(0.7))
+                            .when(self.detail.is_some(), |el| el.max_w(gpui::relative(0.7)))
                             .child(Name::new(self.name)),
                     )
                     .when_some(self.detail, |el, detail| {

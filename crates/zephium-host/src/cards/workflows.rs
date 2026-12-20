@@ -51,7 +51,7 @@ impl Drop for Run {
 
 pub(super) struct Jobs {
     pub(super) actions: std::sync::OnceLock<Arc<crate::door::Native>>,
-    settings: crate::owner::Feed<crate::settings::Settings>,
+    pub(super) settings: crate::owner::Feed<crate::settings::Settings>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     pub(super) unsaved: std::sync::atomic::AtomicBool,
     playback: Arc<tokio::sync::Mutex<()>>,
@@ -80,11 +80,14 @@ impl Jobs {
     ) -> impl Future<Output = ()> + Send + 'static + use<> {
         use zephium_core::preferences::Preference;
         let mut settings = self.settings.clone();
+        let initial = settings.borrow().value.clone();
         let mut stopping = self.stopping.subscribe();
         async move {
             tokio::select! {
                 _=stopping.wait_for(|b|*b)=>{},
-                _=settings.wait_for(|s|!s.value.enabled(Preference::Work) || (agent && !s.value.enabled(Preference::Agents)))=>{},
+                _=settings.wait_for(|s|!s.value.enabled(Preference::Work) || (agent && (!s.value.enabled(Preference::Agents)
+                    || s.value.values.get(&Preference::AgentRules)!=initial.values.get(&Preference::AgentRules)
+                    || s.value.values.get(&Preference::AnswerModel)!=initial.values.get(&Preference::AnswerModel))))=>{},
             }
         }
     }

@@ -10,6 +10,7 @@ use zephium_product::CanvasEdit;
 use crate::owner;
 mod services;
 pub use crate::settings::SettingChange;
+pub use zephium_product::workspace::SkillInfo;
 #[derive(Default)]
 pub struct Prompts {
     pub revision: u64,
@@ -380,6 +381,7 @@ impl Drop for Slot {
     }
 }
 pub struct Window {
+    temporary: bool,
     export_store: std::sync::Weak<zephium_store::SqliteStore>,
     slot: u8,
     credentials: std::sync::Weak<crate::credentials::CredentialOwner>,
@@ -667,8 +669,13 @@ impl Window {
             service.read(scope, q).await
         }
     }
-    /// Only the names applicable to the issued scope. No instructions go to the window.
-    pub fn skills(&self) -> impl Future<Output = Result<Vec<String>>> + Send + 'static {
+    pub fn skills(&self) -> impl Future<Output = Result<Vec<SkillInfo>>> + Send + 'static + use<> {
+        self.edit_skills(None)
+    }
+    pub fn edit_skills(
+        &self,
+        add: Option<(String, String, String)>,
+    ) -> impl Future<Output = Result<Vec<SkillInfo>>> + Send + 'static + use<> {
         let service = self.service.clone();
         let scope = self.issued.canvas.scope;
         let allowed = crate::door::window_scope(self.queue.id, self.issued.window, !self.private);
@@ -676,7 +683,7 @@ impl Window {
             if !allowed {
                 return Err(Error::Missing);
             }
-            service.skills(scope).await
+            service.skills(scope, add).await
         }
     }
 

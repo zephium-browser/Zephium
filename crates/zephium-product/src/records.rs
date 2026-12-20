@@ -790,6 +790,45 @@ impl ProductService {
         self.on_worker(move |w| w.library(scope, &query)).await
     }
 
+    /// Append on the writer so another window or a different space cannot lose a skill.
+    pub async fn add_skill(
+        &self,
+        scope: Scope,
+        name: String,
+        hint: String,
+        body: String,
+    ) -> Result<(), Error> {
+        self.on_worker(move |w| {
+            let instructions = format!("{hint}\n{body}");
+            if scope.profile != w.records.profile
+                || !w
+                    .snapshot(scope)?
+                    .spaces
+                    .iter()
+                    .any(|s| s.id == scope.space)
+                || w.records.skills.len() >= 32
+                || !safe(&name, 128)
+                || name.chars().any(char::is_control)
+                || !safe(&hint, 256)
+                || hint.chars().any(char::is_control)
+                || !safe(&body, 4096)
+                || !safe(&instructions, 4096)
+                || workspace::describe(&w.records.skills)
+                    .iter()
+                    .any(|s| s.name.eq_ignore_ascii_case(&name))
+            {
+                return Err(Error::Invalid);
+            }
+            w.records.skills.push(Skill {
+                name,
+                instructions,
+                applies: AppliesTo::Space(scope.space),
+            });
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn set_skills(&self, scope: Scope, skills: Vec<Skill>) -> Result<(), Error> {
         self.on_worker(move |w| {
             if scope.profile != w.records.profile

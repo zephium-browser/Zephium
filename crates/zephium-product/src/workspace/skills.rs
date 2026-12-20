@@ -33,6 +33,25 @@ fn entries(personal: &[Skill]) -> impl Iterator<Item = (&str, &str, &str)> {
     }))
 }
 
+#[derive(Clone)]
+pub struct SkillInfo {
+    pub name: String,
+    pub hint: String,
+    pub body: String,
+}
+
+pub fn describe(personal: &[Skill]) -> Vec<SkillInfo> {
+    let mut seen = std::collections::HashSet::new();
+    entries(personal)
+        .filter(|(name, _, _)| seen.insert(*name))
+        .map(|(name, hint, body)| SkillInfo {
+            name: name.into(),
+            hint: hint.into(),
+            body: body.into(),
+        })
+        .collect()
+}
+
 pub(super) fn index(personal: &[Skill]) -> Value {
     let mut seen = std::collections::HashSet::new();
     Value::Array(

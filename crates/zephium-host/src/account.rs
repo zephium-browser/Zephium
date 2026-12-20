@@ -39,7 +39,7 @@ fn device_label(version: &str) -> String {
     format!("Zephium {version} · {system}")
 }
 
-pub(super) struct Hosted(Arc<Service>);
+pub(super) struct Hosted(pub(crate) Arc<Service>);
 
 impl Hosted {
     pub fn base(&self) -> String {

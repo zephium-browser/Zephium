@@ -137,10 +137,13 @@ impl Web {
         &self,
         url: url::Url,
         other: Option<zephium_search::ResultReader>,
+        runs: &Runs,
     ) -> Result<Found> {
         let deadline = Instant::now() + Duration::from_secs(8);
-        let own = match fetch::read_page(self.reader().await, url.clone(), deadline, &public_page)
-            .await
+        let own = match fetch::read_page(self.reader().await, url.clone(), deadline, &|u| {
+            public_page(u) && runs.allowed_site(u.as_str())
+        })
+        .await
         {
             Ok((at, page)) => match zephium_agentic::wall_address_reason(&at) {
                 None => Some(found(page)),
@@ -155,7 +158,7 @@ impl Web {
         if own.as_ref().is_some_and(|f| length(f) >= ENOUGH) {
             return own.ok_or(Error::Unavailable);
         }
-        let Some(other) = other else {
+        let Some(other) = other.filter(|_| runs.rules().unrestricted()) else {
             return own.ok_or(Error::Unavailable);
         };
         let read = other.read(zephium_search::Kind::Web, &url);

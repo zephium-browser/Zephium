@@ -140,7 +140,7 @@ impl Shell {
 
     pub(in crate::shell) fn name_of(&self, w: &WorkspaceRow) -> SharedString {
         if self.is_day(w.day.is_some()) {
-            return "Today".into();
+            return self.tr("Today").into();
         }
         if !w.name.is_empty() {
             return w.name.clone().into();

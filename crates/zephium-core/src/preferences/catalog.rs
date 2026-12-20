@@ -136,6 +136,8 @@ catalog! {
         Accent "ui.accent" Choice(&["graphite", "sky", "sage", "rose", "amber", "teal", "lavender", "orchid"]), PreferenceValue::Text("graphite".into()) => "Choose the colour for selected controls.";
         Material "ui.material" Choice(&["auto", "liquid_glass", "vibrancy", "acrylic", "mica", "mica_alt", "none"]), PreferenceValue::Text("auto".into()) => "Choose how the window background blends with the desktop.";
         Motion "ui.reduce-motion" Switch, PreferenceValue::Switch(false) => "Reduce movement between views.";
+        PageLanguage "pages.language" Choice(super::LANGUAGES), PreferenceValue::Text("system".into()) => "Offer a preferred language to new pages.";
+        Spelling "pages.spelling" Switch, PreferenceValue::Switch(true) => "Ask new pages to use system spelling.";
         Language "ui.language" Choice(super::LANGUAGES), PreferenceValue::Text("system".into()) => "Choose the language of menus and controls.";
         Density "ui.density" Choice(&["comfortable", "compact"]), PreferenceValue::Text("comfortable".into()) => "Change the space between controls.";
         Contrast "ui.contrast" Switch, PreferenceValue::Switch(false) => "Make edges and text easier to see.";
@@ -192,6 +194,9 @@ catalog! {
         Agents "ai.enabled" Switch, PreferenceValue::Switch(true) => "Make agent assistance available.";
         Work "work.enabled" Switch, PreferenceValue::Switch(true) => "Enable tools for work with agents.";
         Screenshots "work.screenshots" Switch, PreferenceValue::Switch(false) => "Allow page pictures in authorised work.";
+        AgentRules "work.agent-rules" Text, PreferenceValue::Text(String::new()) => "Choose what the agent may use.";
+        AnswerModel "work.answer-model" Text, PreferenceValue::Text(String::new()), check=|v| v.is_empty() || (v.len()<=160 && v.bytes().all(|c|c.is_ascii_graphic())) => "Choose the answering model.";
+        Thinking "work.thinking" Choice(&["auto","low","medium","high"]), PreferenceValue::Text("auto".into()) => "Set how hard the agent thinks.";
         Models "work.favourite-models" Lines, PreferenceValue::Text("".into()), check=models => "Show favourite models first in the picker.";
         Notes "notes.enabled" Switch, PreferenceValue::Switch(true) => "Show notes in your workspace.";
         Tasks "tasks.enabled" Switch, PreferenceValue::Switch(true) => "Show tasks in your workspace.";
