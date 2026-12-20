@@ -7,7 +7,6 @@ export { groups, sections, type SettingsSection } from "./settings-sections";
 export { showPreviews, shownSections };
 export const EXTENSIONS_TARGET = "browser:extensions";
 
-/** Rows that are mounted only after the parent setting is changed. */
 export const parentSetting: ReadonlyMap<string, FieldId> = new Map<FieldId, FieldId>([
   ["general.startup-pages", "general.startup"],
   ["network.proxy-address", "network.proxy"],
