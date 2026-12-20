@@ -11,7 +11,7 @@ pub(super) use route::Editor;
 
 #[derive(Default)]
 pub(super) struct VoiceState {
-    held: Option<(String, Instant)>,
+    pub(super) held: Option<(gpui::Keystroke, Instant)>,
     #[cfg(windows)]
     release: Option<Task<()>>,
     job: Option<Job>,
@@ -32,7 +32,7 @@ impl Drop for Job {
 }
 
 impl Shell {
-    pub(super) fn release_voice_key(&mut self) {
+    fn release_voice_key(&mut self) {
         self.voice.held = None;
         #[cfg(windows)]
         {
@@ -44,9 +44,11 @@ impl Shell {
         if self.voice.held.is_some() {
             return;
         }
+        // Resolve in the shell's actual dispatch path. The default lookup
+        // uses the render stack, which is empty after layout.
         let key = w
-            .highest_precedence_binding_for_action(&actions::Talk)
-            .and_then(|b| b.keystrokes().first().map(|k| k.inner().key.clone()));
+            .highest_precedence_binding_for_action_in(&actions::Talk, &self.focus)
+            .and_then(|b| b.keystrokes().first().map(|k| k.inner().clone()));
         self.voice.held = key.map(|k| (k, Instant::now()));
         self.toggle_voice(w, cx);
         #[cfg(windows)]
@@ -87,13 +89,18 @@ impl Shell {
                     .timer(zephium_host::voice::HOLD / 16)
                     .await;
             }
-            let _ = weak.update(cx, |s, cx| s.voice_up(&name, cx));
+            let _ = weak.update(cx, |s, cx| s.voice_up(&name.key, cx));
         }));
     }
     pub(super) fn voice_up(&mut self, key: &str, cx: &mut Context<Self>) {
-        if let Some((held, when)) = &self.voice.held
-            && held == key
+        if let Some((held, _)) = &self.voice.held
+            && held.key == key
         {
+            self.end_voice_press(cx);
+        }
+    }
+    fn end_voice_press(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, when)) = &self.voice.held {
             let finish = when.elapsed() >= zephium_host::voice::HOLD;
             self.release_voice_key();
             if finish {
@@ -101,6 +108,19 @@ impl Shell {
             }
         }
     }
+    pub(super) fn voice_modifiers(&mut self, modifiers: gpui::Modifiers, cx: &mut Context<Self>) {
+        if let Some((held, _)) = &self.voice.held
+            && !held.modifiers.is_subset_of(&modifiers)
+        {
+            self.end_voice_press(cx);
+        }
+    }
+
+    pub(super) fn voice_blur(&mut self, cx: &mut Context<Self>) {
+        self.release_voice_key();
+        self.cancel_voice(cx);
+    }
+
     pub(super) fn toggle_voice(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.island.voice, Some(Voice::Listening(_))) {
             return self.finish_voice(cx);
@@ -177,10 +197,15 @@ impl Shell {
         let Some(voice) = self.system_voice(online) else {
             return self.notice("Voice is unavailable during checks.", cx);
         };
-        if destination.over_page()
-            && let Some(id) = self.front_card()
-        {
-            self.pages.borrow_mut().blur(id, &self.focus, w, cx);
+        if let Some(id) = destination.page_to_blur() {
+            // Keep Escape and release in the shell, without moving the caret
+            // if the person was already writing in the page composer.
+            let composer = self.front.talk.as_ref().map(|t| t.input.focus_handle(cx));
+            let focus = composer
+                .as_ref()
+                .filter(|f| f.is_focused(w))
+                .unwrap_or(&self.focus);
+            self.pages.borrow_mut().blur(id, focus, w, cx);
         }
         let line = cx.new(|_| Spoken {
             loud: [0.; 5],
@@ -210,10 +235,10 @@ impl Shell {
                         }
                         s.voice.job = None;
                         match result {
-                            Ok(words) => {
+                            Ok(utterance) => {
                                 s.cancel_voice(cx);
-                                if !words.trim().is_empty() {
-                                    destination.deliver(s, words, voice, w, cx)
+                                if !utterance.words.trim().is_empty() {
+                                    destination.deliver(s, utterance, voice, w, cx)
                                 }
                             }
                             Err(fault) => s.show_voice(Some(Voice::Issue(fault)), cx),
@@ -243,6 +268,13 @@ impl Shell {
             .job
             .as_ref()
             .is_some_and(|job| Arc::ptr_eq(control, &job.control))
+    }
+
+    pub(super) fn awaiting_voice_answer(&self, id: u64) -> bool {
+        self.voice
+            .reply
+            .as_ref()
+            .is_some_and(|(asked, _)| *asked == id)
     }
 
     pub(super) fn speak_answer(
@@ -343,73 +375,188 @@ fn short_answer(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zephium_host::voice::Listener;
-    struct Script;
+    use gpui::{KeyUpEvent, Keystroke, ModifiersChangedEvent, PlatformInput};
+    use zephium_host::voice::{Listener, Utterance};
+
+    const DICTATED: &str = "New task Grüße aus Łódź, Саша";
+    // The input worker admits one turn per process.
+    static DEVICE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    struct Script(&'static str, &'static str);
     impl Conversation for Script {
-        fn listen(&self, events: Arc<dyn Listener>, control: &Control) -> Result<String, Fault> {
+        fn listen(&self, events: Arc<dyn Listener>, control: &Control) -> Result<Utterance, Fault> {
             events.ready();
-            events.partial("new task");
-            control.wait(Duration::from_secs(5));
-            // Even a late completion after Escape may not submit anything.
-            Ok("New task Grüße aus Łódź, Саша".into())
+            events.partial(self.0);
+            // A timeout cannot stand in for release. A late completion after
+            // Escape or focus loss must be ignored even if it has words.
+            control
+                .wait(Duration::from_secs(5))
+                .ok_or(Fault::Recognizer)?;
+            Ok(Utterance {
+                words: self.0.into(),
+                locale: self.1.into(),
+            })
         }
         fn answer(&self, _: &str, _: &Control) -> Result<(), Fault> {
             panic!("dictation spoke an answer")
         }
     }
-    #[test]
-    fn release_inserts_only_in_the_original_editor_and_escape_discards() -> anyhow::Result<()> {
+
+    fn with_field(
+        test: impl FnOnce(&mut bench::Bench) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let _device = DEVICE.lock().unwrap_or_else(|e| e.into_inner());
         bench::run(|b| {
-            b.cx.update(bind_keys);
+            b.update(|s, w, cx| s.new_field(w, cx))?;
+            hold(b, Script(DICTATED, "en"))?;
+            test(b)
+        })
+    }
+
+    fn hold(b: &mut bench::Bench, script: Script) -> anyhow::Result<()> {
+        b.cx.update(bind_keys);
+        b.update(|s, _, _| s.voice.script = Some(Arc::new(script)))?;
+        let down = Keystroke::parse(key!("shift-space"))?;
+        b.cx.update_window(b.window, |_, w, cx| {
+            w.draw(cx).clear(cx);
+            w.dispatch_keystroke(down, cx);
+        })?;
+        b.update(|s, _, _| {
+            assert!(matches!(s.island.voice, Some(Voice::Listening(_))));
+            let (_, time) = s.voice.held.as_mut().expect("held shortcut");
+            *time -= zephium_host::voice::HOLD;
+        })
+    }
+
+    fn release(b: &mut bench::Bench, modifiers_first: bool) -> anyhow::Result<()> {
+        let chord = Keystroke::parse(key!("shift-space"))?;
+        let plain = Keystroke::parse("space")?;
+        b.cx.update_window(b.window, |_, w, cx| {
+            let mods = PlatformInput::ModifiersChanged(ModifiersChangedEvent::default());
+            let up = PlatformInput::KeyUp(KeyUpEvent {
+                keystroke: if modifiers_first { plain } else { chord },
+            });
+            let order = if modifiers_first {
+                [mods, up]
+            } else {
+                [up, mods]
+            };
+            for event in order {
+                w.dispatch_event(event, cx);
+            }
+        })
+    }
+
+    fn check_once(b: &mut bench::Bench) -> anyhow::Result<()> {
+        assert!(b.read(|s| s.voice.held.is_none()));
+        b.settle(|s| s.running.is_none(), |s| s.island.voice.is_none())?;
+        assert_eq!(b.update(|s, _, cx| s.field.text(cx))?, DICTATED);
+        Ok(())
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn spoken_question_stays_beside_page_and_preserves_a_typed_draft() -> anyhow::Result<()> {
+        let _device = DEVICE.lock().unwrap_or_else(|e| e.into_inner());
+        bench::run(|b| {
+            b.update(|s, _, _| s.open_page("https://a.example/".into(), Origin::Field))?;
+            b.settle(|_| true, |s| s.open_page_id().is_some())?;
             b.update(|s, w, cx| {
-                s.voice.script = Some(Arc::new(Script));
-                s.new_field(w, cx);
+                s.pretend_talk(Default::default(), None, w, cx);
+                let input = &s.front.talk.as_ref().unwrap().input;
+                input.update(cx, |i, cx| i.set_value("Unsent draft", w, cx));
             })?;
-            let down = gpui::Keystroke::parse(key!("shift-space"))?;
-            let up = gpui::Keystroke::parse("space")?;
-            b.cx.update_window(b.window, |_, w, cx| {
-                w.draw(cx).clear(cx);
-                w.dispatch_keystroke(down.clone(), cx);
-            })?;
-            b.update(|s, _, _| {
-                assert!(matches!(s.island.voice, Some(Voice::Listening(_))));
-                if let Some((_, time)) = &mut s.voice.held {
-                    *time -= zephium_host::voice::HOLD
-                }
-            })?;
+            let page = b.read(Shell::open_page_id);
+            let question = "Was bedeutet das?";
+            hold(b, Script(question, "de-DE"))?;
+            release(b, true)?;
+            b.settle(|s| s.open_page_id() == page, |s| s.island.voice.is_none())?;
+            b.update(|s, w, cx| {
+                let input = &s.front.talk.as_ref().unwrap().input;
+                assert!(s.talking_here());
+                assert_eq!(s.connected.agent.page, page);
+                assert_eq!(s.connected.agent.words, question);
+                assert_eq!(input.read(cx).value(), "Unsent draft");
+                assert!(input.focus_handle(cx).is_focused(w));
+            })
+        })
+    }
+
+    #[test]
+    fn space_up_before_modifiers() -> anyhow::Result<()> {
+        with_field(|b| {
+            release(b, false)?;
+            check_once(b)
+        })
+    }
+    #[test]
+    fn modifiers_up_before_space() -> anyhow::Result<()> {
+        with_field(|b| {
             b.cx.update_window(b.window, |_, w, cx| {
                 w.dispatch_event(
-                    gpui::PlatformInput::KeyUp(gpui::KeyUpEvent {
+                    PlatformInput::ModifiersChanged(ModifiersChangedEvent {
+                        modifiers: gpui::Modifiers::shift(),
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            })?;
+            assert!(b.read(|s| s.voice.held.is_none()));
+            release(b, true)?;
+            check_once(b)
+        })
+    }
+    #[test]
+    fn losing_activation_discards_before_late_release() -> anyhow::Result<()> {
+        with_field(|b| {
+            let control = b.update(|s, _, cx| {
+                let control = s.voice.job.as_ref().unwrap().control.clone();
+                s.voice_blur(cx);
+                control
+            })?;
+            release(b, true)?;
+            b.cx.run_until_parked();
+            assert!(control.wait(Duration::ZERO) == Some(Stop::Interrupt));
+            assert!(b.read(|s| s.voice.held.is_none()
+                && s.island.voice.is_none()
+                && s.running.is_none()));
+            assert!(b.update(|s, _, cx| s.field.text(cx).is_empty())?);
+            Ok(())
+        })
+    }
+    #[test]
+    fn bare_space_up_inserts_only_in_the_original_editor_and_escape_discards() -> anyhow::Result<()>
+    {
+        with_field(|b| {
+            let up = Keystroke::parse("space")?;
+            b.cx.update_window(b.window, |_, w, cx| {
+                w.dispatch_event(
+                    PlatformInput::KeyUp(KeyUpEvent {
                         keystroke: up.clone(),
                     }),
                     cx,
                 );
             })?;
-            b.settle(|s| s.running.is_none(), |s| s.island.voice.is_none())?;
-            let expected = "New task Grüße aus Łódź, Саша";
-            assert_eq!(b.update(|s, _, cx| s.field.text(cx))?, expected);
+            check_once(b)?;
             b.update(|s, w, cx| {
                 s.toggle_voice(w, cx);
                 s.focus_canvas(w, cx);
                 s.finish_voice(cx);
             })?;
             b.settle(|s| s.running.is_none(), |s| s.island.voice.is_none())?;
-            assert_eq!(b.update(|s, _, cx| s.field.text(cx))?, expected);
+            assert_eq!(b.update(|s, _, cx| s.field.text(cx))?, DICTATED);
             b.update(|s, w, cx| s.field.focus(w, cx))?;
-            let escape = gpui::Keystroke::parse("escape")?;
+            let escape = Keystroke::parse("escape")?;
+            let down = Keystroke::parse(key!("shift-space"))?;
             b.cx.update_window(b.window, |_, w, cx| {
                 w.draw(cx).clear(cx);
                 w.dispatch_keystroke(down, cx);
-                w.dispatch_event(
-                    gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: up }),
-                    cx,
-                );
+                w.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: up }), cx);
             })?;
             assert!(b.read(|s| matches!(s.island.voice, Some(Voice::Listening(_)))));
             b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(escape, cx))?;
             b.cx.run_until_parked();
             assert!(b.read(|s| s.island.voice.is_none() && s.running.is_none()));
-            assert_eq!(b.update(|s, _, cx| s.field.text(cx))?, expected);
+            assert_eq!(b.update(|s, _, cx| s.field.text(cx))?, DICTATED);
             Ok(())
         })
     }

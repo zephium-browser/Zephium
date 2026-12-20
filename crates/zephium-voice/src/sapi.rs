@@ -2,7 +2,7 @@
 //! A shared recognizer would keep listening after the window lets go.
 use crate::{
     wasapi::{fault, Com},
-    Control, Fault, Listener, Stop,
+    Control, Fault, Listener, Stop, Utterance,
 };
 use std::{
     sync::Arc,
@@ -17,7 +17,7 @@ use windows::{
     },
 };
 
-fn token(category: PCWSTR, language: Option<&str>) -> Option<ISpObjectToken> {
+fn token(category: PCWSTR, language: Option<&str>) -> Option<(ISpObjectToken, String)> {
     let languages = language.map_or_else(crate::preferred_languages, |s| vec![s.to_owned()]);
     // SAFETY: caller entered COM on this worker. Filters and locale buffers
     // are live for the duration of their respective synchronous calls.
@@ -25,9 +25,9 @@ fn token(category: PCWSTR, language: Option<&str>) -> Option<ISpObjectToken> {
         let tokens: ISpObjectTokenCategory =
             CoCreateInstance(&SpObjectTokenCategory, None, CLSCTX_INPROC_SERVER).ok()?;
         tokens.SetId(category, false).ok()?;
-        languages.iter().find_map(|tag| {
+        languages.into_iter().find_map(|tag| {
             let mut locale = [0; 85];
-            if ResolveLocaleName(&HSTRING::from(tag), Some(&mut locale)) == 0 {
+            if ResolveLocaleName(&HSTRING::from(&tag), Some(&mut locale)) == 0 {
                 return None;
             }
             let id = LocaleNameToLCID(PCWSTR(locale.as_ptr()), 0) & 0xffff;
@@ -40,6 +40,7 @@ fn token(category: PCWSTR, language: Option<&str>) -> Option<ISpObjectToken> {
                 .ok()?
                 .Item(0)
                 .ok()
+                .map(|token| (token, tag))
         })
     }
 }
@@ -106,9 +107,9 @@ pub(super) fn listen(
     language: Option<&str>,
     events: Arc<dyn Listener>,
     control: &Control,
-) -> Result<String, Fault> {
+) -> Result<Utterance, Fault> {
     let _com = Com::enter()?;
-    let engine = token(SPCAT_RECOGNIZERS, language).ok_or(Fault::LanguageUnavailable)?;
+    let (engine, locale) = token(SPCAT_RECOGNIZERS, language).ok_or(Fault::LanguageUnavailable)?;
     let mut transcript = Transcript::default();
     // SAFETY: all interfaces are worker-local and released before COM exits.
     unsafe {
@@ -120,7 +121,7 @@ pub(super) fn listen(
             .map_err(|_| Fault::LanguageUnavailable)?;
         recognizer.SetRecoState(SPRST_INACTIVE).map_err(fault)?;
         if control.stopped() {
-            return Ok(String::new());
+            return Ok(Utterance::default());
         }
         let input: IUnknown =
             CoCreateInstance(&SpMMAudioIn, None, CLSCTX_INPROC_SERVER).map_err(fault)?;
@@ -140,7 +141,7 @@ pub(super) fn listen(
             .map_err(|_| Fault::LanguageUnavailable)?;
         grammar.SetDictationState(SPRS_ACTIVE).map_err(fault)?;
         if control.stopped() {
-            return Ok(String::new());
+            return Ok(Utterance::default());
         }
         recognizer.SetRecoState(SPRST_ACTIVE).map_err(fault)?;
         events.ready();
@@ -153,7 +154,7 @@ pub(super) fn listen(
             }
             if let Some(reason) = control.wait(Duration::from_millis(40)) {
                 if reason == Stop::Interrupt {
-                    return Ok(String::new());
+                    return Ok(Utterance::default());
                 }
                 break;
             }
@@ -184,7 +185,7 @@ pub(super) fn listen(
             && end.elapsed() < Duration::from_secs(2)
         {
             if control.wait(Duration::ZERO) == Some(Stop::Interrupt) {
-                return Ok(String::new());
+                return Ok(Utterance::default());
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -195,7 +196,10 @@ pub(super) fn listen(
     } else if transcript.complete.is_empty() {
         Err(Fault::Silence)
     } else {
-        Ok(transcript.complete)
+        Ok(Utterance {
+            words: transcript.complete,
+            locale,
+        })
     }
 }
 
@@ -206,7 +210,7 @@ pub(super) fn speak(words: &str, language: Option<&str>, control: &Control) -> R
     unsafe {
         let voice: ISpVoice =
             CoCreateInstance(&SpVoice, None, CLSCTX_INPROC_SERVER).map_err(|_| Fault::Playback)?;
-        if let Some(choice) = token(SPCAT_VOICES, language) {
+        if let Some((choice, _)) = token(SPCAT_VOICES, language) {
             let _ = voice.SetVoice(&choice);
         }
         if control.stopped() {

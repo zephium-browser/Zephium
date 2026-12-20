@@ -159,6 +159,10 @@ impl ResultsSource for Search {
             let read = async {
                 let mut attempt = 0;
                 let mut first_tile = None;
+                // The first page has a longer deadline than optional media.
+                // Keep the same view through slow hydration and redirects.
+                let budget = if continuation { 2 } else { 7 };
+                let polling = || started.elapsed() < Duration::from_secs(budget);
                 let wanted = zephium_search::tile_limit(engine, &url, continuation);
                 loop {
                     match recv.recv().await.map_err(|_| PageFailure::Unavailable)? {
@@ -170,15 +174,26 @@ impl ResultsSource for Search {
                         // A commit can reach the host just before the document-start script.
                         EngineEvent::DocumentRead {
                             read,
-                            result: Err(DocumentReadRefusal::Empty),
+                            result:
+                                Err(
+                                    DocumentReadRefusal::Empty
+                                    | DocumentReadRefusal::NotCommitted
+                                    | DocumentReadRefusal::DocumentChanged
+                                    | DocumentReadRefusal::Evaluation,
+                                ),
                             ..
-                        } if read == DocumentReadId(attempt) && attempt < 4 => {
+                        } if read == DocumentReadId(attempt) && polling() && attempt < 32 => {
                             tokio::time::sleep(Duration::from_millis(90)).await;
                         }
                         EngineEvent::DocumentRead { read, result, .. }
                             if read == DocumentReadId(attempt) =>
                         {
-                            let doc = result.map_err(|_| PageFailure::Unreadable)?;
+                            let doc = result.map_err(|error| match error {
+                                DocumentReadRefusal::Limit => PageFailure::Limit,
+                                DocumentReadRefusal::NoView
+                                | DocumentReadRefusal::CallbackDropped => PageFailure::Unavailable,
+                                _ => PageFailure::Unreadable,
+                            })?;
                             let page = ResultsPage {
                                 url: match &fixture {
                                     Some(at) if *at == doc.url => url.clone(),
@@ -199,10 +214,11 @@ impl ResultsSource for Search {
                             .map_err(|_| PageFailure::Unavailable)?;
                             // Wait briefly for neighbouring thumbnails, never for lazy
                             // images outside the viewport.
-                            let partial = !inspection.tiles.is_empty()
+                            let partial = wanted > 0
+                                && !inspection.tiles.is_empty()
                                 && (inspection.tiles.len() >= wanted
                                     || attempt > *first_tile.get_or_insert(attempt));
-                            if !inspection.pending || attempt >= 14 || partial {
+                            if !inspection.pending || !polling() || attempt >= 32 || partial {
                                 if fixture.is_none() && wanted > 0 && !inspection.tiles.is_empty() {
                                     let capture = tiles::capture(
                                         lease,
@@ -219,8 +235,10 @@ impl ResultsSource for Search {
                                 65
                             } else if attempt < 7 {
                                 90
-                            } else {
+                            } else if attempt < 14 {
                                 190
+                            } else {
+                                325
                             }))
                             .await;
                         }

@@ -2219,6 +2219,30 @@ impl WebviewEngine {
             self.run_for_active_item(id, move |host| host.page_input(id, epoch, Box::new(done)));
     }
 
+    /// Captions already loaded by the current video, when available.
+    #[cfg(feature = "agentic-browser")]
+    pub fn page_captions(
+        &self,
+        id: ItemId,
+        epoch: u64,
+        done: impl FnOnce(Option<String>) + Send + 'static,
+    ) {
+        let _ = self.run_for_active_item(id, move |host| {
+            host.page_captions(id, epoch, Box::new(done))
+        });
+    }
+
+    /// A structural hint for local suggestions in the page margin.
+    #[cfg(feature = "agentic-browser")]
+    pub fn page_kind(
+        &self,
+        id: ItemId,
+        epoch: u64,
+        done: impl FnOnce(Option<page_reader::PageKind>) + Send + 'static,
+    ) {
+        let _ = self.run_for_active_item(id, move |host| host.page_kind(id, epoch, Box::new(done)));
+    }
+
     /// The text selected in `tab`'s document at `epoch`, when any.
     #[cfg(feature = "agentic-browser")]
     pub fn page_selection(
@@ -2266,19 +2290,22 @@ impl WebviewEngine {
         PageActions(self.dispatch.clone())
     }
 
-    /// Scrolls `tab`'s document at `epoch` to `quote` and marks it, without
-    /// the find bar. `done` says whether the quote was found.
+    /// Marks `quote` in the current document, optionally scrolling to it, without
+    /// the find bar. `done` reports a visible mark or the requested scroll fallback.
     #[cfg(feature = "agentic-browser")]
     pub fn page_highlight(
         &self,
         tab: ItemId,
         epoch: u64,
         quote: String,
+        scroll: bool,
         done: impl FnOnce(bool) + Send + 'static,
     ) {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let _ = self.run(move || {
-            host::try_with(move |host| host.page_highlight(tab, epoch, &quote, Box::new(done)));
+            host::try_with(move |host| {
+                host.page_highlight(tab, epoch, &quote, scroll, Box::new(done))
+            });
         });
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {

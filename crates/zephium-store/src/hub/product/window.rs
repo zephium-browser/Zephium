@@ -17,6 +17,7 @@ pub enum CanvasEdit {
         after: Option<CardId>,
     },
     KeepAnswer(CardId, bool),
+    KeepNote(CardId, String),
     SuggestName(String),
     OpenAddress {
         url: String,
@@ -608,7 +609,21 @@ impl Edit<'_> {
                 }
                 Ok(())
             }
-            CanvasEdit::Note { note, text } => self.note(w, note, text, None),
+            CanvasEdit::Note { note, text } => self.note(w, note, text, None, Origin::Field),
+            CanvasEdit::KeepNote(answer, text) => {
+                require(
+                    canvas::card(self.db, w, answer)?
+                        .is_some_and(|c| matches!(c.kind, CardKind::Answer(_))),
+                )?;
+                // Two presses before the first save returns keep just one note.
+                if self.db.query_row("SELECT EXISTS(SELECT 1 FROM placements p JOIN cards c ON p.card=c.id
+                    WHERE p.workspace=?1 AND p.removed=0 AND c.kind ->> '$.Note' IS NOT NULL AND c.origin=?2)",
+                    params![w.to_string(),json(&Origin::Card(answer))?], |r|r.get::<_,bool>(0))? {
+                    return Ok(());
+                }
+                self.note(w, None, text, None, Origin::Card(answer))?;
+                self.remember(w, Step::Opened)
+            }
             CanvasEdit::DropText(text, bounds) => {
                 require(bounds.valid() && !text.trim().is_empty())?;
                 if valid_url(text.trim()) {
@@ -623,7 +638,7 @@ impl Edit<'_> {
                         Origin::Field,
                     )
                 } else {
-                    self.note(w, None, text, Some(bounds))
+                    self.note(w, None, text, Some(bounds), Origin::Field)
                 }
             }
             CanvasEdit::Media {
@@ -675,6 +690,7 @@ impl Edit<'_> {
         id: Option<ResourceId>,
         body: String,
         at: Option<Bounds>,
+        origin: Origin,
     ) -> Result<()> {
         require(text(&body, 64 * 1024))?;
         let title = body
@@ -724,7 +740,7 @@ impl Edit<'_> {
                 kind: CardKind::Note(note),
                 title,
             };
-            return self.open_sized(Open::Batch(vec![(item, at)]), Origin::Field, height);
+            return self.open_sized(Open::Batch(vec![(item, at)]), origin, height);
         };
         let key = id.to_string();
         let db = self.db;

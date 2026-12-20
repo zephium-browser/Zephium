@@ -14,10 +14,20 @@ use zephium_core::{
     zoom,
 };
 pub use zephium_engine::page_reader::{PagePassage, PageRole};
-use zephium_engine::WebviewEngine;
+use zephium_engine::{
+    page_reader::{self, PageKind, PageReadFailure},
+    WebviewEngine,
+};
 use zephium_store::SqliteStore;
 
 pub enum PageAsk {
+    About,
+    EndAbout,
+    Passage {
+        quote: String,
+        scroll: bool,
+        epoch: u64,
+    },
     Find {
         query: String,
         forward: bool,
@@ -51,10 +61,212 @@ pub struct PageState {
     pub in_picture: Option<bool>,
     pub reading: Option<Reading>,
     pub error: Option<&'static str>,
-    epoch: u64,
+    pub epoch: u64,
+    pub presented: bool,
+    pub about: Option<About>,
+    pub passage: Option<PassageResult>,
+    about_id: Option<u64>,
+    passage_id: Option<u64>,
     pending: Option<u64>,
     zoom_request: Option<(ZoomRequestId, bool)>,
 }
+impl PageState {
+    pub fn needs_about(&self) -> bool {
+        self.presented && self.about.is_none() && self.about_id.is_none()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PassageResult {
+    Previewed,
+    Scrolled,
+    Missing,
+}
+
+#[derive(Clone, Default)]
+pub struct About {
+    pub failure: Option<PageReadFailure>,
+    pub marked: Option<Arc<str>>,
+    pub questions: &'static [&'static str],
+}
+
+// A presentation acknowledgement can precede the reader's document handshake.
+// Wait off the UI thread, bounded by the owner and cancelled on hide or navigation.
+async fn read_about(
+    engine: Weak<WebviewEngine>,
+    id: ItemId,
+    epoch: u64,
+    url: &str,
+) -> std::result::Result<About, PageReadFailure> {
+    use tokio::{
+        sync::oneshot,
+        time::{sleep, Duration},
+    };
+    use PageReadFailure::*;
+    let mut delay = Duration::from_millis(32);
+    let mut empty = 0;
+    loop {
+        if page_reader::committed_epoch(id).is_some_and(|e| e != epoch) {
+            return Err(PageChanged);
+        }
+        if page_reader::readable(id) {
+            let engine = engine.upgrade().ok_or(Unavailable)?;
+            let (send, read) = oneshot::channel();
+            engine.page_read(id, epoch, move |v| {
+                let _ = send.send(v);
+            });
+            match read.await.map_err(|_| Unavailable)? {
+                Ok(r) if r.epoch != epoch => return Err(PageChanged),
+                Ok(r) if r.passages.is_empty() && empty < 3 => empty += 1,
+                Ok(r) => {
+                    let (send, selection) = oneshot::channel();
+                    engine.page_selection(id, epoch, move |v| {
+                        let _ = send.send(v);
+                    });
+                    let marked = tokio::time::timeout(Duration::from_secs(1), selection)
+                        .await
+                        .ok()
+                        .and_then(|v| v.ok())
+                        .flatten();
+                    let kind = if marked.is_some() {
+                        None
+                    } else {
+                        let (send, kind) = oneshot::channel();
+                        engine.page_kind(id, epoch, move |v| {
+                            let _ = send.send(v);
+                        });
+                        tokio::time::timeout(Duration::from_secs(1), kind)
+                            .await
+                            .ok()
+                            .and_then(|v| v.ok())
+                            .flatten()
+                    };
+                    return Ok(about(url, &r.passages, kind, marked));
+                }
+                Err(NotReady) => (),
+                Err(failure) => return Err(failure),
+            }
+        }
+        sleep(delay).await;
+        delay = (delay * 2).min(Duration::from_millis(400));
+    }
+}
+
+fn inferred_kind(url: &str, parts: &[PagePassage]) -> Option<PageKind> {
+    use page_reader::PageFieldKind;
+    use PageKind::*;
+    let path = url.split(['?', '#']).next().unwrap_or_default();
+    let mut fields = 0;
+    let mut hint = None;
+    for part in parts {
+        let words = part.text.to_ascii_lowercase();
+        let has = |terms: &[&str]| terms.iter().any(|term| words.contains(term));
+        if (has(&["product:", "sku:"]) && has(&["price:", "cost:"]))
+            || (matches!(part.role, PageRole::Button | PageRole::Link { .. })
+                && has(&["add to cart", "add to bag", "buy now"]))
+        {
+            return Some(Product);
+        }
+        if part.region == 0 && matches!(part.role,PageRole::Field(k) if k != PageFieldKind::Search)
+        {
+            fields += 1;
+        }
+        if hint.is_none() {
+            hint = if has(&["add to cart", "buy now", "in stock", "list price:"]) {
+                Some(Product)
+            } else if has(&["transcript", "captions"]) {
+                Some(Video)
+            } else if has(&["reply all", "inbox"]) {
+                Some(Mail)
+            } else if has(&["fn ", "function ", "import ", "git clone ", "readme.md"]) {
+                Some(Repository)
+            } else {
+                None
+            };
+        }
+    }
+    if path.contains("/watch") {
+        Some(Video)
+    } else if path.contains("://mail.") || path.contains("/mail/") {
+        Some(Mail)
+    } else if path.contains("/blob/") || path.contains("/tree/") {
+        Some(Repository)
+    } else if fields >= 2 {
+        Some(Form)
+    } else {
+        hint
+    }
+}
+
+fn about(
+    url: &str,
+    parts: &[PagePassage],
+    kind: Option<PageKind>,
+    marked: Option<String>,
+) -> About {
+    use PageKind::*;
+    let marked = marked
+        .filter(|q| !zephium_agentic::contains_recognized_secret(q))
+        .map(Arc::from);
+    let questions: &[&str] = if marked.is_some() {
+        &[
+            "What does this passage mean?",
+            "How does it fit the rest of the page?",
+        ]
+    } else if parts.is_empty() {
+        &[]
+    } else {
+        match kind.or_else(|| inferred_kind(url, parts)) {
+            Some(Product) => &[
+                "What does it cost and what’s included?",
+                "How does it compare to alternatives?",
+                "What do buyers complain about?",
+            ],
+            Some(Video) => &[
+                "What are the key moments?",
+                "What examples does the speaker give?",
+            ],
+            Some(Mail) => &[
+                "What needs a reply?",
+                "Which dates matter?",
+                "Draft a short reply",
+            ],
+            Some(Repository) => &[
+                "How does this work?",
+                "What could go wrong?",
+                "Show a usage example",
+            ],
+            Some(Form) => &[
+                "What do I need to fill this out?",
+                "Which fields are required?",
+                "What happens when I submit?",
+            ],
+            None if parts.len() > 80
+                || url
+                    .split(['?', '#'])
+                    .next()
+                    .is_some_and(|p| p.ends_with(".pdf")) =>
+            {
+                &[
+                    "Give me a section outline",
+                    "What are the main conclusions?",
+                    "Which details are easy to miss?",
+                ]
+            }
+            Some(Article) | None => &[
+                "What’s the main point?",
+                "What evidence supports it?",
+                "What’s left unanswered?",
+            ],
+        }
+    };
+    About {
+        marked,
+        questions,
+        failure: None,
+    }
+}
+
 #[derive(Clone)]
 pub enum Reading {
     Loading,
@@ -114,6 +326,7 @@ pub(crate) struct Tools {
     url: String,
     zoom: Weak<Zoom>,
     settings: Feed<Settings>,
+    about: Option<tokio::task::JoinHandle<()>>,
     follow: Option<tokio::task::JoinHandle<()>>,
     timeout: Option<tokio::task::JoinHandle<()>>,
 }
@@ -132,6 +345,7 @@ impl Tools {
             url: String::new(),
             zoom,
             settings,
+            about: None,
             follow: None,
             timeout: None,
         }
@@ -171,6 +385,9 @@ impl Tools {
         }
     }
     pub(crate) fn reset(&mut self) {
+        if let Some(task) = self.about.take() {
+            task.abort();
+        }
         if let Some(task) = self.follow.take() {
             task.abort()
         }
@@ -186,6 +403,27 @@ impl Tools {
             }
         });
     }
+    // Being painted isn't sufficient. Page tools can only run while the
+    // window is active and this exact document is on screen.
+    pub(crate) fn presented(&mut self, shown: bool) {
+        let presented = shown && self.epoch != 0;
+        if self.tx.borrow().presented == presented {
+            return;
+        }
+        if !presented && let Some(task) = self.about.take() {
+            task.abort();
+        }
+        update(&self.tx, |state| {
+            state.presented = presented;
+            state.about_id = None;
+            state.passage_id = None;
+            state.passage = None;
+            if !presented {
+                state.about = None;
+            }
+        });
+    }
+
     pub(crate) fn document(&mut self, engine: &Arc<WebviewEngine>, epoch: u64, url: &str) {
         self.reset();
         self.epoch = epoch;
@@ -260,12 +498,96 @@ impl Tools {
             }
         }));
     }
-    pub(crate) fn ask(&mut self, engine: &WebviewEngine, ask: PageAsk) -> Result<()> {
+    pub(crate) fn ask(&mut self, engine: &Arc<WebviewEngine>, ask: PageAsk) -> Result<()> {
         if self.epoch == 0 {
             return Err(STALE);
         }
         let id = self.item;
         match ask {
+            PageAsk::About | PageAsk::EndAbout => {
+                if let Some(task) = self.about.take() {
+                    task.abort();
+                }
+                if matches!(ask, PageAsk::EndAbout) {
+                    update(&self.tx, |s| {
+                        s.about_id = None;
+                        s.passage_id = None;
+                        s.passage = None;
+                        s.about = None;
+                    });
+                    return Ok(());
+                }
+                let epoch = self.epoch;
+                let tx = self.tx.clone();
+                let token = serial();
+                update(&tx, |s| {
+                    s.about_id = Some(token);
+                    s.about = None;
+                });
+                let engine = Arc::downgrade(engine);
+                let url = self.url.clone();
+                self.about = Some(tokio::spawn(async move {
+                    let result = tokio::time::timeout(
+                        std::time::Duration::from_secs(8),
+                        read_about(engine, id, epoch, &url),
+                    )
+                    .await;
+                    let info = result
+                        .unwrap_or(Err(PageReadFailure::NotReady))
+                        .unwrap_or_else(|failure| About {
+                            failure: Some(failure),
+                            ..About::default()
+                        });
+                    tx.send_if_modified(|state| {
+                        if state.about_id != Some(token) || state.epoch != epoch || !state.presented
+                        {
+                            return false;
+                        }
+                        let state = Arc::make_mut(state);
+                        state.revision += 1;
+                        state.about = Some(info);
+                        state.about_id = None;
+                        true
+                    });
+                }));
+            }
+            PageAsk::Passage {
+                quote,
+                scroll,
+                epoch,
+            } => {
+                if self.epoch != epoch {
+                    return Err(STALE);
+                }
+                let tx = self.tx.clone();
+                let token = serial();
+                update(&tx, |s| {
+                    s.passage_id = Some(token);
+                    s.passage = None;
+                    s.error = None;
+                });
+                engine.page_highlight(id, epoch, quote, scroll, move |found| {
+                    tx.send_if_modified(|state| {
+                        if state.passage_id != Some(token) || state.epoch != epoch {
+                            return false;
+                        }
+                        let state = Arc::make_mut(state);
+                        state.revision += 1;
+                        state.passage_id = None;
+                        state.passage = Some(if !found {
+                            if scroll {
+                                state.error = Some("This passage is no longer on the page.");
+                            }
+                            PassageResult::Missing
+                        } else if scroll {
+                            PassageResult::Scrolled
+                        } else {
+                            PassageResult::Previewed
+                        });
+                        true
+                    });
+                });
+            }
             PageAsk::Find { query, forward } if !query.is_empty() && query.len() <= 1024 => {
                 scheduled(engine.find(
                     id,
@@ -365,6 +687,15 @@ impl Tools {
     pub(crate) fn observe(&mut self, event: &EngineEvent) {
         use EngineEvent::*;
         match event {
+            // A slow document can finish after the initial bounded read.
+            LoadingChanged { loading: false, .. }
+                if self.tx.borrow().about.as_ref().is_some_and(|a| {
+                    a.questions.is_empty()
+                        && matches!(a.failure, None | Some(PageReadFailure::NotReady))
+                }) =>
+            {
+                update(&self.tx, |state| state.about = None);
+            }
             DocumentRead { read, result, .. } if self.tx.borrow().pending == Some(read.0) => {
                 let reading = result
                     .as_ref()

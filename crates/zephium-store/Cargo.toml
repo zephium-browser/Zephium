@@ -25,6 +25,10 @@ serde_json = { workspace = true, features = ["unbounded_depth", "float_roundtrip
 url.workspace = true
 ulid.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDate", "NSString", "NSDateFormatter", "NSFormatter"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
@@ -32,7 +36,7 @@ libc = "0.2"
 tempfile.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Globalization", "Win32_System_Time"] }
 
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 zephium-private-fs = { workspace = true, features = ["windows-work-test-fixtures"] }

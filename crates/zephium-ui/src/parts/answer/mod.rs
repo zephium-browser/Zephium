@@ -4,6 +4,7 @@
 //! anything out.
 
 mod chart;
+mod citation;
 mod control;
 mod day;
 mod diagram;
@@ -19,6 +20,7 @@ mod table;
 mod work;
 
 pub use chart::{Bar, Bars};
+pub use citation::{citation, cited_text};
 pub use control::{Dial, Setting};
 pub use day::{at, lasts, Agenda, Event as DayEvent};
 pub use diagram::{Diagram, Joint};

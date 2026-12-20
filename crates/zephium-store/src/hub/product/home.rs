@@ -113,7 +113,9 @@ fn address(s: &str) -> bool {
 pub(super) const KEPT: &str = "(c.kind ->> '$.Note' IS NOT NULL OR c.kind ->> '$.File' IS NOT NULL
     OR p.kept=1)";
 pub(super) const RUN:&str = "EXISTS (SELECT 1 FROM runs r WHERE r.id=c.kind ->> '$.AgentSession'
-    AND (r.state IN ('running','waiting','needs_you') OR r.review=1))
+    AND (r.state IN ('running','waiting','needs_you') OR r.review=1)
+    AND NOT EXISTS (SELECT 1 FROM cards page WHERE page.id=c.origin ->> '$.Card'
+        AND page.kind ->> '$.Page' IS NOT NULL))
     OR EXISTS (SELECT 1 FROM agent_sessions a WHERE a.id=c.kind ->> '$.AgentSession'
     AND (a.attention IS NOT NULL OR a.state ->> '$.kind' IN ('working','starting','stopping','needs_you')))";
 

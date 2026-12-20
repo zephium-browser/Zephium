@@ -7,8 +7,16 @@ use std::time::Duration;
 #[cfg(target_os = "macos")]
 use std::time::Instant;
 
+/// The locale is the one the recognizer actually used, including when
+/// it chose a fallback from the system's preferred languages.
+#[derive(Default)]
+pub struct Utterance {
+    pub words: String,
+    pub locale: String,
+}
+
 pub trait Conversation: Send + Sync {
-    fn listen(&self, events: Arc<dyn Listener>, control: &Control) -> Result<String, Fault>;
+    fn listen(&self, events: Arc<dyn Listener>, control: &Control) -> Result<Utterance, Fault>;
     fn answer(&self, words: &str, control: &Control) -> Result<(), Fault>;
 }
 
@@ -65,25 +73,35 @@ impl Control {
 }
 
 impl Conversation for SystemVoice {
-    fn listen(&self, events: Arc<dyn Listener>, control: &Control) -> Result<String, Fault> {
+    fn listen(&self, events: Arc<dyn Listener>, control: &Control) -> Result<Utterance, Fault> {
         #[cfg(windows)]
         return crate::sapi::listen(self.language.as_deref(), events, control);
         #[cfg(target_os = "macos")]
         {
             use crate::{Capture, Outcome, Recognition};
             let language = self.language.as_deref();
-            let recognition = if let Some(locale) = crate::on_device_locale(language) {
-                Recognition::OnDevice { locale }
+            let (recognition, locale) = if let Some(locale) = crate::on_device_locale(language) {
+                (
+                    Recognition::OnDevice {
+                        locale: locale.clone(),
+                    },
+                    locale,
+                )
             } else {
                 let locale =
                     crate::apple::online_locale(language).ok_or(Fault::LanguageUnavailable)?;
                 if !self.allow_online {
                     return Err(Fault::NeedsConsent);
                 }
-                Recognition::Online { locale }
+                (
+                    Recognition::Online {
+                        locale: locale.clone(),
+                    },
+                    locale,
+                )
             };
             if control.stopped() {
-                return Ok(String::new());
+                return Ok(Utterance::default());
             }
             let capture = Capture::start(recognition, false, events.clone())?;
             events.ready();
@@ -100,7 +118,7 @@ impl Conversation for SystemVoice {
                 }
             };
             match stop {
-                Stop::Interrupt => return Ok(String::new()),
+                Stop::Interrupt => return Ok(Utterance::default()),
                 Stop::End(Ending::Lost) => return Err(Fault::DeviceLost),
                 Stop::End(Ending::Limit) => return Err(Fault::TooLong),
                 Stop::End(Ending::NothingHeard) => return Err(Fault::Silence),
@@ -111,7 +129,7 @@ impl Conversation for SystemVoice {
                 return Err(Fault::Recognizer);
             }
             match result {
-                Outcome::Text(text) => Ok(text),
+                Outcome::Text(words) => Ok(Utterance { words, locale }),
                 _ => Err(Fault::Silence),
             }
         }

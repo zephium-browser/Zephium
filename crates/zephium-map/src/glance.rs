@@ -649,6 +649,16 @@ pub fn glance_at(doc: &Doc, now: u64) -> Glance {
     from_content(doc, now, &Content::new(doc))
 }
 pub(crate) fn from_content(doc: &Doc, now: u64, content: &Content) -> Glance {
+    summarize(doc, now, content, false)
+}
+
+/// For a search hit, keep a single product's name, photo and offer together.
+/// An organisation logo earlier in the document is not a product photo.
+pub fn result(doc: &Doc) -> Glance {
+    summarize(doc, unix_now(), &Content::new(doc), true)
+}
+
+fn summarize(doc: &Doc, now: u64, content: &Content, result: bool) -> Glance {
     let head = doc.head();
     let walled = crate::site::challenge(doc) || checked(&head.title);
     let mut short_lead = None;
@@ -717,7 +727,46 @@ pub(crate) fn from_content(doc: &Doc, now: u64, content: &Content) -> Glance {
         glance.social.clear();
         return glance;
     }
-    objects(head, |obj| glance.object(obj, doc.page(), now));
+    let mut products = 0;
+    let mut product = None;
+    objects(head, |obj| {
+        if result && typed(obj, "Product") {
+            products += 1;
+            if products == 1 {
+                let mut item = glance.clone();
+                item.facts.clear();
+                item.picture = None;
+                item.title = obj["name"]
+                    .as_str()
+                    .and_then(|name| crate::shown(name, 300))
+                    .or(item.title);
+                item.object(obj, doc.page(), now);
+                product = Some(item);
+            }
+        }
+        glance.object(obj, doc.page(), now);
+    });
+    if products == 1
+        && let Some(item) = product
+    {
+        glance.title = item.title;
+        glance.facts = item.facts;
+        glance.picture = item
+            .picture
+            .or_else(|| head.image.clone().filter(|url| target_key(url).is_some()));
+    } else if products > 1 {
+        // A listing does not establish a price or a rating for one model.
+        glance.facts.retain(|f| {
+            !matches!(
+                f,
+                Fact::Price { .. }
+                    | Fact::PriceRange { .. }
+                    | Fact::Rating { .. }
+                    | Fact::InStock(_)
+            )
+        });
+        glance.picture = head.image.clone().filter(|url| target_key(url).is_some());
+    }
     if glance.picture.is_none() {
         glance.picture = content
             .iter(doc)

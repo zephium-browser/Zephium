@@ -25,6 +25,17 @@ pub(super) struct Offer {
     issued: Instant,
 }
 
+// Values must come verbatim from the person, never from a model or page.
+fn fill_value(question: &str, label: &str) -> Option<String> {
+    let (field, value) = question.trim().split_once(" with ")?;
+    let (_, field) = field.split_once(' ')?;
+    (question.to_ascii_lowercase().starts_with("fill ")
+        && field.eq_ignore_ascii_case(label.trim())
+        && safe(value)
+        && value.len() <= 512)
+        .then(|| value.to_owned())
+}
+
 fn safe(text: &str) -> bool {
     !text.trim().is_empty()
         && !text.contains('\0')
@@ -175,17 +186,31 @@ impl Host {
         let valid = || {
             current() == Some(page) && page_reader::matches_document(page.item, page.epoch, &url)
         };
-        if let Some(quote) = s.quote {
+        let question = self
+            .question
+            .as_deref()
+            .filter(|_| mode == ReadMode::Workspace);
+        if let Some(quote) = &s.quote {
             let (send, recv) = oneshot::channel();
             self.runs
                 .engine
                 .page_selection(page.item, page.epoch, move |text| {
                     let _ = send.send(text);
                 });
-            if recv.await.ok().flatten().as_ref() != Some(&quote) || !valid() {
+            if tokio::time::timeout(PATIENCE, recv)
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .flatten()
+                .as_ref()
+                != Some(quote)
+                || !valid()
+            {
                 return Err(Error::Invalid);
             }
-            return reading(quote);
+            if question.is_none() {
+                return reading(quote.clone());
+            }
         }
         if mode == ReadMode::Public {
             match self.runs.refuse_cookies(key, s.card, page).await? {
@@ -196,6 +221,26 @@ impl Host {
         }
         let armed = self.runs.untouched(page).await;
         let read = self.runs.observe(page).await?;
+        let mut passages = Vec::new();
+        if question.is_some() {
+            let (send, recv) = oneshot::channel();
+            self.runs
+                .engine
+                .page_captions(page.item, page.epoch, move |text| {
+                    let _ = send.send(text);
+                });
+            if let Ok(Ok(Some(text))) = tokio::time::timeout(PATIENCE, recv).await {
+                passages.extend(
+                    text.lines()
+                        .take(2048)
+                        .filter(|l| safe(l))
+                        .map(|l| w::Passage {
+                            heading: false,
+                            text: l.into(),
+                        }),
+                );
+            }
+        }
         if !valid() {
             return Err(Error::Stale);
         }
@@ -226,7 +271,7 @@ impl Host {
             .map_err(|_| Error::Invalid)?
             .origin()
             .ascii_serialization();
-        let mut offer = |verb, target| {
+        let mut offer = |verb, target, value| {
             if !armed || offers.len() >= 16 {
                 return;
             }
@@ -235,7 +280,7 @@ impl Host {
                 target,
                 read: read.read,
                 direction: None,
-                value: None,
+                value,
             };
             let Ok((plan, effect)) = plan(page.item, page.epoch, &step) else {
                 return;
@@ -265,12 +310,33 @@ impl Host {
                 issued: Instant::now(),
             });
         };
+        if let Some(question) = question {
+            for p in &read.passages {
+                if !safe(&p.text) {
+                    continue;
+                }
+                if let PageRole::Field(kind) = p.role {
+                    if !matches!(kind, page_reader::PageFieldKind::Password)
+                        && let Some(value) = fill_value(question, &p.text)
+                    {
+                        offer(Verb::Fill, Some(p.id), Some(value));
+                    }
+                    continue;
+                }
+                passages.push(w::Passage {
+                    heading: matches!(p.role, PageRole::Heading(_)),
+                    text: p.text.clone(),
+                });
+            }
+        }
         let keep = chosen(&read.passages);
         for (passage, _) in read.passages.iter().zip(keep).filter(|(_, k)| *k) {
-            if !text.is_empty() {
-                text.push('\n')
+            if question.is_none() {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(&passage.text);
             }
-            text.push_str(&passage.text);
             let verb = match passage.role {
                 PageRole::Button => Verb::Click,
                 PageRole::Link { same_site: true }
@@ -285,9 +351,27 @@ impl Host {
                 PageRole::Checkbox { checked: false } => Verb::Check,
                 _ => continue,
             };
-            offer(verb, Some(passage.id));
+            offer(verb, Some(passage.id), None);
         }
-        offer(Verb::Scroll, None);
+        offer(Verb::Scroll, None, None);
+        if let Some(question) = question {
+            let mut selected = s
+                .quote
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !selected.is_empty() {
+                selected.push('\n');
+            }
+            let body = w::page_passages(
+                &passages,
+                question,
+                MAX_CONTEXT_ITEM_BYTES.saturating_sub(selected.len()),
+            );
+            selected.push_str(&body);
+            text = selected;
+        }
         let mut result = reading(text)?;
         result.actions = actions;
         *self.offers.lock().map_err(|_| Error::Unavailable)? = offers;
@@ -361,7 +445,19 @@ impl Host {
         if o.step.verb != Verb::Scroll {
             let after = self.runs.observe(page).await.map_err(|_| Error::Unknown)?;
             let fresh = page_reader::planned_read(page.item, after.read).ok_or(Error::Unknown)?;
-            if !changed_after(&read, &fresh, &o.step) {
+            let verified = if step.verb == Verb::Fill {
+                after.passages.iter().any(|p| {
+                    Some(p.id) == step.target
+                        && p.value.is_some()
+                        && p.value == step.value
+                        && o.passage
+                            .as_ref()
+                            .is_some_and(|old| old.text == p.text && old.role == p.role)
+                })
+            } else {
+                changed_after(&read, &fresh, &o.step)
+            };
+            if !verified {
                 return Err(Error::Unknown);
             }
         }
@@ -593,6 +689,12 @@ impl w::Host for Host {
                     text.push_str(&line);
                 }
                 reading(text)
+            }
+            p::CardKind::Task(id) if mode == ReadMode::Workspace && self.question.is_some() => {
+                let View::Task(task) = get(Query::Task(id)).await? else {
+                    return Err(Error::Missing);
+                };
+                reading(format!("{}\n{}", task.title, task.notes))
             }
             p::CardKind::Note(id) if mode == ReadMode::Workspace => {
                 let View::Resource(r) = get(Query::Resource(id)).await? else {

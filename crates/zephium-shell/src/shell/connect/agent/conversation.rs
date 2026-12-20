@@ -70,7 +70,11 @@ impl Shell {
         });
     }
 
-    pub(super) fn answer_view(&self, card: CardId, doc: &runs::Document) -> answer::AnswerView {
+    pub(in crate::shell) fn answer_view(
+        &self,
+        card: CardId,
+        doc: &runs::Document,
+    ) -> answer::AnswerView {
         let sources: Vec<_> = doc
             .sources
             .iter()

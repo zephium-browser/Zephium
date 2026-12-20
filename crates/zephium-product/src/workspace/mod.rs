@@ -12,7 +12,7 @@ mod skills;
 use crate::*;
 pub use answer::*;
 pub use call::LeadModel;
-pub use evidence::{access_challenge, Passage};
+pub use evidence::{access_challenge, page_passages, Passage};
 pub use money::regional;
 pub use run::{Control, Document, Listing, Run, RunService};
 use serde::{Deserialize, Serialize};
@@ -122,6 +122,9 @@ pub struct Selection {
 pub struct Request {
     pub words: String,
     pub selected: Vec<Selection>,
+    /// The first card is the live page. Read it and the cards named with it before answering.
+    #[serde(default)]
+    pub beside: bool,
     /// Disclose the workspace outline and admit reads of its other cards.
     pub workspace: bool,
     /// Only workflows offered to this run by the trusted caller.

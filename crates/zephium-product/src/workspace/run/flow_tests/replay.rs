@@ -242,6 +242,7 @@ async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Pa
     let request = Request {
         words: words.into(),
         selected,
+        beside: false,
         workspace: group == "workspace",
         workflows: vec![],
     };

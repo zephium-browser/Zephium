@@ -107,6 +107,7 @@ pub mod actions {
             FindWords,
             FindNext,
             FindPrevious,
+            TalkPage,
             ReadPage,
             CatchTask,
             ClipNote,
@@ -176,6 +177,7 @@ pub fn bind_keys(cx: &mut gpui::App) {
     places::keys::bind_defaults(cx);
     let at = Some("Shell");
     cx.bind_keys([
+        KeyBinding::new(key!("alt-p"), TalkPage, at),
         KeyBinding::new(key!("z"), Undo, at),
         KeyBinding::new(key!("shift-z"), Redo, at),
         KeyBinding::new("escape", Escape, at),
@@ -266,6 +268,7 @@ fn refresh_menus(cx: &mut gpui::App) {
             MenuItem::action("Sidebar", ToggleSidebar),
             MenuItem::action("Downloads", Downloads),
             MenuItem::separator(),
+            MenuItem::action("Ask About This Page", TalkPage),
             MenuItem::action("Reader", ReadPage),
             MenuItem::action("Capture Task", CatchTask),
             MenuItem::action("Save Passage to Notes", ClipNote),
@@ -491,8 +494,7 @@ impl Shell {
                     zephium_ui::theme::set_platform(crate::system::read(), cx);
                 }
                 if !active {
-                    this.cancel_voice(cx);
-                    this.release_voice_key();
+                    this.voice_blur(cx);
                     this.leave_map(cx);
                     this.field.suggestions = None;
                     this.picture_live(cx);
@@ -833,11 +835,10 @@ impl Shell {
         let first = self.search.read(cx).first_view()?;
         let area = self.area();
         let free = area.free;
-        // Fill spare height without cutting off either column. Long maps
-        // continue below the fold instead of shrinking the type indefinitely.
+        // The folded layout already reserves space above the island.
         let width = free.size.x / first.size.x;
         let height = free.size.y / first.size.y;
-        let z = width.min(height.max(width * 0.9)).clamp(0.6, 1.);
+        let z = width.min(height).clamp(0.6, 1.);
         let left = free.origin.x + (free.size.x - first.size.x * z) / 2.;
         let from = area.view.center() - Point::new(left, free.origin.y);
         Some(Camera::new(first.origin + from.scaled(1. / z), z))
@@ -848,8 +849,19 @@ impl Shell {
             return;
         };
         if matches!(self.place, Place::Canvas | Place::Closing(_)) {
+            // The first engine results and their camera appear together.
+            let duration = if self
+                .search
+                .read(cx)
+                .subject()
+                .is_some_and(|subject| subject.engine().is_some() && !subject.hits().is_empty())
+            {
+                std::time::Duration::ZERO
+            } else {
+                motion::lead()
+            };
             self.canvas
-                .update(cx, |c, cx| c.frame_view(to, motion::lead(), cx));
+                .update(cx, |c, cx| c.frame_view(to, duration, cx));
         }
         cx.notify();
     }
@@ -978,6 +990,9 @@ impl Shell {
 
     /// Whether a run lays this card out, beside its answer.
     fn is_run_card(&self, card: &m::Card) -> bool {
+        if matches!(card.kind, CardKind::Note(_)) && matches!(card.origin, m::Origin::Card(_)) {
+            return false;
+        }
         let runs = self.run_cards();
         let parent = card.origin.parent();
         runs.contains_key(&card.id) || parent.is_some_and(|p| runs.contains_key(&p))
@@ -1316,6 +1331,7 @@ impl Shell {
                 self.board.borrow_mut().open = Some(id);
                 self.top.set(1., self.reduce());
                 if self.open_page_id() == Some(id)
+                    && self.front.talk.is_none()
                     && !self.field.open
                     && !self.asking.iter().any(|a| a.card == id)
                 {
@@ -1481,6 +1497,7 @@ impl Shell {
             matches!(self.place, Place::Open(_))
                 && self.screen.card().is_none_or(|shown| shown == *id)
                 && !self.side.focus.is_focused(w)
+                && self.front.talk.is_none()
                 && !self.page_state(*id).is_some_and(|p| p.gone || p.failed)
                 && !self.asking.iter().any(|a| a.card == *id)
                 && !self.field.open
@@ -1500,6 +1517,11 @@ impl Shell {
     /// Receives what pages report.
     pub fn page_event(&mut self, event: PageEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            PageEvent::AskAbout { id } => {
+                if self.open_page_id() == Some(id) {
+                    self.open_talk(window, cx);
+                }
+            }
             PageEvent::Passwords { id } => self.choose_password(id, window, cx),
             PageEvent::Icon { id, icon, url } => {
                 if !self.pages.borrow().matches_icon(id, &url) {
@@ -1750,6 +1772,9 @@ impl Shell {
         }
         if self.end_find(window, cx) || self.end_reading(cx) {
             return;
+        }
+        if self.front.talk.is_some() {
+            return self.toggle_talk(window, cx);
         }
         if self.side.focus.is_focused(window) {
             self.return_focus(window, cx);

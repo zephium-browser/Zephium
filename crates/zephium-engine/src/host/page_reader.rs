@@ -403,6 +403,35 @@ impl EngineHost {
         );
     }
 
+    pub(crate) fn page_captions(
+        &mut self,
+        id: ItemId,
+        epoch: u64,
+        done: Box<dyn FnOnce(Option<String>) + Send>,
+    ) {
+        self.page_recipe(id, epoch, PageRecipe::captions(), done);
+    }
+
+    pub(crate) fn page_kind(
+        &mut self,
+        id: ItemId,
+        epoch: u64,
+        done: Box<dyn FnOnce(Option<crate::page_reader::PageKind>) + Send>,
+    ) {
+        self.page_recipe(
+            id,
+            epoch,
+            PageRecipe::category(),
+            Box::new(move |answer| {
+                done(
+                    answer
+                        .as_deref()
+                        .and_then(crate::page_reader::PageKind::parse),
+                )
+            }),
+        );
+    }
+
     pub(crate) fn page_selection(
         &mut self,
         id: ItemId,
@@ -443,9 +472,14 @@ impl EngineHost {
         id: ItemId,
         epoch: u64,
         quote: &str,
+        scroll: bool,
         done: Box<dyn FnOnce(bool) + Send>,
     ) {
-        let Some(recipe) = PageRecipe::mark(quote) else {
+        let Some(recipe) = (if scroll {
+            PageRecipe::mark(quote)
+        } else {
+            PageRecipe::preview(quote)
+        }) else {
             return done(false);
         };
         self.page_recipe(
@@ -453,10 +487,11 @@ impl EngineHost {
             epoch,
             recipe,
             Box::new(move |answer| {
-                done(matches!(
-                    answer.as_deref().and_then(mark_outcome),
-                    Some(MarkOutcome::Marked | MarkOutcome::Scrolled)
-                ));
+                done(match answer.as_deref().and_then(mark_outcome) {
+                    Some(MarkOutcome::Marked) => true,
+                    Some(MarkOutcome::Scrolled) => scroll,
+                    _ => false,
+                });
             }),
         );
     }

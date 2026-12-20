@@ -167,6 +167,7 @@ pub(super) fn agent_search(
 }
 
 struct Host {
+    question: Option<String>,
     runs: Runs,
     offers: Mutex<Vec<browser::Offer>>,
     deeper: std::sync::atomic::AtomicBool,
@@ -251,16 +252,18 @@ impl Runs {
     /// Runs as they are kept, with nothing under way to tell anyone about.
     fn at_rest(&self) -> w::RunService<Host> {
         let nobody = mpsc::channel(1).0;
-        self.service(nobody, HashMap::new(), false, Default::default())
+        self.service(None, nobody, HashMap::new(), false, Default::default())
     }
     fn service(
         &self,
+        question: Option<String>,
         events: mpsc::Sender<Update>,
         selected: HashMap<CardId, Page>,
         deeper: bool,
         held: pages::Held,
     ) -> w::RunService<Host> {
         self.product.runs(Arc::new(Host {
+            question,
             runs: self.clone(),
             events,
             selected,
@@ -304,7 +307,9 @@ impl Runs {
             if s.window.pages.contains(id) {
                 if let Some(page) = s.shown.get(id) {
                     selected.insert(selection.card, *page);
-                } else if selection.quote.is_some() {
+                } else if selection.quote.is_some()
+                    || request.beside && request.selected.first().is_some_and(|s| s.card == *id)
+                {
                     return Err(Error::Stale);
                 }
             }
@@ -416,7 +421,12 @@ impl Runs {
         // Only the person's starting question can authorize one deeper search.
         let deeper =
             input.as_ref().is_ok_and(|(r, _)| asks_deeper(&r.words)) && self.search.offers_deeper();
-        let service = self.service(tx.clone(), selected, deeper, held.clone());
+        let question = input
+            .as_ref()
+            .ok()
+            .filter(|(r, _)| r.beside)
+            .map(|(r, _)| r.words.clone());
+        let service = self.service(question, tx.clone(), selected, deeper, held.clone());
         // Reserve a worker before creating durable state. The capacity
         // refusal must never strand a running task without its session.
         let (start, ready) = oneshot::channel();

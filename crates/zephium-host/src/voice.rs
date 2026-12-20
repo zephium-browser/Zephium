@@ -6,13 +6,15 @@ use std::{
     },
     time::{Duration, Instant},
 };
-pub use zephium_voice::{Control, Conversation, Ending, Fault, Listener, Stop, SystemVoice, HOLD};
+pub use zephium_voice::{
+    Control, Conversation, Ending, Fault, Listener, Stop, SystemVoice, Utterance, HOLD,
+};
 struct Latest {
     level: [f32; 5],
     words: Option<String>,
     last: Instant,
     ready: bool,
-    result: Option<Result<String, Fault>>,
+    result: Option<Result<Utterance, Fault>>,
 }
 
 struct Events {
@@ -75,7 +77,7 @@ pub struct Update {
     pub level: [f32; 5],
     pub words: Option<String>,
     pub ready: bool,
-    pub result: Option<Result<String, Fault>>,
+    pub result: Option<Result<Utterance, Fault>>,
 }
 impl Input {
     pub async fn next(&self) -> Option<Update> {

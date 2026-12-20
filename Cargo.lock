@@ -10501,6 +10501,8 @@ version = "0.1.0"
 dependencies = [
  "image",
  "libc",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "rusqlite",
  "serde",
  "serde_json",

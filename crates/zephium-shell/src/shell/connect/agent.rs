@@ -5,6 +5,39 @@ use std::sync::Arc;
 use zephium_host::cards::runs as core;
 use zephium_host::contract::{Outcome, Refusal, Ticket};
 
+// Other workspaces expose active keys only. Resolve them against this window's
+// attached anonymous pages, without asking to open or transfer a page.
+fn needed_elsewhere(
+    here: p::Scope,
+    active: &[runs::Key],
+    attached: impl Fn(runs::Key) -> Option<CardId>,
+) -> Option<CardId> {
+    active
+        .iter()
+        .copied()
+        .filter(|key| key.profile == here.profile && key.scope() != here)
+        .find_map(attached)
+}
+
+#[test]
+fn only_a_live_run_with_a_page_in_this_window_follows_the_person() {
+    let key = runs::Key {
+        profile: zephium_core::ids::ProfileId::generate(),
+        space: p::SpaceId::generate(),
+        workspace: WorkspaceId::generate(),
+        run: p::ResourceId::generate(),
+    };
+    let mut today = key.scope();
+    today.workspace = Some(WorkspaceId::generate());
+    let page = CardId::generate();
+    let attached = |k| (k == key).then_some(page);
+    assert_eq!(needed_elsewhere(today, &[key], attached), Some(page));
+    assert_eq!(needed_elsewhere(today, &[], attached), None);
+    assert_eq!(needed_elsewhere(today, &[key], |_| None), None);
+    today.profile = zephium_core::ids::ProfileId::generate();
+    assert_eq!(needed_elsewhere(today, &[key], attached), None);
+}
+
 #[derive(Default)]
 pub(in crate::shell) struct Agent {
     pub(in crate::shell) key: Option<runs::Key>,
@@ -19,7 +52,8 @@ pub(in crate::shell) struct Agent {
     /// The page of the run the view last went to.
     shown: Option<CardId>,
     requested: std::collections::HashSet<p::ResourceId>,
-    words: String,
+    pub(in crate::shell) page: Option<CardId>,
+    pub(in crate::shell) words: String,
     serial: u64,
     stop_after_start: Option<bool>,
     /// Sites whose icons were asked for.
@@ -52,16 +86,25 @@ impl Shell {
             self.field_accepted(false, window, cx);
             return self.notice("Finish the current run first", cx);
         }
-        if self.place != Place::Canvas {
-            self.go_back(window, cx)
+        let page = selected
+            .first()
+            .map(|s| s.card)
+            .filter(|id| self.front.talk.is_some() && self.open_page_id() == Some(*id))
+            .or_else(|| resume.and_then(|key| self.thread_page(key.run)));
+        self.connected.agent.page = page;
+        if page.is_none() {
+            if self.place != Place::Canvas {
+                self.go_back(window, cx)
+            }
+            self.focus_canvas(window, cx);
         }
-        self.focus_canvas(window, cx);
         if resume.is_none() {
-            if self
-                .connected
-                .agent
-                .answer
-                .is_some_and(|id| selected.iter().any(|s| s.card == id))
+            if page.is_none()
+                && self
+                    .connected
+                    .agent
+                    .answer
+                    .is_some_and(|id| selected.iter().any(|s| s.card == id))
             {
                 self.answer_layer.update(cx, |l, cx| l.extend_answer(cx));
             } else {
@@ -79,20 +122,27 @@ impl Shell {
             agent.answer = None;
             agent.document = None;
         }
-        let ask = resume.map_or_else(
-            || {
-                RunAsk::Start(runs::Request {
-                    words: words.clone(),
-                    selected,
-                    workspace: false,
-                    workflows: vec![],
-                })
-            },
-            RunAsk::Continue,
-        );
+        let request = runs::Request {
+            words: words.clone(),
+            selected,
+            beside: page.is_some(),
+            workspace: false,
+            workflows: vec![],
+        };
+        let ask = resume.map_or(RunAsk::Start(request), RunAsk::Continue);
         #[cfg(all(debug_assertions, feature = "check-app"))]
         let ask = if let Some(script) = self.connected.agent.script.clone() {
-            RunAsk::Script(script, words.clone(), resume)
+            let request = match ask {
+                RunAsk::Start(r) => r,
+                _ => runs::Request {
+                    words: words.clone(),
+                    selected: vec![],
+                    beside: false,
+                    workspace: false,
+                    workflows: vec![],
+                },
+            };
+            RunAsk::Script(script, request, resume)
         } else {
             ask
         };
@@ -129,7 +179,9 @@ impl Shell {
         if agent.start == Some(ticket) {
             agent.start = None;
             let ok = matches!(result, Outcome::Done(_));
-            self.field_accepted(ok, w, cx);
+            if agent.page.is_none() {
+                self.field_accepted(ok, w, cx);
+            }
             if !ok {
                 self.hand_over();
                 let now = match result {
@@ -253,6 +305,23 @@ impl Shell {
         self.board.borrow().faces.get(&card)?.url.clone()
     }
 
+    fn thread_page(&self, run: p::ResourceId) -> Option<CardId> {
+        let session = self
+            .run_cards()
+            .values()
+            .find(|c| c.kind == p::CardKind::AgentSession(run))?;
+        let p::Origin::Card(id) = session.origin else {
+            return None;
+        };
+        self.store
+            .state
+            .canvas
+            .bindings
+            .pages
+            .contains(&id)
+            .then_some(id)
+    }
+
     pub(in crate::shell) fn view_agent(
         &mut self,
         id: p::ResourceId,
@@ -262,6 +331,20 @@ impl Shell {
         if self.connected.agent.start.is_some() || self.connected.workflow.busy() {
             return;
         }
+        self.select_agent(id, w, cx);
+        self.show_thread(w, cx);
+    }
+
+    fn show_thread(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = self.connected.agent.page {
+            if self.open_page_id() != Some(page) {
+                self.show_page(page, w, cx);
+            }
+            self.open_talk(w, cx);
+        }
+    }
+
+    fn select_agent(&mut self, id: p::ResourceId, w: &mut Window, cx: &mut Context<Self>) {
         let scope = self.store.state.canvas.scope;
         let Some(workspace) = scope.workspace else {
             return;
@@ -272,6 +355,7 @@ impl Shell {
             workspace,
             run: id,
         };
+        let page = self.thread_page(id);
         self.stop_before(None, cx);
         let agent = &mut self.connected.agent;
         agent.live = false;
@@ -279,6 +363,7 @@ impl Shell {
         agent.answer = None;
         agent.load = None;
         agent.permission = None;
+        agent.page = page;
         agent.key = Some(key);
         agent.projected = None;
         agent.shown = None;
@@ -304,14 +389,18 @@ impl Shell {
     /// page with the person's sign-in is never read unseen, so it is not kept.
     fn keep_needed(&self, cx: &mut Context<Self>) {
         let state = &self.store.state;
+        let pages = self.pages.borrow();
         let needed = state
             .runs
             .entries
             .values()
             .rev()
-            .filter(|r| r.live)
+            .filter(|r| r.live && r.key.scope() == state.canvas.scope)
             .filter_map(|r| {
                 let id = r.needs_page.or(r.show)?;
+                if pages.held_elsewhere(id) {
+                    return None;
+                }
                 state.canvas.bindings.anonymous.contains(&id).then_some((
                     (
                         r.permission.is_some(),
@@ -323,10 +412,17 @@ impl Shell {
                 ))
             })
             .max_by_key(|(priority, _)| *priority)
-            .map(|(_, id)| id);
+            .map(|(_, id)| id)
+            .or_else(|| {
+                needed_elsewhere(state.canvas.scope, &state.runs.active, |key| {
+                    pages.run_page(key)
+                })
+            });
+        drop(pages);
         if self.board.borrow().needed != needed {
             self.board.borrow_mut().needed = needed;
             self.canvas.update(cx, |_, cx| cx.notify());
+            cx.notify();
         }
     }
 
@@ -338,7 +434,7 @@ impl Shell {
         let state = self.store.state.clone();
         let cards = &state.canvas.run_cards;
         let Some(key) = self.connected.agent.key else {
-            if self.running.is_none()
+            if self.running.is_none() && !self.connected.workflow.busy()
                 && let Some(id) = state
                     .runs
                     .entries
@@ -349,14 +445,16 @@ impl Shell {
                         cards
                             .values()
                             .filter_map(|c| match c.kind {
-                                p::CardKind::AgentSession(id) => Some((c.changed, id)),
+                                p::CardKind::AgentSession(id)
+                                    if !matches!(c.origin, p::Origin::Card(page) if state.canvas.bindings.pages.contains(&page)) =>
+                                        Some((c.changed, id)),
                                 _ => None,
                             })
                             .max()
                             .map(|v| v.1)
                     })
             {
-                self.view_agent(id, w, cx)
+                self.select_agent(id, w, cx)
             }
             return;
         };
@@ -368,6 +466,9 @@ impl Shell {
         else {
             return;
         };
+        if self.connected.agent.page.is_none() && self.connected.agent.projected.is_none() {
+            self.connected.agent.page = self.thread_page(key.run);
+        }
         let agent = &mut self.connected.agent;
         let changed = agent
             .projected
@@ -422,10 +523,13 @@ impl Shell {
                 Now::Working(doing(row))
             } else if row.state == p::TaskState::Done {
                 Now::Done(match self.pages_read() {
+                    0 if self.connected.agent.page.is_some() => "Answer ready".into(),
                     0 => "The answer is on the canvas".into(),
                     1 => "An answer from 1 page".into(),
                     n => format!("An answer from {n} pages").into(),
                 })
+            } else if self.connected.agent.page.is_some() {
+                Now::Stopped("Stopped".into())
             } else {
                 Now::Stopped(self.stopped_words().into())
             };
@@ -444,6 +548,17 @@ impl Shell {
                     cx,
                 );
             }
+        }
+        // A page thread has its own reading surface, even while closed.
+        if self.connected.agent.page.is_some() {
+            let agent = &self.connected.agent;
+            if agent.done
+                && self.awaiting_voice_answer(agent.serial)
+                && let (Some(card), Some(doc)) = (agent.answer, agent.document.as_ref())
+            {
+                self.speak_answer(agent.serial, &self.answer_view(card, doc), cx);
+            }
+            return;
         }
         // The run may name a page before its card is on the canvas.
         if row.show != self.connected.agent.shown
@@ -728,6 +843,9 @@ impl Shell {
             SetUp => return self.start_agent(a.words.clone(), a.key, w, cx),
             Open(id) => return self.open_card(*id, w, cx),
             Result => {
+                if a.page.is_some() {
+                    return self.show_thread(w, cx);
+                }
                 if self.place != Place::Canvas {
                     self.go_back(w, cx)
                 }

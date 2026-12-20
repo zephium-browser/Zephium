@@ -1,6 +1,6 @@
 //! Voice input, recognition and spoken answers. No recordings on disk.
 mod conversation;
-pub use conversation::{Control, Conversation, Stop, SystemVoice, HOLD};
+pub use conversation::{Control, Conversation, Stop, SystemVoice, Utterance, HOLD};
 #[cfg(windows)]
 mod sapi;
 

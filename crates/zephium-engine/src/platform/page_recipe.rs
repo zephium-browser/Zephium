@@ -51,6 +51,8 @@ pub(crate) const MAX_PICK_ID: u64 = 9_999_999_999_999_999;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Kind {
+    Category,
+    Captions,
     Workflow,
     Selection,
     Outline,
@@ -127,6 +129,20 @@ impl PageRecipe {
         })
     }
 
+    pub(crate) fn captions() -> Self {
+        Self {
+            kind: Kind::Captions,
+            encoded: "Q1:captions".to_owned(),
+        }
+    }
+
+    pub(crate) fn category() -> Self {
+        Self {
+            kind: Kind::Category,
+            encoded: "Q1:kind".to_owned(),
+        }
+    }
+
     pub(crate) fn selection() -> Self {
         Self {
             kind: Kind::Selection,
@@ -167,6 +183,15 @@ impl PageRecipe {
             kind: Kind::Mark,
             encoded: format!("{MARK_PREFIX}{json}"),
         })
+    }
+
+    pub(crate) fn preview(quote: &str) -> Option<Self> {
+        let mut recipe = Self::mark(quote)?;
+        recipe.encoded = format!(
+            "{MARK_PREFIX}{}",
+            serde_json::to_string(&[quote.trim()]).ok()?
+        );
+        Some(recipe)
     }
 
     /// Numbered marks replacing the current ones; none clears them.
@@ -318,6 +343,8 @@ impl PageRecipe {
     /// well-formed answer of this kind.
     pub(crate) fn decode(&self, bytes: &[u8]) -> Option<String> {
         let limit = match self.kind {
+            Kind::Category => 10,
+            Kind::Captions => 128 * 1024 + 2,
             Kind::Selection => MAX_SELECTION_WIRE_BYTES,
             Kind::Outline | Kind::Workflow => MAX_OUTLINE_WIRE_BYTES,
             Kind::Mark | Kind::Touched | Kind::Short => 1,
@@ -331,6 +358,12 @@ impl PageRecipe {
         }
         let text = std::str::from_utf8(bytes).ok()?;
         match self.kind {
+            Kind::Category if text == "N" => Some(String::new()),
+            Kind::Category => crate::page_reader::PageKind::parse(text).map(|_| text.to_owned()),
+            Kind::Captions if text == "N" => Some(String::new()),
+            Kind::Captions => text
+                .strip_prefix("T:")
+                .map(|s| bounded(s, 64 * 1024).to_owned()),
             Kind::Selection => {
                 if text == "N" {
                     return Some(String::new());
@@ -607,6 +640,10 @@ mod tests {
 
     #[test]
     fn answers_are_bounded_and_shaped_per_recipe() {
+        let kind = PageRecipe::category();
+        assert_eq!(kind.decode(b"repository").as_deref(), Some("repository"));
+        assert!(kind.decode(b"product:1").is_none());
+        assert!(kind.decode(b"article\0").is_none());
         let selection = PageRecipe::selection();
         assert_eq!(selection.decode(b"N").as_deref(), Some(""));
         assert_eq!(selection.decode(b"T: hello ").as_deref(), Some("hello"));

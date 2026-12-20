@@ -59,7 +59,9 @@ impl State {
         let now = self.now;
         let new = matches!(
             edit,
-            CanvasEdit::Note { note: None, .. } | CanvasEdit::DropText(..)
+            CanvasEdit::Note { note: None, .. }
+                | CanvasEdit::DropText(..)
+                | CanvasEdit::KeepNote(..)
         );
         if self.root.is_some()
             && let CanvasEdit::Note {

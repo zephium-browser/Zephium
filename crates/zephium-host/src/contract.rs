@@ -240,6 +240,7 @@ pub enum Ask {
         after: Option<CardId>,
     },
     KeepAnswer(CardId, bool),
+    KeepNote(CardId, String),
     /// Issued cards whose full content the window currently needs.
     Visible(Vec<CardId>),
     DropText(String, Bounds),
@@ -723,7 +724,10 @@ impl Window {
         }
     }
 
-    pub fn content(&self, id: CardId) -> impl Future<Output = Result<Content>> + Send + 'static {
+    pub fn content(
+        &self,
+        id: CardId,
+    ) -> impl Future<Output = Result<Content>> + Send + 'static + use<> {
         let canvas = &self.issued.canvas;
         let resource = canvas.card(id).and_then(|c| match c.kind {
             CardKind::Note(id) | CardKind::Image(id) => Some(id),

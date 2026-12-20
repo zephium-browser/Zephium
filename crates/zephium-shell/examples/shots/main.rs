@@ -45,6 +45,7 @@ enum Shot {
     Swipe,
     Field,
     Open,
+    Talk(u8),
     Hidden,
     /// A private window: empty, without its sidebar, and with a page open.
     Private(u8),
@@ -144,6 +145,10 @@ impl Shot {
             Shot::Drag => "drag".into(),
             Shot::Swipe => "swipe".into(),
             Shot::Field => "field".into(),
+            Shot::Talk(n) => format!(
+                "talk-{}",
+                ["open", "answer", "marked", "narrow"][n as usize]
+            ),
             Shot::Open => "open".into(),
             Shot::Hidden => "hidden".into(),
             Shot::Private(n) => ["private", "private-hidden", "private-page"][n as usize].into(),
@@ -243,6 +248,10 @@ const ALL: &[Shot] = &[
     Shot::Swipe,
     Shot::Field,
     Shot::Open,
+    Shot::Talk(0),
+    Shot::Talk(1),
+    Shot::Talk(2),
+    Shot::Talk(3),
     Shot::Hidden,
     Shot::Private(0),
     Shot::Private(1),
@@ -722,6 +731,16 @@ impl Seed {
             return Ok(());
         }
         let today = self.scope.workspace;
+        if matches!(shot, Shot::Talk(_)) {
+            self.page(
+                Site::Wiki,
+                "Lisbon",
+                "https://wiki.example/wiki/Lisbon",
+                None,
+            )
+            .await?;
+            return Ok(());
+        }
         if matches!(shot, Shot::Notebook(6 | 7)) {
             return Ok(());
         }
@@ -929,7 +948,12 @@ fn render(
     };
     let pages: Rc<RefCell<StandIn>> = stand_in.clone();
     let mut shell_entity = None;
-    let handle = cx.open_window(size(px(WIDTH.with(|w| w.get())), px(900.)), |window, cx| {
+    let width = if shot == Shot::Talk(3) {
+        360.
+    } else {
+        WIDTH.with(|w| w.get())
+    };
+    let handle = cx.open_window(size(px(width), px(900.)), |window, cx| {
         let shell = cx.new(|cx| Shell::new(product, pages, chrome, window, cx));
         shell_entity = Some(shell.clone());
         cx.new(|cx| gpui_component::Root::new(shell, window, cx))
@@ -1051,6 +1075,60 @@ fn render(
                 }
             }
         }
+        #[cfg(debug_assertions)]
+        Shot::Talk(n) => {
+            let id = first.ok_or_else(|| anyhow::anyhow!("missing article"))?;
+            act(&mut cx, &|s, w, cx| s.show_page(id, w, cx))?;
+            for _ in 0..10 {
+                wait(&cx, Duration::from_millis(80));
+                draw(&mut cx)?;
+            }
+            act(&mut cx, &|s, w, cx| {
+                const QUOTE: &str = "After the great earthquake of 1755 much of the lower town was rebuilt on a regular grid, which still shapes its streets today.";
+                let mut about = zephium_host::page_tools::About::default();
+                if n == 2 {
+                    about.marked = Some(QUOTE.into());
+                    about.questions = &[
+                        "What does this passage mean?",
+                        "How does it fit the rest of the page?",
+                    ];
+                } else {
+                    about.questions = &[
+                        "What’s the main point?",
+                        "What evidence supports it?",
+                        "What’s left unanswered?",
+                    ];
+                }
+                let answer = matches!(n, 1 | 3).then(|| {
+                    let part = answer::Part::Text {
+                        title: "".into(),
+                        text: "After the 1755 earthquake, Lisbon rebuilt much of the lower town on a regular grid. That layout still shapes its streets today.".into(),
+                        sources: vec![1],
+                        live: false,
+                    };
+                    let source = answer::Source {
+                        card: Some(id),
+                        site: "Openpedia".into(),
+                        title: "Lisbon".into(),
+                        url: Some("https://wiki.example/wiki/Lisbon".into()),
+                        live: true,
+                        icon: None,
+                        picture: None,
+                    };
+                    let view = answer::AnswerView {
+                        card: id,
+                        asked: "Why does the lower town have such straight streets?".into(),
+                        next: None,
+                        blocks: vec![answer::Block { id: 1, part }],
+                        sources: vec![source],
+                    };
+                    (view, QUOTE.to_owned())
+                });
+                s.pretend_talk(about, answer, w, cx);
+            })?;
+        }
+        #[cfg(not(debug_assertions))]
+        Shot::Talk(_) => anyhow::bail!("Talk shots require a debug build"),
         Shot::Open if restored => {}
         Shot::Open | Shot::HiddenOpen => {
             if shot == Shot::HiddenOpen {

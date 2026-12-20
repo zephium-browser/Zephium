@@ -18,7 +18,12 @@ fn notes(b: &mut Bench, count: usize) -> anyhow::Result<Vec<(CardId, Bounds)>> {
             s.new_note(format!("Note {n}"));
         }
     })?;
-    b.settle(|_| true, |s| s.cards().len() == count)?;
+    // A card can reach the projection one frame before its save callback.
+    // Wait for note_saved to finish moving the camera before setting a test view.
+    b.settle(
+        |_| true,
+        |s| s.cards().len() == count && s.waiting_edits.borrow().is_empty(),
+    )?;
     b.update(|s, w, cx| s.go_back(w, cx))?;
     b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
     b.settle(|_| true, |s| s.place == Place::Canvas)?;
@@ -1135,6 +1140,60 @@ fn a_drop_uses_the_visible_camera_and_undo_removes_only_that_item() -> anyhow::R
         assert!((at.x - target.x).abs() <= 1. && (at.y - target.y).abs() <= 1.);
         b.update(|s, w, cx| s.undo(w, cx))?;
         b.settle(|s| s.card(old).is_some(), |s| s.cards().len() == 1)
+    })
+}
+
+#[cfg(all(debug_assertions, feature = "check-app"))]
+#[test]
+fn a_page_citation_tracks_the_end_of_the_last_line() -> anyhow::Result<()> {
+    run(|b| {
+        let url = "https://a.example/";
+        b.update(|s, _, _| s.open_page(url.into(), Origin::Field))?;
+        b.settle(|_| true, |s| s.open_page_id().is_some())?;
+        let mut mark = |words: &str| -> anyhow::Result<_> {
+            b.update(|s, w, cx| {
+                let page = s.open_page_id().unwrap();
+                let view = answer::AnswerView {
+                    card: page,
+                    asked: "What’s included?".into(),
+                    next: None,
+                    sources: vec![answer::Source {
+                        card: Some(page),
+                        title: "Camera".into(),
+                        site: "Camera".into(),
+                        url: Some(url.into()),
+                        live: true,
+                        icon: None,
+                        picture: None,
+                    }],
+                    blocks: vec![answer::Block {
+                        id: 1,
+                        part: answer::Part::Text {
+                            title: "".into(),
+                            text: words.to_owned().into(),
+                            sources: vec![1],
+                            live: false,
+                        },
+                    }],
+                };
+                s.pretend_talk(Default::default(), Some((view, "Body only".into())), w, cx);
+                s.front.talk.as_ref().unwrap().citation.set(None);
+                cx.notify();
+            })?;
+            draw(b)?;
+            Ok(b.read(|s| {
+                let t = s.front.talk.as_ref().unwrap();
+                let at = t.citation.get().unwrap();
+                assert!(s.well().contains(&at) && at.y < t.keep.get().unwrap().y);
+                at
+            }))
+        };
+        let short = mark("Body.")?;
+        let longer = mark("The camera body and battery.")?;
+        let wrapped = mark("The box contains the camera body, a battery, and a charging cable. You’ll need to buy the lens separately.")?;
+        assert!(short.x < longer.x && short.y == longer.y);
+        assert!(wrapped.y > longer.y);
+        Ok(())
     })
 }
 

@@ -78,7 +78,7 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         Ask::ReorderRow { card, after } => {
             c.outline.contains(card) && after.is_none_or(|id| c.outline.contains(&id))
         }
-        Ask::KeepAnswer(id, _) => c
+        Ask::KeepAnswer(id, _) | Ask::KeepNote(id, _) => c
             .run_cards
             .get(id)
             .is_some_and(|c| matches!(c.kind, CardKind::Answer(_))),

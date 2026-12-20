@@ -539,5 +539,100 @@ async fn a_maker_spelling_and_generation_control_the_model_and_its_prices() {
         story.about.pictures.first().map(|p| &p.url),
         Some(&image.url)
     );
-    assert!(story.about.end.unwrap().contains("4.7"));
+    let end = story.about.end.unwrap();
+    assert!(end.contains("4.7") && end.contains("electronics.sony.com"));
+    // The maker refused the read. The seller's product, not its organisation
+    // logo, can still illustrate the card. Do not mix in the older model.
+    let mut story = Story::new(&found, &Details::default());
+    let mut details = Details::default();
+    let maker = story.about.url.clone().unwrap();
+    story.fill_page(&maker, None);
+    details.insert(maker, None);
+    let shop = &found.hits()[1].first.item.url;
+    let html = br#"<title>Store</title><script type="application/ld+json">
+    [{"@type":"Organization","image":"/logo.png"},
+    {"@type":"Product","name":"Sony Alpha 7C II","image":{"url":"/camera.jpg"},
+    "offers":{"priceCurrency":"USD","price":"899"},
+    "aggregateRating":{"ratingValue":4.8,"ratingCount":30}}]</script>"#;
+    let page =
+        zephium_map::Doc::from_html(shop, html, None, zephium_map::DocLimits::SITE_PAGE).unwrap();
+    let product = detail(&page);
+    let mut wrong = product.clone();
+    wrong.title = Some("Sony a7C".into());
+    story.fill_page(shop, Some(&wrong));
+    assert!(story.about.pictures.is_empty());
+    story.fill_page(shop, Some(&product));
+    details.insert(shop.clone(), Some(product));
+    story.select_pictures(&found, &details);
+    assert_eq!(story.about.pictures[0].url.path(), "/camera.jpg");
+    assert!(story.about.facts.iter().any(|(_, v)| v == "$899"));
+    assert!(story.about.facts.iter().any(|(_, v)| v.contains("4.8")));
+}
+
+#[tokio::test]
+async fn localized_query_and_incomplete_snippets_do_not_become_names() {
+    let found = read(DuckDuckGo, r#"<main>
+        <article><h2><a href="https://ardia.dev/">Ardia - Room to browse</a></h2></article>
+        <article><h2><a href="https://github.com/owner/ardia">GitHub - owner/ardia: Free, open-source browser with ...</a></h2>
+        <p>We would like to show you a description here but the site won't allow us.</p></article>
+        <article><h2><a href="https://example.org/review">Ardia and ...</a></h2>
+        <p>Hier sollte eine Beschreibung angezeigt werden, diese Seite lässt dies jedoch nicht zu.</p></article>
+    </main>"#, Request::new("przeglądarka Ardia", Mode::Everything)).await.unwrap();
+    let mut story = Story::new(&found, &Details::default());
+    assert_eq!(story.about.name, "Ardia");
+    assert!(story.about.official);
+    let url = &found.hits()[2].first.item.url;
+    story.fill_page(
+        url,
+        Some(&Detail {
+            title: Some("Ardia and its sidebar".into()),
+            ..Default::default()
+        }),
+    );
+    let entries = &story.branch(Topic::Views).unwrap().entries;
+    assert_eq!(entries[0].title, "owner/ardia");
+    assert_eq!(entries[1].title, "Ardia and its sidebar");
+    assert!(entries.iter().all(|e| e.text.is_none()));
+}
+
+#[tokio::test]
+async fn only_an_unreadable_first_page_gets_a_second_chance() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Filling(AtomicUsize, &'static str);
+    impl ResultsSource for Filling {
+        fn load(&self, url: url::Url) -> Reading<std::result::Result<ResultsPage, PageFailure>> {
+            let first = self.0.fetch_add(1, Ordering::Relaxed) == 0;
+            Page(if first {
+                self.1
+            } else {
+                r#"<main>
+                <h2><a href="https://one.example/">First</a></h2>
+                <h2><a href="javascript:void(0)">Bad</a></h2>
+                <h2><a href="https://two.example/">Last</a></h2></main>"#
+            })
+            .load(url)
+        }
+    }
+    for (html, tries) in [
+        ("<main>Loading</main>", 2),
+        (fixture!("search/duckduckgo-anomaly"), 1),
+    ] {
+        let reader = Filling(AtomicUsize::new(0), html);
+        let result = HiddenPage {
+            reader: &reader,
+            engine: DuckDuckGo,
+        }
+        .search(
+            Request::new("example", Mode::Everything),
+            Access::Private,
+            |_| {},
+        )
+        .await;
+        assert_eq!(reader.0.load(Ordering::Relaxed), tries);
+        if tries == 2 {
+            assert_eq!(result.unwrap().hits().len(), 2);
+        } else {
+            assert!(matches!(result, Err(Error::Wall(Wall::Challenge))));
+        }
+    }
 }
