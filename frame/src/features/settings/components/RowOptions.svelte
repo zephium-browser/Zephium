@@ -23,7 +23,6 @@
   }
 
   function retry() {
-    // Keep keyboard focus here while the retry button is replaced.
     if (host.contains(document.activeElement)) host.focus({ preventScroll: true });
     menu = import("$shared/ui/Menu");
     void menu.then(restoreFocus, restoreFocus);
