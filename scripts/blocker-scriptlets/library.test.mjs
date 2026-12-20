@@ -116,6 +116,13 @@ const player = () => ({
   const text = page('not json');
   text.zephiumJsonPruneFetchResponse('adSlots', '', 'propsToMatch', 'player');
   assert.equal(await (await text.fetch('/player')).text(), 'not json');
+  // A URL-only call is a GET, and a method fetch() normalizes matches in upper case.
+  const plain = page(JSON.stringify(player()));
+  plain.zephiumJsonPruneFetchResponse('adSlots', '', 'propsToMatch', 'method:GET');
+  assert.equal((await (await plain.fetch('/x')).json()).adSlots, undefined);
+  const lower = page(JSON.stringify(player()));
+  lower.zephiumJsonPruneFetchResponse('adSlots', '', 'propsToMatch', 'method:POST');
+  assert.equal((await (await lower.fetch('/x', { method: 'post' })).json()).adSlots, undefined);
 }
 
 // json-prune-xhr-response: text and json response types.
