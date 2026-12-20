@@ -146,12 +146,10 @@ test("a click on a kept row waits for the row in a later part of the answer", as
   await input.fill("rust");
   await reply("rust", [search("rust"), visit("Rust Book", "https://doc.rust-lang.org/book/")]);
 
-  // A replacement is in flight; the previous rows stay on screen and clickable.
   await input.fill("rust b");
   await screen.getByRole("option", { name: /Rust Book/u }).click();
   expect(native.run).not.toHaveBeenCalled();
 
-  // The first part of the answer carries only the local rows; history follows.
   const owner = await reply(
     "rust b",
     [search("rust b"), visit("Rust Blog", "https://blog.rust-lang.org/")],
