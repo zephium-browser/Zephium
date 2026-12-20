@@ -1105,6 +1105,10 @@ mod tests {
     struct PanickingPolicy;
 
     impl NetworkRequestPolicy for PanickingPolicy {
+        fn for_profile(&self) -> Arc<dyn NetworkRequestPolicy> {
+            Arc::new(Self)
+        }
+
         fn decide(&self, _request: &NetworkRequest<'_>) -> NetworkDecision {
             panic!("injected matcher panic");
         }
@@ -1113,6 +1117,10 @@ mod tests {
     struct AllowingPolicy;
 
     impl NetworkRequestPolicy for AllowingPolicy {
+        fn for_profile(&self) -> Arc<dyn NetworkRequestPolicy> {
+            Arc::new(Self)
+        }
+
         fn decide(&self, _request: &NetworkRequest<'_>) -> NetworkDecision {
             NetworkDecision::Allow
         }

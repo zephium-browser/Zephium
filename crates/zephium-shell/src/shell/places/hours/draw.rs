@@ -6,8 +6,8 @@ use gpui::{
 };
 use zephium_ui::{
     parts::{
-        inline, Body, Button, ButtonKind, ButtonSize, Lead, Menu, MenuButton, MenuItem, Opens,
-        Segment, Segmented, Switch, Typed as _,
+        inline, place, Body, Button, ButtonKind, ButtonSize, Lead, Menu, MenuButton, MenuItem,
+        Opens, Segment, Segmented, Switch, Typed as _,
     },
     sign::Sign,
     tokens::{line, radius, size, space, text, ActiveLook as _},
@@ -21,12 +21,6 @@ fn duration(ms: i64) -> String {
         _ if m % 60 == 0 => format!("{}h", m / 60),
         _ => format!("{}h {}m", m / 60, m % 60),
     }
-}
-fn choice(id: &'static str, label: &'static str, on: bool) -> Button {
-    Button::new(id, label)
-        .size(ButtonSize::Small)
-        .kind(ButtonKind::Bare)
-        .on(on)
 }
 fn row() -> gpui::Div {
     div().flex().items_center().gap(space::s6())
@@ -52,24 +46,15 @@ impl Shell {
         let entry = self.line("Site to pause", Self::add_site, w, cx);
         let look = cx.look();
         let h = &self.places.hours;
-        let wide = width >= size::menu_wide() * 3. + space::s32();
-        let heading = row()
-            .child(div().step(text::title()).flex_1().child("Time"))
-            .child(choice("day", "Day", !h.week).on_press(act(cx, |s, _, cx| s.period(false, cx))))
-            .child(choice("week", "Week", h.week).on_press(act(cx, |s, _, cx| s.period(true, cx))))
+        let wide = !place::narrow(width);
+        let week = h.week;
+        let change = act(cx, move |s, _, cx| s.period(!week, cx));
+        let heading = place::toolbar()
+            .child(place::title().flex_1().child("Time"))
+            .child(place::period("time-period", week, change))
             .child(
-                Button::icon(
-                    "beside-time",
-                    if self.places.beside {
-                        Sign::Open
-                    } else {
-                        Sign::Split
-                    },
-                    "Toggle split view",
-                )
-                .size(ButtonSize::Small)
-                .kind(ButtonKind::Bare)
-                .on_press(act(cx, |s, _, cx| s.split_panel(cx))),
+                place::split_button("beside-time", self.places.beside)
+                    .on_press(act(cx, |s, _, cx| s.split_panel(cx))),
             );
         let mut content = stack()
             .w_full()
@@ -77,11 +62,11 @@ impl Shell {
             .gap(space::s24())
             .child(heading);
         if h.failed {
-            content = content.child(row().child("Couldn’t load Time").child(
-                choice("retry", "Try again", false).on_press(act(cx, |s, _, cx| s.hours_query(cx))),
+            content = content.child(place::Empty::new("Couldn’t load time report", "").action(
+                Button::new("retry", "Try again").on_press(act(cx, |s, _, cx| s.hours_query(cx))),
             ));
         } else if h.data.report.buckets.is_empty() {
-            content = content.child("Reading time…");
+            content = content.child(place::Empty::new("Loading time report…", ""));
         } else {
             let report = self.chart(cx);
             let lists = self.breakdown(cx);
@@ -264,7 +249,9 @@ impl Shell {
         }
         div()
             .id("time")
+            .key_context("Place")
             .track_focus(&keyboard)
+            .track_scroll(&self.places.scroll)
             .size_full()
             .overflow_y_scroll()
             .step(text::body())
@@ -272,7 +259,7 @@ impl Shell {
                 div()
                     .flex()
                     .justify_center()
-                    .px(if wide { space::s32() } else { space::s16() })
+                    .px(place::inset(width))
                     .pb(space::s32() * 3.)
                     .child(content),
             )
@@ -281,7 +268,7 @@ impl Shell {
     fn period(&mut self, week: bool, cx: &mut Context<Self>) {
         let h = &mut self.places.hours;
         h.week = week;
-        h.reopen();
+        h.reopen(false);
         h.data.report.buckets.clear();
         self.hours_query(cx);
         cx.notify()

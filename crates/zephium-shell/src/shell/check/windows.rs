@@ -12,6 +12,7 @@ mod leaving;
 mod private;
 mod profiles;
 mod system;
+pub(super) use system::foreground;
 mod two;
 
 #[derive(Clone)]

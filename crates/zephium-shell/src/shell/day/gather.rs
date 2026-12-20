@@ -102,7 +102,7 @@ impl Shell {
         Day {
             name: say_whole_day(self.today()).into(),
             about: if first {
-                "What you open, search or ask lands here.".into()
+                "Your tasks and recent work will appear here.".into()
             } else {
                 summary(needs.len(), done.len(), open, changes.len()).into()
             },

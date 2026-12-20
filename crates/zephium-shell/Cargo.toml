@@ -15,7 +15,7 @@ path = "src/main.rs"
 
 [features]
 # Headless canvas costs and real-window memory and presentation measurements.
-measure = ["gpui/profiler", "gpui/test-support", "gpui_platform/text-system"]
+measure = ["dep:mach2", "dep:rusqlite", "gpui/profiler", "gpui/test-support", "gpui_platform/text-system"]
 check-app = [
     "dep:serde", "dep:serde_json",
     "zephium-page-surface/check-app",
@@ -28,6 +28,7 @@ check-app = [
 serde_json.workspace = true
 
 [dependencies]
+rusqlite = { workspace = true, optional = true }
 sys-locale = "=0.3.2"
 jiff = "=0.2.39"
 serde = { workspace = true, optional = true }
@@ -55,6 +56,7 @@ anyhow = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+mach2 = { version = "0.8.1", optional = true }
 objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-web-kit = { version = "0.3", default-features = false, features = ["WKWebView", "objc2-app-kit"] }

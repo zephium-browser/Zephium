@@ -235,7 +235,7 @@ impl Shell {
 
     /// True when Escape had something to leave inside the place.
     pub(super) fn everyday_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.settings_escape(cx) {
+        if self.leave_setting(window, cx) {
             self.focus_place(window, cx);
             return true;
         }

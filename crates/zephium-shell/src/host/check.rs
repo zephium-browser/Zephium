@@ -38,6 +38,16 @@ impl Surfaces {
 }
 
 impl Surfaces {
+    pub(crate) fn ready_for_input(&self, id: CardId) -> bool {
+        self.presented(id)
+            && self.surfaces.get(&id).is_some_and(|(stage, surface)| {
+                self.main.as_ref().is_some_and(|main| {
+                    let main = main.borrow();
+                    !main.covered && main.holds(id, *stage)
+                }) && surface.ready_for_input()
+            })
+    }
+
     fn check_click_target(&self, id: CardId, url: &str) -> Result<()> {
         let main = self.main.as_ref().context("missing host")?.borrow();
         let p = main.resident(id).context("missing card")?;

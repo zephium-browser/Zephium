@@ -58,7 +58,7 @@ impl<H: Capture> Check<'_, H> {
         let at = self
             .update(|s, _, _| s.connected.watch.seen.get())?
             .context("missing Seen button")?;
-        self.click(at)?;
+        self.click(at).await?;
         ensure!(
             self.wait("watch seen", |s| {
                 s.findings().is_empty()

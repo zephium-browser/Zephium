@@ -65,6 +65,7 @@ impl<H: Capture> Check<'_, H> {
                 modifiers,
             }),
         ];
+        self.before_press().await?;
         for event in events {
             self.cx.update(|w, cx| w.dispatch_event(event, cx))?;
             self.pause(80).await;

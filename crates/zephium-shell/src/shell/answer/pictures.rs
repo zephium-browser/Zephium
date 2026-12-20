@@ -31,8 +31,9 @@ pub(super) struct Looks {
     reader: Option<Arc<Pictures>>,
     coming: HashMap<String, gpui::Task<()>>,
     failed: HashSet<String>,
-    ready: crate::media::Cache<String, Ready, { 24 << 20 }>,
+    ready: crate::media::Cache<String, Ready, { crate::media::PICTURE_BYTES }>,
     used: HashSet<String>,
+    previous: crate::media::Previous<String, Ready>,
 }
 
 impl Looks {
@@ -50,18 +51,41 @@ impl Looks {
             |url| self.used.contains(url),
             |old| cx.drop_image(old.image, None),
         );
+        self.previous.share_budget(&self.ready);
     }
-    pub fn clear(&mut self, cx: &mut Context<AnswerLayer>) {
+    pub fn change(
+        &mut self,
+        old: Option<CardId>,
+        next: Option<CardId>,
+        cx: &mut Context<AnswerLayer>,
+    ) {
+        if let Some(id) = old {
+            self.previous
+                .leave(id, &mut self.ready, &self.used, |v| v.image.clone(), cx);
+        }
         self.used.clear();
         self.coming.clear();
         self.failed.clear();
         for old in self.ready.drain() {
             cx.drop_image(old.image, None);
         }
+        if let Some(id) = next {
+            self.previous.restore(id, &mut self.ready);
+        }
     }
 }
 
 impl AnswerLayer {
+    #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+    pub(in crate::shell) fn picture_bytes(&self) -> usize {
+        self.looks
+            .ready
+            .values()
+            .chain(self.looks.previous.values().flat_map(|card| card.values()))
+            .map(|r| crate::media::bytes(&r.image))
+            .sum()
+    }
+
     /// What reads the pages behind an answer.
     pub fn set_reader(&mut self, reader: Option<Pictures>) {
         self.looks.reader = reader.map(Arc::new);

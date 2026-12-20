@@ -1362,13 +1362,26 @@ fn dragging_a_row_can_be_cancelled_or_undone() -> anyhow::Result<()> {
                     ..Default::default()
                 }),
             )?;
+            // The new space must still belong to the same drop target.
+            draw(b)?;
+            b.cx.advance_clock(zephium_ui::motion::FADE);
+            draw(b)?;
+            let gap = end + gpui::point(gpui::px(0.), row);
+            dispatch(
+                b,
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: gap,
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                }),
+            )?;
             if cancel {
                 b.update(|s, w, cx| s.escape(w, cx))?;
             }
             dispatch(
                 b,
                 PlatformInput::MouseUp(MouseUpEvent {
-                    position: end,
+                    position: gap,
                     button: MouseButton::Left,
                     click_count: 1,
                     ..Default::default()
@@ -1391,23 +1404,37 @@ fn dragging_a_row_can_be_cancelled_or_undone() -> anyhow::Result<()> {
 fn camera_motion_reuses_the_field_and_sidebar() -> anyhow::Result<()> {
     run(|b| {
         let ids = notes(b, 2)?;
-        b.update(|s, w, cx| {
-            s.focus_canvas(w, cx);
-            s.select(ids[0].0, cx);
-        })?;
-        for _ in 0..12 {
-            b.cx.advance_clock(zephium_ui::motion::FADE);
-            draw(b)?;
-        }
-        let start = b.update(|s, _, cx| s.canvas.read(cx).camera())?;
+        // A late note read can move focus into the editor. Exercise both
+        // focus states deliberately, once the new notes have arrived.
+        b.settle(|_| true, |s| s.notes.len() == 2 && s.focus_note.is_none())?;
         let counts = || (bench::SIDE.get(), bench::FIELD.get());
-        let before = counts();
-        for n in 1..=4 {
-            let camera = Camera::new(start.center + Point::new(n as f32, 0.), start.zoom());
-            b.update(|s, _, cx| s.canvas.update(cx, |c, cx| c.set_camera(camera, cx)))?;
-            draw(b)?;
+        for editing in [false, true] {
+            b.update(|s, w, cx| {
+                if editing {
+                    s.notes[&ids[0].0].0.update(cx, |v, cx| v.focus(w, cx));
+                } else {
+                    s.focus_canvas(w, cx);
+                    s.select(ids[0].0, cx);
+                }
+            })?;
+            for _ in 0..12 {
+                b.cx.advance_clock(zephium_ui::motion::FADE);
+                draw(b)?;
+            }
+            let start = b.update(|s, w, cx| {
+                let state = &s.notes[&ids[0].0].0.read(cx).state;
+                assert_eq!(state.read(cx).focus_handle(cx).is_focused(w), editing);
+                s.canvas.read(cx).camera()
+            })?;
+            let before = counts();
+            for n in 1..=4 {
+                let camera = Camera::new(start.center + Point::new(n as f32, 0.), start.zoom());
+                b.update(|s, _, cx| s.canvas.update(cx, |c, cx| c.set_camera(camera, cx)))?;
+                draw(b)?;
+            }
+            assert_eq!(counts(), before, "editing = {editing}");
         }
-        assert_eq!(counts(), before);
+        let before = counts();
         b.update(|s, _, cx| s.select(ids[1].0, cx))?;
         draw(b)?;
         assert!(bench::SIDE.get() > before.0);
@@ -1441,5 +1468,50 @@ fn closing_a_place_leaves_no_animation_running() -> anyhow::Result<()> {
         }
         assert_eq!(frames, bench::SHELL.get());
         Ok(())
+    })
+}
+
+#[test]
+fn forty_page_previews_survive_a_round_trip_without_holding_every_full_frame() -> anyhow::Result<()>
+{
+    run(|b| {
+        let home = b.read(|s| s.workspace().unwrap());
+        let ids = distant_pages(b, 40)?;
+        b.update(|s, _, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            let center = s.cards()[0].bounds.rect().center();
+            s.canvas
+                .update(cx, |c, cx| c.set_camera(Camera::new(center, 1.), cx));
+        })?;
+        b.settle(
+            |_| true,
+            |s| s.visible.contains(&ids[0]) && !s.visible.contains(&ids[39]),
+        )?;
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode_image(&image::RgbImage::new(478, 300))?;
+        let (shown, hidden) = b.update(|s, _, cx| {
+            let mut board = s.board.borrow_mut();
+            for &id in &ids {
+                let snapshot = media::snapshot(&jpeg).unwrap();
+                board.media.set_snapshot(id, snapshot, &s.visible, cx);
+            }
+            (
+                board.media.picture(ids[0]).unwrap().id,
+                Arc::downgrade(&board.media.picture(ids[39]).unwrap()),
+            )
+        })?;
+        let ready = |s: &Shell| {
+            let board = s.board.borrow();
+            ids.iter().all(|id| board.media.picture(*id).is_some())
+                && board.media.picture(ids[0]).unwrap().id == shown
+        };
+        b.update(|s, w, cx| s.create_workspace(w, cx))?;
+        b.settle(ready, |s| s.workspace() != Some(home))?;
+        assert!(hidden.upgrade().is_none());
+        b.update(|s, w, cx| s.switch_workspace(home, w, cx))?;
+        b.settle(ready, |s| {
+            s.workspace() == Some(home) && s.cards().len() == 40
+        })
     })
 }

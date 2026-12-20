@@ -373,10 +373,11 @@ impl RenderOnce for Button {
             .when(touch.shows_focus(window), |el| {
                 el.child(focus_ring(round, &look))
             });
-        let help = (!self.words && !self.on).then(|| match self.help_keys {
-            Some(keys) => Tooltip::new(self.name).keys(keys),
-            None => Tooltip::new(self.name),
-        });
+        let help =
+            (!self.on && (!self.words || self.help_keys.is_some())).then(|| match self.help_keys {
+                Some(keys) => Tooltip::new(self.name).keys(keys),
+                None => Tooltip::new(self.name),
+            });
         let el = el.when_some(help, |el, help| {
             el.tooltip(move |_, cx| help.clone().view(cx))
         });

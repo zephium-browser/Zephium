@@ -803,17 +803,16 @@ fn load_webkit_record(
     }
     let artifact_digest = header.native_digest;
     #[cfg(feature = "runtime")]
-    let Some(navigation) = decode_navigation(&navigation, limits) else {
+    let Some(decoded) = decode_navigation(&navigation, limits) else {
         return Ok(None);
     };
+    drop(navigation);
     #[cfg(feature = "runtime")]
-    let navigation = navigation.map(|(rules, _)| rules);
-    #[cfg(not(feature = "runtime"))]
-    let _ = navigation;
+    let navigation = decoded.map(|(rules, _)| rules);
     let cosmetics = if cosmetics.is_empty() {
         None
     } else {
-        let Some(prepared) = crate::CosmeticPolicy::decode(&cosmetics)
+        let Some(prepared) = crate::CosmeticPolicy::decode_bytes(cosmetics.into())
             .ok()
             .and_then(|policy| PreparedCosmetics::new(policy, CompileTarget::WebKit).ok())
         else {
@@ -1748,12 +1747,16 @@ fn validate_canonical_webkit_payload(
     Some((Arc::from(std::str::from_utf8(payload).ok()?), blocking))
 }
 
-#[cfg(feature = "webkit")]
+/// Compare the canonical serialization in place without building a second record.
+pub(crate) fn canonical_json(bytes: &[u8], value: &impl serde::Serialize) -> bool {
+    let mut writer = CanonicalComparison { bytes, offset: 0 };
+    serde_json::to_writer(&mut writer, value).is_ok() && writer.offset == bytes.len()
+}
+
 struct CanonicalComparison<'a> {
     bytes: &'a [u8],
     offset: usize,
 }
-#[cfg(feature = "webkit")]
 impl std::io::Write for CanonicalComparison<'_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         let end = self

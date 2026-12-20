@@ -9,9 +9,9 @@ use gpui::{
 };
 use zephium_ui::{
     parts::{
-        place::{column, Empty},
+        place::{self, column, Empty},
         sidebar::Carry,
-        Button, ButtonKind, ButtonSize, Check, Checked, Typed as _,
+        Button, ButtonKind, ButtonSize, Check, Checked, ListRow, MenuItem, Typed as _,
     },
     sign::{Glyph, Sign},
     tokens::{motion, radius, size, space, text, ActiveLook as _},
@@ -88,9 +88,9 @@ impl Shell {
         }
         let look = cx.look();
         let today = self.today();
-        let narrow = room < size::menu_wide() * 3. + space::s32();
+        let narrow = place::narrow(room);
         let rail = size::menu_choices() - space::s24();
-        let margin = if narrow { space::s12() } else { space::s32() };
+        let margin = place::inset(room);
         let width = (room - margin * 2.).min(size::place() + rail);
         let wide = if narrow {
             width
@@ -110,21 +110,15 @@ impl Shell {
                     .map(|(_, n, _)| *n)
             })
             .unwrap_or("Project");
-        let mut head = div()
-            .flex()
-            .items_center()
-            .gap(space::s8())
+        let mut head = place::toolbar()
             .px(space::s8())
-            .h(size::table_row())
-            .flex_none()
             .child(
-                div()
+                place::title()
                     .id("task-title")
                     .flex()
                     .min_w_0()
                     .items_center()
                     .gap(space::s6())
-                    .step(text::heading())
                     .text_color(look.ink.primary)
                     .child(div().one_line().child(title.to_owned()))
                     .when(narrow, |el| {
@@ -172,19 +166,12 @@ impl Shell {
                     .on_press(act(cx, |s, w, cx| s.open_calendar(false, w, cx))),
             )
             .child(
-                icon(
-                    "split-tasks",
-                    if plan.split { Sign::Open } else { Sign::Split },
-                    if plan.split {
-                        "Full list"
-                    } else {
-                        "Show alongside"
-                    },
-                )
-                .on_press(act(cx, |s, _, cx| s.split_tasks(cx))),
+                place::split_button("split-tasks", plan.split)
+                    .help_keys("B")
+                    .on_press(act(cx, |s, _, cx| s.split_tasks(cx))),
             )
             .child(
-                icon("task-menu", Sign::More, "Commands")
+                icon("task-menu", Sign::More, "Task actions")
                     .on(plan.menu)
                     .on_press(act(cx, |s, w, cx| {
                         s.focus_place(w, cx);
@@ -350,7 +337,7 @@ impl Shell {
             } else {
                 Empty::new("No tasks here", "")
             };
-            div().mt(space::s32() * 2.).child(empty).into_any_element()
+            empty.into_any_element()
         } else {
             let scroll = self.places.planner.scroll();
             gpui::list(
@@ -378,15 +365,8 @@ impl Shell {
             )
             .child(footer)
             .children(popup);
-        let focus = self
-            .places
-            .focus
-            .get_or_insert_with(|| cx.focus_handle())
-            .clone();
-        div()
-            .id("tasks-place")
-            .key_context("Place")
-            .track_focus(&focus)
+        self.place_frame("tasks-place", cx)
+            .flex_row()
             .on_key_down(cx.listener(Self::plan_key))
             .on_action(cx.listener(|s, _: &crate::shell::actions::Undo, w, cx| {
                 if s.places.focus.as_ref().is_some_and(|f| f.is_focused(w)) {
@@ -421,14 +401,9 @@ impl Shell {
             .step(text::body())
             .text_color(look.ink.secondary)
             .child(
-                div()
-                    .h(size::table_row())
-                    .flex()
-                    .items_center()
+                place::toolbar()
                     .px(space::s12())
-                    .step(text::title())
-                    .text_color(look.ink.primary)
-                    .child("Tasks"),
+                    .child(place::title().text_color(look.ink.primary).child("Tasks")),
             );
         let tab = |i: usize, list: List, name: &str, sign: Sign| {
             let change = match list {
@@ -440,59 +415,46 @@ impl Shell {
                 List::Someday => Change::Someday,
             };
             div()
-                .id(("plan-tab", i))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(space::s8())
-                .h(size::control_l())
-                .px(space::s12())
-                .rounded(radius::row())
-                .when(plan.list == list, |el| {
-                    el.bg(look.fill.quiet)
-                        .step(text::label())
-                        .text_color(look.ink.primary)
-                })
-                .hover(|el| el.bg(look.fill.quiet_hover))
+                .id(("plan-drop", i))
+                .rounded(radius::groove())
                 .drag_over::<Carry>(move |el, _, _, _| el.bg(look.fill.quiet_on))
                 .on_drop(cx.listener(move |s, d: &Carry, _, cx| {
                     if let Carry::Task(task) = *d {
                         s.drop_task(task.into(), change.clone(), cx)
                     }
                 }))
-                .on_click(cx.listener(move |s, _, w, cx| s.show_list(list, 0, w, cx)))
                 .child(
-                    Glyph::new(sign)
-                        .size(size::icon_m())
-                        .color(if plan.list == list {
+                    ListRow::new(("plan-tab", i), name.to_owned())
+                        .on_press(act(cx, move |s, w, cx| s.show_list(list, 0, w, cx)))
+                        .chosen(plan.list == list)
+                        .lead(Glyph::new(sign).color(if plan.list == list {
                             look.ink.primary
                         } else {
                             look.ink.secondary
-                        }),
-                )
-                .child(div().min_w_0().flex_1().one_line().child(name.to_owned()))
-                .when(
-                    list == List::Today
-                        && plan.list == list
-                        && plan.filter.is_empty()
-                        && plan.offset == 0
-                        && !plan.rows().is_empty(),
-                    |el| {
-                        el.child(
-                            div()
-                                .step(text::small())
-                                .text_color(look.ink.tertiary)
-                                .child(format!(
-                                    "{}{}",
-                                    plan.rows().len(),
-                                    if plan.page.as_ref().is_some_and(|p| p.more) {
-                                        "+"
-                                    } else {
-                                        ""
-                                    }
-                                )),
-                        )
-                    },
+                        }))
+                        .when(
+                            list == List::Today
+                                && plan.list == list
+                                && plan.filter.is_empty()
+                                && plan.offset == 0
+                                && !plan.rows().is_empty(),
+                            |el| {
+                                el.end(
+                                    div()
+                                        .step(text::small())
+                                        .text_color(look.ink.tertiary)
+                                        .child(format!(
+                                            "{}{}",
+                                            plan.rows().len(),
+                                            if plan.page.as_ref().is_some_and(|p| p.more) {
+                                                "+"
+                                            } else {
+                                                ""
+                                            }
+                                        )),
+                                )
+                            },
+                        ),
                 )
         };
         for (i, (list, name, sign)) in LISTS.into_iter().enumerate() {
@@ -535,10 +497,8 @@ impl Shell {
                         if s.places.planner.editing() {
                             return;
                         }
-                        s.places.planner = Planner {
-                            runs: true,
-                            ..Default::default()
-                        };
+                        s.places.planner.nav = false;
+                        s.places.planner.runs = true;
                         s.focus_place(w, cx);
                         cx.notify();
                     })),
@@ -600,46 +560,33 @@ impl Shell {
                 let hint = match key {
                     "undo" if cfg!(windows) => "Ctrl Z",
                     "undo" => "⌘Z",
+                    "enter" if cfg!(windows) => "Enter / Space",
                     "enter" => "Return / Space",
                     "up" => "↑",
                     "down" => "↓",
                     "extend" => "Shift ↑ / ↓",
+                    "backspace" if cfg!(windows) => "Backspace",
                     "backspace" => "⌫",
                     _ => key,
                 };
+                let name = match key {
+                    "e" if self.places.planner.list == List::Done => "Reopen",
+                    "e" => "Mark done",
+                    "b" => place::split_label(self.places.planner.split),
+                    _ => name,
+                };
                 column = column.child(
-                    div()
-                        .id(SharedString::from(format!("task-command-{key}")))
-                        .h(size::menu_row())
-                        .px(space::s8())
-                        .rounded(radius::row())
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .cursor_pointer()
-                        .hover(|el| el.bg(look.fill.quiet))
-                        .step(text::body())
-                        .text_color(look.ink.primary)
-                        .child(match key {
-                            "e" if self.places.planner.list == List::Done => "Reopen",
-                            "e" => "Mark done",
-                            "1" => "Low priority",
-                            "2" => "Medium priority",
-                            "3" => "High priority",
-                            "4" => "Urgent priority",
-                            _ => name,
+                    MenuItem::new(SharedString::from(format!("task-command-{key}")), name)
+                        .keys(if hint.len() == 1 {
+                            hint.to_uppercase()
+                        } else {
+                            hint.to_owned()
                         })
-                        .child(
-                            div()
-                                .step(text::small())
-                                .text_color(look.ink.tertiary)
-                                .child(if hint.len() == 1 {
-                                    hint.to_uppercase()
-                                } else {
-                                    hint.to_owned()
-                                }),
-                        )
-                        .on_click(cx.listener(move |s, _, w, cx| s.run_command(key, w, cx))),
+                        .when(key == "backspace", |item| item.danger())
+                        .on_press(act(cx, move |s, w, cx| {
+                            s.focus_place(w, cx);
+                            s.run_command(key, w, cx)
+                        })),
                 );
             }
             menu = menu.child(column);

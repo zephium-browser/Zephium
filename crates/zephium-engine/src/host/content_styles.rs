@@ -853,6 +853,10 @@ mod tests {
     struct Refuses(Mutex<Vec<Judged>>);
 
     impl NetworkRequestPolicy for Refuses {
+        fn for_profile(&self) -> Arc<dyn NetworkRequestPolicy> {
+            Arc::new(Self(Mutex::default()))
+        }
+
         fn decide(&self, request: &NetworkRequest<'_>) -> NetworkDecision {
             self.0.lock().unwrap().push((
                 request.url().to_owned(),

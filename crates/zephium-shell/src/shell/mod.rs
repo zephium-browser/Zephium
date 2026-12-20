@@ -1582,7 +1582,7 @@ impl Shell {
                 let limit = self.read_limit.clone();
                 let decode = cx.background_executor().spawn(async move {
                     let _permit = limit.acquire().await.ok()?;
-                    media::decode(bytes.as_ref(), 960)
+                    media::snapshot(bytes.as_ref())
                 });
                 let task = cx.spawn(async move |this, cx| {
                     let picture = decode.await;
@@ -1592,9 +1592,10 @@ impl Shell {
                             return;
                         }
                         if let Some(picture) = picture {
-                            this.board.borrow_mut().media.set_picture(
+                            this.board.borrow_mut().media.set_snapshot(
                                 id,
-                                std::sync::Arc::new(picture),
+                                picture,
+                                &this.visible,
                                 cx,
                             );
                         }
@@ -1780,6 +1781,10 @@ impl Shell {
             return;
         }
         if self.places.open.is_some() {
+            if self.field.open || self.field.focused(window, cx) {
+                self.field_escape(window, cx);
+                return;
+            }
             self.places_escape(window, cx);
             return;
         }

@@ -238,7 +238,7 @@ def search_time(line):
         return f"Search {run} {kind} {ready}, {found} found, {drawn} drawn"
 
 
-def report(out, log, status, samples, windows):
+def report(out, log, status, samples, windows, *, camera=True):
     searches = []
     failures, passes, errors, steps = [], [], [], {}
     elapsed = "missing"
@@ -260,30 +260,52 @@ def report(out, log, status, samples, windows):
             errors.append(next((term for term in ("panic", "shutdown", "cleanup", "workspace", "policy", "page", "window", "profile") if term in line.lower()), "other"))
     if status != 0:
         failures.append(f"process exit {status}")
-    agent = ("live agent", "live adjustment") if os.getenv("ZEPHIUM_MODEL_ORIGIN") else ("not set up",)
+    only = os.getenv("ZEPHIUM_CHECK_ONLY")
+    agent = ("agent refused", "agent allowed", "agent paused", "agent replay", "budget changed",
+             "opening rewritten", "agent page runs on Today", "agent page released on Today")
+    if "ZEPHIUM_MODEL_ORIGIN" not in os.environ:
+        agent += ("not set up",)
+    elif only != "agent":
+        # The scripted agent part ends before the full journey asks live questions.
+        agent += ("live agent", "live adjustment")
+    workflow = ("recording", "grab preview", "workflow review", "workflow saved", "workflow run",
+                "download refused")
     passwords = ("saved passwords", "private sign in") if os.name != "nt" else ()
-    talk = os.getenv("ZEPHIUM_CHECK_ONLY") == "talk"
+    talk = only == "talk"
     required_steps = (
         "clean quit", "journey complete", "camera ready", "open page", "margin opened", "local questions",
         "composer retained focus", "answer streaming",
         "page answer", "passage lit", "passage clicked", "passage scrolled", "follow up",
         "answer pending", "answer stopped", "navigation accepted",
         "page changed", "margin closed", "page thread restored", "note on canvas", "note kept", "kept opens note",
-    ) if talk else (*passwords, "clean quit", "journey complete", "Today", *agent, "agent refused",
-                     "agent allowed", "agent paused", "agent replay", "budget changed", "opening rewritten",
-                     "agent page runs on Today", "agent page released on Today",
-                     "recording", "grab preview", "workflow review", "workflow saved", "workflow run",
-                     "download refused", "tasks", "knowledge corrected", "knowledge forgotten", "search map",
+    ) if talk else (*passwords, "clean quit", "journey complete", "Today", *agent, *workflow,
+                     "tasks", "knowledge corrected", "knowledge forgotten", "search map",
                      "page place kept", "page stopped", "page reloaded",
                      "page place restored")
-    watch = os.getenv("ZEPHIUM_CHECK_ONLY") == "watch"
+    if only == "browse":
+        required_steps = ("clean quit", "journey complete", "loopback address", "address card",
+                          "typed address went straight to the page", "document ready", "page kept the canvas",
+                          "open page", "same page from address and card", "link", "window", "grouped children")
+    if only == "workflow":
+        required_steps = ("clean quit", "journey complete", "workflow page", "download permission",
+                          "picker ready", "piece captured", *workflow)
+    if only == "agent":
+        required_steps = ("clean quit", "journey complete", "host permission", "model waiting",
+                          "answer complete", "adjustment settled", *agent)
+    press = only == "press"
+    if press:
+        required_steps = ("clean quit", "journey complete", "confirm", "Discarded", "Kept",
+                          "prompt", "Skipped", "Cliffs", "link", "window", "grouped children",
+                          "two pages", "second page in use", "press in the second page",
+                          "a press moves the field")
+    watch = only == "watch"
     if watch:
         required_steps = ("clean quit", "journey complete", "watch saved", "watch baseline", "watch changed", "watch seen")
-    morning = os.getenv("ZEPHIUM_CHECK_ONLY") == "morning"
+    morning = only == "morning"
     if morning:
         required_steps = ("clean quit", "journey complete", "captured a task for today", "calendar loaded the task",
                           "placed on the nine row", "extended the block", "calendar saved on the canvas")
-    voice = os.getenv("ZEPHIUM_CHECK_ONLY") == "voice"
+    voice = only == "voice"
     if voice:
         required_steps = ("clean quit", "journey complete", "voice scripted only", "voice listening", "voice released",
                           "voice words", "voice inserted", "voice tapped", "voice discarded",
@@ -304,12 +326,13 @@ def report(out, log, status, samples, windows):
         walked, broken = check_windows.verdict(windows)
         passes += walked
         failures += broken
-    if not (talk or voice or watch or morning) and (not {5, 60} <= set(samples) or elapsed == "missing"):
+    full = not (talk or voice or watch or morning or press or only in ("browse", "workflow", "agent"))
+    if (full and not {5, 60} <= set(samples)) or ((full or only == "browse") and elapsed == "missing"):
         failures.append("missing measurements")
     if errors:
         failures.append(f"{len(errors)} diagnostics ({', '.join(sorted(set(errors)))})")
     pictures = sorted(out.glob("*.png"))
-    if not pictures:
+    if camera and not pictures:
         failures.append("no pictures")
     pairs = {}
     for picture in pictures:
@@ -327,18 +350,19 @@ def report(out, log, status, samples, windows):
     missing = sum(issues is None for issues in audits.values())
     total = sum(len(issues) for issues in audits.values() if issues is not None)
     unavailable = f"{missing} unavailable tree" + ("" if missing == 1 else "s")
-    lines = ["# " + ("Failed" if failures else "Passed")]
+    lines = ["# " + ("Failed" if failures else "Passed") + ("" if camera else " (memory run without camera)")]
     lines.extend("- " + name for name in failures[:10])
     if len(failures) > 10:
         lines.append(f"- Plus {len(failures) - 10} more failures")
     lines.extend([f"{len(passes)} passed, {len(failures)} failures, {len(pictures)} pictures",
-                  f"Accessibility (report only) — {total} findings, {unavailable}",
+                  (f"Accessibility (report only) — {total} findings, {unavailable}"
+                   if camera else "Accessibility trees skipped in the run without camera"),
                   "Shell RSS " + ", ".join(f"{s}s {samples[s]:.1f} MiB" if s in samples else f"{s}s missing" for s in (5, 60))
                   + (f", at rest after the agent {samples['rest']:.1f} MiB" if "rest" in samples else ""),
                   f"Address to presented page {elapsed}",
                   *searches,
                   *(f"Agent {run}: " + ", ".join(times) for run, times in steps.items()),
-                  "## Review"])
+                  "## Review" if camera else ""])
     for name, pair in sorted(pairs.items()):
         links = " · ".join(f"[{theme}]({pair[theme]})" for theme in ("light", "dark") if theme in pair)
         lines.append(f"- {name}  {links}")
@@ -393,7 +417,7 @@ def wait(app, deadline, sample, scenes):
     return app.poll() is not None
 
 
-def run(binary, out, sample=None, windows=False):
+def run(binary, out, sample=None, windows=False, *, camera=True):
     samples = {}
     scenes = threading.Event()
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, \
@@ -402,6 +426,9 @@ def run(binary, out, sample=None, windows=False):
         threading.Thread(target=other.serve_forever, daemon=True).start()
         threading.Thread(target=site.serve_forever, daemon=True).start()
         env = dict(os.environ, GPUI_A11Y_ACTIVE="1", ZEPHIUM_CHECK_OTHER_PORT=str(other.server_port), ZEPHIUM_CHECK_PORT=str(site.server_port), ZEPHIUM_CHECK_OUT=str(out))
+        env.pop("ZEPHIUM_CHECK_NO_CAMERA", None)
+        if not camera:
+            env["ZEPHIUM_CHECK_NO_CAMERA"] = "1"
         local = ("http://127.0.0.1:8787", "http://127.0.0.1:8787/")
         if "ZEPHIUM_MODEL_ORIGIN" in env and env["ZEPHIUM_MODEL_ORIGIN"] not in local:
             raise SystemExit("The agent check requires the local development service")
@@ -430,6 +457,8 @@ def run(binary, out, sample=None, windows=False):
                             print(timing, flush=True)
                         if line.startswith("SEEN "):
                             print(line.rstrip()[:600], flush=True)
+                        if sample and scenes.is_set() and line.startswith(("MEASURE ", "PASS ", "FAIL ")):
+                            sample(app, line.rstrip())
                         if re.fullmatch(r"(PASS|FAIL) [a-zA-Z0-9 -]{1,80}\n", line):
                             if line == "PASS journey complete\n":
                                 scenes.clear()
@@ -471,7 +500,7 @@ def run(binary, out, sample=None, windows=False):
         print(out, "missing pages", missing, *failed)
         return int(bool(missing or failed or app.returncode or "PASS journey complete\n" not in log))
     walked = check_windows.run(binary, out, Site) if windows else None
-    return report(out, "".join(log), app.returncode, samples, walked)
+    return report(out, "".join(log), app.returncode, samples, walked, camera=camera)
 
 
 if __name__ == "__main__":

@@ -1267,6 +1267,13 @@ impl CachedArtifact {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Resolution {
+    Prepare,
+    Deliver,
+    Repair,
+}
+
 struct ArtifactCache {
     catalog: Option<PolicyCatalog>,
     artifact: Option<CachedArtifact>,
@@ -1307,7 +1314,7 @@ impl ArtifactCache {
         compiler: Compiler,
         persistent: &mut Option<PersistentArtifactCache>,
     ) -> BlockerCompileOutcome {
-        self.resolve_with(compiler, persistent, true)
+        self.resolve_with(compiler, persistent, Resolution::Prepare)
     }
 
     /// Builds the styles of a policy delivered from the cache. One that cannot
@@ -1328,7 +1335,7 @@ impl ArtifactCache {
             let delivered = self.artifact.take();
             let recipe = self.catalog.clone();
             if let BlockerCompileOutcome::Failed(failure) =
-                self.resolve_with(compiler, persistent, false)
+                self.resolve_with(compiler, persistent, Resolution::Repair)
             {
                 eprintln!("content blocker: cosmetics recompile failed: {failure:?}");
                 self.artifact = delivered;
@@ -1345,14 +1352,25 @@ impl ArtifactCache {
     }
 
     /// Takes a compiled record from the persistent cache.
-    fn adopt(&mut self, loaded: LoadedArtifact) -> Option<BlockerCompileOutcome> {
+    fn adopt(
+        &mut self,
+        loaded: LoadedArtifact,
+        purpose: Resolution,
+    ) -> Option<BlockerCompileOutcome> {
         let cosmetics = loaded.cosmetics().map(|cosmetics| cosmetics.policy.clone());
         let rules = adapt_loaded_rules(loaded)?;
         #[cfg(test)]
         {
             self.persistent_hits += 1;
         }
-        let artifact = CachedArtifact::compiled(&rules, true);
+        // On macOS a cache hit keeps only a checked file handle for WebKit.
+        // Share the public matchers across deliveries without reading their
+        // buffers again. Candidates must still prove recovery at activation.
+        let artifact = if cfg!(target_os = "macos") && purpose == Resolution::Deliver {
+            CachedArtifact::Strong(rules.clone())
+        } else {
+            CachedArtifact::compiled(&rules, true)
+        };
         // The source stays until the styles are built, should they need
         // compiling again.
         let retain_catalog = artifact.retains_reload_recipe() || cosmetics.is_some();
@@ -1369,8 +1387,9 @@ impl ArtifactCache {
         &mut self,
         compiler: Compiler,
         persistent: &mut Option<PersistentArtifactCache>,
-        load_cached: bool,
+        purpose: Resolution,
     ) -> BlockerCompileOutcome {
+        let load_cached = purpose != Resolution::Repair;
         if let Some(cached) = &self.artifact {
             if let Some(outcome) = cached.outcome() {
                 return outcome;
@@ -1398,7 +1417,7 @@ impl ArtifactCache {
         };
         if let Some(cache) = persistent.as_ref().filter(|_| load_cached) {
             match cache.load(cache_key, target, compiler.limits()) {
-                Ok(Some(loaded)) => match self.adopt(loaded) {
+                Ok(Some(loaded)) => match self.adopt(loaded, purpose) {
                     Some(outcome) => return outcome,
                     None => *persistent = None,
                 },
@@ -1433,7 +1452,7 @@ impl ArtifactCache {
                 compiler.limits(),
             )
         {
-            match self.adopt(loaded) {
+            match self.adopt(loaded, purpose) {
                 Some(outcome) => return outcome,
                 None => *persistent = None,
             }
@@ -1532,7 +1551,7 @@ fn complete_job(
         BlockerCompileOutcome::Compiled(allow_all.clone())
     } else {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            artifacts.resolve(compiler, persistent)
+            artifacts.resolve_with(compiler, persistent, Resolution::Deliver)
         }))
         .unwrap_or(BlockerCompileOutcome::Failed(
             BlockerCompileFailure::Internal,
@@ -2060,6 +2079,10 @@ impl RuntimePolicy {
 }
 
 impl NetworkRequestPolicy for RuntimePolicy {
+    fn for_profile(&self) -> Arc<dyn NetworkRequestPolicy> {
+        Arc::new(Self::new(self.artifact.clone()).with_badware(self.badware.clone()))
+    }
+
     fn decide(&self, request: &CoreRequest<'_>) -> CoreDecision {
         self.counters.record_total();
         let attribution = request.attribution();
@@ -4133,6 +4156,18 @@ mod tests {
             )
             .unwrap();
         let policy = RuntimePolicy::compiled(rules);
+        let other = policy.for_profile();
+        let request = CoreRequest::exact(
+            "https://ads.example/script.js",
+            "https://news.example/",
+            "GET",
+            NetworkResourceType::Script,
+            zephium_core::blocker::NetworkRequestSourceKind::Document,
+        )
+        .unwrap();
+        assert_eq!(other.decide(&request), CoreDecision::Block);
+        assert!(policy.sources.lock().unwrap().0.is_empty());
+        assert_eq!(policy.diagnostics().total_decisions, 0);
         let first = policy.source_document("https://a.example/").unwrap();
         assert!(Arc::ptr_eq(
             &first,
@@ -4394,6 +4429,48 @@ mod tests {
             assert!(warm.catalog.is_none());
             assert!(matches!(warm.artifact, Some(CachedArtifact::Strong(_))));
         }
+    }
+
+    #[cfg(all(target_os = "macos", feature = "webkit"))]
+    #[test]
+    fn deliveries_reuse_disk_backed_rules_only_until_the_catalog_changes() {
+        let root = crate::cache::private_test_root();
+        let config = CompiledArtifactCacheConfig::new(root.path()).unwrap();
+        let mut disk = Some(PersistentArtifactCache::open(&config).unwrap());
+        let source = |text: &'static str| {
+            PolicyCatalog::eager(
+                StaticPolicyCatalog::new(vec![PolicySource::new(
+                    SourceId::new("maintained").unwrap(),
+                    SourceFormat::Standard,
+                    Arc::from(text),
+                )])
+                .unwrap(),
+            )
+        };
+        let catalog = source("||ads.zephium.invalid^\nnews.zephium.invalid##.sponsor");
+        let mut cold = ArtifactCache::new(catalog.clone());
+        drop(cold.resolve(Compiler::default(), &mut disk));
+        drop(cold);
+        let mut active = ArtifactCache::new(catalog);
+        let mut deliver = |active: &mut ArtifactCache| {
+            let BlockerCompileOutcome::Compiled(rules) =
+                active.resolve_with(Compiler::default(), &mut disk, Resolution::Deliver)
+            else {
+                panic!("policy unavailable")
+            };
+            active.finish_styles(Compiler::default(), &mut disk);
+            rules
+        };
+        let first = deliver(&mut active);
+        let digest = first.digest();
+        let shared = Arc::downgrade(&first);
+        drop(first);
+        let second = deliver(&mut active);
+        assert!(Arc::ptr_eq(&second, &shared.upgrade().unwrap()));
+        drop(second);
+        active.replace_catalog(source("||other.zephium.invalid^"));
+        assert!(shared.upgrade().is_none());
+        assert_ne!(deliver(&mut active).digest(), digest);
     }
 
     #[cfg(any(

@@ -269,12 +269,9 @@ impl Sidebar {
                     })
                     .child(self.actions.targets.area(Target::Tile(i)))
                     .when(moving, |el| el.opacity(crate::tokens::opacity::disabled()))
-                    .when(self.actions.over == Some(Target::Tile(i)), |el| {
-                        el.border_b(space::s2()).border_color(ink)
-                    })
                     .drag_over::<Carry>(move |style, d, _, _| {
                         if Target::Tile(i).accepts(*d) {
-                            style.bg(over).border_b(space::s2()).border_color(ink)
+                            style.bg(over)
                         } else {
                             style
                         }
@@ -286,6 +283,17 @@ impl Sidebar {
                     })
                 })
                 .child(tile)
+                .when(self.actions.over == Some(Target::Tile(i)), |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left(space::s4())
+                            .right(space::s4())
+                            .h(space::s2())
+                            .bg(ink),
+                    )
+                })
                 .when(app.sound, |el| {
                     el.child(
                         div()
@@ -570,25 +578,22 @@ impl Sidebar {
             )),
             _ => None,
         };
+        let mut insert = false;
         let wrapped = if let (Some((drag, target)), Some(drop)) =
             (pair, self.actions.on_drop.clone())
             && !renaming
         {
             let moving = self.actions.moving == Some(drag);
             let over = look.fill.quiet_on;
-            let ink = look.ink.primary;
+            insert = self.actions.over == Some(target)
+                && (matches!(target, Target::After(_))
+                    || matches!(self.actions.moving, Some(Carry::Workspace(_))));
             wrapped
                 .relative()
                 .child(self.actions.targets.area(target))
                 .when(moving, |el| el.opacity(crate::tokens::opacity::disabled()))
-                .when(self.actions.over == Some(target), |el| {
-                    if matches!(target, Target::After(_))
-                        || matches!(self.actions.moving, Some(Carry::Workspace(_)))
-                    {
-                        el.pb(space::s8()).border_b(space::s2()).border_color(ink)
-                    } else {
-                        el.bg(over)
-                    }
+                .when(!insert && self.actions.over == Some(target), |el| {
+                    el.bg(over)
                 })
                 .when_some(
                     self.actions.pickup.clone().filter(|_| row.moves),
@@ -600,12 +605,7 @@ impl Sidebar {
                 )
                 .drag_over::<Carry>(move |style, d, _, _| {
                     if target.accepts(*d) {
-                        let s = style;
-                        if matches!(target, Target::After(_)) {
-                            s.border_b(space::s2()).border_color(ink)
-                        } else {
-                            s.bg(over)
-                        }
+                        style.bg(over)
                     } else {
                         style
                     }
@@ -618,7 +618,35 @@ impl Sidebar {
         } else {
             wrapped
         };
-        let wrapped = wrapped.child(el);
+        let wrapped = wrapped.child(el).when(insert, |row| {
+            // Keep the gap inside the drop area as the following rows move down.
+            let left = if self.narrow {
+                space::s8()
+            } else {
+                TabRow::inset(depth) + size::icon_m() + space::s8()
+            };
+            let gap = div().relative().flex_none().h(size::row()).child(
+                div()
+                    .absolute()
+                    .left(left)
+                    .right(space::s8())
+                    .top(space::s4())
+                    .h(space::s2())
+                    .bg(look.ink.primary),
+            );
+            if look.reduce_motion {
+                row.child(gap)
+            } else {
+                use gpui::AnimationExt as _;
+                row.child(gap.with_animation(
+                    key.element(b"drop"),
+                    gpui::Animation::new(crate::motion::FADE),
+                    |el, t| {
+                        el.h(space::s8() + (size::row() - space::s8()) * (1. - (1. - t).powi(3)))
+                    },
+                ))
+            }
+        });
         let other = self
             .model
             .current

@@ -422,3 +422,47 @@ fn shared_address_does_not_transfer_a_press_between_targets() -> anyhow::Result<
         Ok(())
     })
 }
+
+#[test]
+fn returning_to_a_map_reuses_only_its_own_visible_pictures() -> anyhow::Result<()> {
+    super::super::tests::with_map(|layer, cx| {
+        let subject = Arc::new(zephium_search::replay(
+            Request::new("Lume", zephium_search::Mode::Everything),
+            [
+                include_bytes!("../../../../zephium-search/examples/recordings/everything.sse")
+                    .as_slice(),
+            ],
+            |_| {},
+        )?);
+        let first = CardId::generate();
+        let other = CardId::generate();
+        let shown = url::Url::parse("https://lume.example.org/a")?;
+        let hidden = url::Url::parse("https://lume.example.org/b")?;
+        let mut original = None;
+        for (i, card) in [first, other, first].into_iter().enumerate() {
+            layer.begin(
+                Search {
+                    query: "Lume".into(),
+                    mode: Mode::Everything,
+                },
+                Point::default(),
+                false,
+                cx,
+            );
+            layer.fill(Some(card), subject.clone(), Default::default(), cx);
+            if i == 2 {
+                let image = layer.reads.ready(&shown).unwrap().0;
+                assert_eq!(Some(image.id), original);
+                assert!(layer.reads.ready(&hidden).is_none());
+                break;
+            }
+            assert!(layer.reads.ready(&shown).is_none());
+            layer.reads.prime(shown.clone(), i as u8);
+            layer.reads.prime(hidden.clone(), 42);
+            layer.reads.show(&shown);
+            original.get_or_insert(layer.reads.ready(&shown).unwrap().0.id);
+            layer.leave(cx);
+        }
+        Ok(())
+    })
+}

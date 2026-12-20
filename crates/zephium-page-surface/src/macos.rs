@@ -428,13 +428,26 @@ impl Sent {
 
 #[cfg(all(debug_assertions, feature = "check-app"))]
 impl Host {
-    /// Straight to the page, whatever lies over it.
+    fn page_hit(&self, local: NSPoint) -> Option<Retained<NSView>> {
+        let hit = self
+            .scaler
+            .hitTest(self.scaler.convertPoint_toView(local, Some(&self.root)))?;
+        let page = page_in(&self.scaler)?;
+        hit.isDescendantOf(&page).then_some(hit)
+    }
+
+    pub(super) fn ready_for_input(&self) -> bool {
+        let size = self.scaler.bounds().size;
+        self.page_hit(NSPoint::new(size.width / 2., size.height / 2.))
+            .is_some()
+    }
+
+    /// Straight to the page, even if another window is in front.
     pub(super) fn click(&self, x: f64, y: f64) -> Result<()> {
         let local = NSPoint::new(x, self.scaler.bounds().size.height - y);
         let hit = self
-            .scaler
-            .hitTest(self.scaler.convertPoint_toView(local, Some(&self.root)))
-            .context("no page")?;
+            .page_hit(local)
+            .context("press did not hit the live page")?;
         let [down, up] = self.mouse(local)?;
         hit.mouseDown(&down);
         hit.mouseUp(&up);
