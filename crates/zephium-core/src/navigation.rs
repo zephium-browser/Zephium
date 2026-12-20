@@ -52,7 +52,7 @@ pub fn search_query(input: &str) -> Option<Url> {
     if has_leading_scheme_separator(value) || Url::parse(value).is_ok() {
         let parsed = Url::parse(value).ok()?;
         let withheld = !is_allowed(&parsed) && !opaque_search_phrase(value, &parsed);
-        if withheld && !host_shaped(value, &parsed) {
+        if withheld && !(parsed.cannot_be_a_base() && bare_host_with_port(value)) {
             return None;
         }
     }
@@ -151,10 +151,6 @@ fn opaque_search_phrase(value: &str, parsed: &Url) -> bool {
     value.contains(char::is_whitespace)
         && parsed.cannot_be_a_base()
         && PROSE_SEARCH_PREFIXES.contains(&parsed.scheme())
-}
-
-fn host_shaped(value: &str, parsed: &Url) -> bool {
-    parsed.cannot_be_a_base() && (looks_like_host(value) || bare_host_with_port(value))
 }
 
 fn bare_host_with_port(value: &str) -> bool {
@@ -846,7 +842,9 @@ mod tests {
         for input in ["example.com:8080", "localhost:8080", "myrouter:8080"] {
             assert!(search_query(input).is_some(), "{input}");
         }
-        assert!(search_query("custom:payload").is_none());
+        for input in ["custom:payload", "example.com:payload", "localhost:65536"] {
+            assert!(search_query(input).is_none(), "{input}");
+        }
         assert!(search_query("https://user:secret@example.com/").is_none());
         assert!(search_query("file:///private.txt").is_none());
         assert!(search_query("https://").is_none());
