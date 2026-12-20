@@ -9,9 +9,9 @@ use gpui::{
     div, px, AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement,
     IntoElement, ParentElement, RenderImage, SharedString, Styled, UniformListScrollHandle, Window,
 };
-use gpui_component::input::InputState;
 pub(in crate::shell) use settings_owned::about;
 use zephium_core::tasks::Date;
+use zephium_ui::parts::inline::InputState;
 use zephium_ui::parts::place::column;
 use zephium_ui::tokens::{radius, size, space, ActiveLook as _};
 
@@ -24,10 +24,12 @@ pub(super) mod everyday;
 mod halt;
 mod history;
 pub(super) mod keys;
+mod lexicon;
 mod needs;
 mod passwords;
 pub(super) mod people;
 mod person;
+mod planner;
 mod settings;
 mod settings_owned;
 mod start;
@@ -35,6 +37,29 @@ mod start_field;
 mod start_mark;
 mod system;
 mod tasks;
+
+#[cfg(target_os = "macos")]
+fn week_start() -> u8 {
+    ((objc2_foundation::NSCalendar::currentCalendar().firstWeekday() + 5) % 7) as u8
+}
+
+#[cfg(windows)]
+fn week_start() -> u8 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetLocaleInfoEx(locale: *const u16, kind: u32, data: *mut u16, count: i32) -> i32;
+    }
+    let mut day = [0u16; 2];
+    // LOCALE_IFIRSTDAYOFWEEK, user default. The buffer holds a digit and NUL.
+    if unsafe { GetLocaleInfoEx(std::ptr::null(), 0x100c, day.as_mut_ptr(), 2) } == 2
+        && (48..=54).contains(&day[0])
+    {
+        (day[0] - 48) as u8
+    } else {
+        0
+    }
+}
+
 pub mod words;
 
 pub(super) use needs::DayNeed;
@@ -144,17 +169,10 @@ pub enum PlaceIntent {
         task: Written,
         agent: bool,
     },
-    Rewrite {
-        id: ResourceId,
-        task: Written,
-    },
     Complete(ResourceId),
     Reopen(ResourceId),
-    Postpone(ResourceId),
-    Remove(ResourceId),
-    Restore,
     /// Gives an agent's task to it now.
-    Start(ResourceId),
+    Start(ResourceId, String, Option<WorkspaceId>),
     CutAccess(ResourceId),
     Correct {
         fact: ResourceId,
@@ -170,6 +188,8 @@ pub enum PlaceIntent {
 
 #[derive(Default)]
 pub struct PlacesState {
+    planner: planner::Planner,
+    ticks: Vec<planner::Tick>,
     pub(super) open: Option<Panel>,
     pub(super) today: Option<Date>,
     pub(super) tasks: TasksView,
@@ -189,8 +209,6 @@ pub struct PlacesState {
     done_open: bool,
     list: UniformListScrollHandle,
     scroll: gpui::ScrollHandle,
-    /// The name of a task just removed, while it can be brought back.
-    removed: Option<(SharedString, gpui::Task<()>)>,
 }
 
 impl gpui::EventEmitter<PlaceIntent> for Shell {}
@@ -233,7 +251,12 @@ impl Shell {
         if panel.is_none() && self.places.open.is_none() {
             return;
         }
+        self.fold_task(cx);
+        if self.places.planner.editing() {
+            return;
+        }
         let places = &mut self.places;
+        places.planner = Default::default();
         places.arriving = panel.is_some() && places.open != panel;
         places.open = panel;
         places.editing = None;
@@ -251,7 +274,7 @@ impl Shell {
         if self.everyday_escape(window, cx) {
             return;
         }
-        if self.places.editing.take().is_some() {
+        if self.fold_task(cx) || self.cancel_command() || self.places.editing.take().is_some() {
             self.focus_place(window, cx);
         } else if let Some((line, _)) = &self.places.line
             && !line.read(cx).value().is_empty()
@@ -292,7 +315,7 @@ impl Shell {
                 line.focus(window, cx);
                 line.set_value(words.to_owned(), window, cx);
             });
-            self.places.written = Some(words::read(words, self.today()));
+            self.places.written = Some(words::parse(words, self.today(), week_start(), None));
             cx.notify();
         }
     }
@@ -410,6 +433,14 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn task_width() -> gpui::Pixels {
+        size::menu_wide() * 2.
+    }
+
+    pub(super) fn tasks_beside(&self) -> bool {
+        self.places.open == Some(Panel::Tasks) && self.places.planner.split
+    }
+
     /// An open place, over the whole room of the canvas.
     pub(super) fn render_panel(
         &mut self,
@@ -420,7 +451,13 @@ impl Shell {
     ) -> Option<(AnyElement, gpui::Bounds<gpui::Pixels>)> {
         let panel = self.places.open?;
         let look = cx.look();
-        let wide = column(px(cw));
+        let split = self.tasks_beside();
+        let width = if split {
+            Self::task_width().min(px(cw))
+        } else {
+            px(cw)
+        };
+        let wide = column(width);
         if std::mem::take(&mut self.places.arriving) {
             self.arrive(panel, window, cx);
         }
@@ -429,7 +466,7 @@ impl Shell {
                 self.render_not_here(panel, wide, cx)
             }
             Panel::Needs => self.render_needs(wide, cx),
-            Panel::Tasks => self.render_tasks(wide, window, cx),
+            Panel::Tasks => self.render_tasks(width, window, cx),
             Panel::Knows => self.render_system(wide, window, cx),
             Panel::Settings => self.render_settings(wide, window, cx),
             Panel::History => self.render_history(wide, window, cx),
@@ -439,14 +476,20 @@ impl Shell {
         let el = div()
             .id("place")
             .absolute()
-            .inset_0()
+            .top_0()
+            .bottom_0()
+            .right_0()
+            .w(width)
             .occlude()
             .rounded(radius::well())
             .bg(look.tone.well)
             .pt(size::field_bar() + space::s32())
             .child(body)
             .into_any_element();
-        let room = gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(cw), px(ch)));
+        let room = gpui::Bounds::new(
+            gpui::point(px(cw) - width, px(0.)),
+            gpui::size(width, px(ch)),
+        );
         Some((el, room))
     }
 
@@ -503,7 +546,7 @@ impl Shell {
         if let Some((line, _)) = &self.places.line {
             return line.clone();
         }
-        use gpui_component::input::InputEvent;
+        use zephium_ui::parts::inline::InputEvent;
         let line = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let sub = cx.subscribe_in(
             &line,
@@ -511,8 +554,8 @@ impl Shell {
             move |this, line, e: &InputEvent, window, cx| match e {
                 InputEvent::Change => {
                     let text = line.read(cx).value();
-                    this.places.written =
-                        (!text.trim().is_empty()).then(|| words::read(&text, this.today()));
+                    this.places.written = (!text.trim().is_empty())
+                        .then(|| this.places.planner.read(&text, this.today()));
                     cx.notify();
                 }
                 InputEvent::PressEnter { secondary, .. } => enter(this, *secondary, window, cx),
@@ -543,7 +586,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use gpui_component::input::InputEvent;
+        use zephium_ui::parts::inline::InputEvent;
         let input = cx.new(|cx| {
             let input = InputState::new(window, cx).default_value(words);
             input.focus(window, cx);

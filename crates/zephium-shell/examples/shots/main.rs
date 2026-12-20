@@ -26,6 +26,7 @@ use zephium_shell::{Chrome, Command, Shell};
 use zephium_ui::Appearance;
 
 mod facts;
+mod planner;
 mod runs;
 mod searches;
 mod sites;
@@ -190,9 +191,18 @@ impl Shot {
             Shot::Island(k) => format!("island-{}", ISLANDS[k as usize]),
             Shot::RunFailed => "run-failed".into(),
             Shot::Replay(m) => format!("replay-{m:?}").to_lowercase(),
-            Shot::Tasks(n) => {
-                ["tasks", "tasks-writing", "tasks-many", "tasks-none"][n as usize].into()
-            }
+            Shot::Tasks(n) => [
+                "tasks-today",
+                "tasks-writing",
+                "tasks-upcoming",
+                "tasks-empty",
+                "tasks-open",
+                "tasks-project",
+                "tasks-selection",
+                "tasks-narrow",
+                "tasks-canvas",
+            ][n as usize]
+                .into(),
             Shot::Needs(n) => ["needs", "needs-none"][n as usize].into(),
             Shot::Knows(n) => ["knows", "knows-correcting", "knows-none"][n as usize].into(),
             Shot::FirstRun => "first-run".into(),
@@ -281,6 +291,11 @@ const ALL: &[Shot] = &[
     Shot::Tasks(1),
     Shot::Tasks(2),
     Shot::Tasks(3),
+    Shot::Tasks(4),
+    Shot::Tasks(5),
+    Shot::Tasks(6),
+    Shot::Tasks(7),
+    Shot::Tasks(8),
     Shot::Needs(0),
     Shot::Needs(1),
     Shot::Knows(0),
@@ -635,6 +650,26 @@ impl Seed {
             return Ok(());
         }
         let today = self.scope.workspace;
+        if shot == Shot::Tasks(8) {
+            return planner::pins(self).await;
+        }
+        if matches!(shot, Shot::Tasks(_)) {
+            let topic = if shot == Shot::Tasks(7) {
+                "Lisbon"
+            } else {
+                "Printmaking"
+            };
+            self.page(
+                Site::Wiki,
+                topic,
+                &format!("https://wiki.example/wiki/{topic}"),
+                None,
+            )
+            .await?;
+            self.page(Site::Mail, "Inbox", "https://mail.example/inbox", None)
+                .await?;
+            return Ok(());
+        }
         if let Shot::Count(n) = shot {
             return self.crowd(n).await;
         }
@@ -765,6 +800,13 @@ fn render(
     mut product: Product,
     sample: Sample,
 ) -> anyhow::Result<()> {
+    let task_day = product
+        .link
+        .current()
+        .canvas
+        .workspace
+        .day
+        .unwrap_or_else(|| TODAY.parse().unwrap());
     product.link.private = matches!(shot, Shot::Private(_));
     let timing = std::env::var_os("SHOTS_TIMING").is_some();
     let mut cx = HeadlessAppContext::with_platform(
@@ -1610,13 +1652,36 @@ fn render(
                 draw(&mut cx)?;
             }
         }
-        Shot::Tasks(_) | Shot::Needs(_) | Shot::Knows(_) => {
+        Shot::Tasks(8) => {
+            act(&mut cx, &|s, _, cx| s.set_today(TODAY.parse().unwrap(), cx))?;
+        }
+        Shot::Tasks(n) => {
+            if let Some(id) = first.filter(|_| n == 7) {
+                act(&mut cx, &|s, w, cx| s.show_page(id, w, cx))?;
+                draw(&mut cx)?;
+            }
+            act(&mut cx, &|s, _, cx| {
+                s.set_today(task_day, cx);
+                s.show_panel(Some(places::Panel::Tasks), cx);
+                planner::day(s, n, task_day, cx);
+            })?;
+            draw(&mut cx)?;
+            draw(&mut cx)?;
+            act(&mut cx, &|s, w, cx| {
+                planner::interact(s, n, task_day, w, cx)
+            })?;
+            // The mark in the sidebar glides to its row first.
+            for _ in 0..6 {
+                wait(&cx, Duration::from_millis(80));
+                draw(&mut cx)?;
+            }
+        }
+        Shot::Needs(_) | Shot::Knows(_) => {
             act(&mut cx, &|s, w, cx| {
                 s.set_today(TODAY.parse().expect("a day"), cx);
                 s.set_workflows(workflows(), cx);
                 let much = match shot {
-                    Shot::Tasks(2) => Much::Many,
-                    Shot::Tasks(3) | Shot::Needs(1) | Shot::Knows(2) => Much::Nothing,
+                    Shot::Needs(1) | Shot::Knows(2) => Much::Nothing,
                     _ => Much::Some,
                 };
                 let mut list = tasks(other, home, much);
@@ -1634,7 +1699,6 @@ fn render(
                 }
                 s.show_panel(
                     Some(match shot {
-                        Shot::Tasks(_) => places::Panel::Tasks,
                         Shot::Needs(_) => places::Panel::Needs,
                         _ => places::Panel::Knows,
                     }),
@@ -1646,11 +1710,6 @@ fn render(
             })?;
             draw(&mut cx)?;
             draw(&mut cx)?;
-            if shot == Shot::Tasks(1) {
-                act(&mut cx, &|s, w, cx| {
-                    s.write_in_place("Send Marta the photos every friday at 6pm", w, cx)
-                })?;
-            }
         }
         Shot::Command => act(&mut cx, &|s, w, cx| {
             s.set_workflows(workflows(), cx);
@@ -2434,7 +2493,6 @@ const TODAY: &str = "2026-12-19";
 enum Much {
     Nothing,
     Some,
-    Many,
 }
 
 fn tasks(trip: Option<WorkspaceId>, home: Option<WorkspaceId>, much: Much) -> places::TasksView {
@@ -2457,7 +2515,7 @@ fn tasks(trip: Option<WorkspaceId>, home: Option<WorkspaceId>, much: Much) -> pl
         due: days.and_then(|n| today.add_days(n)),
         ..new(id, title, Ready)
     };
-    let mut tasks = vec![
+    let tasks = vec![
         TaskRow {
             workspace: trip.clone(),
             ..run(
@@ -2515,23 +2573,7 @@ fn tasks(trip: Option<WorkspaceId>, home: Option<WorkspaceId>, much: Much) -> pl
         run(6, "Reorder beans", Done, ""),
         new(15, "Answer Marta", Done),
     ];
-    if much == Much::Many {
-        tasks.extend((0..200).map(|n| TaskRow {
-            workspace: trip.clone().filter(|_| n % 3 == 0),
-            ..todo(
-                100 + n,
-                &if n % 7 == 0 {
-                    format!(
-                        "Ask about {n}: whether the long terrace on the second floor can be \
-                         closed in winter, who keeps the key and what it would cost each month"
-                    )
-                } else {
-                    format!("Look at flat number {n}")
-                },
-                Some((n / 12) as i32),
-            )
-        }));
-    }
+
     places::TasksView {
         tasks,
         outside: vec![

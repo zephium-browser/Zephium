@@ -4,6 +4,7 @@ use zephium_core::resources::{DocumentNode, NoteDocument, ResourceContent, Resou
 
 /// Window edits share the product transaction, revision and change feed.
 pub enum CanvasEdit {
+    Planner(PlannerEdit),
     Intent(Intent),
     App(AppAction),
     SidebarScroll(u32),
@@ -90,6 +91,9 @@ impl CanvasEdit {
             Self::Leave | Self::LoadRun { .. } | Self::SaveRun { .. } | Self::AnonymousPages(_)
         ) {
             return Ok(false);
+        }
+        if let Self::Planner(edit) = self {
+            return super::planner::conflicts(db, scope, base, edit);
         }
         if let Self::Intent(intent) = self {
             return edits::conflicts(db, scope, base, intent);
@@ -348,6 +352,7 @@ impl Edit<'_> {
                 found(db.execute("UPDATE placements SET opened=1 WHERE workspace=?1 AND card=?2 AND removed=0",params![w.to_string(),id.to_string()])?==1)?;
                 Ok(())
             }
+            CanvasEdit::Planner(action) => self.plan(action),
             CanvasEdit::App(action) => self.app(w, action),
             CanvasEdit::KeepAnswer(card, kept) => self.keep_answer(w, card, kept, true),
             CanvasEdit::ReorderRow { card, after } => self.reorder_row(w, card, after, true),

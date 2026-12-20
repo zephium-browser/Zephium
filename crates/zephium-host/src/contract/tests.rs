@@ -537,6 +537,7 @@ fn written(owner: Owner) -> Task {
         deadline: None,
         repeat: None,
         project: None,
+        plan: Default::default(),
         state: TaskState::Ready,
         run: false,
         review: false,
@@ -562,6 +563,26 @@ async fn a_window_writes_the_tasks_it_lists_and_no_run() {
     let save = |task: &Task| Ask::Edit(Intent::SaveTask(Box::new(task.clone())));
     let task = written(Owner::Agent);
     done(&mut link, save(&task)).await;
+    let mut candidate = written(Owner::Person);
+    candidate.plan.labels = vec!["Garden".into()];
+    let rev = link.current().revision;
+    done(
+        &mut link,
+        Ask::Planner(rev, PlannerEdit::Add(vec![candidate.clone()], None)),
+    )
+    .await;
+    assert!(
+        matches!(link.read(Query::TaskDetail(candidate.id)).await.unwrap(),View::Task(t) if *t==candidate)
+    );
+    let stale = Ask::Planner(
+        rev,
+        PlannerEdit::Change(vec![candidate.id], TaskChange::Remove),
+    );
+    assert!(matches!(
+        link.ask(stale).settled.await,
+        Ok(Outcome::Refused(Refusal::Stale))
+    ));
+    assert!(link.read(Query::TaskDetail(candidate.id)).await.is_ok());
     // From another workspace, after others have changed things.
     done(
         &mut link,
@@ -1566,5 +1587,60 @@ async fn leaving_a_blank_hides_it_and_a_first_title_is_only_a_hint() {
     verify(&link);
     assert!(writer.finish().await);
     drop(link);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
+async fn returning_a_live_task_card_leaves_the_task_and_its_state() {
+    let (_temp, profile, mut link, writer) = open().await;
+    let task = written(Owner::Person);
+    let id = task.id;
+    let rev = link.current().revision;
+    let added = done(
+        &mut link,
+        Ask::Planner(rev, PlannerEdit::Add(vec![task], None)),
+    )
+    .await;
+    let pinned = done(
+        &mut link,
+        Ask::Planner(
+            added.revision,
+            PlannerEdit::Pin(
+                id,
+                Bounds {
+                    x: 20,
+                    y: 10,
+                    width: 296,
+                    height: 76,
+                },
+            ),
+        ),
+    )
+    .await;
+    let card = link
+        .current()
+        .canvas
+        .cards
+        .iter()
+        .find(|c| c.kind == CardKind::Task(id))
+        .unwrap()
+        .id;
+    done(&mut link, Ask::Visible(vec![card])).await;
+    assert_eq!(link.current().canvas.pins[&card].state, TaskState::Ready);
+    done(
+        &mut link,
+        Ask::Planner(
+            pinned.revision,
+            PlannerEdit::Change(vec![id], TaskChange::Complete),
+        ),
+    )
+    .await;
+    assert_eq!(link.current().canvas.pins[&card].state, TaskState::Done);
+    done(&mut link, Ask::Remove(vec![card])).await;
+    assert!(!link.current().canvas.pins.contains_key(&card));
+    assert!(
+        matches!(link.read(Query::TaskDetail(id)).await.unwrap(),View::Task(t) if t.state==TaskState::Done)
+    );
+    assert!(writer.finish().await);
     assert!(profile.close().await);
 }

@@ -257,6 +257,7 @@ impl SidebarModel {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Carry {
+    Task(u128),
     App(u128),
     Workspace(u128),
     Row { id: u128, page: bool },
@@ -274,7 +275,8 @@ pub enum Target {
 impl Target {
     pub fn accepts(self, from: Carry) -> bool {
         match (from, self) {
-            (Carry::Row { page: true, .. }, Self::Tile(_) | Self::Apps)
+            (Carry::Task(_), Self::Workspace(..))
+            | (Carry::Row { page: true, .. }, Self::Tile(_) | Self::Apps)
             | (Carry::App(_), Self::Tile(_) | Self::Workspace(..))
             | (Carry::Row { .. }, Self::Workspace(..) | Self::Space(_)) => true,
             (Carry::Workspace(id), Self::Workspace(other, _))

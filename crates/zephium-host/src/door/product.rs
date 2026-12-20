@@ -103,6 +103,14 @@ impl Product {
     pub(crate) async fn resume(&self) -> Result<Option<(SpaceId, WorkspaceId)>, Error> {
         self.writer.resume().await
     }
+    pub(crate) async fn take_reminders(
+        &self,
+        day: Date,
+        minute: u16,
+    ) -> Result<Option<String>, Error> {
+        self.writer.take_reminders(day, minute).await
+    }
+
     pub(crate) async fn read(&self, scope: Scope, q: Query) -> Result<View, Error> {
         self.check(scope.profile)?;
         self.writer.read(scope, q).await

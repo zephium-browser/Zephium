@@ -10,6 +10,19 @@ macro_rules! record {
         pub struct $name { $(pub $field: $ty),* }
     };
 }
+record!(TaskFields {
+    time: Option<String>,
+    deadline: Option<Date>,
+    priority: Option<Priority>,
+    duration: Option<u32>,
+    someday: Option<bool>,
+    labels: Option<Vec<String>>,
+    steps: Option<Vec<Step>>,
+    repeat: Option<CaptureRepeat>,
+    project: Option<Id>,
+    heading: Option<String>,
+});
+
 record!(Inspect { request: Read });
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -98,6 +111,7 @@ pub enum Edit {
         title: TaskTitle,
         notes: Option<TaskNotes>,
         due: Option<Date>,
+        plan: Option<Box<TaskFields>>,
         cards: Option<Vec<Id>>,
     },
     Propose {
@@ -134,4 +148,5 @@ record!(Row {
     applies:Option<String>,
     source:Option<NoteText>,
     order:Option<i64>,
+    plan:Option<TaskFields>,
 });

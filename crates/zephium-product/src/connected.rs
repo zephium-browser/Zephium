@@ -481,6 +481,7 @@ impl WorkspaceControl {
                             CardKind::Piece(_) => "piece",
                             CardKind::WorkflowBoard(_) => "board",
                             CardKind::Artifact { .. } => "result",
+                            CardKind::Task(_) => "task",
                         };
                         let title = match v.kind {
                             CardKind::Page(_)
@@ -548,6 +549,7 @@ impl WorkspaceControl {
                             .filter(|t| t.context.workspace == scope.workspace)
                         {
                             rows.push(json!({"kind":if t.run{"run"}else{"task"},"id":t.id,"title":label(&t.title),"state":t.state,"text":t.due.map(|d|d.to_string()),
+                                "plan":if t.run {None} else {Some(task_fields(&t))},
                                 "order":w.records.tasks.get(&t.id).map_or(0,|r|r.order),"owner":owner(t.context.owner)}));
                             if rows.len() > 100 {
                                 break;
@@ -622,6 +624,7 @@ impl WorkspaceControl {
                         title,
                         notes,
                         due,
+                        plan,
                         cards,
                     } => {
                         if !c.scopes.allows(Right::TasksWrite, None) {
@@ -639,7 +642,7 @@ impl WorkspaceControl {
                             .flatten()
                             .map(card)
                             .collect::<Reply<Vec<_>>>()?;
-                        CanvasEdit::Intent(Intent::SaveTask(Box::new(Task {
+                        let mut task = Task {
                             id: ResourceId::generate(),
                             title: title.as_str().into(),
                             notes: notes.as_ref().map_or("", |s| s.as_str()).into(),
@@ -651,6 +654,7 @@ impl WorkspaceControl {
                             deadline: None,
                             repeat: None,
                             project: None,
+                            plan: Default::default(),
                             state: TaskState::Ready,
                             run: false,
                             review: false,
@@ -661,7 +665,11 @@ impl WorkspaceControl {
                                 source: None,
                                 watch: None,
                             },
-                        })))
+                        };
+                        if let Some(fields) = plan {
+                            set_task_fields(&mut task, fields)?;
+                        }
+                        CanvasEdit::Intent(Intent::SaveTask(Box::new(task)))
                     }
                     Edit::ProposeCheck {
                         task,
@@ -785,6 +793,67 @@ impl WorkspaceControl {
         rows.truncate(100);
         reply(revision, rows, more)
     }
+}
+
+fn task_fields(t: &Task) -> Value {
+    let plan = &t.plan;
+    let labels: Vec<_> = plan.labels.iter().filter_map(|s| label(s)).collect();
+    let steps: Vec<_> = plan
+        .steps
+        .iter()
+        .filter_map(|s| Some(json!({"title":label(&s.title)?,"done":s.completed})))
+        .collect();
+    json!({"time":t.due_time,"deadline":t.deadline,"priority":plan.priority,"duration":plan.duration,
+        "someday":plan.someday,"labels":labels,"steps":steps,"repeat":t.repeat,
+        "project":t.project,"heading":plan.heading.as_deref().and_then(label)})
+}
+
+fn set_task_fields(
+    t: &mut Task,
+    fields: &zephium_control::catalog::workspace::TaskFields,
+) -> Reply<()> {
+    use zephium_core::tasks::TaskStep;
+    let plan = &mut t.plan;
+    if fields.heading.as_ref().is_some_and(|s| !safe(s, 96))
+        || fields
+            .labels
+            .as_ref()
+            .is_some_and(|v| v.len() > 32 || v.iter().any(|s| !safe(s, 96)))
+        || fields
+            .steps
+            .as_ref()
+            .is_some_and(|v| v.iter().any(|s| !safe(&s.title, 1024)))
+        || fields.time.as_ref().is_some_and(|s| !safe(s, 5))
+    {
+        return Err(Refusal::Invalid);
+    }
+    t.project = fields.project.as_ref().map(resource).transpose()?;
+    t.due_time = fields.time.clone();
+    t.deadline = fields
+        .deadline
+        .as_ref()
+        .map(|d| d.as_str().parse().map_err(|_| Refusal::Invalid))
+        .transpose()?;
+    t.repeat = serde_json::from_value(json!(fields.repeat)).map_err(|_| Refusal::Invalid)?;
+    plan.priority = serde_json::from_value(json!(fields
+        .priority
+        .unwrap_or(zephium_control::catalog::types::Priority::None)))
+    .map_err(|_| Refusal::Invalid)?;
+    plan.duration = fields.duration;
+    plan.someday = fields.someday.unwrap_or(false);
+    plan.heading = fields.heading.clone();
+    plan.labels = fields.labels.clone().unwrap_or_default();
+    plan.steps = fields
+        .steps
+        .iter()
+        .flatten()
+        .map(|s| TaskStep {
+            id: ResourceId::generate().to_string(),
+            title: s.title.clone(),
+            completed: s.done,
+        })
+        .collect();
+    Ok(())
 }
 
 fn owner(by: Owner) -> &'static str {

@@ -95,7 +95,7 @@ impl Shell {
         let head = self.render_head(well, cx);
         let caption = (self.chrome == Chrome::Windows).then(|| captions(window, cx));
         let switcher = self.render_switcher(well.size.width, window, cx);
-        let placed = self.places.open.is_some();
+        let placed = self.places.open.is_some() && !self.tasks_beside();
         if placed {
             self.leave_map(cx);
         }

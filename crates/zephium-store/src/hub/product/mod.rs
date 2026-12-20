@@ -13,6 +13,7 @@ mod home;
 mod migrate;
 mod records;
 pub use records::{ProductEdit, RecordRows, RecordTable};
+mod planner;
 mod tasks;
 #[cfg(test)]
 mod tests;
@@ -145,7 +146,7 @@ impl ProductStore {
         let version = db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .map_err(error)?;
-        if version < 65 {
+        if version < 66 {
             let backup = existing
                 .then(|| migrate::verified_copy(&db, root, profile))
                 .transpose()
@@ -156,7 +157,9 @@ impl ProductStore {
                     tx.execute_batch(sql).map_err(error)?;
                 }
             }
-            home::release_addresses(&tx).map_err(error)?;
+            if version < 65 {
+                home::release_addresses(&tx).map_err(error)?;
+            }
             migrate::verify(&tx, profile).map_err(error)?;
             tx.commit().map_err(error)?;
             drop(backup);
@@ -256,6 +259,11 @@ fn read(
                  )
                  ORDER BY r.id=w.last_good LIMIT 1",
                 params![id.to_string(),scope.space.to_string()], |r|decode(r.get_ref(0)?.as_str()?).map(View::Piece)),
+            Query::TaskList(list,offset,filter)=>planner::list(db,scope,today,list,offset,&filter).map(View::TaskList),
+            Query::TaskPin(id)=>planner::pin(db,scope.space,id).map(View::TaskPin),
+            Query::SuggestTask(minutes)=>planner::suggest(db,scope.space,today,minutes).map(View::SuggestedTask),
+            Query::TaskProjects=>planner::projects(db,scope.space).map(View::TaskProjects),
+            Query::TaskDetail(id)=>planner::detail(db,scope.space,id).map(Box::new).map(View::Task),
             Query::WindowTasks => tasks::window(db,scope.space).map(View::WindowTasks),
             Query::Visits => tasks::visits(db).map(View::Visits),
             Query::Tasks { after } => tasks::list(db, scope.space,after).map(View::Tasks),

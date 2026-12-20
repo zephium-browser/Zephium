@@ -461,7 +461,7 @@ pub(super) fn paint_card(
             }
         }
         Kind::Note if !writes => note(&plan, face, &look, window, cx),
-        Kind::Note => {}
+        Kind::Note | Kind::Task(..) => {}
         Kind::Image => picture(&plan, board.media.picture(id), &look, window, cx),
         Kind::File { size } => file(&plan, face, size, &look, window, cx),
     }
@@ -473,6 +473,16 @@ pub(super) fn paint_card(
 pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> Option<AnyElement> {
     let id = CardId::from(frame.id);
     let plan = Plan::of(frame);
+    if let Kind::Task(task, pin, shell) = &face.kind {
+        return Some(task_face(
+            id,
+            *task,
+            pin.as_deref(),
+            shell.clone(),
+            &plan,
+            cx,
+        ));
+    }
     if !plan.named || plan.open > 0. {
         return None;
     }
@@ -635,4 +645,117 @@ pub(super) fn link(from: Rect, to: Rect, window: &mut Window, cx: &App) {
         let dot = Bounds::new(at - point(side / 2., side / 2.), area(side, side));
         window.paint_quad(fill(dot, ink).corner_radii(side / 2.));
     }
+}
+
+struct CarriedPin(SharedString);
+impl gpui::Render for CarriedPin {
+    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+            .rounded(radius::row())
+            .bg(cx.look().tone.overlay)
+            .p(space::s12())
+            .step(text::label())
+            .child(self.0.clone())
+    }
+}
+
+fn task_face(
+    card: CardId,
+    task: crate::model::ResourceId,
+    pin: Option<&zephium_core::product::TaskPin>,
+    shell: gpui::WeakEntity<crate::shell::Shell>,
+    plan: &Plan,
+    cx: &App,
+) -> AnyElement {
+    use gpui::{AppContext as _, StatefulInteractiveElement as _};
+    use zephium_core::product::TaskState;
+    use zephium_ui::parts::{Check, Checked};
+    let look = cx.look();
+    let Some(pin) = pin else {
+        return div().into_any_element();
+    };
+    let done = pin.state.closed();
+    let mut detail = vec![match pin.state {
+        TaskState::Inbox | TaskState::Ready => "To do",
+        TaskState::Done => "Done",
+        TaskState::Cancelled => "Removed",
+        TaskState::Running => "Working",
+        TaskState::NeedsYou => "Needs you",
+        TaskState::Waiting => "Waiting",
+    }
+    .to_owned()];
+    if let Some(date) = pin.date {
+        detail.push(crate::shell::places::words::say_day(
+            date,
+            shell.read_with(cx, |s, _| s.today()).unwrap_or(date),
+        ));
+    }
+    if let Some((_, name)) = &pin.project {
+        detail.push(name.clone());
+    }
+    let tick = shell.clone();
+    let check =
+        Check::new(
+            SharedString::from(format!("pin-{card}")),
+            pin.title.clone(),
+            if done { Checked::Yes } else { Checked::No },
+        )
+        .bare()
+        .in_list()
+        .on_change(move |_, _, cx| {
+            let _ =
+                tick.update(cx, |s, cx| {
+                    if s.store.state.canvas.pins.get(&card).is_some_and(|p| {
+                        p.state != TaskState::Cancelled && p.state.closed() == done
+                    }) {
+                        s.tick_task(task, done, cx);
+                    }
+                });
+        });
+    let title: SharedString = pin.title.clone().into();
+    let label = title.clone();
+    let mut words = div()
+        .id(SharedString::from(format!("pin-title-{card}")))
+        .flex_1()
+        .min_w_0()
+        .cursor_pointer()
+        .on_click(move |_, w, cx| {
+            let _ = shell.update(cx, |s, cx| s.open_card(card, w, cx));
+        })
+        .on_drag(card, move |_, _, _, cx| {
+            cx.new(|_| CarriedPin(label.clone()))
+        })
+        .child(
+            div()
+                .step(text::title())
+                .text_size(plan.text(text::title()))
+                .text_color(if done {
+                    look.ink.tertiary
+                } else {
+                    look.ink.primary
+                })
+                .one_line()
+                .child(title),
+        );
+    if plan.card.size.height >= text::reading().line * 2. {
+        words = words.child(
+            div()
+                .mt(space::s4())
+                .step(text::small())
+                .text_size(plan.text(text::small()))
+                .text_color(look.ink.tertiary)
+                .one_line()
+                .child(detail.join(" · ")),
+        );
+    }
+    div()
+        .size_full()
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .px(plan.ends())
+        .gap(space::s8())
+        .child(check)
+        .child(words)
+        .into_any_element()
 }

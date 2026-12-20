@@ -19,7 +19,7 @@ const STAYS: Duration = Duration::from_secs(8);
 
 #[derive(Default)]
 pub(super) struct Notices {
-    message: Option<(&'static str, gpui::Task<()>)>,
+    message: Option<(gpui::SharedString, Sign, gpui::Task<()>)>,
     height: std::rc::Rc<std::cell::Cell<f32>>,
 }
 
@@ -33,11 +33,20 @@ impl Notices {
 impl Shell {
     /// Says something once; it leaves by itself.
     pub(super) fn notice(&mut self, message: &'static str, cx: &mut Context<Self>) {
+        self.say_once(message.into(), Sign::Wrong, cx);
+    }
+
+    pub(super) fn say_once(
+        &mut self,
+        message: gpui::SharedString,
+        sign: Sign,
+        cx: &mut Context<Self>,
+    ) {
         let leaves = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(STAYS).await;
             let _ = this.update(cx, |this, cx| this.quiet(cx));
         });
-        self.notices.message = Some((message, leaves));
+        self.notices.message = Some((message, sign, leaves));
         cx.notify();
     }
 
@@ -55,7 +64,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, Bounds<Pixels>)> {
         let unsaved = self.store.state.pending.warning;
-        let said = self.notices.message.as_ref().map(|(words, _)| *words);
+        let said = self
+            .notices
+            .message
+            .as_ref()
+            .map(|(words, sign, _)| (words.clone(), *sign));
         if unsaved.is_none() && said.is_none() {
             return None;
         }
@@ -82,8 +95,8 @@ impl Shell {
                     .tone(Tone::Wait)
                     .width(width)
             }))
-            .children(said.map(|words| {
-                Notice::new("said", Sign::Wrong, words).width(width).action(
+            .children(said.map(|(words, sign)| {
+                Notice::new("said", sign, words).width(width).action(
                     Button::icon("notice", Sign::Close, "Close")
                         .size(ButtonSize::Small)
                         .on_press(move |_, cx| {

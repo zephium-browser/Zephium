@@ -92,8 +92,15 @@ pub struct FirstLaid {
 pub enum Kind {
     Page,
     Note,
+    Task(
+        crate::model::ResourceId,
+        Option<Box<zephium_core::product::TaskPin>>,
+        gpui::WeakEntity<super::Shell>,
+    ),
     Image,
-    File { size: SharedString },
+    File {
+        size: SharedString,
+    },
 }
 
 /// What a card shows, kept in step with the store by the shell.

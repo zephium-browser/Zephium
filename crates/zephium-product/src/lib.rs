@@ -412,6 +412,11 @@ impl ProductService {
             .await
     }
 
+    pub async fn take_reminders(&self, day: Date, minute: u16) -> Result<Option<String>, Error> {
+        self.on_worker(move |w| w.store.take_reminders(day, minute))
+            .await
+    }
+
     pub async fn resume(&self) -> Result<Option<(SpaceId, WorkspaceId)>, Error> {
         let (send, recv) = oneshot::channel();
         self.send(Request::Resume(send))?;

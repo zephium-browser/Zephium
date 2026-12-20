@@ -623,6 +623,7 @@ impl Worker {
                             deadline: None,
                             repeat: None,
                             project: None,
+                            plan: Default::default(),
                             state: TaskState::Ready,
                             run: false,
                             review: false,
@@ -635,6 +636,7 @@ impl Worker {
                             },
                         })))
                     }
+                    Ask::Planner(_, edit) => CanvasEdit::Planner(edit),
                     Ask::Edit(intent) => CanvasEdit::Intent(intent),
                     Ask::DropText(text, bounds) => CanvasEdit::DropText(text, bounds),
                     Ask::Note { note, text } => CanvasEdit::Note {

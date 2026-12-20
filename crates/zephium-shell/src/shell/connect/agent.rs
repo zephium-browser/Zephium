@@ -126,6 +126,7 @@ impl Shell {
             let ok = matches!(result, Outcome::Done(_));
             self.field_accepted(ok, w, cx);
             if !ok {
+                self.hand_over();
                 let now = match result {
                     Outcome::Refused(Refusal::NotSetUp) => Now::NotSetUp,
                     Outcome::Refused(Refusal::Off) => Now::Failed {
@@ -152,6 +153,7 @@ impl Shell {
             }
             if let Outcome::Done(done) = result {
                 self.connected.agent.key = done.run;
+                self.hand_over();
             }
             self.restore_agent(w, cx);
             if let Some(cancel) = self.connected.agent.stop_after_start.take()

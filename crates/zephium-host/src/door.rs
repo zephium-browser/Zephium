@@ -40,6 +40,20 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
     let has = |id: &CardId| c.bindings.cards.contains_key(id);
     let active = |id: &WorkspaceId| frame.places.active.iter().any(|w| w.id == *id);
     let in_scope = match ask {
+        Ask::Planner(rev, edit) => {
+            *rev <= frame.revision
+                && match edit {
+                    PlannerEdit::Add(tasks, _) => tasks.iter().all(|t| {
+                        t.context
+                            .workspace
+                            .is_none_or(|id| Some(id) == c.scope.workspace)
+                            && t.context.cards.iter().all(has)
+                            && t.context.watch.is_none()
+                    }),
+                    PlannerEdit::Change(_, TaskChange::Workspace(id)) => active(id),
+                    _ => true,
+                }
+        }
         Ask::SidebarScroll(_) => true,
         Ask::DropText(text, bounds) => {
             !text.trim().is_empty() && text.len() <= 65536 && bounds.valid()

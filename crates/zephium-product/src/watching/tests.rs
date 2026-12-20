@@ -247,7 +247,7 @@ async fn a_search_ignores_reranking_tracking_and_returning_results() {
 }
 
 #[tokio::test]
-async fn an_existing_accepted_check_gets_a_deadline_and_completes_with_evidence() {
+async fn an_existing_accepted_check_gets_a_deadline_and_waits_for_review() {
     let (dir, p, s) = setup().await;
     let src = price(&p, s).await;
     let task = ResourceId::generate();
@@ -269,6 +269,7 @@ async fn an_existing_accepted_check_gets_a_deadline_and_completes_with_evidence(
                 deadline: None,
                 repeat: None,
                 project: None,
+                plan: Default::default(),
                 context: TaskContext {
                     owner: Owner::Person,
                     workspace: s.workspace,
@@ -322,6 +323,9 @@ async fn an_existing_accepted_check_gets_a_deadline_and_completes_with_evidence(
     .unwrap();
     assert_eq!(notices(&p, s).await.len(), 1);
     assert!(p.next_watch().await.unwrap().is_none());
+    assert!(
+        matches!(p.read(s,Query::Task(task)).await.unwrap(),View::Task(t) if t.state==TaskState::NeedsYou)
+    );
     let evidence = p.evidence(s, task).await.unwrap();
     assert_eq!(evidence[0].check, check);
     assert_eq!(evidence[0].display.as_deref(), Some("Available"));
