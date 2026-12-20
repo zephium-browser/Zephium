@@ -187,7 +187,6 @@ for (const kind of ['shadow', 'frame']) {
       : { localName: 'iframe', contentDocument: next }];
     flush();
 
-    // Same URL, title and playback state. No reply until the new player seeks.
     assert.equal(original.size, 0);
     assert.equal(subscriptions, count);
     assert.ok(replacement.has('seeked'));
