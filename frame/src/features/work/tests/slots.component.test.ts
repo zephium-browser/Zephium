@@ -53,7 +53,6 @@ it("after retries run out, the next row still waits for the missing stylesheet",
   await expect(loadView(loader)).rejects.toThrow("slot-sheet.css");
   expect(loadedView(loader)).toBeNull();
 
-  // A later row asks for the same module once the sheet is available again.
   const failed = sheet()!;
   failed.remove();
   failed.href = "data:text/css,.recovered-sheet{}";

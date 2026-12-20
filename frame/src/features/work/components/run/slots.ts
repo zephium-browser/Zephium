@@ -119,7 +119,6 @@ function reloadSheets(loader: () => Promise<unknown>): Promise<unknown> {
   );
 }
 
-/** Every row waiting on the same module gets the same result, including the last failure. */
 export function loadView(loader: Source | null): Promise<void> {
   if (!loader || loaded.has(loader)) return Promise.resolve();
   const current = loading.get(loader);
