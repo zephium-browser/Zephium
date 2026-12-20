@@ -172,6 +172,15 @@ pub(super) enum Step {
     Opened,
     KeptIn(WorkspaceId),
     AppOrder(ResourceId, usize),
+    RemovedApp {
+        app: App,
+        title: String,
+        url: String,
+        scroll: i64,
+        zoom: f64,
+        open: bool,
+        muted: bool,
+    },
     WorkspaceOrder(WorkspaceId, usize),
     Transfer(WorkspaceId, Vec<CardId>),
     MadeApp(ResourceId, CardId),
@@ -214,6 +223,31 @@ impl Edit<'_> {
                 self.scope.workspace = Some(w);
             }
             Step::AppOrder(app, at) => self.app(w, AppAction::Reorder(app, at))?,
+            Step::RemovedApp {
+                app,
+                title,
+                url,
+                scroll,
+                zoom,
+                open,
+                muted,
+            } => {
+                require(valid_url(&url) && text(&title, 4096))?;
+                found(!contains(db, "SELECT 1 FROM apps WHERE id=?1", app.id)?)?;
+                let id = app.id.to_string();
+                // Give the restored tile fresh page and view handles. Late events
+                // from the removed view must not reach it.
+                self.apply(Intent::SaveApp(app))?;
+                db.execute(
+                    "UPDATE pages SET title=?2,url=?3,scroll=?4,zoom=?5
+                     WHERE id=(SELECT page FROM app_pages WHERE app=?1)",
+                    params![id, title, url, scroll, zoom],
+                )?;
+                db.execute(
+                    "UPDATE app_pages SET opened=?2,muted=?3 WHERE app=?1",
+                    params![id, open, muted],
+                )?;
+            }
             Step::Transfer(dst, ids) => {
                 limit(ids.len() <= MAX_SELECTION)?;
                 let dest = canvas::workspace(db, dst, None)?;

@@ -378,6 +378,9 @@ pub struct Shell {
     side: SideState,
     window_layer: Entity<view::WindowLayer>,
     page_overlays: Vec<gpui::Bounds<gpui::Pixels>>,
+    // The controls themselves, without the extra clearance for native pages.
+    field_bounds: gpui::Bounds<gpui::Pixels>,
+    island_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     sidebar: Spring,
     dock: Spring,
     menu: Option<menu::Pointed>,
@@ -652,6 +655,8 @@ impl Shell {
             narrow: false,
             window_layer,
             page_overlays: Vec::new(),
+            field_bounds: Default::default(),
+            island_bounds: None,
             side_aside: false,
             followed: None,
             cleared: gpui::px(0.),
@@ -1955,6 +1960,17 @@ impl Shell {
             .world(Point::new(at.x.into(), at.y.into()), canvas.viewport())
     }
 
+    fn drop_bounds(&self, at: gpui::Point<gpui::Pixels>, page: bool, cx: &gpui::App) -> Bounds {
+        let world = self.drop_world(at, cx);
+        let (width, height) = if page { (480., 394.) } else { (320., 220.) };
+        Bounds::from_rect(Rect::new(
+            world.x - width / 2.,
+            world.y - height / 2.,
+            width,
+            height,
+        ))
+    }
+
     fn drop_row(
         &mut self,
         carry: &zephium_ui::parts::sidebar::Carry,
@@ -1994,18 +2010,7 @@ impl Shell {
         {
             return;
         }
-        let world = self.drop_world(at, cx);
-        let (width, height) = if zephium_core::product::valid_url(text.trim()) {
-            (480., 394.)
-        } else {
-            (320., 220.)
-        };
-        let bounds = Bounds::from_rect(Rect::new(
-            world.x - width / 2.,
-            world.y - height / 2.,
-            width,
-            height,
-        ));
+        let bounds = self.drop_bounds(at, zephium_core::product::valid_url(text.trim()), cx);
         self.enqueue(m::Ask::DropText(text.to_owned(), bounds));
         self.field.close(w, cx);
         self.focus_canvas(w, cx);

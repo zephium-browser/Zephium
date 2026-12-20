@@ -213,7 +213,7 @@ pub enum AppAction {
     Reorder(ResourceId, usize),
     Remove(ResourceId),
     Make(CardId),
-    Keep(ResourceId, WorkspaceId),
+    Keep(ResourceId, WorkspaceId, Option<Bounds>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -228,7 +228,7 @@ pub struct Canvas {
     pub tasks_changed_since_open: Vec<ResourceId>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct App {
     pub id: ResourceId,
     pub title: String,

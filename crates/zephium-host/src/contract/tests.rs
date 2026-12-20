@@ -1436,7 +1436,7 @@ async fn app_and_workspace_edits_are_separate_and_each_conversion_undoes_in_one_
     assert_ne!(original[0].id, app);
     done(&mut link, Ask::App(AppAction::Reorder(app, 0))).await;
     assert_eq!(link.current().places.apps[0].id, app);
-    let kept = done(&mut link, Ask::App(AppAction::Keep(app, workspace)))
+    let kept = done(&mut link, Ask::App(AppAction::Keep(app, workspace, None)))
         .await
         .card
         .unwrap();

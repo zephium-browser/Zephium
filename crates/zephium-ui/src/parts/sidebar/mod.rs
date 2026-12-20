@@ -242,6 +242,19 @@ impl Sidebar {
                 .id(("app-target", i))
                 .relative()
                 .rounded(radius::groove())
+                .when_some(self.actions.on_remove_app.clone(), |el, remove| {
+                    el.on_key_down(move |e, w, cx| {
+                        if !e.keystroke.modifiers.modified()
+                            && (e.keystroke.key == "delete"
+                                || cfg!(target_os = "macos") && e.keystroke.key == "backspace")
+                        {
+                            cx.stop_propagation();
+                            if !e.is_held {
+                                remove(id, w, cx);
+                            }
+                        }
+                    })
+                })
                 .when_some(self.actions.on_app_menu.clone(), |el, menu| {
                     el.on_mouse_down(MouseButton::Right, move |e, w, cx| {
                         cx.stop_propagation();

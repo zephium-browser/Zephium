@@ -120,7 +120,7 @@ impl Shell {
             },
             (Carry::App(id), Target::Tile(to)) => Ask::App(AppAction::Reorder(id.into(), to)),
             (Carry::App(id), Target::Workspace(dest, _)) => {
-                Ask::App(AppAction::Keep(id.into(), dest.into()))
+                Ask::App(AppAction::Keep(id.into(), dest.into(), None))
             }
             (Carry::Row { id, page: true }, Target::Tile(_) | Target::Apps) => {
                 self.then(Ask::App(AppAction::Make(id.into())), |s, d, w, cx| {

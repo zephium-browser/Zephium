@@ -285,14 +285,17 @@ impl Edit<'_> {
                 self.remember(w, window::Step::MadeApp(app, card))?;
                 self.app(w, AppAction::Show(app))?;
             }
-            AppAction::Keep(app, destination) => {
+            AppAction::Keep(app, destination, bounds) => {
                 let (url,title,scroll,zoom):(String,String,i64,f64)=db.query_row(
                     "SELECT p.url,p.title,p.scroll,p.zoom FROM app_pages a JOIN pages p ON p.id=a.page
                     WHERE a.app=?1 AND p.anonymous=0",[app.to_string()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
                 let ws = canvas::workspace(db, destination, Some(self.scope.space))?;
                 self.scope.workspace = Some(ws.id);
                 self.workspace = Some(ws.id);
-                self.open(Open::Page { url, title }, Origin::Field)?;
+                self.open(
+                    Open::Batch(vec![(Open::Page { url, title }, bounds)]),
+                    Origin::Field,
+                )?;
                 db.execute(
                     "UPDATE pages SET scroll=?2,zoom=?3 WHERE id=(SELECT c.kind ->> '$.Page'
                     FROM opened_cards o JOIN cards c ON c.id=o.card WHERE o.revision=?1)",
@@ -361,7 +364,32 @@ impl Edit<'_> {
                     }
                 }
             }
-            AppAction::Remove(id) => self.apply(Intent::RemoveApp(id))?,
+            AppAction::Remove(id) => {
+                let step = db.query_row(
+                    "SELECT a.title,a.url,a.position,p.title,p.url,p.scroll,p.zoom,v.opened,v.muted
+                     FROM apps a JOIN app_pages v ON v.app=a.id JOIN pages p ON p.id=v.page
+                     WHERE a.id=?1 AND p.anonymous=0",
+                    [id.to_string()],
+                    |r| {
+                        Ok(window::Step::RemovedApp {
+                            app: App {
+                                id,
+                                title: r.get(0)?,
+                                url: r.get(1)?,
+                                order: r.get(2)?,
+                            },
+                            title: r.get(3)?,
+                            url: r.get(4)?,
+                            scroll: r.get(5)?,
+                            zoom: r.get(6)?,
+                            open: r.get(7)?,
+                            muted: r.get(8)?,
+                        })
+                    },
+                )?;
+                self.remember(w, step)?;
+                self.apply(Intent::RemoveApp(id))?;
+            }
         }
         Ok(())
     }
