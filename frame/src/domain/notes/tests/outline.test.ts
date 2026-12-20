@@ -52,6 +52,14 @@ test("heading emphasis preserves identifiers, long link labels and literal runs"
   expect(outline("# [Guide](https://example.test/" + "a".repeat(800) + ")").heading).toBe("Guide");
 });
 
+test("only a spaced hash run closes a heading", () => {
+  expect(outline("# C#").heading).toBe("C#");
+  expect(outline("# C #").heading).toBe("C");
+  expect(outline("# C # #").heading).toBe("C #");
+  expect(outline("#")).toEqual({ heading: null, preview: "" });
+  expect(outline("#hashtag")).toEqual({ heading: null, preview: "#hashtag" });
+});
+
 test("the preview can close emphasis beyond its cleanup limit", () => {
   const body = "a".repeat(719);
   const preview = (text: string) => outline("# Title\n\n" + text).preview;
