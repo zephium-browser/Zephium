@@ -66,7 +66,6 @@ test("a live Essential without a panel does not hold the card open", async () =>
   const aside = await peek();
   expect(aside.querySelector('.essential[data-open="true"]')).not.toBeNull();
   await userEvent.click(aside.querySelector<HTMLButtonElement>(".essential button")!);
-  // Keep the real pointer off the next card when testing synthetic exits.
   await userEvent.hover(document.documentElement, { position: { x: window.innerWidth - 1, y: 1 } });
   await leave(aside);
   expect(aside.dataset.peek).toBeUndefined();

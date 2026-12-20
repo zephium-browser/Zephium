@@ -522,8 +522,6 @@
     const out = (event: Event) => {
       pointerIn = false;
       atEdge = false;
-      // AppKit still tracks an inactive window and only reports changes.
-      // Keep its last hit on a visible card until the pointer leaves.
       if (event.type !== "blur" || !IS_MAC || !peeking) overCard = false;
       if (away && (peeking || chromeRaised)) release();
     };
