@@ -622,3 +622,31 @@ test("a mixed-case Markdown extension shares the title cache until a link change
   await session.resolveTargets(["ΟΣ.mD"]);
   expect(server.calls.slice(before)).toEqual([{ kind: "resolve", targets: ["ΟΣ.mD"] }]);
 });
+
+test("a delayed link lookup cannot overwrite a target created during the read", async () => {
+  const session = await started();
+  let release!: () => void;
+  const held = new Promise<void>((done) => (release = done));
+  let asked!: () => void;
+  const pending = new Promise<void>((done) => (asked = done));
+  host.call = async (owner, call) => {
+    const reply = await server.call(owner, call);
+    if (call.kind === "resolve") {
+      asked();
+      await held;
+    }
+    return reply;
+  };
+  const lookup = session.resolveTargets(["Roadmap"]);
+  await pending;
+  const note = server.seed("# Roadmap");
+  host.listener?.({ payload: { profile, notes: [], reset: false, links: ["roadmap"] } });
+  host.call = server.call;
+  release();
+  expect((await lookup).Roadmap?.id).toBe(note.id);
+  const before = server.calls.length;
+  expect((await session.resolveTargets(["Roadmap.Md#Goals"]))["Roadmap.Md#Goals"]?.id).toBe(
+    note.id,
+  );
+  expect(server.calls).toHaveLength(before);
+});

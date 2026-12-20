@@ -898,16 +898,22 @@ export class NoteSession {
   /** What each `[[target]]` currently points at; cached until notes appear
    *  or disappear. */
   async resolveTargets(targets: string[]): Promise<Record<string, NoteSummary | null>> {
-    const unique = new SvelteMap<string, string>();
-    for (const target of targets) {
-      const key = linkKey(target);
-      if (!this.#targets.has(key)) unique.set(key, target);
-    }
-    const missing = [...unique.values()];
-    for (let at = 0; at < missing.length; at += 128) {
-      const result = await this.#call({ kind: "resolve", targets: missing.slice(at, at + 128) });
-      if (result.kind !== "targets") break;
-      for (const item of result.items) this.#targets.set(linkKey(item.target), item.note);
+    const epoch = this.#epoch;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const revision = this.linksRevision;
+      const unique = new SvelteMap<string, string>();
+      for (const target of targets) {
+        const key = linkKey(target);
+        if (!this.#targets.has(key)) unique.set(key, target);
+      }
+      const missing = [...unique.values()];
+      for (let at = 0; at < missing.length; at += 128) {
+        const result = await this.#call({ kind: "resolve", targets: missing.slice(at, at + 128) });
+        if (epoch !== this.#epoch || revision !== this.linksRevision || result.kind !== "targets")
+          break;
+        for (const item of result.items) this.#targets.set(linkKey(item.target), item.note);
+      }
+      if (epoch !== this.#epoch || revision === this.linksRevision) break;
     }
     return Object.fromEntries(
       targets.map((target) => [target, this.#targets.get(linkKey(target)) ?? null]),
