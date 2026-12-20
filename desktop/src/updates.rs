@@ -487,12 +487,12 @@ pub(crate) fn restore(app: &tauri::AppHandle, directory: &std::path::Path) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let updates = app.state::<Updates>();
-        match check_and_download(&app, &updates).await {
+        let status = match check_and_download(&app, &updates).await {
             Ok(status) => {
                 if status == UpdateStatus::UpToDate {
                     let _ = std::fs::remove_file(&path);
                 }
-                updates.set(status);
+                status
             }
             Err(error) => {
                 // Keep the payload for a later explicit retry, including when
@@ -500,9 +500,11 @@ pub(crate) fn restore(app: &tauri::AppHandle, directory: &std::path::Path) {
                 write_diagnostic(format_args!(
                     "updates: recovery release check failed: {error}"
                 ));
-                updates.set(UpdateStatus::Failed);
+                UpdateStatus::Failed
             }
-        }
+        };
+        updates.set(status);
+        emit_ui_command(&app, "updates.changed");
     });
 }
 
