@@ -25,6 +25,14 @@ impl WorkModelClient for Script {
     ) -> WorkModelFuture<'a> {
         Box::pin(async move {
             let i = self.0.fetch_add(1, Ordering::SeqCst);
+            // Its pages are made up, so what it was told may be shown.
+            if let Some(WorkModelMessage::ToolResults(told)) = request.messages.last() {
+                for r in told {
+                    let said = r.content.replace('\n', " / ");
+                    let said: String = said.chars().take(900).collect();
+                    println!("SEEN turn {i} was told error={} {said}", r.is_error);
+                }
+            }
             let publish = |id: u16, part| ("publish", json!({"block":{"id":id,"part":part}}));
             let option = |source: u16, text: &str| {
                 json!({

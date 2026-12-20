@@ -90,9 +90,11 @@ impl Default for IslandState {
 }
 
 impl IslandState {
-    /// The room it takes at the foot of the canvas once it is at rest.
+    /// The room it takes at the foot of the canvas once it is at rest. Its
+    /// tools come back with the canvas, so their room is kept while a page is
+    /// open over it.
     pub fn settled(&self) -> Pixels {
-        px(self.height.target())
+        px(self.height.target()).max(Island::foot())
     }
 }
 
