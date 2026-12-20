@@ -1149,10 +1149,35 @@ test("switching out of Trash cannot expose a deleted task as editable", async ()
   session.showTrash(true);
   await session.start();
   expect(session.rows).toHaveLength(1);
+  session.next = "trash-cursor";
   host.call.mockResolvedValueOnce({ profile, response: { kind: "error", error: "unavailable" } });
   session.showTrash(false);
   expect(session.rows).toEqual([]);
   await expect.poll(() => session.loading).toBe(false);
+  expect(session.rows).toEqual([]);
+  expect(session.next).toBeNull();
+  session.stop();
+});
+
+test("a failed restore stays in Trash and can be retried after switching views", async () => {
+  const { server, session, id } = await editingSession("Archived");
+  expect(await session.setTrashed(id, true)).toBe(true);
+  session.showTrash(true);
+  await expect.poll(() => session.loading).toBe(false);
+  host.call.mockImplementation(async (owner, call) =>
+    call.kind === "mutate"
+      ? { profile, response: { kind: "error", error: "unavailable" } }
+      : server.call(owner, call),
+  );
+  expect(await session.setTrashed(id, false)).toBe(false);
+  session.showTrash(false);
+  await expect.poll(() => session.loading).toBe(false);
+  expect(session.rows).toEqual([]);
+  session.showTrash(true);
+  await expect.poll(() => session.rows[0]?.id).toBe(id);
+  host.call.mockImplementation(server.call);
+  await session.retry();
+  expect(server.records.get(id)?.trashed).toBe(false);
   expect(session.rows).toEqual([]);
   session.stop();
 });
