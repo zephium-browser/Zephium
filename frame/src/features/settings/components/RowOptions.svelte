@@ -4,6 +4,7 @@
   import { tick } from "svelte";
   import * as m from "$shared/i18n/messages";
   import Icon from "$shared/ui/Icon";
+  import "$shared/ui/Menu/popover.css";
   import type { MenuEntry } from "$shared/ui/Menu";
 
   let {
