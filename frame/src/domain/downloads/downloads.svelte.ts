@@ -12,7 +12,6 @@ import { observe } from "$shared/lib/observe";
 
 const TERMINAL = new Set(["completed", "cancelled", "interrupted", "failed"]);
 const MAX_HISTORY_ENTRIES = 2000;
-// Native gives non-interactive calls 15 seconds to reply.
 const UPDATE_TIMEOUT_MS = 16_000;
 const UPDATE_RETRIES_MS = [500, 2_000];
 
@@ -190,8 +189,6 @@ export class DownloadSession {
           this.indicator &&
           (this.updateError === "unavailable" || this.updateError === "capacity")
         ) {
-          // A completion can be the last event. The sidebar has no history
-          // reload button, so give the read two retries, never the transfer.
           const delay = UPDATE_RETRIES_MS[attempt];
           if (delay !== undefined) {
             this.updateTimer = setTimeout(() => void this.readUpdates(attempt + 1), delay);

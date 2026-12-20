@@ -186,7 +186,6 @@ test("native completion replaces cancellation with ID-scoped open and reveal act
   await expect
     .element(page.getByRole("button", { name: "Remove from list", exact: true }))
     .not.toBeInTheDocument();
-  // Completion arrives while the previous progress read has no reply.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
     native.call.mockReturnValueOnce(new Promise<never>(() => {}));
