@@ -11,7 +11,6 @@
 
   let { tab }: { tab: string } = $props();
 
-  // Native waits up to eight seconds for the document.
   const REPLY_TIMEOUT_MS = 10_000;
   let source = $state<PageSourceView | null>(null);
   let fault = $state<"gone" | "failed" | null>(null);
@@ -80,7 +79,6 @@
       copyState = "copied";
       reset = setTimeout(() => (copyState = "idle"), 1600);
     } catch {
-      // The Clipboard API can be unavailable in the host.
       if (!signal.aborted) copyState = "failed";
     }
   }
