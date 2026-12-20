@@ -15,8 +15,6 @@ export function picturePaste(
   editingSession: () => number,
   report: (error: PictureError) => void,
 ) {
-  // Keep one decode in flight. A newer paste replaces the waiting one and
-  // retires the active result, even if the caret has not moved.
   let reading = false;
   let queued: (() => void) | null = null;
   return (view: EditorView, event: ClipboardEvent) => {
@@ -39,7 +37,6 @@ export function picturePaste(
       view.dispatch(tr.setMeta("paste", true).setMeta("uiEvent", "paste").scrollIntoView());
     };
 
-    // Notes copies both Markdown and HTML. The HTML span alone loses its source.
     if (!files?.length) {
       const text = event.clipboardData?.getData("text/plain") ?? "";
       if (!text.includes(`](${PREFIX}`) || !text.includes("![")) return false;
@@ -66,8 +63,6 @@ export function picturePaste(
     };
     const start = () => {
       if (!current()) return;
-      // Measure the replacement with an empty payload. Each four base64
-      // characters leave room for three bytes of PNG data.
       const remaining = NOTE_BYTES - bytes(withPicture(PREFIX));
       const limit = Math.min(IMAGE_BYTES, 3 * Math.floor(remaining / 4));
       if (limit <= 0) return report("size");

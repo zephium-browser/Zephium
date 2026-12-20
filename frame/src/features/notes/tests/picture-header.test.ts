@@ -13,7 +13,6 @@ test("JPEG dimensions come from the frame, past metadata", () => {
   expect(valid(bytes, 40)).toBe(false);
 });
 
-// Solid 40 × 20 images encoded with libwebp, opaque and with an alpha channel.
 const opaque =
   "UklGRkoAAABXRUJQVlA4ID4AAACQAwCdASooABQAPpFGnkslo6KhpWgAsBIJZwDQvoB+AAAr98NwAP7svY//jd25l2tz//KVeCxuc1WbeUgAAA==";
 const transparent =

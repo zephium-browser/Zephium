@@ -1,9 +1,6 @@
 const FRONT_MATTER = /^---\r?\n(?:[\s\S]*?\r?\n)??(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/u;
 const SETEXT = /^ {0,3}(?:=+|-+)[ \t]*\r?$/u;
 
-/** Whether a line reads as paragraph text. A `===` or `---` under it then
- *  underlines a heading; under a list, quote, fence, rule, definition or HTML
- *  block it does not. */
 function paragraph(line: string): boolean {
   if (!/^ {0,3}\S/u.test(line)) return false;
   if (/^\s{0,3}(?:[-*_][ \t]*){3,}\s*$/u.test(line)) return false;
@@ -17,7 +14,6 @@ function lineEnd(text: string, start: number) {
   return end < 0 ? text.length : end;
 }
 
-/** Title text and the first body offset, shared by live previews and Work covers. */
 export function noteOpening(markdown: string) {
   let start = markdown.startsWith("---") ? (FRONT_MATTER.exec(markdown)?.[0].length ?? 0) : 0;
   while (start < markdown.length) {
@@ -30,7 +26,6 @@ export function noteOpening(markdown: string) {
     }
     const marker = /^ {0,3}#{1,6}(?:[ \t]+|(?=\r?$))/u.exec(line);
     if (marker) {
-      // Only a separate run of closing hashes is markup. Keep the hash in C#.
       const title = line
         .slice(marker[0].length)
         .trimEnd()

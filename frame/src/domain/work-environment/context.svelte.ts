@@ -13,7 +13,6 @@ import { listenAll } from "$shared/lib/lifecycle";
 import { sameProjection, validRevision } from "$domain/work";
 import { noteCover, type NotePicture } from "$shared/lib/note-picture";
 
-// Each cover can decode to 1024 × 1024 pixels. Never retain all 64 note bodies.
 const MAX_NOTE_COVERS = 8;
 
 /** How long the first read of an opening may wait for the others. */
@@ -324,7 +323,6 @@ export class WorkEnvironmentContext {
         if (summary.id !== id || summary.trashed) continue;
         rows.push(summary);
         if (covers.length < MAX_NOTE_COVERS) {
-          // The revision is the hash of the Markdown. Keep the same image on unrelated edits.
           const cached = this.noteCovers.get(id);
           const picture =
             cached &&

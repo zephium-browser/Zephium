@@ -35,8 +35,6 @@ function emphasis(text: string, tail: string): string {
 }
 
 function plain(line: string): string {
-  // A destination may be larger than the preview (e.g. an embedded image).
-  // Skip it without losing the caption that follows it on the same line.
   const limit = 4 * PREVIEW_CHARS;
   let end = 0;
   let text = "";

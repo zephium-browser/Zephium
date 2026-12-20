@@ -3,7 +3,6 @@ import { noteOpening } from "./note-opening";
 export const IMAGE_BYTES = 512 * 1024;
 export const LONG_EDGE = 1024;
 
-/** Bound the raster before giving either clipboard or note bytes to a decoder. */
 export function staticPng(bytes: Uint8Array, limit: number) {
   if (bytes.length < 33) return false;
   const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -30,13 +29,10 @@ export function staticPng(bytes: Uint8Array, limit: number) {
   return false;
 }
 
-// A note is one Markdown file. The native limit covers the entire UTF-8 file,
-// including the base64 expansion (zephium-core/src/notes.rs).
 export const NOTE_BYTES = 1024 * 1024;
 
 export type NotePicture = { src: string; alt: string };
 
-/** Only inline PNG data can render. Local paths and remote Markdown images stay literal. */
 export function embeddedPicture(source: string): NotePicture | null {
   return inlinePicture(source, false);
 }
@@ -59,15 +55,12 @@ function inlinePicture(source: string, allowCaption: boolean): NotePicture | nul
     for (let i = 0; i < bytes.length; i++) bytes[i] = raw.charCodeAt(i);
     if (staticPng(bytes, LONG_EDGE)) return { alt: match[1]!, src: match[2]! };
   } catch {
-    // Invalid base64 is still the person's Markdown.
   }
   return null;
 }
 
-// Leave four-space indentation intact as code. A new note starts in the title.
 const leadingSpace = /^(?:[ \t]*\r?\n)* {0,3}/u;
 
-/** Only the start of the title or the first paragraph may supply a cover. */
 export function noteCover(markdown: string) {
   if (typeof markdown !== "string" || markdown.length > NOTE_BYTES) return null;
   const { title, body } = noteOpening(markdown);

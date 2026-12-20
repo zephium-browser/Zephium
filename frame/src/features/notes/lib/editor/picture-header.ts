@@ -1,6 +1,5 @@
 import { staticPng } from "$shared/lib/note-picture";
 
-/** Read dimensions from a sequential or progressive JPEG frame, past any metadata. */
 function jpeg(bytes: Uint8Array, limit: number) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (bytes.length < 4 || view.getUint16(0) !== 0xffd8) return false;
@@ -22,7 +21,6 @@ function jpeg(bytes: Uint8Array, limit: number) {
   return false;
 }
 
-/** Extended WebP has a canvas as well as an encoded frame. Check both. */
 function webp(bytes: Uint8Array, limit: number) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const tag = (at: number) => String.fromCharCode(...bytes.subarray(at, at + 4));

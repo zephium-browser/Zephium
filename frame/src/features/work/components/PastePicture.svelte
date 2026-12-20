@@ -61,7 +61,6 @@
     writing = true;
     error = null;
     try {
-      // The note and its card are separate writes. A second attempt can use the receipt.
       draft.markdown ||= `# ${m.note_image()}\n\n![](${picture})\n`;
       const id = saved ?? (await create(draft, draft.markdown));
       if (!current()) return;

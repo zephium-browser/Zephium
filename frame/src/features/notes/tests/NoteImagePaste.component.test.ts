@@ -29,7 +29,6 @@ async function openNote(source = "Before\n", editable = true) {
 
 async function photo(type: string, width = 40, height = 20) {
   if (type === "image/webp") {
-    // A solid 40 × 20 lossless WebP. WebKit's canvas can't always write WebP.
     const bytes = Uint8Array.from(atob("UklGRhwAAABXRUJQVlA4TBAAAAAvJ8AEAAdQuChw/wMR0f8A"), (c) =>
       c.charCodeAt(0),
     );
@@ -75,7 +74,6 @@ test.each(["image/png", "image/jpeg", "image/webp"])(
     const saved = note.read();
     expect(saved).toMatch(/^Before!\[\]\(data:image\/png;base64,[A-Za-z0-9+/=]+\)\n$/u);
     expect(saved).not.toContain(file.name);
-    // The keymap uses navigator.platform, which can differ from WebKit's user agent.
     await userEvent.keyboard(
       navigator.platform.includes("Mac") ? "{Meta>}z{/Meta}" : "{Control>}z{/Control}",
     );
@@ -183,7 +181,6 @@ async function detailedPng(width: number, height: number) {
   canvas.height = height;
   const context = canvas.getContext("2d")!;
   const pixels = context.createImageData(width, height);
-  // Reproducible noise keeps the PNG from compressing to a few bytes.
   let seed = 42;
   for (let index = 0; index < pixels.data.length; index++) {
     seed = (1664525 * seed + 1013904223) >>> 0;
@@ -225,7 +222,6 @@ test("a second picture fits the remaining bytes without rewriting the first", as
   expect(both.startsWith(first.trimEnd())).toBe(true);
   expect(new TextEncoder().encode(both).byteLength).toBeLessThanOrEqual(1024 * 1024);
 
-  // Replacing both pictures frees their space before the next encode.
   await userEvent.keyboard(
     navigator.platform.includes("Mac") ? "{Meta>}a{/Meta}" : "{Control>}a{/Control}",
   );
@@ -256,7 +252,6 @@ test("read-only notes and code blocks leave image data out of the document", asy
 });
 
 test.each([20, 512])("refusing a paste with %i bytes free keeps the note", async (room) => {
-  // The editor keeps the file's line endings even when only one paragraph is visible.
   const source = "Before" + "\n".repeat(1024 * 1024 - 6 - room);
   const note = await openNote(source);
   paste(note.body, await detailedPng(48, 36));

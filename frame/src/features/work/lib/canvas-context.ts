@@ -9,7 +9,6 @@ export const canvasEvidence = Symbol("canvas-evidence");
 export const canvasFocusResult = Symbol("canvas-focus-result");
 export const canvasOpen = Symbol("canvas-open");
 export const canvasOpenLink = Symbol("canvas-open-link");
-/** Read-only note pictures stay out of canvas data and requests to Work. */
 export const canvasNoteCover = Symbol("canvas-note-cover");
 /** Opens the person's tasks over the canvas. */
 export const canvasOpenTasks = Symbol("canvas-open-tasks");

@@ -10,8 +10,6 @@ function readData(blob: Blob): Promise<string> {
   });
 }
 
-// On a busy page each main-thread PNG encode can wait a second for an
-// idle slot. Transfer the bitmap once for the whole resize loop.
 async function background(bitmap: ImageBitmap, limit: number) {
   const worker = new Worker(new URL("./picture.worker.ts", import.meta.url), { type: "module" });
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -41,7 +39,6 @@ export async function readPicture(file: File, limit: number, current: () => bool
     if (!current()) return null;
     let blob: EncodedPicture = null;
     if (typeof Worker !== "undefined" && typeof OffscreenCanvas !== "undefined") {
-      // Some hosts expose the canvas but cannot start a module worker.
       blob = await background(bitmap, limit).catch(() => null);
     }
     if (!blob && current()) {
