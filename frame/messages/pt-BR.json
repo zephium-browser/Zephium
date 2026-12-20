@@ -4028,5 +4028,12 @@
   "mini_open_in_main_hint": "Mover esta página para o Zephium como aba",
   "mini_choose_space": "Escolher um espaço",
   "command_mini_open_in_main": "Abrir a minijanela no Zephium",
-  "command_mini_keep_on_top": "Manter a minijanela na frente"
+  "command_mini_keep_on_top": "Manter a minijanela na frente",
+  "window_maximize_or_restore": "Maximize or restore",
+  "sidebar_resize": "Resize sidebar",
+  "split_position": "Split position",
+  "split_group": "Split group",
+  "address_extension_page_placeholder": "Extension page — enter an address to open a new tab",
+  "webext_store_install_title": "Install this extension in Zephium",
+  "webext_store_preparing": "Preparing…"
 }
