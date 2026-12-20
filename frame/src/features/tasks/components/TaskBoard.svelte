@@ -135,7 +135,6 @@
     };
   }
 
-  /** The preview follows the frame that moves the ghost. */
   let marker = $derived.by(() => {
     if (!drag.item) return null;
     const { x, y } = drag.at;

@@ -26,8 +26,6 @@ export function orderValue(key: string | null): number | null {
 
 const LIMIT = 10 ** WIDTH;
 
-/** For a nonstandard position, find the gap it occupies in the ordered
- *  set of 12-digit keys. A short "1", for instance, precedes "100000000000". */
 function decimalBound(key: string | null, side: "before" | "after"): number {
   if (key === null) return side === "before" ? 0 : LIMIT;
   if (key.length === WIDTH && /^\d+$/u.test(key)) return Number(key);
