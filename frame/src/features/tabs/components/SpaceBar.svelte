@@ -23,7 +23,6 @@
   $effect(() => {
     if (!flow.open) return;
     load();
-    // A native menu command can open the editor without a visit to the edge.
     return attention.hold();
   });
 
