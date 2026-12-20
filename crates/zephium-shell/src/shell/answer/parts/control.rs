@@ -31,7 +31,9 @@ impl InputKind {
                 .and_then(|i| names.get(i))
                 .cloned()
                 .unwrap_or_default(),
-            Self::Range { format, .. } => format.display(value, currency).into(),
+            Self::Range { format, .. } => {
+                zephium_host::cards::runs::regional(&format.display(value, currency)).into()
+            }
         }
     }
 }

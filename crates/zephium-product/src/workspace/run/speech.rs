@@ -55,6 +55,18 @@ fn reference(url: &str, sources: &[Source]) -> Option<usize> {
         .map(|i| i + 1)
 }
 
+// A citation number disappears in the sheet. Keep the site name when
+// the address itself was the answer.
+fn site(id: usize, sources: &[Source]) -> String {
+    let host = sources
+        .get(id.wrapping_sub(1))
+        .and_then(|s| s.page.as_ref())
+        .and_then(|(address, _)| url::Url::parse(address).ok())
+        .and_then(|url| url.domain().map(str::to_owned))
+        .unwrap_or_default();
+    format!("{host} [{id}]")
+}
+
 fn bare(words: &str, sources: &[Source]) -> String {
     let mut out = String::new();
     for word in words.split_inclusive(char::is_whitespace) {
@@ -70,7 +82,7 @@ fn bare(words: &str, sources: &[Source]) -> String {
         let address =
             word[at..].trim_end_matches(|c: char| c.is_whitespace() || ".,;:)]>".contains(c));
         if let Some(id) = reference(address, sources) {
-            out.push_str(&format!("[{id}]"))
+            out.push_str(&site(id, sources))
         }
         out.push_str(&word[at + address.len()..]);
     }
@@ -309,8 +321,15 @@ fn writing<'a>(words: &'a str, sources: &'a [Source]) -> impl Iterator<Item = Ma
             None
         }
         Mark::End(TagEnd::Link) => {
-            autolink = false;
-            link.take().map(|id| Mark::Text(format!(" [{id}]").into()))
+            let bare = std::mem::take(&mut autolink);
+            link.take().map(|id| {
+                let text = if bare {
+                    site(id, sources)
+                } else {
+                    format!(" [{id}]")
+                };
+                Mark::Text(text.into())
+            })
         }
         Mark::Text(t) | Mark::Code(t) => (!autolink).then_some(Mark::Text(t)),
         Mark::SoftBreak | Mark::HardBreak => Some(Mark::Text(" ".into())),

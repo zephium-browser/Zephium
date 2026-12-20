@@ -247,7 +247,7 @@ pub(super) fn shown(part: &core::Part, output: &core::Output) -> Option<Part> {
             };
             Part::Pair(Twofold {
                 name: carrier.clone().into(),
-                price: price.clone().unwrap_or_default().into(),
+                price: core::regional(price.as_deref().unwrap_or_default()).into(),
                 from: end(depart, from),
                 to: end(arrive, to),
                 about: "".into(),
@@ -267,7 +267,7 @@ pub(super) fn shown(part: &core::Part, output: &core::Output) -> Option<Part> {
         ) => Part::Listing(Listing {
             name: name.clone().into(),
             about: super::read::plain(detail).into(),
-            price: price.clone().unwrap_or_default().into(),
+            price: core::regional(price.as_deref().unwrap_or_default()).into(),
             source: *source,
         }),
         (
@@ -282,7 +282,7 @@ pub(super) fn shown(part: &core::Part, output: &core::Output) -> Option<Part> {
         ) => Part::Listing(Listing {
             name: name.clone().into(),
             about: facts([place.as_str(), rating.as_deref().unwrap_or("")]),
-            price: price.clone().unwrap_or_default().into(),
+            price: core::regional(price.as_deref().unwrap_or_default()).into(),
             source: *source,
         }),
         (

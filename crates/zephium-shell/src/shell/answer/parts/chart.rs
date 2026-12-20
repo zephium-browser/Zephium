@@ -37,7 +37,7 @@ impl AnswerLayer {
                 .enumerate()
                 .map(|(i, ((name, source, value), long))| look::Bar {
                     name: capital(name).into(),
-                    value: quantity(*value, unit).into(),
+                    value: zephium_host::cards::runs::regional(&quantity(*value, unit)).into(),
                     long,
                     source: Some(*source),
                     picked: picked(*source),

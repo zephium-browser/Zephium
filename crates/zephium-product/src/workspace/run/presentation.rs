@@ -66,6 +66,105 @@ fn quote<'a>(value: &Value, sources: &'a [Source]) -> Option<(&'a str, Op)> {
     Some((&s.text, Op::Money { source, text }))
 }
 
+pub(super) fn budget(
+    v: &Value,
+    sources: &[Source],
+    mut doc: Answer,
+    question: &str,
+) -> Option<(Answer, u16)> {
+    let free = |a: &Answer| (1..=99).find(|n| !a.blocks().iter().any(|b| b.id == *n));
+    let table = free(&doc)?;
+    let mut next = table;
+    use crate::workspace::{formula, money};
+    let unit = v["currency"].as_str()?;
+    let symbol = match unit {
+        "USD" => "$",
+        "GBP" => "£",
+        "EUR" => "€",
+        _ => return None,
+    };
+    let items = v["rows"]
+        .as_array()
+        .filter(|a| (1..=10).contains(&a.len()))?;
+    let mut total = vec![];
+    let mut rows = vec![];
+    for item in items {
+        let label = item["label"].as_str().filter(|s| safe(s, 100))?;
+        let count = item["count"].as_i64().filter(|n| (1..=1000).contains(n))?;
+        let price = item["amount"].as_str().filter(|s| safe(s, 64))?;
+        let (raw, sign, value) = money::prices(price).next()?;
+        if sign != symbol || price != raw || value <= 0 {
+            return None;
+        }
+        let estimate = item["source"].as_u64()? == 0;
+        let mut line = if estimate {
+            next = (next + 1..=99).find(|n| !doc.blocks().iter().any(|b| b.id == *n))?;
+            if value % (formula::ONE / 100) != 0 {
+                return None;
+            }
+            let ticks = i64::try_from(value / (formula::ONE / 100)).ok()?;
+            doc.put(Block {
+                id: next,
+                part: Part::Control {
+                    label: format!("≈ {label}"),
+                    unit: unit.into(),
+                    decimals: 2,
+                    value: ticks,
+                    input: Input::Number {
+                        min: 0,
+                        max: ticks.checked_mul(10)?,
+                    },
+                },
+            })
+            .ok()?;
+            vec![Op::Control(next)]
+        } else {
+            vec![quote(item, sources)?.1]
+        };
+        if count > 1 {
+            line.extend([Op::Constant(count), Op::Mul]);
+        }
+        total.extend(line.iter().cloned());
+        if !rows.is_empty() {
+            total.push(Op::Add);
+        }
+        line.push(Op::Unit(unit.into()));
+        let mut name = label.to_owned();
+        if count > 1 && estimate {
+            name.push_str(&format!(" × {count}"));
+        } else if count > 1 {
+            name.push_str(&format!(
+                " · {count} × {}",
+                formula::precise(value, unit, "en", false)?
+            ));
+        }
+        if estimate {
+            name.insert_str(0, "≈ ");
+        }
+        rows.push(vec![Cell::Label(name), Cell::Calculated(line)]);
+    }
+    total.push(Op::Unit(unit.into()));
+    rows.push(vec![
+        Cell::Label(v["total"].as_str().filter(|s| safe(s, 80))?.into()),
+        Cell::Calculated(total),
+    ]);
+    let part = Part::Table {
+        title: v["title"]
+            .as_str()
+            .filter(|s| safe(s, 80))
+            .unwrap_or("Budget")
+            .into(),
+        columns: vec![String::new(), unit.into()],
+        rows,
+        pick: None,
+        units: vec![],
+    };
+    answer::unsupported(&part, sources, question).ok()?;
+    doc.check_sums(&part, sources, question).ok()?;
+    doc.put(Block { id: table, part }).ok()?;
+    Some((doc, table))
+}
+
 fn measure(value: &Value, sources: &[Source], question: &str) -> Option<Point> {
     let (page, op) = quote(value, sources)?;
     let Op::Money { source, .. } = op else {
@@ -75,6 +174,7 @@ fn measure(value: &Value, sources: &[Source], question: &str) -> Option<Point> {
     // A longer description may include a make or a measure which
     // isn't in the name. Keep the longest shared, whole-word name.
     let text = as_written(page, label)
+        .or_else(|| answer::milestone(page, label))
         .or_else(|| contains_value(page, label).then(|| label.to_owned()))
         .or_else(|| {
             let words = label.split_whitespace().collect::<Vec<_>>();
@@ -191,23 +291,47 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.listings(&v["products"], false).await?;
         }
         self.listings(&v["stays"], true).await?;
-        if !v["costs"].is_object()
-            && let Some(unit) = v["chart"]["unit"].as_str()
+        if v["budget"].is_object()
             && !self
                 .answer()
                 .blocks()
                 .iter()
-                .any(|b| matches!(b.part, Part::Chart { .. }))
+                .any(|b| matches!(b.part, Part::Table { .. }))
+            && let Some((mut doc, id)) = budget(
+                &v["budget"],
+                &self.state.sources,
+                self.answer().clone(),
+                &self.state.request.words,
+            )
+            && let Ok(outputs) = doc.refresh(&self.state.sources, &self.state.request.words)
+        {
+            self.show_answer(doc, outputs, id).await?;
+            if let Some(missing) = v["budget"]["missing"].as_str().filter(|s| safe(s, 512)) {
+                self.speak(missing).await?;
+            }
+        }
+        if !v["costs"].is_object()
+            && let Some(unit) = v["chart"]["unit"].as_str()
             && let Some(points) = v["chart"]["points"].as_array().and_then(|array| {
                 if !(2..=16).contains(&array.len()) {
                     return None;
                 }
-                array
+                // A guessed baseline must not suppress two measured readings.
+                let supported: Vec<_> = array
                     .iter()
-                    .map(|p| measure(p, &self.state.sources, &self.state.request.words))
-                    .collect::<Option<Vec<_>>>()
+                    .filter_map(|p| measure(p, &self.state.sources, &self.state.request.words))
+                    .collect();
+                (supported.len() >= 2).then_some(supported)
             })
         {
+            // The checked version can recover a milestone the draft missed.
+            let prior = self.answer().blocks().iter().find_map(|b| match &b.part {
+                Part::Chart { points, .. } => Some((b.id, points.len())),
+                _ => None,
+            });
+            if prior.is_some_and(|(_, n)| early || n > points.len()) {
+                return Ok(());
+            }
             self.part(
                 Part::Chart {
                     title: v["chart"]["title"]
@@ -218,7 +342,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     unit: speech::inline(unit, &self.state.sources),
                     points,
                 },
-                None,
+                prior.map(|(id, _)| id),
             )
             .await?;
         }

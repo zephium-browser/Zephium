@@ -14,7 +14,7 @@ use gpui::SharedString;
 use serde_json::Value;
 use zephium_canvas_model::Point;
 use zephium_host::cards::runs::{Block, Cell, Fate, Op, Output, Part};
-use zephium_shell::answer::{self, AnswerView, Findings, Hit, QuestionCard, Source};
+use zephium_shell::answer::{self, AnswerView, Hit, QuestionCard, Source};
 use zephium_shell::media;
 use zephium_shell::model::CardId;
 
@@ -24,13 +24,13 @@ pub struct Page {
     pub title: String,
     pub open: bool,
     pub picture: Option<PathBuf>,
-    search: usize,
+    line: String,
 }
 
 pub struct Run {
     pub asked: String,
     pub plan: Vec<SharedString>,
-    searches: Vec<Search>,
+    failed: Vec<(String, String)>,
     sources: Vec<Option<Page>>,
     blocks: Vec<Block>,
     written: HashMap<u16, i64>,
@@ -39,12 +39,6 @@ pub struct Run {
 }
 
 type Formula = Vec<Op>;
-
-struct Search {
-    words: String,
-    found: usize,
-    hits: Vec<(String, String)>,
-}
 
 fn words(dir: &Path, name: &str) -> anyhow::Result<Vec<String>> {
     let text = std::fs::read_to_string(dir.join(name))?;
@@ -69,24 +63,11 @@ impl Run {
     pub fn read(dir: &Path) -> anyhow::Result<Self> {
         let mut answer: Value = serde_json::from_slice(&std::fs::read(dir.join("answer.json"))?)?;
         let list: Vec<Value> = serde_json::from_slice(&std::fs::read(dir.join("sources.json"))?)?;
-        let names = words(dir, "searches.txt").unwrap_or_default();
-        let mut cards: Vec<String> = Vec::new();
-        let mut searches: Vec<Search> = Vec::new();
-        for source in &list {
-            let kind = source["kind"].as_object().and_then(|k| k.keys().next());
-            if kind.is_none_or(|k| k != "Search") || !source["page"].is_null() {
-                continue;
-            }
-            let card = source["card"].as_str().unwrap_or_default().to_owned();
-            let hits = hits(source["text"].as_str().unwrap_or_default());
-            let words = names.get(cards.len()).cloned();
-            searches.push(Search {
-                words: words.unwrap_or_else(|| "What was looked for".into()),
-                found: hits.len(),
-                hits,
-            });
-            cards.push(card);
-        }
+        let failed = match std::fs::read_to_string(dir.join("failed.txt")) {
+            Ok(text) => hits(&text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e.into()),
+        };
         let sources = list
             .iter()
             .enumerate()
@@ -94,18 +75,20 @@ impl Run {
                 let page = source["page"].as_array()?;
                 let url = page.first()?.as_str()?.to_owned();
                 let kind = source["kind"].as_object()?.keys().next()?;
-                let card = source["card"].as_str().unwrap_or_default();
                 let picture = dir.join(format!("page-{}.png", i + 1));
-                let found = |s: &Search| s.hits.iter().any(|h| h.1 == url);
                 Some(Page {
                     open: kind == "Page",
                     title: page.get(1)?.as_str()?.to_owned(),
                     picture: picture.exists().then_some(picture),
-                    search: cards
-                        .iter()
-                        .position(|c| c == card)
-                        .or_else(|| searches.iter().position(found))
-                        .unwrap_or(0),
+                    line: source["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .lines()
+                        .find(|l| l.len() > 36 && !l.contains("://"))
+                        .unwrap_or_default()
+                        .chars()
+                        .take(170)
+                        .collect(),
                     url,
                 })
             })
@@ -116,7 +99,7 @@ impl Run {
                 .into_iter()
                 .map(Into::into)
                 .collect(),
-            searches,
+            failed,
             sources,
             blocks: serde_json::from_value(answer["blocks"].take())?,
             written: serde_json::from_value(answer["written_for"].take())?,
@@ -148,50 +131,34 @@ impl Run {
         done: bool,
     ) -> QuestionCard {
         let pages: Vec<&Page> = self.sources.iter().flatten().collect();
-        let fate = |url: &str| match pages.iter().position(|p| p.url == url) {
-            Some(at) if at < read => Fate::Read,
-            Some(at) if at < read + 3 && !done => Fate::Reading,
-            _ => Fate::Found,
-        };
-        let searches = self.searches.iter().enumerate().map(|(i, search)| {
-            let own = pages.iter().filter(|p| p.search == i);
-            let mut all: Vec<(String, String)> =
-                own.map(|p| (p.title.clone(), p.url.clone())).collect();
-            for hit in &search.hits {
-                if all.iter().all(|h| h.1 != hit.1) {
-                    all.push(hit.clone());
-                }
-            }
-            all.sort_by_key(|h| match fate(&h.1) {
-                Fate::Read => 0,
-                Fate::Reading => 1,
-                _ => 2,
-            });
-            let read = all.iter().filter(|h| fate(&h.1) == Fate::Read).count();
-            let hits: Vec<Hit> = all
-                .iter()
-                .take(answer::FINDINGS_HITS)
-                .map(|(title, url)| Hit {
-                    url: url.clone(),
-                    key: url.clone(),
-                    title: title.clone().into(),
-                    site: media::site_name(url).unwrap_or_default().into(),
-                    icon: self.icon(url),
-                    picture: None,
-                    fate: fate(url),
-                })
-                .collect();
-            Findings {
-                card: CardId::from(i as u128 + 900),
-                query: search.words.clone().into(),
-                working: hits.iter().any(|h| h.fate == Fate::Reading),
-                found: search.found.max(all.len()),
-                read,
-                hits,
-            }
-        });
+        let mut hits: Vec<_> = pages
+            .iter()
+            .take(read)
+            .map(|p| Hit {
+                url: p.url.clone(),
+                open: None,
+                found: p.line.clone().into(),
+                title: p.title.clone().into(),
+                site: media::site_name(&p.url).unwrap_or_default().into(),
+                icon: self.icon(&p.url),
+                picture: None,
+                fate: Fate::Read,
+            })
+            .collect();
+        if read > 0 {
+            hits.extend(self.failed.iter().map(|(title, url)| Hit {
+                url: url.clone(),
+                open: None,
+                found: "".into(),
+                title: title.clone().into(),
+                site: media::site_name(url).unwrap_or_default().into(),
+                icon: None,
+                picture: None,
+                fate: Fate::Failed,
+            }));
+        }
         QuestionCard {
-            searches: searches.collect(),
+            hits,
             pages: cards
                 .iter()
                 .map(|(url, id)| (*id, Some(url.clone())))

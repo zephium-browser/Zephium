@@ -449,9 +449,14 @@ impl<H: Capture> Check<'_, H> {
         let folded = self.update(|s, _, cx| {
             let map = s.search.read(cx);
             let work = s.answer_layer.read(cx);
-            work.question
-                .as_ref()
-                .is_some_and(|q| q.searches.iter().all(|f| map.card() != Some(f.card)))
+            use zephium_host::cards::runs::Activity;
+            work.question.is_some()
+                && s.connected.agent.projected.as_ref().is_some_and(|row| {
+                    row.activity.iter().all(|step| match step {
+                        Activity::Search(id) => map.card() != Some(*id),
+                        _ => true,
+                    })
+                })
         })?;
         ensure!(record("run search folded", folded));
         let written = self.update(|s, _, cx| {

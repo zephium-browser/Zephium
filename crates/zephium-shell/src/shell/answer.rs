@@ -277,6 +277,8 @@ fn counted(below: bool, number: String, unit: &str) -> String {
     }
 }
 
+pub(in crate::shell) const HISTORY: usize = 16;
+
 /// What the person did with the answer, for the host.
 #[derive(Clone, Debug)]
 pub enum AnswerIntent {
@@ -309,26 +311,12 @@ pub enum AnswerIntent {
     Run(RunIntent),
 }
 
-/// Results a search keeps for drawing; the rest count as found.
-pub const FINDINGS_HITS: usize = 6;
-
-/// A search the run made.
-pub struct Findings {
-    pub card: CardId,
-    pub query: SharedString,
-    /// It is being made or read right now.
-    pub working: bool,
-    pub hits: Vec<Hit>,
-    /// How much was found, and how much of it was read.
-    pub found: usize,
-    pub read: usize,
-}
-
 pub use zephium_host::cards::runs::Fate;
 
 pub struct Hit {
     pub url: String,
-    pub key: String,
+    pub open: Option<AnswerIntent>,
+    pub found: SharedString,
     pub title: SharedString,
     pub site: SharedString,
     pub icon: Option<Arc<RenderImage>>,
@@ -339,7 +327,7 @@ pub struct Hit {
 
 /// What was asked, and the lines of work that came out of it.
 pub struct QuestionCard {
-    pub searches: Vec<Findings>,
+    pub hits: Vec<Hit>,
     /// Pages the run opened on the canvas, by their addresses.
     pub pages: Vec<(CardId, Option<String>)>,
     pub at: Point,

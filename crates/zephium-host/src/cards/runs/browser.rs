@@ -187,10 +187,12 @@ impl Host {
             }
             return reading(quote);
         }
-        if mode == ReadMode::Public
-            && self.runs.refuse_cookies(key, s.card, page).await? == pages::Banner::Stays
-        {
-            return Err(Error::Consent);
+        if mode == ReadMode::Public {
+            match self.runs.refuse_cookies(key, s.card, page).await? {
+                pages::Banner::Stays => return Err(Error::Consent),
+                pages::Banner::Shut => return Err(Error::Invalid),
+                pages::Banner::None | pages::Banner::Refused => {}
+            }
         }
         let armed = self.runs.untouched(page).await;
         let read = self.runs.observe(page).await?;
@@ -210,6 +212,9 @@ impl Host {
                 else {
                     return Err(Error::Missing);
                 };
+                if zephium_agentic::WallHeading::classify(&item.title).is_some() {
+                    return Err(Error::Invalid);
+                }
                 item.changed
             }
             ReadMode::Workspace => s.changed,

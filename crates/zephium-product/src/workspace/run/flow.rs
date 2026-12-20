@@ -258,7 +258,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Some(since + patience(self.pages(), searching))
     }
 
-    async fn give_up_waiting(&mut self) -> Result<()> {
+    pub(super) async fn give_up_waiting(&mut self) -> Result<()> {
         self.trace(|| format!("late, {} left behind", self.work.jobs.len()));
         self.work.clear();
         for (search, url) in std::mem::take(&mut self.state.fetches) {
@@ -382,26 +382,60 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             words = Some(url);
         }
         let host = self.host.clone();
+        let product = self.product.clone();
         Ok(Box::pin(async move {
             if let Some(url) = words {
                 // A background snippet cannot vouch for a challenge in the live page.
-                let (shown, result) = tokio::join!(
-                    host.present(key, s.card),
-                    tokio::time::timeout(
+                // Presentation may be waiting for another page's turn.
+                // Only a background source needs it. A live read takes
+                // its own turn and checks the actual document and walls.
+                let background = async {
+                    let result = tokio::time::timeout(
                         Duration::from_secs(10),
-                        host.read_result(key, from, url.clone())
+                        host.read_result(key, from, url.clone()),
                     )
-                );
-                if shown == Shown::Blank {
-                    return Landed::Card(s, Box::new(item), mode, Err(Error::Invalid));
-                }
-                if let Ok(Ok(found)) = result {
+                    .await;
+                    let Ok(Ok(found)) = result else {
+                        return Err(Error::Unavailable);
+                    };
                     if found.blocked() {
-                        return Landed::Card(s, Box::new(item), mode, Err(Error::Invalid));
+                        return Err(Error::Invalid);
                     }
-                    if found.passages.iter().map(|p| p.text.len()).sum::<usize>() >= PAGE_LEAST {
-                        return Landed::Page(s, Box::new(item), url, found, shown);
+                    if found.passages.iter().map(|p| p.text.len()).sum::<usize>() < PAGE_LEAST {
+                        return Err(Error::Unavailable);
                     }
+                    Ok(found)
+                };
+                let visible = async {
+                    let shown = host.present(key, s.card).await;
+                    if shown == Shown::Blank {
+                        Err(Error::Invalid)
+                    } else {
+                        Ok(shown)
+                    }
+                };
+                match tokio::try_join!(background, visible) {
+                    Ok((found, shown)) => {
+                        return Landed::Page(s, Box::new(item), url, found, shown)
+                    }
+                    Err(Error::Invalid) => {
+                        return Landed::Card(s, Box::new(item), mode, Err(Error::Invalid))
+                    }
+                    Err(_) => {}
+                }
+                // Presenting the page can change its title or placement.
+                // Refresh only this run's own unchanged navigation before
+                // the live reader checks its revision and document epoch.
+                let current = card(&product, key.scope(), s.card).await;
+                let same = if let CardKind::Page(id) = item.kind {
+                    matches!(product.read(key.scope(),Query::Page(id)).await,
+                        Ok(View::Page {url: now,..}) if now == url)
+                } else {
+                    false
+                };
+                match current {
+                    Ok(now) if same && now.kind == item.kind => s.changed = now.changed,
+                    _ => return Landed::Card(s, Box::new(item), mode, Err(Error::Stale)),
                 }
             }
             let read = tokio::time::timeout(
@@ -457,7 +491,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             8
                         }
                     } else {
-                        3
+                        5
                     };
                     self.choose(s.card, count).await?;
                 }

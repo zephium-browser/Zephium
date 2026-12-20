@@ -210,7 +210,11 @@ impl Shell {
                     Some(Point::new(b.x as f32, b.y as f32))
                 })
                 .unwrap_or_else(|| self.free_spot());
-            let at = self.answer_place(v.card, at, cx);
+            let at = if question.is_some() {
+                at
+            } else {
+                self.answer_place(v.card, at, cx)
+            };
             (v, at)
         });
         self.answer_layer.update(cx, |l, cx| {

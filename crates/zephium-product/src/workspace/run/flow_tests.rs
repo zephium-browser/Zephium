@@ -1134,6 +1134,96 @@ async fn the_mobile_comparison_survives_a_lost_second_reading() {
         matches!(&blocks[2].part,Part::Plan{title,items,..} if title=="Sources" && items.iter().map(|i|i.source).collect::<Vec<_>>()==[1,2,0])
     );
     let saved = serde_json::to_string(&restored.answer).unwrap();
+    assert!(saved.contains("example.com") && !saved.contains(":444"));
     assert!(!saved.contains("https:") && !saved.contains("**") && !saved.contains('|'));
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_budget_adds_the_whole_group_once_and_rejects_mixed_currency() {
+    let (_dir, service, mut run, _, _) = run(vec![]).await;
+    run.state.request.words = "Budget for two".into();
+    run.state.sources = vec![page(
+        "A return ticket is €179. Room for two €280. Extra bed $18.",
+    )];
+    let mut v = json!({"budget":{"currency":"EUR","total":"Subtotal","missing":"Local transport is excluded.","rows":[
+        {"label":"Return tickets","amount":"€179","count":2,"source":1},
+        {"label":"Room for two","amount":"€280","count":1,"source":1},
+        {"label":"Food","amount":"€29","count":1,"source":0}]}});
+    run.observations(&v, true).await.unwrap();
+    let totals = run.outputs().unwrap();
+    assert!(
+        matches!(totals.get(&1), Some(Output::Table(rows,_)) if rows[3][1]=="€667"),
+        "{:?}",
+        take_why()
+    );
+    assert!(run
+        .state
+        .written()
+        .unwrap()
+        .contains("Local transport is excluded."));
+    v["budget"]["rows"][1]["amount"] = json!("$18");
+    assert!(presentation::budget(
+        &v["budget"],
+        &run.state.sources,
+        Answer::default(),
+        "Budget for two"
+    )
+    .is_none());
+    service.product.close().await.unwrap();
+}
+
+#[test]
+fn regional_milestones_match_the_exact_distance_and_unit() {
+    let sources = [page(
+        "Retained 93% at 100,000km and 91% at 160,000 kilometres.",
+    )];
+    let mut chart: Part = serde_json::from_value(json!({"kind":"chart","unit":"%","points":[
+        {"label":{"source":1,"text":"100.000 km"},"value":"s1('93')"},
+        {"label":{"source":1,"text":"160.000 km"},"value":"s1('91')"}
+    ]}))
+    .unwrap();
+    answer::chart_labels(&mut chart, &sources, "");
+    answer::prune(&mut chart, &sources, "").unwrap();
+    let mut a = Answer::default();
+    a.put(Block { id: 1, part: chart }).unwrap();
+    assert!(matches!(&a.render(&sources,"").unwrap()[&1],Output::Chart(v) if v==&[93,91]));
+    assert!(answer::milestone(&sources[0].text, "100.000 miles").is_none());
+    assert!(answer::milestone(&sources[0].text, "110.000 km").is_none());
+}
+
+#[test]
+fn local_chart_accepts_values_written_with_the_axis_unit() {
+    let Tool::Publish {mut block} = model::parse(WorkModelToolCall{
+        id:"1".into(), name:"show_chart".into(), arguments:json!({"unit":"MB","points":[
+            {"label":"Idle","value":"214 MB"},{"label":"Moving","value":306},{"label":"Resting","value":"228 MB"}
+        ]})
+    }).unwrap() else { panic!() };
+    let request = "Idle 214 MB, Moving 306 MB, Resting 228 MB";
+    answer::chart_labels(&mut block.part, &[], request);
+    answer::prune(&mut block.part, &[], request).unwrap();
+    let mut a = Answer::default();
+    a.put(block).unwrap();
+    assert!(matches!(&a.render(&[],request).unwrap()[&1],Output::Chart(v) if v==&[214,306,228]));
+}
+
+#[tokio::test]
+async fn a_missing_baseline_leaves_both_measured_readings_in_the_review() {
+    let (_dir, service, mut run, _, _) = run(vec![]).await;
+    run.state.request.words = "Zeige den Verlauf".into();
+    run.state.sources = vec![page(
+        "Retained 93% at 100,000km and 91% at 160,000 kilometres.",
+    )];
+    let review = json!({"chart":{"title":"Kapazität","unit":"%","points":[
+        {"label":"Testbeginn","amount":"100%","source":1},
+        {"label":"100.000 km","amount":"93 %","source":1},
+        {"label":"160.000 km","amount":"91 %","source":1}
+    ]}});
+    run.observations(&review, false).await.unwrap();
+    assert!(
+        matches!(run.outputs().unwrap().get(&1), Some(Output::Chart(v)) if v==&[93,91]),
+        "{:?}",
+        take_why()
+    );
     service.product.close().await.unwrap();
 }

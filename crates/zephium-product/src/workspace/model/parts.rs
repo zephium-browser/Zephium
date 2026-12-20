@@ -26,7 +26,7 @@ pub(super) fn tools() -> Vec<WorkModelTool> {
             strict: false,
         });
     };
-    add("calculation","Calculate from this question or an earlier answer. Include the output unit and a short label when known. Use the original figures in an expression such as (80 + 80 * 15%) / 4.",json!({"label":string,"formula":formula,"unit":string}),"formula");
+    add("calculation","Calculate from this question or an earlier answer. A price for a group is a total. Use group size as a multiplier only for an explicitly per-unit price. Include the output unit and a short label when known. Use the original figures in an expression such as (80 + 80 * 15%) / 4.",json!({"label":string,"formula":formula,"unit":string}),"formula");
     add(
         "time",
         "Convert local YYYY-MM-DDTHH:MM between IANA time zones. For a follow-up use ONE call with the original at and shift_minutes. Show only the new instant.",
@@ -85,7 +85,7 @@ pub(super) fn tools() -> Vec<WorkModelTool> {
     );
     add(
         "chart",
-        "Chart two or more values. Use exact labels, raw numbers from the person or formulas quoting pages.",
+        "Chart two or more values. Put the unit only on the axis. Give each point a label {text, source} and value. For local inputs use source 0 and bare numbers. For page inputs use formulas quoting pages.",
         json!({"title":string,"unit":string,"points":array(&point)}),
         "unit points",
     );

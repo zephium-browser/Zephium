@@ -1671,9 +1671,12 @@ impl Replay {
             }
         };
         let done = parts == usize::MAX;
+        let previous = std::env::var_os("SHOTS_PREVIOUS")
+            .map(|dir| runs::Run::read(Path::new(&dir)))
+            .transpose()?;
         let mut question = run.question(self.from, read, &self.cards, done);
         if moment == Moment::Offline {
-            question.searches.clear();
+            question.hits.clear();
             question.plan.clear();
         }
         let unset = std::collections::HashMap::new();
@@ -1702,6 +1705,12 @@ impl Replay {
                 layer.update(cx, |l, cx| {
                     l.set_reader(searches::reader());
                     l.hold_still(0.7);
+                    if let Some(prior) = &previous {
+                        let mut view = prior.view(usize::MAX, &Default::default(), &self.cards);
+                        view.card = 3.into();
+                        l.set_answer(Some((view, self.from)), cx);
+                        l.extend_answer(cx);
+                    }
                     l.set_choices(run.written(), Default::default());
                     if parts > 0 {
                         let at = runs::Run::answer_place(self.from);
@@ -1738,6 +1747,7 @@ impl Replay {
                         s.face_answer(cx);
                         return;
                     }
+                    Moment::Working => (Rect::new(self.from.x, self.from.y, 780., 760.), 0.65),
                     Moment::Whole => {
                         s.show_everything(cx);
                         return;

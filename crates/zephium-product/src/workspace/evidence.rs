@@ -164,6 +164,31 @@ pub(super) fn cut(passages: &[Passage], terms: &Terms, room: usize) -> String {
     )
 }
 
+pub(super) fn finding(text: &str, question: &str) -> String {
+    let terms = Terms::new(std::iter::once(question));
+    let best = text
+        .lines()
+        .flat_map(|line| line.split_inclusive(". "))
+        .map(str::trim)
+        .filter(|l| !l.contains("://") && l.len() >= 8)
+        .max_by_key(|l| {
+            (
+                terms.within(l).len(),
+                l.contains(|c: char| c.is_ascii_digit()),
+                l.len().min(120),
+            )
+        });
+    let line = best.unwrap_or_default();
+    if line.len() <= 240 {
+        return line.to_owned();
+    }
+    let head = &line[..line.floor_char_boundary(237)];
+    format!(
+        "{}…",
+        head.rsplit_once(char::is_whitespace).map_or(head, |v| v.0)
+    )
+}
+
 fn joined<'a>(lines: impl Iterator<Item = &'a str>) -> String {
     let mut out = String::new();
     for line in lines {

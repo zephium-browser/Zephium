@@ -107,7 +107,19 @@ impl AnswerLayer {
         };
         let sum = |name: &str| {
             let name = name.trim().to_lowercase();
-            name.starts_with("total") || name.starts_with("left") || name.ends_with("total")
+            name.starts_with("left")
+                || name.ends_with("total")
+                || [
+                    "total",
+                    "gesamt",
+                    "razem",
+                    "suma",
+                    "łącznie",
+                    "subtotal",
+                    "sous-total",
+                ]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
         };
         // A pick that stayed while the words moved on is no pick any more.
         let was = self.first.as_ref().and_then(|f| f.picks.get(&id));

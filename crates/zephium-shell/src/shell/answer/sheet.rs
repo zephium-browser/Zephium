@@ -244,9 +244,21 @@ impl AnswerLayer {
             s.0 < FAR
         };
         self.far.turn(off && drawn, reduce);
-        let width = self.width(sight.wide());
+        let mut width = self.width(sight.wide());
+        for layer in &self.history {
+            if let Some((view, _)) = &layer.read(cx).doc {
+                width = width.max(wide(view).min((sight.wide() - AIR).max(FACT)));
+            }
+        }
+        let mut previous = Vec::new();
+        for (i, layer) in self.history.iter().enumerate() {
+            if let Some((doc, _)) = layer.read(cx).doc.clone() {
+                let page = layer.update(cx, |l, cx| l.answered(&doc, width, None, sight, None, cx));
+                previous.push(div().id(("earlier-turn", i)).child(page));
+            }
+        }
         let sheet = match &doc {
-            Some(doc) => self.answered(doc, width, drawn.then_some(paper), sight, window, cx),
+            Some(doc) => self.answered(doc, width, drawn.then_some(paper), sight, Some(window), cx),
             None => match self.question.take() {
                 Some(q) => {
                     let sheet = self.asked(&q, width, drawn.then_some(paper), sight, cx);
@@ -290,6 +302,7 @@ impl AnswerLayer {
                 .left(px(at.origin.x))
                 .top(px(at.origin.y))
                 .w(s.at(width))
+                .children(previous)
                 .child(sheet)
                 .child(probe)
                 .into_any_element(),
@@ -352,7 +365,7 @@ impl AnswerLayer {
         sight: &Sight,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let asked = first_line(&q.words);
+        let asked: SharedString = zephium_host::cards::runs::regional(&first_line(&q.words)).into();
         let state = self.state(q, sight).map(IntoElement::into_any_element);
         let mut under: Vec<AnyElement> = state.into_iter().collect();
         under.extend(self.work(q, None, width - PAD * 2., sight, cx));
@@ -387,7 +400,7 @@ impl AnswerLayer {
         width: f32,
         drawn: Option<Rect>,
         sight: &Sight,
-        window: &mut Window,
+        window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let room = width - PAD * 2.;
@@ -396,7 +409,7 @@ impl AnswerLayer {
         // A worked out fact is the answer, and words about it follow.
         let leads = !doc.blocks.first().is_some_and(pairs);
         let mut told = Told {
-            asked: first_line(&doc.asked),
+            asked: zephium_host::cards::runs::regional(&first_line(&doc.asked)).into(),
             ..Told::default()
         };
         let mut under: Vec<AnyElement> = Vec::new();
@@ -423,11 +436,24 @@ impl AnswerLayer {
                     label,
                     input,
                     value,
-                } => under.push(self.control(b.id, label, input, *value, sight, cx)),
+                } => {
+                    if window.is_some() {
+                        under.push(self.control(b.id, label, input, *value, sight, cx));
+                    } else {
+                        let (name, currency) = super::parts::named(label);
+                        let line = format!("{} · {}", name, input.reads(*value, currency));
+                        under.push(
+                            words(line, text::body(), 2, sight.look.ink.secondary, sight.scale)
+                                .into_any_element(),
+                        );
+                    }
+                }
                 _ => {}
             }
         }
-        under.extend(self.rewrite(doc, sight, cx));
+        if window.is_some() {
+            under.extend(self.rewrite(doc, sight, cx));
+        }
         let shown = doc.blocks.iter().find_map(|b| match &b.part {
             Part::Pair(pair) => Some(pair),
             _ => None,
@@ -473,7 +499,7 @@ impl AnswerLayer {
             size: (width, r.size.y),
             part: self.far.part(),
         });
-        let foot = self.foot(doc, room, sight, window, cx);
+        let foot = window.map(|w| self.foot(doc, room, sight, w, cx));
         Lead {
             told,
             picture,
@@ -481,7 +507,7 @@ impl AnswerLayer {
             past: self.outdated(doc),
             measure: (!moved).then(|| self.high.clone()),
             under,
-            foot: Some(foot),
+            foot,
             far,
             scale: sight.scale,
         }
@@ -624,11 +650,7 @@ impl AnswerLayer {
         // Nothing is to be done with it while more of it comes.
         let comes = doc.next.is_some() || state.is_some();
         // A fact worked out here has no way to show.
-        let way = doc.pages() > 0
-            || self
-                .question
-                .as_ref()
-                .is_some_and(|q| !q.searches.is_empty());
+        let way = doc.pages() > 0 || self.question.as_ref().is_some_and(|q| !q.hits.is_empty());
         div()
             .flex()
             .flex_col()

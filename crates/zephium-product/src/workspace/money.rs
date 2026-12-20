@@ -122,18 +122,28 @@ fn number(run: &str, rest: &str) -> Option<String> {
 /// Money as one answer writes it. `kept` leaves "from €60 to €140" a
 /// sentence; without it every range is drawn together, to compare words.
 pub(super) fn tidy(text: &str, kept: bool) -> String {
-    format_text(text, kept, "en")
+    format_text(text, kept, "en", false)
 }
 
 #[cfg(test)]
 fn local(text: &str, language: &str) -> String {
-    format_text(text, true, language)
+    format_text(text, true, language, true)
 }
 
 /// Only the presentation changes. The evidence and the calculator still
 /// use the original number and currency.
 pub(super) fn display(sign: &str, digits: &str, language: &str) -> String {
-    let code = language.split(['-', '_']).next().unwrap_or("");
+    let mut parts = language.split(['-', '_']);
+    let base = parts.next().unwrap_or("");
+    let code = match parts.next() {
+        Some("DE" | "AT") => "de",
+        Some("PL") => "pl",
+        Some("FR") => "fr",
+        Some("IT" | "ES" | "DK") => "it",
+        Some("NL") => "nl",
+        Some("US" | "GB" | "AU" | "IE") => "en",
+        _ => base,
+    };
     let group = match code {
         "de" | "es" | "it" | "id" | "ro" | "sr" | "vi" | "sl" | "ca" | "el" | "da" | "hr"
         | "nl" | "tr" => '.',
@@ -162,7 +172,65 @@ pub(super) fn display(sign: &str, digits: &str, language: &str) -> String {
     }
 }
 
-fn format_text(text: &str, kept: bool, language: &str) -> String {
+/// Regional typography is applied only to the copy drawn in the window.
+pub fn regional(text: &str) -> String {
+    static REGION: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| sys_locale::get_locale().unwrap_or_else(|| "en".into()));
+    format_text(text, true, &REGION, true)
+}
+
+fn figure(here: &str, region: &str) -> Option<(String, usize)> {
+    if !here.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    if let Some(raw) = here.get(..10)
+        && !here[10..].starts_with(char::is_alphanumeric)
+        && let Ok(date) = raw.parse::<jiff::civil::Date>()
+    {
+        let (y, m, d) = (date.year(), date.month(), date.day());
+        let shown = match region.split(['-', '_']).nth(1).unwrap_or(region) {
+            "US" => format!("{m:02}/{d:02}/{y}"),
+            "DE" | "PL" | "AT" | "CH" | "de" | "pl" => format!("{d:02}.{m:02}.{y}"),
+            "GB" | "IE" | "FR" | "ES" | "IT" | "AU" | "fr" | "es" | "it" => {
+                format!("{d:02}/{m:02}/{y}")
+            }
+            _ => raw.into(),
+        };
+        return Some((shown, 10));
+    }
+    let raw = digits(here)?;
+    let tail = &here[raw.len()..];
+    let unit = tail
+        .trim_start()
+        .split(|c: char| !(c.is_alphabetic() || matches!(c, '%' | '°')))
+        .next()?;
+    let measured =
+        MEASURES.contains(&unit.to_lowercase().as_str()) || matches!(unit, "MB" | "ms" | "MP");
+    if (tail.starts_with(char::is_alphabetic) && !measured)
+        || raw.starts_with('0') && raw.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    if raw.matches(['.', ',']).count() > 1 {
+        let groups = raw.split(['.', ',']).skip(1);
+        if !groups.clone().all(|n| n.len() == 3) && !(raw.contains('.') && raw.contains(',')) {
+            return None;
+        }
+    }
+    if !raw.contains(['.', ',']) && (raw.len() < 4 || raw.len() == 4 && !measured) {
+        return None;
+    }
+    let n = formula::amount(raw)?;
+    let number = formula::exact(n)?;
+    let number = if number.contains('.') {
+        number.trim_end_matches('0')
+    } else {
+        &number
+    };
+    Some((display("", number, region), raw.len()))
+}
+
+fn format_text(text: &str, kept: bool, language: &str, regional: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     while let Some(c) = text[at..].chars().next() {
@@ -175,7 +243,15 @@ fn format_text(text: &str, kept: bool, language: &str) -> String {
             && !(last.is_some_and(char::is_whitespace)
                 && c.is_ascii_digit()
                 && beyond.is_some_and(|c| c.is_ascii_digit()));
-        if starts && let Some((words, len)) = written(here, &text[..at], kept, language) {
+        if starts
+            && let Some((words, len)) = written(here, &text[..at], kept, language).or_else(|| {
+                if regional {
+                    figure(here, language)
+                } else {
+                    None
+                }
+            })
+        {
             out.push_str(&words);
             at += len;
         } else {
@@ -333,6 +409,21 @@ pub(super) fn measured(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{local, measured, tidy};
+
+    #[test]
+    fn regional_figures_preserve_model_identifiers_and_dates() {
+        let t =
+            "€179, 7.25 euros, 60 to 140 € · 2027-03-16 · 100,000 km · 18.5 kWh · ID.3 · v1.2.3";
+        assert_eq!(
+            local(t, "de-DE"),
+            "179 €, 7,25 €, 60–140 € · 16.03.2027 · 100.000 km · 18,5 kWh · ID.3 · v1.2.3"
+        );
+        assert_eq!(
+            local("€179 and 100,000 km", "en-PL"),
+            "179 € and 100 000 km"
+        );
+        assert_eq!(local("2027-03-16, 7,25 €", "en-US"), "03/16/2027, €7.25");
+    }
 
     #[test]
     fn a_measure_reads_as_an_english_answer_writes_it() {

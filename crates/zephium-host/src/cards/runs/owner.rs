@@ -69,6 +69,7 @@ pub struct RunView {
     pub plan: Vec<String>,
     pub activity: Vec<Activity>,
     pub pages: Vec<String>,
+    pub findings: IndexMap<String, (CardId, String, String)>,
     read: HashSet<String>,
     pub results: HashMap<CardId, Vec<(String, Fate)>>,
     /// The step of the plan each search serves, counted from 0.
@@ -91,9 +92,20 @@ pub struct RunsView {
     pub entries: IndexMap<ResourceId, Arc<RunView>>,
     /// Runs anywhere in this profile that wait for a page to be shown, with it.
     pub waiting: Vec<(Key, CardId)>,
+    /// Keys only. Contents are available only in the owning workspace.
+    pub active: Vec<Key>,
 }
 impl RunsView {
     pub(crate) fn scoped(&self, scope: Scope) -> Self {
+        // Updating a run moves it to the back of the cache, never under
+        // a different Stop button while the person is choosing.
+        let mut active: Vec<_> = self
+            .entries
+            .values()
+            .filter(|r| r.live && r.key.profile == scope.profile)
+            .map(|r| r.key)
+            .collect();
+        active.sort_by_key(|k| k.run);
         Self {
             workflow: self.workflow.as_ref().filter(|v| v.scope == scope).cloned(),
             revision: self.revision,
@@ -103,6 +115,7 @@ impl RunsView {
                 .filter(|(_, r)| r.key.scope() == scope)
                 .map(|(&id, r)| (id, r.clone()))
                 .collect(),
+            active,
             waiting: self
                 .entries
                 .values()
@@ -303,7 +316,7 @@ impl Book {
                 .borrow()
                 .entries
                 .values()
-                .any(|r| r.live && r.key.scope() == scope)
+                .any(|r| r.live && Some(r.key) == ask.key())
         {
             return Err(Refusal::Busy);
         }
@@ -475,6 +488,16 @@ impl RunView {
             + self.words.capacity()
             + self.status.capacity()
             + self.streaming.len()
+            + self
+                .findings
+                .iter()
+                .map(|(u, (_, t, l))| {
+                    u.capacity()
+                        + t.capacity()
+                        + l.capacity()
+                        + size_of::<(CardId, String, String, String)>()
+                })
+                .sum::<usize>()
             + size_of_val(self.activity.as_slice())
             + self
                 .pages
@@ -551,6 +574,7 @@ impl RunView {
             plan: vec![],
             activity: vec![],
             pages: vec![],
+            findings: IndexMap::new(),
             read: HashSet::new(),
             results: HashMap::new(),
             serves: HashMap::new(),
@@ -646,6 +670,9 @@ impl RunView {
                 if self.reading == Some(id) {
                     self.status = format!("Found {n} results")
                 }
+            }
+            Update::Agent(Event::Finding(card, url, title, words)) => {
+                self.findings.insert(url, (card, title, words));
             }
             Update::Agent(Event::Text(text)) => {
                 self.streaming = text.into();

@@ -394,8 +394,7 @@ impl Shell {
     }
 
     fn can_start(&self) -> bool {
-        !self.connected.agent.live
-            && self.connected.agent.start.is_none()
+        self.connected.agent.start.is_none()
             && !self.connected.workflow.busy()
             && self.runs().is_some()
     }
@@ -607,7 +606,7 @@ impl Shell {
         }
         let review = t.run && t.review;
         if t.context.owner == p::Owner::Agent {
-            if self.connected.agent.live || self.connected.agent.start.is_some() {
+            if self.connected.agent.start.is_some() {
                 return self.notice("Finish the current run first", cx);
             }
             if self.connected.workflow.busy() {

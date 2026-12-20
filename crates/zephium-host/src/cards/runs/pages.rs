@@ -72,7 +72,9 @@ impl Held {
                 self.0.send_replace(None);
             }
             // Part of reading and of making up its mind.
-            Event::Step(Read(..) | Model(_) | Asked(..)) | Event::Result(..) => {}
+            Event::Step(Read(..) | Model(_) | Asked(..))
+            | Event::Result(..)
+            | Event::Finding(..) => {}
             // It went on without acting on the page.
             _ => self.let_go(),
         }

@@ -1482,6 +1482,9 @@ impl Shell {
                         std::sync::Arc::new(media::render(icon)),
                         cx,
                     );
+                    if self.connected.agent.key.is_some() {
+                        self.restore_agent(window, cx);
+                    }
                 }
             }
         }

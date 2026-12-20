@@ -27,12 +27,32 @@ impl Checkpoints for Fixture {
 }
 
 impl Host for Fixture {
-    async fn read(&self, _: Key, mode: ReadMode, selection: Selection) -> Result<Reading> {
+    // A previous page is still held for a possible action.
+    fn present(&self, _: Key, _: CardId) -> impl Future<Output = Shown> + Send + 'static {
+        let held = tokio::time::sleep(Duration::from_secs(5));
+        async move {
+            held.await;
+            Shown::Clear
+        }
+    }
+    async fn read(&self, key: Key, mode: ReadMode, selection: Selection) -> Result<Reading> {
         if mode == ReadMode::Public {
+            if card(&self.product, key.scope(), selection.card)
+                .await?
+                .changed
+                != selection.changed
+            {
+                return Err(Error::Stale);
+            }
             return Ok(Reading {
                 detail: None,
                 text: "Public notes".into(),
-                actions: vec![],
+                actions: vec![Action {
+                    token: ResourceId::generate(),
+                    effect: Effect::Irreversible,
+                    target: "https://example.org".into(),
+                    preview: "Compare body".into(),
+                }],
             });
         }
         if let Some(text) = selection.quote {
@@ -59,6 +79,10 @@ impl Host for Fixture {
             return Ok("Stock 50 units".into());
         }
         self.sent.fetch_add(1, Ordering::SeqCst);
+        if matches!(job, Job::Use {action, approved:true,..} if action.effect==Effect::Irreversible)
+        {
+            return Ok("Compared".into());
+        }
         Err(Error::Unknown)
     }
 }
@@ -695,11 +719,38 @@ async fn a_page_the_run_opened_reads_after_it_moves_but_a_chosen_card_does_not()
     .unwrap();
     let opened = run.state.queue[0].clone();
     moved(opened.card).await;
-    run.read(opened.clone()).await.unwrap();
+    let pending = run.begin(opened.clone()).await.unwrap();
+    // The title or bounds change while the background read is pending.
+    moved(opened.card).await;
+    let landed = tokio::time::timeout(Duration::from_secs(2), pending)
+        .await
+        .unwrap();
+    run.land(landed).await.unwrap();
     let now = card(&product, scope, opened.card).await.unwrap().changed;
     assert!(now > opened.changed);
     assert_eq!(run.state.sources.len(), 1);
     assert_eq!(run.state.sources[0].changed, now);
+    for allow in [false, true] {
+        if allow {
+            run.execute(Tool::WebFetch {
+                url: "https://example.org/another".into(),
+                parent: None,
+            })
+            .await
+            .unwrap();
+            run.read(run.state.queue[0].clone()).await.unwrap();
+        }
+        let source = run.state.sources.len() as u16;
+        run.execute(Tool::Use { source, index: 0 }).await.unwrap();
+        let id = run.pending.as_ref().unwrap().0;
+        assert!(run
+            .events
+            .iter()
+            .any(|e| matches!(e,Event::Permission(q) if q.id==id && q.preview=="Compare body")));
+        assert_eq!(run.host.sent.load(Ordering::SeqCst), 0);
+        run.command(Command::Decide(id, allow)).await.unwrap();
+    }
+    assert_eq!(run.host.sent.load(Ordering::SeqCst), 1);
     product.close().await.unwrap();
 }
 

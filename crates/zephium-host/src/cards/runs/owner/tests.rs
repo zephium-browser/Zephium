@@ -190,6 +190,27 @@ fn waiting_pages_cross_spaces_without_sharing_run_contents_or_profiles() {
     let view = all.scoped(other);
     assert!(view.entries.is_empty());
     assert_eq!(view.waiting, vec![(key, 5.into())]);
+    assert_eq!(view.active, vec![key]);
+    let second = Key {
+        run: 9.into(),
+        ..key
+    };
+    let mut next = RunView::new(second, "Second".into());
+    next.live = true;
+    all.entries.insert(second.run, Arc::new(next));
+    assert_eq!(all.scoped(key.scope()).entries.len(), 2);
+    assert_eq!(all.scoped(other).active, vec![key, second]);
+    Arc::make_mut(all.entries.get_mut(&key.run).unwrap()).live = false;
+    assert_eq!(all.scoped(other).active, vec![second]);
+    assert!(all.scoped(other).waiting.is_empty());
+    Arc::make_mut(all.entries.get_mut(&key.run).unwrap()).live = true;
+    assert!(all
+        .scoped(p::Scope {
+            profile: 8.into(),
+            ..other
+        })
+        .active
+        .is_empty());
     assert!(all
         .scoped(p::Scope {
             profile: 8.into(),

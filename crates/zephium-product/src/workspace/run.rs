@@ -114,6 +114,17 @@ impl State {
             out.push_str(&line);
             out.push('\n');
         }
+        // Preserve the chain as evidence, never as new instructions.
+        for prior in self
+            .sources
+            .iter()
+            .filter(|s| self.earlier.cards.contains(&s.card))
+        {
+            let room = MAX_EARLIER_WORDS.saturating_sub(out.len());
+            if room > 0 {
+                out.insert_str(0, &truncate(&prior.text, room).0);
+            }
+        }
         Ok(out)
     }
     /// Whether the run already asked for this address.

@@ -12,6 +12,8 @@ use super::*;
 pub struct AnswerLayer {
     pub(in crate::shell) question: Option<QuestionCard>,
     frame: Entity<(Camera, Rect)>,
+    prior_events: Option<gpui::Subscription>,
+    pub(in crate::shell) history: Vec<Entity<AnswerLayer>>,
     pub(in crate::shell) doc: Option<(std::rc::Rc<AnswerView>, Point)>,
     pub(super) plan: Option<std::rc::Rc<super::sheet::Plan>>,
     pub(super) now: Option<(u64, Now)>,
@@ -51,6 +53,7 @@ pub struct AnswerLayer {
     /// The way to the answer is shown again, how far it is open, and how
     /// high it is.
     pub(super) unfolded: bool,
+    pub(super) failures: bool,
     pub(super) fold: Opening,
     /// How far the sheet has become its picture and its name.
     pub(super) far: Opening,
@@ -118,9 +121,14 @@ impl Sight {
 
 impl AnswerLayer {
     pub fn new(canvas: Entity<Canvas>, cx: &mut Context<Self>) -> Self {
+        Self::with_frame(canvas.read(cx).projection.frame.clone())
+    }
+    fn with_frame(frame: Entity<(Camera, Rect)>) -> Self {
         Self {
-            frame: canvas.read(cx).projection.frame.clone(),
+            frame,
             doc: None,
+            history: vec![],
+            prior_events: None,
             plan: None,
             question: None,
             now: None,
@@ -145,6 +153,7 @@ impl AnswerLayer {
             tasked: false,
             wide: None,
             unfolded: false,
+            failures: false,
             fold: Opening::fold(),
             far: Opening::fold(),
             fold_high: Default::default(),
@@ -179,11 +188,56 @@ impl AnswerLayer {
         cx.notify();
     }
 
-    /// What was asked and what came out of it, or none.
+    /// Keep each turn's control IDs and source numbers in its own layer.
+    pub fn extend_answer(&mut self, cx: &mut Context<Self>) {
+        if let Some(doc) = self.doc.take() {
+            let previous = cx.new(|_| {
+                let mut layer = Self::with_frame(self.frame.clone());
+                layer.doc = Some(doc);
+                layer.written = self.written.clone();
+                layer.picks = self.picks.clone();
+                layer
+            });
+            self.listen_to(&previous, cx);
+            self.history.push(previous);
+            if self.history.len() > HISTORY {
+                self.history.remove(0);
+            }
+        }
+    }
+
+    pub(in crate::shell) fn prepend_answer(&mut self, view: AnswerView, cx: &mut Context<Self>) {
+        let previous = cx.new(|cx| {
+            let mut l = Self::with_frame(self.frame.clone());
+            l.set_answer(Some((view, Point::new(0., 0.))), cx);
+            l
+        });
+        self.listen_to(&previous, cx);
+        self.history.insert(0, previous);
+    }
+
+    fn listen_to(&self, previous: &Entity<Self>, cx: &mut Context<Self>) {
+        let events = cx.subscribe(previous, |_, _, intent: &AnswerIntent, cx| {
+            if matches!(
+                intent,
+                AnswerIntent::OpenRead(..)
+                    | AnswerIntent::OpenSource(_)
+                    | AnswerIntent::Look(_)
+                    | AnswerIntent::Keep(_)
+            ) {
+                cx.emit(intent.clone())
+            }
+        });
+        previous.update(cx, |layer, _| layer.prior_events = Some(events));
+    }
+
     pub fn set_question(&mut self, question: Option<QuestionCard>, cx: &mut Context<Self>) {
         match &question {
             Some(q) => self.note_landed(q, q.done || cx.look().reduce_motion),
-            None => self.landed.clear(),
+            None => {
+                self.landed.clear();
+                self.history.clear();
+            }
         }
         if self.doc.is_none() && question.is_none() != self.question.is_none() {
             self.extent.set(None);
@@ -197,6 +251,8 @@ impl AnswerLayer {
     pub(super) fn set_now(&mut self, now: Option<(u64, Now)>, cx: &mut Context<Self>) {
         if now.as_ref().map(|n| n.0) != self.now.as_ref().map(|n| n.0) {
             self.unfolded = false;
+            self.failures = false;
+            self.landed.clear();
             self.fold = Opening::fold();
             self.seen = false;
         }
@@ -264,6 +320,8 @@ impl AnswerLayer {
             }
             None => {
                 self.unfolded = false;
+                self.failures = false;
+                self.landed.clear();
                 self.fold = Opening::fold();
                 self.written.clear();
                 self.picks.clear();

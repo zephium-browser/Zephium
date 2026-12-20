@@ -1,7 +1,7 @@
 //! Turns a block of the product's answer, and what its formulas come to, into
 //! what is drawn.
 
-use zephium_host::cards::runs as core;
+use zephium_host::cards::runs::{self as core, regional};
 
 use super::*;
 
@@ -34,7 +34,7 @@ pub fn shown(block: &core::Block, output: &core::Output) -> Option<Block> {
                 for (i, (n, v)) in numbers.iter().zip(values).enumerate() {
                     words = words.replace(&format!("{{{}}}", i + 1), &amount(*n, &v.unit));
                 }
-                whole(&words)
+                regional(&whole(&words))
             };
             Part::Text {
                 title: fill(title).into(),
@@ -58,7 +58,7 @@ pub fn shown(block: &core::Block, output: &core::Output) -> Option<Block> {
                         Some((_, n)) if n.contains(|c: char| c.is_ascii_digit()) => n.to_owned(),
                         _ => shown,
                     };
-                    (f.label.clone().into(), shown.into(), source)
+                    (f.label.clone().into(), regional(&shown).into(), source)
                 })
                 .collect(),
         },
@@ -109,7 +109,7 @@ pub fn shown(block: &core::Block, output: &core::Output) -> Option<Block> {
             days: *days,
             items: items
                 .iter()
-                .map(|f| (plain(&f.text).into(), f.source))
+                .map(|f| (regional(&plain(&f.text)).into(), f.source))
                 .collect(),
             tasks: *tasks,
         },
@@ -142,7 +142,9 @@ pub fn shown(block: &core::Block, output: &core::Output) -> Option<Block> {
             },
             O::Table(values, pick),
         ) => {
-            if let Some(few) = few(rows, values, units) {
+            let adds = |cell: &core::Cell| matches!(cell, core::Cell::Calculated(ops) if ops.contains(&core::Op::Add));
+            let subtotal = rows.len() > 1 && rows.last().is_some_and(|row| row.iter().any(adds));
+            if !subtotal && let Some(few) = few(rows, values, units) {
                 return Some(Block {
                     id: block.id,
                     part: few,
@@ -177,23 +179,27 @@ pub fn shown(block: &core::Block, output: &core::Output) -> Option<Block> {
                             .enumerate()
                             .map(|(i, (s, cell))| match cell {
                                 core::Cell::Observed(f) => {
-                                    Cell::Observed(s.clone().into(), f.source)
+                                    Cell::Observed(regional(s).into(), f.source)
                                 }
                                 core::Cell::Calculated(ops) => Cell::Text(
-                                    s.parse::<i64>()
-                                        .map(|n| {
-                                            amount(
-                                                n,
-                                                match ops.last() {
-                                                    Some(core::Op::Unit(unit)) => unit,
-                                                    _ => units.get(i).map_or("", String::as_str),
-                                                },
-                                            )
-                                        })
-                                        .unwrap_or_else(|_| s.clone())
-                                        .into(),
+                                    regional(
+                                        &s.parse::<i64>()
+                                            .map(|n| {
+                                                amount(
+                                                    n,
+                                                    match ops.last() {
+                                                        Some(core::Op::Unit(unit)) => unit,
+                                                        _ => {
+                                                            units.get(i).map_or("", String::as_str)
+                                                        }
+                                                    },
+                                                )
+                                            })
+                                            .unwrap_or_else(|_| s.clone()),
+                                    )
+                                    .into(),
                                 ),
-                                core::Cell::Label(_) => Cell::Label(s.clone().into()),
+                                core::Cell::Label(_) => Cell::Label(regional(s).into()),
                             })
                             .collect()
                     })
@@ -221,7 +227,7 @@ pub fn shown(block: &core::Block, output: &core::Output) -> Option<Block> {
                 points: points
                     .iter()
                     .zip(values)
-                    .map(|(p, v)| (p.label.text.clone().into(), p.label.source, v))
+                    .map(|(p, v)| (regional(&p.label.text).into(), p.label.source, v))
                     .collect(),
             }
         }
@@ -252,7 +258,7 @@ pub fn shown(block: &core::Block, output: &core::Output) -> Option<Block> {
                         Some(Candidate {
                             name: r.name.text.clone().into(),
                             source: r.name.source,
-                            values: r.values.iter().map(|v| v.text.clone().into()).collect(),
+                            values: r.values.iter().map(|v| regional(&v.text).into()).collect(),
                             rank,
                             eligible: r.eligible,
                         })
@@ -290,7 +296,7 @@ fn few(rows: &[Vec<core::Cell>], values: &[Vec<String>], units: &[String]) -> Op
         };
         let counts = value.chars().any(|c| c.is_ascii_digit());
         (counts && value.chars().count() <= SHORT)
-            .then(|| (name.clone().into(), value.into(), source))
+            .then(|| (name.clone().into(), regional(&value).into(), source))
     };
     let items = rows
         .iter()

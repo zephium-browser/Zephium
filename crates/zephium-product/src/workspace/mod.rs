@@ -13,6 +13,7 @@ use crate::*;
 pub use answer::*;
 pub use call::LeadModel;
 pub use evidence::{access_challenge, Passage};
+pub use money::regional;
 pub use run::{Control, Document, Listing, Run, RunService};
 use serde::{Deserialize, Serialize};
 use std::future::Future;
@@ -478,6 +479,8 @@ pub enum Event {
     /// A search and the step of the plan it serves, counted from 0.
     Serves(CardId, usize),
     Result(CardId, String, Fetch),
+    /// A short passage from evidence admitted for this run.
+    Finding(CardId, String, String, String),
     Card(CardId, CardKind),
     Part(Block, Output),
     Learned(Learned),

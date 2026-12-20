@@ -94,6 +94,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             // A full evidence budget ends reading, not the run: the model
             // is told and answers from what it has.
             Err(Error::Capacity) => {
+                if mode == ReadMode::Public {
+                    self.close_unread(s.card).await;
+                }
                 self.dropped = Some("no room to keep more pages: answer from what was read".into());
                 return Ok(());
             }
@@ -137,6 +140,18 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if let Ok(pages) = self.opened_pages().await
             && let Some((_, url)) = pages.into_iter().find(|(id, _)| *id == card)
         {
+            let parent = crate::workspace::run::card(&self.product, self.key().scope(), card)
+                .await
+                .ok()
+                .and_then(|c| match c.origin {
+                    Origin::Search(id) | Origin::Card(id) | Origin::Result(id, _) => Some(id),
+                    _ => None,
+                });
+            self.events.push(Event::Result(
+                parent.unwrap_or(card),
+                url.clone(),
+                Fetch::Failed,
+            ));
             self.tried(url);
         }
         if self.submit(Intent::Remove(card)).await.is_ok() {
@@ -209,6 +224,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return Err(Error::Capacity);
         }
         let source = self.state.sources.len() as Citation + 1;
+        if let Some((url, title)) = &page
+            && !selected(item.id)
+        {
+            let line = evidence::finding(&text, &self.state.request.words);
+            self.events
+                .push(Event::Finding(item.id, url.clone(), title.clone(), line));
+        }
         self.state.sources.push(Source {
             card: item.id,
             changed: item.changed,
@@ -232,6 +254,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             Command::Stop => {
                 self.halt();
+                self.give_up_waiting().await?;
                 self.close_early(false).await;
                 self.status(TaskState::Cancelled).await?;
                 self.log(Activity::Stopped);
@@ -988,6 +1011,34 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     }
 
     pub(super) async fn complete(&mut self) -> Result<()> {
+        if self.state.named.is_none() {
+            let snapshot = self.product.snapshot(self.key().scope()).await?;
+            if let Some(canvas) = snapshot.canvas.as_ref()
+                && canvas.workspace.day.is_none()
+                && canvas.workspace.name.is_empty()
+            {
+                let question = self.state.request.words.trim();
+                let mut name: String = question
+                    .chars()
+                    .take_while(|c| !matches!(c, '/' | '\n' | '\r' | '?'))
+                    .take(40)
+                    .collect();
+                if question[name.len()..].starts_with(char::is_alphanumeric)
+                    && let Some((head, _)) = name.rsplit_once(char::is_whitespace)
+                {
+                    name.truncate(head.len());
+                }
+                let name = name.trim().to_owned();
+                if safe(&name, 160)
+                    && self
+                        .submit(Intent::RenameWorkspace(name.clone()))
+                        .await
+                        .is_ok()
+                {
+                    self.state.named = Some(name);
+                }
+            }
+        }
         self.status(TaskState::Done).await?;
         self.log(Activity::Finished);
         Ok(())

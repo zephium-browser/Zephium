@@ -1882,6 +1882,53 @@ pub(super) fn fit(part: &mut Part) {
     }
 }
 
+/// Recover the actual spelling of a milestone. Only a grouped whole
+/// number and the same unit can match across regional punctuation.
+pub(super) fn milestone(page: &str, label: &str) -> Option<String> {
+    let (n, unit) = label.split_at(label.find(char::is_alphabetic)?);
+    let n = n.trim();
+    if !unit.chars().all(char::is_alphabetic) {
+        return None;
+    }
+    let (whole, tail) = n.split_once(['.', ',', ' ', ' ', ' '])?;
+    if !(1..=3).contains(&whole.len())
+        || whole.starts_with('0')
+        || tail.len() != 3
+        || !whole
+            .bytes()
+            .chain(tail.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    for (at, rest) in page.match_indices(whole) {
+        if page[..at].ends_with(|c: char| c.is_alphanumeric() || matches!(c, '.' | ',')) {
+            continue;
+        }
+        let after = &page[at + rest.len()..];
+        let Some(left) = after
+            .strip_prefix([',', '.', ' ', ' ', ' '])
+            .unwrap_or(after)
+            .strip_prefix(tail)
+        else {
+            continue;
+        };
+        let suffix = left.trim_start();
+        let units: &[&str] = match unit {
+            "km" => &["km", "kilometers", "kilometres", "Kilometer"],
+            _ => std::slice::from_ref(&unit),
+        };
+        if let Some(spelling) = units.iter().find(|u| {
+            suffix
+                .strip_prefix(**u)
+                .is_some_and(|s| !s.starts_with(char::is_alphanumeric))
+        }) {
+            return Some(page[at..page.len() - suffix.len() + spelling.len()].to_owned());
+        }
+    }
+    None
+}
+
 /// A chart can use a shorter name when the person and the cited page
 /// both use it. Keep the measurement on its original page.
 pub(super) fn chart_labels(part: &mut Part, sources: &[Source], request: &str) {
@@ -1894,6 +1941,10 @@ pub(super) fn chart_labels(part: &mut Part, sources: &[Source], request: &str) {
             continue;
         };
         if !safe(&label.text, 128) || contains_value(&source.text, &label.text) {
+            continue;
+        }
+        if let Some(real) = milestone(&source.text, &label.text) {
+            label.text = real;
             continue;
         }
         let mut name = label.text.as_str();

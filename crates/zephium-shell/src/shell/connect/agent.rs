@@ -1,4 +1,5 @@
 use super::*;
+mod conversation;
 use runs::{Activity, RunAsk};
 use std::sync::Arc;
 use zephium_host::cards::runs as core;
@@ -17,6 +18,7 @@ pub(in crate::shell) struct Agent {
     pub(in crate::shell) projected: Option<Arc<runs::RunView>>,
     /// The page of the run the view last went to.
     shown: Option<CardId>,
+    requested: std::collections::HashSet<p::ResourceId>,
     words: String,
     serial: u64,
     stop_after_start: Option<bool>,
@@ -35,10 +37,18 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.connected.agent.live
-            || self.connected.agent.start.is_some()
-            || self.connected.workflow.busy()
-        {
+        self.begin_agent(words, resume, None, window, cx);
+    }
+
+    fn begin_agent(
+        &mut self,
+        words: String,
+        resume: Option<runs::Key>,
+        earlier: Option<runs::Selection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.connected.agent.start.is_some() || self.connected.workflow.busy() {
             self.field_accepted(false, window, cx);
             return self.notice("Finish the current run first", cx);
         }
@@ -46,11 +56,29 @@ impl Shell {
             self.go_back(window, cx)
         }
         self.focus_canvas(window, cx);
+        if resume.is_none() {
+            if earlier.is_some() {
+                self.answer_layer.update(cx, |l, cx| l.extend_answer(cx));
+            } else {
+                self.answer_layer
+                    .update(cx, |l, cx| l.set_question(None, cx));
+            }
+            self.show_answer(None, cx);
+            self.stop_before(None, cx);
+            let agent = &mut self.connected.agent;
+            agent.permission = None;
+            agent.live = false;
+            agent.done = false;
+            agent.load = None;
+            agent.edit = None;
+            agent.answer = None;
+            agent.document = None;
+        }
         let ask = resume.map_or_else(
             || {
                 RunAsk::Start(runs::Request {
                     words: words.clone(),
-                    selected: vec![],
+                    selected: earlier.into_iter().collect(),
                     workspace: false,
                     workflows: vec![],
                 })
@@ -73,6 +101,7 @@ impl Shell {
         a.stop_after_start = None;
         a.projected = None;
         a.shown = None;
+        a.requested.clear();
         self.set_run(
             Some(RunView {
                 id: self.question_serial,
@@ -160,7 +189,6 @@ impl Shell {
             remedies: vec![answer::Remedy::Continue],
         })
     }
-    /// How many pages the run has read.
     /// The pages behind the answer, or those read so far; each once.
     fn pages_read(&self) -> usize {
         let agent = &self.connected.agent;
@@ -224,7 +252,7 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.connected.agent.live || self.connected.agent.start.is_some() {
+        if self.connected.agent.start.is_some() || self.connected.workflow.busy() {
             return;
         }
         let scope = self.store.state.canvas.scope;
@@ -237,10 +265,17 @@ impl Shell {
             workspace,
             run: id,
         };
+        self.stop_before(None, cx);
         let agent = &mut self.connected.agent;
+        agent.live = false;
+        agent.done = false;
+        agent.answer = None;
+        agent.load = None;
+        agent.permission = None;
         agent.key = Some(key);
         agent.projected = None;
         agent.shown = None;
+        agent.requested.clear();
         agent.document = None;
         agent.edit = None;
         self.question_serial += 1;
@@ -268,15 +303,27 @@ impl Shell {
             .values()
             .rev()
             .filter(|r| r.live)
-            .find_map(|r| r.needs_page.or(r.show))
-            .filter(|id| state.canvas.bindings.anonymous.contains(id));
+            .filter_map(|r| {
+                let id = r.needs_page.or(r.show)?;
+                state.canvas.bindings.anonymous.contains(&id).then_some((
+                    (
+                        r.permission.is_some(),
+                        r.needs_page.is_some(),
+                        r.reading.is_some(),
+                        Some(r.key) == self.connected.agent.key,
+                    ),
+                    id,
+                ))
+            })
+            .max_by_key(|(priority, _)| *priority)
+            .map(|(_, id)| id);
         if self.board.borrow().needed != needed {
             self.board.borrow_mut().needed = needed;
             self.canvas.update(cx, |_, cx| cx.notify());
         }
     }
 
-    pub(super) fn restore_agent(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn restore_agent(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.keep_needed(cx);
         if self.connected.agent.start.is_some() {
             return;
@@ -401,7 +448,11 @@ impl Shell {
             self.connected.agent.shown = Some(id);
             // What was asked stays in sight beside the page. Once there is
             // something to read, the view stays with it.
-            if self.place == Place::Canvas && !self.answer_in_sight(cx) {
+            if self.place == Place::Canvas
+                && !self.canvas.read(cx).touched()
+                && !self.answer_in_sight(cx)
+                && self.answer_layer.read(cx).history.is_empty()
+            {
                 match asked {
                     Some(asked) => self.follow(crate::model::union(asked, page), 0.55, cx),
                     None => self.follow_card(page, cx),
@@ -414,6 +465,7 @@ impl Shell {
         else {
             return;
         };
+        self.earlier_turns(key, parent.origin, cx);
         let bounds = parent.bounds;
         let parent = parent.id;
         let answer = cards
@@ -438,78 +490,84 @@ impl Shell {
             .map(|c| (c.id, self.card_url(c.id)))
             .collect();
         let agent = &self.connected.agent;
-        let mut searches: Vec<answer::Findings> = cards
-            .iter()
-            .filter_map(|(&id, c)| {
-                if c.origin != p::Origin::Agent(parent) || !matches!(c.kind, p::CardKind::Search(_))
-                {
-                    return None;
-                }
-                let subject = self.store.search_results(id);
-                let fates = row.results.get(&c.id);
-                let fate = |url: &str| {
-                    fates
-                        .and_then(|l| l.iter().find(|(u, _)| u == url))
-                        .map_or(answer::Fate::Found, |r| r.1)
-                };
-                let all: Vec<_> = subject.into_iter().flat_map(|s| s.hits()).collect();
-                // Results being read come first, so the card shows the work.
-                let mut order: Vec<_> = all.iter().collect();
-                order.sort_by_key(|h| fate(h.first.item.url.as_str()) == answer::Fate::Found);
-                let media = &self.board.borrow().media;
-                let hits: Vec<answer::Hit> = order
-                    .into_iter()
-                    .take(answer::FINDINGS_HITS)
-                    .map(|hit| {
-                        let item = &hit.first.item;
-                        let url = item.url.as_str();
-                        let host = media::site(url);
-                        answer::Hit {
-                            url: url.to_owned(),
-                            key: item.id.clone(),
-                            title: item.title.clone().into(),
-                            site: media::site_name(url).unwrap_or_default().into(),
-                            icon: host.as_deref().and_then(|h| media.site_icon(h)),
-                            picture: open
-                                .iter()
-                                .find(|(_, at)| at.as_deref() == Some(url))
-                                .and_then(|(card, _)| media.picture(*card)),
-                            fate: fate(url),
-                        }
-                    })
-                    .collect();
-                let read = fates.map_or(0, |l| {
-                    l.iter().filter(|r| r.1 == answer::Fate::Read).count()
+        let hits: Vec<_> = {
+            let board = self.board.borrow();
+            let media = &board.media;
+            let mut hits = Vec::new();
+            for (url, (id, title, found)) in &row.findings {
+                let live = open
+                    .iter()
+                    .find(|(_, at)| at.as_ref() == Some(url))
+                    .map(|(card, _)| *card);
+                let host = media::site(url);
+                hits.push(answer::Hit {
+                    url: url.clone(),
+                    title: title.clone().into(),
+                    found: found.clone().into(),
+                    site: media::site_name(url).unwrap_or_default().into(),
+                    icon: live
+                        .and_then(|card| media.icon(card, host.as_deref()))
+                        .or_else(|| {
+                            host.as_deref()
+                                .and_then(|h| media.site_icon(h).or_else(|| board.icons.bundled(h)))
+                        }),
+                    picture: live.and_then(|card| media.picture(card)),
+                    fate: answer::Fate::Read,
+                    open: Some(live.map_or_else(
+                        || AnswerIntent::OpenRead(*id, url.clone()),
+                        AnswerIntent::OpenSource,
+                    )),
                 });
-                let working = row.live
-                    && (row.reading == Some(c.id)
-                        || subject.is_none()
-                        || fates.is_some_and(|l| l.iter().any(|r| r.1 == answer::Fate::Reading)));
-                Some(answer::Findings {
-                    card: id,
-                    query: c.title.clone().into(),
-                    working,
-                    found: all.len(),
-                    hits,
-                    read,
-                })
-            })
-            .collect();
-        searches.sort_by_key(|f| cards.get(&f.card).map(|c| c.bounds.y));
-        let missing: Vec<String> = searches
+            }
+            for (id, results) in &row.results {
+                let subject = self.store.search_results(*id);
+                for (url, fate) in results {
+                    if *fate != answer::Fate::Failed || hits.iter().any(|h| h.url == *url) {
+                        continue;
+                    }
+                    let hit = subject
+                        .into_iter()
+                        .flat_map(|s| s.hits())
+                        .find(|h| h.first.item.url.as_str() == url);
+                    let site = media::site_name(url).unwrap_or_default();
+                    hits.push(answer::Hit {
+                        url: url.clone(),
+                        title: hit
+                            .as_ref()
+                            .map_or_else(|| site.clone(), |h| h.first.item.title.clone())
+                            .into(),
+                        site: site.into(),
+                        icon: None,
+                        picture: None,
+                        found: SharedString::default(),
+                        fate: *fate,
+                        open: hit.map(|h| AnswerIntent::Result(*id, h.first.item.id.clone())),
+                    });
+                }
+            }
+            hits
+        };
+        let missing = hits
             .iter()
-            .flat_map(|f: &answer::Findings| &f.hits)
-            .filter(|h| h.icon.is_none())
+            .filter(|h| h.fate == answer::Fate::Read && h.icon.is_none())
             .map(|h| h.url.clone())
             .collect();
         let question = answer::QuestionCard {
-            searches,
+            hits,
             pages: open,
-            at: self.answer_place(
-                answer.unwrap_or(parent),
-                Point::new(bounds.x as f32, bounds.y as f32),
-                cx,
-            ),
+            at: self
+                .answer_layer
+                .read(cx)
+                .question
+                .as_ref()
+                .map(|q| q.at)
+                .unwrap_or_else(|| {
+                    self.answer_place(
+                        answer.unwrap_or(parent),
+                        Point::new(bounds.x as f32, bounds.y as f32),
+                        cx,
+                    )
+                }),
             words: agent.words.clone().into(),
             plan: row.plan.iter().cloned().map(Into::into).collect(),
             kept: format!("{}.", self.stopped_words()).into(),
@@ -517,7 +575,12 @@ impl Shell {
         };
         let first = self.answer_layer.read(cx).question.is_none();
         // Once the run is at a page, that is what there is to see.
-        if first && agent.live && agent.shown.is_none() && self.place == Place::Canvas {
+        if first
+            && !self.canvas.read(cx).touched()
+            && agent.live
+            && agent.shown.is_none()
+            && self.place == Place::Canvas
+        {
             self.follow(Rect::new(question.at.x, question.at.y, 640., 420.), 0.8, cx);
         }
         let reader = self.pages.borrow().search_pictures();
@@ -530,37 +593,55 @@ impl Shell {
         if changed {
             let mut board = self.board.borrow_mut();
             board.runs.clear();
-            for step in &row.activity {
-                if let Activity::Read(id, ..) | Activity::Used(id, ..) = step {
-                    board.runs.insert(*id, (RunState::Done, "Done".into()));
-                }
-            }
-            if row.live
-                && let Some(id) = row.reading
+            for row in state
+                .runs
+                .entries
+                .values()
+                .filter(|r| r.live || r.key == key)
             {
-                board.runs.insert(id, (RunState::Working, "Reading".into()));
-            }
-            // The page it asks about waits too, read or not.
-            let asks = row.permission.as_ref().and(row.show);
-            if let Some(id) = row.needs_page.or(asks) {
-                board
-                    .runs
-                    .insert(id, (RunState::NeedsYou, "Waiting for you".into()));
+                for step in &row.activity {
+                    if let Activity::Read(id, ..) | Activity::Used(id, ..) = step {
+                        board.runs.insert(*id, (RunState::Done, "Done".into()));
+                    }
+                }
+                if row.live
+                    && let Some(id) = row.reading
+                {
+                    board.runs.insert(id, (RunState::Working, "Reading".into()));
+                }
+                // The page it asks about waits too, read or not.
+                let asks = row.permission.as_ref().and(row.show);
+                if let Some(id) = row.needs_page.or(asks) {
+                    board
+                        .runs
+                        .insert(id, (RunState::NeedsYou, "Waiting for you".into()));
+                }
             }
             drop(board);
             self.canvas.update(cx, |_, cx| cx.notify());
         }
         if answer.is_some() && answer == row.answer {
             self.draw_answer(cx);
-            if frame_answer && !self.canvas.read(cx).touched() && self.place == Place::Canvas {
+            if frame_answer
+                && self.answer_layer.read(cx).history.is_empty()
+                && !self.canvas.read(cx).touched()
+                && self.place == Place::Canvas
+            {
                 self.face_answer(cx);
                 if self.connected.place.review == Some(key.run) && self.connected.agent.done {
                     self.connected.place.review = None;
                     self.enqueue(m::Ask::Edit(p::Intent::Reviewed(key.run)));
                 }
             }
-        } else {
+        } else if self.answer_layer.read(cx).doc.is_some() {
             self.show_answer(None, cx)
+        } else {
+            let cards = self
+                .cards()
+                .iter()
+                .map(|c| (c.id, c.bounds.rect()))
+                .collect();
+            self.answer_layer.update(cx, |l, cx| l.set_cards(cards, cx));
         }
     }
     /// Asks once per site for the icons results and sources are drawn with.
@@ -588,80 +669,18 @@ impl Shell {
         let Some(doc) = agent.document.as_ref() else {
             return;
         };
-        let sources: Vec<_> = doc
+        let mut view = self.answer_view(card, doc);
+        let missing: Vec<String> = view
             .sources
-            .iter()
-            .map(|s| {
-                let card = self
-                    .store
-                    .state
-                    .canvas
-                    .bindings
-                    .cards
-                    .contains_key(&s.card)
-                    .then_some(s.card);
-                let url = s.page.as_ref().map(|(url, _)| url.as_str());
-                let host = url.and_then(media::site);
-                let site = url
-                    .and_then(media::site_name)
-                    .unwrap_or_else(|| s.summary());
-                // The layer tunes the icon to the appearance it draws on.
-                let media = &self.board.borrow().media;
-                let live = matches!(s.kind, p::CardKind::Page(_));
-                let icon = if live {
-                    card.and_then(|id| media.icon(id, host.as_deref()))
-                } else {
-                    host.as_deref().and_then(|h| media.site_icon(h))
-                };
-                answer::Source {
-                    card,
-                    site: site.into(),
-                    icon,
-                    title: s
-                        .page
-                        .as_ref()
-                        .map(|(_, t)| t.clone())
-                        .unwrap_or_else(|| s.summary())
-                        .into(),
-                    url: s.page.as_ref().map(|(u, _)| u.clone().into()),
-                    picture: card.filter(|_| live).and_then(|id| media.picture(id)),
-                    live,
-                }
-            })
-            .collect();
-        let missing: Vec<String> = sources
             .iter()
             .filter(|s: &&answer::Source| s.icon.is_none())
             .filter_map(|s| s.url.as_ref().map(|u| u.to_string()))
-            .collect();
-        let blocks = doc
-            .answer
-            .blocks()
-            .iter()
-            .filter_map(|b| {
-                let mut block = answer::read::shown(b, doc.outputs.get(&b.id)?)?;
-                if let answer::Part::Image {
-                    picture, source, ..
-                } = &mut block.part
-                {
-                    *picture = sources
-                        .get(usize::from(*source).checked_sub(1)?)
-                        .and_then(|s| self.board.borrow().media.picture(s.card?));
-                }
-                Some(block)
-            })
             .collect();
         let next = match &agent.projected {
             Some(row) => doing(row),
             None => "Working on it".into(),
         };
-        let view = answer::AnswerView {
-            card,
-            asked: doc.request().to_owned().into(),
-            blocks,
-            sources,
-            next: agent.live.then_some(next),
-        };
+        view.next = agent.live.then_some(next);
         let written = doc
             .answer
             .written_for()
@@ -765,12 +784,26 @@ impl Shell {
                 });
             }
             AnswerIntent::Keep(words) => return self.new_note(words.clone()),
-            // Only what the person wrote goes along: the answer has pages'
-            // words in it, and those never speak for the person.
-            AnswerIntent::Further(_, words) => {
-                let before: String = self.connected.agent.words.chars().take(2000).collect();
-                let words = format!("{words}\n\nThis goes on from: {before}");
-                return self.start_agent(words, None, w, cx);
+            AnswerIntent::Further(card, words) => {
+                let Some(&changed) =
+                    self.store
+                        .state
+                        .canvas
+                        .bindings
+                        .cards
+                        .get(card)
+                        .filter(|_| {
+                            self.connected.agent.answer == Some(*card) && self.connected.agent.done
+                        })
+                else {
+                    return self.notice("This answer has changed", cx);
+                };
+                let selected = runs::Selection {
+                    card: *card,
+                    changed,
+                    quote: None,
+                };
+                return self.begin_agent(words.clone(), None, Some(selected), w, cx);
             }
             AnswerIntent::Look(_) | AnswerIntent::Run(_) => return,
             AnswerIntent::OpenSource(id) => return self.open_card(*id, w, cx),

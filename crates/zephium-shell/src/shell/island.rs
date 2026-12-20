@@ -22,7 +22,6 @@ use zephium_ui::tokens::{motion, size, space, text, ActiveLook as _};
 use super::answer::{Remedy, RunIntent};
 use super::status::RunLine;
 use super::{Place, Shell};
-use crate::model::ResourceId;
 
 mod tools;
 
@@ -127,10 +126,10 @@ impl Shell {
         cx.notify();
     }
 
-    /// The agents at work in this workspace.
-    fn at_work(&self) -> usize {
-        let entries = self.store.state.runs.entries.values();
-        entries.filter(|run| run.live).count()
+    fn show_agents(&self) -> bool {
+        let active = &self.store.state.runs.active;
+        !active.is_empty()
+            && (active.len() > 1 || self.connected.agent.key != active.first().copied())
     }
 
     /// What the island holds now, and what it looks like.
@@ -146,6 +145,23 @@ impl Shell {
             });
             return (Over::Asks(self.flow_serial()), sheet);
         }
+        if !over_page
+            && self.show_agents()
+            && !matches!(self.run_line(), Some(RunLine::Asking { .. }))
+        {
+            return if self.island.open {
+                (Over::Agents, Some(self.agents_part(wide, cx)))
+            } else {
+                let count = self.store.state.runs.active.len();
+                let says = if count == 1 {
+                    "1 agent at work".into()
+                } else {
+                    format!("{count} agents at work").into()
+                };
+                let row = self.line_row(RunState::Working(Turning::Going), says, None, cx);
+                (Over::Line("Agents"), Some(row))
+            };
+        }
         let Some(line) = self.run_line() else {
             return (Over::Nothing, None);
         };
@@ -159,17 +175,6 @@ impl Shell {
         }
         if matches!(line, RunLine::Done { id, .. } if self.island.had == Some(id)) {
             return (Over::Nothing, None);
-        }
-        let many = self.at_work();
-        if many > 1 && !matches!(line, RunLine::Asking { .. }) {
-            return match self.island.open {
-                true => (Over::Agents, Some(self.agents_part(wide, cx))),
-                false => {
-                    let says = format!("{many} agents at work").into();
-                    let row = self.line_row(RunState::Working(Turning::Going), says, None, cx);
-                    (Over::Line("Agents"), Some(row))
-                }
-            };
         }
         if self.island.open && line.opens() {
             return (Over::Run, Some(self.run_part(&line, wide, cx)));
@@ -298,7 +303,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = cx.look();
-        let opens = self.run_line().is_some_and(|line| line.opens());
+        let opens = self.show_agents() || self.run_line().is_some_and(|line| line.opens());
         // What has ended has its own way out beside it.
         let more = opens && matches!(mark, RunState::Working(_) | RunState::Starting);
         let spoken = says.clone();
@@ -365,9 +370,27 @@ impl Shell {
     /// Every agent at work here, each leading to its own work.
     fn agents_part(&self, wide: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let look = cx.look();
-        let runs = self.store.state.runs.entries.values().filter(|r| r.live);
-        let runs: Vec<(ResourceId, RunState, SharedString, SharedString)> = runs
-            .map(|run| {
+        let runs = &self.store.state.runs;
+        let runs: Vec<_> = runs
+            .active
+            .iter()
+            .map(|&key| {
+                let Some(run) = runs.entries.get(&key.run) else {
+                    let name = self
+                        .store
+                        .state
+                        .attention
+                        .tasks
+                        .get(&key.run)
+                        .map(|(t, _)| super::answer::short(&t.title, 40))
+                        .unwrap_or_else(|| "Agent".into());
+                    return (
+                        key,
+                        RunState::Working(Turning::Going),
+                        SharedString::from(name),
+                        SharedString::from("Another workspace"),
+                    );
+                };
                 let waits = run.permission.is_some() || run.needs_page.is_some();
                 let (mark, does) = match waits {
                     true => (RunState::Waiting, "Needs you".into()),
@@ -377,15 +400,14 @@ impl Shell {
                     ),
                 };
                 let asked = run.words.lines().next().unwrap_or_default();
-                (
-                    run.key.run,
-                    mark,
-                    super::answer::short(asked, 40).into(),
-                    does,
-                )
+                (run.key, mark, super::answer::short(asked, 40).into(), does)
             })
             .collect();
-        let says = format!("{} agents at work", runs.len()).into();
+        let says = if runs.len() == 1 {
+            "1 agent at work".into()
+        } else {
+            format!("{} agents at work", runs.len()).into()
+        };
         div()
             .w(wide)
             .px(space::s6())
@@ -399,7 +421,8 @@ impl Shell {
                     .enumerate()
                     .map(|(i, (run, mark, asked, does))| {
                         let mark = RunMark::new(mark).size(size::icon_s());
-                        ListRow::new(("island-agent", i), asked)
+                        let here = run.scope() == self.store.state.canvas.scope;
+                        let pick = ListRow::new(("island-agent", i), asked)
                             .lead(mark)
                             .end(
                                 div()
@@ -410,8 +433,30 @@ impl Shell {
                             )
                             .on_press(self.on_shell(cx, move |this, window, cx| {
                                 this.island.open = false;
-                                this.view_agent(run, window, cx)
-                            }))
+                                if here {
+                                    this.view_agent(run.run, window, cx)
+                                } else {
+                                    this.connected.open_task = Some(run.run);
+                                    this.switch_workspace(run.workspace, window, cx);
+                                }
+                            }));
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::s4())
+                            .child(div().min_w_0().flex_1().child(pick))
+                            .when(here, |el| {
+                                el.child(
+                                    Button::new(("agent-stop", i), "Stop")
+                                        .kind(ButtonKind::Bare)
+                                        .size(ButtonSize::Small)
+                                        .on_press(self.on_shell(cx, move |this, _, _| {
+                                            this.enqueue(super::m::Ask::Run(
+                                                crate::pages::runs::RunAsk::Pause(run),
+                                            ));
+                                        })),
+                                )
+                            })
                     }),
             )
             .into_any_element()
