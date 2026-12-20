@@ -269,7 +269,7 @@ test("steering checks the saved words again before clearing the draft", async ()
   session.projection = { ...structuredClone(projection), executions: [agentRun("running")] };
   const clear = vi.fn(async () => true);
   const steer = vi.spyOn(session, "steer").mockResolvedValue(true);
-  const long = "漢".repeat(2731);
+  const long = "€".repeat(2731);
   const screen = await render(AgentLine, {
     session,
     draft: "Short draft",
@@ -307,7 +307,7 @@ test.each(["running", "cancelled"] as const)(
       await screen.getByRole("button", { name: "Answer", exact: true }).click();
     const input = screen.getByRole("textbox");
     const submit = screen.getByRole("button", { name: "Send answer", exact: true });
-    const text = "漢".repeat(2731);
+    const text = "€".repeat(2731);
     await input.fill(text);
     const form = (input.element() as HTMLInputElement).form!;
     form.requestSubmit();
