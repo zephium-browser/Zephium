@@ -125,6 +125,7 @@
         divider.vertical ? point.y : point.y + direction * step,
       );
     } catch {
+      return;
     } finally {
       if (keyboard === current) keyboard = null;
     }

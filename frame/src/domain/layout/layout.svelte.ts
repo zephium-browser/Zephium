@@ -92,5 +92,6 @@ export async function release(x: number | null, y: number | null) {
   try {
     await commands.dividerRelease(x, y);
   } catch {
+    return;
   }
 }
