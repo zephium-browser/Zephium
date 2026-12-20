@@ -3,6 +3,7 @@
   import type { DividerView } from "$shared/ipc/bindings";
   import { commands } from "$shared/ipc/bindings";
   import { layout } from "$domain/layout";
+  import * as m from "$shared/i18n/messages";
 
   const KEYBOARD_STEP = 12;
   const KEYBOARD_LARGE_STEP = 36;
@@ -152,7 +153,7 @@
   >
     <input
       type="range"
-      aria-label="Split position"
+      aria-label={m.split_position()}
       aria-orientation={divider.vertical ? "vertical" : "horizontal"}
       min="0"
       max="100"
