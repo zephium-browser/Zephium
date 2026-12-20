@@ -1,3 +1,4 @@
+import { matchRange as titleMatchRange } from "$shared/lib/match-range";
 import type { HistoryVisitView } from "$shared/ipc/bindings";
 
 /** A visit row, or the heading that opens the day it belongs to. */
@@ -82,4 +83,8 @@ export function toRows(
   return rows;
 }
 
-export { matchRange } from "$shared/lib/match-range";
+const foldHistory = (value: string) => value.toLowerCase().replaceAll("i\u0307", "i");
+
+export function matchRange(title: string, query: string): [number, number] | null {
+  return titleMatchRange(title, query, foldHistory);
+}

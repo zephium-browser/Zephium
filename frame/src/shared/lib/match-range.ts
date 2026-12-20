@@ -1,4 +1,4 @@
-const lowercase = (value: string) => value.toLowerCase().replaceAll("i\u0307", "i");
+const lowercase = (value: string) => value.toLowerCase();
 let titleSegments: Intl.Segmenter | undefined;
 
 /** The span of `title` the query accounts for, or null when it matches nowhere. */

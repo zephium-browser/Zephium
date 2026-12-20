@@ -121,13 +121,14 @@ export function createSearchSurface(options: {
 
   // At rest the host offers destinations on their own; typing their name
   // brings them into the list.
-  const matchingTools = $derived(
-    anchored || options.sitesOnly?.() || !query.trim()
-      ? []
-      : options.destinations.filter((destination) =>
-          destination.label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
-        ),
-  );
+  const matchingTools = $derived.by(() => {
+    if (anchored || options.sitesOnly?.()) return [];
+    const needle = query.trim().toLowerCase();
+    if (!needle) return [];
+    return options.destinations.filter((destination) =>
+      destination.label.toLowerCase().includes(needle),
+    );
+  });
 
   // Anything typed can become a task. The address a launcher opened to edit
   // is not typed, so neither its row nor its shortcut offers one.
