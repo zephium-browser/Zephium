@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 use zephium_core::ports::store::{PendingProfileDeletion, ProfileDeletionAuthorizeOutcome};
 
-use super::filesystem::profile_artifacts_absent;
+use super::filesystem::{profile_artifacts_absent, PROFILE_DIRECTORY_OWNERS};
 use super::*;
 
 const MAX_PROFILE_DELETION_JOURNAL: usize = core_session::MAX_SESSION_PROFILES;
@@ -480,7 +480,7 @@ fn purge_profile_file(dir: &Path, profile: ProfileId) -> rusqlite::Result<()> {
     // physical secure erasure on copy-on-write filesystems or SSD media.
     // Notes go first: if erasing them fails, the database and its journal
     // authorization remain and the whole cleanup is retried.
-    for owner in ["notes", "media", "work-frames", "skills"] {
+    for owner in PROFILE_DIRECTORY_OWNERS {
         remove_profile_directory(dir, profile, owner)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
     }
@@ -689,9 +689,18 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let profile = ProfileId::from(71);
         for owner in ["media", "work-frames", "skills"] {
-            let dir = temp.path().join(owner).join(profile.to_string());
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("private-content"), b"private").unwrap();
+            let root = temp.path().join(owner);
+            for name in [profile.to_string(), format!(".erasing-{profile}")] {
+                let dir = root.join(name);
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("private-content"), b"private").unwrap();
+                assert!(
+                    profile_artifacts_exist(temp.path(), profile).unwrap(),
+                    "{owner}"
+                );
+                purge_profile_file(temp.path(), profile).unwrap();
+                assert!(!dir.exists(), "{owner}");
+            }
         }
         let connections = temp.path().join("connections");
         std::fs::create_dir_all(&connections).unwrap();

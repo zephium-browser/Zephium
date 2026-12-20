@@ -257,12 +257,14 @@ pub(super) fn profile_artifacts_exist(dir: &Path, profile: ProfileId) -> rusqlit
     Ok(false)
 }
 
+pub(super) const PROFILE_DIRECTORY_OWNERS: [&str; 4] = ["notes", "media", "work-frames", "skills"];
+
 pub(super) fn profile_owned_artifacts(
     dir: &Path,
     profile: ProfileId,
 ) -> rusqlite::Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
-    for owner in ["notes", "media", "work-frames", "skills"] {
+    for owner in PROFILE_DIRECTORY_OWNERS {
         match std::fs::symlink_metadata(dir.join(owner)) {
             Ok(meta) if meta.file_type().is_dir() => {}
             Ok(_) => return Err(rusqlite::Error::InvalidPath(dir.join(owner))),
