@@ -1423,17 +1423,17 @@ fn actor_boundary_admits_browser_length_session_urls() {
     let store = SqliteStore::open(dir.path()).unwrap();
     let mut session = sample();
     let prefix = "https://example.test/";
-    let long = format!("{prefix}{}", "x".repeat(hub::MAX_URL_BYTES));
-    assert!(long.len() > hub::MAX_URL_BYTES);
-    assert!(long.len() <= navigation::MAX_URL_BYTES);
+    let long = format!(
+        "{prefix}{}",
+        "x".repeat(navigation::MAX_URL_BYTES - prefix.len())
+    );
+    assert_eq!(long.len(), navigation::MAX_URL_BYTES);
     assert!(navigation::is_allowed_str(&long));
-    let PersistedKind::Tab { url, .. } = &mut session.items[2].kind else {
-        panic!("sample item changed kind")
-    };
-    *url = long.clone();
+    let space = SpaceId::from(2);
+    session.items[2] = tab(10, space, &long);
     session.recently_closed.push(PersistedClosedTab {
         profile: ProfileId::from(1),
-        space: SpaceId::from(2),
+        space,
         url: long,
         title: "Long link".into(),
         zoom: 1.0,
@@ -1445,7 +1445,13 @@ fn actor_boundary_admits_browser_length_session_urls() {
     store.save_session(session.clone());
     assert!(store.flush());
     let mut observer = Hub::open(dir.path().to_path_buf()).unwrap();
-    assert_eq!(observer.load().unwrap(), Some(session));
+    assert_eq!(observer.load().unwrap().as_ref(), Some(&session));
+
+    session.recently_closed.last_mut().unwrap().url.push('x');
+    assert!(!admissible_session(&session));
+    let oversized = session.recently_closed.pop().unwrap();
+    session.items[2] = tab(10, space, &oversized.url);
+    assert!(!admissible_session(&session));
 }
 
 #[test]
