@@ -44,9 +44,12 @@ const CHOOSE_JS: &str = r#"
         if (!el.currentSrc && !el.srcObject) continue;
         var playing = !el.paused && !el.ended;
         var resumable = el.paused && !el.ended && el.currentTime > 0;
-        if (!playing && !resumable && !el.ended) continue;
+        var pip = el.localName === 'video' && (el.ownerDocument.pictureInPictureElement === el ||
+            el.getRootNode().pictureInPictureElement === el ||
+            el.webkitPresentationMode === 'picture-in-picture');
+        if (!playing && !resumable && !el.ended && !pip) continue;
         var heard = !el.muted && el.volume > 0;
-        var rank = playing ? (heard ? 5 : 3) : resumable ? (heard ? 4 : 2) : heard ? 1 : 0;
+        var rank = pip ? 6 : playing ? (heard ? 5 : 3) : resumable ? (heard ? 4 : 2) : heard ? 1 : 0;
         var length = isFinite(el.duration) ? el.duration : 0;
         if (rank > bestRank || (rank === bestRank && length > bestLength)) {
           best = el; bestRank = rank; bestLength = length;

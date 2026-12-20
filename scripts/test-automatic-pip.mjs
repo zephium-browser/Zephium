@@ -188,6 +188,18 @@ for (const type of ['pause', 'seeked']) {
   });
 }
 
+test('a paused picture-in-picture video is still the watched player', async () => {
+  const { doc, video } = fixture();
+  const other = { ...video };
+  doc.nodes = [other, video];
+  doc.pictureInPictureElement = video;
+  video.paused = true;
+  video.currentTime = 0;
+  const report = JSON.parse(await runInNewContext(watch, mediaContext(doc)));
+  assert.equal(report.m.i, 1);
+  assert.equal(report.m.s, 0);
+});
+
 test('PiP measures only eligible videos and keeps the first largest player', async () => {
   const { doc, video, run } = fixture();
   const other = { ...video, async requestPictureInPicture() { doc.pictureInPictureElement = this; } };
