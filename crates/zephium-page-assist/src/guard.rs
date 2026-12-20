@@ -351,6 +351,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(guarded.contrast_repaired, 0);
+        let guarded = run(
+            "p{background:#fff!important;background-color:#000!important;color:#333}",
+            None,
+        )
+        .unwrap();
+        assert_eq!(guarded.contrast_repaired, 1);
+        assert!(guarded.css.contains("color:#f5f5f7"));
     }
 
     #[test]
