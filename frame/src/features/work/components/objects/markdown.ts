@@ -22,7 +22,7 @@ function steps(line: string): string[] {
   const parts = line.split(/\s+(?=\d{1,3}[.)]\s)/u);
   const counted = parts.every((part, index) => part.startsWith(`${index + 1}`));
   // Each step but the last ends its sentence, so "costs 2. dollars" stays a sentence.
-  const ended = parts.slice(0, -1).every((part) => /[.!?;:)]$/u.test(part.trimEnd()));
+  const ended = parts.slice(0, -1).every((part) => /[.!?;:)\u2026]$/u.test(part.trimEnd()));
   return parts.length > 1 && counted && ended ? parts : [line];
 }
 
