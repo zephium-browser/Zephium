@@ -48,6 +48,7 @@ pub enum Pick {
     Note(String),
     Workflow(ResourceId),
     Record,
+    Talk,
     Agent(String),
 }
 
@@ -503,6 +504,24 @@ impl Shell {
                 .direct(&typed)
                 .map_or_else(|| self.offer(words, here), |row| vec![row]),
         };
+        let mut rows = rows;
+        if self.open_page_id().is_some()
+            && (words.is_empty()
+                || words.len() >= 2
+                    && "ask about this page".starts_with(&words.to_ascii_lowercase()))
+        {
+            let at = usize::from(!rows.is_empty() && (words.is_empty() || words.len() < 3));
+            rows.insert(
+                at,
+                Row {
+                    pick: Pick::Talk,
+                    lead: Lead::Sign(Sign::Agent),
+                    name: "Ask about this page".into(),
+                    detail: "Open beside the page".into(),
+                    tag: None,
+                },
+            );
+        }
         self.field.rows = rows;
         self.field.highlight = 0;
         self.field.by_keys = true;
@@ -717,6 +736,7 @@ impl Shell {
             (Pick::Workflow(id), _) => {
                 self.flow_intent(super::flow::FlowIntent::Run(id), cx);
             }
+            (Pick::Talk, _) => self.open_talk(window, cx),
             (Pick::Record, _) => {
                 self.flow_intent(super::flow::FlowIntent::Record, cx);
             }

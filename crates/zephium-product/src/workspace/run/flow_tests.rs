@@ -226,6 +226,7 @@ async fn run(
     let request = Request {
         words: "Best kettle under $60".into(),
         selected: vec![],
+        beside: false,
         workspace: false,
         workflows: vec![],
     };
@@ -387,6 +388,7 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
                     changed: item.changed,
                     quote: None,
                 }],
+                beside: false,
                 workspace: false,
                 workflows: vec![],
             },

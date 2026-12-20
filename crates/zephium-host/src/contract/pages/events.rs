@@ -122,6 +122,16 @@ impl MainThread {
                     state.forward = can_go_forward;
                 }
             }
+            CaptureSelection { id, page, .. } => {
+                if let Some(id) = self.page_of(id)
+                    && self
+                        .pages
+                        .get(&id)
+                        .is_some_and(|p| p.shown && p.presented.is_some() && p.url == page.url)
+                {
+                    out.push(PageEvent::AskAbout { id });
+                }
+            }
             PasswordsRequested { id } => {
                 if let Some(id) = self.page_of(id) {
                     out.push(PageEvent::Passwords { id });

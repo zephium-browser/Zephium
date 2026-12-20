@@ -35,6 +35,27 @@
     return SECRET_HINT.test(hints) || attribute(element, "maxlength") === "1";
   }
 
+  // Only cues already available to this document. Never change track mode
+  // (which could start a network load) or seek the player.
+  function captions() {
+    const video = doc.querySelector("video");
+    if (!video) return "N";
+    const tracks = video.textTracks;
+    for (let i = 0; i < Math.min(tracks.length, 16); i++) {
+      const track = tracks[i];
+      if (track.kind !== "captions" && track.kind !== "subtitles") continue;
+      const cues = track.cues;
+      if (!cues || !cues.length) continue;
+      let text = "";
+      for (let j = 0; j < Math.min(cues.length, 4096) && text.length < 32768; j++) {
+        const cue = cues[j].text;
+        if (typeof cue === "string") text += cue.slice(0, 512) + "\n";
+      }
+      if (text.trim()) return "T:" + text.slice(0, 32768);
+    }
+    return "N";
+  }
+
   function selection() {
     let text = "";
     const active = doc.activeElement;
@@ -187,6 +208,8 @@
   function markQuote(encoded) {
     let quote;
     try { quote = parse(encoded); } catch (_) { return "E"; }
+    const preview = Array.isArray(quote) && quote.length === 1;
+    if (preview) quote = quote[0];
     if (typeof quote !== "string" || quote.length > MAX_QUOTE) return "E";
     const root = doc.body || doc.documentElement;
     if (!root) return "0";
@@ -194,7 +217,7 @@
     if (range === null) return "0";
     unmark();
     const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    scrollTo(range, reduced);
+    if (!preview) scrollTo(range, reduced);
     if (typeof Highlight !== "function" || !globalThis.CSS || !CSS.highlights || typeof CSSStyleSheet !== "function") return "2";
     const ground = backdrop(range.startContainer.parentElement) || backdrop(root);
     const dark = ground ? luminance(ground) < 0.35 : matchMedia("(prefers-color-scheme: dark)").matches;
@@ -1030,6 +1053,7 @@
     if (typeof encoded !== "string") return "E";
     if (encoded.startsWith("Q1:workflow:")) return workflowRecipe(parse(encoded.slice(12)));
     if (encoded === "Q1:touched") return wasTouched();
+    if (encoded === "Q1:captions") return captions();
     if (encoded === "Q1:selection") return selection();
     if (encoded === "Q1:outline") return outline();
     if (encoded === "Q1:picked") return picked();

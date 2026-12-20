@@ -60,6 +60,9 @@ impl From<Vec<u8>> for PictureBytes {
 /// What pages report.
 #[derive(Clone, Debug)]
 pub enum PageEvent {
+    AskAbout {
+        id: CardId,
+    },
     /// The key in a sign-in field was pressed.
     Passwords {
         id: CardId,

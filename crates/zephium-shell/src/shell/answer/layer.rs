@@ -120,6 +120,48 @@ impl Sight {
 }
 
 impl AnswerLayer {
+    pub(in crate::shell) fn margin(
+        &mut self,
+        doc: &AnswerView,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Vec<(AnyElement, Vec<Cite>)> {
+        use zephium_ui::{
+            parts::Typed as _,
+            tokens::{space, text},
+        };
+        let sight = Sight {
+            camera: Camera::default(),
+            view: Rect::new(0., 0., width, width),
+            scale: Scale(1.),
+            look: cx.look(),
+        };
+        doc.blocks
+            .iter()
+            .filter_map(|block| {
+                let cites = super::parts::cited(&block.part);
+                let mut section = div().flex().flex_col().gap(space::s8());
+                match &block.part {
+                    Part::Text { .. }
+                    | Part::Excerpt { .. }
+                    | Part::Figures { .. }
+                    | Part::Table { .. } => {
+                        let drawn = self.part(doc, block, width, &sight, cx)?;
+                        if !drawn.name.is_empty() {
+                            section = section.child(div().step(text::title()).child(drawn.name));
+                        }
+                        section = section.child(drawn.body);
+                    }
+                    _ => {
+                        section =
+                            section.child(div().step(text::reading()).child(block.part.kept()?))
+                    }
+                }
+                Some((section.into_any_element(), cites))
+            })
+            .collect()
+    }
+
     pub fn new(canvas: Entity<Canvas>, cx: &mut Context<Self>) -> Self {
         Self::with_frame(canvas.read(cx).projection.frame.clone())
     }

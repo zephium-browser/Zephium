@@ -8,6 +8,7 @@ mod look;
 mod passwords;
 mod profiles;
 mod searches;
+mod talk;
 pub mod windows;
 mod work;
 use anyhow::{ensure, Context as _, Result};
@@ -962,6 +963,11 @@ pub async fn run<H: Capture>(
     }
     let profile = check.update(|s, _, _| s.store.scope().0.profile)?;
     ensure!(zephium_page_surface::check_fixture(profile, port));
+    if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| only == "talk") {
+        check.talk(port).await?;
+        println!("PASS journey complete");
+        return Ok(());
+    }
     // Only the page in front, for work on it.
     if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| only == "front") {
         if check.front().await.is_err() {

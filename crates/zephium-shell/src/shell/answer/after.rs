@@ -231,7 +231,7 @@ impl AnswerView {
     }
 
     /// The whole answer in words, for a note.
-    fn kept(&self) -> String {
+    pub(in crate::shell) fn kept(&self) -> String {
         let parts: Vec<String> = self.blocks.iter().filter_map(|b| b.part.kept()).collect();
         parts.join("\n\n")
     }
@@ -244,7 +244,7 @@ pub(super) fn first_line(words: &str) -> SharedString {
 
 impl Part {
     /// The part in words, the way someone would write it down.
-    fn kept(&self) -> Option<String> {
+    pub(super) fn kept(&self) -> Option<String> {
         let mut lines: Vec<String> = Vec::new();
         match self {
             Self::Text { title, text, .. } => {

@@ -236,19 +236,21 @@ def report(out, log, status, samples, windows):
         failures.append(f"process exit {status}")
     agent = ("live agent", "live adjustment") if os.getenv("ZEPHIUM_MODEL_ORIGIN") else ("not set up",)
     passwords = ("saved passwords", "private sign in") if os.name != "nt" else ()
-    for required in (*passwords, "clean quit", "journey complete", "Today", *agent, "agent refused",
+    talk = os.getenv("ZEPHIUM_CHECK_ONLY") == "talk"
+    required_steps = ("clean quit", "journey complete", "page answer", "page thread restored") if talk else (*passwords, "clean quit", "journey complete", "Today", *agent, "agent refused",
                      "agent allowed", "agent paused", "agent replay", "budget changed", "opening rewritten",
                      "recording", "grab preview", "workflow review", "workflow saved", "workflow run",
                      "download refused", "tasks", "knowledge corrected", "knowledge forgotten", "search map",
                      "page place kept", "page stopped", "page reloaded",
-                     "page place restored"):
+                     "page place restored")
+    for required in required_steps:
         if required not in passes and required not in failures:
             failures.append(f"missing {required}")
     if windows is not None:
         walked, broken = check_windows.verdict(windows)
         passes += walked
         failures += broken
-    if not {5, 60} <= set(samples) or elapsed == "missing":
+    if not talk and (not {5, 60} <= set(samples) or elapsed == "missing"):
         failures.append("missing measurements")
     if errors:
         failures.append(f"{len(errors)} diagnostics ({', '.join(sorted(set(errors)))})")

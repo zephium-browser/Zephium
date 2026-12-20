@@ -250,9 +250,38 @@ impl State {
 }
 
 impl Request {
+    // Only the person's own imperative can enable offers. The usual effect
+    // policy and the document-bound host token still decide each action.
+    pub(super) fn asks_to_act(&self) -> bool {
+        let lower = self.words.trim().to_lowercase();
+        let words = ["please ", "can you ", "could you "]
+            .iter()
+            .find_map(|p| lower.strip_prefix(p))
+            .unwrap_or(&lower);
+        matches!(
+            words.split_whitespace().next(),
+            Some(
+                "fill"
+                    | "type"
+                    | "enter"
+                    | "open"
+                    | "click"
+                    | "press"
+                    | "check"
+                    | "uncheck"
+                    | "scroll"
+                    | "send"
+                    | "submit"
+                    | "select"
+            )
+        )
+    }
+
     fn validate(&self) -> Result<()> {
         require(
             safe(&self.words, 8192)
+                && (!self.beside
+                    || (!self.workspace && !self.selected.is_empty() && self.workflows.is_empty()))
                 && self.selected.len() <= MAX_CONTEXT_ITEMS
                 && self.workflows.len() <= 16,
         )?;
@@ -421,6 +450,9 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
                 item.changed == s.changed
                     && (s.quote.is_none() || matches!(item.kind, CardKind::Page(_))),
             )?;
+            if request.beside && cards.is_empty() {
+                require(matches!(item.kind, CardKind::Page(_)))?;
+            }
             cards.push(item.id);
         }
         let (mut earlier, mut sources) = (Earlier::default(), vec![]);
@@ -486,7 +518,9 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
                 queue: request
                     .selected
                     .iter()
-                    .filter(|s| s.quote.is_some() && !earlier.cards.contains(&s.card))
+                    .filter(|s| {
+                        (request.beside || s.quote.is_some()) && !earlier.cards.contains(&s.card)
+                    })
                     .cloned()
                     .collect(),
                 fetches: vec![],
@@ -1072,7 +1106,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 
     async fn outline(&mut self, canvas: &Canvas) -> Result<Value> {
         let pages = self.host.visible_pages(self.key());
-        let share = self.state.request.workspace || pages.is_some();
+        let share = self.state.request.workspace || (!self.state.request.beside && pages.is_some());
         let pages = pages.unwrap_or_default();
         let selected = |c: &Card| self.state.request.selected.iter().find(|s| s.card == c.id);
         let mut cards = Vec::new();

@@ -6,6 +6,7 @@ mod find;
 mod reading;
 pub(super) mod screen;
 mod site;
+mod talk;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -37,6 +38,7 @@ pub(super) struct Front {
     find: Option<find::Find>,
     site: site::Site,
     read: reading::Read,
+    pub talk: Option<talk::Talk>,
     pub beside: Option<beside::Beside>,
     sides: beside::Sides,
     /// The field's way to the side it belongs to.
@@ -109,6 +111,9 @@ impl Shell {
             return;
         };
         self.front.tools = feed.borrow_and_update().clone();
+        if self.front.talk.is_some() {
+            self.refresh_talk(cx);
+        }
         self.front.follows = Some(cx.spawn(async move |this, cx| {
             while feed.changed().await.is_ok() {
                 let tools = feed.borrow_and_update().clone();
@@ -127,6 +132,11 @@ impl Shell {
 
     fn take_tools(&mut self, tools: Arc<Tools>, cx: &mut Context<Self>) {
         let old = std::mem::replace(&mut self.front.tools, tools);
+        if self.front.talk.is_some()
+            && (old.epoch != self.front.tools.epoch || old.presented != self.front.tools.presented)
+        {
+            self.refresh_talk(cx);
+        }
         let error = self.front.tools.error;
         if let Some(words) = error.filter(|e| old.error != Some(e)) {
             self.notice(words, cx);
@@ -286,6 +296,14 @@ impl Shell {
                 .open_page_id()
                 .is_some_and(|id| self.store.link.sign_in_site(id).is_some());
         let read = vec![
+            MenuItem::new("page-talk", "Ask about this page")
+                .sign(Sign::Agent)
+                .keys(if cfg!(target_os = "macos") {
+                    "⌥⌘P"
+                } else {
+                    "Ctrl+Alt+P"
+                })
+                .on_press(self.on_shell(cx, |s, w, cx| s.open_talk(w, cx))),
             item("page-find", "Find in page…", Sign::Search, "find.show")
                 .on_press(self.on_shell(cx, |this, window, cx| this.find_words(window, cx))),
             item("page-read", "Reader", Sign::Answer, "page.reader")

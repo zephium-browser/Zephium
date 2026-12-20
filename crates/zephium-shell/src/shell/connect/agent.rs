@@ -19,7 +19,8 @@ pub(in crate::shell) struct Agent {
     /// The page of the run the view last went to.
     shown: Option<CardId>,
     requested: std::collections::HashSet<p::ResourceId>,
-    words: String,
+    pub(in crate::shell) page: Option<CardId>,
+    pub(in crate::shell) words: String,
     serial: u64,
     stop_after_start: Option<bool>,
     /// Sites whose icons were asked for.
@@ -37,14 +38,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.begin_agent(words, resume, None, window, cx);
+        self.begin_agent(words, resume, vec![], window, cx);
     }
 
-    fn begin_agent(
+    pub(in crate::shell) fn begin_agent(
         &mut self,
         words: String,
         resume: Option<runs::Key>,
-        earlier: Option<runs::Selection>,
+        selected: Vec<runs::Selection>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -52,12 +53,19 @@ impl Shell {
             self.field_accepted(false, window, cx);
             return self.notice("Finish the current run first", cx);
         }
-        if self.place != Place::Canvas {
-            self.go_back(window, cx)
+        let page = selected
+            .first()
+            .map(|s| s.card)
+            .filter(|id| self.open_page_id() == Some(*id));
+        self.connected.agent.page = page;
+        if page.is_none() {
+            if self.place != Place::Canvas {
+                self.go_back(window, cx)
+            }
+            self.focus_canvas(window, cx);
         }
-        self.focus_canvas(window, cx);
         if resume.is_none() {
-            if earlier.is_some() {
+            if !selected.is_empty() && page.is_none() {
                 self.answer_layer.update(cx, |l, cx| l.extend_answer(cx));
             } else {
                 self.answer_layer
@@ -74,20 +82,27 @@ impl Shell {
             agent.answer = None;
             agent.document = None;
         }
-        let ask = resume.map_or_else(
-            || {
-                RunAsk::Start(runs::Request {
-                    words: words.clone(),
-                    selected: earlier.into_iter().collect(),
-                    workspace: false,
-                    workflows: vec![],
-                })
-            },
-            RunAsk::Continue,
-        );
+        let request = runs::Request {
+            words: words.clone(),
+            selected,
+            beside: page.is_some(),
+            workspace: false,
+            workflows: vec![],
+        };
+        let ask = resume.map_or(RunAsk::Start(request), RunAsk::Continue);
         #[cfg(all(debug_assertions, feature = "check-app"))]
         let ask = if let Some(script) = self.connected.agent.script.clone() {
-            RunAsk::Script(script, words.clone(), resume)
+            let request = match ask {
+                RunAsk::Start(r) => r,
+                _ => runs::Request {
+                    words: words.clone(),
+                    selected: vec![],
+                    beside: false,
+                    workspace: false,
+                    workflows: vec![],
+                },
+            };
+            RunAsk::Script(script, request, resume)
         } else {
             ask
         };
@@ -124,7 +139,9 @@ impl Shell {
         if agent.start == Some(ticket) {
             agent.start = None;
             let ok = matches!(result, Outcome::Done(_));
-            self.field_accepted(ok, w, cx);
+            if agent.page.is_none() {
+                self.field_accepted(ok, w, cx);
+            }
             if !ok {
                 self.hand_over();
                 let now = match result {
@@ -274,6 +291,7 @@ impl Shell {
         agent.answer = None;
         agent.load = None;
         agent.permission = None;
+        agent.page = None;
         agent.key = Some(key);
         agent.projected = None;
         agent.shown = None;
@@ -805,7 +823,7 @@ impl Shell {
                     changed,
                     quote: None,
                 };
-                return self.begin_agent(words.clone(), None, Some(selected), w, cx);
+                return self.begin_agent(words.clone(), None, vec![selected], w, cx);
             }
             AnswerIntent::Look(_) | AnswerIntent::Run(_) => return,
             AnswerIntent::OpenSource(id) => return self.open_card(*id, w, cx),

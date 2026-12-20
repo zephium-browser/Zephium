@@ -106,6 +106,7 @@ pub mod actions {
             FindWords,
             FindNext,
             FindPrevious,
+            TalkPage,
             ReadPage,
             CatchTask,
             SideBySide,
@@ -172,6 +173,7 @@ pub fn bind_keys(cx: &mut gpui::App) {
     places::keys::bind_defaults(cx);
     let at = Some("Shell");
     cx.bind_keys([
+        KeyBinding::new(key!("alt-p"), TalkPage, at),
         KeyBinding::new(key!("z"), Undo, at),
         KeyBinding::new(key!("shift-z"), Redo, at),
         KeyBinding::new("escape", Escape, at),
@@ -262,6 +264,7 @@ fn refresh_menus(cx: &mut gpui::App) {
             MenuItem::action("Sidebar", ToggleSidebar),
             MenuItem::action("Downloads", Downloads),
             MenuItem::separator(),
+            MenuItem::action("Ask About This Page", TalkPage),
             MenuItem::action("Reader", ReadPage),
             MenuItem::action("Capture Task", CatchTask),
             MenuItem::action("Side by Side", SideBySide),
@@ -1463,6 +1466,11 @@ impl Shell {
     /// Receives what pages report.
     pub fn page_event(&mut self, event: PageEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            PageEvent::AskAbout { id } => {
+                if self.open_page_id() == Some(id) {
+                    self.open_talk(window, cx);
+                }
+            }
             PageEvent::Passwords { id } => self.choose_password(id, window, cx),
             PageEvent::Icon { id, icon, url } => {
                 if !self.pages.borrow().matches_icon(id, &url) {
@@ -1709,6 +1717,9 @@ impl Shell {
         }
         if self.end_find(window, cx) || self.end_reading(cx) {
             return;
+        }
+        if self.front.talk.is_some() {
+            return self.toggle_talk(window, cx);
         }
         if self.side.focus.is_focused(window) {
             self.return_focus(window, cx);

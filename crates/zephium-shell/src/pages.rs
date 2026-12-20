@@ -527,6 +527,7 @@ impl Surfaces {
             surface.reserve::<FindWords>();
             surface.reserve::<FindNext>();
             surface.reserve::<FindPrevious>();
+            surface.reserve::<TalkPage>();
             surface.reserve::<ReadPage>();
             surface.reserve::<SideBySide>();
             surface.reserve::<CopyLink>();

@@ -181,6 +181,10 @@ impl Shell {
             overlays.push(b);
             el
         });
+        let talk = self.render_talk(well.size, cx).map(|(el, b)| {
+            overlays.push(b);
+            el
+        });
         let panel = self.render_panel(cw, ch, window, cx).map(|(el, b)| {
             overlays.push(b);
             el
@@ -362,6 +366,7 @@ impl Shell {
                     .into_any_element()
             })
             .children(offers)
+            .children(talk)
             .children(panel)
             .children(stopped)
             .child(head);
@@ -405,6 +410,7 @@ impl Render for Shell {
         let shell = div()
             .id("shell")
             .key_context("Shell")
+            .on_action(cx.listener(|this, _: &TalkPage, w, cx| this.toggle_talk(w, cx)))
             .track_focus(&self.focus)
             .size_full()
             .relative()

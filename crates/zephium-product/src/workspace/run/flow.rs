@@ -90,12 +90,19 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 
     /// Pages read so far, each once.
     pub(super) fn pages(&self) -> usize {
-        self.state
+        let pages = self
+            .state
             .sources
             .iter()
             .skip(self.state.earlier.sources)
-            .filter(|s| s.page.is_some() && !matches!(s.kind, CardKind::Image(_)))
-            .count()
+            .filter(|s| s.page.is_some() && !matches!(s.kind, CardKind::Image(_)));
+        if !self.state.request.beside {
+            return pages.count();
+        }
+        pages
+            .map(|s| &s.page)
+            .collect::<std::collections::HashSet<_>>()
+            .len()
     }
 
     pub(super) async fn advance_inner(&mut self, model: &LeadModel) -> Result<()> {
@@ -758,6 +765,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.host.reads_results(),
             self.state.chat.unnamed,
             last || review.as_ref().is_some_and(|r| r.prepare),
+            &self.state.request,
         );
         let host = self.host.clone();
         if pages > 0

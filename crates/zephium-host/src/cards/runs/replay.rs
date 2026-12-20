@@ -12,6 +12,7 @@ use zephium_core::work::model::*;
 #[derive(Clone, Copy, PartialEq)]
 enum Replay {
     Complete,
+    Talk,
     Pause,
     LeaveAtPermission,
 }
@@ -46,6 +47,11 @@ impl WorkModelClient for Script {
                 _ => i,
             };
             let (name, arguments) = match turn {
+                1 | 3 if self.1 == Replay::Talk => publish(
+                    1,
+                    json!({"kind":"text","sources":[1],"text":"The body has a resolution of 33 MP."}),
+                ),
+                2 | 4 if self.1 == Replay::Talk => ("finish", json!({})),
                 9 => ("use", json!({"source":2,"index":0})),
                 0 => (
                     "web_fetch",
@@ -112,7 +118,10 @@ impl WorkModelClient for Script {
                 arguments,
             };
             let mut assistant = vec![];
-            if turn == 0 && request.tools.iter().any(|t| t.name == "name_workspace") {
+            if self.1 != Replay::Talk
+                && turn == 0
+                && request.tools.iter().any(|t| t.name == "name_workspace")
+            {
                 let name = if self.1 == Replay::LeaveAtPermission {
                     "A7C II and A7 III"
                 } else {
@@ -223,6 +232,7 @@ async fn compare(runs: Runs) -> Result<()> {
     let request = Request {
         words: "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD.".into(),
         selected: vec![],
+        beside: false,
         workspace: false,
         workflows: vec![],
     };
@@ -286,6 +296,9 @@ async fn compare(runs: Runs) -> Result<()> {
 #[derive(Clone)]
 pub struct Scripted(Arc<Script>);
 impl Scripted {
+    pub fn talk(port: u16) -> Result<Self> {
+        Self::on_port(port, Replay::Talk)
+    }
     pub fn local(port: u16) -> Result<Self> {
         Self::on_port(port, Replay::Pause)
     }
@@ -307,7 +320,7 @@ impl Scripted {
     pub async fn start(
         &self,
         runs: Runs,
-        words: String,
+        request: Request,
         resume: Option<Key>,
     ) -> std::result::Result<Session, StartError> {
         if !matches!(runs.partition, Partition::Ephemeral(_)) {
@@ -317,22 +330,13 @@ impl Scripted {
         if let Some(key) = resume {
             runs.check(key)?
         }
-        let input = resume.map_or_else(
-            || {
-                Ok(Request {
-                    words,
-                    selected: vec![],
-                    workspace: false,
-                    workflows: vec![],
-                })
-            },
-            Err,
-        );
+        let selected = runs.pin(&request)?;
+        let input = resume.map_or(Ok(request), Err);
         Ok(runs
             .launch(
                 input.map(|request| (request, 0)),
                 model(self.0.clone()),
-                HashMap::new(),
+                selected,
             )
             .await?)
     }

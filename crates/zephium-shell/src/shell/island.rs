@@ -170,7 +170,7 @@ impl Shell {
             RunLine::Asking { page, .. } => page.is_none() || *page != self.front_card(),
             _ => false,
         };
-        if over_page && !elsewhere {
+        if over_page && !elsewhere && !self.talking_here() {
             return (Over::Nothing, None);
         }
         if matches!(line, RunLine::Done { id, .. } if self.island.had == Some(id)) {
@@ -207,7 +207,12 @@ impl Shell {
         }
         let beside = self.beside_card(cx);
         let has_tools = self.has_tools(cx);
-        let most = well.width - space::s16() * 2.;
+        let room = if self.talking_here() {
+            self.first_width(well.width)
+        } else {
+            well.width
+        };
+        let most = room - space::s16() * 2.;
         let wide = size::ask().min(most - Island::pad() * 2.);
         let (over, held) = self.over_island(wide, cx);
         let reduce = self.reduce();
@@ -269,10 +274,7 @@ impl Shell {
                 }));
             (el.into_any_element(), px(over_w), island.words.part())
         });
-        let at = point(
-            (well.width - now_w) / 2.,
-            well.height - space::s16() - now_h,
-        );
+        let at = point((room - now_w) / 2., well.height - space::s16() - now_h);
         let covers = Bounds::new(at, area(now_w, now_h));
         let seen = match (over, self.place) {
             (Over::Nothing, _) | (_, Place::Canvas) => beside,

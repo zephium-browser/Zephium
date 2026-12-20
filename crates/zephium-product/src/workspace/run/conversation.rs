@@ -143,8 +143,37 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             let mut parts = vec![Text(boundary.evidence(context.to_string()))];
             for (i, s) in self.state.sources.iter().enumerate() {
                 if s.page.is_some() || !matches!(s.kind, CardKind::Search(_)) {
-                    parts.push(Text(boundary.evidence(evidence(i, s).to_string())));
+                    let mut entry = evidence(i, s);
+                    if self.state.request.beside {
+                        let given = &self.state.request.selected;
+                        match given.iter().position(|c| c.card == s.card) {
+                            Some(0) => {
+                                entry["current_page"] = json!(true);
+                                if given[0].quote.as_ref().is_some_and(|q| {
+                                    q.split_whitespace().eq(s.text.split_whitespace())
+                                }) {
+                                    entry["marked"] = json!(true);
+                                }
+                                if let Some((url, _)) = &s.page
+                                    && !self.state.sources[..i].iter().any(|p| p.card == s.card)
+                                {
+                                    entry["address"] = json!(url);
+                                }
+                            }
+                            Some(index) if !matches!(s.kind, CardKind::Answer(_)) => {
+                                entry["reference"] = json!(format!("@{index}"))
+                            }
+                            _ => {}
+                        }
+                    }
+                    parts.push(Text(boundary.evidence(entry.to_string())));
                 }
+            }
+            if self.state.request.beside && !self.actions.is_empty() {
+                let offers = self.actions.iter().enumerate().map(|(index,a)|json!({"index":index,"source":a.source,"effect":a.action.effect,"preview":a.action.preview})).collect::<Vec<_>>();
+                parts.push(Text(
+                    boundary.evidence(json!({"actions":offers}).to_string()),
+                ));
             }
             // Pre-conversation checkpoints may already contain a completed action.
             for a in &self.state.record {

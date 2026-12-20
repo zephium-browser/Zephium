@@ -18,6 +18,13 @@ use zephium_engine::WebviewEngine;
 use zephium_store::SqliteStore;
 
 pub enum PageAsk {
+    About,
+    EndAbout,
+    Passage {
+        quote: String,
+        scroll: bool,
+        epoch: u64,
+    },
     Find {
         query: String,
         forward: bool,
@@ -51,10 +58,75 @@ pub struct PageState {
     pub in_picture: Option<bool>,
     pub reading: Option<Reading>,
     pub error: Option<&'static str>,
-    epoch: u64,
+    pub epoch: u64,
+    pub presented: bool,
+    pub about: Option<About>,
+    about_id: Option<u64>,
+    passage_id: Option<u64>,
     pending: Option<u64>,
     zoom_request: Option<(ZoomRequestId, bool)>,
 }
+#[derive(Clone, Default)]
+pub struct About {
+    pub marked: Option<Arc<str>>,
+    pub questions: &'static [&'static str],
+}
+
+fn about(url: &str, parts: &[PagePassage], marked: Option<String>) -> About {
+    let marked = marked
+        .filter(|q| !zephium_agentic::contains_recognized_secret(q))
+        .map(Arc::from);
+    let has = |needle: &str| {
+        parts
+            .iter()
+            .any(|p| p.text.to_ascii_lowercase().contains(needle))
+    };
+    let questions: &[&str] = if marked.is_some() {
+        &[
+            "What does this passage mean?",
+            "How does it fit the rest of the page?",
+        ]
+    } else if parts.is_empty() {
+        &[]
+    } else if url.contains("/watch") || has("transcript") || has("captions") {
+        &[
+            "What are the key moments?",
+            "What examples does the speaker give?",
+        ]
+    } else if has("add to cart") || has("buy now") || has("in stock") {
+        &[
+            "What’s included in the price?",
+            "What are the trade-offs?",
+            "Can I return it?",
+        ]
+    } else if url.contains("mail.") || has("reply all") || has("inbox") {
+        &[
+            "What needs a reply?",
+            "Which dates matter?",
+            "Draft a short reply",
+        ]
+    } else if url.contains("/blob/") || has("fn ") || has("function ") || has("import ") {
+        &[
+            "How does this work?",
+            "What could go wrong?",
+            "Show a usage example",
+        ]
+    } else if parts.len() > 80 || url.ends_with(".pdf") {
+        &[
+            "Give me a section outline",
+            "What are the main conclusions?",
+            "Which details are easy to miss?",
+        ]
+    } else {
+        &[
+            "What’s the main point?",
+            "What evidence supports it?",
+            "What’s left unanswered?",
+        ]
+    };
+    About { marked, questions }
+}
+
 #[derive(Clone)]
 pub enum Reading {
     Loading,
@@ -114,6 +186,7 @@ pub(crate) struct Tools {
     url: String,
     zoom: Weak<Zoom>,
     settings: Feed<Settings>,
+    about: Option<tokio::task::JoinHandle<()>>,
     follow: Option<tokio::task::JoinHandle<()>>,
     timeout: Option<tokio::task::JoinHandle<()>>,
 }
@@ -132,6 +205,7 @@ impl Tools {
             url: String::new(),
             zoom,
             settings,
+            about: None,
             follow: None,
             timeout: None,
         }
@@ -171,6 +245,9 @@ impl Tools {
         }
     }
     pub(crate) fn reset(&mut self) {
+        if let Some(task) = self.about.take() {
+            task.abort();
+        }
         if let Some(task) = self.follow.take() {
             task.abort()
         }
@@ -186,6 +263,12 @@ impl Tools {
             }
         });
     }
+    pub(crate) fn presented(&self, epoch: u64) {
+        if self.epoch == epoch && !self.tx.borrow().presented {
+            update(&self.tx, |state| state.presented = true);
+        }
+    }
+
     pub(crate) fn document(&mut self, engine: &Arc<WebviewEngine>, epoch: u64, url: &str) {
         self.reset();
         self.epoch = epoch;
@@ -266,6 +349,84 @@ impl Tools {
         }
         let id = self.item;
         match ask {
+            PageAsk::About | PageAsk::EndAbout => {
+                if let Some(task) = self.about.take() {
+                    task.abort();
+                }
+                if matches!(ask, PageAsk::EndAbout) {
+                    update(&self.tx, |s| {
+                        s.about_id = None;
+                        s.passage_id = None;
+                        s.about = None;
+                    });
+                    return Ok(());
+                }
+                let epoch = self.epoch;
+                let tx = self.tx.clone();
+                let token = serial();
+                update(&tx, |s| {
+                    s.about_id = Some(token);
+                    s.about = None;
+                });
+                let (send, selection) = tokio::sync::oneshot::channel();
+                engine.page_selection(id, epoch, move |v| {
+                    let _ = send.send(v);
+                });
+                let (send, read) = tokio::sync::oneshot::channel();
+                engine.page_read(id, epoch, move |v| {
+                    let _ = send.send(v);
+                });
+                let url = self.url.clone();
+                self.about = Some(tokio::spawn(async move {
+                    let result = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+                        (selection.await, read.await)
+                    })
+                    .await;
+                    let info = match result {
+                        Ok((marked, read)) => {
+                            let read = read.ok().and_then(|r| r.ok()).filter(|r| r.epoch == epoch);
+                            about(
+                                &url,
+                                read.as_ref().map_or(&[], |r| r.passages.as_slice()),
+                                marked.ok().flatten(),
+                            )
+                        }
+                        Err(_) => About::default(),
+                    };
+                    if tx.borrow().about_id == Some(token) {
+                        update(&tx, |s| {
+                            if s.about_id == Some(token) {
+                                s.about = Some(info);
+                                s.about_id = None;
+                            }
+                        });
+                    }
+                }));
+            }
+            PageAsk::Passage {
+                quote,
+                scroll,
+                epoch,
+            } => {
+                if self.epoch != epoch {
+                    return Err(STALE);
+                }
+                let tx = self.tx.clone();
+                let token = serial();
+                update(&tx, |s| {
+                    s.passage_id = Some(token);
+                    s.error = None;
+                });
+                engine.page_highlight(id, epoch, quote, scroll, move |found| {
+                    if !found && tx.borrow().passage_id == Some(token) {
+                        update(&tx, |s| {
+                            if s.passage_id == Some(token) {
+                                s.error = Some("This passage is no longer on the page.");
+                            }
+                        });
+                    }
+                });
+            }
             PageAsk::Find { query, forward } if !query.is_empty() && query.len() <= 1024 => {
                 scheduled(engine.find(
                     id,

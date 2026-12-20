@@ -192,6 +192,7 @@ impl CardPages {
         visible: runs::Presentation,
         downloads: Weak<crate::downloads::Library>,
     ) -> Self {
+        zephium_engine::configure_capture_menu(Some("Ask about this".into()));
         let routes = profile
             .network
             .get_or_init(|| {
@@ -469,6 +470,7 @@ impl CardPages {
             return false;
         }
         p.acknowledged = true;
+        p.tools.presented(navigation.into_raw());
         if self.active {
             self.visible
                 .present(card, p.item, navigation.into_raw(), p.anonymous);

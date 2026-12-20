@@ -403,6 +403,15 @@ impl EngineHost {
         );
     }
 
+    pub(crate) fn page_captions(
+        &mut self,
+        id: ItemId,
+        epoch: u64,
+        done: Box<dyn FnOnce(Option<String>) + Send>,
+    ) {
+        self.page_recipe(id, epoch, PageRecipe::captions(), done);
+    }
+
     pub(crate) fn page_selection(
         &mut self,
         id: ItemId,
@@ -443,9 +452,14 @@ impl EngineHost {
         id: ItemId,
         epoch: u64,
         quote: &str,
+        scroll: bool,
         done: Box<dyn FnOnce(bool) + Send>,
     ) {
-        let Some(recipe) = PageRecipe::mark(quote) else {
+        let Some(recipe) = (if scroll {
+            PageRecipe::mark(quote)
+        } else {
+            PageRecipe::preview(quote)
+        }) else {
             return done(false);
         };
         self.page_recipe(

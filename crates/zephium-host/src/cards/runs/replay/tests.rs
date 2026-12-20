@@ -84,6 +84,7 @@ async fn camera_replays_keep_publishing_after_a_page_action() {
             words: "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?"
                 .into(),
             selected: vec![],
+            beside: false,
             workspace: false,
             workflows: vec![],
         };
@@ -160,6 +161,67 @@ async fn camera_replays_keep_publishing_after_a_page_action() {
         assert_eq!(run.answer().written_for()[&2], 1600);
         assert_eq!(script.calls(), if check { 11 } else { 9 });
     }
+    drop(link);
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
+async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
+    let (dir, _temp) = ProfileDirectory::throwaway().unwrap();
+    let profile = Profile::prepare(dir).await.unwrap();
+    let (link, writer) = Window::connect(&profile).await.unwrap();
+    let mut scope = link.current().canvas.scope;
+    let product = profile.product();
+    let revision = product.snapshot(scope).await.unwrap().revision;
+    scope.workspace = product
+        .submit(scope, revision, p::Intent::CreateWorkspace(String::new()))
+        .await
+        .unwrap()
+        .workspace;
+    let host = Arc::new(Cameras(profile.product(), AtomicUsize::new(0)));
+    let service = profile.product().runs(host.clone());
+    let script = Scripted(Arc::new(Script(AtomicUsize::new(0), Replay::Talk)));
+    let lead = model(script.0.clone());
+    let mut page = None;
+    for question in ["Open the A7C II body", "What resolution does it have?"] {
+        let request = Request {
+            words: question.into(),
+            beside: page.is_some(),
+            selected: page.clone().into_iter().collect(),
+            workspace: false,
+            workflows: vec![],
+        };
+        let mut run = service.start(scope, request).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while run.status_now() != p::TaskState::Done {
+                run.advance(&lead).await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        let answer = run.answer_card().unwrap().0;
+        let doc = service.document(scope, answer).await.unwrap();
+        let canvas = product.snapshot(scope).await.unwrap().canvas.unwrap();
+        let source = &doc.sources[0];
+        assert!(source.text.contains("33 MP"));
+        if let Some(Selection { card, .. }) = page {
+            assert_eq!(source.card, card);
+            assert!(canvas
+                .cards
+                .iter()
+                .any(|c| c.kind == p::CardKind::AgentSession(run.key().run)
+                    && c.origin == p::Origin::Card(card)));
+        }
+        let current = canvas.cards.iter().find(|c| c.id == source.card).unwrap();
+        page = Some(Selection {
+            card: current.id,
+            changed: current.changed,
+            quote: None,
+        });
+    }
+    assert_eq!(script.calls(), 5);
+    assert_eq!(host.1.load(Ordering::SeqCst), 0);
     drop(link);
     assert!(writer.finish().await);
     assert!(profile.close().await);
