@@ -33,7 +33,6 @@ impl Default for Metrics {
     }
 }
 
-/// The tab row occupies the title bar and one gutter above the page.
 pub fn tab_strip_height(horizontal: bool) -> f64 {
     if horizontal {
         40.0

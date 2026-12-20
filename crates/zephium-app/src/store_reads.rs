@@ -24,7 +24,6 @@ use crate::{CallbackHandle, Command, SharedStore};
 
 const MAX_PENDING_FAVICON_READS: usize = 64;
 const MAX_PENDING_FAVICON_PROBE_READS: usize = 8;
-/// The shared bound for pending browser surface calls.
 const MAX_PENDING_SURFACE_CALLS: usize = 8;
 /// Pending extension calls and event lookups, apart from the surfaces' so
 /// extensions can never crowd out the person's own requests.
@@ -402,7 +401,6 @@ impl StoreReadQueue {
         true
     }
 
-    /// A frame reload can repeat a failed startup read. Keep at most one waiting.
     pub(crate) fn retry_tab_layout(&self) {
         let mut state = self
             .inner

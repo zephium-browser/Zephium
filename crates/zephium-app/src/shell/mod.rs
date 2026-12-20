@@ -2298,7 +2298,6 @@ impl Shell {
     fn on_store_read(&mut self, result: StoreReadResult) {
         match result {
             StoreReadResult::TabLayout { horizontal } => {
-                // A manual change owns the layout even if the startup read arrives later.
                 if let (true, Some(horizontal)) = (self.tab_layout_pending, horizontal) {
                     self.apply_tab_layout(horizontal);
                     self.project_tab_layout();

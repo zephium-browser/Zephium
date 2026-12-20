@@ -31,9 +31,7 @@
   let all = $derived(m.tab_switcher_all({ count: tabs.tabs().length }));
   let always = $derived(preferences.value("tabs.close-button") === "always");
 
-  // A new native selection or a narrower window can put the current tab offscreen.
   $effect(() => {
-    // A close can select a different tab at the same index.
     if (tabs.activeId() && width > 0 && current >= 0)
       list?.children[current]?.scrollIntoView({
         block: "nearest",
@@ -42,7 +40,6 @@
       });
   });
 
-  // Keep keyboard focus in this strip only when its focused control disappeared.
   $effect.pre(() => {
     const focused = document.activeElement;
     if (!tabs.tabs().length || !list?.contains(focused) || !(focused instanceof HTMLButtonElement))
@@ -111,7 +108,6 @@
   }
 </script>
 
-<!-- Only the sidebar owns the tab presentation markers checked by the host. -->
 <nav
   class="tab-strip"
   aria-label={all}
@@ -200,7 +196,6 @@
     color: var(--color-label-secondary);
   }
 
-  /* Native caption controls keep their physical corners, including in RTL. */
   .windows {
     padding-right: 138px;
   }

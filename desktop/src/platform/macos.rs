@@ -919,8 +919,6 @@ fn settle_held_chrome(generation: u64, layout: Arc<Mutex<ChromeLayoutState>>, fr
     });
 }
 
-/// The full-width strip and the raised card share one WKWebView. The mask
-/// must be in place before the native stage can raise that view over the page.
 fn sidebar_bands(size: Size, bands: Size, flipped: bool) -> [zephium_core::geometry::Rect; 2] {
     use zephium_core::geometry::Rect;
 
@@ -949,7 +947,6 @@ fn clip_sidebar_overlay(view: &WKWebView, bands: Option<Size>) {
     };
     let name = ns_string!("zephium.sidebar-bands");
     let previous = layer.mask();
-    // Never replace a mask installed by WebKit or AppKit.
     if previous
         .as_ref()
         .is_some_and(|mask| mask.name().as_deref() != Some(name))

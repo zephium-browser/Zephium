@@ -30,7 +30,6 @@ impl Shell {
     }
 
     pub(super) fn project_tab_layout(&self) {
-        // Match the native page inset even if the frame's independent settings read times out.
         let tab_layout = if self.pending_metrics.caption > 0.0 {
             "horizontal"
         } else {
@@ -182,7 +181,6 @@ impl Shell {
                     })
                 })
             });
-        // A tab strip needs chrome across the window even after the page is presented.
         let chrome_layout = layout::compute(
             win.size,
             win.mode,

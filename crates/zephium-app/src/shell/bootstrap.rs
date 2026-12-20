@@ -19,8 +19,6 @@ impl Shell {
         if !self.reconcile_runtime_restart_requirement() {
             self.project_runtime_status();
         }
-        // Read after startup admission but before the first window uses its insets.
-        // Subsequent retries run on the store worker.
         if self.tab_layout_pending && !self.bootstrapped {
             if let Some(horizontal) = crate::store_reads::read_horizontal_tabs(&*self.store) {
                 self.apply_tab_layout(horizontal);

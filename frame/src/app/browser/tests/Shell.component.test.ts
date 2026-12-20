@@ -15,8 +15,6 @@ const native = vi.hoisted(() => ({
   activate: vi.fn(async (_id: string) => ({ accepted: true, operation_id: null })),
 }));
 
-// tabs.dispose() drops listeners but keeps the last projection. Each test
-// starts above that revision and can still send stale events within the test.
 let baseRevision = 0;
 let latestRevision = 0;
 function revision(step: number) {
