@@ -35,7 +35,7 @@ pub(in crate::webext) fn start_updates(root: &Path, shell: &Handle) {
 }
 
 fn installed_versions(extensions: &WebExtensions) -> std::collections::BTreeMap<String, String> {
-    let mut installed = std::collections::BTreeMap::new();
+    let mut installed = std::collections::BTreeMap::<String, String>::new();
     for profile in extensions.profiles() {
         for entry in extensions.registry(profile).extensions {
             if entry.sideloaded {
@@ -367,7 +367,10 @@ mod tests {
         extensions.save(ProfileId::from(1), &registry).unwrap();
         registry.extensions[0].version = "1.0".into();
         extensions.save(ProfileId::from(2), &registry).unwrap();
-        assert_eq!(installed_versions(&extensions).get(&id).map(String::as_str), Some("1.0"));
+        assert_eq!(
+            installed_versions(&extensions).get(&id).map(String::as_str),
+            Some("1.0")
+        );
     }
 
     #[test]
