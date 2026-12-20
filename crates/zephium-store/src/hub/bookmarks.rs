@@ -1603,6 +1603,20 @@ mod tests {
                 "https://twice.example/"
             ]
         );
+
+        let docs = || ImportNode::Folder {
+            title: "Docs".into(),
+            children: vec![link("https://twice.example/")],
+        };
+        for added in [2, 0] {
+            assert_eq!(
+                import(&mut hub, vec![docs(), docs()]),
+                BookmarkReply::Imported {
+                    added,
+                    partial: false
+                }
+            );
+        }
     }
 
     #[test]
