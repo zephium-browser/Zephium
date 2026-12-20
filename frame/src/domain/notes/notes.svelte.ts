@@ -50,9 +50,8 @@ export type NoteReader = (blocks?: number) => string;
 /** A `[[target]]` as native matches it to a title or a file name. */
 function linkKey(target: string): string {
   const text = target.split(/[#^]/u)[0]!.trim();
-  const folded = text.normalize("NFC").toLowerCase();
-  const stem = folded.endsWith(".md") ? folded.slice(0, -3) : folded;
-  return stem.replace(/\s+/gu, " ").trim();
+  const stem = text.replace(/\.md$/iu, "");
+  return stem.normalize("NFC").toLowerCase().replace(/\s+/gu, " ").trim();
 }
 
 /** The listing's order: pinned first, then most recently changed. */
@@ -332,7 +331,7 @@ export class NoteSession {
     } else if (links.length) {
       for (const [target, found] of this.#targets)
         if (
-          links.includes(linkKey(target)) ||
+          links.includes(target) ||
           (found && notes.some((changed) => changed.id === found.id))
         )
           this.#targets.delete(target);
@@ -902,17 +901,15 @@ export class NoteSession {
   /** What each `[[target]]` currently points at; cached until notes appear
    *  or disappear. */
   async resolveTargets(targets: string[]): Promise<Record<string, NoteSummary | null>> {
-    const key = (target: string) => target.normalize("NFC").toLowerCase().trim();
-    const missing = targets
-      .map(key)
-      .filter((target, index, all) => all.indexOf(target) === index && !this.#targets.has(target));
+    const unique = new Map(targets.map((target) => [linkKey(target), target]));
+    const missing = [...unique].filter(([key]) => !this.#targets.has(key)).map(([, raw]) => raw);
     for (let at = 0; at < missing.length; at += 128) {
       const result = await this.#call({ kind: "resolve", targets: missing.slice(at, at + 128) });
       if (result.kind !== "targets") break;
-      for (const item of result.items) this.#targets.set(key(item.target), item.note);
+      for (const item of result.items) this.#targets.set(linkKey(item.target), item.note);
     }
     return Object.fromEntries(
-      targets.map((target) => [target, this.#targets.get(key(target)) ?? null]),
+      targets.map((target) => [target, this.#targets.get(linkKey(target)) ?? null]),
     );
   }
 

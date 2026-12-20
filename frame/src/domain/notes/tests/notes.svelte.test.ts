@@ -611,3 +611,14 @@ test("the newest external refresh wins even when the first reply arrives first",
   await settle(10);
   expect(session.note?.source).toBe("# Third\n");
 });
+
+test("a mixed-case Markdown extension shares the title cache until a link changes", async () => {
+  const session = await started();
+  const note = server.seed("# ΟΣ");
+  await session.resolveTargets(["ΟΣ"]);
+  expect((await session.resolveTargets(["ΟΣ.Md#Goals"]))["ΟΣ.Md#Goals"]?.id).toBe(note.id);
+  host.listener?.({ payload: { profile, notes: [], reset: false, links: ["ος"] } });
+  const before = server.calls.length;
+  await session.resolveTargets(["ΟΣ.mD"]);
+  expect(server.calls.slice(before)).toEqual([{ kind: "resolve", targets: ["ΟΣ.mD"] }]);
+});
