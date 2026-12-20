@@ -1476,6 +1476,11 @@ fn render(
             act(&mut cx, &|s, w, cx| {
                 planner::interact(s, n, task_day, w, cx)
             })?;
+            // The mark in the sidebar glides to its row first.
+            for _ in 0..6 {
+                wait(&cx, Duration::from_millis(80));
+                draw(&mut cx)?;
+            }
         }
         Shot::Needs(_) | Shot::Knows(_) => {
             act(&mut cx, &|s, w, cx| {
