@@ -11,7 +11,7 @@ ROOT = File.expand_path("../..", __dir__)
 PINNED_ACTION = %r{\A[\w.-]+/[\w.-]+(?:/[\w.-]+)*@[0-9a-f]{40}\z}
 PINNED_IMAGE = /\A\S+@sha256:[0-9a-f]{64}\z/
 VERSION_COMMENT = /\Av\d+(?:\.\d+)*\z/
-USES_LINE = /\A\s*(?:-\s+)?uses:\s*(?<ref>[^\s#]+)\s*(?:#\s*(?<version>\S+))?\s*\z/
+USES_LINE = /\A\s*(?:-\s+)?uses:\s*[^\s#]+\s*(?:#\s*(?<version>\S+))?\s*\z/
 
 def collect(node, key, found = [])
   case node
@@ -35,28 +35,34 @@ workflows.each do |path|
   source = File.read(path, encoding: "UTF-8")
   document = YAML.safe_load(source, aliases: false)
 
-  pinned_lines = 0
-  source.each_line.with_index(1) do |line, number|
-    next unless line.match?(/\A\s*(?:-\s+)?uses:/)
+  lines = source.lines
+  YAML.parse(source).each do |node|
+    next unless node.mapping?
 
-    pinned_lines += 1
-    match = USES_LINE.match(line.chomp)
-    ref = match && match[:ref].sub(/\A(["'])(.*)\1\z/, '\2')
-    next if ref&.start_with?("./", "docker://")
+    node.children.each_slice(2) do |key, value|
+      next unless key.scalar? && key.value == "uses"
 
-    if ref.nil? || !PINNED_ACTION.match?(ref)
-      errors << "#{name}:#{number}: action is not pinned to a full commit SHA: #{line.strip}"
-    elsif !VERSION_COMMENT.match?(match[:version].to_s)
-      errors << "#{name}:#{number}: pinned action needs a `# vX.Y.Z` comment: #{line.strip}"
+      location = "#{name}:#{key.start_line + 1}"
+      line = lines.fetch(key.start_line).chomp
+      match = USES_LINE.match(line)
+      unless match && value.scalar? && value.end_line == key.start_line
+        errors << "#{location}: expected a single block-style `uses:` line: #{line.strip}"
+        next
+      end
+
+      ref = value.value
+      next if ref.start_with?("./")
+
+      if ref.start_with?("docker://")
+        unless PINNED_IMAGE.match?(ref.delete_prefix("docker://"))
+          errors << "#{location}: docker action is not pinned to a digest: #{ref}"
+        end
+      elsif !PINNED_ACTION.match?(ref)
+        errors << "#{location}: action is not pinned to a full commit SHA: #{line.strip}"
+      elsif !VERSION_COMMENT.match?(match[:version].to_s)
+        errors << "#{location}: pinned action needs a `# vX.Y.Z` comment: #{line.strip}"
+      end
     end
-  end
-
-  uses = collect(document, "uses")
-  if uses.length != pinned_lines
-    errors << "#{name}: found #{uses.length} `uses:` values but #{pinned_lines} block-style `uses:` lines"
-  end
-  uses.grep(%r{\Adocker://}).each do |ref|
-    errors << "#{name}: docker action is not pinned to a digest: #{ref}" unless PINNED_IMAGE.match?(ref)
   end
 
   jobs = document.fetch("jobs", {})
