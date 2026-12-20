@@ -26,6 +26,7 @@ test("the day arrows follow the right-to-left grid", async () => {
     await screen.getByRole("button", { name: "Due" }).click();
     await expect.element(page.getByRole("grid")).toBeVisible();
     const cell = (day: string) => document.querySelector<HTMLElement>(`[data-day="${day}"]`)!;
+    await expect.poll(() => document.activeElement?.matches(".due-option")).toBe(true);
     cell("2026-12-10").focus();
     await userEvent.keyboard("{ArrowRight}");
     await expect.poll(() => document.activeElement).toBe(cell("2026-12-09"));
