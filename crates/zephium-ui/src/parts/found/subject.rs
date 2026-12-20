@@ -15,11 +15,11 @@ use crate::sign::{Glyph, Sign};
 use crate::tokens::{radius, size, space, text, ActiveLook, Depth, Look};
 
 /// The height of its picture.
-const PICTURE: f32 = 204.;
+const PICTURE: f32 = 230.;
 const PAD: f32 = 16.;
 const FACT: f32 = 22.;
 const FACT_NAME: f32 = 96.;
-const WORDS: usize = 1;
+const WORDS: usize = 2;
 
 #[derive(IntoElement)]
 pub struct SubjectCard {

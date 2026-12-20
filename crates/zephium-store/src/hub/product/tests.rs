@@ -1689,6 +1689,27 @@ fn an_agent_names_its_workspace_once_and_never_after_an_address_or_over_a_person
 }
 
 #[test]
+fn different_searches_change_only_the_content_hint() {
+    let (_dir, mut store, mut s) = setup();
+    s.workspace = apply(&mut store, s, day(), Intent::CreateWorkspace(String::new())).workspace;
+    let workspace = |store: &ProductStore| snapshot(store, s, day()).canvas.unwrap().workspace;
+    search(&mut store, s, "Apple");
+    assert_eq!(workspace(&store).hint.as_deref(), Some("Apple"));
+    search(&mut store, s, "Lunar eclipse");
+    assert!(workspace(&store).hint.unwrap().starts_with("Searches · "));
+    apply(
+        &mut store,
+        s,
+        day(),
+        Intent::RenameWorkspace("Apple".into()),
+    );
+    search(&mut store, s, "Maps");
+    let named = workspace(&store);
+    assert_eq!(named.name, "Apple");
+    assert!(named.hint.is_none());
+}
+
+#[test]
 fn outline_and_name_follow_kept_content_not_geometry_searches_or_agent_pages() {
     let (dir, mut store, mut s) = setup();
     s.workspace = apply(&mut store, s, day(), Intent::CreateWorkspace(String::new())).workspace;

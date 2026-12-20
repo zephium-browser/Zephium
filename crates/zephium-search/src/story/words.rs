@@ -25,6 +25,20 @@ pub fn names(text: &str, query: &[String]) -> bool {
     if query.is_empty() {
         return false;
     }
+    // Camera model prefixes occur in Latin, Greek and spelled-out form.
+    let normalized;
+    let text = if query
+        .iter()
+        .any(|q| q.starts_with('a') && q.as_bytes().get(1).is_some_and(u8::is_ascii_digit))
+    {
+        normalized = text
+            .to_lowercase()
+            .replace(['α', 'ɑ'], "a")
+            .replace("alpha ", "a");
+        &normalized
+    } else {
+        text
+    };
     let words = tokens(text);
     let whole = joined(text);
     let long = |q: &String| q.chars().count() >= 4;
@@ -200,7 +214,16 @@ const BETWEEN: [&str; 7] = [" | ", " - ", " – ", " — ", " · ", " : ", " •
 /// A title without the name of its site, which is shown beside it.
 pub fn title(raw: &str, url: &Url, source: Option<&str>) -> String {
     let mut title = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    let site = label(url).to_lowercase();
+    let site = joined(label(url));
+    if host(url) == "github.com"
+        && let Some((repo, description)) = title
+            .strip_prefix("GitHub - ")
+            .and_then(|s| s.split_once(": "))
+        && repo.contains('/')
+        && !description.trim().is_empty()
+    {
+        title = description.to_owned();
+    }
     let source = source.map(joined).unwrap_or_default();
     while let Some((at, between)) = BETWEEN
         .iter()

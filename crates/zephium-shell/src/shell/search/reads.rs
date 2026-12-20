@@ -184,12 +184,14 @@ impl Reads {
     }
 
     #[cfg(test)]
-    pub(super) fn prime(&mut self, url: Url) {
-        let image = Arc::new(crate::media::render(image::RgbaImage::new(4, 4)));
+    pub(super) fn prime(&mut self, url: Url, sample: u8) {
+        let tile = image::RgbaImage::from_pixel(4, 4, image::Rgba([sample, 0, 0, 255]));
+        let image = Arc::new(crate::media::render(tile));
+        let revision = zephium_core::home::picture_revision(image.as_bytes(0).unwrap());
         self.ready.insert(
             url,
             Ready {
-                revision: 1,
+                revision,
                 image,
                 ground: None,
                 at: Instant::now(),
@@ -203,17 +205,22 @@ impl Reads {
     // followed by articles and then the mosaic. Failed choices release it.
     pub fn assign(&mut self, story: &Story) {
         let mut used = HashSet::new();
+        let mut pixels = HashSet::new();
         let mut assigned = HashMap::new();
         let mut reserve = |id, pictures: &[Picture]| {
             let shown = self.assigned.get(&id).filter(|p| {
                 self.ready.get(&p.url).is_some()
                     && pictures.iter().any(|candidate| candidate.url == p.url)
             });
-            if let Some(p) = shown
-                .into_iter()
-                .chain(pictures)
-                .find(|p| !self.failed.contains(&p.url) && used.insert(p.url.clone()))
-            {
+            if let Some(p) = shown.into_iter().chain(pictures).find(|p| {
+                !self.failed.contains(&p.url)
+                    && used.insert(p.url.clone())
+                    && (!self.captured(&p.url)
+                        || self
+                            .ready
+                            .get(&p.url)
+                            .is_none_or(|r| pixels.insert(r.revision)))
+            }) {
                 assigned.insert(id, p.clone());
             }
         };

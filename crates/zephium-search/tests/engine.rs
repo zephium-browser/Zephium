@@ -464,3 +464,80 @@ async fn search_titles_keep_the_subjects_spelling_and_the_questioners_words() {
         assert_eq!(search_name(query, subject), expected);
     }
 }
+
+#[tokio::test]
+async fn an_official_page_does_not_inherit_its_namesakes_description() {
+    let found = read(
+        DuckDuckGo,
+        r#"<main>
+        <article><h2><a href="https://linear.app/">Linear</a></h2><p>Work together on product development.</p></article>
+        <article><h2><a href="https://en.wikipedia.org/wiki/Linear_(group)">Linear (group)</a></h2><p>Linear is an American freestyle pop group.</p></article>
+        <article><h2><a href="https://www.merriam-webster.com/dictionary/linear">Linear Definition &amp; Meaning | Merriam-Webster</a></h2></article>
+        <article><h2><a href="https://math.example.org/lesson">Linear algebra and equations</a></h2></article>
+    </main>"#,
+        Request::new("Linear", Mode::Everything),
+    )
+    .await
+    .unwrap();
+    let story = Story::new(&found, &Details::default());
+    assert!(story.about.official);
+    assert_eq!(
+        story.about.text.as_deref(),
+        Some("Work together on product development.")
+    );
+    assert_eq!(story.branch(Topic::Other).unwrap().entries.len(), 3);
+    assert!(story.branch(Topic::Views).is_none());
+}
+
+#[tokio::test]
+async fn a_maker_spelling_and_generation_control_the_model_and_its_prices() {
+    let found = read(
+        DuckDuckGo,
+        r#"<main>
+        <article><h2><a href="https://electronics.sony.com/camera">Sony Alpha 7C II - Full-frame interchangeable lens camera</a></h2><p>Compact and lightweight.</p></article>
+        <article><h2><a href="https://www.amazon.com/dp/camera">Sony a7C II mirrorless camera</a></h2></article>
+        <article><h2><a href="https://www.bhphotovideo.com/c/camera">Sony a7C II camera</a></h2></article>
+        <article><h2><a href="https://www.bestbuy.com/old">Sony a7C camera</a></h2></article>
+    </main>"#,
+        Request::new("sony a7c II", Mode::Everything),
+    )
+    .await
+    .unwrap();
+    let mut story = Story::new(&found, &Details::default());
+    assert!(story.about.model && story.about.official);
+    assert_eq!(
+        story.about.text.as_deref(),
+        Some("Full-frame interchangeable lens camera")
+    );
+    let image = Picture {
+        url: "https://electronics.sony.com/camera.jpg".parse().unwrap(),
+        width: Some(640),
+        height: Some(480),
+        shape: None,
+    };
+    let mut details = Details::default();
+    for (n, hit) in found.hits().iter().enumerate() {
+        let detail = Detail {
+            price: Some(Money {
+                currency: "USD".into(),
+                amount: ["900", "800", "950", "400"][n].into(),
+            }),
+            rating: Some((47, None)),
+            picture: (n == 0).then(|| image.clone()),
+            ..Default::default()
+        };
+        story.fill_page(&hit.first.item.url, Some(&detail));
+        details.insert(hit.first.item.url.clone(), Some(detail));
+    }
+    assert!(
+        story.about.facts.iter().any(|(_, v)| v == "$800 – $950"),
+        "{:?}",
+        story.about.facts
+    );
+    story.select_pictures(&found, &details);
+    assert_eq!(
+        story.about.pictures.first().map(|p| &p.url),
+        Some(&image.url)
+    );
+    assert!(story.about.end.unwrap().contains("4.7"));
+}

@@ -135,17 +135,28 @@ pub fn bundled_mark(site: &str) -> Option<RenderImage> {
             include_bytes!(concat!("../../../assets/kept-sites/", $file))
         };
     }
+    // These small marks are used in groups on the very first frame.
+    macro_rules! small {
+        ($file:literal) => {
+            return Some(render(RgbaImage::from_raw(32, 32, mark!($file).to_vec())?))
+        };
+    }
     let bytes: &[u8] = match site {
         "google.com" => mark!("google.png"),
         "apple.com" => mark!("apple.png"),
         "youtube.com" | "m.youtube.com" => mark!("youtube.png"),
         "github.com" => mark!("github.png"),
+        "x.com" | "twitter.com" => small!("x-twitter.rgba"),
+        "instagram.com" => small!("instagram.rgba"),
+        "linkedin.com" => small!("linkedin.rgba"),
+        "reddit.com" => small!("reddit.rgba"),
+        "discord.com" | "discord.gg" => small!("discord.rgba"),
+        "facebook.com" => small!("facebook.rgba"),
+        "tiktok.com" => small!("tiktok.rgba"),
+        "t.me" | "telegram.org" => small!("telegram.rgba"),
         "mail.google.com" => mark!("gmail.png"),
         "calendar.google.com" => mark!("google-calendar.png"),
-        "wikipedia.org" | "en.wikipedia.org" => {
-            let pixels = mark!("wikipedia.rgba").to_vec();
-            return Some(render(RgbaImage::from_raw(32, 32, pixels)?));
-        }
+        "wikipedia.org" | "en.wikipedia.org" => small!("wikipedia.rgba"),
         "app.slack.com" | "slack.com" => mark!("slack.png"),
         "notion.so" | "notion.com" => mark!("notion.png"),
         "linear.app" => mark!("linear.png"),

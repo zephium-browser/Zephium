@@ -453,9 +453,7 @@ impl SearchLayer {
         self.wanted.clear();
         self.pulled.clear();
         self.laid = Default::default();
-        let face = self.subject_picture().filter(|_| {
-            !matches!(self.subject_seen(),reads::Seen::Ready(ref url) if self.reads.captured(url))
-        });
+        let face = self.subject_picture();
         self.reads.clear(face.as_ref(), cx);
         let Some(now) = self.now.take() else { return };
         let Some(subject) = now
@@ -735,13 +733,16 @@ impl SearchLayer {
                         .unwrap_or(usize::MAX)
                 });
             }
-            if now.story.branches.is_empty() && now.search.mode == Mode::Everything {
+            if now.story.branches.is_empty()
+                && now.search.mode == Mode::Everything
+                && !story.about.model
+            {
                 story.branches.sort_by_key(|b| b.topic != Topic::Views);
             }
             story.select_pictures(subject, &now.details);
             if !subject.hits().is_empty() {
                 now.centered
-                    .get_or_insert(story.about.official && !story.compact());
+                    .get_or_insert((story.about.official || story.about.model) && !story.compact());
             }
             now.story = story;
         } else {

@@ -16,7 +16,7 @@ use zephium_ui::tokens::{radius, size, space, text, ActiveLook};
 /// Something carried off the map.
 pub(super) struct Carried {
     spot: Spot,
-    card: Option<CardId>,
+    id: u64,
 }
 
 impl Carried {
@@ -24,8 +24,8 @@ impl Carried {
         self.spot
     }
     /// Whether it is of the search in front.
-    pub fn is_from(&self, card: Option<CardId>) -> bool {
-        self.card == card
+    pub fn is_from(&self, layer: &SearchLayer) -> bool {
+        layer.laid.spots.contains(&(self.spot, self.id))
     }
 }
 
@@ -132,17 +132,14 @@ impl SearchLayer {
         &self,
         el: Div,
         spot: Spot,
+        id: u64,
         name: &str,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let key = self.spot_key(spot).unwrap_or_default();
         let title: SharedString = name.to_owned().into();
-        let carried = Carried {
-            spot,
-            card: self.card(),
-        };
+        let carried = Carried { spot, id };
         let picture = self.carried_picture(spot);
-        el.id(("found", key))
+        el.id(("found", id))
             .role(match spot {
                 Spot::More(_) | Spot::Past(_) => Role::Button,
                 _ => Role::Link,
@@ -170,6 +167,9 @@ impl SearchLayer {
                 }
             }))
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                if !this.laid.spots.contains(&(spot, id)) {
+                    return;
+                }
                 let keys = e.modifiers();
                 if keys.shift || keys.secondary(cx) {
                     this.mark(spot, cx);
@@ -191,7 +191,7 @@ impl SearchLayer {
     }
 
     /// Keeps and marks what the pointer is on, for a hand on the mouse.
-    pub(super) fn actions(&self, spot: Spot, scale: Scale, cx: &mut Context<Self>) -> Div {
+    pub(super) fn actions(&self, spot: Spot, id: u64, scale: Scale, cx: &mut Context<Self>) -> Div {
         let button = |id, sign, name: &'static str, keys: &'static str| {
             Button::icon(id, sign, name)
                 .kind(ButtonKind::Usual)
@@ -204,8 +204,10 @@ impl SearchLayer {
                 // What lies under the button keeps its own press.
                 cx.stop_propagation();
                 let _ = weak.update(cx, |this, cx| {
-                    this.focus.focus(window, cx);
-                    act(this, spot, cx)
+                    if this.laid.spots.contains(&(spot, id)) {
+                        this.focus.focus(window, cx);
+                        act(this, spot, cx)
+                    }
                 });
             }
         };
