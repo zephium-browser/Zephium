@@ -17,6 +17,7 @@ test("parses exact decimals and refuses what a plot would misstate", () => {
   expect(parseValue(" -3 ")).toEqual({ y: -3 });
   expect(parseValue("1,200.5")).toEqual({ y: 1200.5 });
   expect(parseValue("$1,299")).toEqual({ y: 1299, currency: "USD" });
+  expect(parseValue("-$1,299.50")).toEqual({ y: -1299.5, currency: "USD" });
   expect(parseValue("12%")).toEqual({ y: 12, percent: true });
 });
 
@@ -31,6 +32,7 @@ test("reads a range however it was written, low end first", () => {
   expect(parseValue("3000-8000")).toEqual({ y: 3000, y2: 8000 });
   expect(parseValue("$3,000–8,000")).toEqual({ y: 3000, y2: 8000, currency: "USD" });
   expect(parseValue("$3,000 – $8,000")).toEqual({ y: 3000, y2: 8000, currency: "USD" });
+  expect(parseValue("-$5 to $8")).toEqual({ y: -5, y2: 8, currency: "USD" });
   expect(parseValue("8 to 3")).toEqual({ y: 3, y2: 8 });
   expect(parseValue("-5-10")).toEqual({ y: -5, y2: 10 });
   expect(parseValue("$3–€8")).toBeNull();
