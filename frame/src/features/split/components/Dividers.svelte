@@ -41,14 +41,12 @@
   }
 
   function cancelDrag(current: Drag) {
-    // A mouse can reuse its pointer ID before an earlier call rejects.
     if (drag === current) finishPointer(null, null);
   }
 
   function finishPointer(x: number | null, y: number | null): void {
     if (!drag) return;
     const { target, id, cursor } = drag;
-    // Releasing capture can deliver lostpointercapture synchronously.
     drag = null;
     if (animationFrame !== 0) {
       cancelAnimationFrame(animationFrame);
@@ -90,7 +88,6 @@
       target.setPointerCapture(id);
       if (!target.hasPointerCapture(id)) return;
     } catch {
-      // The pointer ended before this event reached the divider.
       return;
     }
 
@@ -108,7 +105,6 @@
     if (!divider.vertical && event.key === "ArrowDown") direction = 1;
     if (direction === 0) return;
     event.preventDefault();
-    // Native has one captured divider, shared by pointer and keyboard input.
     if (drag || keyboard) return;
     const handle = event.currentTarget as HTMLElement;
     const step = event.shiftKey ? KEYBOARD_LARGE_STEP : KEYBOARD_STEP;
@@ -129,7 +125,6 @@
         divider.vertical ? point.y : point.y + direction * step,
       );
     } catch {
-      // The window can close before the grab reaches native.
     } finally {
       if (keyboard === current) keyboard = null;
     }

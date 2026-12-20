@@ -92,6 +92,5 @@ export async function release(x: number | null, y: number | null) {
   try {
     await commands.dividerRelease(x, y);
   } catch {
-    // The projected layout stays authoritative even if the window closes mid-gesture.
   }
 }
