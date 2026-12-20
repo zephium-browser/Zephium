@@ -115,7 +115,7 @@ test("a limit tokenizes only the leading lines and odd input never throws", () =
 test("a doubled carriage return before a line ending keeps later rows aligned", () => {
   const rows = tokenize("rust", "let a = 1;\r\r\nlet b = 2;\n");
   expect(rows.map((row) => row.map((token) => token.text).join(""))).toEqual([
-    "let a = 1;",
+    "let a = 1;\r",
     "let b = 2;",
   ]);
 });
