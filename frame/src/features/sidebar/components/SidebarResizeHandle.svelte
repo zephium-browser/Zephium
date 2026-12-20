@@ -84,7 +84,6 @@
   function releaseDrag() {
     if (!drag) return;
     const { target, pointerId, previousCursor } = drag;
-    // Releasing capture may dispatch lostpointercapture synchronously.
     drag = null;
     if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId);
     if (frame !== 0) cancelAnimationFrame(frame);
@@ -107,7 +106,6 @@
     try {
       target.setPointerCapture(event.pointerId);
     } catch {
-      // The pointer can be gone by the time the handle takes focus.
       return;
     }
     drag = {
