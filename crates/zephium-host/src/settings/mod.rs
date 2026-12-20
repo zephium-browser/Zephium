@@ -30,17 +30,19 @@ impl Settings {
         for spec in SETTINGS {
             let key = spec.key;
             match key {
-                Appearance | Accent | Material | Motion | Styles | Language | Density
-                | Contrast | Theme | CustomTheme | ThemeContrast | Tint | Font | FontSize
-                | CodeFont | Sidebar | Width | Engine | Map | Shortcuts | CustomSearch | Zoom
-                | Position | External | Close | CloseButton | SwitchOpen | Proxy | ProxyAddress
-                | Protection | Sleep | After | Memory | Exceptions | Blocked => {
+                Appearance | Accent | Material | Motion | Styles | VoiceLanguage | Language
+                | Density | Contrast | Theme | CustomTheme | ThemeContrast | Tint | Font
+                | FontSize | CodeFont | Sidebar | Width | Engine | Map | Shortcuts
+                | CustomSearch | Zoom | Position | External | Close | CloseButton | SwitchOpen
+                | Proxy | ProxyAddress | Protection | Sleep | After | Memory | Exceptions
+                | Blocked => {
                     if let Some(value) = self.values.get(&key) {
                         values.insert(key, value.clone());
                     }
                 }
-                CurrencyRates | Suggestions | History | Updates | Outside | Agents | Work
-                | Screenshots | Notes | Tasks | Time | Track | Breaks | Pip | KeepPasswords => {
+                SpeakAnswers | CurrencyRates | Suggestions | History | Updates | Outside
+                | Agents | Work | Screenshots | Notes | Tasks | Time | Track | Breaks | Pip
+                | KeepPasswords => {
                     values.insert(key, PreferenceValue::Switch(false));
                 }
                 FirstStart | Startup | StartupPages | Home | NewPage | Archive | Models

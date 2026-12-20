@@ -8,6 +8,7 @@ mod look;
 mod passwords;
 mod profiles;
 mod searches;
+mod voice;
 pub mod windows;
 mod work;
 use anyhow::{ensure, Context as _, Result};
@@ -945,6 +946,13 @@ pub async fn run<H: Capture>(
         .context("no workspace")?;
     #[cfg(feature = "measure")]
     println!("MEASURE scenes");
+    if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("voice") {
+        if check.voice(port).await.is_err() {
+            record("voice interrupted", false);
+        }
+        println!("PASS journey complete");
+        return Ok(());
+    }
     check.picture("01-start", None).await?;
     // Only these searches, read from the selected engine.
     if let Ok(asked) = std::env::var("ZEPHIUM_CHECK_SEARCHES") {

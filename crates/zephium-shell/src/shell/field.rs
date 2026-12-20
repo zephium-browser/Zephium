@@ -601,7 +601,23 @@ impl Shell {
     }
 
     pub(super) fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
-        let target = self.field.target;
+        self.choose_field(pick, false, window, cx)
+    }
+    pub(super) fn pick_spoken(&mut self, pick: Pick, w: &mut Window, cx: &mut Context<Self>) {
+        self.choose_field(pick, true, w, cx)
+    }
+    fn choose_field(
+        &mut self,
+        pick: Pick,
+        spoken: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = if spoken {
+            Target::New
+        } else {
+            self.field.target
+        };
         let Some(at) = self.field_place() else { return };
         self.show_panel(None, cx);
         if let Pick::Copy(answer) = &pick {
@@ -612,10 +628,16 @@ impl Shell {
         if let (Pick::Search { words, .. }, Target::New, true) =
             (&pick, target, self.maps_enabled())
         {
-            let mode = self.field_mode(cx);
+            let mode = if spoken {
+                Mode::guess(words).unwrap_or_default()
+            } else {
+                self.field_mode(cx)
+            };
             let query = words.clone();
             self.field.close(window, cx);
-            self.sent_field(at, &self.field.text(cx), window, cx);
+            if !spoken {
+                self.sent_field(at, &self.field.text(cx), window, cx);
+            }
             if self.place != Place::Canvas {
                 self.go_back(window, cx);
             }
@@ -635,27 +657,44 @@ impl Shell {
             cx.notify();
             return;
         }
-        let typed = self.field.text(cx);
+        let typed = if spoken {
+            String::new()
+        } else {
+            self.field.text(cx)
+        };
         self.field.close(window, cx);
         // The choice is made: the keyboard goes back to where the work is.
         self.return_focus(window, cx);
         use crate::model::{Ask, Intent, Open};
-        let create = |this: &mut Self, ask, words: String, cx: &mut Context<Self>| {
+        let create = move |this: &mut Self, ask, words: String, cx: &mut Context<Self>| {
             let page = matches!(&ask, Ask::Edit(Intent::Open { .. }));
-            let asked = this.store.link.from_field(at, ask);
+            let asked = if spoken {
+                this.store.link.ask(ask)
+            } else {
+                this.store.link.from_field(at, ask)
+            };
             this.track(
                 asked,
                 false,
                 Some(Box::new(move |this, done, w, cx| {
                     if done.is_some() {
-                        this.accepted_creation(at, &words, w, cx);
+                        if !spoken {
+                            this.accepted_creation(at, &words, w, cx);
+                        }
                         if page {
                             this.page_saved(Origin::Field, None, done, w, cx)
                         } else {
                             this.note_saved(done, w, cx)
                         }
                     } else {
-                        this.notice("Couldn’t save. Your words are still in the field", cx)
+                        this.notice(
+                            if spoken {
+                                "Couldn’t open the page. Please try again."
+                            } else {
+                                "Couldn’t save. Your words are still in the field"
+                            },
+                            cx,
+                        )
                     }
                 })),
             );
@@ -726,7 +765,7 @@ impl Shell {
                 self.flow_intent(super::flow::FlowIntent::Record, cx);
             }
         }
-        if sent {
+        if sent && !spoken {
             self.sent_field(at, &typed, window, cx);
         }
         cx.notify();

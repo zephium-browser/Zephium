@@ -448,6 +448,12 @@ impl Render for Shell {
             .id("shell")
             .key_context("Shell")
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &Talk, w, cx| this.voice_down(w, cx)))
+            .capture_key_up(
+                cx.listener(|this, e: &gpui::KeyUpEvent, _, cx| {
+                    this.voice_up(&e.keystroke.key, cx)
+                }),
+            )
             .size_full()
             .relative()
             .font_family(tokens::text::family())

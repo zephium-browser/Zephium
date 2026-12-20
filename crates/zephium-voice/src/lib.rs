@@ -1,7 +1,8 @@
-//! Dictation capture for the Work bar: the microphone, a live level, and
-//! either Apple's on-device recognizer or a speech take held in memory for a
-//! cloud transcription. Audio is never written to disk or logged, and the
-//! device is released the moment a take finishes or is cancelled.
+//! Voice input, recognition and spoken answers. No recordings on disk.
+mod conversation;
+pub use conversation::{Control, Conversation, Stop, SystemVoice, HOLD};
+#[cfg(windows)]
+mod sapi;
 
 #[cfg(any(target_os = "macos", test))]
 mod failure;
@@ -24,9 +25,17 @@ pub use language::pick_locale;
 pub use meter::{Ending, MAX_MS};
 pub use pcm::{wav, SPEECH_RATE};
 
+/// Upper bound for a single turn, including committed phrases.
+pub(crate) const MAX_WORD_BYTES: usize = 8192;
+
 /// Why a take could not start or finish. Closed; no system text.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Fault {
+    NeedsConsent,
+    DeviceLost,
+    Silence,
+    TooLong,
+    Playback,
     /// The person (or a policy) refused the microphone.
     MicrophoneDenied,
     /// The person (or a policy) refused speech recognition.
@@ -47,6 +56,13 @@ pub enum Fault {
 /// What a running take reports. Called from audio and recognizer threads, so
 /// implementations hand work off rather than block.
 pub trait Listener: Send + Sync + 'static {
+    fn ready(&self) {}
+    fn active(&self) -> bool {
+        true
+    }
+    fn receiving(&self) -> bool {
+        true
+    }
     /// Input levels, 0–1, one per 40 ms of audio, oldest first. The device
     /// may deliver a tenth of a second at once, so several can arrive together.
     fn levels(&self, levels: &[f32]);
@@ -64,6 +80,8 @@ pub trait Listener: Send + Sync + 'static {
 pub enum Recognition {
     /// Apple's recognizer on this Mac, in a locale from [`on_device_locale`].
     OnDevice { locale: String },
+    /// Only after explicit permission for system recognition over the network.
+    Online { locale: String },
     /// Keep the audio for an upload.
     Upload,
 }

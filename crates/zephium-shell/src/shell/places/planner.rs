@@ -1220,3 +1220,55 @@ const COMMANDS: &[(&str, &str)] = &[
     ("b", "Toggle split view"),
     ("undo", "Undo"),
 ];
+
+impl Planner {
+    pub(super) fn current_task(&self) -> Option<ResourceId> {
+        match &self.editor {
+            Some(editor) => Some(editor.task.id),
+            None => self.selected.first().copied(),
+        }
+    }
+    pub(super) fn focused_editor(
+        &self,
+        w: &Window,
+        cx: &gpui::App,
+    ) -> Option<crate::shell::voice::Editor> {
+        use crate::shell::voice::Editor;
+        use gpui::Focusable as _;
+        let editor = self.editor.as_ref()?;
+        if editor.title.read(cx).focus_handle(cx).is_focused(w) {
+            return Some(Editor::Line(editor.title.clone()));
+        }
+        editor
+            .text
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(w)
+            .then(|| Editor::Area(editor.text.clone()))
+    }
+}
+
+impl Shell {
+    pub(in crate::shell) fn voice_task(&mut self, words: &str, cx: &mut Context<Self>) {
+        if self.store.link.private {
+            return self.notice("Tasks stay out of private pages", cx);
+        }
+        let today = self.today();
+        let mut plan = Planner::default();
+        let parsed = plan.read(words, today);
+        if parsed.title.is_empty() || parsed.title.len() > 1024 || parsed.labels.len() > 32 {
+            return self.notice("Use a short title and at most 32 labels", cx);
+        }
+        let task = plan.capture(parsed, today);
+        let scope = self.store.scope().0;
+        self.then(
+            Ask::Planner(self.store.state.revision, Edit::Add(vec![task], None)),
+            move |s, done, _, cx| {
+                if s.store.scope().0 == scope && done.is_some() {
+                    s.places.planner.key = None;
+                    s.notice("Task added", cx);
+                }
+            },
+        );
+    }
+}

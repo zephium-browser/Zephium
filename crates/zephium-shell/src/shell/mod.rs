@@ -69,6 +69,7 @@ pub mod actions {
     gpui::actions!(
         shell,
         [
+            Talk,
             FocusField,
             NewPage,
             NewWindow,
@@ -165,6 +166,7 @@ macro_rules! key {
 pub mod check;
 #[cfg(feature = "measure")]
 pub mod measure;
+mod voice;
 
 /// The window's keys. Pages on macOS hand these to the shell first.
 pub fn bind_keys(cx: &mut gpui::App) {
@@ -372,6 +374,7 @@ pub struct Shell {
     focus: FocusHandle,
     field: FieldState,
     island: island::IslandState,
+    voice: voice::VoiceState,
     side: SideState,
     window_layer: Entity<view::WindowLayer>,
     page_overlays: Vec<gpui::Bounds<gpui::Pixels>>,
@@ -488,6 +491,8 @@ impl Shell {
                     zephium_ui::theme::set_platform(crate::system::read(), cx);
                 }
                 if !active {
+                    this.cancel_voice(cx);
+                    this.release_voice_key();
                     this.leave_map(cx);
                     this.field.suggestions = None;
                     this.picture_live(cx);
@@ -653,6 +658,7 @@ impl Shell {
             followed: None,
             cleared: gpui::px(0.),
             island: Default::default(),
+            voice: Default::default(),
             material: None,
             top: Spring::new(0.),
             place: Place::Canvas,

@@ -154,6 +154,18 @@ pub(crate) fn on_device_locale(language: Option<&str>) -> Option<String> {
     })
 }
 
+pub(crate) fn online_locale(language: Option<&str>) -> Option<String> {
+    let supported = supported_locales();
+    let wanted = language.map_or_else(preferred_languages, |l| vec![l.to_owned()]);
+    wanted.iter().find_map(|tag| {
+        let locale = pick_locale(&supported, tag, None)?;
+        let engine = recognizer(&locale)?;
+        // SAFETY: property read on a live recognizer. An unavailable
+        // local engine is never a reason to route speech off device.
+        (!unsafe { engine.supportsOnDeviceRecognition() }).then_some(locale)
+    })
+}
+
 /// The recognizer's words, shared with its result handler.
 #[derive(Default)]
 struct Words {
@@ -283,9 +295,9 @@ struct OnDevice {
 }
 
 impl OnDevice {
-    fn start(locale: &str, listener: Arc<dyn Listener>) -> Result<Self, Fault> {
+    fn start(locale: &str, local: bool, listener: Arc<dyn Listener>) -> Result<Self, Fault> {
         let recognizer = recognizer(locale).ok_or(Fault::LanguageUnavailable)?;
-        if !on_device(&recognizer) {
+        if local && !on_device(&recognizer) {
             return Err(Fault::LanguageUnavailable);
         }
         // Results arrive on this serial queue, never the main thread, so a
@@ -297,7 +309,7 @@ impl OnDevice {
             recognizer.setQueue(&queue);
             let request = SFSpeechAudioBufferRecognitionRequest::new();
             request.setShouldReportPartialResults(true);
-            request.setRequiresOnDeviceRecognition(true);
+            request.setRequiresOnDeviceRecognition(local);
             request.setAddsPunctuation(true);
             request.setTaskHint(SFSpeechRecognitionTaskHint::Dictation);
             request
@@ -317,13 +329,20 @@ impl OnDevice {
                         );
                         (best.formattedString().to_string(), span, result.isFinal())
                     };
-                    let whole = sink.update(&text, span, last);
-                    if !last {
-                        listener.partial(&whole);
+                    if text.len() > crate::MAX_WORD_BYTES {
+                        sink.fail(Failure::Other, 0);
+                        listener.ended(Ending::Failed);
+                        return;
                     }
+                    let whole = sink.update(&text, span, last);
+                    if whole.len() > crate::MAX_WORD_BYTES {
+                        sink.fail(Failure::Other, 0);
+                        listener.ended(Ending::Failed);
+                        return;
+                    }
+                    listener.partial(&whole);
                 }
                 // An error ends the task: no speech, a cancel, or a failure.
-                // The words so far stand either way.
                 // SAFETY: Speech passes null or an error valid for this call.
                 if let Some(error) = unsafe { error.as_ref() } {
                     let domain = error.domain().to_string();
@@ -454,9 +473,19 @@ impl Capture {
     ) -> Result<Self, Fault> {
         ask_microphone()?;
         let on_device = match &recognition {
-            Recognition::OnDevice { locale } => {
+            Recognition::OnDevice { locale } | Recognition::Online { locale } => {
+                if !listener.active() {
+                    return Err(Fault::Recognizer);
+                }
                 ask_recognition()?;
-                Some(OnDevice::start(locale, listener.clone())?)
+                if !listener.active() {
+                    return Err(Fault::Recognizer);
+                }
+                Some(OnDevice::start(
+                    locale,
+                    matches!(recognition, Recognition::OnDevice { .. }),
+                    listener.clone(),
+                )?)
             }
             Recognition::Upload => None,
         };
@@ -511,6 +540,10 @@ impl Capture {
             _tap: tap,
             running: false,
         };
+        if !capture.listener.active() {
+            capture.abandon();
+            return Err(Fault::Recognizer);
+        }
         // SAFETY: the tap block outlives the tap: it is removed in `release`
         // before `_tap` drops.
         let started = unsafe {
@@ -591,12 +624,11 @@ impl Capture {
             text.chars().count(),
             failure.map_or("none", |(failure, _)| failure.name())
         ));
-        if !text.is_empty() {
-            return Ok(Outcome::Text(text));
-        }
         match failure {
             Some((Failure::DictationOff, _)) => Err(Fault::DictationOff),
             Some((Failure::Other, _)) => Err(Fault::Recognizer),
+            None if last && !text.is_empty() => Ok(Outcome::Text(text)),
+            _ if !text.is_empty() => Err(Fault::Recognizer),
             _ => Ok(Outcome::Nothing),
         }
     }
@@ -635,7 +667,7 @@ pub fn transcribe_file(path: &std::path::Path, locale: &str) -> Result<String, F
     }
 
     ask_recognition()?;
-    let on_device = OnDevice::start(locale, Arc::new(Quiet))?;
+    let on_device = OnDevice::start(locale, true, Arc::new(Quiet))?;
     let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
     // SAFETY: reading a local file into buffers of its own processing format.
     unsafe {

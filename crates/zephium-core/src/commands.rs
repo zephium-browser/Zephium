@@ -761,17 +761,17 @@ pub const REGISTRY: &[CommandSpec] = &[
         Keys::same("Escape"),
         Group::Work,
     ),
-    // Starts and stops dictation in the desk field.
+    // Talk from the current card or dictate in the focused editor.
     command(
         "work.dictate",
-        "Dictate",
-        Keys::same("CmdOrCtrl+Shift+D"),
+        "Voice",
+        Keys::same("CmdOrCtrl+Shift+Space"),
         Group::Keys,
     ),
     command(
         "launcher.toggle",
         "Toggle Launcher",
-        Keys::same("CmdOrCtrl+Shift+Space"),
+        Keys::NONE,
         Group::Global,
     ),
     command(

@@ -37,14 +37,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.begin_agent(words, resume, None, window, cx);
+        self.begin_agent(words, resume, vec![], window, cx);
     }
 
-    fn begin_agent(
+    pub(in crate::shell) fn begin_agent(
         &mut self,
         words: String,
         resume: Option<runs::Key>,
-        earlier: Option<runs::Selection>,
+        selected: Vec<runs::Selection>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -57,7 +57,12 @@ impl Shell {
         }
         self.focus_canvas(window, cx);
         if resume.is_none() {
-            if earlier.is_some() {
+            if self
+                .connected
+                .agent
+                .answer
+                .is_some_and(|id| selected.iter().any(|s| s.card == id))
+            {
                 self.answer_layer.update(cx, |l, cx| l.extend_answer(cx));
             } else {
                 self.answer_layer
@@ -78,7 +83,7 @@ impl Shell {
             || {
                 RunAsk::Start(runs::Request {
                     words: words.clone(),
-                    selected: earlier.into_iter().collect(),
+                    selected,
                     workspace: false,
                     workflows: vec![],
                 })
@@ -699,6 +704,9 @@ impl Shell {
             .collect();
         self.answer_layer
             .update(cx, |l, _| l.set_choices(written, picks));
+        if agent.done {
+            self.speak_answer(agent.serial, &view, cx);
+        }
         self.ask_icons(missing);
         self.show_answer(Some(view), cx)
     }
@@ -805,7 +813,7 @@ impl Shell {
                     changed,
                     quote: None,
                 };
-                return self.begin_agent(words.clone(), None, Some(selected), w, cx);
+                return self.begin_agent(words.clone(), None, vec![selected], w, cx);
             }
             AnswerIntent::Look(_) | AnswerIntent::Run(_) => return,
             AnswerIntent::OpenSource(id) => return self.open_card(*id, w, cx),

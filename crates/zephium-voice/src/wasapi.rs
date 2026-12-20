@@ -1,6 +1,6 @@
 //! Windows: shared-mode WASAPI capture from the default microphone, converted
-//! by the audio engine to 16 kHz mono float. There is no on-device
-//! recognizer here; takes are uploaded.
+//! by the audio engine to 16 kHz mono float for the legacy upload path.
+//! System dictation uses the recognizer's own input in `sapi`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -31,7 +31,7 @@ pub(crate) struct Capture {
     worker: Option<JoinHandle<()>>,
 }
 
-fn fault(error: windows::core::Error) -> Fault {
+pub(crate) fn fault(error: windows::core::Error) -> Fault {
     if error.code() == E_ACCESSDENIED {
         Fault::MicrophoneDenied
     } else {
@@ -39,9 +39,9 @@ fn fault(error: windows::core::Error) -> Fault {
     }
 }
 
-struct Com;
+pub(crate) struct Com;
 impl Com {
-    fn enter() -> Result<Self, Fault> {
+    pub(crate) fn enter() -> Result<Self, Fault> {
         // SAFETY: balanced by `Drop` on this same thread.
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
             .ok()

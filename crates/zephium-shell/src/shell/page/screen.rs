@@ -301,6 +301,14 @@ impl Shell {
     ) -> Vec<AnyElement> {
         let says = self.render_way_out(id, window, cx);
         let (says, covers) = says.unzip();
+        let voice = self
+            .island
+            .voice
+            .is_some()
+            .then(|| self.render_island(window.viewport_size(), window, cx))
+            .flatten();
+        let (voice, voice_bounds) = voice.unzip();
+        let covers = covers.into_iter().chain(voice_bounds).collect::<Vec<_>>();
         let page = self.page_surfaces(
             vec![(
                 id,
@@ -324,6 +332,7 @@ impl Shell {
             .child(page)
             .into_any_element()];
         parts.extend(says);
+        parts.extend(voice);
         parts.push(end.absolute().inset_0().into_any_element());
         parts
     }

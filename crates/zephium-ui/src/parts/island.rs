@@ -144,3 +144,14 @@ impl RenderOnce for Spoken {
             )
     }
 }
+
+/// Only the meter and transcript change as audio arrives.
+impl gpui::Render for Spoken {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        Self {
+            loud: self.loud,
+            words: self.words.clone(),
+            own: self.own,
+        }
+    }
+}

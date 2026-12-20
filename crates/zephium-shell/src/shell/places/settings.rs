@@ -288,6 +288,100 @@ impl Shell {
             .into_any_element()
     }
 
+    fn voice_rows(&self, cx: &Context<Self>) -> Vec<(String, AnyElement)> {
+        let tag = self.word(P::VoiceLanguage, "system");
+        let mut rows = Vec::new();
+        let mut languages: Vec<_> = zephium_core::preferences::LANGUAGES
+            .iter()
+            .map(|&code| {
+                let name = match code {
+                    "system" => "System language",
+                    "ar" => "Arabic",
+                    "bg" => "Bulgarian",
+                    "bn" => "Bengali",
+                    "ca" => "Catalan",
+                    "cs" => "Czech",
+                    "da" => "Danish",
+                    "de" => "German",
+                    "el" => "Greek",
+                    "en" => "English",
+                    "es" => "Spanish",
+                    "es-419" => "Spanish (Latin America)",
+                    "et" => "Estonian",
+                    "fa" => "Persian",
+                    "fi" => "Finnish",
+                    "fil" => "Filipino",
+                    "fr" => "French",
+                    "he" => "Hebrew",
+                    "hi" => "Hindi",
+                    "hr" => "Croatian",
+                    "hu" => "Hungarian",
+                    "id" => "Indonesian",
+                    "it" => "Italian",
+                    "ja" => "Japanese",
+                    "ko" => "Korean",
+                    "lt" => "Lithuanian",
+                    "lv" => "Latvian",
+                    "ms" => "Malay",
+                    "nb" => "Norwegian",
+                    "nl" => "Dutch",
+                    "pl" => "Polish",
+                    "pt-BR" => "Portuguese (Brazil)",
+                    "pt-PT" => "Portuguese (Portugal)",
+                    "ro" => "Romanian",
+                    "ru" => "Russian",
+                    "sk" => "Slovak",
+                    "sl" => "Slovenian",
+                    "sr" => "Serbian",
+                    "sv" => "Swedish",
+                    "sw" => "Swahili",
+                    "ta" => "Tamil",
+                    "te" => "Telugu",
+                    "th" => "Thai",
+                    "tr" => "Turkish",
+                    "uk" => "Ukrainian",
+                    "vi" => "Vietnamese",
+                    "zh-CN" => "Chinese (Simplified)",
+                    "zh-TW" => "Chinese (Traditional)",
+                    other => other,
+                };
+                (SharedString::from(name), V::Text(code.into()))
+            })
+            .collect();
+        languages[1..].sort_by(|a, b| a.0.cmp(&b.0));
+        let selected = V::Text(tag);
+        let chosen = languages
+            .iter()
+            .position(|(_, value)| *value == selected)
+            .unwrap_or_default();
+        let shortcut = self.keys_of("work.dictate").map_or_else(
+            || "Choose a key in Shortcuts.".to_owned(),
+            |keys| format!("Hold {keys} to speak, or tap to start and tap again to finish."),
+        );
+        rows.push((
+            "voice speech language dictate".into(),
+            self.choice(
+                P::VoiceLanguage,
+                "Voice language",
+                shortcut,
+                languages,
+                chosen,
+                cx,
+            ),
+        ));
+        rows.push((
+            "voice spoken answers read aloud".into(),
+            self.switch(
+                P::SpeakAnswers,
+                "Speak answers",
+                self.is_on(P::SpeakAnswers, false),
+                "Only when you ask by voice. Press any key to stop.",
+                cx,
+            ),
+        ));
+        rows
+    }
+
     fn choice(
         &self,
         what: P,
@@ -299,7 +393,8 @@ impl Shell {
     ) -> AnyElement {
         let now = options.get(chosen).map(|o| o.0.clone()).unwrap_or_default();
         let mut items: Vec<_> = options
-            .into_iter()
+            .iter()
+            .cloned()
             .enumerate()
             .map(|(n, (name, value))| {
                 let item =
@@ -314,6 +409,22 @@ impl Shell {
                 }
             })
             .collect();
+        // A flyout cannot scroll. Keep the system choice in reach and
+        // split the rest into short alphabetical submenus.
+        if what == P::VoiceLanguage && items.len() > 10 {
+            let mut rest = items.split_off(1).into_iter();
+            for (n, group) in options[1..].chunks(8).enumerate() {
+                let name = format!("{} – {}", group[0].0, group[group.len() - 1].0);
+                let menu = Menu::new(("voice-languages", n), size::menu_wide())
+                    .group(rest.by_ref().take(group.len()).collect());
+                let item = MenuItem::new(("voice-range", n), name).opens(menu);
+                items.push(if chosen > 0 && (chosen - 1) / 8 == n {
+                    item.ticked()
+                } else {
+                    item
+                });
+            }
+        }
         if self
             .value(what)
             .is_some_and(|v| v != what.spec().default_value())
@@ -1218,6 +1329,7 @@ impl Shell {
                 Group::Privacy => self.privacy_rows(window, cx),
                 Group::Agent => {
                     let mut rows = self.agent_rows(cx);
+                    rows.extend(self.voice_rows(cx));
                     rows.extend(self.access_rows(window, cx));
                     rows.push((
                         "other outside agents connect access".into(),

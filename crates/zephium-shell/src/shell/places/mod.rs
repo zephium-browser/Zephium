@@ -668,3 +668,33 @@ fn act(
         let _ = shell.update(cx, |this, cx| f(this, window, cx));
     }
 }
+
+impl Shell {
+    pub(super) fn place_subjects(&self) -> Vec<crate::model::CardId> {
+        use zephium_core::product::CardKind;
+        let subject = match self.places.open {
+            Some(Panel::Notes) => self.places.books.current_note().map(CardKind::Note),
+            Some(Panel::Tasks) => self.places.planner.current_task().map(CardKind::Task),
+            _ => None,
+        };
+        subject
+            .and_then(|kind| self.cards().iter().find(|c| c.kind == kind).map(|c| c.id))
+            .into_iter()
+            .collect()
+    }
+    pub(super) fn place_editor(&self, w: &Window, cx: &gpui::App) -> Option<super::voice::Editor> {
+        use super::voice::Editor;
+        use gpui::Focusable as _;
+        let line = self.places.line.as_ref().map(|l| &l.0);
+        let editing = self.places.editing.as_ref().map(|l| &l.1);
+        for input in line.into_iter().chain(editing) {
+            if input.read(cx).focus_handle(cx).is_focused(w) {
+                return Some(Editor::Line(input.clone()));
+            }
+        }
+        self.places
+            .planner
+            .focused_editor(w, cx)
+            .or_else(|| self.places.books.focused_editor(w, cx))
+    }
+}

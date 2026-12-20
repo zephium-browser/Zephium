@@ -23,6 +23,7 @@ zephium-canvas-model = { path = "crates/zephium-canvas-model", version = "=0.1.0
 zephium-search = { path = "crates/zephium-search", version = "=0.1.0" }
 zephium-workflows = { path = "crates/zephium-workflows", version = "=0.1.0" }
 zephium-canvas = { path = "crates/zephium-canvas", version = "=0.1.0" }
+zephium-voice = { path = "crates/zephium-voice", version = "=0.1.0" }
 zephium-ui = { path = "crates/zephium-ui", version = "=0.1.0" }
 zephium-page-surface = { path = "crates/zephium-page-surface", version = "=0.1.0" }
 gpui-component = { version = "=1.0.0", default-features = false, features = ["gpui-fast"] }
