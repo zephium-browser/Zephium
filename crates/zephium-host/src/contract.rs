@@ -381,7 +381,6 @@ impl Drop for Slot {
     }
 }
 pub struct Window {
-    temporary: bool,
     export_store: std::sync::Weak<zephium_store::SqliteStore>,
     slot: u8,
     credentials: std::sync::Weak<crate::credentials::CredentialOwner>,
