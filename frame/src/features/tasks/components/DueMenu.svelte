@@ -156,9 +156,10 @@
   }
 
   function keydown(event: KeyboardEvent) {
+    const rtl = dir === "rtl";
     const steps: Record<string, number> = {
-      ArrowLeft: -1,
-      ArrowRight: 1,
+      ArrowLeft: rtl ? 1 : -1,
+      ArrowRight: rtl ? -1 : 1,
       ArrowUp: -7,
       ArrowDown: 7,
       PageUp: -28,
