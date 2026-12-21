@@ -148,6 +148,12 @@ impl<'a> Copy<'a> {
                     .and_then(ProfileId::parse)
                     .is_some()
             {
+                if self.total.is_some() && base != name {
+                    let main = source.join(base).symlink_metadata().map_err(|_| FAILED)?;
+                    if !main.is_file() || main.len() == 0 {
+                        return Err(FAILED);
+                    }
+                }
                 self.file(&path, &copy.join(name), false)?;
                 meta |= name == "meta.sqlite";
             }

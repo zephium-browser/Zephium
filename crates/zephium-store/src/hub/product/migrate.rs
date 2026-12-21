@@ -632,8 +632,10 @@ fn import_session(db: &Connection, profile: ProfileId, state: &SessionState) -> 
                     ..
                 }
         ) {
-            db.execute("INSERT OR IGNORE INTO apps SELECT ?1,?2,?3,?4 WHERE NOT EXISTS(SELECT 1 FROM apps WHERE url=?3)",
-                params![key,if title.is_empty(){url}else{title},url,index])?;
+            db.execute(
+                "INSERT INTO apps VALUES(?1,?2,?3,?4) ON CONFLICT(id) DO NOTHING",
+                params![key, if title.is_empty() { url } else { title }, url, index],
+            )?;
             if !contains(
                 db,
                 "SELECT 1 FROM cards WHERE kind=?1",

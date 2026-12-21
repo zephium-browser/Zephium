@@ -35,21 +35,25 @@ async fn locked_interrupted_then_reopened() {
             name: "Research".into(),
             look: Default::default(),
         }],
-        items: [SpaceSection::Pinned, SpaceSection::Today]
-            .into_iter()
-            .map(|section| PersistedItem {
-                id: ItemId::generate(),
-                parent: None,
-                placement: Placement::Space { space, section },
-                kind: PersistedKind::Tab {
-                    url: url.into(),
-                    title: "Article".into(),
-                    zoom: 1.,
-                    last_active_ms: None,
-                    desk: None,
-                },
-            })
-            .collect(),
+        items: [
+            (SpaceSection::Pinned, "Reading"),
+            (SpaceSection::Pinned, "Reference"),
+            (SpaceSection::Today, "Article"),
+        ]
+        .into_iter()
+        .map(|(section, title)| PersistedItem {
+            id: ItemId::generate(),
+            parent: None,
+            placement: Placement::Space { space, section },
+            kind: PersistedKind::Tab {
+                url: url.into(),
+                title: title.into(),
+                zoom: 1.,
+                last_active_ms: None,
+                desk: None,
+            },
+        })
+        .collect(),
         active_space: Some(space),
         ..Default::default()
     };
@@ -152,7 +156,7 @@ async fn locked_interrupted_then_reopened() {
     };
     assert_eq!(
         (report.pages, report.notes, report.skipped_notes),
-        (2, 1, 1)
+        (3, 1, 1)
     );
     assert_eq!((report.visits, report.bookmarks), (1, 1));
     assert_eq!(fs::read(old.join("meta.sqlite")).unwrap(), before);
@@ -206,7 +210,12 @@ async fn locked_interrupted_then_reopened() {
         })
         .await
         .unwrap();
-    assert_eq!(snap.apps.len(), 1);
+    assert_eq!(snap.apps.len(), 2);
+    assert_eq!(snap.apps[0].title, "Reading");
+    assert_eq!(snap.apps[1].title, "Reference");
+    assert!(snap.apps.iter().all(|app| app.url == url));
+    assert_eq!(snap.home.pages.len(), 2);
+    assert_ne!(snap.home.pages[0].page, snap.home.pages[1].page);
     assert_eq!(snap.active.len(), 2);
     let workspace = snap.active.iter().find(|w| w.name == "Imported").unwrap();
     let scope = Scope {
@@ -286,6 +295,27 @@ async fn interrupted_105_copy_resumes_without_transferring_private_state_or_code
     let owner = migration();
     ask(&owner, MigrationAsk::Check).await.unwrap();
     assert!(matches!(&*owner.latest(), MigrationState::Interrupted));
+
+    let main = source.join(&browser);
+    let saved = parent.path.join(&browser);
+    fs::rename(&main, &saved).unwrap();
+    for suffix in ["-wal", "-journal"] {
+        let sidecar = source.join(format!("{browser}{suffix}"));
+        fs::write(&sidecar, b"unfinished").unwrap();
+        for empty in [false, true] {
+            if empty {
+                fs::write(&main, []).unwrap();
+            }
+            assert_eq!(ask(&owner, MigrationAsk::Bring).await, Err(FAILED));
+            assert_eq!(profile.profiles.latest().value.profiles.len(), 1);
+            assert!(!stage.exists());
+            assert_eq!(main.exists(), empty);
+            assert_eq!(fs::read(&sidecar).unwrap(), b"unfinished");
+        }
+        fs::remove_file(&main).unwrap();
+        fs::remove_file(sidecar).unwrap();
+    }
+    fs::rename(saved, &main).unwrap();
     ask(&owner, MigrationAsk::Bring).await.unwrap();
     assert!(matches!(&*owner.latest(), MigrationState::Done(m)
         if (m.profiles, m.bookmarks, m.visits, m.pages, m.extensions_to_reinstall) == (1, 2, 1, 2, 1)));
