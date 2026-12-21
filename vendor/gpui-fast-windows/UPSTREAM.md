@@ -23,8 +23,10 @@ up only when the window was dragged or resized.
   moves over `HTMAXBUTTON` and double clicks on `HTCAPTION` so Windows can
   offer snap layouts and toggle the window size. Capture a custom caption
   press until release, check the control under the release point and cancel
-  on lost capture or `WM_CANCELMODE`. Hit-test, capture and release tests are in
-  `src/fast/caption_buttons.rs`.
+  on lost capture or `WM_CANCELMODE`. If cancellation arrives inside an input
+  callback, clear the pressed style when dispatch resumes unless a new press
+  owns capture. Only a confirmed release over the same button can act.
+  Hit-test, capture and release tests are in `src/fast/caption_buttons.rs`.
 - `src/fast/composition.rs` and `src/fast/teardown.rs` pass the foreground
   executor for the D3D11 overlay and tile cache's shared delayed release.
   `src/events.rs` consumes the single presentation retry after an overlay

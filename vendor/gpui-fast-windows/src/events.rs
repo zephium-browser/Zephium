@@ -1203,7 +1203,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_nc_mouse_down_msg(
-        &self,
+        self: &Rc<Self>,
         handle: HWND,
         button: MouseButton,
         wparam: WPARAM,
@@ -1246,17 +1246,36 @@ impl WindowsWindowInner {
         Some(0)
     }
 
-    fn cancel_caption_press(&self, handle: HWND, capture: Option<HWND>) {
-        if crate::fast::caption_buttons::cancel(&self.state.nc_button_pressed, handle, capture)
-            && let Some(mut func) = self.state.callbacks.input.take()
+    fn cancel_caption_press(self: &Rc<Self>, handle: HWND, capture: Option<HWND>) {
+        if !crate::fast::caption_buttons::cancel(&self.state.nc_button_pressed, handle, capture)
+            || self.clear_caption_press()
         {
-            func(PlatformInput::MouseExited(MouseExitEvent {
-                position: self.state.mouse_position.get(),
-                pressed_button: None,
-                modifiers: current_modifiers(),
-            }));
-            self.state.callbacks.input.set(Some(func));
+            return;
         }
+        let this = Rc::downgrade(self);
+        self.executor
+            .spawn(async move {
+                if let Some(this) = this.upgrade()
+                    && this.state.nc_button_pressed.get().is_none()
+                    && unsafe { GetCapture() } != handle
+                {
+                    this.clear_caption_press();
+                }
+            })
+            .detach();
+    }
+
+    fn clear_caption_press(&self) -> bool {
+        let Some(mut func) = self.state.callbacks.input.take() else {
+            return false;
+        };
+        func(PlatformInput::MouseExited(MouseExitEvent {
+            position: self.state.mouse_position.get(),
+            pressed_button: None,
+            modifiers: current_modifiers(),
+        }));
+        self.state.callbacks.input.set(Some(func));
+        true
     }
 
     fn handle_nc_mouse_up_msg(
