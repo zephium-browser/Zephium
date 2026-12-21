@@ -7,6 +7,7 @@ use std::sync::{
 };
 use zephium_core::{profiles::ProfileKind, session::PersistedProfile, work::model::*};
 
+mod network;
 mod replay;
 
 /// Serves a search with six results; each page takes a moment.
@@ -918,6 +919,42 @@ async fn refused_part_keeps_speech_and_replay_through_checkpoint() {
 }
 
 #[tokio::test]
+async fn research_stops_before_opening_another_card_at_the_spending_limit() {
+    let (_directory, service, mut run, _, _) = run(vec![]).await;
+    let search = |s: &str| Tool::WebSearch {
+        query: s.into(),
+        step: None,
+        pages: None,
+    };
+    for term in ["price", "warranty", "capacity", "reviews"] {
+        run.execute(search(&format!("kettle {term}")))
+            .await
+            .unwrap();
+    }
+    let revision = service
+        .product
+        .snapshot(run.key().scope())
+        .await
+        .unwrap()
+        .revision;
+    run.log(Activity::Model(WorkUsage {
+        cost_micro_usd: RESEARCH_MICROS,
+        ..Default::default()
+    }));
+    assert!(run.execute(search("kettle weight")).await.is_err());
+    assert_eq!(
+        service
+            .product
+            .snapshot(run.key().scope())
+            .await
+            .unwrap()
+            .revision,
+        revision
+    );
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn last_turn_keeps_the_words_and_only_supported_citations() {
     let (_dir, service, mut run, lead, script) = run(vec![(
         0,
@@ -925,9 +962,7 @@ async fn last_turn_keeps_the_words_and_only_supported_citations() {
     )])
     .await;
     run.state.sources.push(page("A kettle costs $25."));
-    for _ in 0..4 {
-        run.state.record.push(Activity::Model(Default::default()));
-    }
+    run.began -= RESEARCH_TIME;
     while !run.state.status.closed() {
         tokio::time::timeout(Duration::from_secs(3), run.advance(&lead))
             .await
@@ -1183,6 +1218,28 @@ async fn a_budget_adds_the_whole_group_once_and_rejects_mixed_currency() {
 }
 
 #[test]
+fn adjacent_slots_never_hide_distinct_appointments_or_reverse_time() {
+    let slot = |start: &str, end: &str, source| answer::Appointment {
+        start: start.into(),
+        end: end.into(),
+        source,
+        title: "Practice".into(),
+    };
+    let mut items = vec![
+        slot("09:00", "10:00", 0),
+        slot("10:00", "11:00", 0),
+        slot("11:00", "10:30", 0),
+        slot("10:30", "11:30", 1),
+        slot("11:30", "12:30", 1),
+    ];
+    presentation::join_intervals(&mut items);
+    assert_eq!(items.len(), 4);
+    assert_eq!(items[0].end, "11:00");
+    assert_eq!(items[1].end, "10:30");
+    assert_eq!(items[2].end, "11:30");
+}
+
+#[test]
 fn regional_milestones_match_the_exact_distance_and_unit() {
     let sources = [page(
         "Retained 93% at 100,000km and 91% at 160,000 kilometres.",
@@ -1197,6 +1254,12 @@ fn regional_milestones_match_the_exact_distance_and_unit() {
     let mut a = Answer::default();
     a.put(Block { id: 1, part: chart }).unwrap();
     assert!(matches!(&a.render(&sources,"").unwrap()[&1],Output::Chart(v) if v==&[93,91]));
+    assert_eq!(
+        answer::milestone("nach 100,000km", "nach 100.000 km").as_deref(),
+        Some("nach 100,000km")
+    );
+    assert!(answer::milestone(&sources[0].text, "under 100.000 km").is_none());
+    assert!(answer::milestone(&sources[0].text, "1 bis 100.000 km").is_none());
     assert!(answer::milestone(&sources[0].text, "100.000 miles").is_none());
     assert!(answer::milestone(&sources[0].text, "110.000 km").is_none());
 }

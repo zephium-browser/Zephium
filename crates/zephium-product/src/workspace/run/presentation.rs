@@ -1,6 +1,29 @@
 use super::*;
 use crate::workspace::comparison::{as_written, contains_value};
 
+/// Adjacent slots for the same suggested activity form a single interval.
+/// Never merge supplied appointments or hide an invalid time.
+pub(super) fn join_intervals(events: &mut Vec<answer::Appointment>) {
+    events.dedup_by(|next, prev| {
+        if prev.source != 0
+            || next.source != 0
+            || prev.title != next.title
+            || prev.end != next.start
+        {
+            return false;
+        }
+        let time = |s: &str| s.parse::<jiff::civil::Time>().ok();
+        if let (Some(a), Some(b), Some(c)) = (time(&prev.start), time(&prev.end), time(&next.end))
+            && a < b
+            && b < c
+        {
+            prev.end = std::mem::take(&mut next.end);
+            return true;
+        }
+        false
+    });
+}
+
 fn listing(sources: &[Source], item: &Value, stay: bool) -> Option<Part> {
     let source = Citation::try_from(item["source"].as_u64()?).ok()?;
     let s = sources.get(usize::from(source).checked_sub(1)?)?;

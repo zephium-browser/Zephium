@@ -11,12 +11,8 @@ use zephium_core::work::model::{
     WorkModelError, WorkModelMessage, WorkModelPart, WorkModelToolCall,
 };
 
-/// Pages an answer is normally written from.
-const MAX_PAGES: usize = 10;
 /// Pages opened where the person watches; the rest are read without it.
 const MAX_WATCHED: usize = 3;
-/// Addresses one run tries before it writes from what it has.
-const MAX_TRIED: usize = 24;
 
 /// What came back of the work under way.
 pub(super) enum Landed {
@@ -60,7 +56,7 @@ pub(super) struct Turn {
     waiting: Vec<(usize, Block)>,
     alone: Option<Tool>,
     received: usize,
-    searches: usize,
+    complete: bool,
     next_text: Option<Instant>,
     last: bool,
 }
@@ -271,7 +267,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 .fetches
                 .iter()
                 .any(|(search, _)| !served(*search));
-        Some(since + patience(self.pages(), searching))
+        Some((since + patience(self.pages(), searching)).min(self.began + RESEARCH_TIME))
     }
 
     pub(super) async fn give_up_waiting(&mut self) -> Result<()> {
@@ -577,9 +573,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     ) => {
                         self.events.push(Event::Result(search, url, Fetch::Failed));
                         // Another result of the same search takes its place.
-                        if self.pages() < MAX_PAGES {
-                            self.choose(search, 1).await?;
-                        }
+                        self.choose(search, 1).await?;
                     }
                     Err(e) => return Err(e),
                 }
@@ -656,12 +650,18 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         else {
             return Ok(());
         };
-        let opened = self.opened_pages().await?;
         let busy = self.state.fetches.len() + self.state.queue.len();
-        let room = MAX_PAGES
-            .saturating_sub(self.pages() + busy)
-            .min(MAX_TRIED.saturating_sub(self.state.tried.len() + busy))
+        let room = self
+            .state
+            .evidence_room()
+            .saturating_sub(busy)
+            .min(MAX_FETCHES.saturating_sub(self.state.fetches.len()))
+            .min(64usize.saturating_sub(self.state.tried.len() + busy))
             .min(most);
+        if room == 0 || self.budget()? {
+            return Ok(());
+        }
+        let opened = self.opened_pages().await?;
         let taken: Vec<url::Url> = self
             .state
             .tried
@@ -681,7 +681,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             std::iter::once(words.as_str()).chain(self.queries.iter().map(String::as_str)),
         );
         let hits = evidence::hits(&list.text);
-        if room == 0 || hits.is_empty() {
+        if hits.is_empty() {
             return Ok(());
         }
         if self.familiar.is_none() && self.host.uses_memory() {
@@ -724,12 +724,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     async fn start_turn(&mut self, model: &LeadModel, canvas: &Canvas) -> Result<()> {
         self.conversation(canvas).await?;
         let pages = self.pages();
-        let turns = self
-            .state
-            .record
-            .iter()
-            .filter(|a| matches!(a, Activity::Model(_)))
-            .count();
         let near_limit = match self.budget() {
             Ok(near_limit) => near_limit,
             Err(_) if self.has_answer() && !self.state.chat.conclude => {
@@ -737,11 +731,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             Err(e) => return Err(e),
         };
-        let limit = if self.state.acts() { 10 } else { 4 };
-        let last = self.state.chat.conclude
-            || turns >= limit
-            || self.began.elapsed().as_secs() >= 180
-            || near_limit;
+        let last = self.state.chat.conclude || near_limit;
         if last {
             let instruction = if self.state.chat.conclude && self.has_answer() {
                 "Continue the interrupted answer without repeating it. Finish using only the available evidence."
@@ -756,17 +746,20 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 )]));
         }
         let review = if pages >= 2
-            && !self.has_answer()
+            && self
+                .answer()
+                .blocks()
+                .iter()
+                .all(|b| matches!(b.part, Part::Image { .. }))
             && !self.state.acts()
-            && !near_limit
             && !self.state.earlier.private
             && !self.state.private_outline
             && self.state.recalled.is_empty()
             && self.state.earlier.sources == 0
-            && self.began.elapsed().as_secs() < 180
+            && !last
         {
             Some(model::review::Review {
-                prepare: !last && pages >= 6,
+                prepare: pages >= 6,
                 question: self.state.words(),
                 pages: self
                     .state
@@ -811,7 +804,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             waiting: vec![],
             alone: None,
             received: 0,
-            searches: 0,
+            complete: false,
             next_text: None,
             last,
         });
@@ -891,13 +884,28 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.turn = Some(turn);
             return Ok(());
         }
+        let complete = matches!(
+            call.name.as_str(),
+            "show_time"
+                | "show_calculation"
+                | "show_conversion"
+                | "show_message_draft"
+                | "show_day_plan"
+        ) && call
+            .arguments
+            .as_object_mut()
+            .and_then(|a| a.remove("complete"))
+            == Some(Value::Bool(true));
         match model::parse(call) {
             Err(reason) => reply.refuse(&reason),
             Ok(t @ (Tool::Use { .. } | Tool::Workflow { .. })) => {
                 turn.alone = Some(t);
                 reply.action = true;
             }
-            Ok(Tool::Publish { block }) => {
+            Ok(Tool::Publish { mut block }) => {
+                if let Part::DayPlan { events, .. } = &mut block.part {
+                    presentation::join_intervals(events);
+                }
                 self.carry(
                     Tool::Publish {
                         block: block.clone(),
@@ -905,6 +913,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     &mut reply,
                 )
                 .await?;
+                turn.complete = complete
+                    && !reply.error
+                    && self.answer().blocks().iter().any(|b| b.id == block.id);
                 if reply.error
                     && reply
                         .body
@@ -913,14 +924,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 {
                     reply.error = false;
                     turn.waiting.push((turn.replies.len(), block));
-                }
-            }
-            Ok(t @ Tool::WebSearch { .. }) => {
-                if turn.searches < 3 && self.pages() < MAX_PAGES {
-                    turn.searches += 1;
-                    self.carry(t, &mut reply).await?;
-                } else {
-                    reply.refuse("Use the results already requested before searching further.");
                 }
             }
             Ok(t) => self.carry(t, &mut reply).await?,
@@ -1195,7 +1198,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.state.chat.conclude = true;
             return Ok(());
         }
-        if turn.last || (calls == 0 && self.has_answer()) {
+        if turn.last
+            || (calls == 0 && self.has_answer())
+            || (single
+                && turn.received == 1
+                && calls == 1
+                && turn.complete
+                && self.state.fetches.is_empty()
+                && self.work.jobs.is_empty()
+                && self.state.queue.is_empty())
+        {
             self.append_results()?;
             if !self.work.jobs.is_empty() {
                 self.closing = true;

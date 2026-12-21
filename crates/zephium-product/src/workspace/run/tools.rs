@@ -490,6 +490,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         {
             return Err(why("Wait for the current reads to finish".into()));
         }
+        if matches!(
+            tool,
+            Tool::WebSearch { .. } | Tool::WebFetch { .. } | Tool::ReadResults { .. }
+        ) && (self.budget()?
+            || self.state.evidence_room() <= self.state.queue.len() + self.state.fetches.len())
+        {
+            return Err(why(
+                "Conclude from available evidence and state any gap.".into()
+            ));
+        }
         if self.state.request.account_site().is_some() {
             require(matches!(
                 tool,
@@ -639,7 +649,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 require(self.host.reads_results())?;
                 let opened = self.opened_pages().await?;
                 let mut fresh = 0;
+                let room = self
+                    .state
+                    .evidence_room()
+                    .saturating_sub(self.state.queue.len());
                 for url in urls {
+                    if self.state.fetches.len() >= room.min(MAX_FETCHES) {
+                        break;
+                    }
                     let Ok(parsed) = url::Url::parse(&url) else {
                         continue;
                     };
@@ -651,7 +668,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             .iter()
                             .chain(&self.state.fetches)
                             .any(|(_, u)| url::Url::parse(u).is_ok_and(|v| same_page(&parsed, &v)))
-                        || self.state.fetches.len() >= MAX_FETCHES
                     {
                         continue;
                     }
@@ -677,12 +693,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                         "Already searched. Use what came back or explain the gap.".into(),
                     ));
                 }
-                // Searching again and again is a loop, not research.
-                if self.state.searches_left() == 0 {
-                    return Err(why(
-                        "no searches left; write the answer from the pages that were read".into(),
-                    ));
-                }
                 require(
                     validate_public_search_query(&query).is_ok()
                         && super::query::public_query_allowed(
@@ -691,6 +701,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             self.private(),
                         ),
                 )?;
+                require(self.state.depth.len() < 64)?;
                 self.queries.push(query.trim().to_owned());
                 let item = self.open(Open::Search(query), None).await?;
                 let item = self.lay_out(item).await;
