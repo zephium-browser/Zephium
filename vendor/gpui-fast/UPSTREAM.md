@@ -25,6 +25,8 @@ paint order decides what covers a page on both platforms.
   supply the point of a window-control query. Check the last frame's clipped,
   visible controls at that point without moving the pointer. Platforms without
   a query point keep the existing callback.
+- In `src/elements/div.rs`, Windows caption buttons show a left press only
+  while hovered and clear the press when pointer capture is cancelled.
 - With `profiler`, `Window::atlas_texture_bytes` reports the distinct backend
   texture bytes referenced by resident images and cached glyphs for memory checks.
 - `Window::paint_composition_cutout(surface, hitbox)` (`src/fast/composition.rs`)

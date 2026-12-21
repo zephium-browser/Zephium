@@ -18,12 +18,10 @@ mod two;
 #[cfg(windows)]
 impl<H: Capture> Check<'_, H> {
     pub(super) async fn caption_buttons(&mut self) -> Result<()> {
-        use gpui::{point, px, MouseMoveEvent};
+        use gpui::{point, px};
         use zephium_ui::tokens::size;
 
-        let (width, old) = self
-            .cx
-            .update(|w, _| (w.viewport_size().width, w.mouse_position()))?;
+        let width = self.cx.update(|w, _| w.viewport_size().width)?;
         let middle = (size::rim() + size::field_bar()) / 2.;
         let at = |n: f32| point(width - size::caption_button() * n, middle);
         let handle = self.cx.window_handle();
@@ -40,44 +38,17 @@ impl<H: Capture> Check<'_, H> {
             observed(name, hits == [expected; 2], hits);
         }
 
-        let over = |position| {
-            PlatformInput::MouseMove(MouseMoveEvent {
-                position,
-                pressed_button: None,
-                modifiers: Default::default(),
-            })
-        };
         for (name, position) in [("maximize", at(1.5)), ("close", at(0.5))] {
-            self.cx
-                .update(|w, cx| w.dispatch_event(over(position), cx))?;
-            self.picture(&format!("caption-{name}-hover"), None).await?;
-            self.cx.update(|w, cx| {
-                w.dispatch_event(
-                    PlatformInput::MouseDown(MouseDownEvent {
-                        button: MouseButton::Left,
-                        position,
-                        click_count: 1,
-                        modifiers: Default::default(),
-                        first_mouse: false,
-                    }),
-                    cx,
+            for (state, pressed) in [("hover", false), ("pressed", true)] {
+                self.picture_with(
+                    &format!("caption-{name}-{state}"),
+                    None,
+                    None,
+                    Some(PicturePointer { position, pressed }),
                 )
-            })?;
-            self.picture(&format!("caption-{name}-pressed"), None)
                 .await?;
-            self.cx.update(|w, cx| {
-                w.dispatch_event(
-                    PlatformInput::MouseUp(MouseUpEvent {
-                        button: MouseButton::Left,
-                        position,
-                        click_count: 1,
-                        modifiers: Default::default(),
-                    }),
-                    cx,
-                )
-            })?;
+            }
         }
-        self.cx.update(|w, cx| w.dispatch_event(over(old), cx))?;
         Ok(())
     }
 }

@@ -16,9 +16,15 @@ pub(crate) fn before_resize_band(area: Option<isize>) -> Option<isize> {
     })
 }
 
+pub(crate) fn finish(pressed: &std::cell::Cell<Option<u32>>, hit: Option<isize>) -> Option<u32> {
+    pressed
+        .take()
+        .filter(|button| Some(*button as isize) == hit)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::before_resize_band;
+    use super::{before_resize_band, finish};
     use windows::Win32::UI::WindowsAndMessaging::{
         HTCAPTION, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTNOWHERE,
     };
@@ -27,6 +33,27 @@ mod tests {
     fn caption_buttons_win_over_the_resize_band() {
         for button in [HTCLOSE, HTMAXBUTTON, HTMINBUTTON] {
             assert_eq!(before_resize_band(Some(button as _)), Some(button as _));
+        }
+    }
+
+    #[test]
+    fn release_consumes_the_press_even_after_dragging_away_or_cancellation() {
+        let pressed = std::cell::Cell::new(None);
+        for button in [HTMINBUTTON, HTMAXBUTTON, HTCLOSE] {
+            let over = Some(button as isize);
+            let other = if button == HTCLOSE {
+                HTMAXBUTTON
+            } else {
+                HTCLOSE
+            };
+            for hit in [None, Some(HTCAPTION as isize), Some(other as isize)] {
+                pressed.set(Some(button));
+                assert_eq!(finish(&pressed, hit), None);
+                assert_eq!(finish(&pressed, over), None);
+            }
+            pressed.set(Some(button));
+            assert_eq!(finish(&pressed, over), Some(button));
+            assert_eq!(finish(&pressed, over), None);
         }
     }
 
