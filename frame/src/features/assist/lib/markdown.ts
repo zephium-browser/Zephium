@@ -177,6 +177,80 @@ function blocks(tokens: readonly Token[]): Block[] {
 /** A deltas' start, newest last, and how long it was. */
 export type Arrival = { at: number; length: number };
 
+type StreamCache = {
+  prefix: string;
+  blocks: readonly Block[];
+};
+
+let streamCache: StreamCache | null = null;
+
+function isClosedBoundaryToken(token: Token): boolean {
+  switch (token.type) {
+    case "paragraph":
+    case "heading":
+    case "hr":
+      return true;
+    case "code":
+      return (token as Tokens.Code).codeBlockStyle !== "indented";
+    default:
+      return false;
+  }
+}
+
+function hasBlankLine(raw: string): boolean {
+  return /\n[ \t]*\n/u.test(raw);
+}
+
+/**
+ * Finds the longest leading token slice that cannot be altered by later
+ * streaming text (barring a reference link definition, which triggers a full
+ * reparse). Returns the exclusive token index and its byte/char length.
+ */
+function stableSplit(tokens: readonly Token[]): { index: number; length: number } {
+  let offset = 0;
+  let splitIndex = 0;
+  let splitLength = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!;
+    if (token.type === "def") return { index: 0, length: 0 };
+    offset += token.raw.length;
+    if (
+      i + 2 < tokens.length &&
+      isClosedBoundaryToken(token) &&
+      tokens[i + 1]!.type === "space" &&
+      hasBlankLine(tokens[i + 1]!.raw)
+    ) {
+      const next = tokens[i + 1]!;
+      splitIndex = i + 2;
+      splitLength = offset + next.raw.length;
+    }
+  }
+  return { index: splitIndex, length: splitLength };
+}
+
+function applyFresh(tokens: readonly Token[], tree: Block[], arrivals: readonly Arrival[]) {
+  if (!arrivals.length) return;
+  // The last visible text precedes trailing definitions and their blank lines.
+  let hidden = 0;
+  let definition = false;
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    const token = tokens[i]!;
+    if (token.type !== "space" && token.type !== "def") break;
+    definition ||= token.type === "def";
+    hidden += token.raw.length;
+  }
+  if (definition) {
+    const visible: Arrival[] = [];
+    for (let i = arrivals.length - 1; i >= 0; i--) {
+      const arrival = arrivals[i]!;
+      if (arrival.length > hidden)
+        visible.unshift({ at: arrival.at, length: arrival.length - hidden });
+      hidden = Math.max(0, hidden - arrival.length);
+    }
+    markFresh(tree, visible);
+  } else markFresh(tree, arrivals);
+}
+
 /**
  * The reply's markdown as blocks to render. Nothing here becomes HTML: every
  * word reaches the page as text. `arrivals` are the latest deltas of a text
@@ -184,29 +258,53 @@ export type Arrival = { at: number; length: number };
  * ink in.
  */
 export function parse(source: string, arrivals: readonly Arrival[] = []): Block[] {
-  const tokens = lexer.lexer(source);
-  const tree = blocks(tokens);
-  if (arrivals.length) {
-    // The last visible text precedes trailing definitions and their blank lines.
-    let hidden = 0;
-    let definition = false;
-    for (let i = tokens.length - 1; i >= 0; i--) {
-      const token = tokens[i]!;
-      if (token.type !== "space" && token.type !== "def") break;
-      definition ||= token.type === "def";
-      hidden += token.raw.length;
-    }
-    if (definition) {
-      const visible: Arrival[] = [];
-      for (let i = arrivals.length - 1; i >= 0; i--) {
-        const arrival = arrivals[i]!;
-        if (arrival.length > hidden)
-          visible.unshift({ at: arrival.at, length: arrival.length - hidden });
-        hidden = Math.max(0, hidden - arrival.length);
+  if (
+    streamCache !== null &&
+    source.length > streamCache.prefix.length &&
+    source.startsWith(streamCache.prefix)
+  ) {
+    const tail = source.slice(streamCache.prefix.length);
+    const tailTokens = lexer.lexer(tail);
+    if (!tailTokens.some((token) => token.type === "def")) {
+      const split = stableSplit(tailTokens);
+      if (split.index > 0) {
+        const stable = [...streamCache.blocks, ...blocks(tailTokens.slice(0, split.index))];
+        const restTokens = tailTokens.slice(split.index);
+        const rest = blocks(restTokens);
+        if (rest.length > 0) {
+          streamCache = {
+            prefix: source.slice(0, streamCache.prefix.length + split.length),
+            blocks: stable,
+          };
+          applyFresh(restTokens, rest, arrivals);
+          return [...stable, ...rest];
+        }
+      } else {
+        const tailBlocks = blocks(tailTokens);
+        if (tailBlocks.length > 0) {
+          applyFresh(tailTokens, tailBlocks, arrivals);
+          return [...streamCache.blocks, ...tailBlocks];
+        }
       }
-      markFresh(tree, visible);
-    } else markFresh(tree, arrivals);
+    }
   }
+
+  const tokens = lexer.lexer(source);
+  const split = stableSplit(tokens);
+  if (split.index > 0) {
+    const stable = blocks(tokens.slice(0, split.index));
+    const restTokens = tokens.slice(split.index);
+    const rest = blocks(restTokens);
+    if (rest.length > 0) {
+      streamCache = { prefix: source.slice(0, split.length), blocks: stable };
+      applyFresh(restTokens, rest, arrivals);
+      return [...stable, ...rest];
+    }
+  }
+
+  streamCache = null;
+  const tree = blocks(tokens);
+  applyFresh(tokens, tree, arrivals);
   return tree;
 }
 

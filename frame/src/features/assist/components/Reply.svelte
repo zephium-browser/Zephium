@@ -43,7 +43,7 @@
   const settled = $derived(
     reply.state === "done" || reply.state === "failed" || reply.state === "cancelled",
   );
-  const words = $derived(replyText(reply.blocks));
+  const words = $derived(settled ? replyText(reply.blocks) : "");
   const site = $derived(session.status?.page?.host ?? null);
 
   let copied = $state(false);

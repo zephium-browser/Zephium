@@ -217,3 +217,33 @@ test("a task item keeps its box on the line of its words", () => {
     },
   ]);
 });
+
+test("incremental streaming matches a fresh parse, including late link definitions", () => {
+  const full = [
+    "Intro with [docs] and **bold**.",
+    "",
+    "- item one",
+    "- item two",
+    "",
+    "```ts",
+    "const x = 1;",
+    "```",
+    "",
+    "Closing paragraph ⟦1⟧.",
+    "",
+    "[docs]: https://example.com/docs",
+  ].join("\n");
+
+  let streamed: ReturnType<typeof parse> = [];
+  for (let end = 1; end <= full.length; end += 7) {
+    const slice = full.slice(0, end);
+    streamed = parse(slice, [{ at: Math.max(0, end - 7), length: Math.min(7, end) }]);
+  }
+  const finalDelta = [{ at: full.length - 5, length: 5 }];
+  const incremental = parse(full, finalDelta);
+  // Reset cache by parsing an unrelated string, then compare against a cold parse.
+  parse("reset");
+  const cold = parse(full, finalDelta);
+  expect(incremental).toEqual(cold);
+  expect(streamed.length).toBeGreaterThan(0);
+});
