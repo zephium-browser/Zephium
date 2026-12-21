@@ -147,6 +147,29 @@ fn panels_use_subject_metadata_and_offers_keep_the_sellers_product() {
 }
 
 #[test]
+fn retail_results_exclude_installments_and_article_links() {
+    let pages = fixtures(EN);
+    let found = answers(&pages["archive-retail"]);
+    let [Answer::Product(product), questions @ ..] = &found[..] else {
+        panic!("expected a retail offer and the four visible questions");
+    };
+    assert_eq!(product.name, "Handset One unlocked");
+    assert_eq!(product.offers.len(), 1);
+    assert_eq!(product.offers[0].shop, "Retailer");
+    assert_eq!(product.offers[0].price, "$500.00");
+    assert_eq!(product.offers[0].url.host_str(), Some("retailer.example"));
+    assert_eq!(
+        questions,
+        [
+            Answer::RelatedQuestion("What is the battery life?".into()),
+            Answer::RelatedQuestion("Can the storage be expanded?".into()),
+            Answer::RelatedQuestion("Which charger fits?".into()),
+            Answer::RelatedQuestion("What colours are offered?".into()),
+        ]
+    );
+}
+
+#[test]
 fn refuse_bad_values_truncated_snapshots_and_other_origins() {
     let pages = fixtures(EN);
     let mut sample = page(&pages["time"]);
