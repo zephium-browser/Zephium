@@ -7426,29 +7426,22 @@ fn finish_browser_setup(
     }
     let startup_watchdog_gate = ui_startup_gate.clone();
     let startup_watchdog_app = app.clone();
-    std::thread::Builder::new()
-                .name("zephium-ui-startup-watchdog".into())
-                .spawn(move || {
-                    std::thread::sleep(UI_INITIALIZATION_TIMEOUT);
-                    if startup_watchdog_gate.is_visible() {
-                        return;
-                    }
-                    let exit_app = startup_watchdog_app.clone();
-                    let exit_gate = startup_watchdog_gate.clone();
-                    let _ = startup_watchdog_app.run_on_main_thread(move || {
-                        if !exit_gate.is_visible() {
-                            request_startup_failure(
-                                &exit_app,
-                                "trusted application document did not finish and initialize before the deadline",
-                            );
-                        }
-                    });
-                })
-                .map_err(|error| {
-                    std::io::Error::other(format!(
-                        "could not start UI startup watchdog: {error}"
-                    ))
-                })?;
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(UI_INITIALIZATION_TIMEOUT).await;
+        if startup_watchdog_gate.is_visible() {
+            return;
+        }
+        let exit_app = startup_watchdog_app.clone();
+        let exit_gate = startup_watchdog_gate.clone();
+        let _ = startup_watchdog_app.run_on_main_thread(move || {
+            if !exit_gate.is_visible() {
+                request_startup_failure(
+                    &exit_app,
+                    "trusted application document did not finish and initialize before the deadline",
+                );
+            }
+        });
+    });
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let parent = window.window_handle()?.as_raw();
     let handle = app.clone();

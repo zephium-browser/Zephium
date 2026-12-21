@@ -295,7 +295,16 @@ fn changed(window: &WebviewWindow) {
     let store = owner.store.clone();
     tauri::async_runtime::spawn(async move {
         loop {
-            tokio::time::sleep(DEBOUNCE).await;
+            let sleep_for = {
+                let pending = state.lock().unwrap_or_else(|e| e.into_inner());
+                if !pending.can_record() {
+                    return;
+                }
+                pending.due.saturating_duration_since(Instant::now())
+            };
+            if !sleep_for.is_zero() {
+                tokio::time::sleep(sleep_for).await;
+            }
             let mut pending = state.lock().unwrap_or_else(|e| e.into_inner());
             if !pending.can_record() {
                 return;
