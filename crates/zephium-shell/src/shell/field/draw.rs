@@ -155,7 +155,8 @@ impl Shell {
             hint: self.hint().into(),
         };
         let (rest, end) = self.rest(over_page, cx);
-        let end = match (self.private_mark(cx), end) {
+        let extensions = self.extension_buttons(hang.bounds(), cx);
+        let end = match (self.private_mark(cx).or(extensions), end) {
             (Some(mark), end) => Some(
                 div()
                     .flex()

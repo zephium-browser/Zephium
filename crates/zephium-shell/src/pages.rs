@@ -44,7 +44,7 @@ use zephium_page_surface::{PageSurface, Placement, Round, Surface, Under};
 
 #[cfg(all(debug_assertions, feature = "check-app"))]
 #[path = "host/check.rs"]
-mod check;
+pub(crate) mod check;
 
 #[derive(PartialEq)]
 enum When {
@@ -64,7 +64,7 @@ pub struct Surfaces {
     peers: Vec<std::rc::Weak<RefCell<Surfaces>>>,
     window: Option<gpui::AnyWindowHandle>,
     claim: Option<CardId>,
-    main: Option<Rc<RefCell<MainThread>>>,
+    pub(crate) main: Option<Rc<RefCell<MainThread>>>,
     surfaces: HashMap<CardId, (u64, Surface)>,
     /// Why a page could not be shown, as last logged.
     faults: HashMap<CardId, String>,
@@ -94,7 +94,7 @@ fn fail(faults: &mut HashMap<CardId, String>, id: CardId, step: &str, error: &an
     }
 }
 
-fn rect(b: Bounds<Pixels>) -> Rect {
+pub(crate) fn rect(b: Bounds<Pixels>) -> Rect {
     Rect::new(
         f64::from(f32::from(b.origin.x)),
         f64::from(f32::from(b.origin.y)),
@@ -247,25 +247,11 @@ impl Surfaces {
     pub fn answer(&mut self, link: &Link, ticket: Ticket, answer: Answer) -> bool {
         let Some(main) = &self.main else { return false };
         let mut main = main.borrow_mut();
-        // Only script dialogs and the throwaway sign-in fixture can be accepted.
         #[cfg(all(debug_assertions, feature = "check-app"))]
         if std::env::args_os().any(|a| a == "--check-app")
             && !matches!(answer, Answer::Deny)
-            && !link.current().prompts.entries.iter().any(|q| {
-                q.ticket == ticket
-                    && match &q.question {
-                        Question::Panel(Panel::Dialog { .. }) => true,
-                        Question::KeepPassword { site, .. } => {
-                            main.core.fixture().is_some()
-                                && std::env::var("ZEPHIUM_CHECK_PORT").is_ok_and(|port| {
-                                    site.as_str() == format!("http://127.0.0.1:{port}")
-                                })
-                        }
-                        _ => false,
-                    }
-            })
+            && !check::allow_answer(&main, link, ticket, &answer)
         {
-            println!("FAIL unexpected native prompt");
             return link.answer(&mut main, ticket, Answer::Deny);
         }
         link.answer(&mut main, ticket, answer)

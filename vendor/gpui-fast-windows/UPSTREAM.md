@@ -17,6 +17,16 @@ up only when the window was dragged or resized.
 
 ## Patch
 
+- `src/fast/composition.rs` and `src/fast/teardown.rs` pass the foreground
+  executor for the D3D11 overlay and tile cache's shared delayed release.
+  `src/events.rs` consumes the single presentation retry after an overlay
+  allocation failure. `src/fast/popup_host/mod.rs` pools the hidden
+  windows without retaining their swap chains, depth views and tile caches.
+- `src/window.rs` uses the last client position when the input desktop is
+  inaccessible. `src/fast/native_tests.rs` uses GPUI's JSON re-export.
+  Run both renderer and window tests with `cargo test -p gpui-fast-d3d11
+  -p gpui-fast-windows -p zephium-canvas --lib` for platform test support.
+
 - In `src/events.rs`, give a binding for explicit Ctrl+Left Alt precedence
   even if Windows translates the chord like AltGr. Reject invalid or oversized
   IMM counts before allocating and read composition text into aligned UTF-16.

@@ -4,8 +4,7 @@ impl CardPages {
     pub fn observe(&mut self, event: &EngineEvent) -> Option<CardId> {
         use EngineEvent::*;
         let id = match event {
-            // Card views have no extension tab surface. Never infer authority
-            // to mutate the workspace or disclose history from a native ID.
+            // Refuse any mutation not admitted by the window’s current surface.
             ExtensionBrowserRequested { request } => {
                 use zephium_core::extensions::{
                     ExtensionBrowserRequestRejection, ExtensionBrowserRequestSettlement,
@@ -21,11 +20,44 @@ impl CardPages {
                 return None;
             }
             WebExtensionDataRequested(request) => {
-                let _ = self.engine.answer_web_extension_data(
-                    request.profile,
-                    request.request,
-                    zephium_core::extension_data::ExtensionDataReply::Unavailable,
-                );
+                use zephium_core::{
+                    extension_data::{ExtensionDataCall, ExtensionDataReply, HistoryRequest},
+                    ports::store::Store,
+                };
+                // The native API checks the calling context's live permission.
+                // This boundary separately restricts the store, operation and cost.
+                let mut reply = ExtensionDataReply::Unavailable;
+                if !self.private
+                    && request.profile == self.profile()
+                    && request.call.validate()
+                    && let ExtensionDataCall::History(
+                        query @ (HistoryRequest::Search { .. }
+                        | HistoryRequest::Address { .. }
+                        | HistoryRequest::Visits { .. }
+                        | HistoryRequest::MostVisited { .. }),
+                    ) = &request.call
+                {
+                    static READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+                    if let Ok(permit) = READS.try_acquire() {
+                        let query = query.clone();
+                        let (profile, number) = (request.profile, request.request);
+                        let (store, engine) = (self.store.clone(), self.engine.clone());
+                        tokio::task::spawn_blocking(move || {
+                            let _permit = permit;
+                            let response = store.extension_history(profile, query);
+                            let _ = engine.answer_web_extension_data(
+                                profile,
+                                number,
+                                ExtensionDataReply::History(response),
+                            );
+                        });
+                        return None;
+                    }
+                    reply = ExtensionDataReply::Busy;
+                }
+                let _ =
+                    self.engine
+                        .answer_web_extension_data(request.profile, request.request, reply);
                 return None;
             }
             WebExtensionAccessRequested(request) => {

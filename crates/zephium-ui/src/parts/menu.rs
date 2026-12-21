@@ -11,7 +11,7 @@ use gpui::{
 
 use super::flyout::{panel, From, Line, Places};
 use super::slip::{Ground, Place, Slip};
-use super::{held, Avatar, Changed, Handler, Held, KeyHint, Pointer, Touch, Typed};
+use super::{held, Avatar, Changed, Handler, Held, KeyHint, Lead, Pointer, Touch, Typed};
 use crate::material::{Lit, Reach, Relief};
 use crate::movement::{Arrival, Shown};
 use crate::sign::{Glyph, Sign};
@@ -173,7 +173,7 @@ impl RenderOnce for MenuItem {
 }
 
 /// A group's title and its lines.
-type Lines = (Option<SharedString>, Vec<MenuItem>);
+type Lines = (Option<(SharedString, Option<Lead>)>, Vec<MenuItem>);
 
 /// A menu's panel. Groups are told apart by room, with a quiet title where
 /// one helps.
@@ -234,7 +234,16 @@ impl Menu {
         self
     }
     pub fn titled(mut self, title: impl Into<SharedString>, items: Vec<MenuItem>) -> Self {
-        self.groups.push((Some(title.into()), items));
+        self.groups.push((Some((title.into(), None)), items));
+        self
+    }
+    pub fn titled_with(
+        mut self,
+        lead: Lead,
+        title: impl Into<SharedString>,
+        items: Vec<MenuItem>,
+    ) -> Self {
+        self.groups.push((Some((title.into(), Some(lead))), items));
         self
     }
     /// How far it has come out of its button.
@@ -294,8 +303,13 @@ impl Menu {
             .map(|menu| *menu)
     }
 
-    fn title() -> Pixels {
-        text::caption().line
+    fn title(lead: Option<&Lead>) -> Pixels {
+        let line = text::caption().line;
+        if lead.is_some() {
+            line.max(size::icon_m())
+        } else {
+            line
+        }
     }
 
     fn height(&self) -> Pixels {
@@ -307,8 +321,8 @@ impl Menu {
             if i > 0 {
                 height += space::s8();
             }
-            if title.is_some() {
-                height += space::s6() + Self::title() + space::s2();
+            if let Some((_, lead)) = title {
+                height += space::s6() + Self::title(lead.as_ref()) + space::s2();
             }
             height += size::menu_row() * items.len() as f32;
         }
@@ -425,18 +439,27 @@ impl RenderOnce for Menu {
             .map(|(i, (title, items))| {
                 let items: Vec<_> = items.into_iter().map(&mut guided).collect();
                 div()
+                    .id(("menu-group", i))
+                    .when_some(title.as_ref(), |el, (label, _)| {
+                        el.role(Role::Group).aria_label(label.clone())
+                    })
                     .flex()
                     .flex_col()
                     .when(i > 0, |el| el.pt(space::s8()))
-                    .when_some(title, |el, title| {
+                    .when_some(title, |el, (title, lead)| {
                         el.child(
                             div()
+                                .flex()
+                                .items_center()
+                                .gap(space::s8())
+                                .h(space::s6() + Self::title(lead.as_ref()) + space::s2())
                                 .px(space::s8())
                                 .pt(space::s6())
                                 .pb(space::s2())
                                 .step(text::caption())
                                 .text_color(look.ink.tertiary)
-                                .child(title),
+                                .children(lead.map(|l| l.draw(look.ink.tertiary, &look)))
+                                .child(div().min_w_0().one_line().child(title)),
                         )
                     })
                     .children(items)

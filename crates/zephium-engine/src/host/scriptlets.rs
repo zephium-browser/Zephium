@@ -219,6 +219,16 @@ impl EngineHost {
             return;
         }
         match partition {
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            Partition::Ephemeral(_) if crate::store_allows_extensions(partition) => {
+                if let Ok(store) = super::profiles::profile_scoped_value(
+                    &mut self.macos_ephemeral_data_stores,
+                    profile,
+                    crate::platform::imp::new_ephemeral_data_store,
+                ) {
+                    self.webext.prepare_check(profile, &self.sink, store);
+                }
+            }
             Partition::Ephemeral(_) => {
                 self.scriptlets.prepare_private(profile);
             }

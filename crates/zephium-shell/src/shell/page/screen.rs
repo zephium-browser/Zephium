@@ -309,7 +309,24 @@ impl Shell {
             .then(|| self.render_island(window.viewport_size(), window, cx))
             .flatten();
         let (voice, voice_bounds) = voice.unzip();
-        let covers = covers.into_iter().chain(voice_bounds).collect::<Vec<_>>();
+        let mut covers = covers.into_iter().chain(voice_bounds).collect::<Vec<_>>();
+        let media = self.media_buttons(cx).map(|buttons| {
+            let side = size::control_m();
+            let width = side * self.media_count() as f32;
+            let at = point(
+                window.viewport_size().width - width - space::s16(),
+                space::s16(),
+            );
+            covers.push(Bounds::new(at, area(width, side)));
+            div()
+                .absolute()
+                .left(at.x)
+                .top(at.y)
+                .bg(cx.look().tone.well)
+                .rounded(side / 2.)
+                .child(buttons)
+                .into_any_element()
+        });
         let page = self.page_surfaces(
             vec![(
                 id,
@@ -334,6 +351,7 @@ impl Shell {
             .into_any_element()];
         parts.extend(says);
         parts.extend(voice);
+        parts.extend(media);
         parts.push(end.absolute().inset_0().into_any_element());
         parts
     }

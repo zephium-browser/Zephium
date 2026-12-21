@@ -12,8 +12,10 @@ mod morning;
 mod pages;
 mod passwords;
 mod profiles;
+mod quit;
 mod resize;
 mod searches;
+mod services;
 mod talk;
 mod voice;
 mod watches;
@@ -1037,6 +1039,14 @@ pub async fn run<H: Capture>(
         .context("no workspace")?;
     #[cfg(feature = "measure")]
     println!("MEASURE scenes");
+    if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("quit") {
+        let profile = check.update(|s, _, _| s.store.scope().0.profile)?;
+        ensure!(zephium_page_surface::check_fixture(profile, port));
+        check.quit_with(port).await?;
+        // The caller goes straight to App::close and request_quit.
+        println!("PASS journey complete");
+        return Ok(());
+    }
     if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("voice") {
         let profile = check.update(|s, _, _| s.store.scope().0.profile)?;
         ensure!(zephium_page_surface::check_fixture(profile, port));
@@ -1099,6 +1109,17 @@ pub async fn run<H: Capture>(
         check.browse(true).await?;
         check.walk_front(true).await?;
         println!("PASS journey complete");
+        return Ok(());
+    }
+    if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("services") {
+        if let Err(why) = check.services().await {
+            println!("SEEN services stopped ({why:#})");
+            println!("SEEN {}", check.shell.read_with(check.cx, seen)?);
+            record("services interrupted", false);
+            check.picture("services-interrupted", None).await?;
+        } else {
+            println!("PASS journey complete");
+        }
         return Ok(());
     }
     if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("pages") {

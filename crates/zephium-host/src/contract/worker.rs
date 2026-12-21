@@ -78,26 +78,27 @@ impl Publisher {
         state.revision = queue.revision();
     }
     fn publish(&self, state: &State, queue: &Queue) {
+        queue.publish(state.revision, || self.replace(state, queue));
+    }
+    fn replace(&self, state: &State, queue: &Queue) {
         fn replace<T>(tx: &watch::Sender<Arc<T>>, value: &Arc<T>) {
             if !Arc::ptr_eq(&tx.borrow(), value) {
                 tx.send_replace(value.clone());
             }
         }
-        queue.publish(state.revision, || {
-            replace(&self.places, &state.places);
-            if self.canvas.borrow().scope != state.canvas.scope {
-                queue.prompts.send_replace(Arc::default());
-                queue.pages.send_replace(Arc::default());
-                queue.locate(state.canvas.scope, false);
-                let mut scoped = self.runs.borrow().scoped(state.canvas.scope);
-                scoped
-                    .waiting
-                    .retain(|(key, _)| queue.receives(key.scope()));
-                queue.runs.send_replace(Arc::new(scoped));
-            }
-            replace(&self.canvas, &state.canvas);
-            replace(&self.attention, &state.attention);
-        });
+        replace(&self.places, &state.places);
+        if self.canvas.borrow().scope != state.canvas.scope {
+            queue.prompts.send_replace(Arc::default());
+            queue.pages.send_replace(Arc::default());
+            queue.locate(state.canvas.scope, false);
+            let mut scoped = self.runs.borrow().scoped(state.canvas.scope);
+            scoped
+                .waiting
+                .retain(|(key, _)| queue.receives(key.scope()));
+            queue.runs.send_replace(Arc::new(scoped));
+        }
+        replace(&self.canvas, &state.canvas);
+        replace(&self.attention, &state.attention);
     }
 }
 impl Window {
@@ -861,8 +862,10 @@ impl Worker {
                 }
             }
         };
-        tx.publish(state, queue);
-        queue.complete(cmd, outcome);
+        queue.complete_with(cmd, outcome, || {
+            tx.replace(state, queue);
+            Some(state.revision)
+        });
     }
     async fn consume(
         &mut self,

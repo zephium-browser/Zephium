@@ -45,7 +45,7 @@ impl Shell {
         let tools = size::control_m() * (4. + self.away());
         (
             left + tools + self.private_room() + space::s24(),
-            right + size::control_m() * 4. + space::s24(),
+            right + size::control_m() * (4. + self.media_count() as f32) + space::s24(),
         )
     }
 
@@ -97,29 +97,35 @@ impl Shell {
                     .help_keys(self.shortcut("sidebar.toggleCompact")),
                 )
         });
-        let line = || {
-            div()
-                .id("head")
-                .absolute()
-                .top_0()
-                .left_0()
-                .w(well.size.width)
-                .h(size::field_bar())
-                .pl(space::s8() + left)
-                .pr(space::s8() + right)
-                .flex()
-                .items_center()
-                .map(|el| side::drag_area(el, self.chrome))
-                .children(show)
-                .children((private > px(0.)).then(|| {
-                    div()
-                        .flex_none()
-                        .w(private)
-                        .overflow_hidden()
-                        .opacity(away)
-                        .child(Private::new())
-                }))
-        };
+        let media = self.media_buttons(cx);
+        let width = size::control_m() * self.media_count() as f32;
+        let line =
+            || {
+                div()
+                    .id("head")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(well.size.width)
+                    .h(size::field_bar())
+                    .pl(space::s8() + left)
+                    .pr(space::s8() + right)
+                    .flex()
+                    .items_center()
+                    .map(|el| side::drag_area(el, self.chrome))
+                    .children(media.map(|controls| {
+                        div().absolute().right(right + space::s8()).child(controls)
+                    }))
+                    .children(show)
+                    .children((private > px(0.)).then(|| {
+                        div()
+                            .flex_none()
+                            .w(private)
+                            .overflow_hidden()
+                            .opacity(away)
+                            .child(Private::new())
+                    }))
+            };
         if self.places.open.is_some() {
             return line();
         }
@@ -172,7 +178,7 @@ impl Shell {
             .absolute()
             .inset_0()
             .pl(space::s8() + left + size::control_m() * away + private)
-            .pr(space::s8() + right)
+            .pr(space::s8() + right + width)
             .flex()
             .items_center()
             .opacity(shown)

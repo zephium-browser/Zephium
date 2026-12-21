@@ -26,7 +26,7 @@ use zephium_core::extensions::{
 };
 use zephium_core::geometry::Rect;
 use zephium_core::ids::{ExtensionInstallId, ItemId, ProfileId, WindowId};
-use zephium_core::ports::engine::{EngineEvent, WebExtensionLoad, WebExtensionLoaded};
+use zephium_core::ports::engine::{EngineEvent, Partition, WebExtensionLoad, WebExtensionLoaded};
 use zephium_webext_macos::{
     DownloadRequest, ExtensionSpec, Grants, Host, LogLevel, Runtime, TabRequest, TabRequestDone,
     TabSnapshot, WindowSnapshot,
@@ -179,12 +179,53 @@ impl WebextHost {
         self.profile(profile, sink);
     }
 
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(super) fn prepare_check(
+        &mut self,
+        profile: ProfileId,
+        sink: &Sink,
+        store: Retained<WKWebsiteDataStore>,
+    ) {
+        self.profile_with_store(profile, sink, Some(store));
+    }
+
+    pub(super) fn attach_check(
+        &self,
+        profile: ProfileId,
+        store: &WKWebsiteDataStore,
+        configuration: &WKWebViewConfiguration,
+    ) -> Option<()> {
+        let entry = self.profiles.get(&profile)?;
+        if !std::ptr::eq(&*entry.store, store) {
+            return None;
+        }
+        entry.runtime.as_ref()?.configure(configuration);
+        Some(())
+    }
+
     fn profile(&mut self, profile: ProfileId, sink: &Sink) -> &mut ProfileRuntime {
+        self.profile_with_store(profile, sink, None)
+    }
+
+    fn profile_with_store(
+        &mut self,
+        profile: ProfileId,
+        sink: &Sink,
+        ephemeral: Option<Retained<WKWebsiteDataStore>>,
+    ) -> &mut ProfileRuntime {
         let supported = self.supported();
         self.profiles.entry(profile).or_insert_with(|| {
             let mtm = MainThreadMarker::new().expect("engine host runs on the main thread");
-            let identifier = profile_uuid(profile);
-            let store = unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&identifier, mtm) };
+            let (store, identifier) = match ephemeral {
+                Some(store) => (store, None),
+                None => {
+                    let identifier = profile_uuid(profile);
+                    (
+                        unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&identifier, mtm) },
+                        Some(identifier),
+                    )
+                }
+            };
             let bridge = Rc::new(Bridge {
                 profile,
                 sink: sink.clone(),
@@ -203,10 +244,10 @@ impl WebextHost {
             });
             *bridge.self_weak.borrow_mut() = Rc::downgrade(&bridge);
             let runtime =
-                supported.then(|| Runtime::new(mtm, &store, Some(&identifier), bridge.clone()));
-            let page_script = runtime
-                .as_ref()
-                .map(|runtime| zephium_webext_macos::PageScript::new(runtime.controller(), false));
+                supported.then(|| Runtime::new(mtm, &store, identifier.as_deref(), bridge.clone()));
+            let page_script = runtime.as_ref().map(|runtime| {
+                zephium_webext_macos::PageScript::new(runtime.controller(), identifier.is_none())
+            });
             ProfileRuntime {
                 runtime,
                 store,
@@ -303,6 +344,16 @@ impl WebextHost {
                             .get_mut(&install)
                             .filter(|install| Rc::ptr_eq(&install.auth_load, &auth_load))
                     {
+                        #[cfg(all(debug_assertions, feature = "check-app"))]
+                        if crate::store_allows_extensions(Partition::Ephemeral(profile))
+                            && let Some(context) = entry
+                                .runtime
+                                .as_ref()
+                                .and_then(|r| r.context(&extension_id))
+                        {
+                            // WebKit counts the check's memory-only store as private.
+                            unsafe { context.setHasAccessToPrivateData(true) };
+                        }
                         install.loaded = true;
                         entry
                             .bridge
@@ -2028,7 +2079,24 @@ impl Host for Bridge {
 }
 
 impl super::EngineHost {
+    // Loading or erasing an extension can create its runtime. Never let
+    // either fall through to a disk-backed controller for an ephemeral ID.
+    fn extension_store_ready(&self, profile: ProfileId) -> bool {
+        self.profile_persistence_classes.get(&profile)
+            != Some(&super::ProfilePersistenceClass::Ephemeral)
+            || (crate::store_allows_extensions(Partition::Ephemeral(profile))
+                && self.webext.data_store(profile).is_some())
+    }
+
     pub(crate) fn load_web_extension(&mut self, profile: ProfileId, load: WebExtensionLoad) {
+        if !self.extension_store_ready(profile) {
+            self.sink.emit(EngineEvent::WebExtensionSettled {
+                profile,
+                install: load.install,
+                result: Err("Extensions are unavailable in private profiles.".into()),
+            });
+            return;
+        }
         let sink = self.sink.clone();
         self.webext.load(profile, load, &sink);
     }
@@ -2063,6 +2131,9 @@ impl super::EngineHost {
     }
 
     pub(crate) fn remove_web_extension(&mut self, profile: ProfileId, load: WebExtensionLoad) {
+        if !self.extension_store_ready(profile) {
+            return;
+        }
         let sink = self.sink.clone();
         self.webext.remove(profile, load, &sink);
     }
@@ -2272,6 +2343,64 @@ impl PageDelegate {
             can_go_back: unsafe { view.canGoBack() },
             can_go_forward: unsafe { view.canGoForward() },
         });
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl super::EngineHost {
+    fn check_action(
+        &self,
+        key: ExtensionRuntimeInstance,
+        tab: ItemId,
+    ) -> Option<Retained<WKWebExtensionAction>> {
+        let entry = self.webext.profiles.get(&key.profile())?;
+        let install = entry.installs.get(&key.install_id())?;
+        if !install.loaded || install.generation != key.generation() {
+            return None;
+        }
+        let runtime = entry.runtime.as_ref()?;
+        let object = runtime.tab_object(entry.bridge.ids.borrow_mut().tab(tab))?;
+        let context = runtime.context(&install.extension_id)?;
+        // SAFETY: this is the live WebKit context on the native thread.
+        unsafe { context.actionForTab(Some(&object)) }
+    }
+
+    pub(crate) fn check_popup_escape(
+        &self,
+        key: ExtensionRuntimeInstance,
+        tab: ItemId,
+        press: bool,
+    ) -> Option<bool> {
+        use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+        let action = self.check_action(key, tab)?;
+        let shown = unsafe { action.popupPopover() }.is_some_and(|p| p.isShown());
+        if shown && press {
+            let view = unsafe { action.popupWebView() }?;
+            let window = view.window()?;
+            let escape = NSString::from_str("\u{1b}");
+            let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                NSEventType::KeyDown, NSPoint::new(0.,0.), NSEventModifierFlags::empty(),
+                objc2_foundation::NSProcessInfo::processInfo().systemUptime(),
+                window.windowNumber(), None, &escape, &escape, false, 53)?;
+            window.sendEvent(&event);
+        }
+        Some(shown)
+    }
+
+    pub(crate) fn check_popup(
+        &self,
+        key: ExtensionRuntimeInstance,
+        tab: ItemId,
+        done: crate::TabPreviewCompletion,
+    ) {
+        let page = self.check_action(key, tab).and_then(|action| {
+            if !unsafe { action.popupPopover() }?.isShown() {
+                return None;
+            }
+            unsafe { action.popupWebView() }
+        });
+        let Some(view) = page else { return done(None) };
+        crate::platform::imp::tab_preview::capture_popup(&view, done)
     }
 }
 

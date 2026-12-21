@@ -10,6 +10,7 @@ use windows::Win32::{
         },
         Direct3D11::{
             D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_DEBUG,
+            D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS,
             D3D11_FEATURE_D3D10_X_HARDWARE_OPTIONS, D3D11_FEATURE_DATA_D3D10_X_HARDWARE_OPTIONS,
             D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
         },
@@ -76,11 +77,22 @@ impl DirectXDevices {
 fn check_debug_layer_available() -> bool {
     #[cfg(debug_assertions)]
     {
-        use windows::Win32::Graphics::Dxgi::{DXGIGetDebugInterface1, IDXGIInfoQueue};
+        use windows::Win32::Graphics::Dxgi::{
+            DXGI_ERROR_SDK_COMPONENT_MISSING, DXGIGetDebugInterface1, IDXGIInfoQueue,
+        };
 
-        unsafe { DXGIGetDebugInterface1::<IDXGIInfoQueue>(0) }
-            .log_err()
-            .is_some()
+        match unsafe { DXGIGetDebugInterface1::<IDXGIInfoQueue>(0) } {
+            Ok(_) => true,
+            // Graphics Tools is an optional Windows component.
+            Err(error) if error.code() == DXGI_ERROR_SDK_COMPONENT_MISSING => {
+                log::debug!("DXGI debug layer is not installed");
+                false
+            }
+            Err(error) => {
+                log::warn!("Failed to query the DXGI debug layer: {error}");
+                false
+            }
+        }
     }
     #[cfg(not(debug_assertions))]
     {
@@ -93,10 +105,6 @@ fn get_dxgi_factory(debug_layer_available: bool) -> Result<IDXGIFactory6> {
     let factory_flag = if debug_layer_available {
         DXGI_CREATE_FACTORY_DEBUG
     } else {
-        #[cfg(debug_assertions)]
-        log::warn!(
-            "Failed to get DXGI debug interface. DirectX debugging features will be disabled."
-        );
         DXGI_CREATE_FACTORY_FLAGS::default()
     };
     unsafe { Ok(CreateDXGIFactory2(factory_flag)?) }
@@ -152,6 +160,9 @@ fn get_device(
     } else {
         D3D11_CREATE_DEVICE_BGRA_SUPPORT
     };
+    // The driver's own worker threads cost the process about 20 MiB and save no
+    // frame time here: a frame is only a few draw calls.
+    let device_flags = device_flags | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
     unsafe {
         D3D11CreateDevice(
             adapter,

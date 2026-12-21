@@ -206,6 +206,7 @@ pub struct Button {
     name: SharedString,
     words: bool,
     sign: Option<Sign>,
+    image: Option<std::sync::Arc<gpui::RenderImage>>,
     kind: ButtonKind,
     size: ButtonSize,
     keys: Option<SharedString>,
@@ -227,6 +228,7 @@ impl Button {
             name: name.into(),
             words: true,
             sign: None,
+            image: None,
             kind: ButtonKind::Usual,
             size: ButtonSize::Medium,
             keys: None,
@@ -247,6 +249,12 @@ impl Button {
             kind: ButtonKind::Bare,
             ..Self::new(id, name)
         }
+    }
+
+    /// A decoded site or extension mark in place of the fallback sign.
+    pub fn image(mut self, image: std::sync::Arc<gpui::RenderImage>) -> Self {
+        self.image = Some(image);
+        self
     }
 
     pub fn kind(mut self, kind: ButtonKind) -> Self {
@@ -347,6 +355,10 @@ impl RenderOnce for Button {
                         .justify_center()
                         .size(self.size.icon())
                         .child(ring),
+                ),
+                (None, _) if self.image.is_some() => el.children(
+                    self.image
+                        .map(|image| gpui::img(image).size(self.size.icon())),
                 ),
                 (None, Some(sign)) => {
                     el.child(Glyph::new(sign).size(self.size.icon()).color(paint.sign))

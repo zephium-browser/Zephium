@@ -35,6 +35,8 @@ pub use cosmetics::{
     CosmeticReport,
 };
 pub use limits::{CompileLimitValues, CompileLimits, LimitConfigurationError};
+#[cfg(windows)]
+pub use priority::{preparation_cancelled, preparing_catalog, watch_compile_parent};
 pub use report::{
     CompilationReport, InputDropCount, InputDropReason, RuntimeCoverage, SourceReport,
     WebKitCoverage, WebKitDropCount, WebKitDropReason,
