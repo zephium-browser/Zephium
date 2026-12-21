@@ -14,7 +14,7 @@
   import { newTabImage } from "$session/newtab-background.svelte";
   import SkyLight from "./SkyLight.svelte";
   import RenderBoundary from "$shared/ui/RenderBoundary";
-  import { loadClearSiteData, loadSettings } from "$features/settings";
+  import { loadClearSiteData, loadSettings, loadSettingsNavigation } from "$features/settings";
   import { EssentialTile } from "$features/essentials";
   import { AddressField, SiteDetails, SiteHead, findInPage } from "$features/address";
   import { SidebarPagePermission } from "$features/permissions";
@@ -38,7 +38,13 @@
   import { uiCommands as ui } from "$domain/ui-commands";
   import { untrack, type Component, type Snippet } from "svelte";
   import { clearRequest } from "$domain/site-data";
-  import { BlockerShield, HidingBar, hideElements, toggleSiteProtection } from "$features/blocker";
+  import { hiding } from "$domain/blocker";
+  import {
+    BlockerShield,
+    loadHidingBar,
+    hideElements,
+    toggleSiteProtection,
+  } from "$features/blocker";
 
   import { onDestroy, onMount, tick } from "svelte";
   import Button from "$shared/ui/Button";
@@ -49,7 +55,6 @@
   import { loadToolSlot } from "$features/tools";
   import * as toolHost from "$session/tools.svelte";
   import * as notices from "$session/notice.svelte";
-  import { SettingsNavigation } from "$features/settings";
   import { loadLibraryPage } from "$features/library";
   import { loadHistoryPage } from "$features/history";
   import { loadSourcePage } from "$features/source";
@@ -536,7 +541,8 @@
             <!-- Work floats its page over the whole window, sidebar included. -->
             {#if !inWork}<SidebarPagePermission />{/if}
 
-            <HidingBar />
+            {#if hiding.isActive()}{#await loadHidingBar() then { default: HidingBar }}<HidingBar
+                />{/await}{/if}
             {#if splitting}<div class="flex shrink-0 items-center gap-1 px-3 pb-1">
                 <p class="flex-1 text-[12px] text-accent" aria-live="polite">{m.choose_split()}</p>
                 <Button variant="ghost" bind:ref={splitCancel} onclick={() => finishSplit()}
@@ -629,8 +635,12 @@
                 {m.essential_move_failed()}
               </p>{/if}
           {/snippet}
-        </Dock>{/if}{/snippet}{#snippet settingsNavigation()}<SettingsNavigation
-      />{/snippet}{#snippet toolPanel(kind)}<LazyView
+        </Dock>{/if}{/snippet}{#snippet settingsNavigation()}<LazyView
+        loader={loadSettingsNavigation}
+        loadingLabel={m.surface_loading()}
+        failureLabel={m.surface_render_failed()}
+        retryLabel={m.surface_retry()}>{#snippet children(View)}<View />{/snippet}</LazyView
+      >{/snippet}{#snippet toolPanel(kind)}<LazyView
         loader={loadToolSlot}
         loadingLabel={m.surface_loading()}
         failureLabel={m.surface_render_failed()}
