@@ -5,10 +5,48 @@ use gpui::{
     SharedString, TextAlign, TextRun, Window,
 };
 use gpui::{BoxShadow, TruncateFrom};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use zephium_ui::look::text;
 use zephium_ui::parts::whole_words;
+
+thread_local! {
+    static ELLIPSIS_WIDTH: RefCell<HashMap<(&'static str, u32, u32), Pixels>> = RefCell::default();
+}
+
+fn ellipsis_width(
+    window: &Window,
+    family: &'static str,
+    f: &gpui::Font,
+    font_size: Pixels,
+    color: Hsla,
+) -> Pixels {
+    let key = (family, f.weight.0.to_bits(), f32::from(font_size).to_bits());
+    ELLIPSIS_WIDTH.with_borrow_mut(|cache| {
+        if let Some(&width) = cache.get(&key) {
+            return width;
+        }
+        if cache.len() > 256 {
+            cache.clear();
+        }
+        let runs = [TextRun {
+            len: "…".len(),
+            font: f.clone(),
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }];
+        let width = window
+            .text_system()
+            .shape_line(SharedString::new_static("…"), font_size, &runs, None)
+            .width;
+        cache.insert(key, width);
+        width
+    })
+}
 
 /// One line of text, cut with an ellipsis to `max`. Returns its width.
 /// How one painted line of text looks, and the room it has.
@@ -35,7 +73,8 @@ pub fn line(
     if text.is_empty() || max < size_px || size_px < 3. {
         return 0.;
     }
-    let mut f = font(text::family());
+    let family = text::family();
+    let mut f = font(family);
     f.weight = weight;
     let run = |len| TextRun {
         len,
@@ -63,14 +102,24 @@ pub fn line(
     let shaped = match full {
         Some(line) if line.width <= px(max) => line,
         Some(line) if text.is_ascii() => {
-            let room = px(max) - shape("…".into()).width;
+            let room = px(max) - ellipsis_width(window, family, &f, font_size, color);
             let end = line.index_for_x(room).unwrap_or(text.len());
-            shape(format!("{}…", &text[..whole_words(&text, end)]).into())
+            let cut = whole_words(&text, end);
+            let mut truncated = String::with_capacity(cut + "…".len());
+            truncated.push_str(&text[..cut]);
+            truncated.push('…');
+            shape(truncated.into())
         }
         _ => {
             let mut wrapper = cx.text_system().line_wrapper(f.clone(), font_size);
             match wrapper.truncation_range(&text, px(max), "…", TruncateFrom::End) {
-                Some(cut) => shape(format!("{}…", &text[..whole_words(&text, cut.start)]).into()),
+                Some(cut) => {
+                    let cut = whole_words(&text, cut.start);
+                    let mut truncated = String::with_capacity(cut + "…".len());
+                    truncated.push_str(&text[..cut]);
+                    truncated.push('…');
+                    shape(truncated.into())
+                }
                 None => shape(text),
             }
         }

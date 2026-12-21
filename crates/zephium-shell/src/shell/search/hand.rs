@@ -133,18 +133,22 @@ impl SearchLayer {
         el: Div,
         spot: Spot,
         id: u64,
-        name: &str,
+        name: SharedString,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let title: SharedString = name.to_owned().into();
         let carried = Carried { spot, id };
-        let picture = self.carried_picture(spot);
+        let draggable = matches!(spot, Spot::Subject | Spot::Part(_)) || self.has_page(spot);
+        let picture = if draggable {
+            self.carried_picture(spot)
+        } else {
+            None
+        };
         el.id(("found", id))
             .role(match spot {
                 Spot::More(_) | Spot::Past(_) => Role::Button,
                 _ => Role::Link,
             })
-            .aria_label(title.clone())
+            .aria_label(name.clone())
             .cursor_pointer()
             // The canvas under it would start to choose cards with the same
             // press. Moving the view over it still works.
@@ -177,17 +181,14 @@ impl SearchLayer {
                     this.press(spot, cx);
                 }
             }))
-            .when(
-                matches!(spot, Spot::Subject | Spot::Part(_)) || self.has_page(spot),
-                |el| {
-                    el.on_drag(carried, move |_, _, _, cx| {
-                        cx.new(|_| InHand {
-                            name: title.clone(),
-                            picture: picture.clone(),
-                        })
+            .when(draggable, |el| {
+                el.on_drag(carried, move |_, _, _, cx| {
+                    cx.new(|_| InHand {
+                        name: name.clone(),
+                        picture: picture.clone(),
                     })
-                },
-            )
+                })
+            })
     }
 
     /// Keeps and marks what the pointer is on, for a hand on the mouse.

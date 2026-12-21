@@ -450,7 +450,10 @@ impl Canvas {
     /// Where a card is drawn now: its place, or on its way there.
     pub(crate) fn shown(&self, id: Id) -> Option<Rect> {
         let to = self.scene.cards.rect(id)?;
-        let Some((from, start)) = self.moves.get(&id) else {
+        let Some((from, start)) = (!self.moves.is_empty())
+            .then(|| self.moves.get(&id))
+            .flatten()
+        else {
             return Some(to);
         };
         if self.gesture.is_some() {
@@ -478,6 +481,9 @@ impl Canvas {
 
     /// Forgets finished slides; whether any is still moving.
     fn settle_moves(&mut self) -> bool {
+        if self.moves.is_empty() && self.shape_moves.is_empty() {
+            return false;
+        }
         let slide = self.slide();
         self.moves
             .retain(|_, (_, start)| start.elapsed().as_secs_f32() < slide);
@@ -503,6 +509,9 @@ impl Canvas {
 
     /// How far a card is in the hand now.
     fn lift(&self, id: Id) -> f32 {
+        if self.lifts.is_empty() {
+            return 0.;
+        }
         self.lifts.get(&id).map_or(0., |lift| {
             let whole = self.style.lift.as_secs_f32();
             let part = if whole > 0. {
@@ -525,6 +534,9 @@ impl Canvas {
 
     /// Forgets cards that lie on the canvas again; whether any still moves.
     fn settle_lifts(&mut self) -> bool {
+        if self.lifts.is_empty() {
+            return false;
+        }
         let whole = self.style.lift;
         self.lifts
             .retain(|_, lift| lift.held || lift.since.elapsed() < whole);

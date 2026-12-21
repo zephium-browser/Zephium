@@ -38,7 +38,7 @@ const ROW: f32 = 34.;
 const THICK: f32 = 10.;
 
 impl RenderOnce for Bars {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let s = self.scale;
         let longs = || self.bars.iter().map(|b| b.long);
@@ -48,7 +48,7 @@ impl RenderOnce for Bars {
         let names = self
             .bars
             .iter()
-            .map(|b| super::wide(&b.name, text::label(), cx));
+            .map(|b| super::wide(&b.name, text::label(), window));
         let names = names.fold(72f32, f32::max).min(220.).ceil() + 1.;
         let values = self.bars.iter().map(|b| b.value.chars().count()).max();
         let values = (values.unwrap_or(0) as f32 * 7.6).clamp(44., 130.);

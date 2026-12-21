@@ -34,43 +34,28 @@ impl AnswerLayer {
         let (s, look) = (sight.scale, sight.look);
         let card = doc.card;
         let title = doc.name();
-        let state = match &self.further {
-            Some((state, _)) => state.clone(),
-            None => {
-                let state = cx.new(|cx| InputState::new(window, cx).placeholder("Ask further"));
-                let sub = cx.subscribe_in(&state, window, move |this, state, e, window, cx| {
-                    if !matches!(e, InputEvent::PressEnter { .. }) {
-                        return cx.notify();
-                    }
-                    let words = state.read(cx).value().trim().to_owned();
-                    let Some(card) = this.doc.as_ref().map(|d| d.0.card) else {
-                        return;
-                    };
-                    if words.is_empty() {
-                        return;
-                    }
-                    state.update(cx, |state, cx| state.set_value("", window, cx));
-                    cx.emit(AnswerIntent::Further(card, words));
-                });
-                self.further = Some((state.clone(), sub));
-                state
-            }
+        let step = text::reading();
+        let (typing, typed) = match &self.further {
+            Some((state, _)) => (
+                state.focus_handle(cx).is_focused(window),
+                !state.read(cx).value().trim().is_empty(),
+            ),
+            None => (false, false),
         };
-        let typing = state.focus_handle(cx).is_focused(window);
-        let typed = !state.read(cx).value().trim().is_empty();
         let mut acts = Vec::new();
-        if typing || typed {
-            let state = state.clone();
+        let field = if typing || typed {
+            let state = self.further.as_ref().expect("further state").0.clone();
+            let ask_state = state.clone();
             let layer = cx.weak_entity();
             acts.push(
                 Act::new(
                     "Ask",
                     std::rc::Rc::new(move |window, cx| {
-                        let words = state.read(cx).value().trim().to_owned();
+                        let words = ask_state.read(cx).value().trim().to_owned();
                         if words.is_empty() {
                             return;
                         }
-                        state.update(cx, |state, cx| state.set_value("", window, cx));
+                        ask_state.update(cx, |state, cx| state.set_value("", window, cx));
                         let _ = layer.update(cx, |_, cx| {
                             cx.emit(AnswerIntent::Further(card, words));
                         });
@@ -80,6 +65,21 @@ impl AnswerLayer {
                 .bare()
                 .draw("answer-ask", &look, s),
             );
+            div()
+                .id("answer-further")
+                .flex_1()
+                .min_w_0()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .text_color(look.ink.primary)
+                .child(
+                    Input::new(&state)
+                        .appearance(false)
+                        .px_0()
+                        .py_0()
+                        .h(s.of(step.line))
+                        .text_size(s.step(step).size)
+                        .aria_label("Ask further about this answer"),
+                )
         } else {
             let keep = self.act(cx, move |layer, cx| {
                 if let Some((doc, _)) = &layer.doc
@@ -105,32 +105,61 @@ impl AnswerLayer {
                 Act::new("Make it a task", make).sign(Sign::Task).bare()
             };
             acts.push(task.draw("answer-task", &look, s));
-        }
-        let step = text::reading();
+            let layer = cx.weak_entity();
+            div()
+                .id("answer-further")
+                .flex_1()
+                .min_w_0()
+                .h(s.of(step.line))
+                .flex()
+                .items_center()
+                .cursor_text()
+                .text_color(look.ink.tertiary)
+                .text_size(s.step(step).size)
+                .line_height(s.step(step).line)
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
+                    let _ = layer.update(cx, |this, cx| {
+                        let state = this.ensure_further(window, cx);
+                        state.focus_handle(cx).focus(window, cx);
+                        cx.notify();
+                    });
+                })
+                .child("Ask further")
+        };
         div()
             .flex()
             .items_center()
             .gap(s.of(space::s8()))
             .min_h(s.of(size::control_s() + space::s2()))
-            .child(
-                div()
-                    .id("answer-further")
-                    .flex_1()
-                    .min_w_0()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .text_color(look.ink.primary)
-                    .child(
-                        Input::new(&state)
-                            .appearance(false)
-                            .px_0()
-                            .py_0()
-                            .h(s.of(step.line))
-                            .text_size(s.step(step).size)
-                            .aria_label("Ask further about this answer"),
-                    ),
-            )
+            .child(field)
             .children(acts)
             .into_any_element()
+    }
+
+    fn ensure_further(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        match &self.further {
+            Some((state, _)) => state.clone(),
+            None => {
+                let state = cx.new(|cx| InputState::new(window, cx).placeholder("Ask further"));
+                let sub = cx.subscribe_in(&state, window, move |this, state, e, window, cx| {
+                    if !matches!(e, InputEvent::PressEnter { .. }) {
+                        return cx.notify();
+                    }
+                    let words = state.read(cx).value().trim().to_owned();
+                    let Some(card) = this.doc.as_ref().map(|d| d.0.card) else {
+                        return;
+                    };
+                    if words.is_empty() {
+                        return;
+                    }
+                    state.update(cx, |state, cx| state.set_value("", window, cx));
+                    cx.emit(AnswerIntent::Further(card, words));
+                });
+                self.further = Some((state.clone(), sub));
+                state
+            }
+        }
     }
 
     /// What was set differently since the words were written, and a way to

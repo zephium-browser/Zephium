@@ -172,7 +172,11 @@ impl Edge {
     /// The colour where the edge faces `(x, y)`, a direction of length one,
     /// with `part` of the light left there.
     pub fn towards(&self, (x, y): Way, part: f32) -> Hsla {
-        let facing = x * self.light.cos() + y * self.light.sin();
+        self.towards_cs((x, y), part, self.light.cos(), self.light.sin())
+    }
+
+    fn towards_cs(&self, (x, y): Way, part: f32, cos_l: f32, sin_l: f32) -> Hsla {
+        let facing = x * cos_l + y * sin_l;
         let lit = if facing > 0. { self.near } else { self.far };
         over(lit.opacity(facing.abs() * part), self.base)
     }
@@ -180,8 +184,8 @@ impl Edge {
     /// How much of the light is left where a side of `length` meets the corner
     /// that points to `(x, y)`. All of it at the corner the light falls on, and
     /// less the further a side has run from there.
-    fn left_at(&self, (x, y): Way, length: Pixels) -> f32 {
-        let facing = x * self.light.cos() + y * self.light.sin();
+    fn left_at(&self, (x, y): Way, length: Pixels, cos_l: f32, sin_l: f32) -> f32 {
+        let facing = x * cos_l + y * sin_l;
         let facing = facing.abs() / x.hypot(y).max(f32::EPSILON);
         let run = length / (length + glint::fall_by());
         let far = 1. - (1. - self.fall) * run;
@@ -370,6 +374,8 @@ impl Outline {
             edge.fall = 1.;
         }
         let straight = self.straight(grid);
+        let (cos_l, sin_l) = (edge.light.cos(), edge.light.sin());
+        let edge_key = edge.key();
         // The parts never overlap, so they share one place in the drawing
         // order; finding one for each would cost more than drawing them.
         window.paint_layer(self.bounds().dilate(edge.width), |window| {
@@ -384,9 +390,12 @@ impl Outline {
                     // The corners it runs between.
                     let along = if out.0 == 0. { (1., 0.) } else { (0., 1.) };
                     let length = px((x1 - x0).max(y1 - y0) / grid.0);
-                    let first = edge.left_at((out.0 - along.0, out.1 - along.1), length);
-                    let last = edge.left_at((out.0 + along.0, out.1 + along.1), length);
-                    let (first, last) = (edge.towards(out, first), edge.towards(out, last));
+                    let first = edge.left_at((out.0 - along.0, out.1 - along.1), length, cos_l, sin_l);
+                    let last = edge.left_at((out.0 + along.0, out.1 + along.1), length, cos_l, sin_l);
+                    let (first, last) = (
+                        edge.towards_cs(out, first, cos_l, sin_l),
+                        edge.towards_cs(out, last, cos_l, sin_l),
+                    );
                     if first.a.max(last.a) > 0. && (x1 > x0 || y1 > y0) {
                         let turn = if out.0 == 0. { 90. } else { 180. };
                         let fade = |part: f32| {
@@ -411,10 +420,10 @@ impl Outline {
                 }
                 Piece::Turn { x, y, turn } => {
                     let ends = (
-                        edge.left_at(turn.way(), straight.0),
-                        edge.left_at(turn.way(), straight.1),
+                        edge.left_at(turn.way(), straight.0, cos_l, sin_l),
+                        edge.left_at(turn.way(), straight.1, cos_l, sin_l),
                     );
-                    let picture = corners::edge(turn, w, &edge, ends);
+                    let picture = corners::edge(turn, w, &edge, edge_key, ends);
                     place(picture, x, y, turn, grid, window);
                 }
             })

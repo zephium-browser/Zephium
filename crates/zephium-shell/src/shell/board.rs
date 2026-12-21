@@ -363,6 +363,23 @@ impl Cards for Painter {
         let _ = board.shell.read_with(cx, |_, _| ());
         board.beyond.clear();
         let mut pages = self.pages.borrow_mut();
+        if placements.is_empty()
+            && entered.is_none()
+            && board.tiles.is_empty()
+            && board.beside.is_none()
+            && board.needed.is_none()
+            && board.opening.is_none()
+        {
+            if manipulating {
+                pages.moving();
+            } else {
+                pages.begin_place(Vec::new(), window, cx);
+            }
+            pages.placed();
+            pages.end_frame(window, cx);
+            board.reveals.clear();
+            return;
+        }
 
         let center = board.center;
         let distance = |p: &PagePlacement| {
