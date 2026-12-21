@@ -243,16 +243,16 @@ impl Shell {
         ));
         if let Some(view) = &self.everyday.view {
             for (i, level) in view.levels.value.iter().enumerate() {
-                let site = level.site.clone();
+                let level = level.clone();
                 rows.push((
-                    format!("zoom site page size reset {site}"),
-                    SettingRow::new(("site-level", i), site.clone())
+                    format!("zoom site page size reset {}", level.site),
+                    SettingRow::new(("site-level", i), level.site.clone())
                         .about(format!("{}%", level.percent))
                         .control(
                             Button::new(("level-reset", i), "Reset")
                                 .kind(ButtonKind::Bare)
                                 .on_press(act(cx, move |this, _, cx| {
-                                    this.browse(Ask::ResetSiteZoom(site.clone()), cx)
+                                    this.browse(Ask::ResetSiteZoom(level.clone()), cx)
                                 })),
                         )
                         .into_any_element(),
