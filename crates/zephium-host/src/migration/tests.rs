@@ -46,6 +46,37 @@ async fn recovery_refuses_a_journal_that_names_an_existing_profile() {
     assert!(profile.close().await);
 }
 
+#[test]
+fn display_snapshot_accepts_only_valid_display_choices_for_the_imported_profiles() {
+    let ids = (0..MAX_SESSION_PROFILES)
+        .map(|_| ProfileId::generate())
+        .collect::<Vec<_>>();
+    let id = ids[0];
+    let report = Migration {
+        profiles: ids.len(),
+        ..Default::default()
+    };
+    assert!(display(&serde_json::to_string(&report).unwrap(), id).is_none());
+    let mut saved = SavedMigration {
+        report,
+        imported: ids,
+        display: BTreeMap::from([
+            ("appearance".into(), "dark".into()),
+            ("zoom.default".into(), "101".into()),
+            ("work.answer-model".into(), "ignored".into()),
+            ("outside.enabled".into(), "true".into()),
+        ]),
+    };
+    let raw = serde_json::to_string(&saved).unwrap();
+    let values = display(&raw, id).unwrap();
+    assert_eq!(values.len(), 1);
+    assert!(
+        matches!(values.get(&Preference::Appearance), Some(PreferenceValue::Text(s)) if s == "dark")
+    );
+    saved.report.profiles -= 1;
+    assert!(display(&serde_json::to_string(&saved).unwrap(), id).is_none());
+}
+
 #[tokio::test]
 async fn locked_interrupted_then_reopened() {
     let (source, _keep) = ProfileDirectory::throwaway().unwrap();
@@ -94,6 +125,9 @@ async fn locked_interrupted_then_reopened() {
     assert!(store.flush());
     store.record_visit(id, url.into(), "Article".into());
     assert!(store.set_app_setting("zoom.default".into(), "125".into()));
+    assert!(store.set_app_setting("ui.reduce-motion".into(), "true".into()));
+    assert!(store.set_app_setting("ui.text-size".into(), "large".into()));
+    assert!(store.set_app_setting("ui.density".into(), "invalid".into()));
     // The first visit opens and migrates the profile database. Wait for
     // durability before starting the interactive bookmark request's timeout.
     assert!(store.flush());
@@ -198,6 +232,7 @@ async fn locked_interrupted_then_reopened() {
     assert_eq!(first.profiles.latest().value.profiles.len(), 2);
     assert_eq!(first.settings.latest().value.zoom(), 125);
     assert_eq!(ask(&owner, MigrationAsk::Bring).await, Err(DUPLICATE));
+    assert!(matches!(&*owner.latest(), MigrationState::Done(m) if m.profiles == 1));
     assert_eq!(first.profiles.latest().value.profiles.len(), 2);
     assert!(owner.drain().await);
     drop(window);
@@ -216,6 +251,9 @@ async fn locked_interrupted_then_reopened() {
         matches!(store.bookmarks(id,BookmarkRequest::Children{parent:None}),BookmarkReply::Nodes(v) if v.len()==1)
     );
     assert_eq!(store.app_setting("zoom.default").as_deref(), Some("125"));
+    assert_eq!(store.app_setting(&format!("{id}.zoom.default")), None);
+    assert!(store.set_app_setting("zoom.default".into(), "150".into()));
+    assert!(store.flush());
     assert_eq!(
         store.shutdown_until(Instant::now() + Duration::from_secs(30)),
         StoreShutdownOutcome::Clean
@@ -223,6 +261,32 @@ async fn locked_interrupted_then_reopened() {
     drop(store);
     let profile = open().await.unwrap();
     assert_eq!(profile.id(), id);
+    let settings = profile.settings.latest();
+    assert_eq!(settings.value.zoom(), 125);
+    assert!(settings.value.enabled(Preference::Motion));
+    assert!(matches!(
+        settings.value.value(Preference::FontSize),
+        PreferenceValue::Number(15)
+    ));
+    assert!(!settings.value.values.contains_key(&Preference::Density));
+    profile
+        .settings
+        .ask(SettingChange::Set(
+            Preference::Zoom,
+            PreferenceValue::Number(100),
+        ))
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+    profile
+        .settings
+        .ask(SettingChange::Refresh)
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(profile.settings.latest().value.zoom(), 100);
     let owner = new(
         root.clone(),
         Some(old.join("missing")),
@@ -289,6 +353,18 @@ async fn locked_interrupted_then_reopened() {
     assert_eq!(page.visits.len(), 2);
     assert_eq!(page.visits[0].title, "Arrived later");
     assert!(profile.close().await);
+    let reopened = open().await.unwrap();
+    assert_eq!(reopened.id(), id);
+    assert_eq!(reopened.settings.latest().value.zoom(), 100);
+    assert!(reopened.settings.latest().value.enabled(Preference::Motion));
+    assert_eq!(
+        reopened
+            .fixture_store()
+            .app_setting("zoom.default")
+            .as_deref(),
+        Some("150")
+    );
+    assert!(reopened.close().await);
 }
 
 #[tokio::test]
@@ -370,6 +446,14 @@ async fn interrupted_105_copy_resumes_without_transferring_private_state_or_code
     assert!(matches!(&*owner.latest(), MigrationState::Done(m)
         if (m.profiles, m.bookmarks, m.visits, m.pages, m.extensions_to_reinstall) == (1, 2, 1, 2, 1)));
     assert_eq!(profile.settings.latest().value.zoom(), 125);
+    let raw = profile.fixture_store().app_setting(IMPORT_REPORT).unwrap();
+    let saved: SavedMigration = serde_json::from_str(&raw).unwrap();
+    assert_eq!(saved.imported, vec![id]);
+    assert_eq!(
+        saved.display,
+        BTreeMap::from([("zoom.default".into(), "125".into())])
+    );
+    assert!(display(&raw, profile.id()).is_none());
     assert_eq!(
         profile.fixture_store().app_setting("unrelated.private"),
         None
@@ -381,6 +465,38 @@ async fn interrupted_105_copy_resumes_without_transferring_private_state_or_code
     assert!(matches!(&*owner.latest(), MigrationState::Done(m) if m.profiles == 1));
     assert!(!stage.exists());
     assert!(owner.drain().await);
+
+    let other = parent.path.join("other");
+    let other_id = zephium_store::legacy_fixture::create(&other).unwrap();
+    assert_ne!(other_id, id);
+    let store = profile.fixture_store();
+    let stale = new(
+        root.clone(),
+        Some(other),
+        store.clone(),
+        &profile.profiles,
+        &profile.settings,
+    );
+    assert_eq!(ask(&stale, MigrationAsk::Bring).await, Err(DUPLICATE));
+    let lock = zephium_store::lock_import_destination(&root).unwrap();
+    assert_eq!(
+        ask(&stale, MigrationAsk::NotNow).await,
+        Err("Another window is bringing over profiles.")
+    );
+    drop(lock);
+    ask(&stale, MigrationAsk::NotNow).await.unwrap();
+    assert!(matches!(&*stale.latest(), MigrationState::Done(_)));
+    assert_eq!(store.app_setting(IMPORT_REPORT), Some(raw));
+    assert_eq!(profile.profiles.latest().value.profiles.len(), 2);
+    assert!(!root.join(format!("profile-{other_id}.sqlite")).exists());
+    assert!(!stage.exists());
+    let counts = serde_json::to_string(&saved.report).unwrap();
+    assert!(store.set_app_setting(IMPORT_REPORT.into(), counts.clone()));
+    assert!(store.flush());
+    assert_eq!(ask(&stale, MigrationAsk::Bring).await, Err(DUPLICATE));
+    assert_eq!(store.app_setting(IMPORT_REPORT), Some(counts));
+    assert!(stale.drain().await);
+    drop(store);
     assert!(profile.close().await);
     assert!(snapshot() == before, "the 1.0 files changed during import");
     assert!(!root.join(registry).exists());
@@ -503,6 +619,16 @@ async fn late_import_keeps_the_open_work_and_explicit_settings() {
     assert_eq!(first.profiles.latest().value.profiles.len(), 3);
     assert_eq!(first.profiles.latest().value.selected, original);
     assert_eq!(store.app_setting("zoom.default").as_deref(), Some("100"));
+    let raw = store.app_setting(IMPORT_REPORT).unwrap();
+    for id in ids {
+        let defaults = display(&raw, id).unwrap();
+        assert!(matches!(
+            defaults.get(&Preference::Zoom),
+            Some(PreferenceValue::Number(125))
+        ));
+        assert!(!defaults.contains_key(&Preference::Suggestions));
+    }
+    assert!(display(&raw, original).is_none());
     assert_eq!(
         store.app_setting("search.suggestions").as_deref(),
         Some("false")

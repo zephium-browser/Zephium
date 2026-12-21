@@ -1,7 +1,9 @@
 //! Both paths are private staging directories. Import only browser records,
 //! never download paths, API clients, application sessions or their grants.
 use super::*;
+use std::collections::BTreeMap;
 use std::path::Path;
+use zephium_core::preferences::Preference;
 use zephium_core::session::SessionState;
 
 /// Return false to interrupt staging. SQLite and the backup loop also tick
@@ -25,6 +27,18 @@ pub struct BrowserImport {
     pub visits: usize,
     pub bookmarks: usize,
     pub notes: usize,
+    pub display: BTreeMap<String, String>,
+}
+impl BrowserImport {
+    pub const DISPLAY: [Preference; 7] = [
+        Preference::Appearance,
+        Preference::Motion,
+        Preference::Contrast,
+        Preference::FontSize,
+        Preference::Density,
+        Preference::Material,
+        Preference::Zoom,
+    ];
 }
 pub fn import_browser(
     copy: &Path,
@@ -63,15 +77,23 @@ pub fn import_browser(
             return Err(rusqlite::Error::InvalidQuery.into());
         }
     }
+    let mut display = BTreeMap::new();
     for key in zephium_core::preferences::KEYS
         .iter()
         .copied()
         .chain(["keymap"])
     {
-        if let Some(value) = source.app_setting(key)
-            && !target.set_app_setting(key, &value)?
-        {
+        let Some(value) = source.app_setting(key) else {
+            continue;
+        };
+        if !target.set_app_setting(key, &value)? {
             return Err(rusqlite::Error::InvalidQuery.into());
+        }
+        if let Some(pref) = Preference::named(key)
+            && BrowserImport::DISPLAY.contains(&pref)
+            && pref.spec().accepts(&value)
+        {
+            display.insert(key.to_owned(), value);
         }
     }
     let selected = state
@@ -141,6 +163,7 @@ pub fn import_browser(
         DETACH DATABASE previous;",
     )?;
     Ok(BrowserImport {
+        display,
         staged: StagedProfiles {
             profiles: state.profiles.clone(),
             selected,

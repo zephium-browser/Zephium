@@ -165,7 +165,11 @@ pub enum SettingChange {
 }
 pub type SettingsOwner = Owner<SettingChange, Settings>;
 const WRITE: &str = "Couldn’t save settings. Try again.";
-fn read_values(store: &SqliteStore, prefix: &str) -> Result<BTreeMap<Preference, PreferenceValue>> {
+fn read_values(
+    store: &SqliteStore,
+    prefix: &str,
+    imported: &BTreeMap<Preference, PreferenceValue>,
+) -> Result<BTreeMap<Preference, PreferenceValue>> {
     let mut values = BTreeMap::new();
     for spec in SETTINGS {
         if !spec.available {
@@ -182,7 +186,11 @@ fn read_values(store: &SqliteStore, prefix: &str) -> Result<BTreeMap<Preference,
                 }
             }
             AppSettingReadback::Unavailable => return Err("Couldn’t read settings."),
-            AppSettingReadback::Missing => {}
+            AppSettingReadback::Missing => {
+                if let Some(value) = imported.get(&spec.key) {
+                    values.insert(spec.key, value.clone());
+                }
+            }
         }
     }
     Ok(values)
@@ -217,7 +225,15 @@ pub(crate) fn load_scoped(
         return Err(WRITE);
     }
     let keys = Arc::new(Keymap::scoped(&store, prefix.clone()));
-    let values = read_values(&store, &prefix)?;
+    let imported = if prefix.is_empty() {
+        BTreeMap::new()
+    } else {
+        store
+            .app_setting(zephium_store::IMPORT_REPORT)
+            .and_then(|raw| crate::migration::display(&raw, profile))
+            .unwrap_or_default()
+    };
+    let values = read_values(&store, &prefix, &imported)?;
     let initial = Settings {
         rules: rules::read(&values)?,
         values,
@@ -232,7 +248,7 @@ pub(crate) fn load_scoped(
             let mut keys_changed = true;
             match change {
                 SettingChange::Refresh => {
-                    values = read_values(&store, &prefix)?;
+                    values = read_values(&store, &prefix, &imported)?;
                     map.reload(&store);
                     proxy = true;
                 }

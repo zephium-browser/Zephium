@@ -237,7 +237,7 @@ pub(super) fn build(
     source: &Path,
     stage: &Path,
     progress: &Arc<Progress>,
-) -> Result<(Migration, zephium_store::StagedProfiles)> {
+) -> Result<(SavedMigration, zephium_store::StagedProfiles)> {
     directory(source)?;
     let copy = stage.join("copy");
     let ready = stage.join("ready");
@@ -265,6 +265,7 @@ pub(super) fn build(
     };
     progress.show(MigrationPart::ReadProfiles, 0, None)?;
     let zephium_store::BrowserImport {
+        display,
         staged,
         state,
         visits,
@@ -312,7 +313,12 @@ pub(super) fn build(
     // Discard the raw snapshot (including records deliberately not imported)
     // before making any profile visible.
     fs::remove_dir_all(copy).map_err(|_| FAILED)?;
-    Ok((report, staged))
+    let saved = SavedMigration {
+        report,
+        imported: state.profiles.iter().map(|p| p.id).collect(),
+        display,
+    };
+    Ok((saved, staged))
 }
 
 fn extension_counts(
