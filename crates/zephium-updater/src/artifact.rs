@@ -37,6 +37,14 @@ impl Artifact {
         Ok(artifact)
     }
 
+    #[cfg(test)]
+    pub(super) fn downloaded_fixture(bytes: &[u8], key: &str, signature: Signature) -> Self {
+        use std::io::Write;
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(bytes).unwrap();
+        Self::new(file, key, signature).unwrap()
+    }
+
     #[cfg(any(target_os = "windows", test))]
     pub(super) fn from_bytes(
         bytes: &[u8],
@@ -245,10 +253,12 @@ mod tests {
     const LEGACY: &str = "untrusted comment: signature from minisign secret key\nRWQf6LRCGA9i59SLOFxz6NxvASXDJeRtuZykwQepbDEGt87ig1BNpWaVWuNrm73YiIiJbq71Wi+dP9eKL8OC351vwIasSSbXxwA=\ntrusted comment: timestamp:1555779966\tfile:test\nQtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfNQUaOAA==";
 
     fn fixture() -> Artifact {
-        let mut file = tempfile::tempfile().unwrap();
-        file.write_all(b"test").unwrap();
         let encode = |value: &str| base64::engine::general_purpose::STANDARD.encode(value);
-        Artifact::new(file, &encode(KEY), signature(&encode(SIGNATURE)).unwrap()).unwrap()
+        Artifact::downloaded_fixture(
+            b"test",
+            &encode(KEY),
+            signature(&encode(SIGNATURE)).unwrap(),
+        )
     }
 
     #[test]

@@ -59,6 +59,27 @@ async fn verifies_both_platforms_through_the_preinstall_read() {
     }
 }
 
+#[test]
+fn downloaded_files_are_rechecked_and_rewound_before_installation() {
+    use std::io::Read;
+    let signed = fixture();
+    let bytes = signed["payload"].as_str().unwrap().as_bytes();
+    let key = signed["public_key"].as_str().unwrap();
+    let manifest = serde_json::to_vec(&feed()).unwrap();
+    for platform in [WINDOWS, MAC] {
+        let release = candidate(&manifest, platform).unwrap().unwrap();
+        let payload = artifact::Artifact::downloaded_fixture(bytes, key, release.signature.clone());
+        let mut pending = release.pending(payload).unwrap();
+        let file = pending.payload.verified_file().unwrap();
+        let mut received = Vec::new();
+        file.read_to_end(&mut received).unwrap();
+        assert_eq!(received, bytes);
+
+        file.set_len((bytes.len() - 1) as u64).unwrap();
+        assert!(pending.payload.verified_file().is_err());
+    }
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn retained_windows_update_reopens_against_the_fresh_feed() {
