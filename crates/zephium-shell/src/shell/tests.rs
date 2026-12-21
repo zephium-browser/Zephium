@@ -116,6 +116,32 @@ fn a_refused_place_returns_and_a_second_step_starts_from_the_first() -> anyhow::
 }
 
 #[test]
+fn the_field_keeps_site_destinations_and_refuses_invalid_shortcuts() -> anyhow::Result<()> {
+    use super::field::Pick;
+    run(|b| {
+        b.update(|s, w, cx| {
+            s.type_in_field("amazon", w, cx);
+            assert!(matches!(
+                &s.field.rows[..],
+                [field::Row { pick: Pick::Go(url), .. }, field::Row { pick: Pick::Search { .. }, .. }, ..]
+                    if url == "https://www.amazon.com/"
+            ));
+            let query = "coastal walk !videos";
+            let video = Pick::Site("https://www.google.com/search?tbm=vid&q=coastal%20walk".into());
+            s.type_in_field(query, w, cx);
+            assert_eq!(s.field.rows.len(), 1);
+            assert_eq!(s.field.rows[0].pick, video);
+            assert_eq!(s.spoken_site(query), Some(video));
+            for rejected in ["gv /Users/me/Documents", r"!maps C:\notes"] {
+                s.type_in_field(rejected, w, cx);
+                assert!(s.field.rows.is_empty(), "{rejected}");
+                assert!(s.spoken_site(rejected).is_none());
+            }
+        })
+    })
+}
+
+#[test]
 fn explicit_destinations_do_not_become_web_queries() -> anyhow::Result<()> {
     use super::field::Pick;
     run(|b| {

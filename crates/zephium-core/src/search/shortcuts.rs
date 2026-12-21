@@ -477,6 +477,28 @@ mod tests {
     }
 
     #[test]
+    fn video_search_never_takes_personal_keys_or_displaces_a_full_list() {
+        let mut entries = ShortcutRegistry::default().0;
+        entries.retain(|entry| entry.id != "google-videos");
+        let mut taken = entries.clone();
+        taken.push(SearchShortcut {
+            keywords: vec!["GV".into(), "videos".into()],
+            ..custom()
+        });
+        entries.extend((entries.len()..MAX_SHORTCUTS).map(|i| SearchShortcut {
+            id: format!("custom:site{i}"),
+            keywords: vec![format!("site{i}")],
+            ..custom()
+        }));
+        for saved in [taken, entries] {
+            let value = serde_json::to_string(&saved).unwrap();
+            let registry = ShortcutRegistry::from_setting(&value).unwrap();
+            assert_eq!(registry.entries(), saved);
+            assert_eq!(registry.to_setting(), Some(value));
+        }
+    }
+
+    #[test]
     fn video_search_is_added_only_when_the_saved_shortcuts_still_fit() {
         let mut entries = ShortcutRegistry::default().0;
         entries[0].enabled = false;
