@@ -412,11 +412,11 @@ impl EngineHost {
         self.page_recipe(id, epoch, PageRecipe::captions(), done);
     }
 
-    pub(crate) fn page_hints(
+    pub(crate) fn page_kind(
         &mut self,
         id: ItemId,
         epoch: u64,
-        done: Box<dyn FnOnce(crate::page_reader::PageHints) + Send>,
+        done: Box<dyn FnOnce(Option<crate::page_reader::PageKind>) + Send>,
     ) {
         self.page_recipe(
             id,
@@ -426,8 +426,7 @@ impl EngineHost {
                 done(
                     answer
                         .as_deref()
-                        .and_then(crate::page_reader::PageKind::parse)
-                        .unwrap_or_default(),
+                        .and_then(crate::page_reader::PageKind::parse),
                 )
             }),
         );

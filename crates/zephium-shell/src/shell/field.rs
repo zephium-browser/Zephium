@@ -4,7 +4,6 @@ mod draw;
 mod find;
 mod local;
 mod quick;
-mod reply;
 mod today;
 
 use std::collections::VecDeque;
@@ -102,12 +101,6 @@ pub struct FieldState {
     pub mode: Option<Mode>,
     /// Searching or the agent, when chosen over what the words suggest.
     pub agent: Option<bool>,
-    attached: Vec<crate::pages::runs::Selection>,
-    shortcuts: Option<(
-        zephium_search::ProfileId,
-        u64,
-        zephium_core::search::ShortcutRegistry,
-    )>,
     /// The suggestions put away with Escape, the words kept.
     pub folded: bool,
     opening: draw::Extent,
@@ -144,8 +137,6 @@ impl FieldState {
             open: false,
             mode: None,
             agent: None,
-            attached: Vec::new(),
-            shortcuts: None,
             folded: false,
             opening: Default::default(),
             tall: Default::default(),
@@ -204,7 +195,6 @@ impl FieldState {
         self.tile = None;
         self.mode = None;
         self.agent = None;
-        self.attached.clear();
         self.folded = false;
     }
 
@@ -243,7 +233,6 @@ impl FieldState {
             .draft(cx)
             .filter(|d| Some(&d.text) != self.address.as_ref());
         self.address = None;
-        self.attached.clear();
         if let Some(previous) = self.at.replace(at) {
             self.take(previous);
             if let Some(d) = kept {
@@ -449,7 +438,6 @@ impl Shell {
     /// Cmd/Ctrl+T: the field, for a new card. Words typed for a new card and
     /// not sent are still there.
     pub(super) fn new_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.connected.agent.preview = None;
         if let Some(id) = self.front_card() {
             self.pages.borrow_mut().blur(id, &self.focus, window, cx);
         }
@@ -721,11 +709,6 @@ impl Shell {
             cx.notify();
             return;
         }
-        let attachments = if !spoken && matches!(pick, Pick::Agent(_)) {
-            std::mem::take(&mut self.field.attached)
-        } else {
-            Vec::new()
-        };
         let typed = if spoken {
             String::new()
         } else {
@@ -839,7 +822,7 @@ impl Shell {
             (Pick::Agent(words), _) => {
                 sent = false;
                 self.field.pending = Some((at, typed.clone()));
-                self.begin_agent(words, None, attachments, window, cx)
+                self.start_agent(words, None, window, cx)
             }
             (Pick::Card(id), _) => {
                 if self.place == Place::Canvas
@@ -961,9 +944,6 @@ impl Shell {
         if key == "tab" && self.can_turn() && !self.field.folded {
             // Tab switches between searching and the agent.
             self.field.suggestions = None;
-            if self.agent_first() {
-                self.field.attached.clear();
-            }
             self.field.agent = Some(!self.agent_first());
             self.suggest(cx);
             cx.stop_propagation();

@@ -179,8 +179,8 @@ impl Keymap {
     }
 
     /// Commands a page-level key table may fire. The launcher is global and
-    /// registered on its own. An ordinary page sees Escape before the window
-    /// checks whether the page used it.
+    /// registered on its own; pane keys exist only while its native page is shown, so
+    /// a bare Escape never leaves an ordinary page.
     fn engine_table(&self) -> Vec<Shortcut> {
         if self.recording.load(Ordering::Acquire) {
             return vec![];

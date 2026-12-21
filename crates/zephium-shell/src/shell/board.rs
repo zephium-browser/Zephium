@@ -148,7 +148,6 @@ pub struct Board {
     pub needed: Option<CardId>,
     /// The page the person uses in its place on the canvas.
     pub in_use: Option<CardId>,
-    pub quick: Option<CardId>,
     /// Who answers to a press on a card.
     pub shell: gpui::WeakEntity<super::Shell>,
     pub tiles: Vec<Beside>,
@@ -211,7 +210,6 @@ impl Board {
             watches: HashMap::new(),
             needed: None,
             in_use: None,
-            quick: None,
             shell,
             tiles: Vec::new(),
             beside: None,
@@ -345,14 +343,6 @@ impl Cards for Painter {
         std::mem::take(&mut self.board.borrow_mut().beyond)
     }
 
-    fn can_look(&self, card: Id) -> bool {
-        self.board
-            .borrow()
-            .faces
-            .get(&card.into())
-            .is_some_and(|f| f.kind == Kind::Page)
-    }
-
     fn in_use(&self, card: Id) -> bool {
         self.board.borrow().in_use == Some(card.into())
     }
@@ -414,15 +404,6 @@ impl Cards for Painter {
             .filter(|p| entered.is_none_or(|e| e.id != p.id.into()))
             .filter(|p| beside.is_none_or(|b| b.id != p.id))
             .collect();
-        // An explicitly used page owns the canvas. A cold card may prime
-        // its first preview only while there is no other foreground page.
-        chosen.retain(|p| {
-            entered.is_none()
-                && board.in_use.or(board.needed).map_or_else(
-                    || board.media.picture(p.id.into()).is_none(),
-                    |id| id == p.id.into(),
-                )
-        });
         if manipulating {
             chosen.retain(|p| pages.at_hand(p.id.into()));
         }
@@ -437,16 +418,14 @@ impl Cards for Painter {
         });
         // A page nobody sees takes one of the places.
         let unseen = needed.filter(|_| {
-            tiles.len() < 4
-                && chosen
-                    .iter()
-                    .copied()
-                    .chain(&beside)
-                    .chain(&tiles)
-                    .all(spare)
-                && entered.is_none_or(|e| Some(e.id) != needed)
+            tiles.len() < 4 && placements.iter().chain(&beside).chain(&tiles).all(spare)
         });
-        chosen.truncate(usize::from(unseen.is_none() || board.in_use.is_some()));
+        // Two open pages cover all the others.
+        chosen.truncate(match (beside.is_some(), unseen.is_some()) {
+            (true, _) => 0,
+            (_, true) => 1,
+            _ => 2,
+        });
         chosen.extend(&beside);
         chosen.extend(
             placements

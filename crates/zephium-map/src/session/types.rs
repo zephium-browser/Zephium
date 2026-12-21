@@ -299,14 +299,9 @@ pub enum Effect {
         id: Id,
         url: Url,
     },
-    /// The public reader must use this robots-checked address, never
-    /// reconstruct the query on the person's default engine.
     ReadResultsAnonymously {
         id: Id,
         query: String,
-        url: Url,
-        max_bytes: u32,
-        timeout: Duration,
     },
     LookupSite {
         id: Id,

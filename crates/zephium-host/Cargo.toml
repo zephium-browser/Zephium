@@ -80,7 +80,6 @@ objc2-foundation = "0.3"
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
 
 [dev-dependencies]
-zephium-product = { workspace = true, features = ["test-support"] }
 zephium-blocker-service = { workspace = true, features = ["test-official-store"] }
 rusqlite.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

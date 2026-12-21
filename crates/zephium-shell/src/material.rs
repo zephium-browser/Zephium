@@ -3,6 +3,8 @@
 //! system composites both; at rest they cost this process nothing.
 
 use gpui::{Bounds, Hsla, Pixels, Window, WindowBackgroundAppearance};
+#[cfg(target_os = "macos")]
+use zephium_ui::tokens::size;
 
 pub struct Material {
     #[cfg(target_os = "macos")]
@@ -55,7 +57,7 @@ impl Material {
         #[cfg(target_os = "macos")]
         if let Some(views) = self.mac.as_ref().filter(|_| _changed) {
             // From there on the window's material is whole.
-            views.frame(well, tone.into());
+            views.frame(well, f32::from(well.left() + size::sidebar()), tone.into());
         }
     }
 }
@@ -114,7 +116,7 @@ mod mac {
             }
         }
 
-        pub fn frame(&self, well: Bounds<Pixels>, tone: Rgba) {
+        pub fn frame(&self, well: Bounds<Pixels>, seen: f32, tone: Rgba) {
             // SAFETY: main thread; both views are retained by `self`.
             unsafe {
                 let content: *mut AnyObject = msg_send![&*self.blur, superview];
@@ -122,8 +124,11 @@ mod mac {
                     return;
                 }
                 let bounds: NSRect = msg_send![content, bounds];
-                // Both rails expose the native material around the opaque well.
-                let _: () = msg_send![&*self.blur, setFrame: bounds];
+                let strip = NSRect::new(
+                    NSPoint::new(0., 0.),
+                    NSSize::new(f64::from(seen).min(bounds.size.width), bounds.size.height),
+                );
+                let _: () = msg_send![&*self.blur, setFrame: strip];
                 let side = |v: Pixels| f64::from(f32::from(v));
                 let below = bounds.size.height - side(well.bottom());
                 let under = NSRect::new(
