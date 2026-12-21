@@ -7,7 +7,7 @@
 //! (longbridge/gpui-kit#4598). A caption button wins over the resize band; the rest of the top
 //! edge still resizes.
 
-use gpui::WindowControlArea;
+use gpui::{MouseUpEvent, PlatformInput, WindowControlArea};
 use std::cell::Cell;
 use windows::Win32::{
     Foundation::HWND,
@@ -42,6 +42,23 @@ pub(crate) fn before_resize_band(area: Option<isize>) -> Option<isize> {
     area.filter(|&area| {
         area == HTCLOSE as isize || area == HTMAXBUTTON as isize || area == HTMINBUTTON as isize
     })
+}
+
+pub(crate) fn dispatch_up(
+    callbacks: &crate::window::Callbacks,
+    event: MouseUpEvent,
+    custom_press: bool,
+    cancel_press: impl FnOnce(),
+) -> bool {
+    let Some(mut input) = callbacks.input.take() else {
+        if custom_press {
+            cancel_press();
+        }
+        return custom_press;
+    };
+    let handled = !input(PlatformInput::MouseUp(event)).propagate;
+    callbacks.input.set(Some(input));
+    handled
 }
 
 pub(crate) fn finish(pressed: &Cell<Option<u32>>, hit: Option<isize>) -> Option<u32> {
@@ -109,6 +126,38 @@ mod tests {
         for button in [HTCLOSE, HTMAXBUTTON, HTMINBUTTON] {
             assert_eq!(before_resize_band(Some(button as _)), Some(button as _));
         }
+    }
+
+    #[test]
+    fn nested_release_cancels_before_capture_loss_and_the_next_press_still_works() {
+        let handle = HWND(std::ptr::dangling_mut());
+        let pressed = Cell::new(Some(HTCLOSE));
+        let callbacks = crate::window::Callbacks::default();
+        callbacks.input.set(Some(Box::new(|event| {
+            assert!(matches!(event, PlatformInput::MouseUp(_)));
+            gpui::DispatchEventResult {
+                propagate: true,
+                ..Default::default()
+            }
+        })));
+        let up = || MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            ..Default::default()
+        };
+        let over = Some(HTCLOSE as isize);
+        let outer = callbacks.input.take().unwrap();
+        assert!(!dispatch_up(&callbacks, up(), false, || unreachable!()));
+        assert!(dispatch_up(&callbacks, up(), true, || {
+            assert!(cancel(&pressed, handle, None));
+        }));
+        assert!(!cancel(&pressed, handle, Some(HWND::default())));
+        assert_eq!(finish(&pressed, over), None);
+        callbacks.input.set(Some(outer));
+
+        pressed.set(Some(HTCLOSE));
+        assert!(!dispatch_up(&callbacks, up(), true, || unreachable!()));
+        assert_eq!(finish(&pressed, over), Some(HTCLOSE));
+        assert_eq!(finish(&pressed, over), None);
     }
 
     #[test]

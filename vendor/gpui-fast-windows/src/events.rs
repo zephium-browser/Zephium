@@ -1279,7 +1279,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_nc_mouse_up_msg(
-        &self,
+        self: &Rc<Self>,
         handle: HWND,
         button: MouseButton,
         msg: u32,
@@ -1297,17 +1297,17 @@ impl WindowsWindowInner {
             self.state.scale_factor.get(),
         );
         let tracking = button == MouseButton::Left && self.state.nc_button_pressed.get().is_some();
-        let mut handled = self.hide_title_bar && tracking;
-        if let Some(mut func) = self.state.callbacks.input.take() {
-            handled = !func(PlatformInput::MouseUp(MouseUpEvent {
+        let handled = crate::fast::caption_buttons::dispatch_up(
+            &self.state.callbacks,
+            MouseUpEvent {
                 button,
                 position,
                 modifiers: current_modifiers(),
                 click_count: 1,
-            }))
-            .propagate;
-            self.state.callbacks.input.set(Some(func));
-        }
+            },
+            self.hide_title_bar && tracking,
+            || self.cancel_caption_press(handle, None),
+        );
         if !tracking {
             return handled.then_some(0);
         }
