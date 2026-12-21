@@ -1,3 +1,9 @@
+<script lang="ts" module>
+  // Rows past the first screenful share the last beat anyway; leaving them
+  // out of the entrance keeps launch from animating hundreds of layers.
+  const CASCADE_ROWS = 15;
+</script>
+
 <script lang="ts">
   import { rememberScroll } from "$shared/ui/scroll-memory";
   import type { TabView } from "$shared/ipc/bindings";
@@ -166,7 +172,7 @@
           {@const active = tab.id === tabs.activeId()}
           {@const canClose = closable.has(tab.id) && !tabs.loneNewTab(tab.id)}
           <li
-            data-cascade
+            data-cascade={index + 1 < CASCADE_ROWS || undefined}
             style:--cascade={index + 1}
             data-motion-key={`tab:${tab.id}`}
             data-zephium-tab-id={tab.id}
@@ -225,7 +231,10 @@
               >{/if}
           </li>
         {/each}
-        <li data-cascade style:--cascade={entries.length + 1}>
+        <li
+          data-cascade={entries.length + 1 < CASCADE_ROWS || undefined}
+          style:--cascade={entries.length + 1}
+        >
           {#if switcher}{@const label = m.tab_switcher_all({ count: tabs.tabs().length })}<button
               type="button"
               class="rail-item rail-new"
