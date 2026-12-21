@@ -63,6 +63,21 @@ fn the_visible_unit_and_local_clock_stay_with_the_forecast() {
 }
 
 #[test]
+fn weather_checks_the_current_clock_and_local_time_keeps_only_a_date() {
+    for (lang, at, bad, date, clock) in [
+        (EN, "9:00 AM", "13:00 PM", "Monday 21 December", "9:17 AM"),
+        (FR, "09:00", "09:60", "Lundi 21 décembre", "09:17"),
+    ] {
+        let pages = fixtures(lang);
+        assert!(answers(&pages["weather"].replace(at, bad)).is_empty());
+        assert!(matches!(&answers(&pages["time"])[..],
+            [Answer::Time(t)] if t.date.as_deref() == Some(date)));
+        assert!(matches!(&answers(&pages["time"].replace(date, clock))[..],
+            [Answer::Time(t)] if t.clock == clock && t.date.is_none()));
+    }
+}
+
+#[test]
 fn localized_quantities_are_not_rounded_or_converted_twice() {
     for (lang, distance, rate, word) in [
         (EN, "8.047", "0.94", "island"),

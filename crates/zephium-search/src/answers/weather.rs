@@ -51,9 +51,13 @@ pub(super) fn read(row: &Value) -> Option<Weather> {
         };
         range.contains(&t).then_some(t)
     };
+    let at = text(row, "at", 128)?;
+    if super::time::clock_suffix(&at).is_some_and(|clock| !super::time::valid_clock(clock)) {
+        return None;
+    }
     Some(Weather {
         place: text(row, "place", 160)?,
-        at: text(row, "at", 128)?,
+        at,
         condition: text(row, "condition", 128)?,
         temperature: temperature(row, "temperature")?,
         unit,

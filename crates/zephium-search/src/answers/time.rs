@@ -1,10 +1,20 @@
 use super::{text, Value};
+use regex::Regex;
+use std::sync::LazyLock;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalTime {
     pub place: String,
     pub clock: String,
     pub date: Option<String>,
+}
+
+pub(super) fn clock_suffix(label: &str) -> Option<&str> {
+    static CLOCK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:^|[ ,])([0-9]+:[0-9]+(?: ?[ap]m)?|[0-9]+ ?[ap]m)$")
+            .expect("clock suffix")
+    });
+    Some(CLOCK.captures(label)?.get(1)?.as_str())
 }
 
 pub(super) fn valid_clock(input: &str) -> bool {
@@ -37,6 +47,6 @@ pub(super) fn read(row: &Value) -> Option<LocalTime> {
     valid_clock(&clock).then_some(LocalTime {
         place: text(row, "place", 160)?,
         clock,
-        date: text(row, "date", 128),
+        date: text(row, "date", 128).filter(|date| clock_suffix(date) != Some(date.as_str())),
     })
 }
