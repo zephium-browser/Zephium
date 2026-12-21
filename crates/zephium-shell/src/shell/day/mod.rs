@@ -19,8 +19,6 @@ use super::{camera, Place, Shell};
 
 /// How wide the sheet is at the least and at the most.
 const WIDE: (f32, f32) = (300., 960.);
-/// How much of the free height is left over the few things of a first day.
-const ABOVE: f32 = 0.22;
 /// Below this the sheet can't be read, so a card beside it is shown alone.
 const READS: f32 = 0.7;
 
@@ -75,7 +73,7 @@ impl Shell {
         let sheet = self
             .is_today()
             .then(|| self.day())
-            .filter(|day| self.cards().is_empty() || !day.is_first())
+            .filter(|day| !day.is_first())
             .map(|day| {
                 std::rc::Rc::new(SheetData {
                     plan: day.plan(self.day_width()),
@@ -100,11 +98,9 @@ impl Shell {
         self.is_day(self.store.state.canvas.workspace.day.is_some())
     }
 
-    /// The empty introduction goes away when the first card arrives.
+    /// An empty day uses the same starting actions as a new workspace.
     pub(super) fn shows_day(&self) -> bool {
-        !self.store.link.private
-            && self.is_today()
-            && (self.cards().is_empty() || !self.day().is_first())
+        self.is_today() && !self.day().is_first()
     }
 
     /// Whether the open canvas has nothing on it but the day.
@@ -141,12 +137,7 @@ impl Shell {
         let sheet = self.day_rect()?;
         let view = self.area().view;
         let top = f32::from(size::field_bar() + space::s32());
-        let left = (view.size.y - top - sheet.size.y).max(0.);
-        let above = if self.day().is_first() {
-            left * ABOVE
-        } else {
-            f32::from(space::s16())
-        };
+        let above = f32::from(space::s16());
         let middle = Point::new(
             sheet.center().x,
             sheet.origin.y - top - above + view.size.y / 2.,

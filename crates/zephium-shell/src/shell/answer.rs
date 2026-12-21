@@ -32,6 +32,10 @@ mod work;
 mod world;
 
 pub use layer::AnswerLayer;
+
+/// Earlier turns have been measured, so the camera can land on the new one.
+pub(super) struct TurnPositioned(pub CardId);
+impl EventEmitter<TurnPositioned> for AnswerLayer {}
 pub use read::{short, shown};
 pub use run::{Now, Remedy, RunIntent, RunView, Running};
 pub use world::{Listing, Twofold};

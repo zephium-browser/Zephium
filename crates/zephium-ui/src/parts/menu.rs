@@ -151,8 +151,7 @@ impl RenderOnce for MenuItem {
                     .w(size::icon_m())
                     .child(avatar)
             }))
-            .child(self.name)
-            .child(div().flex_1().min_w(space::s16()))
+            .child(div().flex_1().min_w_0().truncate().child(self.name))
             .when(self.ticked, |el| {
                 el.child(
                     Glyph::new(Sign::Tick)
@@ -331,9 +330,53 @@ impl Menu {
 }
 
 impl RenderOnce for Menu {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
-        let whole = area(self.width, self.height());
+        let viewport = window.viewport_size();
+        let full = self.height();
+        let whole = area(
+            self.width.min(viewport.width - space::s16()),
+            full.min(viewport.height - space::s16()),
+        );
+        let scroll = window
+            .use_keyed_state((self.id.clone(), "scroll"), cx, |_, _| {
+                gpui::ScrollHandle::new()
+            })
+            .read(cx)
+            .clone();
+        if let Some(guide) = &self.guide
+            && !guide.at_once
+            && let Some(mut index) = guide.active
+        {
+            let mut y = size::menu_pad();
+            if self.head.is_some() {
+                y += size::control_l() + space::s8();
+            }
+            for (i, (title, items)) in self.groups.iter().enumerate() {
+                if i > 0 {
+                    y += space::s8();
+                }
+                if let Some((_, lead)) = title {
+                    y += Self::title(lead.as_ref()) + space::s8();
+                }
+                if index < items.len() {
+                    y += size::menu_row() * index as f32;
+                    let off = scroll.offset();
+                    let bottom = y + size::menu_row() + size::menu_pad();
+                    let next = off
+                        .y
+                        .min(whole.height - bottom)
+                        .max(-y + size::menu_pad())
+                        .min(gpui::px(0.));
+                    if off.y != next {
+                        scroll.set_offset(gpui::point(off.x, next));
+                    }
+                    break;
+                }
+                index -= items.len();
+                y += size::menu_row() * items.len() as f32;
+            }
+        }
         let place = Place::default();
         let danger = self.guide.as_ref().is_some_and(|guide| {
             let mut lines = self.groups.iter().flat_map(|(_, items)| items);
@@ -474,6 +517,12 @@ impl RenderOnce for Menu {
             .children(slip)
             .children(head)
             .children(groups);
+        let lines = div()
+            .id((self.id.clone(), "viewport"))
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .child(div().w_full().h(full).flex_none().child(lines));
         panel(whole, self.shown, self.from, lines, cx)
             .id(self.id)
             .role(Role::Menu)

@@ -10,7 +10,11 @@ pub(in crate::shell) struct Map {
     task: Option<Task<()>>,
     media: Option<(Task<()>, Subscription)>,
     keep: HashMap<u64, Task<()>>,
+    opening: HashMap<u64, (Rect, bool)>,
     current: Option<p::CardId>,
+    // A folded card may have fallen out of the host's recent-results window.
+    requested: Option<CardId>,
+    folded: bool,
     #[cfg(feature = "check-app")]
     ready: HashMap<Kind, std::time::Instant>,
 }
@@ -47,7 +51,7 @@ impl Shell {
         self.connected.map.ready.get(&kind).copied()
     }
     pub(in crate::shell) fn current_search(&self, id: p::CardId) -> bool {
-        self.connected.map.current == Some(id)
+        !self.connected.map.folded && self.connected.map.current == Some(id)
     }
     pub(super) fn search_map(
         &mut self,
@@ -88,7 +92,10 @@ impl Shell {
             request.parts = vec![Kind::Image]
         }
         match host.start(request) {
-            Ok(ticket) => self.follow_map(ticket, host, true, w, cx),
+            Ok(ticket) => {
+                self.focus_run(ticket.borrow().card, cx);
+                self.follow_map(ticket, host, true, w, cx)
+            }
             Err(error) => self.search.update(cx, |l, cx| l.finish(Some(error), cx)),
         }
     }
@@ -147,14 +154,22 @@ impl Shell {
                 this.search.update(cx, |l, cx| l.finish(problem, cx));
                 let needs_page = match problem {
                     Some(zephium_search::Error::Wall(wall)) => {
-                        wall == zephium_search::Wall::Unreadable
+                        matches!(
+                            wall,
+                            zephium_search::Wall::Unreadable | zephium_search::Wall::Consent
+                        )
                     }
                     Some(_) => true,
                     None => false,
                 };
                 // Following a profile search never asks to navigate this window.
                 if requested_here
-                    && this.store.link.private
+                    && (this.store.link.private
+                        || matches!(
+                            problem,
+                            Some(zephium_search::Error::Wall(zephium_search::Wall::Consent))
+                        ))
+                    && !this.field.open
                     && needs_page
                     && this.place == Place::Canvas
                     && this
@@ -164,7 +179,13 @@ impl Shell {
                         .is_some_and(|s| s.hits().is_empty())
                     && let Some(url) = this.search.read(cx).engine_page()
                 {
-                    this.open_page(url.to_string(), Origin::Field);
+                    this.open_page(
+                        url.to_string(),
+                        this.search
+                            .read(cx)
+                            .card()
+                            .map_or(Origin::Field, Origin::Search),
+                    );
                 }
                 this.connected.map.task = None;
                 if let Ok(id) = result {
@@ -289,6 +310,7 @@ impl Shell {
             l.fill(Some(id), subject, places, cx)
         });
         self.connected.map.current = Some(id);
+        self.focus_run(Some(id), cx);
         self.link_search(cx);
     }
     /// An earlier search was opened on the map again.
@@ -299,7 +321,13 @@ impl Shell {
     ) {
         self.connected.map.task = None;
         self.leave_map(cx);
+        self.connected.map.opening.clear();
+        self.connected.map.keep.clear();
+        self.connected.map.folded = false;
+        self.connected.map.requested = None;
         self.connected.map.current = card;
+        self.focus_run(card, cx);
+        self.frame_map(cx);
         // Each search reads within its own bounds, so an opened one does not
         // go on with what the last one left.
         let reader = self.pages.borrow().search_pictures();
@@ -308,7 +336,11 @@ impl Shell {
     }
     /// The cards kept from the current search, each with what it came from.
     pub(in crate::shell) fn kept(&self) -> impl Iterator<Item = (u64, CardId)> + '_ {
-        let current = self.connected.map.current;
+        let current = self
+            .connected
+            .map
+            .current
+            .filter(|_| !self.connected.map.folded);
         current
             .into_iter()
             .flat_map(|id| self.store.state.canvas.kept(id))
@@ -336,7 +368,50 @@ impl Shell {
         self.frame_map(cx);
     }
 
+    pub(in crate::shell) fn fold_map(&mut self, cx: &mut Context<Self>) {
+        self.connected.map.requested = None;
+        self.connected.map.folded = true;
+        self.connected.map.keep.clear();
+        self.connected.map.opening.clear();
+        self.connected.map.task = None;
+        self.leave_map(cx);
+        if self.search.read(cx).asked().is_none() {
+            return;
+        }
+        self.search.update(cx, |l, cx| {
+            l.fold_now(cx);
+            cx.notify()
+        });
+    }
+
+    pub(in crate::shell) fn request_map(&mut self, id: CardId) {
+        self.connected.map.requested = Some(id);
+        self.ask_visible();
+    }
+
+    pub(in crate::shell) fn map_detail(&self) -> Option<CardId> {
+        self.connected.map.requested.or(self
+            .connected
+            .map
+            .current
+            .filter(|_| !self.connected.map.folded))
+    }
+
     pub(super) fn restore_map(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.connected.map.requested {
+            if self.subject(id).is_some() {
+                self.connected.map.requested = None;
+                self.go_to(id, cx);
+                return;
+            }
+            if self.card(id).is_some() {
+                return;
+            }
+            self.connected.map.requested = None;
+        }
+        if self.connected.map.folded {
+            return;
+        }
         if self.connected.map.task.is_some() {
             return;
         }
@@ -363,6 +438,26 @@ impl Shell {
             self.follow_map(ticket, host, false, window, cx);
             return;
         }
+        let spine = &self.search.read(cx).spine;
+        if let Some(last) = spine.rows.last()
+            && let Some(id) = last
+                .run
+                .requests
+                .last()
+                .copied()
+                .or_else(|| last.run.pages.last().copied())
+            && self
+                .store
+                .state
+                .canvas
+                .row(id)
+                .is_some_and(|c| !matches!(c.kind, CardKind::Search(_)))
+            && spine.rows.iter().any(|r| !r.run.requests.is_empty())
+        {
+            self.focus_run(Some(id), cx);
+            self.connected.map.folded = true;
+            return;
+        }
         let searches: Vec<_> = self
             .cards()
             .iter()
@@ -380,7 +475,13 @@ impl Shell {
         };
         self.connected.map.current = Some(card);
         let reader = self.pages.borrow().search_pictures();
-        let origin = self.map_origin(cx);
+        self.focus_run(Some(card), cx);
+        let origin = self
+            .search
+            .read(cx)
+            .spine
+            .origin(card)
+            .unwrap_or_else(|| self.map_origin(cx));
         let narrow = self.map_narrow();
         self.search.update(cx, |l, cx| {
             l.set_reader(reader);
@@ -403,7 +504,11 @@ impl Shell {
         let kept = self.kept().find(|(key, _)| *key == e.key);
         if let Some((_, page)) = kept {
             if !e.keep {
-                self.open_card(page, w, cx)
+                if e.full {
+                    self.open_card(page, w, cx)
+                } else {
+                    self.activate_page(page, w, cx)
+                }
             }
             return;
         }
@@ -411,27 +516,31 @@ impl Shell {
         let (Some(slot), Some(area)) = (layer.slot_of(e.key), layer.bounds()) else {
             return;
         };
-        // Over the map and the row of earlier searches, out of its view.
-        let over = zephium_canvas::model::search::PAST_REACH + 540.;
-        let mut bounds = Rect::new(slot.origin.x, area.origin.y - over, 480., 394.);
-        if let Some(point) = e.drop_at {
-            // Where it was let go, or beside what stands there.
-            let wanted = Rect::new(point.x - 240., point.y - 197., 480., 394.);
-            let mut taken = layer.taken();
-            taken.extend(self.cards().iter().map(|c| c.bounds.rect()));
-            taken.extend(self.answer_room(cx));
-            bounds = zephium_canvas::model::search::free_place(wanted, &taken, 16.);
+        let pending = &mut self.connected.map.opening;
+        if let Some((_, full)) = pending.get_mut(&e.key) {
+            *full |= e.full;
+            return;
         }
-        while e.drop_at.is_none()
-            && self
-                .cards()
+        let mut taken = layer.taken();
+        taken.extend(
+            self.store
+                .state
+                .canvas
+                .cards
                 .iter()
-                .map(|c| c.bounds.rect())
-                .chain(self.answer_room(cx))
-                .any(|r| bounds.overlaps(r))
-        {
-            bounds = bounds.translated(Point::new(0., -430.))
-        }
+                .filter(|c| {
+                    !layer.spine.hidden.contains(&c.id) && !matches!(c.kind, CardKind::Search(_))
+                })
+                .map(|c| c.bounds.rect()),
+        );
+
+        taken.extend(self.connected.map.opening.values().map(|(r, _)| *r));
+        let bounds = if let Some(point) = e.drop_at {
+            let wanted = Rect::new(point.x - 240., point.y - 197., 480., 394.);
+            zephium_canvas::model::search::free_place(wanted, &taken, 16.)
+        } else {
+            zephium_canvas::model::search::beside(area, slot, &taken)
+        };
         let pos = Bounds::from_rect(bounds);
         let subject = layer.subject().cloned();
         if e.drop_at.is_some() {
@@ -483,6 +592,7 @@ impl Shell {
             url: e.url.clone(),
             title: e.title.to_string(),
         };
+        self.connected.map.opening.insert(e.key, (bounds, e.full));
         self.save_result(id, e.key, e.keep, page, pos);
     }
 
@@ -501,7 +611,16 @@ impl Shell {
             origin: p::Origin::Result(search, key),
         };
         self.then(m::Ask::Edit(edit), move |this, done, w, cx| {
-            this.result_saved(search, keep, done, w, cx)
+            if !this.current_search(search) || this.search.read(cx).card() != Some(search) {
+                return;
+            }
+            let full = this
+                .connected
+                .map
+                .opening
+                .remove(&key)
+                .is_some_and(|(_, full)| full);
+            this.result_saved(search, keep, full, done, w, cx)
         });
     }
 }

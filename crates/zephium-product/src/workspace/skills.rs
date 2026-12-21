@@ -2,7 +2,9 @@
 use super::*;
 use serde_json::{json, Value};
 
-const BUILT_IN: [&str; 8] = [
+const BUILT_IN: [&str; 10] = [
+    include_str!("../../skills/code.md"),
+    include_str!("../../skills/profile.md"),
     include_str!("../../skills/compare.md"),
     include_str!("../../skills/research.md"),
     include_str!("../../skills/trip.md"),

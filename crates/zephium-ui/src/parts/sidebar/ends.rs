@@ -20,7 +20,7 @@ impl Render for Ghost {
         div()
             .flex()
             .items_center()
-            .h(size::row())
+            .h(size::sidebar_row())
             .px(space::s12())
             .bg(look.tone.overlay)
             .shadow(look.shadow(Depth::Overlay))
@@ -56,7 +56,7 @@ impl RenderOnce for SpaceName {
         } else {
             0.
         };
-        let ink = mix(look.ink.tertiary, look.ink.primary, heat);
+        let ink = mix(look.ink.secondary, look.ink.primary, heat);
         let label = SharedString::from(format!("Space: {}. Switch space", self.name));
         let el = div()
             .id(id)
@@ -65,7 +65,7 @@ impl RenderOnce for SpaceName {
             .items_center()
             .gap(space::s2())
             .h(size::control_s())
-            .step(text::small())
+            .step(text::label())
             .text_color(ink)
             .whitespace_nowrap()
             .min_w_0()
@@ -142,13 +142,17 @@ impl RenderOnce for PersonRow {
             .when(self.narrow, |el| el.justify_center())
             .rounded(radius::groove())
             .bg(tone)
-            .child(Avatar::new(self.name.clone()).face(self.face))
+            .child(
+                Avatar::new(self.name.clone())
+                    .face(self.face)
+                    .size(size::control_m()),
+            )
             .when(!self.narrow, |el| {
                 el.child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .step(text::body())
+                        .step(text::navigation())
                         .text_color(look.ink.primary)
                         .child(Name::new(self.name)),
                 )

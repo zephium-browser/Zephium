@@ -20,7 +20,11 @@ impl SearchLayer {
                 let canvas = this.canvas.read(cx);
                 let free = canvas.entered().is_none();
                 if this.is_shown() && free && canvas.focus_handle(cx).is_focused(window) {
-                    this.go(this.first_page(), cx);
+                    if this.now.is_some() {
+                        this.go(this.first_page(), cx);
+                    } else {
+                        this.focus_timeline(0, cx);
+                    }
                     this.focus.focus(window, cx);
                     cx.stop_propagation();
                 }
@@ -33,6 +37,7 @@ impl SearchLayer {
             return;
         }
         self.pin();
+        self.spine.cursor = None;
         self.cursor = Some(spot);
         self.over = None;
         if self.look.is_some() {
@@ -55,6 +60,20 @@ impl SearchLayer {
         if key.modifiers.platform || key.modifiers.control || key.modifiers.alt {
             return;
         }
+        if self.spine.cursor.is_some() {
+            match key.key.as_str() {
+                "left" => self.focus_timeline(-1, cx),
+                "right" => self.focus_timeline(1, cx),
+                "enter" | "space" => self.visit_focused(cx),
+                "down" if self.now.is_some() => self.go(self.first_page(), cx),
+                "escape" | "down" => {
+                    self.step_back(window, cx);
+                }
+                _ => return,
+            }
+            cx.stop_propagation();
+            return;
+        }
         self.pin();
         let at = self.cursor.unwrap_or_else(|| self.first_page());
         let way = match key.key.as_str() {
@@ -66,11 +85,21 @@ impl SearchLayer {
         };
         match (way, key.key.as_str()) {
             (Some(_), _) if self.cursor.is_none() => self.go(at, cx),
+            (Some(Way::Up), _)
+                if !self.spine.rows.is_empty()
+                    && (self.laid.map.next(at, Way::Up) == at
+                        || self.laid.map.next(at, Way::Up) == Spot::Subject
+                            && self.query_only()) =>
+            {
+                self.focus_timeline(0, cx)
+            }
             (Some(way), _) => self.go(self.laid.map.next(at, way), cx),
             // With several marked, what is asked for is to compare them.
             (_, "enter") if self.marked.len() > 1 && !self.comparing => self.compare(true, cx),
-            (_, "enter") => self.press(at, cx),
+            (_, "enter") => self.activate(at, true, cx),
             (_, "space") => self.peek(at, cx),
+            (_, "o") => self.open_engine(cx),
+            (_, "d") if self.can_deepen() => self.deepen(cx),
             (_, "k") => self.choose(at, true, None, cx),
             (_, "c") => self.mark(at, cx),
             (_, "escape") => {
@@ -86,11 +115,17 @@ impl SearchLayer {
     /// False if there is nothing to leave.
     pub fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         use gpui::Focusable as _;
-        if self.look.take().is_some() {
+        if self.spine.cursor.take().is_some() {
+            self.canvas.read(cx).focus_handle(cx).focus(window, cx);
+        } else if self.look.take().is_some() {
         } else if self.comparing {
             self.compare(false, cx);
         } else if !self.marked.is_empty() {
             self.marked.clear();
+        } else if let Some(arm) = self.laid.arms.iter().position(|a| a.open) {
+            self.cursor = Some(Spot::More(arm));
+            self.unfold(arm, cx);
+            self.go(Spot::More(arm), cx);
         } else if self.focus.is_focused(window) {
             self.cursor = None;
             self.canvas.read(cx).focus_handle(cx).focus(window, cx);
@@ -103,7 +138,12 @@ impl SearchLayer {
 
     /// A question has no site. Enter and Space start at its first live result.
     pub(super) fn first_page(&self) -> Spot {
-        if self.query_only() {
+        if self.query_only()
+            || self
+                .now
+                .as_ref()
+                .is_some_and(|n| n.story.about.url.is_none())
+        {
             for (arm, laid) in self.laid.arms.iter().enumerate() {
                 for i in 0..laid.slots.len() {
                     let spot = Spot::Cell(arm, i);
@@ -118,6 +158,10 @@ impl SearchLayer {
 
     /// What one press does.
     pub(super) fn press(&mut self, spot: Spot, cx: &mut Context<Self>) {
+        self.activate(spot, false, cx)
+    }
+
+    pub(super) fn activate(&mut self, spot: Spot, full: bool, cx: &mut Context<Self>) {
         let spot = if spot == Spot::Subject {
             self.first_page()
         } else {
@@ -125,9 +169,7 @@ impl SearchLayer {
         };
         match spot {
             Spot::Subject if self.wall().is_some() => {
-                if let Some(page) = self.engine_page() {
-                    cx.emit(OpenEngine(page));
-                }
+                self.open_engine(cx);
             }
             Spot::Subject
                 if self.now.as_ref().is_some_and(|n| {
@@ -140,7 +182,7 @@ impl SearchLayer {
             }
             Spot::More(arm) => self.unfold(arm, cx),
             Spot::Past(i) => self.past(i, cx),
-            _ => self.choose(spot, false, None, cx),
+            _ => self.choose_page(spot, false, None, full, cx),
         }
     }
 
@@ -164,26 +206,30 @@ impl SearchLayer {
         let Some(topic) = self.laid.arms.get(arm).map(|a| a.topic) else {
             return;
         };
-        let folded = self.laid.arms[arm].slots.is_empty()
-            && matches!(topic, Topic::Pictures | Topic::Videos);
+        let folded = !self.laid.arms[arm].open;
+        let previous = self.laid.arms[arm].slots.len();
         if let Some(now) = &mut self.now
             && !now.unfolded.remove(&topic)
         {
+            now.unfolded.clear();
             now.unfolded.insert(topic);
         }
         self.lay(cx);
         if folded
             && let Some(place) = self.laid.map.arms.get(arm)
-            && let Some(first) = place.cells.first()
+            && let Some(first) = place.cells.get(previous)
         {
             // The opened group may begin below the island.
-            let area = place.head.union(*first);
+            let area = *first;
             cx.emit(Reveal(self.world(area.expand(Point::new(16., 16.)))));
         }
         if self.cursor == Some(Spot::More(arm))
             && (folded || self.laid.map.rect(Spot::More(arm)).is_none())
         {
-            self.cursor = Some(Spot::Cell(arm, 0));
+            self.cursor = Some(Spot::Cell(
+                arm,
+                previous.min(self.laid.arms[arm].slots.len().saturating_sub(1)),
+            ));
         }
     }
 
@@ -266,6 +312,16 @@ impl SearchLayer {
         drop_at: Option<Point>,
         cx: &mut Context<Self>,
     ) {
+        self.choose_page(spot, keep, drop_at, false, cx)
+    }
+    fn choose_page(
+        &mut self,
+        spot: Spot,
+        keep: bool,
+        drop_at: Option<Point>,
+        full: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(now) = &self.now else { return };
         if let Spot::Cell(arm, i) = spot
             && let Some(asks) = self.entry(arm, i).and_then(|e| e.asks.clone())
@@ -304,6 +360,7 @@ impl SearchLayer {
                 url: url.to_string(),
                 title: title.into(),
                 picture,
+                full,
                 keep,
                 drop_at,
             };
