@@ -12,6 +12,9 @@ use zephium_ui::tokens::{size, ActiveLook as _};
 /// The window's own buttons, as Windows places them. The close button turns
 /// the red that every window there has.
 pub(super) fn captions(window: &Window, cx: &gpui::App) -> AnyElement {
+    if window.is_fullscreen() {
+        return div().into_any_element();
+    }
     let look = cx.look();
     let button = |id: &'static str, sign: Sign, place: WindowControlArea| {
         let icon = sign.svg(size::icon_s()).text_color(look.ink.primary);
@@ -107,6 +110,67 @@ mod tests {
             cx.simulate_window_control_hit_test(handle, None),
             Some(WindowControlArea::Close)
         );
+    }
+
+    #[gpui::test]
+    fn caption_hits_wait_for_the_resized_frame(cx: &mut TestAppContext) {
+        let handle = AnyWindowHandle::from(cx.add_window(|_, _| CaptionBar));
+        cx.simulate_window_scale_factor_change(handle, 1.25);
+        let mut viewport = cx
+            .update_window(handle, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window.viewport_size()
+            })
+            .unwrap();
+        let at = point(
+            viewport.width - size::caption_button() / 2.,
+            size::field_bar() / 2.,
+        );
+        assert_eq!(
+            cx.simulate_window_control_hit_test(handle, Some(at)),
+            Some(WindowControlArea::Close)
+        );
+
+        viewport.width += size::caption_button();
+        cx.update_window(handle, |_, window, _| window.resize(viewport))
+            .unwrap();
+        assert_eq!(cx.simulate_window_control_hit_test(handle, Some(at)), None);
+
+        cx.simulate_window_resize(handle, viewport);
+        cx.simulate_window_scale_factor_change(handle, 1.5);
+        cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        assert_eq!(
+            cx.simulate_window_control_hit_test(handle, Some(at)),
+            Some(WindowControlArea::Max)
+        );
+    }
+
+    #[gpui::test]
+    fn caption_controls_leave_and_return_with_fullscreen(cx: &mut TestAppContext) {
+        let handle = AnyWindowHandle::from(cx.add_window(|_, _| CaptionBar));
+        for expected in [
+            Some(WindowControlArea::Max),
+            None,
+            Some(WindowControlArea::Max),
+        ] {
+            let at = cx
+                .update_window(handle, |_, window, cx| {
+                    if window.is_fullscreen() != expected.is_none() {
+                        window.toggle_fullscreen();
+                    }
+                    window.draw(cx).clear(cx);
+                    point(
+                        window.viewport_size().width - size::caption_button() * 1.5,
+                        size::field_bar() / 2.,
+                    )
+                })
+                .unwrap();
+            assert_eq!(
+                cx.simulate_window_control_hit_test(handle, Some(at)),
+                expected
+            );
+        }
     }
 
     #[gpui::test]

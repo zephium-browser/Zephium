@@ -23,8 +23,9 @@ paint order decides what covers a page on both platforms.
 
 - `src/platform.rs` and `src/fast/misc/reentrant_window.rs` let the platform
   supply the point of a window-control query. Check the last frame's clipped,
-  visible controls at that point without moving the pointer. Platforms without
-  a query point keep the existing callback.
+  visible controls at that point without moving the pointer. The frame records
+  its size and scale in `src/window.rs` so a resize or DPI change invalidates
+  old control positions. Platforms without a query point keep the existing callback.
 - In `src/elements/div.rs`, Windows caption buttons show a left press only
   while hovered and clear the press when pointer capture is cancelled.
   The test platform and `TestAppContext` can query a window control at a

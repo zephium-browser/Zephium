@@ -208,6 +208,13 @@ impl ReentrantWindowCallbacks {
             return None;
         }
         this.update_window("hit-testing window controls", |window, _| {
+            let platform = &window.platform_window;
+            if position.is_some()
+                && window.rendered_frame.window_control_geometry
+                    != (platform.content_size(), platform.scale_factor())
+            {
+                return None;
+            }
             window
                 .rendered_frame
                 .window_control_hitboxes

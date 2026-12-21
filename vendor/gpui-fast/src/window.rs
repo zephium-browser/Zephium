@@ -1068,6 +1068,7 @@ pub(crate) struct DeferredDraw {
 pub(crate) struct Frame {
     pub(crate) focus: Option<FocusId>,
     pub(crate) window_active: bool,
+    pub(crate) window_control_geometry: (Size<Pixels>, f32),
     pub(crate) element_states: FxHashMap<(GlobalElementId, TypeId), ElementStateBox>,
     pub(crate) accessed_element_states: Vec<(GlobalElementId, TypeId)>,
     pub(crate) mouse_listeners: Vec<Option<AnyMouseListener>>,
@@ -1131,6 +1132,7 @@ impl Frame {
         Frame {
             focus: None,
             window_active: false,
+            window_control_geometry: Default::default(),
             element_states: FxHashMap::default(),
             accessed_element_states: Vec::new(),
             mouse_listeners: Vec::new(),
@@ -4371,6 +4373,7 @@ impl Window {
         }
         self.dirty_views.clear();
         self.next_frame.window_active = self.active.get();
+        self.next_frame.window_control_geometry = (self.viewport_size, self.scale_factor);
 
         // Register requested input handler with the platform window.
         // Use .take() instead of .pop() to preserve Vec length, so that cached
