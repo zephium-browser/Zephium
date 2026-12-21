@@ -6,10 +6,8 @@ license.workspace = true
 
 [features]
 watch-check = []
-test-support = ["dep:tempfile", "zephium-agentic/provider-transport"]
 
 [dependencies]
-tempfile = { workspace = true, optional = true }
 notify = { version = "=8.2.2", default-features = false, features = ["macos_fsevent"] }
 zephium-core.workspace = true
 zephium-control.workspace = true

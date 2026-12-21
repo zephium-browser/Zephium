@@ -27,14 +27,7 @@ pub(super) fn citations(words: &str, sources: &[Source], request: &str) -> (Stri
                 if !ids.contains(&id) {
                     ids.push(id);
                 }
-                // A link and its footnote can resolve to the same page.
-                let marker = format!("[{id}]");
-                if !out
-                    .trim_end_matches([' ', '.', ',', '!', '?'])
-                    .ends_with(&marker)
-                {
-                    out.push_str(&marker);
-                }
+                out.push_str(&format!("[{id}]"));
             }
             tail = rest;
         } else {
@@ -170,47 +163,12 @@ impl Writing {
     }
 }
 
-// A vertical bar in inline code is data even inside a Markdown table.
-// Let the parser locate code spans so fenced examples are left alone.
-fn protect_cells(words: &str) -> std::borrow::Cow<'_, str> {
-    if !words.contains('|') || !words.contains('`') {
-        return words.into();
-    }
-    let mut out = String::new();
-    let mut start = 0;
-    for (event, span) in Parser::new(words).into_offset_iter() {
-        if let Mark::Code(code) = event
-            && code.contains('|')
-            && words[..span.start]
-                .rsplit_once('\n')
-                .map_or(&words[..span.start], |(_, line)| line)
-                .trim_start()
-                .starts_with('|')
-        {
-            for (at, _) in words[span.clone()].match_indices('|') {
-                let pos = span.start + at;
-                if !words[..pos].ends_with('\\') {
-                    out.push_str(&words[start..pos]);
-                    out.push('\\');
-                    start = pos;
-                }
-            }
-        }
-    }
-    if start == 0 {
-        return words.into();
-    }
-    out.push_str(&words[start..]);
-    out.into()
-}
-
 /// Both checked speech and the fallback draft follow the same path.
 /// The parser supplies structure only. HTML and image loads have no authority.
 fn parts(words: &str, sources: &[Source], request: &str) -> Vec<Part> {
     let mut w = Writing::default();
     let mut list = 0usize;
-    let words = protect_cells(words);
-    for event in writing(&words, sources) {
+    for event in writing(words, sources) {
         match event {
             Mark::Text(t) => w.text.push_str(&t),
             Mark::Start(Tag::List(_)) => {
@@ -308,12 +266,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             if self.answer().blocks().len() >= 64 {
                 break;
             }
-            if self.answer().blocks().iter().any(|b| {
-                b.part == part
-                    || matches!((&b.part, &part),
-                    (Part::MessageDraft { body, .. }, Part::Text { title, text, sources, .. })
-                        if title.is_empty() && sources.is_empty() && text.trim() == body.trim())
-            }) {
+            if self.answer().blocks().iter().any(|b| b.part == part) {
                 continue;
             }
             let id = (100..=u16::MAX)

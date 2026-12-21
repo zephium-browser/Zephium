@@ -91,7 +91,7 @@ impl SearchLayer {
         all.extend(out);
         all.extend(front);
         // Cards kept from the map stay tied to what they came from.
-        for (key, (_, card)) in &self.pulled {
+        for (key, card) in &self.pulled {
             let Some(from) = self.slot_of(*key) else {
                 continue;
             };

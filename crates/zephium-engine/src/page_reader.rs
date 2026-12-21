@@ -118,34 +118,16 @@ pub enum PageKind {
     Form,
 }
 
-/// Facts from the category recipe. A video page may only have metadata,
-/// and an article can have an embedded player.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct PageHints {
-    pub(crate) kind: Option<PageKind>,
-    pub(crate) video: bool,
-    pub(crate) unused_escape: bool,
-}
-
 impl PageKind {
-    pub(crate) fn parse(text: &str) -> Option<PageHints> {
-        let unused_escape = text.starts_with('E');
-        let text = text.strip_prefix('E').unwrap_or(text);
-        let video = text.starts_with('V');
-        let kind = match text.strip_prefix('V').unwrap_or(text) {
-            "product" => Some(Self::Product),
-            "article" => Some(Self::Article),
-            "video" => Some(Self::Video),
-            "repository" | "repo" => Some(Self::Repository),
-            "mail" => Some(Self::Mail),
-            "form" => Some(Self::Form),
-            "N" => None,
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "product" => Self::Product,
+            "article" => Self::Article,
+            "video" => Self::Video,
+            "repository" => Self::Repository,
+            "mail" => Self::Mail,
+            "form" => Self::Form,
             _ => return None,
-        };
-        Some(PageHints {
-            kind,
-            video,
-            unused_escape,
         })
     }
 }

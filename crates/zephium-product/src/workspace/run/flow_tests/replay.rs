@@ -1,54 +1,71 @@
-//! The local model can work with live pages or replayed evidence.
+//! Offline page replay. The model alone uses the local service.
 use super::*;
-use std::sync::{
-    atomic::{AtomicUsize, Ordering},
-    Mutex,
-};
 use zephium_agentic::lead::{
     self, LeadClient, LeadCredential, LeadSecret, LeadStaticCredential, LeadTarget,
 };
-use zephium_core::{profiles::ProfileKind, session::PersistedProfile, work::model::*};
 
 const LOCAL: &str = "http://127.0.0.1:8787";
-pub(super) const QUESTIONS: &str = include_str!("flow_tests/questions.tsv");
-pub(super) const DAILY: &str = include_str!("flow_tests/daily.tsv");
+const QUESTIONS: &str = include_str!("questions.tsv");
 const NOTE: &str = "Native Rust canvas for macOS and Windows";
+struct Pages(ProductService, Vec<Source>);
 
-pub(super) async fn opened() -> (tempfile::TempDir, ProductService, Scope) {
-    let directory = tempfile::tempdir().unwrap();
-    let product = ProductService::open(
-        directory.path().into(),
-        PersistedProfile {
-            id: 1.into(),
-            kind: ProfileKind::Named,
-            name: "Offline".into(),
-        },
-        None,
-    )
-    .await
-    .unwrap();
-    let mut scope = Scope {
-        profile: 1.into(),
-        space: 2.into(),
-        workspace: None,
-    };
-    let space = Intent::SaveSpace(Space {
-        id: scope.space,
-        name: "Studio".into(),
-        order: 0,
-        look: Default::default(),
-        context: String::new(),
-    });
-    let op = product.submit(scope, 0, space).await.unwrap();
-    let op = product
-        .submit(scope, op.revision, Intent::Today)
-        .await
-        .unwrap();
-    scope.workspace = op.workspace;
-    (directory, product, scope)
+impl Checkpoints for Pages {
+    async fn load(&self, key: Key) -> Result<Vec<u8>> {
+        self.0.load(key).await
+    }
+    async fn replace(&self, key: Key, previous: u64, bytes: Vec<u8>) -> Result<()> {
+        self.0.replace(key, previous, bytes).await
+    }
 }
 
-pub(super) async fn live() -> LeadModel {
+impl Host for Pages {
+    async fn read(&self, key: Key, mode: ReadMode, selection: Selection) -> Result<Reading> {
+        let text = if mode == ReadMode::Workspace {
+            NOTE.to_owned()
+        } else {
+            let item = card(&self.0, key.scope(), selection.card).await?;
+            require(matches!(item.kind, CardKind::Search(_)) && !self.1.is_empty())?;
+            self.1
+                .iter()
+                .filter_map(|s| s.page.as_ref())
+                .map(|(url, title)| format!("{title} {url} | {title}\n"))
+                .collect()
+        };
+        Ok(Reading {
+            text,
+            detail: None,
+            actions: vec![],
+        })
+    }
+    async fn read_result(&self, _: Key, _: Option<CardId>, url: String) -> Result<Found> {
+        let s = self
+            .1
+            .iter()
+            .find(|s| s.page.as_ref().is_some_and(|p| p.0 == url))
+            .ok_or(Error::Missing)?;
+        Ok(Found {
+            title: s.page.as_ref().unwrap().1.clone(),
+            dated: s.dated.clone(),
+            picture: s.picture.clone(),
+            passages: s
+                .text
+                .lines()
+                .map(|line| Passage {
+                    heading: false,
+                    text: line.into(),
+                })
+                .collect(),
+        })
+    }
+    async fn perform(&self, _: Key, _: Job, _: watch::Receiver<bool>) -> Result<String> {
+        Err(Error::Invalid)
+    }
+    fn reads_results(&self) -> bool {
+        true
+    }
+}
+
+async fn live() -> LeadModel {
     let secret = LeadSecret::new(ResourceId::generate().to_string()).unwrap();
     let credential: Arc<dyn LeadCredential> = Arc::new(LeadStaticCredential::new(secret));
     let secret = credential.secret().await.unwrap();
@@ -71,9 +88,6 @@ pub(super) async fn live() -> LeadModel {
             page: None,
         }
     };
-    if std::env::var_os("AGENT_PAGE_WRITER").is_some() {
-        return resolve(WorkModelRole::Page, defaults.page);
-    }
     let mut lead = resolve(WorkModelRole::Lead, defaults.lead);
     if std::env::var_os("AGENT_PAGE").is_some() {
         lead.page = Some(Arc::new(resolve(WorkModelRole::Page, defaults.page)));
@@ -86,7 +100,6 @@ struct Meter {
     cost: AtomicUsize,
     page_cost: AtomicUsize,
     calls: Mutex<Vec<Value>>,
-    tape: Option<Mutex<Vec<Value>>>,
     visible: std::sync::OnceLock<u128>,
     tokens: Mutex<(u64, u64, u64)>,
     stops: Mutex<Vec<String>>,
@@ -109,21 +122,12 @@ impl WorkModelClient for Meter {
             let chosen = page.map_or(&self.lead, |p| p.as_ref());
             let started = self.began.get().unwrap().elapsed().as_millis();
             let review = request.tools.iter().any(|t| t.name == "check_answer");
-            let partial = Mutex::new(String::new());
             let result = chosen
                 .client
                 .call(request, &|e| {
                     if !review && matches!(&e,WorkModelEvent::Text(t) if !t.trim().is_empty()) {
                         self.first
                             .get_or_init(|| self.began.get().unwrap().elapsed().as_millis());
-                    }
-                    if self.tape.is_some()
-                        && let WorkModelEvent::Text(t) = &e
-                    {
-                        let mut text = partial.lock().unwrap();
-                        if text.len() + t.len() <= 32768 {
-                            text.push_str(t);
-                        }
                     }
                     events(e)
                 })
@@ -132,25 +136,8 @@ impl WorkModelClient for Meter {
                 Ok(reply) => format!("{:?}", reply.stop),
                 Err(error) => format!("{error:?}"),
             };
-            self.stops.lock().unwrap().push(stop.clone());
-            if result.is_err()
-                && let Some(tape) = &self.tape
-            {
-                tape.lock()
-                    .unwrap()
-                    .push(json!({"stop":stop,"partial":partial.into_inner().unwrap()}));
-            }
+            self.stops.lock().unwrap().push(stop);
             let reply = result?;
-            if let Some(tape) = &self.tape {
-                let parts: Vec<_> = reply
-                    .assistant
-                    .iter()
-                    .filter(|p| matches!(p, WorkModelPart::Text(_) | WorkModelPart::ToolCall(_)))
-                    .collect();
-                tape.lock()
-                    .unwrap()
-                    .push(json!({"stop":stop,"parts":parts}));
-            }
             let micros = call::usage(&chosen.entry, reply.usage).cost_micro_usd as usize;
             if page.is_some() {
                 self.page_cost.fetch_add(micros, Ordering::Relaxed);
@@ -167,7 +154,7 @@ impl WorkModelClient for Meter {
                     }
                 })
                 .collect::<Vec<_>>();
-            self.calls.lock().unwrap().push(json!({"model":chosen.entry.model.model,"start":started,"end":self.began.get().unwrap().elapsed().as_millis(),"page":page.is_some(),"tools":tools,"micros":micros}));
+            self.calls.lock().unwrap().push(json!({"start":started,"end":self.began.get().unwrap().elapsed().as_millis(),"page":page.is_some(),"tools":tools,"micros":micros}));
             let mut used = self.tokens.lock().unwrap();
             used.0 += reply.usage.input_tokens;
             used.1 += reply.usage.output_tokens;
@@ -177,65 +164,33 @@ impl WorkModelClient for Meter {
     }
 }
 
-pub(super) fn question(daily: bool, index: usize) -> [&'static str; 4] {
-    let line = (if daily { DAILY } else { QUESTIONS })
-        .lines()
-        .nth(index)
-        .unwrap();
-    let mut fields = line.split('\t');
-    std::array::from_fn(|_| fields.next().unwrap())
-}
-
-pub(super) async fn once<H: Host + Checkpoints + 'static>(
-    lead: &LeadModel,
-    daily: bool,
-    index: usize,
-    plain: bool,
-    fixtures: Option<&[Source]>,
-    host: impl FnOnce(ProductService) -> H,
-) -> Value {
-    let [group, _, words, _] = question(daily, index);
-    let live_web = fixtures.is_none();
-    let previous;
-    let prior = if live_web && group == "follow" {
-        let path = std::path::PathBuf::from(std::env::var("AGENT_OUT").unwrap())
-            .join(format!("{index:02}.json"));
-        assert!(path.metadata().unwrap().len() < 2_000_000);
-        let result: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        assert_eq!(result["done"], true);
-        assert_eq!(result["live_web"], true);
-        previous = result["blocks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|b| b["said"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(!previous.is_empty());
-        previous.as_str()
-    } else if daily {
-        if group == "follow" {
-            "4 pm PST on January 12 2027 in San Francisco is 01:00 on January 13 in Warsaw."
-        } else {
-            ""
-        }
+async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Path) -> Value {
+    let line = QUESTIONS.lines().nth(index).unwrap();
+    let [group, name, words, _] = line.split('\t').collect::<Vec<_>>()[..] else {
+        panic!()
+    };
+    let mut sources: Vec<Source> = if name == "-" {
+        vec![]
     } else {
-        match index {
-            51 => "9:30 am in San Francisco on January 12 2027 is 18:30 in Warsaw that day.",
-            55 => "Pamięć: bezczynność 214 MB, przesuwanie kart 306 MB, po chwili 228 MB.",
-            58 => "89 € pro Monat für 12 Plätze ergeben 1.068 € im Jahr.",
-            48 => "For a $72 bill plus 20% tip, each of three people pays $28.80.",
-            28 => "4pm PST in San Francisco is 01:00 the following day in Poland.",
-            29 => "Léa, on peut décaler notre déjeuner de midi à 13 h ?",
-            _ => "",
-        }
+        let path = pages.join(format!("{name}.json"));
+        assert!(path.metadata().unwrap().len() <= 512 * 1024);
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    };
+    sources.retain(|s| s.page.is_some() && !matches!(s.kind, CardKind::Image(_)));
+    let prior = match index {
+        51 => "9:30 am in San Francisco on January 12 2027 is 18:30 in Warsaw that day.",
+        55 => "Pamięć: bezczynność 214 MB, przesuwanie kart 306 MB, po chwili 228 MB.",
+        58 => "89 € pro Monat für 12 Plätze ergeben 1.068 € im Jahr.",
+        48 => "For a $72 bill plus 20% tip, each of three people pays $28.80.",
+        28 => "4pm PST in San Francisco is 01:00 the following day in Poland.",
+        29 => "Léa, on peut décaler notre déjeuner de midi à 13 h ?",
+        _ => "",
     };
     let meter = Arc::new(Meter {
         lead: lead.clone(),
         cost: Default::default(),
         page_cost: Default::default(),
         calls: Default::default(),
-        tape: (daily && !live_web).then(Default::default),
         visible: Default::default(),
         tokens: Mutex::default(),
         stops: Mutex::default(),
@@ -278,34 +233,12 @@ pub(super) async fn once<H: Host + Checkpoints + 'static>(
             .await
             .unwrap();
         selected.push(Selection {
-            card: super::opened(&op).unwrap(),
+            card: super::super::opened(&op).unwrap(),
             changed: op.revision,
             quote: None,
         });
     }
-    if !live_web && group == "account" {
-        let rev = product.snapshot(scope).await.unwrap().revision;
-        let op = product
-            .submit(
-                scope,
-                rev,
-                Intent::Open {
-                    origin: Origin::Field,
-                    content: Open::Page {
-                        title: "Your dashboard".into(),
-                        url: "https://github.com/dashboard".into(),
-                    },
-                },
-            )
-            .await
-            .unwrap();
-        selected.push(Selection {
-            card: super::opened(&op).unwrap(),
-            changed: op.revision,
-            quote: None,
-        });
-    }
-    let service = RunService::new(product.clone(), Arc::new(host(product)));
+    let service = RunService::new(product.clone(), Arc::new(Pages(product, sources)));
     let request = Request {
         words: words.into(),
         selected,
@@ -347,7 +280,7 @@ pub(super) async fn once<H: Host + Checkpoints + 'static>(
                 boundary.evidence(format!("Previous answer: {prior}")),
             ));
         }
-        for (i, s) in fixtures.unwrap_or_default().iter().enumerate() {
+        for (i, s) in run.host.1.iter().enumerate() {
             parts.push(WorkModelPart::Text(boundary.evidence(format!(
                 "Page {}: {}\n{}",
                 i + 1,
@@ -439,8 +372,6 @@ pub(super) async fn once<H: Host + Checkpoints + 'static>(
         })
         .collect();
     let result = json!({
-        "model":lead.entry.model.model,"live_web":live_web,
-        "tape":meter.tape.as_ref().map(|t|std::mem::take(&mut *t.lock().unwrap())),
         "calls":*meter.calls.lock().unwrap(),"page_micros":meter.page_cost.load(Ordering::Relaxed),"visible_ms":meter.visible.get(),
         "sites":run.state.sources.iter().map(|s|s.page.as_ref().map(|(url,title)|json!({"title":title,"site":url::Url::parse(url).ok().and_then(|u|u.host_str().map(str::to_string)),"picture":s.pictured()}))).collect::<Vec<_>>(),
         "plain":text,"searches":run.state.searches(),"pages":run.pages(),"micros":meter.cost.load(Ordering::Relaxed),
@@ -459,8 +390,15 @@ pub(super) async fn once<H: Host + Checkpoints + 'static>(
     result
 }
 
-pub(super) fn selected() -> Vec<usize> {
-    std::env::var("AGENT_CASES")
+#[test]
+#[ignore = "asks the live model of a local service"]
+fn answers_from_pages_that_were_read() {
+    let folder = |name: &str| std::path::PathBuf::from(std::env::var(name).unwrap());
+    let (pages, out) = (folder("AGENT_PAGES"), folder("AGENT_OUT"));
+    let plain = std::env::var("AGENT_PLAIN").is_ok();
+    std::fs::create_dir_all(&out).unwrap();
+    let holdout = std::env::var_os("AGENT_HOLDOUT").is_some();
+    let selected: Vec<usize> = std::env::var("AGENT_CASES")
         .ok()
         .into_iter()
         .flat_map(|v| {
@@ -468,30 +406,39 @@ pub(super) fn selected() -> Vec<usize> {
                 .map(|s| s.parse::<usize>().unwrap())
                 .collect::<Vec<_>>()
         })
-        .collect()
-}
-
-#[cfg(feature = "test-support")]
-pub async fn check_live_answers<H: Host + Checkpoints + 'static>(
-    host: impl Fn(ProductService, &'static str) -> H,
-) {
-    assert!(std::env::var_os("AGENT_WEB").is_some() && std::env::var_os("AGENT_DAILY").is_some());
-    assert!(
-        std::env::var_os("AGENT_REPLAY").is_none() && std::env::var_os("AGENT_PLAIN").is_none()
-    );
-    let out = std::path::PathBuf::from(std::env::var("AGENT_OUT").unwrap());
-    std::fs::create_dir_all(&out).unwrap();
-    let selected = selected();
-    let lead = live().await;
-    for index in 0..DAILY.lines().count() {
-        let file = out.join(format!("{:02}.json", index + 1));
-        if file.exists() || !selected.is_empty() && !selected.contains(&(index + 1)) {
-            continue;
+        .collect();
+    let next = AtomicUsize::new(if holdout { 50 } else { 0 });
+    let end = if holdout {
+        QUESTIONS.lines().count()
+    } else {
+        50
+    };
+    std::thread::scope(|s| {
+        for _ in 0..3 {
+            s.spawn(|| {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                runtime.block_on(async {
+                    let lead = live().await;
+                    loop {
+                        let index = next.fetch_add(1, Ordering::SeqCst);
+                        if index >= end {
+                            break;
+                        }
+                        if !selected.is_empty() && !selected.contains(&(index + 1)) {
+                            continue;
+                        }
+                        let file = out.join(format!("{:02}.json", index + 1));
+                        if file.exists() {
+                            continue;
+                        }
+                        let told = once(&lead, index, plain, &pages).await;
+                        std::fs::write(file, serde_json::to_vec_pretty(&told).unwrap()).unwrap();
+                    }
+                });
+            });
         }
-        let told = once(&lead, true, index, false, None, |product| {
-            host(product, LOCAL)
-        })
-        .await;
-        std::fs::write(file, serde_json::to_vec_pretty(&told).unwrap()).unwrap();
-    }
+    });
 }
