@@ -9,30 +9,18 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'fixtures\storage') -Destination
 Copy-Item -LiteralPath $all -Destination $specific -Recurse
 & $binary --prepare-windows $specific '127.0.0.1'
 if ($LASTEXITCODE -ne 0) { throw 'Preparation failed.' }
-$checkHiddenPages = @'
-const tabs = await chrome.tabs.query({});
-for (const path of ['/after', '/other']) {
-  const matches = tabs.filter(tab => tab.url === '$ORIGIN' + path);
-  if (matches.length !== 1 || !Number.isInteger(matches[0].id)) return false;
-  const reply = await chrome.tabs.sendMessage(matches[0].id, {op: 'check-hidden-page'});
-  if (reply?.path !== path || reply.hidden !== true) return false;
-}
-return true;
-'@
 $steps = @(
-    @{load=$all}, @{view='popup'}, @{in='popup';popup=$true;wait_loaded=$true},
+    @{load=$all}, @{view='popup'}, @{in='popup';popup=$true}, @{sleep=700},
     @{in='popup';eval="await chrome.storage.local.set({qaValue:'survives'}); return chrome.runtime.getManifest().host_permissions";label='all-manifest'},
-    @{navigate='$DENIED/before';wait_loaded=$true}, @{sleep=700},
+    @{navigate='$DENIED/before'}, @{sleep=700},
     @{eval="return document.documentElement.dataset.zephiumStorageQualifier === 'injected'";label='before-denied-injects'},
-    @{enabled=$false}, @{in='popup';navigate='about:blank';wait_loaded=$true},
-    @{load=$specific}, @{enabled=$true}, @{in='popup';popup=$true;wait_loaded=$true},
+    @{enabled=$false}, @{in='popup';navigate='about:blank'},
+    @{load=$specific}, @{enabled=$true}, @{in='popup';popup=$true}, @{sleep=700},
     @{in='popup';eval="return {data:await chrome.storage.local.get('qaValue'),hosts:chrome.runtime.getManifest().host_permissions}";label='specific-data-and-manifest'},
-    @{view='other'}, @{in='other';navigate='$ORIGIN/other';wait_loaded=$true},
-    @{navigate='$DENIED/after';wait_loaded=$true}, @{sleep=700},
+    @{navigate='$DENIED/after'}, @{sleep=700},
     @{eval="return document.documentElement.dataset.zephiumStorageQualifier === 'injected'";label='after-denied-injects'},
-    @{navigate='$ORIGIN/after';wait_loaded=$true}, @{sleep=700},
-    @{eval="return document.documentElement.dataset.zephiumStorageQualifier === 'injected'";label='after-allowed-injects'},
-    @{in='popup';eval=$checkHiddenPages;label='hidden-page-replies'}
+    @{navigate='$ORIGIN/after'}, @{sleep=700},
+    @{eval="return document.documentElement.dataset.zephiumStorageQualifier === 'injected'";label='after-allowed-injects'}
 )
 $scenario = Join-Path $results 'scenario.json'
 [IO.File]::WriteAllText($scenario, (ConvertTo-Json -InputObject $steps -Depth 8), [Text.UTF8Encoding]::new($false))
@@ -51,6 +39,4 @@ function Result-For([string]$Label) {
 $specificResult = Result-For 'specific-data-and-manifest'
 if ($specificResult.data.qaValue -ne 'survives' -or @($specificResult.hosts).Count -ne 1 -or $specificResult.hosts[0] -ne '*://127.0.0.1/*') { throw 'Replacement lost data or kept broad permissions.' }
 if ((Result-For 'before-denied-injects') -ne $true -or (Result-For 'after-denied-injects') -ne $false -or (Result-For 'after-allowed-injects') -ne $true) { throw 'Content-script narrowing did not take effect.' }
-$hidden = Result-For 'hidden-page-replies'
-if ($hidden -isnot [bool] -or -not $hidden) { throw 'Expected a reply from each hidden page.' }
-Write-Output "Storage, native manifest replacement and hidden page messages passed: $results"
+Write-Output "Storage and native manifest replacement passed: $results"

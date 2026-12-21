@@ -54,3 +54,125 @@ pub(super) fn captions(window: &Window, cx: &gpui::App) -> AnyElement {
         .child(button("close", Sign::Close, WindowControlArea::Close))
         .into_any_element()
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use gpui::{
+        point, AnyWindowHandle, AppContext as _, Context,
+        MouseButton::{Left, Right},
+        MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
+        PlatformInput::{MouseDown, MouseExited, MouseMove, MouseUp},
+        Render, TestAppContext,
+    };
+
+    struct CaptionBar;
+
+    impl Render for CaptionBar {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(captions(window, cx))
+        }
+    }
+
+    #[gpui::test]
+    fn caption_buttons_use_the_query_point_without_moving_the_pointer(cx: &mut TestAppContext) {
+        let handle = AnyWindowHandle::from(cx.add_window(|_, _| CaptionBar));
+        let width = cx
+            .update_window(handle, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window.viewport_size().width
+            })
+            .unwrap();
+        let at = |n: f32| point(width - size::caption_button() * n, size::field_bar() / 2.);
+        let close = at(0.5);
+        let outside = at(3.5);
+        cx.update_window(handle, |_, window, cx| {
+            window.simulate_mouse_move(outside, cx)
+        })
+        .unwrap();
+        let query = |position| cx.simulate_window_control_hit_test(handle, position);
+        assert_eq!(query(Some(close)), Some(WindowControlArea::Close));
+        assert_eq!(query(Some(at(1.5))), Some(WindowControlArea::Max));
+        assert_eq!(query(Some(at(2.5))), Some(WindowControlArea::Min));
+        assert_eq!(query(None), None);
+        cx.update_window(handle, |_, window, cx| {
+            window.simulate_mouse_move(close, cx)
+        })
+        .unwrap();
+        assert_eq!(
+            cx.simulate_window_control_hit_test(handle, Some(outside)),
+            None
+        );
+        assert_eq!(
+            cx.simulate_window_control_hit_test(handle, None),
+            Some(WindowControlArea::Close)
+        );
+    }
+
+    #[gpui::test]
+    fn caption_buttons_paint_only_a_held_left_press_inside(cx: &mut TestAppContext) {
+        let handle = AnyWindowHandle::from(cx.add_window(|_, _| CaptionBar));
+        cx.update_window(handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let width = window.viewport_size().width;
+            let position = point(width - size::caption_button() / 2., size::field_bar() / 2.);
+            let outside = point(width - size::caption_button() * 3.5, position.y);
+            let down = |button| {
+                MouseDown(MouseDownEvent {
+                    button,
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                })
+            };
+            let up = |button| {
+                MouseUp(MouseUpEvent {
+                    button,
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                })
+            };
+            let exit = |pressed_button| {
+                MouseExited(MouseExitEvent {
+                    position,
+                    pressed_button,
+                    ..Default::default()
+                })
+            };
+            let moved = |position, pressed_button| {
+                MouseMove(MouseMoveEvent {
+                    position,
+                    pressed_button,
+                    ..Default::default()
+                })
+            };
+            let mut check = |event, expected| {
+                window.dispatch_event(event, cx);
+                window.draw(cx).clear(cx);
+                let quads = window.painted_quads();
+                for color in [CLOSE_HOVER, CLOSE_PRESSED] {
+                    assert_eq!(
+                        quads.iter().any(|q| q.background == color.into()),
+                        expected == Some(color)
+                    );
+                }
+            };
+            let hover = Some(CLOSE_HOVER);
+            let pressed = Some(CLOSE_PRESSED);
+            check(moved(position, None), hover);
+            check(down(Right), hover);
+            check(up(Right), hover);
+            check(down(Left), pressed);
+            check(up(Right), pressed);
+            check(moved(outside, Some(Left)), None);
+            check(exit(Some(Left)), None);
+            check(moved(position, Some(Left)), pressed);
+            check(exit(None), None);
+            check(moved(position, None), hover);
+            check(down(Left), pressed);
+            check(up(Left), hover);
+        })
+        .unwrap();
+    }
+}

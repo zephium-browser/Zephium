@@ -137,11 +137,9 @@ impl WindowsWindowInner {
             WM_NCMBUTTONDOWN => {
                 self.handle_nc_mouse_down_msg(handle, MouseButton::Middle, wparam, lparam)
             }
-            WM_CANCELMODE | WM_CAPTURECHANGED
-                if self.hide_title_bar
-                    && (msg == WM_CANCELMODE || lparam.0 != handle.0 as isize) =>
-            {
-                self.cancel_caption_press();
+            WM_CANCELMODE | WM_CAPTURECHANGED if self.hide_title_bar => {
+                let capture = (msg == WM_CAPTURECHANGED).then_some(HWND(lparam.0 as _));
+                self.cancel_caption_press(handle, capture);
                 None
             }
             WM_NCLBUTTONUP | WM_LBUTTONUP
@@ -1060,17 +1058,12 @@ impl WindowsWindowInner {
             .callbacks
             .hit_test_window_control
             .set(Some(callback));
-        match area? {
-            WindowControlArea::Drag if self.is_movable => Some(HTCAPTION as _),
-            WindowControlArea::Drag => None,
-            WindowControlArea::Close => Some(HTCLOSE as _),
-            WindowControlArea::Max if self.is_resizable => Some(HTMAXBUTTON as _),
-            WindowControlArea::Max if self.is_movable => Some(HTCAPTION as _),
-            WindowControlArea::Max => Some(HTNOWHERE as _),
-            WindowControlArea::Min if self.is_minimizable => Some(HTMINBUTTON as _),
-            WindowControlArea::Min if self.is_movable => Some(HTCAPTION as _),
-            WindowControlArea::Min => Some(HTNOWHERE as _),
-        }
+        crate::fast::caption_buttons::hit_test(
+            area?,
+            self.is_movable,
+            self.is_resizable,
+            self.is_minimizable,
+        )
     }
 
     fn handle_hit_test_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
@@ -1248,15 +1241,13 @@ impl WindowsWindowInner {
         self.state.nc_button_pressed.set(Some(hit));
         if self.hide_title_bar {
             unsafe { SetCapture(handle) };
-            if unsafe { GetCapture() } != handle {
-                self.cancel_caption_press();
-            }
+            self.cancel_caption_press(handle, Some(unsafe { GetCapture() }));
         }
         Some(0)
     }
 
-    fn cancel_caption_press(&self) {
-        if self.state.nc_button_pressed.take().is_some()
+    fn cancel_caption_press(&self, handle: HWND, capture: Option<HWND>) {
+        if crate::fast::caption_buttons::cancel(&self.state.nc_button_pressed, handle, capture)
             && let Some(mut func) = self.state.callbacks.input.take()
         {
             func(PlatformInput::MouseExited(MouseExitEvent {

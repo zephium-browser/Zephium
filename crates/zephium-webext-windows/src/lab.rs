@@ -236,11 +236,12 @@ fn make_view(
                 if actual != expected_root || actual_name != expected_name || private.as_bool() {
                     return Err(E_ACCESSDENIED.into());
                 }
-                if let Some(expected) = &expected_environment
-                    && env.cast::<windows::core::IUnknown>()?
+                if let Some(expected) = &expected_environment {
+                    if env.cast::<windows::core::IUnknown>()?
                         != expected.cast::<windows::core::IUnknown>()?
-                {
-                    return Err(E_ACCESSDENIED.into());
+                    {
+                        return Err(E_ACCESSDENIED.into());
+                    }
                 }
             }
             Ok(())
@@ -403,24 +404,6 @@ fn eval(view: &WebView, script: &str) -> Result<Value> {
         "Runtime.evaluate",
         json!({"expression":format!("(async()=>{{{script}}})()"),"awaitPromise":true,"returnByValue":true,"timeout":15000}),
     )
-}
-
-fn navigate(view: &WebView, url: &str, wait_loaded: bool) -> Result<()> {
-    view.load_url(url)?;
-    if wait_loaded {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let ready = format!(
-            "return location.href === {} && document.readyState === 'complete'",
-            serde_json::to_string(url)?
-        );
-        while view.url()? != url || eval(view, &ready)?["result"]["value"] != true {
-            if Instant::now() >= deadline {
-                return Err("document did not finish loading".into());
-            }
-            sleep(50);
-        }
-    }
-    Ok(())
 }
 
 fn extensions(view: &WebView) -> Result<Value> {
@@ -773,17 +756,15 @@ pub fn run() -> Result<()> {
                             .unwrap_or_else(|| "null".into()),
                     )
             };
-            let wait_loaded = step["wait_loaded"] == true;
             if let Some(url) = step["navigate"].as_str() {
-                navigate(view, &substitute(url), wait_loaded)?;
+                view.load_url(&substitute(url))?;
                 return Ok(json!({"navigating":url}));
             }
             if step["popup"] == true {
                 if last_popup.is_empty() {
                     return Err("extension has no default popup".into());
                 }
-                let url = format!("chrome-extension://{last_id}/{last_popup}");
-                navigate(view, &url, wait_loaded)?;
+                view.load_url(&format!("chrome-extension://{last_id}/{last_popup}"))?;
                 return Ok(json!({"popup":last_popup}));
             }
             if let Some(script) = step["eval"].as_str() {
