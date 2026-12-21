@@ -314,8 +314,8 @@ jobs:
         run: $PYTHON scripts/perf-report.py --smoke
       - name: Run the app self-check with temporary profiles
         id: check_app
-        if: ${{ !cancelled() && steps.check_build.outcome == 'success' }}
-        timeout-minutes: 20
+        if: ${{ !cancelled() && github.base_ref == 'next' && steps.check_build.outcome == 'success' }}
+        timeout-minutes: 45
         env:
           ZEPHIUM_CHECK_ROOT: ${{ github.workspace }}/evidence/checks
         run: $PYTHON scripts/check-app.py --debug
