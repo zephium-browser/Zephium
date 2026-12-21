@@ -207,6 +207,7 @@ fn exact_sites_prefer_personal_homes_but_never_a_lookalike_or_page_title() {
             matches!(&rows[0].action, Action::Address(url) if url.as_str() == home),
             "{input}"
         );
+        assert_ne!(rows[0].kind, Some("Site search"), "{input}");
     }
     for input in ["gіthub", "yoսtube", "amazоn", "уt dogs", "githu"] {
         assert!(

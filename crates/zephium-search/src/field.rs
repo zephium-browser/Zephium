@@ -343,7 +343,9 @@ impl Field {
             };
             out.push(Suggestion {
                 title,
-                kind: matching.and_then(|r| r.kind),
+                kind: matching
+                    .filter(|r| r.shortcut_query.is_none())
+                    .and_then(|r| r.kind),
                 action,
                 shortcut_query: None,
             });
