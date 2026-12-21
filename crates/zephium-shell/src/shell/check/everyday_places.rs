@@ -249,6 +249,6 @@ impl<H: Capture> Check<'_, H> {
             self.picture(name, None).await?;
         }
         self.update(|s, _, cx| s.show_panel(None, cx))?;
-        Ok(())
+        self.frame().await
     }
 }

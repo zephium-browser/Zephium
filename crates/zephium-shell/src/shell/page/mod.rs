@@ -16,7 +16,7 @@ use gpui::{Anchor, AnyElement, ClipboardItem, Context, IntoElement, ParentElemen
 use zephium_core::zoom;
 pub(super) use zephium_host::page_tools::{PageAsk, PageState as Tools};
 use zephium_ui::movement::between;
-use zephium_ui::parts::{Body, Button, ButtonSize, Menu, MenuItem, Opens, Typed as _};
+use zephium_ui::parts::{Body, Button, ButtonSize, Menu, MenuItem, Typed as _};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{motion, size, space, text, ActiveLook as _};
 
@@ -30,8 +30,6 @@ const LATE: f32 = 9.;
 
 #[derive(Default)]
 pub(super) struct Front {
-    #[cfg(all(debug_assertions, feature = "check-app"))]
-    pub check_menu: usize,
     pub(super) card: Option<CardId>,
     follows: Option<Task<()>>,
     exit: Option<Task<()>>,
@@ -501,7 +499,7 @@ impl Shell {
             .titled("Developer", under);
         let owner = cx.weak_entity();
         let was = self.front.menu_open;
-        let more = Opens::new(
+        self.opens(
             "page-more-opens",
             move |open, key| {
                 let button = Button::icon("page-more", Sign::More, "Page actions")
@@ -522,10 +520,8 @@ impl Shell {
             },
             Body::Menu(menu),
         )
-        .anchor(Anchor::TopRight);
-        #[cfg(all(debug_assertions, feature = "check-app"))]
-        let more = more.asked(self.front.check_menu);
-        more.into_any_element()
+        .anchor(Anchor::TopRight)
+        .into_any_element()
     }
 
     /// Other pages here that could stand beside this one, last used first.

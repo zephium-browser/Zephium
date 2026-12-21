@@ -200,6 +200,8 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new(key!("z"), Undo, at),
         KeyBinding::new(key!("shift-z"), Redo, at),
         KeyBinding::new("escape", Escape, at),
+        // The focused flyout handles Escape before the page or panel beneath it.
+        KeyBinding::new("escape", gpui::NoAction, Some("Flyout")),
         KeyBinding::new("tab", NextSlot, Some("Calendar")),
         KeyBinding::new("shift-tab", PreviousSlot, Some("Calendar")),
     ]);
@@ -422,6 +424,8 @@ pub struct Shell {
     sidebar: Spring,
     dock: Spring,
     menu: Option<menu::Pointed>,
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    menu_target: Option<(gpui::ElementId, check::Target)>,
     /// The window is too narrow for the sidebar beside the canvas.
     narrow: bool,
     /// The sidebar stepped aside for a narrow window, not by the person.
@@ -742,6 +746,8 @@ impl Shell {
             sidebar: Spring::new(if hidden { 0. } else { 1. }),
             dock: Spring::new(if empty { 0. } else { 1. }),
             menu: None,
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            menu_target: None,
             narrow: false,
             window_layer,
             page_overlays: Vec::new(),

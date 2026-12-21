@@ -40,7 +40,27 @@ use super::menu::Subject;
 use super::places::Panel;
 use super::{Chrome, Place, Shell};
 use crate::model::{self as m, CardId, CardKind, ResourceId, WorkspaceId};
+use crate::pages::runs;
 use zephium_host::contract::WorkspaceRow;
+
+pub(super) fn agent_state(row: &runs::RunView) -> RunState {
+    use zephium_core::product::TaskState;
+    if row.error.is_some() {
+        RunState::Failed
+    } else if row.live
+        && (row.state == TaskState::NeedsYou
+            || row.permission.is_some()
+            || row.needs_page.is_some())
+    {
+        RunState::Waiting
+    } else if row.live {
+        RunState::Working(Turning::Going)
+    } else if row.state == TaskState::Done {
+        RunState::Done
+    } else {
+        RunState::Stopped
+    }
+}
 
 pub(super) use names::{chosen, NO_TITLE};
 use peek::quick_look;
@@ -274,19 +294,21 @@ impl Shell {
                 row.moves = true;
                 if let CardKind::AgentSession(run) = card.kind {
                     row.kind = "agent";
-                    let state = self
-                        .running
-                        .as_ref()
-                        .filter(|_| self.connected.agent.key.is_some_and(|k| k.run == run))
-                        .map_or(RunState::Done, |r| run_state(&r.view.now));
-                    row.lead = Lead::Run(state);
+                    if let Some(view) = self.store.state.runs.entries.get(&run)
+                        && view.key.scope() == canvas.scope
+                    {
+                        row.lead = Lead::Run(agent_state(view));
+                    }
                 }
                 Some(row)
             })
             .collect()
     }
 
-    fn tab_tree(&self, rows: &mut Vec<SidebarRow>) {
+    fn tab_tree(&self, rows: &mut Vec<SidebarRow>, cx: &gpui::App) {
+        if rows.is_empty() {
+            return;
+        }
         let first = self.place.card().map(card_key);
         let second = self
             .front
@@ -305,55 +327,57 @@ impl Shell {
                 row.inside.push(mate);
             }
         }
+        // A search or a reviewed run needn't itself be a kept tab. Give
+        // its visible children the very same heading as the canvas shelf.
+        let spine = &self.search.read(cx).spine;
+        let pool: HashMap<_, _> = rows.iter().enumerate().map(|(i, r)| (r.key, i)).collect();
         let mut parents = HashMap::new();
-        for card in self.store.state.canvas.cards.iter() {
-            if let m::Origin::Card(parent) = card.origin
-                && parent != card.id
-            {
-                let key = card_key(parent);
-                parents.insert(
-                    card_key(card.id),
-                    if Some(key) == second {
-                        first.unwrap_or(key)
-                    } else {
-                        key
-                    },
+        let mut headings = HashMap::new();
+        for chapter in &spine.rows {
+            let run = &chapter.run;
+            let key = card_key(chapter.target(None));
+            if Some(key) == second && !pool.contains_key(&key) {
+                continue;
+            }
+            let mut shown = false;
+            for child in run.pages.iter().chain(&run.requests).copied().map(card_key) {
+                if pool.contains_key(&child) {
+                    shown = true;
+                    if child != key {
+                        parents.insert(child, key);
+                    }
+                }
+            }
+            if !shown {
+                continue;
+            }
+            if let Some(&i) = pool.get(&key) {
+                rows[i].name = chapter.name.clone();
+            } else {
+                headings.insert(
+                    key,
+                    SidebarRow::new(key, chapter.name.clone(), Lead::Sign(chapter.sign)),
                 );
             }
         }
-        // Keep descendants legible in a narrow sidebar. A missing opener or
-        // a cycle leaves a tab at the root, never lost from the outline.
-        let order: Vec<_> = rows.iter().map(|r| r.key).collect();
-        let mut pool: HashMap<_, _> = rows.drain(..).map(|row| (row.key, row)).collect();
-        let mut children: HashMap<RowKey, Vec<RowKey>> = HashMap::new();
-        for &k in &order {
-            if let Some(&p) = parents.get(&k)
-                && pool.contains_key(&p)
-            {
-                children.entry(p).or_default().push(k);
+        let mut groups = indexmap::IndexMap::new();
+        for row in rows.drain(..) {
+            let key = parents.get(&row.key).copied().unwrap_or(row.key);
+            let group = groups
+                .entry(key)
+                .or_insert_with(|| (headings.remove(&key), Vec::new()));
+            if key == row.key {
+                group.0 = Some(row);
+            } else {
+                group.1.push(row);
             }
         }
-        for &k in &order {
-            if parents.get(&k).is_some_and(|p| pool.contains_key(p)) {
-                continue;
-            }
-            if let Some(mut root) = pool.remove(&k) {
-                for child in children.remove(&k).unwrap_or_default() {
-                    if let Some(mut row) = pool.remove(&child) {
-                        for grand in children.remove(&child).unwrap_or_default() {
-                            if let Some(leaf) = pool.remove(&grand) {
-                                row.inside.push(leaf)
-                            }
-                        }
-                        root.inside.push(row)
-                    }
-                }
-                rows.push(root)
-            }
-        }
-        for k in order {
-            if let Some(row) = pool.remove(&k) {
-                rows.push(row)
+        for (head, children) in groups.into_values() {
+            if let Some(mut head) = head {
+                head.inside.extend(children);
+                rows.push(head);
+            } else {
+                rows.extend(children);
             }
         }
     }
@@ -435,7 +459,7 @@ impl Shell {
                         child.chosen = self.front_card() == Some(id.into());
                     }
                 }
-                self.tab_tree(&mut row.inside);
+                self.tab_tree(&mut row.inside, cx);
             }
             row
         });
@@ -649,47 +673,103 @@ impl Shell {
         .into_any_element()
     }
 
+    /// The host cache is ordered by last update, including replays of old turns.
+    /// Card IDs keep the visible threads still while their status changes.
+    pub(super) fn workspace_agents(&self) -> Vec<(CardId, Arc<runs::RunView>)> {
+        let state = &self.store.state;
+        let mut rows = Vec::new();
+        if !self.store.link.private && !state.runs.entries.is_empty() {
+            for card in state.canvas.run_cards.values() {
+                if let CardKind::AgentSession(run) = card.kind
+                    && let Some(view) = state.runs.entries.get(&run)
+                    && view.key.scope() == state.canvas.scope
+                {
+                    rows.push((card.id, view.clone()));
+                }
+            }
+            rows.sort_unstable_by_key(|(id, _)| std::cmp::Reverse(*id));
+        }
+        rows
+    }
+
     fn working_agents(&self, cx: &Context<Self>) -> Option<AnyElement> {
         use gpui::StatefulInteractiveElement as _;
-        use zephium_ui::parts::Button;
-        if self.store.link.private {
+        use zephium_ui::parts::{ListRow, RunMark, TabRow, Typed as _};
+        use zephium_ui::tokens::{space, text, ActiveLook as _};
+        let mut agents = self.workspace_agents();
+        if agents.is_empty() {
             return None;
         }
-        let mut live = self
-            .store
-            .state
-            .runs
-            .entries
-            .values()
-            .filter(|r| r.live && Some(r.key.workspace) == self.workspace())
-            .peekable();
-        live.peek()?;
-        let rows = live.enumerate().map(|(i, r)| {
-            let run = r.key.run;
-            let name = super::connect::agent::doing(r);
-            let button = if self.side_icons_only() {
-                Button::icon(("running", i), Sign::Agent, name)
-            } else {
-                Button::new(("running", i), name).sign(Sign::Agent)
-            };
-            button.on_press(self.on_shell(cx, move |s, w, cx| {
-                s.show_panel(None, cx);
-                s.view_agent(run, w, cx);
-                if s.thread_page(run).is_none() {
-                    s.go_back(w, cx);
-                    s.face_answer(cx)
-                }
-            }))
+        agents.sort_by_key(|(_, r)| match agent_state(r) {
+            RunState::Waiting => 0,
+            RunState::Working(_) => 1,
+            _ => 2,
         });
+        let mut threads = std::collections::HashSet::new();
+        agents.retain(|(_, row)| threads.insert(row.thread));
+        let compact = self.side_icons_only();
+        let title = (!compact).then(|| {
+            div()
+                .px(space::s12())
+                .py(space::s4())
+                .step(text::caption())
+                .text_color(cx.look().ink.secondary)
+                .child(format!("Agents · {}", agents.len()))
+        });
+        let active = self
+            .search
+            .read(cx)
+            .spine
+            .active
+            .filter(|_| self.place == Place::Canvas && self.places.open.is_none());
+        let rows = agents.into_iter().map(|(card, row)| {
+            let state = agent_state(&row);
+            let name = row
+                .words
+                .split_whitespace()
+                .take(8)
+                .collect::<Vec<_>>()
+                .join(" ");
+            let status = super::connect::agent::doing(&row);
+            let id = SharedString::from(format!("agent-{card}"));
+            let press = self.on_shell(cx, move |s, w, cx| s.visit_run(card, w, cx));
+            if compact {
+                TabRow::new(id, format!("{name} · {status}"))
+                    .lead(Lead::Run(state))
+                    .chosen(active == Some(card))
+                    .icons_only(true)
+                    .on_press(press)
+                    .into_any_element()
+            } else {
+                ListRow::new(id, name)
+                    .stacked()
+                    .lead(RunMark::new(state))
+                    .chosen(active == Some(card))
+                    .detail(status)
+                    .on_press(press)
+                    .into_any_element()
+            }
+        });
+        let high = if compact {
+            size::row()
+        } else {
+            ListRow::stacked_height()
+        };
         Some(
             div()
-                .id("live-agents")
                 .flex()
                 .flex_col()
                 .flex_none()
-                .max_h(size::row() * 3.)
-                .overflow_y_scroll()
-                .children(rows)
+                .children(title)
+                .child(
+                    div()
+                        .id("live-agents")
+                        .flex()
+                        .flex_col()
+                        .max_h(high * 3.)
+                        .overflow_y_scroll()
+                        .children(rows),
+                )
                 .into_any_element(),
         )
     }
@@ -817,13 +897,18 @@ impl Shell {
                         cx.notify();
                     });
                     self.side.focus.focus(window, cx);
-                } else if self.run_cards().contains_key(&id) {
-                    self.go_back(window, cx);
-                    self.face_answer(cx);
+                } else if self.store.state.canvas.row(id).is_some_and(|c| {
+                    matches!(c.kind, CardKind::AgentSession(_) | CardKind::Search(_))
+                }) {
+                    self.visit_run(id, window, cx);
                 } else if clicks >= 2 || self.place != Place::Canvas {
                     self.open_card(id, window, cx);
                 } else {
-                    self.go_to(id, cx);
+                    if self.search.read(cx).spine.hidden.contains(&id) {
+                        self.visit_run(id, window, cx);
+                    } else {
+                        self.go_to(id, cx);
+                    }
                     self.side.focus.focus(window, cx);
                 }
             }
@@ -966,7 +1051,9 @@ impl Shell {
         match key {
             RowKey::Workspace(w) => self.remove_workspace(w.into(), window, cx),
             RowKey::Item(OutlineKey::Slot(_)) => {}
-            RowKey::Item(OutlineKey::Record(id)) if self.card(id.into()).is_none() => {}
+            RowKey::Item(OutlineKey::Record(id))
+                if self.card(id.into()).is_none()
+                    || !self.store.state.canvas.outline.contains(&id.into()) => {}
             RowKey::Item(OutlineKey::Record(id)) => {
                 let id = CardId::from(id);
                 self.side.dropped = true;
@@ -1030,18 +1117,6 @@ fn unchoose(row: &mut SidebarRow) {
     row.chosen = false;
     row.selected = false;
     row.inside.iter_mut().for_each(unchoose);
-}
-
-pub(super) fn run_state(now: &super::answer::Now) -> RunState {
-    use super::answer::Now;
-    match now {
-        Now::Starting => RunState::Starting,
-        Now::Working(_) | Now::Stopping => RunState::Working(Turning::Going),
-        Now::Stopped(_) => RunState::Stopped,
-        Now::Failed { .. } => RunState::Failed,
-        Now::NotSetUp | Now::NeedsPage(_) => RunState::Waiting,
-        Now::Done(_) => RunState::Done,
-    }
 }
 
 /// "17 Dec" from a day written `YYYY-MM-DD`.

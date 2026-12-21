@@ -71,8 +71,15 @@ impl Shell {
             .bg(look.tone.overlay)
             .shadow(look.shadow(Depth::Overlay))
             .on_mouse_move(cx.listener(|_, _, _, cx| cx.stop_propagation()))
-            .on_hover(cx.listener(|s, over, _, cx| {
-                if !over && s.side.floating && s.side.renaming.is_none() && s.side.drag.is_none() {
+            .on_hover(cx.listener(|s, over, w, cx| {
+                // A menu can cover the sidebar button that just opened it.
+                if !over
+                    && s.side.floating
+                    && s.side.renaming.is_none()
+                    && s.side.drag.is_none()
+                    && !(s.side.focus.contains_focused(w, cx)
+                        && w.context_stack().iter().any(|c| c.contains("Flyout")))
+                {
                     s.side.floating = false;
                     cx.notify();
                 }

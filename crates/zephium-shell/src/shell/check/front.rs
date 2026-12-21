@@ -88,6 +88,9 @@ impl<H: Capture> Check<'_, H> {
         let held = self.update(|s, w, cx| s.pages.borrow().has_keyboard(second, w, cx))?;
         record("new page has the keyboard before a press", held);
         self.picture("20-front", Some(second)).await?;
+        if !press_only {
+            self.page_frame(second).await?;
+        }
 
         self.update(|s, w, cx| s.find_in_page("Mile", w, cx))?;
         self.wait("find counted", |s| {
@@ -327,6 +330,7 @@ impl<H: Capture> Check<'_, H> {
         self.pause(600).await;
         self.picture("24-beside-pressed", Some(second)).await?;
         self.divider_frames().await?;
+        self.split_field().await?;
         #[cfg(windows)]
         self.press_side(first).await?;
         #[cfg(target_os = "macos")]

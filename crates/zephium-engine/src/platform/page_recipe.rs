@@ -58,7 +58,6 @@ enum Kind {
     Outline,
     Mark,
     Touched,
-    Chrome,
     /// Numbered marks placed, or none to clear them; answers the numbers
     /// that were.
     Marks {
@@ -134,13 +133,6 @@ impl PageRecipe {
         Self {
             kind: Kind::Captions,
             encoded: "Q1:captions".to_owned(),
-        }
-    }
-
-    pub(crate) fn chrome(escape: bool) -> Self {
-        Self {
-            kind: Kind::Chrome,
-            encoded: if escape { "Q1:escape" } else { "Q1:video" }.into(),
         }
     }
 
@@ -355,7 +347,7 @@ impl PageRecipe {
             Kind::Captions => 128 * 1024 + 2,
             Kind::Selection => MAX_SELECTION_WIRE_BYTES,
             Kind::Outline | Kind::Workflow => MAX_OUTLINE_WIRE_BYTES,
-            Kind::Mark | Kind::Chrome | Kind::Touched | Kind::Short => 1,
+            Kind::Mark | Kind::Touched | Kind::Short => 1,
             Kind::Marks { .. } => MAX_MARKS_WIRE_BYTES,
             Kind::Pick => MAX_PICK_WIRE_BYTES,
             #[cfg(feature = "page-reader-probe")]
@@ -366,7 +358,6 @@ impl PageRecipe {
         }
         let text = std::str::from_utf8(bytes).ok()?;
         match self.kind {
-            Kind::Category if text == "N" => Some(String::new()),
             Kind::Category => crate::page_reader::PageKind::parse(text).map(|_| text.to_owned()),
             Kind::Captions if text == "N" => Some(String::new()),
             Kind::Captions => text
@@ -381,9 +372,7 @@ impl PageRecipe {
             }
             Kind::Outline | Kind::Workflow => text.starts_with('{').then(|| text.to_owned()),
             Kind::Mark => matches!(text, "0" | "1" | "2").then(|| text.to_owned()),
-            Kind::Chrome | Kind::Touched | Kind::Short => {
-                matches!(text, "0" | "1").then(|| text.to_owned())
-            }
+            Kind::Touched | Kind::Short => matches!(text, "0" | "1").then(|| text.to_owned()),
             Kind::Marks { .. } => text.starts_with("M:").then(|| text.to_owned()),
             Kind::Pick => (matches!(text, "W" | "C" | "N") || text.starts_with("P:{"))
                 .then(|| text.to_owned()),
@@ -680,6 +669,25 @@ mod tests {
         assert!(PageRecipe::outline()
             .decode(&vec![b'{'; MAX_OUTLINE_WIRE_BYTES + 1])
             .is_none());
+    }
+
+    #[test]
+    fn page_metadata_cannot_stand_in_for_a_player_or_an_unused_key() {
+        use crate::page_reader::PageKind;
+
+        let recipe = PageRecipe::category();
+        let hints = |bytes: &[u8]| recipe.decode(bytes).as_deref().and_then(PageKind::parse);
+        let metadata = hints(b"video").expect("video metadata");
+        assert_eq!(metadata.kind, Some(PageKind::Video));
+        assert!(!metadata.video && !metadata.unused_escape);
+        let article = hints(b"Varticle").expect("embedded video");
+        assert_eq!(article.kind, Some(PageKind::Article));
+        assert!(article.video && !article.unused_escape);
+        let plain = hints(b"EN").expect("uncategorized page");
+        assert!(plain.unused_escape && !plain.video && plain.kind.is_none());
+        for invalid in ["E", "EV", "EEarticle", "VEN", "EVunknown", "EVrepository"] {
+            assert!(hints(invalid.as_bytes()).is_none());
+        }
     }
 
     #[test]

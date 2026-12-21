@@ -2,11 +2,11 @@
 //! it, asking an agent, and how near the canvas is.
 
 use gpui::{
-    div, Anchor, AppContext as _, Context, InteractiveElement, IntoElement, ParentElement,
+    div, Anchor, Context, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled,
 };
 use zephium_canvas::model::Camera;
-use zephium_ui::parts::{Body, Button, ButtonKind, ButtonSize, Menu, MenuButton, MenuItem, Opens};
+use zephium_ui::parts::{Body, Button, ButtonKind, ButtonSize, Menu, MenuButton, MenuItem};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{line, radius, size, space, ActiveLook as _};
 
@@ -45,7 +45,7 @@ impl Shell {
                 Pick::Record
             }));
         }
-        Opens::new(
+        self.opens(
             "island-adds",
             |open, key| {
                 Button::icon("island-add", Sign::Add, "Add")
@@ -133,7 +133,7 @@ impl Shell {
                 ],
             )
             .titled("Zoom level", levels);
-        Opens::new(
+        self.opens(
             "zoom-opens",
             move |open, key| ZoomTrigger(Zoom { percent, open, key }),
             Body::Menu(menu),
@@ -148,8 +148,10 @@ impl Shell {
 struct ZoomTrigger(Zoom);
 
 impl gpui::RenderOnce for ZoomTrigger {
-    fn render(self, _: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
-        cx.new(|_| self.0).cached(
+    fn render(self, w: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        // Keep hover state while the menu animates under a stationary pointer.
+        let id = ("zoom-trigger", usize::from(self.0.open));
+        w.use_keyed_state(id, cx, |_, _| self.0).cached(
             gpui::StyleRefinement::default()
                 .w(size::control_s() * 3.)
                 .h(size::control_m()),

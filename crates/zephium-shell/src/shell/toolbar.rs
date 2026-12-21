@@ -10,7 +10,7 @@ use gpui::{
 use zephium_core::preferences::{Preference as P, PreferenceValue as V};
 use zephium_host::contract::SettingChange;
 use zephium_ui::{
-    parts::{Body, Button, Menu, MenuItem, Opens, Typed as _},
+    parts::{Body, Button, Menu, MenuItem, Typed as _},
     sign::Sign,
     tokens::{line, size, space, text, ActiveLook as _},
 };
@@ -138,6 +138,10 @@ impl Shell {
                                 }),
                             ),
                         )
+                        .children((self.places.open == Some(Panel::Agent)).then(|| {
+                            zephium_ui::parts::Avatar::new("Zephium")
+                                .face(zephium_ui::parts::Face::Agent)
+                        }))
                         .child(
                             div()
                                 .step(text::caption())
@@ -205,7 +209,7 @@ impl Shell {
             let item = if tool == Tool::Closed {
                 if pinned {
                     tools = tools.child(
-                        Opens::new(
+                        self.opens(
                             "closed-open",
                             move |open, press| button.on(open).on_press(move |w, cx| press(w, cx)),
                             Body::Menu(self.recently_closed(cx)),
@@ -258,7 +262,7 @@ impl Shell {
                         ),
                 ]);
             tools = tools.child(
-                Opens::new(
+                self.opens(
                     "more-open",
                     |open, press| {
                         Button::icon("more-tools-button", Sign::More, "More tools")
@@ -274,7 +278,7 @@ impl Shell {
         if !self.store.link.private {
             rail = rail.child(
                 Button::icon("lead-agent", Sign::Agent, "Ask Zephium")
-                    .kind(zephium_ui::parts::ButtonKind::Usual)
+                    .kind(zephium_ui::parts::ButtonKind::Main)
                     .on_press(self.on_shell(cx, |s, _, cx| s.show_panel(Some(Panel::Agent), cx))),
             );
         }

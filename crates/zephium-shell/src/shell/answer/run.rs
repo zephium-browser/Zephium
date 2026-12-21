@@ -277,8 +277,10 @@ impl Shell {
                 Some(r)
             }
             (_, Some(v)) => {
-                // The view goes along with a new run from its start.
-                self.lead_view(cx);
+                // Loading an old turn must not undo a pan since it was selected.
+                if self.connected.agent.load.is_none() {
+                    self.lead_view(cx);
+                }
                 let say = cx.new(|cx| {
                     InputState::new(window, cx).placeholder("Tell it what should change")
                 });
@@ -356,6 +358,7 @@ impl Shell {
         if !self.shows_answer(cx) {
             return;
         }
+        // The latest turn can still be just a question, even after earlier answers.
         let Some(mut answer) = self.answer_layer.read(cx).latest(cx) else {
             return;
         };
@@ -373,7 +376,13 @@ impl Shell {
         );
         let off = (area.view.center() - area.free.origin).scaled(1. / zoom);
         let to = Camera::new(answer.origin - free + off, zoom);
-        self.canvas.update(cx, |c, cx| c.glide(to, cx));
+        self.canvas.update(cx, |c, cx| {
+            if matches!(self.place, crate::shell::Place::Closing(_)) {
+                c.frame_view(to, zephium_ui::tokens::motion::lead(), cx);
+            } else {
+                c.glide(to, cx);
+            }
+        });
         cx.notify();
     }
 

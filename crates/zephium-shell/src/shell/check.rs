@@ -3,6 +3,7 @@
 use super::*;
 mod a11y;
 mod everyday_places;
+mod frame;
 mod front;
 mod home;
 mod look;
@@ -1213,6 +1214,10 @@ pub async fn run<H: Capture>(
     }
     if std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_some() {
         live(&mut check).await;
+    }
+    if let Err(why) = scene!(frame, check.frame()) {
+        println!("SEEN frame interrupted ({why:#})");
+        record("frame interrupted", false);
     }
     if scene!(look, check.look()).is_err() {
         record("look interrupted", false);

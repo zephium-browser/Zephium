@@ -40,11 +40,21 @@ pub fn controls_height() -> Pixels {
     space::s4() + size::control_m() + space::s12()
 }
 
-/// How wide it is closed in a canvas `wide`, with `beside` free on each side.
-pub fn closed(wide: Pixels, beside: Pixels) -> Pixels {
-    size::field_closed()
-        .min(wide - beside.max(space::s32()) * 2.)
-        .max(Pixels::ZERO)
+/// Keep the same span over either pane. Native caption buttons need room on
+/// only one side, so move the address before making it any shorter.
+pub fn closed(wide: Pixels, ends: (Pixels, Pixels), center: Pixels) -> (Pixels, Pixels) {
+    let width = size::field_closed().min(opened(wide, ends));
+    let left = (center - width / 2.)
+        .round()
+        .min(wide - ends.1.max(space::s32()) - width)
+        .max(ends.0.max(space::s32()));
+    (left, left + width)
+}
+
+/// Both ends of the title bar remain reachable during the entire opening.
+pub fn opened(wide: Pixels, ends: (Pixels, Pixels)) -> Pixels {
+    size::field_open()
+        .min((wide - ends.0.max(space::s32()) - ends.1.max(space::s32())).max(Pixels::ZERO))
 }
 
 /// How far the field hangs into the canvas.
@@ -55,8 +65,8 @@ pub struct Hang {
     pub open: f32,
     /// Its height when it is open.
     pub tall: Pixels,
-    /// What stays free on each side of it while it is closed.
-    pub beside: Pixels,
+    /// The title bar controls on the left and right.
+    pub beside: (Pixels, Pixels),
     /// Where it lies closed when that isn't the middle: its left and right
     /// edge, counted from the canvas's corner. It opens around the same place.
     pub over: Option<(Pixels, Pixels)>,
@@ -74,21 +84,15 @@ impl Hang {
         } = *self;
         let mix = |a: Pixels, b: Pixels, t: f32| a + (b - a) * t;
         let wide = (open / motion::width_ahead()).min(1.);
-        let room = well.size.width - space::s32() * 2.;
         // At rest both sides lie on whole points; on the way they glide.
-        let closed = match over {
-            Some((left, right)) => (well.left() + left, well.left() + right),
-            None => {
-                let width = closed(well.size.width, beside);
-                let middle = well.center().x.round();
-                (middle - width / 2., middle + width / 2.)
-            }
-        };
-        let opened = size::field_open().min(room);
+        let (start, end) =
+            over.unwrap_or_else(|| closed(well.size.width, beside, well.size.width / 2.));
+        let closed = (well.left() + start, well.left() + end);
+        let opened = opened(well.size.width, beside);
         let left = (closed.0 + closed.1 - opened) / 2.;
         let left = left
-            .min(well.right() - space::s32() - opened)
-            .max(well.left() + space::s32());
+            .min(well.right() - beside.1.max(space::s32()) - opened)
+            .max(well.left() + beside.0.max(space::s32()));
         CanvasCut {
             well,
             radius: radius::well(),
@@ -475,5 +479,38 @@ impl RenderOnce for Found {
             .mx(-space::s4())
             .child(div().absolute().top_0().left_0().size_full().child(slip))
             .children(rows)
+    }
+}
+
+#[test]
+fn split_field_keeps_both_title_bar_ends_clear_throughout_opening() {
+    use gpui::{px, size as area};
+    for (width, left, right) in [(344., 110., 42.), (682., 42., 126.), (992., 114., 114.)] {
+        let well = Bounds::new(
+            point(size::sidebar(), size::rim()),
+            area(px(width), size::field_open()),
+        );
+        let ends = (px(left), px(right));
+        let (a, b) = closed(well.size.width, ends, well.size.width / 2.);
+        for center in [Pixels::ZERO, well.size.width] {
+            let over = closed(well.size.width, ends, center);
+            assert_eq!(over.1 - over.0, b - a);
+            let mut last = b - a;
+            for step in 0..=20 {
+                let hang = Hang {
+                    well,
+                    beside: ends,
+                    over: Some(over),
+                    open: step as f32 / 20.,
+                    tall: height(5),
+                };
+                let bounds = hang.bounds();
+                assert!(bounds.left() >= well.left() + ends.0);
+                assert!(bounds.right() <= well.right() - ends.1);
+                assert!(bounds.size.width >= last);
+                last = bounds.size.width;
+            }
+            assert_eq!(last, opened(well.size.width, ends));
+        }
     }
 }

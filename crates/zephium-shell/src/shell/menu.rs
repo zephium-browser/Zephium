@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, AppContext as _, Context, ElementId, Entity, Pixels, Point, SharedString, Window,
 };
 use zephium_ui::parts::sidebar::RowKey;
-use zephium_ui::parts::{menu_at, Flyout, Menu, MenuItem};
+use zephium_ui::parts::{menu_at, Body, Flyout, Handler, Menu, MenuItem, Opens};
 
 use super::Shell;
 use crate::model::CardId;
@@ -41,6 +41,27 @@ fn selected(canvas: &zephium_canvas::Canvas) -> impl Iterator<Item = CardId> + '
 }
 
 impl Shell {
+    pub(super) fn opens<E: gpui::IntoElement>(
+        &self,
+        id: impl Into<ElementId>,
+        trigger: impl FnOnce(bool, Handler) -> E + 'static,
+        body: Body,
+    ) -> Opens {
+        let id = id.into();
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if let Some((wanted, target)) = &self.menu_target
+            && *wanted == id
+        {
+            let target = target.clone();
+            return Opens::new(
+                id,
+                move |open, press| super::check::locate(trigger(open, press), target),
+                body,
+            );
+        }
+        Opens::new(id, trigger, body)
+    }
+
     pub(super) fn open_menu(
         &mut self,
         subject: Subject,

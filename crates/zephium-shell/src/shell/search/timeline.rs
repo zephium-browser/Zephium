@@ -35,8 +35,8 @@ pub(in crate::shell) struct Spine {
 pub(in crate::shell) struct Chapter {
     pub(in crate::shell) run: CanvasRun,
     agent: Option<ResourceId>,
-    sign: zephium_ui::sign::Sign,
-    name: SharedString,
+    pub(in crate::shell) sign: zephium_ui::sign::Sign,
+    pub(in crate::shell) name: SharedString,
     detail: SharedString,
     gap: SharedString,
 }
@@ -68,7 +68,7 @@ pub(in crate::shell) struct Visit(pub CardId);
 impl EventEmitter<Visit> for SearchLayer {}
 
 impl Chapter {
-    fn target(&self, active: Option<CardId>) -> CardId {
+    pub(in crate::shell) fn target(&self, active: Option<CardId>) -> CardId {
         let run = &self.run;
         active
             .filter(|_| self.agent.is_none())
@@ -419,16 +419,30 @@ impl Shell {
         };
         self.connected.agent.preview = None;
         match card.kind {
-            CardKind::Search(_) => self.go_to(id, cx),
+            CardKind::Search(_) => {
+                self.show_panel(None, cx);
+                self.go_back(w, cx);
+                self.go_to(id, cx);
+            }
             CardKind::AgentSession(run) => {
                 if self.connected.agent.start.is_some() || self.connected.workflow.busy() {
-                    return;
+                    return self.notice("Finish the current run first", cx);
                 }
-                if self.search.read(cx).spine.active == Some(id) && self.fold_agent(cx) {
+                if self.place == crate::shell::Place::Canvas
+                    && self.places.open.is_none()
+                    && self.search.read(cx).spine.active == Some(id)
+                    && self.fold_agent(cx)
+                {
                     self.focus_canvas(w, cx);
                     return;
                 }
-                self.view_agent(run, w, cx);
+                self.show_panel(None, cx);
+                self.go_back(w, cx);
+                self.fold_map(cx);
+                self.focus_run(Some(id), cx);
+                self.lead_view(cx);
+                self.select_agent(run, w, cx);
+                self.face_answer(cx);
             }
             CardKind::Page(_) => {
                 self.fold_map(cx);

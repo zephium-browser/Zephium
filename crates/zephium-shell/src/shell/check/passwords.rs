@@ -239,15 +239,36 @@ impl<H: Capture> Check<'_, H> {
         self.press_at(page, "try", 220.).await?;
         self.outcome(page, "Sign in").await?;
         self.access_to_form(page, true).await?;
-        // Open the page menu and choose its fourth line using the keyboard.
-        self.update(|s, _, cx| {
-            s.front.check_menu += 1;
-            cx.notify();
-        })?;
+        let at = self
+            .menu_button("page-more-opens")
+            .await?
+            .context("page actions")?;
+        self.click(at).await?;
         self.pause(300).await;
-        for key in ["home", "down", "down", "down", "enter"] {
-            self.key(key)?;
+        ensure!(self.focused_flyout()?);
+        // From Home, pass the Page group, then Ask, Find and Reader.
+        // Arrow keys skip disabled lines, including Watch on the local fixture.
+        let steps = self
+            .update(|s, _, _| {
+                let state = s.page_state(page)?;
+                if s.open_page_id() != Some(page) || s.store.link.private {
+                    return None;
+                }
+                s.store.link.sign_in_site(page)?;
+                let mut steps = 7 + usize::from(s.watchable(page).is_some());
+                if s.compact_head() {
+                    steps += 2
+                        + usize::from(s.can_travel(page, false, state.back))
+                        + usize::from(s.can_travel(page, true, state.forward));
+                }
+                Some(steps)
+            })?
+            .context("page cannot fill")?;
+        self.key("home")?;
+        for _ in 0..steps {
+            self.key("down")?;
         }
+        self.key("enter")?;
         ensure!(
             self.wait("saved account", |s| {
                 s.asking.iter().any(|q| {

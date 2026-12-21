@@ -365,6 +365,7 @@ impl<H: Capture> Check<'_, H> {
         self.picture("13-agent-pages", None).await?;
         self.update(|s, _, cx| s.face_answer(cx))?;
         self.check_answer()?;
+        self.agent_frame().await?;
         let (runs, key, id) = self
             .update(|s, _, cx| {
                 let a = &s.connected.agent;

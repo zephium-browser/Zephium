@@ -646,7 +646,8 @@ impl RenderOnce for Opens {
         let flyout =
             window.use_keyed_state((self.id.clone(), "flyout"), cx, |_, cx| Flyout::new(cx));
         let heard = window.use_keyed_state((self.id.clone(), "asked"), cx, |_, _| self.asked);
-        if *heard.read(cx) != self.asked {
+        let requested = *heard.read(cx) != self.asked;
+        if requested {
             heard.update(cx, |heard, _| *heard = self.asked);
             flyout.update(cx, |flyout, cx| {
                 if !flyout.open {

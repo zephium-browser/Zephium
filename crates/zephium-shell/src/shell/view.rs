@@ -112,10 +112,10 @@ impl Shell {
             window.request_animation_frame();
         }
         self.follow_page(cx);
-        let drawn = self.render_field(well, self.beside(), window, cx);
+        let drawn = self.render_field(well, self.tools_room(), window, cx);
         self.keep_clear(cx);
         let mut overlays = Vec::new();
-        let head = self.render_head(well, cx);
+        let head = self.render_head(well, drawn.covers.left(), cx);
         let caption = (self.chrome == Chrome::Windows).then(|| captions(window, cx));
         let switcher = self.render_switcher(well.size.width, window, cx);
         let placed = self.places.open.is_some() && !self.panel_beside();

@@ -278,12 +278,13 @@ impl Shell {
                 return;
             }
             if let Outcome::Done(done) = result {
-                if self.connected.agent.page.is_none()
-                    && let Some(key) = done.run
-                {
-                    self.fold_map(cx);
-                    let card = self.session_card(key.run);
-                    self.focus_run(card, cx);
+                if let Some(key) = done.run {
+                    self.workspace_accepted(serial, w, cx);
+                    if self.connected.agent.page.is_none() {
+                        self.fold_map(cx);
+                        let card = self.session_card(key.run);
+                        self.focus_run(card, cx);
+                    }
                 }
                 self.connected.agent.key = done.run;
                 self.hand_over();
@@ -303,17 +304,19 @@ impl Shell {
             self.connected.agent.projected = None;
             self.restore_agent(w, cx);
         } else if agent.load == Some(ticket) {
-            agent.load = None;
-            if matches!(result, Outcome::Done(_)) {
-                if agent.page.is_none()
-                    && self.place == Place::Canvas
-                    && !self.canvas.read(cx).touched()
-                {
+            if !matches!(result, Outcome::Done(_)) {
+                self.notice("Could not read the answer", cx)
+            } else if let Some(key) = agent.key
+                && self.agent_on_canvas(key.run, cx)
+            {
+                let frame = matches!(self.place, Place::Canvas | Place::Closing(_))
+                    && !self.canvas.read(cx).touched();
+                self.restore_agent(w, cx);
+                if frame {
                     self.face_answer(cx);
                 }
-            } else {
-                self.notice("Could not read the answer", cx)
             }
+            self.connected.agent.load = None;
         }
     }
     /// A run that stopped at its limit keeps what it read and wrote, and
@@ -388,6 +391,15 @@ impl Shell {
         self.board.borrow().faces.get(&card)?.url.clone()
     }
 
+    fn agent_on_canvas(&self, run: p::ResourceId, cx: &gpui::App) -> bool {
+        self.search
+            .read(cx)
+            .spine
+            .active
+            .and_then(|id| self.run_cards().get(&id))
+            .is_some_and(|card| card.kind == p::CardKind::AgentSession(run))
+    }
+
     pub(in crate::shell) fn session_card(&self, run: p::ResourceId) -> Option<CardId> {
         self.run_cards()
             .values()
@@ -426,6 +438,7 @@ impl Shell {
         {
             self.fold_map(cx);
             self.focus_run(Some(parent), cx);
+            self.lead_view(cx);
         }
         self.select_agent(id, w, cx);
         self.show_thread(w, cx);
@@ -443,7 +456,12 @@ impl Shell {
         }
     }
 
-    fn select_agent(&mut self, id: p::ResourceId, w: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn select_agent(
+        &mut self,
+        id: p::ResourceId,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let scope = self.store.state.canvas.scope;
         let Some(workspace) = scope.workspace else {
             return;
@@ -650,8 +668,8 @@ impl Shell {
                 );
             }
         }
-        // A page thread has its own reading surface, even while closed.
-        if self.connected.agent.page.is_some() {
+        // A page thread stays in its margin unless explicitly visited on the canvas.
+        if self.connected.agent.page.is_some() && !self.agent_on_canvas(key.run, cx) {
             let agent = &self.connected.agent;
             if agent.done
                 && self.awaiting_voice_answer(agent.serial)
