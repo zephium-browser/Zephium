@@ -513,9 +513,7 @@ impl Shell {
             words if here && words.starts_with('/') && !self.store.link.private => {
                 self.commands(typed.trim_start())
             }
-            words => self
-                .direct(&typed)
-                .map_or_else(|| self.offer(words, here), |row| vec![row]),
+            _ => self.offer(&typed, here),
         };
         let mut rows = rows;
         if self.open_page_id().is_some()

@@ -541,6 +541,7 @@ impl Search {
                         kind: None,
                         title: answer.local(),
                         action: zephium_search::Action::Answer(answer),
+                        shortcut_query: None,
                     },
                 );
                 rows.truncate(zephium_core::search::MAX_RESULTS);
