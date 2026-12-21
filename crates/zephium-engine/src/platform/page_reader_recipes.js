@@ -438,6 +438,34 @@
     return wire;
   }
 
+  // Check focus before the target handles Escape. A consumed key may have
+  // closed a dialog or moved focus before dispatch reaches the window.
+  let escapeAt = -Infinity, dispatching;
+  const eligible = new WeakSet();
+  addEventListener("keydown", event => {
+    if (!event.isTrusted || event.key !== "Escape" || event.repeat) return;
+    escapeAt = -Infinity;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing ||
+        doc.fullscreenElement || doc.pointerLockElement || doc.webkitFullscreenElement ||
+        doc.querySelector('dialog[open],[aria-modal="true"]:not([hidden],[aria-hidden="true"])') ||
+        doc.activeElement?.isContentEditable ||
+        doc.activeElement?.closest('input,textarea,select,[role="dialog"],[role="textbox"],[role="combobox"],[aria-expanded="true"]')) return;
+    eligible.add(event);
+  }, true);
+  // A stopped event never reaches this listener. Check preventDefault after
+  // the last window handler has run, then let native key-up consume it once.
+  addEventListener("keydown", event => {
+    if (!eligible.delete(event) || event.defaultPrevented) return;
+    const time = now();
+    escapeAt = time;
+    dispatching = event;
+    setTimeout(() => {
+      if (dispatching !== event) return;
+      if (event.defaultPrevented) escapeAt = -Infinity;
+      dispatching = undefined;
+    }, 0);
+  });
+
   // While steps hold the page: did the person press, type or scroll? Our own
   // steps' events are not trusted, so only the person's count.
   let touched = false, listening = false;
@@ -1083,6 +1111,12 @@
   function recipe(encoded) {
     if (typeof encoded !== "string") return "E";
     if (encoded.startsWith("Q1:workflow:")) return workflowRecipe(parse(encoded.slice(12)));
+    if (encoded === "Q1:escape") {
+      const elapsed = now() - escapeAt;
+      escapeAt = -Infinity;
+      return !dispatching?.defaultPrevented && elapsed >= 0 && elapsed < 1500 ? "1" : "0";
+    }
+    if (encoded === "Q1:video") return doc.querySelector("video") ? "1" : "0";
     if (encoded === "Q1:touched") return wasTouched();
     if (encoded === "Q1:captions") return captions();
     if (encoded === "Q1:kind") return pageKind();

@@ -380,7 +380,7 @@ impl Shell {
         self.board.borrow().faces.get(&card)?.url.clone()
     }
 
-    fn thread_page(&self, run: p::ResourceId) -> Option<CardId> {
+    pub(in crate::shell) fn thread_page(&self, run: p::ResourceId) -> Option<CardId> {
         let session = self
             .run_cards()
             .values()

@@ -598,8 +598,8 @@ mod tests {
                         s.open_menu(Subject::App(tile.id), s.well().center(), w, cx);
                     } else {
                         s.side.focus.focus(w, cx);
-                        // Tab past the sidebar button and the first tile.
-                        for _ in 0..3 {
+                        // Sidebar, profile, space, new workspace, then two tiles.
+                        for _ in 0..6 {
                             w.focus_next(cx);
                         }
                     }

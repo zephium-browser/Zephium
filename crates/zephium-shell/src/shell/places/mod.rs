@@ -14,6 +14,7 @@ pub(in crate::shell) use settings_owned::about;
 use zephium_core::tasks::Date;
 use zephium_ui::parts::inline::InputState;
 use zephium_ui::parts::place::column;
+use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{radius, size, space, ActiveLook as _};
 
 use super::Shell;
@@ -104,6 +105,8 @@ pub use words::Written;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Panel {
+    Agent,
+    Brief,
     Needs,
     Tasks,
     Notes,
@@ -236,6 +239,9 @@ struct Position {
 
 #[derive(Default)]
 pub struct PlacesState {
+    pub(super) coder: usize,
+    brief_kind: usize,
+    saving_brief: bool,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(super) control: crate::shell::check::Target,
     scope: Option<zephium_core::product::Scope>,
@@ -314,12 +320,14 @@ impl PlacesState {
             } else {
                 self.trail.clear();
                 self.positions.retain(|p, pos| {
-                    matches!(p, Panel::Tasks | Panel::Knows | Panel::Time)
-                        && (pos
-                            .line
-                            .as_ref()
-                            .is_some_and(|(l, _)| !l.read(cx).value().is_empty())
-                            || pos.planner.as_ref().is_some_and(|plan| plan.has_draft(cx)))
+                    matches!(
+                        p,
+                        Panel::Tasks | Panel::Knows | Panel::Time | Panel::Agent | Panel::Brief
+                    ) && (pos
+                        .line
+                        .as_ref()
+                        .is_some_and(|(l, _)| !l.read(cx).value().is_empty())
+                        || pos.planner.as_ref().is_some_and(|plan| plan.has_draft(cx)))
                 });
             }
         }
@@ -327,7 +335,10 @@ impl PlacesState {
         let returning = saved.is_some();
         let position = saved.unwrap_or_default();
         self.planner = position.planner.map(|p| *p).unwrap_or_default();
-        self.beside = position.beside;
+        self.beside = if returning { position.beside } else { true };
+        if !returning && panel == Some(Panel::Tasks) {
+            self.planner.split = true;
+        }
         self.arriving = panel.is_some();
         self.open = panel;
         self.editing = None;
@@ -423,7 +434,7 @@ impl Shell {
         {
             if !matches!(
                 self.places.open,
-                Some(Panel::Tasks | Panel::Knows | Panel::Time)
+                Some(Panel::Tasks | Panel::Knows | Panel::Time | Panel::Brief | Panel::Agent)
             ) {
                 self.clear_line(window, cx);
             } else if line.focus_handle(cx).is_focused(window) {
@@ -621,7 +632,17 @@ impl Shell {
         cx.notify()
     }
     pub(super) fn panel_beside(&self) -> bool {
-        self.tasks_beside()
+        matches!(
+            self.places.open,
+            Some(
+                Panel::Agent
+                    | Panel::Brief
+                    | Panel::Needs
+                    | Panel::Bookmarks
+                    | Panel::Downloads
+                    | Panel::History
+            )
+        ) || self.tasks_beside()
             || self.places.beside && matches!(self.places.open, Some(Panel::Notes | Panel::Time))
     }
 
@@ -655,6 +676,8 @@ impl Shell {
             _ if self.store.link.private && panel != Panel::Downloads => {
                 self.render_not_here(panel, wide, cx)
             }
+            Panel::Brief => self.render_brief(window, cx),
+            Panel::Agent => self.render_agent_panel(wide, window, cx),
             Panel::Needs => self.render_needs(wide, window, cx),
             Panel::Tasks => self.render_tasks(width, window, cx),
             Panel::Notes => self.render_books(width, window, cx),
@@ -695,8 +718,16 @@ impl Shell {
             .occlude()
             .rounded(radius::well())
             .overflow_hidden()
-            .bg(look.tone.well)
-            .pt(size::field_bar() + space::s32())
+            .bg(if split {
+                gpui::transparent_black()
+            } else {
+                look.tone.well
+            })
+            .pt(if split {
+                space::s8()
+            } else {
+                size::field_bar() + space::s32()
+            })
             .child(body);
         let el = if panel == Panel::Notes
             && !split
@@ -751,7 +782,12 @@ impl Shell {
                     && !this.places.planner.in_calendar()
                     && matches!(
                         panel,
-                        Panel::Tasks | Panel::History | Panel::Bookmarks | Panel::Downloads
+                        Panel::Agent
+                            | Panel::Brief
+                            | Panel::Tasks
+                            | Panel::History
+                            | Panel::Bookmarks
+                            | Panel::Downloads
                     )
                 {
                     this.focus_line(window, cx);
@@ -892,5 +928,226 @@ impl Shell {
             .planner
             .focused_editor(w, cx)
             .or_else(|| self.places.books.focused_editor(w, cx))
+    }
+}
+
+pub(super) const CODING: [(&str, Sign); 3] = [
+    ("Codex", Sign::Code),
+    ("Claude Code", Sign::Keys),
+    ("Gemini", Sign::Monitor),
+];
+const BRIEFS: [&str; 3] = ["Build", "Fix", "Review"];
+
+impl Shell {
+    fn save_brief(&mut self, _: bool, _: &mut Window, cx: &mut Context<Self>) {
+        if self.places.saving_brief
+            || self.places.open != Some(Panel::Brief)
+            || self.store.link.private
+        {
+            return;
+        }
+        let Some((line, _)) = &self.places.line else {
+            return;
+        };
+        let line = line.clone();
+        let words = line.read(cx).value().trim().to_owned();
+        if words.is_empty() {
+            return;
+        }
+        let scope = self.store.scope().0;
+        let (name, _) = CODING[self.places.coder];
+        let kind = BRIEFS[self.places.brief_kind];
+        let text = format!("{name} · {kind}\n\n{words}");
+        self.places.saving_brief = true;
+        self.then(
+            crate::model::Ask::Note {
+                note: None,
+                text: text.into(),
+            },
+            move |s, done, w, cx| {
+                s.places.saving_brief = false;
+                cx.notify();
+                if s.store.scope().0 != scope || done.as_ref().and_then(|d| d.card).is_none() {
+                    return;
+                }
+                if line.read(cx).value().trim() == words {
+                    line.update(cx, |v, cx| v.set_value("", w, cx));
+                    if s.places.open == Some(Panel::Brief)
+                        && s.places.line.as_ref().is_some_and(|(l, _)| l == &line)
+                    {
+                        s.note_saved(done, w, cx)
+                    }
+                }
+            },
+        );
+    }
+
+    fn render_brief(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        use zephium_ui::{
+            parts::{place::Compose, Button, Segment, Segmented, Typed as _},
+            tokens::text,
+        };
+        let line = self.line("Describe the task", Self::save_brief, w, cx);
+        let look = cx.look();
+        let weak = cx.weak_entity();
+        let choice = Segmented::new(
+            "brief-kind",
+            "Task",
+            BRIEFS.map(Segment::new).to_vec(),
+            self.places.brief_kind,
+        )
+        .on_change(move |i, _, cx| {
+            let _ = weak.update(cx, |s, cx| {
+                s.places.brief_kind = i;
+                cx.notify()
+            });
+        });
+        let (name, sign) = CODING[self.places.coder];
+        self.place_frame("brief", cx)
+            .px(space::s24())
+            .pb(space::s16())
+            .gap(space::s16())
+            .child(div().step(text::title()).child(name))
+            .child(
+                div()
+                    .step(text::body())
+                    .truncate()
+                    .child(self.workspace_name()),
+            )
+            .child(choice)
+            .child(Compose::new(&line, "Describe the task").sign(sign))
+            .child(
+                div()
+                    .step(text::caption())
+                    .text_color(look.ink.secondary)
+                    .child("Save an editable note in this workspace. The agent won’t start."),
+            )
+            .child(
+                Button::new("save-brief", "Save brief on canvas")
+                    .sign(Sign::Note)
+                    .disabled(self.places.saving_brief || line.read(cx).value().trim().is_empty())
+                    .on_press(act(cx, |s, w, cx| s.save_brief(false, w, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn send_workspace(&mut self, _: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some((line, _)) = &self.places.line else {
+            return;
+        };
+        let words = line.read(cx).value().trim().to_owned();
+        if words.is_empty() || self.places.open != Some(Panel::Agent) {
+            return;
+        }
+        if self.connected.agent.live
+            || self.connected.agent.start.is_some()
+            || self.connected.workflow.busy()
+        {
+            return self.notice("Finish the current run first", cx);
+        }
+        self.start_agent(words, None, w, cx);
+        if self.connected.agent.start.is_some() {
+            self.clear_line(w, cx);
+            self.focus_line(w, cx);
+        }
+    }
+
+    fn render_agent_panel(
+        &mut self,
+        wide: gpui::Pixels,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use gpui::StatefulInteractiveElement as _;
+        use zephium_ui::{
+            parts::{place::Compose, Button, Typed as _},
+            tokens::text,
+        };
+        let line = self.line("Ask Zephium", Self::send_workspace, w, cx);
+        let busy = self.connected.agent.live || self.connected.agent.start.is_some();
+        let look = cx.look();
+        let mut feed = div()
+            .id("workspace-conversation")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.places.scroll)
+            .flex()
+            .flex_col()
+            .gap(space::s24());
+        let runs = self.store.state.runs.clone();
+        let recent: Vec<_> = runs
+            .entries
+            .values()
+            .rev()
+            .filter(|r| {
+                Some(r.key.workspace) == self.workspace() && self.thread_page(r.key.run).is_none()
+            })
+            .take(6)
+            .collect();
+        if recent.is_empty() && !busy {
+            feed = feed.child(
+                div()
+                    .step(text::title())
+                    .child("What would you like to work on?"),
+            );
+        }
+        let last = recent.first().and_then(|r| r.answer);
+        for row in recent.into_iter().rev() {
+            let run = row.key.run;
+            let turn = self.turn_body(row, last, None, wide, cx);
+            feed = feed.child(
+                div()
+                    .id(SharedString::from(format!("workspace-turn-{run}")))
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap(space::s8())
+                    .child(turn)
+                    .child(
+                        Button::new(
+                            "run-on-canvas",
+                            if row.live {
+                                crate::shell::connect::agent::doing(row)
+                            } else {
+                                "View in workspace".into()
+                            },
+                        )
+                        .sign(Sign::Canvas)
+                        .on_press(act(cx, move |s, w, cx| {
+                            s.show_panel(None, cx);
+                            s.go_back(w, cx);
+                            s.view_agent(run, w, cx);
+                            s.face_answer(cx)
+                        })),
+                    ),
+            );
+        }
+        if self.connected.agent.start.is_some() {
+            feed = feed.child(div().step(text::body()).child("Starting…"));
+        }
+        if self.places.scroll.max_offset().y + self.places.scroll.offset().y <= space::s2() {
+            self.places.scroll.scroll_to_bottom();
+        }
+        self.place_frame("agent-panel", cx)
+            .px(space::s24())
+            .pb(space::s16())
+            .gap(space::s12())
+            .child(
+                div()
+                    .step(text::title())
+                    .truncate()
+                    .child(self.workspace_name()),
+            )
+            .child(feed)
+            .child(
+                Compose::new(&line, "Ask Zephium").sign(Sign::Agent).end(
+                    Button::icon("ask-workspace", Sign::Send, "Send")
+                        .disabled(busy || line.read(cx).value().trim().is_empty())
+                        .on_press(act(cx, |s, w, cx| s.send_workspace(false, w, cx))),
+                ),
+            )
+            .text_color(look.ink.primary)
+            .into_any_element()
     }
 }

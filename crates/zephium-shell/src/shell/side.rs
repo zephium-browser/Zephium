@@ -61,7 +61,8 @@ pub struct SideState {
     pub(super) was_narrow: bool,
     selection: Selection,
     laid_out: bool,
-    resize: Option<Pixels>,
+    pub(super) resize: Option<Pixels>,
+    pub(super) pending_width: Option<Pixels>,
     pub(super) floating: bool,
     drag: Option<drag::Drag>,
     targets: zephium_ui::parts::sidebar::DropAreas,
@@ -112,6 +113,7 @@ impl SideState {
             laid_out: false,
             was_narrow: false,
             resize: None,
+            pending_width: None,
             floating: false,
             drag: None,
             targets: Default::default(),
@@ -284,6 +286,78 @@ impl Shell {
             .collect()
     }
 
+    fn tab_tree(&self, rows: &mut Vec<SidebarRow>) {
+        let first = self.place.card().map(card_key);
+        let second = self
+            .front
+            .beside
+            .as_ref()
+            .filter(|_| !self.tiled())
+            .map(|b| card_key(b.card));
+        if let (Some(a), Some(b)) = (first, second)
+            && a != b
+            && rows.iter().any(|r| r.key == a)
+            && let Some(i) = rows.iter().position(|r| r.key == b)
+        {
+            let mut mate = rows.remove(i);
+            mate.joined = true;
+            if let Some(row) = rows.iter_mut().find(|r| r.key == a) {
+                row.inside.push(mate);
+            }
+        }
+        let mut parents = HashMap::new();
+        for card in self.store.state.canvas.cards.iter() {
+            if let m::Origin::Card(parent) = card.origin
+                && parent != card.id
+            {
+                let key = card_key(parent);
+                parents.insert(
+                    card_key(card.id),
+                    if Some(key) == second {
+                        first.unwrap_or(key)
+                    } else {
+                        key
+                    },
+                );
+            }
+        }
+        // Keep descendants legible in a narrow sidebar. A missing opener or
+        // a cycle leaves a tab at the root, never lost from the outline.
+        let order: Vec<_> = rows.iter().map(|r| r.key).collect();
+        let mut pool: HashMap<_, _> = rows.drain(..).map(|row| (row.key, row)).collect();
+        let mut children: HashMap<RowKey, Vec<RowKey>> = HashMap::new();
+        for &k in &order {
+            if let Some(&p) = parents.get(&k)
+                && pool.contains_key(&p)
+            {
+                children.entry(p).or_default().push(k);
+            }
+        }
+        for &k in &order {
+            if parents.get(&k).is_some_and(|p| pool.contains_key(p)) {
+                continue;
+            }
+            if let Some(mut root) = pool.remove(&k) {
+                for child in children.remove(&k).unwrap_or_default() {
+                    if let Some(mut row) = pool.remove(&child) {
+                        for grand in children.remove(&child).unwrap_or_default() {
+                            if let Some(leaf) = pool.remove(&grand) {
+                                row.inside.push(leaf)
+                            }
+                        }
+                        root.inside.push(row)
+                    }
+                }
+                rows.push(root)
+            }
+        }
+        for k in order {
+            if let Some(row) = pool.remove(&k) {
+                rows.push(row)
+            }
+        }
+    }
+
     pub(super) fn card_row(&self, card: &m::Card) -> SidebarRow {
         let board = self.board.borrow();
         let id = card.id;
@@ -361,6 +435,7 @@ impl Shell {
                         child.chosen = self.front_card() == Some(id.into());
                     }
                 }
+                self.tab_tree(&mut row.inside);
             }
             row
         });
@@ -397,7 +472,12 @@ impl Shell {
                     Panel::Time => Some(FootPlace::Time),
                     Panel::Knows => Some(FootPlace::System),
                     // From the person's menu, and nowhere else in the sidebar.
-                    Panel::Settings | Panel::History | Panel::Bookmarks | Panel::Downloads => None,
+                    Panel::Agent
+                    | Panel::Brief
+                    | Panel::Settings
+                    | Panel::History
+                    | Panel::Bookmarks
+                    | Panel::Downloads => None,
                 }),
                 person,
                 face,
@@ -531,6 +611,7 @@ impl Shell {
         let sidebar = Sidebar::new(model, self.sidebar_actions(cx))
             .width(width, self.side_icons_only())
             .slide(self.swipe_offset(), self.neighbour(), self.reduce())
+            .agents(self.working_agents(cx))
             .over_foot(download)
             .editor(editor)
             .space_editor(space_editor)
@@ -566,6 +647,51 @@ impl Shell {
         .children(pinned)
         .children(lifted)
         .into_any_element()
+    }
+
+    fn working_agents(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        use gpui::StatefulInteractiveElement as _;
+        use zephium_ui::parts::Button;
+        if self.store.link.private {
+            return None;
+        }
+        let mut live = self
+            .store
+            .state
+            .runs
+            .entries
+            .values()
+            .filter(|r| r.live && Some(r.key.workspace) == self.workspace())
+            .peekable();
+        live.peek()?;
+        let rows = live.enumerate().map(|(i, r)| {
+            let run = r.key.run;
+            let name = super::connect::agent::doing(r);
+            let button = if self.side_icons_only() {
+                Button::icon(("running", i), Sign::Agent, name)
+            } else {
+                Button::new(("running", i), name).sign(Sign::Agent)
+            };
+            button.on_press(self.on_shell(cx, move |s, w, cx| {
+                s.show_panel(None, cx);
+                s.view_agent(run, w, cx);
+                if s.thread_page(run).is_none() {
+                    s.go_back(w, cx);
+                    s.face_answer(cx)
+                }
+            }))
+        });
+        Some(
+            div()
+                .id("live-agents")
+                .flex()
+                .flex_col()
+                .flex_none()
+                .max_h(size::row() * 3.)
+                .overflow_y_scroll()
+                .children(rows)
+                .into_any_element(),
+        )
     }
 
     fn sidebar_actions(&self, cx: &mut Context<Self>) -> SidebarActions {

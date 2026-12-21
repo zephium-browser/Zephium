@@ -37,6 +37,7 @@ mod status;
 mod switcher;
 #[cfg(test)]
 mod tests;
+mod toolbar;
 mod view;
 mod watch;
 
@@ -1889,7 +1890,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn open_page_id(&self) -> Option<CardId> {
+    pub(crate) fn open_page_id(&self) -> Option<CardId> {
         let id = self.shown_card()?;
         matches!(self.card(id)?.kind, CardKind::Page(_)).then_some(id)
     }
@@ -1897,7 +1898,8 @@ impl Shell {
     /// The card that fills the canvas, while nothing lies over it. One on its
     /// way back is already left.
     fn shown_card(&self) -> Option<CardId> {
-        let left = matches!(self.place, Place::Closing(_)) || self.places.open.is_some();
+        let left = matches!(self.place, Place::Closing(_))
+            || (self.places.open.is_some() && !self.panel_beside());
         self.front_card().filter(|_| !left)
     }
 
@@ -2021,6 +2023,14 @@ impl Shell {
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        if self.narrow
+            && self.sidebar.target() < 0.5
+            && (self.panel_beside() || self.front.talk.is_some())
+        {
+            self.side.floating = !self.side.floating;
+            cx.notify();
+            return;
+        }
         self.side.floating = false;
         self.leave_screen(cx);
         if self.side_aside {

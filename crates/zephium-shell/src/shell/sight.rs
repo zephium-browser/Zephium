@@ -46,10 +46,16 @@ impl Shell {
 
     pub(super) fn well_at(&self, sidebar: f32) -> gpui::Bounds<gpui::Pixels> {
         let (w, h) = self.size;
+        let available = (gpui::px(w) - self.right_width()).max(size::rim() * 2. + gpui::px(1.));
+        // A wide sidebar can still be sliding away as its panel opens.
+        // Leave the field and the live page a valid viewport at every step.
+        let side = self
+            .side_width()
+            .min((available - size::find()).max(size::rim()));
         zephium_ui::parts::ground::well_with_width(
-            gpui::size(gpui::px(w), gpui::px(h)),
+            gpui::size(available, gpui::px(h)),
             sidebar,
-            self.side_width(),
+            side,
         )
     }
 

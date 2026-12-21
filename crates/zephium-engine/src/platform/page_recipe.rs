@@ -58,6 +58,7 @@ enum Kind {
     Outline,
     Mark,
     Touched,
+    Chrome,
     /// Numbered marks placed, or none to clear them; answers the numbers
     /// that were.
     Marks {
@@ -133,6 +134,13 @@ impl PageRecipe {
         Self {
             kind: Kind::Captions,
             encoded: "Q1:captions".to_owned(),
+        }
+    }
+
+    pub(crate) fn chrome(escape: bool) -> Self {
+        Self {
+            kind: Kind::Chrome,
+            encoded: if escape { "Q1:escape" } else { "Q1:video" }.into(),
         }
     }
 
@@ -347,7 +355,7 @@ impl PageRecipe {
             Kind::Captions => 128 * 1024 + 2,
             Kind::Selection => MAX_SELECTION_WIRE_BYTES,
             Kind::Outline | Kind::Workflow => MAX_OUTLINE_WIRE_BYTES,
-            Kind::Mark | Kind::Touched | Kind::Short => 1,
+            Kind::Mark | Kind::Chrome | Kind::Touched | Kind::Short => 1,
             Kind::Marks { .. } => MAX_MARKS_WIRE_BYTES,
             Kind::Pick => MAX_PICK_WIRE_BYTES,
             #[cfg(feature = "page-reader-probe")]
@@ -373,7 +381,9 @@ impl PageRecipe {
             }
             Kind::Outline | Kind::Workflow => text.starts_with('{').then(|| text.to_owned()),
             Kind::Mark => matches!(text, "0" | "1" | "2").then(|| text.to_owned()),
-            Kind::Touched | Kind::Short => matches!(text, "0" | "1").then(|| text.to_owned()),
+            Kind::Chrome | Kind::Touched | Kind::Short => {
+                matches!(text, "0" | "1").then(|| text.to_owned())
+            }
             Kind::Marks { .. } => text.starts_with("M:").then(|| text.to_owned()),
             Kind::Pick => (matches!(text, "W" | "C" | "N") || text.starts_with("P:{"))
                 .then(|| text.to_owned()),

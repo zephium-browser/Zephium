@@ -671,6 +671,7 @@ numbers! {
         menu_next: Duration,
         fresh: Duration,
         peek: Duration,
+        page_key: Duration,
         warm: Duration,
         cool: Duration,
         fold: Duration,

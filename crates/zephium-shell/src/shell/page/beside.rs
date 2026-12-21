@@ -22,11 +22,11 @@ const STEP: f32 = 0.05;
 pub(in crate::shell) struct Beside {
     pub card: CardId,
     /// How much of the width the first page has.
-    pub(super) part: f32,
+    pub(in crate::shell) part: f32,
     pub(super) layout: Option<zephium_core::split::Pane>,
     /// The person is in the second one.
     pub there: bool,
-    held: Option<usize>,
+    pub(in crate::shell) held: Option<usize>,
 }
 
 pub(super) fn gap() -> Pixels {
@@ -142,10 +142,7 @@ impl Shell {
     ) -> (Option<(Pixels, Pixels)>, bool) {
         if self.tiled() {
             let room = self.front_room(wide.into(), self.well().size.height.into());
-            let width = field::closed(wide, free)
-                .min(room.size.width)
-                .max(field::closed(wide, free) / 2.)
-                .min(free);
+            let width = field::closed(wide, free);
             let ends = self.tools_room();
             let left =
                 (room.center().x - width / 2.).clamp(ends.0, (wide - ends.1 - width).max(ends.0));
@@ -172,7 +169,7 @@ impl Shell {
             (first + gap(), wide - ends.1)
         };
         // Never so short that the site can't be read.
-        let width = whole.min((to - from).max(size::field_closed() / 2.));
+        let width = whole;
         let side = if way < 0. {
             let left = (first - width) / 2.;
             left.max(from)
@@ -198,25 +195,14 @@ impl Shell {
     // Keep the composer and the thread attached to the original page.
     pub(super) fn comparison_page(&self, wide: Pixels) -> Option<CardId> {
         let id = self.front.talk.as_ref()?.compare?;
-        (self.card(id).is_some()
-            && self.place.card() != Some(id)
-            && wide >= Self::task_width() + size::find())
-        .then_some(id)
+        (self.card(id).is_some() && self.place.card() != Some(id) && wide >= size::find())
+            .then_some(id)
     }
 
     /// How wide the canvas is, which the first page fills.
     pub(in crate::shell) fn first_width(&self, wide: Pixels) -> Pixels {
-        if (self.panel_beside() || self.front.talk.is_some())
-            && matches!(self.place, Place::Open(_))
-            && self.front.sides.card.is_none()
-            && wide >= Self::task_width() + size::find()
-        {
-            let room = wide - Self::task_width();
-            return if self.comparison_page(wide).is_some() {
-                ((room - gap()) / 2.).round()
-            } else {
-                room
-            };
+        if self.comparison_page(wide).is_some() && self.front.sides.card.is_none() {
+            return ((wide - gap()) / 2.).round();
         }
         let way = self.front.sides.way();
         (wide + (self.first_settled(wide) - wide) * way).round()
@@ -244,10 +230,7 @@ impl Shell {
             let at = first + gap();
             sides.push((
                 second,
-                Bounds::new(
-                    point(at, top),
-                    gpui::size(wide - Self::task_width() - at, high),
-                ),
+                Bounds::new(point(at, top), gpui::size(wide - at, high)),
             ));
         } else if let Some(second) = self.front.sides.card.filter(|_| first < wide) {
             let room = (wide - gap() - self.first_settled(wide)).max(px(1.));

@@ -2274,6 +2274,25 @@ impl WebviewEngine {
             self.run_for_active_item(id, move |host| host.page_input(id, epoch, Box::new(done)));
     }
 
+    /// Only a yes/no answer about a native key or video presence. No page messages.
+    #[cfg(feature = "agentic-browser")]
+    pub fn page_chrome(
+        &self,
+        id: ItemId,
+        epoch: u64,
+        escape: bool,
+        done: impl FnOnce(bool) + Send + 'static,
+    ) {
+        let _ = self.run_for_active_item(id, move |host| {
+            host.page_recipe(
+                id,
+                epoch,
+                crate::platform::page_recipe::PageRecipe::chrome(escape),
+                Box::new(move |result| done(result.as_deref() == Some("1"))),
+            )
+        });
+    }
+
     /// Captions already loaded by the current video, when available.
     #[cfg(feature = "agentic-browser")]
     pub fn page_captions(

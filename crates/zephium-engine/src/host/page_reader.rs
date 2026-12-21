@@ -358,7 +358,7 @@ impl EngineHost {
         }
     }
 
-    pub(super) fn page_recipe(
+    pub(crate) fn page_recipe(
         &mut self,
         id: ItemId,
         epoch: u64,

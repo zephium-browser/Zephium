@@ -98,6 +98,94 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn page_menu_changed(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.front.menu_open == open {
+            return;
+        }
+        self.front.menu_open = open;
+        self.front.video = None;
+        self.front.video_epoch = None;
+        if open && let Some(id) = self.open_page_id() {
+            let at = self.page_address(id).as_deref().and_then(origin);
+            if let Some(at) = at.filter(|_| !self.store.link.private) {
+                self.browse_then(Ask::Site(SiteAsk::Inspect(at)), |_, _, _| (), cx);
+            }
+            let epoch = self.front.tools.epoch;
+            if let Some(result) = self.pages.borrow().check_chrome(id, epoch, false) {
+                self.front.video = Some(cx.spawn(async move |this, cx| {
+                    if result.await == Ok(true) {
+                        let _ = this.update(cx, |s, cx| {
+                            if s.open_page_id() == Some(id)
+                                && s.front.tools.epoch == epoch
+                                && s.front.menu_open
+                            {
+                                s.front.video_epoch = Some(epoch);
+                                cx.notify();
+                            }
+                        });
+                    }
+                }));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn site_actions(&self, cx: &Context<Self>) -> Vec<zephium_ui::parts::MenuItem> {
+        use zephium_ui::parts::MenuItem;
+        let Some(at) = self
+            .open_page_id()
+            .and_then(|id| self.page_address(id))
+            .as_deref()
+            .and_then(origin)
+        else {
+            return vec![];
+        };
+        let known = self
+            .everyday
+            .view
+            .as_ref()
+            .map(|view| &view.sites.value)
+            .filter(|v| v.origin.as_ref() == Some(&at) && !self.store.link.private);
+        let on = known.is_some_and(|s| s.enabled && s.blocking.unwrap_or(true));
+        let from = at.clone();
+        let mut block = MenuItem::new("page-block", "Block ads and trackers")
+            .sign(Sign::Shield)
+            .disabled(known.is_none_or(|s| !s.enabled))
+            .on_press(self.on_shell(cx, move |s, _, cx| {
+                if s.open_page_id()
+                    .and_then(|id| s.page_address(id))
+                    .as_deref()
+                    .and_then(origin)
+                    .as_ref()
+                    != Some(&from)
+                {
+                    return;
+                }
+                let ask = Ask::Site(SiteAsk::Block {
+                    origin: from.clone(),
+                    enabled: !on,
+                });
+                s.browse_then(
+                    ask,
+                    |s, done, cx| match done {
+                        Ok(()) => s.reload_front(cx),
+                        Err(words) => s.notice(words, cx),
+                    },
+                    cx,
+                );
+            }));
+        if on {
+            block = block.ticked();
+        }
+        vec![
+            block,
+            MenuItem::new("page-hide", "Hide part of this page")
+                .sign(Sign::Crop)
+                .disabled(known.is_none())
+                .on_press(self.on_shell(cx, move |s, _, cx| s.start_hiding(at.clone(), cx))),
+        ]
+    }
+
     fn site_panel(&self, url: &str, cx: &mut Context<Self>) -> (AnyElement, Pixels) {
         let look = cx.look();
         let host = crate::media::site(url).unwrap_or_else(|| url.to_owned());
