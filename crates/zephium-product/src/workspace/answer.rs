@@ -644,8 +644,7 @@ impl Answer {
                 && let Some(at) = self.blocks.iter().position(|b| {
                     matches!(
                         b.part,
-                        Part::Image { .. }
-                            | Part::Product { .. }
+                        Part::Product { .. }
                             | Part::Stay { .. }
                             | Part::DayPlan { .. }
                             | Part::Chart { .. }
@@ -1886,10 +1885,6 @@ pub(super) fn fit(part: &mut Part) {
 /// Recover the actual spelling of a milestone. Only a grouped whole
 /// number and the same unit can match across regional punctuation.
 pub(super) fn milestone(page: &str, label: &str) -> Option<String> {
-    let (prefix, label) = label.split_at(label.find(|c: char| c.is_ascii_digit())?);
-    if !prefix.is_empty() && !prefix.ends_with(char::is_whitespace) {
-        return None;
-    }
     let (n, unit) = label.split_at(label.find(char::is_alphabetic)?);
     let n = n.trim();
     if !unit.chars().all(char::is_alphabetic) {
@@ -1907,11 +1902,7 @@ pub(super) fn milestone(page: &str, label: &str) -> Option<String> {
         return None;
     }
     for (at, rest) in page.match_indices(whole) {
-        // Preserve qualifiers such as "under" or "after" across spellings.
-        let Some(before) = page[..at].strip_suffix(prefix) else {
-            continue;
-        };
-        if before.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '.' | ',')) {
+        if page[..at].ends_with(|c: char| c.is_alphanumeric() || matches!(c, '.' | ',')) {
             continue;
         }
         let after = &page[at + rest.len()..];
@@ -1932,7 +1923,7 @@ pub(super) fn milestone(page: &str, label: &str) -> Option<String> {
                 .strip_prefix(**u)
                 .is_some_and(|s| !s.starts_with(char::is_alphanumeric))
         }) {
-            return Some(page[before.len()..page.len() - suffix.len() + spelling.len()].to_owned());
+            return Some(page[at..page.len() - suffix.len() + spelling.len()].to_owned());
         }
     }
     None

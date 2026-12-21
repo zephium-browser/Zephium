@@ -70,14 +70,13 @@ struct Move {
     revision: p::Revision,
     resize: Option<(Date, u16)>,
     title: String,
-    grab: std::rc::Rc<std::cell::Cell<Pixels>>,
-    timed: bool,
+    grab: Pixels,
 }
 impl Render for Move {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .relative()
-            .top(self.grab.get() + size::control_l())
+            .top(self.grab + size::control_l())
             .bg(cx.look().tone.overlay)
             .rounded(radius::row())
             .p(space::s8())
@@ -526,15 +525,14 @@ impl Shell {
             revision: rev,
             resize: None,
             title: t.title.clone(),
-            grab: Default::default(),
-            timed: t.time.is_some(),
+            grab: Pixels::ZERO,
         };
         let preview =
             |m: &Move, offset: gpui::Point<Pixels>, _: &mut Window, cx: &mut gpui::App| {
-                if m.timed && m.resize.is_none() {
-                    m.grab.set(offset.y);
-                }
-                cx.new(|_| m.clone())
+                cx.new(|_| Move {
+                    grab: offset.y,
+                    ..m.clone()
+                })
             };
         let start = t.time.as_deref().and_then(minute);
         let done = act(cx, move |s, w, cx| {
@@ -1112,14 +1110,11 @@ impl Shell {
             }))
             .on_drag_move(cx.listener(move |s, e: &DragMoveEvent<Move>, _, cx| {
                 if let Some(c) = &mut s.places.planner.calendar {
-                    let pos = at(
-                        e.event.position - gpui::point(Pixels::ZERO, e.drag(cx).grab.get()),
-                        c,
-                    )
-                    .and_then(|(day, m)| match e.drag(cx).resize {
-                        Some((date, start)) => (date == day && m > start).then_some((day, m)),
-                        None => Some((day, m.min(1425))),
-                    });
+                    let pos =
+                        at(e.event.position, c).and_then(|(day, m)| match e.drag(cx).resize {
+                            Some((date, start)) => (date == day && m > start).then_some((day, m)),
+                            None => Some((day, m.min(1425))),
+                        });
                     if c.cursor != pos {
                         c.cursor = pos;
                         cx.notify()
@@ -1128,10 +1123,7 @@ impl Shell {
             }))
             .on_drop(cx.listener(move |s, m: &Move, w, cx| {
                 if let Some(c) = &mut s.places.planner.calendar
-                    && let Some((date, min)) = at(
-                        w.mouse_position() - gpui::point(Pixels::ZERO, m.grab.get()),
-                        c,
-                    )
+                    && let Some((date, min)) = at(w.mouse_position(), c)
                 {
                     c.cursor = None;
                     s.drop_hour(m, date, min, cx)

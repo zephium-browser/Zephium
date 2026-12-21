@@ -27,7 +27,6 @@ pub enum Face {
     /// A sign on one of them.
     Sign(Sign, u8),
     Picture(Arc<RenderImage>),
-    Agent,
     /// Nobody: the window keeps nothing.
     Private,
 }
@@ -63,7 +62,7 @@ impl Face {
             Self::Letter => (look.fill.quiet_on, look.ink.primary),
             Self::Coloured(n) | Self::Sign(_, n) => (People::of(*n), People::on()),
             Self::Picture(_) => (look.fill.quiet_on, look.ink.primary),
-            Self::Agent | Self::Private => (look.ink.primary, look.ink.on_ink),
+            Self::Private => (look.ink.primary, look.ink.on_ink),
         }
     }
 }
@@ -127,7 +126,6 @@ impl RenderOnce for Avatar {
         match self.face {
             Face::Letter | Face::Coloured(_) => el.child(first_letter(&self.name)),
             Face::Sign(sign, _) => el.child(glyph(sign)),
-            Face::Agent => el.child(glyph(Sign::Agent)),
             Face::Private => el.child(glyph(Sign::Private)),
             Face::Picture(picture) => {
                 el.child(img(picture).size(self.size).rounded(self.size / 2.))
