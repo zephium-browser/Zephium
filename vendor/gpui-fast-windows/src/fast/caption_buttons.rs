@@ -54,8 +54,15 @@ pub(crate) fn hit_test(
     }
 }
 
-pub(crate) fn capture_after(msg: u32, lparam: LPARAM) -> Option<HWND> {
-    (msg == WM_CAPTURECHANGED).then_some(HWND(lparam.0 as _))
+pub(crate) fn capture_changed(
+    msg: u32,
+    lparam: LPARAM,
+    hide_title_bar: bool,
+    cancel: impl FnOnce(Option<HWND>),
+) {
+    if hide_title_bar {
+        cancel((msg == WM_CAPTURECHANGED).then_some(HWND(lparam.0 as _)));
+    }
 }
 
 fn cancel(pressed: &Cell<Option<u32>>, handle: HWND, capture: Option<HWND>) -> bool {
@@ -69,11 +76,12 @@ pub(crate) fn exit_needs_retry(
     callbacks: &Callbacks,
     pointer: impl FnOnce() -> (Point<Pixels>, Modifiers),
 ) -> bool {
-    cancel(pressed, handle, capture) && !dispatch_exit(callbacks, pointer)
+    cancel(pressed, handle, capture) && !dispatch_exit(callbacks, None, pointer)
 }
 
 pub(crate) fn dispatch_exit(
     callbacks: &Callbacks,
+    pressed: Option<u32>,
     pointer: impl FnOnce() -> (Point<Pixels>, Modifiers),
 ) -> bool {
     let Some(mut input) = callbacks.input.take() else {
@@ -82,7 +90,7 @@ pub(crate) fn dispatch_exit(
     let (position, modifiers) = pointer();
     input(PlatformInput::MouseExited(MouseExitEvent {
         position,
-        pressed_button: None,
+        pressed_button: pressed.map(|_| gpui::MouseButton::Left),
         modifiers,
     }));
     callbacks.input.set(Some(input));
@@ -199,11 +207,13 @@ mod tests {
             seen.set(seen.get() + 1);
             gpui::DispatchEventResult::default()
         })));
-        let deferred = |msg, owner: HWND| {
-            let capture = capture_after(msg, LPARAM(owner.0 as isize));
-            exit_needs_retry(&pressed, handle, capture, &callbacks, || {
-                (at, Modifiers::default())
-            })
+        let dispatch = |msg, owner: HWND, hidden| {
+            capture_changed(msg, LPARAM(owner.0 as isize), hidden, |capture| {
+                let pointer = || (at, Modifiers::default());
+                assert!(!exit_needs_retry(
+                    &pressed, handle, capture, &callbacks, pointer
+                ));
+            });
         };
         for (msg, owner) in [
             (WM_CAPTURECHANGED, other),
@@ -212,13 +222,17 @@ mod tests {
         ] {
             let before = exits.get();
             pressed.set(Some(HTCLOSE));
-            assert!(!deferred(WM_CAPTURECHANGED, handle));
+            dispatch(msg, owner, false);
+            assert_eq!(pressed.get(), Some(HTCLOSE));
+            dispatch(WM_CAPTURECHANGED, handle, true);
+            assert_eq!(pressed.get(), Some(HTCLOSE));
             assert_eq!(exits.get(), before);
-            assert!(!deferred(msg, owner));
+            dispatch(msg, owner, true);
             assert_eq!(pressed.get(), None);
-            assert!(!deferred(msg, owner));
+            dispatch(msg, owner, true);
             assert_eq!(exits.get(), before + 1);
             let button = finish(&pressed, Some(HTCLOSE as isize));
+            assert_eq!(button, None);
             assert_eq!(release_action(button, true, true, || false), None);
         }
     }
@@ -282,12 +296,21 @@ mod tests {
     }
 
     #[test]
-    fn scaled_client_points_keep_signed_offsets() {
-        assert_eq!(crate::logical_point(-45., 3., 1.5), point(px(-30.), px(2.)));
-        assert_eq!(
-            crate::logical_point(25., -5., 1.25),
-            point(px(20.), px(-4.))
-        );
+    fn leaving_with_a_caption_press_reports_the_left_button_until_release() {
+        let callbacks = Callbacks::default();
+        let seen = std::rc::Rc::new(Cell::new(None));
+        let button = seen.clone();
+        callbacks.input.set(Some(Box::new(move |event| {
+            let PlatformInput::MouseExited(exit) = event else {
+                panic!("expected pointer exit")
+            };
+            button.set(Some(exit.pressed_button));
+            gpui::DispatchEventResult::default()
+        })));
+        assert!(dispatch_exit(&callbacks, Some(HTCLOSE), Default::default));
+        assert_eq!(seen.take(), Some(Some(gpui::MouseButton::Left)));
+        assert!(dispatch_exit(&callbacks, None, Default::default));
+        assert_eq!(seen.take(), Some(None));
     }
 
     #[test]

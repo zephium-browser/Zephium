@@ -424,9 +424,25 @@ pub(crate) struct Callbacks {
     pub(crate) display_changed: Cell<Option<Box<dyn FnMut()>>>,
     pub(crate) should_close: Cell<Option<Box<dyn FnMut() -> bool>>>,
     pub(crate) close: Cell<Option<Box<dyn FnOnce()>>>,
-    pub(crate) hit_test_window_control:
+    hit_test_window_control:
         Cell<Option<Box<dyn FnMut(Option<Point<Pixels>>) -> Option<WindowControlArea>>>>,
     pub(crate) appearance_changed: Cell<Option<Box<dyn FnMut()>>>,
+}
+
+impl Callbacks {
+    fn on_hit_test_window_control_at(
+        &self,
+        callback: Box<dyn FnMut(Option<Point<Pixels>>) -> Option<WindowControlArea>>,
+    ) {
+        self.hit_test_window_control.set(Some(callback));
+    }
+
+    pub(crate) fn window_control_at(&self, position: Point<Pixels>) -> Option<WindowControlArea> {
+        let mut callback = self.hit_test_window_control.take()?;
+        let area = callback(Some(position));
+        self.hit_test_window_control.set(Some(callback));
+        area
+    }
 }
 
 struct WindowCreateContext {
@@ -1122,8 +1138,7 @@ impl PlatformWindow for WindowsWindow {
         self.inner
             .state
             .callbacks
-            .hit_test_window_control
-            .set(Some(callback));
+            .on_hit_test_window_control_at(callback);
     }
 
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>) {
@@ -1968,6 +1983,29 @@ mod tests {
     use gpui::{Bounds, DevicePixels, FileDragPaths, MouseButton, point, px, size};
     use std::{cell::Cell, path::PathBuf, time::Duration};
     use windows::Win32::UI::Shell::HDROP;
+
+    #[test]
+    fn registered_caption_hit_test_receives_each_scaled_client_point() {
+        use gpui::WindowControlArea;
+        let callbacks = super::Callbacks::default();
+        let mut points = [
+            (point(px(-30.), px(2.)), None),
+            (point(px(20.), px(-4.)), Some(WindowControlArea::Max)),
+        ]
+        .into_iter();
+        callbacks.on_hit_test_window_control_at(Box::new(move |position| {
+            let (expected, area) = points.next().unwrap();
+            assert_eq!(position, Some(expected));
+            area
+        }));
+        let first = crate::logical_point(-45., 3., 1.5);
+        let second = crate::logical_point(25., -5., 1.25);
+        assert_eq!(callbacks.window_control_at(first), None);
+        assert_eq!(
+            callbacks.window_control_at(second),
+            Some(WindowControlArea::Max)
+        );
+    }
 
     fn border(width: i32, height: i32, left: i32, top: i32) -> WindowBorderOffset {
         WindowBorderOffset {
