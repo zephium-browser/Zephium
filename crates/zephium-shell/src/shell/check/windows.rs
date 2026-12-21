@@ -15,6 +15,73 @@ mod system;
 pub(super) use system::foreground;
 mod two;
 
+#[cfg(windows)]
+impl<H: Capture> Check<'_, H> {
+    pub(super) async fn caption_buttons(&mut self) -> Result<()> {
+        use gpui::{point, px, MouseMoveEvent};
+        use zephium_ui::tokens::size;
+
+        let (width, old) = self
+            .cx
+            .update(|w, _| (w.viewport_size().width, w.mouse_position()))?;
+        let middle = (size::rim() + size::field_bar()) / 2.;
+        let at = |n: f32| point(width - size::caption_button() * n, middle);
+        let handle = self.cx.window_handle();
+        for (name, n, expected) in [
+            ("minimize", 2.5, 8),
+            ("maximize", 1.5, 9),
+            ("close", 0.5, 20),
+        ] {
+            let center = at(n);
+            let hits = [
+                system::caption_hit(handle, center, self.cx)?,
+                system::caption_hit(handle, point(center.x, px(1.)), self.cx)?,
+            ];
+            observed(name, hits == [expected; 2], hits);
+        }
+
+        let over = |position| {
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers: Default::default(),
+            })
+        };
+        for (name, position) in [("maximize", at(1.5)), ("close", at(0.5))] {
+            self.cx
+                .update(|w, cx| w.dispatch_event(over(position), cx))?;
+            self.picture(&format!("caption-{name}-hover"), None).await?;
+            self.cx.update(|w, cx| {
+                w.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Left,
+                        position,
+                        click_count: 1,
+                        modifiers: Default::default(),
+                        first_mouse: false,
+                    }),
+                    cx,
+                )
+            })?;
+            self.picture(&format!("caption-{name}-pressed"), None)
+                .await?;
+            self.cx.update(|w, cx| {
+                w.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left,
+                        position,
+                        click_count: 1,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                )
+            })?;
+        }
+        self.cx.update(|w, cx| w.dispatch_event(over(old), cx))?;
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 struct Opened {
     handle: AnyWindowHandle,
