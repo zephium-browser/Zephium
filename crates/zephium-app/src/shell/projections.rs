@@ -8,8 +8,47 @@ use super::*;
 struct SidebarProjection {
     nodes: Vec<SidebarNodeView>,
     tabs: Vec<TabView>,
+    tab_order: Vec<ItemId>,
     visited_ids: HashSet<ItemId>,
     tab_ids: HashSet<ItemId>,
+}
+
+fn tab_view_content_eq(a: &TabView, b: &TabView) -> bool {
+    let TabView {
+        id,
+        projection_revision: _,
+        title,
+        url,
+        content,
+        loading,
+        page_request,
+        page_request_serial,
+        availability,
+        failure,
+        certificate_exception,
+        can_go_back,
+        can_go_forward,
+        icon,
+        capture,
+        zoom,
+        audio,
+    } = a;
+    *id == b.id
+        && *title == b.title
+        && *url == b.url
+        && *content == b.content
+        && *loading == b.loading
+        && *page_request == b.page_request
+        && *page_request_serial == b.page_request_serial
+        && *availability == b.availability
+        && *failure == b.failure
+        && *certificate_exception == b.certificate_exception
+        && *can_go_back == b.can_go_back
+        && *can_go_forward == b.can_go_forward
+        && *icon == b.icon
+        && *capture == b.capture
+        && *zoom == b.zoom
+        && *audio == b.audio
 }
 
 impl Shell {
@@ -326,7 +365,7 @@ impl Shell {
                 members: members.into_iter().map(|id| id.to_string()).collect(),
             })
         });
-        self.record_tab_projection_revisions(&sidebar.tabs);
+        self.record_tab_projection_revisions(&sidebar.tab_order, &sidebar.tabs);
         if let Ok(mut views) = self.presentation.last_tab_views.try_borrow_mut() {
             views.retain(|id, _| self.items.tab(*id).is_some());
         }
@@ -370,6 +409,7 @@ impl Shell {
             ItemKind::Folder { name } => SidebarNodeKindView::Folder { name: name.clone() },
             ItemKind::Tab(tab) => {
                 projection.tab_ids.insert(id);
+                projection.tab_order.push(id);
                 projection
                     .tabs
                     .push(self.generic_tab_view(id, tab, Some(profile)));
@@ -422,7 +462,7 @@ impl Shell {
         self.project_media_player();
     }
 
-    fn record_tab_projection_revisions(&self, tabs: &[TabView]) {
+    fn record_tab_projection_revisions(&self, ids: &[ItemId], tabs: &[TabView]) {
         let Ok(mut revisions) = self
             .presentation
             .last_tab_projection_revision
@@ -433,10 +473,8 @@ impl Shell {
             // otherwise valid presentation callback stale.
             return;
         };
-        for tab in tabs {
-            if let Some(id) = ItemId::parse(&tab.id) {
-                revisions.insert(id, tab.projection_revision.clone());
-            }
+        for (&id, tab) in ids.iter().zip(tabs) {
+            revisions.insert(id, tab.projection_revision.clone());
         }
     }
 
@@ -479,15 +517,13 @@ impl Shell {
 
     /// Keeps the revision of a tab whose view did not change since it was
     /// last offered; a changed view keeps its new revision and is remembered.
-    fn stable_revision(&self, id: ItemId, view: TabView) -> TabView {
+    fn stable_revision(&self, id: ItemId, mut view: TabView) -> TabView {
         if let Ok(views) = self.presentation.last_tab_views.try_borrow() {
             if let Some(previous) = views.get(&id) {
-                let unchanged = TabView {
-                    projection_revision: previous.projection_revision.clone(),
-                    ..view.clone()
-                };
-                if unchanged == *previous {
-                    return unchanged;
+                if tab_view_content_eq(&view, previous) {
+                    view.projection_revision
+                        .clone_from(&previous.projection_revision);
+                    return view;
                 }
             }
         }
@@ -525,9 +561,10 @@ impl Shell {
         }
         // A profile only a restart can trust again says so on every tab, in
         // place of whatever its views last failed with.
-        if self
-            .profile_of_item(id)
-            .is_some_and(|profile| self.restart_profiles.contains(&profile))
+        if !self.restart_profiles.is_empty()
+            && self
+                .profile_of_item(id)
+                .is_some_and(|profile| self.restart_profiles.contains(&profile))
         {
             view.failure = Some(zephium_ipc::TabFailure {
                 url: view

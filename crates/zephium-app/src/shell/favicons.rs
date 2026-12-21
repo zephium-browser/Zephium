@@ -1359,10 +1359,7 @@ impl Shell {
             .get(&(profile, origin.to_owned()))?;
         let key = (surface, profile, origin.to_owned());
         if self.favicons.delivered.borrow().get(&key) != Some(&record.revision) {
-            let mut undelivered = self.favicons.undelivered.borrow_mut();
-            if !undelivered.contains(&key) {
-                undelivered.push(key);
-            }
+            self.favicons.undelivered.borrow_mut().push(key);
         }
         Some(zephium_ipc::IconRef {
             origin: origin.to_owned(),
