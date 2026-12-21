@@ -65,7 +65,7 @@ impl Shell {
         None
     }
 
-    pub(super) fn offer(&mut self, input: &str, here: bool) -> Vec<Row> {
+    pub(super) fn offer(&mut self, input: &str, here: bool, selected: Option<&str>) -> Vec<Row> {
         let profile = self.store.scope().0.profile;
         let words = input.trim();
         let local = self.local_field().suggest(profile, input, None);
@@ -147,7 +147,7 @@ impl Shell {
         }
         rows.extend(found.into_iter().take(FOUND).map(|m| m.row));
         if rows.iter().any(|r| matches!(r.pick, Pick::Search { .. })) {
-            self.complete_sites(local, &mut rows);
+            self.complete_sites(local, &mut rows, selected);
         }
         if here && !zephium_search::currency_query(words) {
             rows.push(Row {
@@ -184,7 +184,7 @@ impl Shell {
 
     // The window already has its own live personal rows. Only the local
     // destinations are needed here, before any web completions arrive.
-    fn complete_sites(&self, local: Vec<Suggestion>, rows: &mut Vec<Row>) {
+    fn complete_sites(&self, local: Vec<Suggestion>, rows: &mut Vec<Row>, selected: Option<&str>) {
         for (i, suggestion) in local.into_iter().enumerate() {
             let Action::Address(url) = suggestion.action else {
                 continue;
@@ -193,11 +193,17 @@ impl Shell {
             let Some(address) = memory::address(&url) else {
                 continue;
             };
+            let keep = selected == Some(url.as_str())
+                && !rows
+                    .iter()
+                    .any(|r| matches!(&r.pick, Pick::Go(other) if other == &url));
             let first = i == 0
-                && rows
-                    .first()
-                    .is_none_or(|r| matches!(r.pick, Pick::Search { .. }));
+                && (keep
+                    || rows
+                        .first()
+                        .is_none_or(|r| matches!(r.pick, Pick::Search { .. })));
             if !first
+                && !keep
                 && rows.iter().any(|r| {
                     r.address().is_some_and(|p| {
                         p == address || p.split(['/', '?']).next() == Some(&address)
@@ -595,7 +601,7 @@ impl Shell {
             return Some(row.pick);
         }
         let mut rows = Vec::new();
-        self.complete_sites(local, &mut rows);
+        self.complete_sites(local, &mut rows, None);
         rows.into_iter()
             .find(|row| {
                 row.name.to_lowercase() == site.to_lowercase()
