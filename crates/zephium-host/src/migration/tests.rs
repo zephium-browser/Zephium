@@ -523,6 +523,7 @@ async fn interrupted_105_copy_resumes_without_transferring_private_state_or_code
         &profile.settings,
     );
     assert_eq!(ask(&stale, MigrationAsk::Bring).await, Err(DUPLICATE));
+    assert!(matches!(&*stale.latest(), MigrationState::Done(m) if m.profiles == 1));
     let lock = zephium_store::lock_import_destination(&root).unwrap();
     assert_eq!(
         ask(&stale, MigrationAsk::NotNow).await,
@@ -783,4 +784,54 @@ async fn saved_window_reopens_the_original_profile_and_imported_zoom_stays_separ
     assert!(second.finish().await && other.close().await);
     drop(here);
     assert!(writer.finish().await && reopened.close().await);
+}
+
+#[tokio::test]
+async fn reopen_guidance_survives_checks_and_deferral_only_for_the_live_owner() {
+    let (parent, _keep) = ProfileDirectory::throwaway().unwrap();
+    let source = parent.path.join("legacy");
+    zephium_store::legacy_fixture::create(&source).unwrap();
+    let (destination, temp) = ProfileDirectory::throwaway().unwrap();
+    let root = destination.path.clone();
+    let profile = Profile::prepare(destination).await.unwrap();
+    let migration = |profile: &Profile, settings: &SettingsOwner| {
+        new(
+            root.clone(),
+            Some(source.clone()),
+            profile.fixture_store(),
+            &profile.profiles,
+            settings,
+        )
+    };
+    let offline = Arc::new(SqliteStore::in_memory().unwrap());
+    let (settings, _) = crate::settings::load(offline.clone(), Arc::default()).unwrap();
+    assert_eq!(
+        offline.shutdown_until(Instant::now() + Duration::from_secs(30)),
+        StoreShutdownOutcome::Clean
+    );
+    let owner = migration(&profile, &settings);
+    ask(&owner, MigrationAsk::Bring).await.unwrap();
+    let saved = profile.fixture_store().app_setting(IMPORT_REPORT).unwrap();
+    for request in [MigrationAsk::Check, MigrationAsk::NotNow] {
+        assert!(matches!(&*owner.latest(), MigrationState::Done(m) if m.reopen_for_changes));
+        ask(&owner, request).await.unwrap();
+    }
+    assert!(matches!(&*owner.latest(), MigrationState::Done(m) if m.reopen_for_changes));
+    assert!(owner.drain().await);
+    assert!(settings.drain().await);
+
+    assert!(profile.close().await);
+    let profile = Profile::prepare(ProfileDirectory::temporary(&temp).unwrap())
+        .await
+        .unwrap();
+    let reopened = migration(&profile, &profile.settings);
+    ask(&reopened, MigrationAsk::Check).await.unwrap();
+    assert!(matches!(&*reopened.latest(), MigrationState::Done(m) if !m.reopen_for_changes));
+    assert_eq!(
+        profile.fixture_store().app_setting(IMPORT_REPORT),
+        Some(saved)
+    );
+    assert_eq!(profile.profiles.latest().value.profiles.len(), 2);
+    assert!(reopened.drain().await);
+    assert!(profile.close().await);
 }

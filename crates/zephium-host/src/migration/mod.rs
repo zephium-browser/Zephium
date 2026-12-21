@@ -310,9 +310,10 @@ fn new(
     });
     let worker = tokio::spawn(async move {
         let mut revision = 0;
+        let mut reopen_for_changes = false;
         while let Some((ask, done)) = queue.recv().await {
             revision += 1;
-            let old = context.publish.borrow().clone();
+            let mut old = context.publish.borrow().clone();
             let cx = context.clone();
             let outcome = tokio::task::spawn_blocking(move || cx.run(ask))
                 .await
@@ -328,7 +329,23 @@ fn new(
                     cancel.take(),
                 )
             };
-            let outcome = if cancelled { Err(CANCELLED) } else { outcome };
+            let mut outcome = if cancelled { Err(CANCELLED) } else { outcome };
+            if matches!(outcome, Err(DUPLICATE)) && !matches!(&*old, MigrationState::Done(_)) {
+                let cx = context.clone();
+                if let Ok(Ok(MigrationState::Done(mut saved))) =
+                    tokio::task::spawn_blocking(move || cx.saved_state()).await
+                {
+                    saved.reopen_for_changes = reopen_for_changes;
+                    old = Arc::new(MigrationState::Done(saved));
+                }
+            }
+            if let Ok(MigrationState::Done(report)) = &mut outcome {
+                if ask == MigrationAsk::Bring {
+                    reopen_for_changes = report.reopen_for_changes;
+                } else {
+                    report.reopen_for_changes = reopen_for_changes;
+                }
+            }
             context.publish.send_replace(match &outcome {
                 Ok(value) => Arc::new(value.clone()),
                 Err(CANCELLED) => old,
