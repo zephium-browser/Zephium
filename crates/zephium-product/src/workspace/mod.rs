@@ -15,6 +15,8 @@ pub use call::LeadModel;
 pub use evidence::{access_challenge, page_passages, Passage};
 pub(crate) use money::prices;
 pub use money::regional;
+#[cfg(feature = "test-support")]
+pub use run::replay::check_live_answers;
 pub use run::{Control, Document, Listing, Run, RunService};
 use serde::{Deserialize, Serialize};
 pub use skills::{describe, SkillInfo};

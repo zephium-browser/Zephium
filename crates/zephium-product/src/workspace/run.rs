@@ -1385,5 +1385,7 @@ mod tools;
 
 #[cfg(test)]
 mod flow_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod replay;
 #[cfg(test)]
 mod tests;

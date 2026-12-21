@@ -5,10 +5,10 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Mutex,
 };
-use zephium_core::{profiles::ProfileKind, session::PersistedProfile, work::model::*};
+use zephium_core::work::model::*;
 
-mod network;
-mod replay;
+use super::replay::opened;
+mod fixtures;
 
 /// Serves a search with six results; each page takes a moment.
 struct Web {
@@ -170,40 +170,6 @@ fn model(script: Arc<Script>) -> LeadModel {
 }
 
 /// An empty profile with a space and a workspace in it.
-async fn opened() -> (tempfile::TempDir, ProductService, Scope) {
-    let directory = tempfile::tempdir().unwrap();
-    let product = ProductService::open(
-        directory.path().into(),
-        PersistedProfile {
-            id: 1.into(),
-            kind: ProfileKind::Named,
-            name: "Offline".into(),
-        },
-        None,
-    )
-    .await
-    .unwrap();
-    let mut scope = Scope {
-        profile: 1.into(),
-        space: 2.into(),
-        workspace: None,
-    };
-    let space = Intent::SaveSpace(Space {
-        id: scope.space,
-        name: "Studio".into(),
-        order: 0,
-        look: Default::default(),
-        context: String::new(),
-    });
-    let op = product.submit(scope, 0, space).await.unwrap();
-    let op = product
-        .submit(scope, op.revision, Intent::Today)
-        .await
-        .unwrap();
-    scope.workspace = op.workspace;
-    (directory, product, scope)
-}
-
 async fn run(
     replies: Vec<Reply>,
 ) -> (

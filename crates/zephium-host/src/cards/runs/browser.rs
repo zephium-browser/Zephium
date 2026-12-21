@@ -52,6 +52,29 @@ fn reading(text: String) -> Result<Reading> {
     })
 }
 
+pub(super) fn search_reading(subject: &zephium_search::Subject) -> Result<Reading> {
+    let mut text = String::new();
+    for hit in subject.hits() {
+        let i = &hit.first.item;
+        if !safe(&i.title) || !page_reader::public_target(i.url.as_str()) {
+            continue;
+        }
+        let mut line = format!("{} {}", i.title, i.url);
+        // The snippet lets the model pick pages worth opening.
+        if let Some(snippet) = i.text.as_deref().filter(|t| safe(t)) {
+            let snippet = snippet.split_whitespace().collect::<Vec<_>>().join(" ");
+            line.push_str(" | ");
+            line.push_str(&truncate(&snippet, 280).0);
+        }
+        line.push('\n');
+        if text.len() + line.len() > MAX_CONTEXT_ITEM_BYTES {
+            break;
+        }
+        text.push_str(&line);
+    }
+    reading(text)
+}
+
 impl Host {
     async fn card(&self, key: Key, card: CardId, changed: p::Revision) -> Result<p::Card> {
         self.runs.check(key)?;
@@ -700,7 +723,10 @@ impl w::Host for Host {
                 .cloned(),
             None => None,
         };
-        let found = self.web.words(address, reader, &self.runs).await?;
+        let found = self
+            .web
+            .words(address, reader, || self.runs.rules())
+            .await?;
         self.runs.check(key)?;
         Ok(found)
     }
@@ -795,26 +821,7 @@ impl w::Host for Host {
                     }
                     _ => return Err(Error::Missing),
                 };
-                let mut text = String::new();
-                for hit in subject.hits() {
-                    let i = &hit.first.item;
-                    if !safe(&i.title) || !page_reader::public_target(i.url.as_str()) {
-                        continue;
-                    }
-                    let mut line = format!("{} {}", i.title, i.url);
-                    // The snippet lets the model pick pages worth opening.
-                    if let Some(snippet) = i.text.as_deref().filter(|t| safe(t)) {
-                        let snippet = snippet.split_whitespace().collect::<Vec<_>>().join(" ");
-                        line.push_str(" | ");
-                        line.push_str(&truncate(&snippet, 280).0);
-                    }
-                    line.push('\n');
-                    if text.len() + line.len() > MAX_CONTEXT_ITEM_BYTES {
-                        break;
-                    }
-                    text.push_str(&line);
-                }
-                reading(text)
+                search_reading(&subject)
             }
             p::CardKind::Task(id) if mode == ReadMode::Workspace && self.question.is_some() => {
                 let View::Task(task) = get(Query::Task(id)).await? else {

@@ -10461,7 +10461,6 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "futures-util",
- "image",
  "jiff 0.2.39",
  "libc",
  "notify 8.2.2",
@@ -10478,7 +10477,6 @@ dependencies = [
  "zephium-control",
  "zephium-core",
  "zephium-notes",
- "zephium-public-fetch",
  "zephium-search",
  "zephium-store",
 ]

@@ -4,6 +4,8 @@ pub(super) use owner::recover;
 pub(crate) use owner::Book;
 pub use owner::{Fate, RunAsk, RunView, RunsView};
 mod browser;
+#[cfg(test)]
+mod network;
 mod pages;
 pub(super) use browser::Reader;
 pub use pages::public_page;
