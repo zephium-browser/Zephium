@@ -706,7 +706,7 @@ impl Render for AnswerLayer {
 }
 
 #[cfg(test)]
-fn test_answer(card: u128) -> AnswerView {
+pub(super) fn test_answer(card: u128) -> AnswerView {
     AnswerView {
         card: CardId::from(card),
         asked: "What is the next stop?".into(),
@@ -717,7 +717,7 @@ fn test_answer(card: u128) -> AnswerView {
 }
 
 #[cfg(test)]
-fn open_answer(
+pub(super) fn open_answer(
     zoom: f32,
 ) -> anyhow::Result<(
     gpui::HeadlessAppContext,

@@ -390,3 +390,128 @@ impl Part {
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 }
+
+#[cfg(test)]
+fn recorded_asks(
+    app: &mut gpui::HeadlessAppContext,
+    layer: &Entity<AnswerLayer>,
+) -> Entity<Vec<(CardId, String)>> {
+    app.new(|cx| {
+        cx.subscribe(layer, |sent: &mut Vec<_>, _, intent, _| {
+            if let AnswerIntent::Further(card, words) = intent {
+                sent.push((*card, words.clone()));
+            }
+        })
+        .detach();
+        Vec::new()
+    })
+}
+
+#[test]
+fn extending_answer_retires_draft_and_refuses_stale_ask() -> anyhow::Result<()> {
+    use super::layer::{open_answer, test_answer};
+
+    let (mut app, window, layer) = open_answer(1.)?;
+    let sent = recorded_asks(&mut app, &layer);
+    let first = CardId::from(1u128);
+    let second = CardId::from(2u128);
+    let (old, current) = app.update_window(window, |_, w, cx| {
+        let old = layer.update(cx, |answer, cx| {
+            answer.focus_further(first, w, cx);
+            answer.further.as_ref().unwrap().0.clone()
+        });
+        old.update(cx, |state, cx| state.set_value("Old draft", w, cx));
+        w.draw(cx).clear(cx);
+        assert!(old.focus_handle(cx).is_focused(w));
+        layer.update(cx, |answer, cx| answer.extend_answer(cx));
+        let answer = layer.read(cx);
+        assert!(answer.doc.is_none());
+        assert!(answer.further.is_none());
+        assert_eq!(answer.history.len(), 1);
+        let previous = answer.history[0].read(cx);
+        assert_eq!(previous.doc.as_ref().unwrap().0.card, first);
+        assert!(previous.further.is_none());
+
+        let current = layer.update(cx, |answer, cx| {
+            answer.set_answer(Some((test_answer(2), Point::default())), cx);
+            assert!(answer.further.is_none());
+            answer.focus_further(second, w, cx);
+            answer.further.as_ref().unwrap().0.clone()
+        });
+        assert!(old != current);
+        assert!(current.read(cx).value().is_empty());
+        current.update(cx, |state, cx| state.set_value("Current draft", w, cx));
+        layer.update(cx, |answer, cx| answer.submit_further(&old, w, cx));
+        (old, current)
+    })?;
+    app.update_window(window, |_, w, cx| {
+        assert!(sent.read(cx).is_empty());
+        assert_eq!(old.read(cx).value(), "Old draft");
+        assert_eq!(current.read(cx).value(), "Current draft");
+        assert!(layer.read(cx).further.as_ref().unwrap().0 == current);
+        layer.update(cx, |answer, cx| answer.submit_further(&current, w, cx));
+    })?;
+    app.update_window(window, |_, _, cx| {
+        assert_eq!(
+            sent.read(cx).as_slice(),
+            &[(second, "Current draft".to_owned())]
+        );
+        assert!(current.read(cx).value().is_empty());
+        assert_eq!(old.read(cx).value(), "Old draft");
+    })?;
+    Ok(())
+}
+
+#[test]
+fn pending_answer_refuses_focus_and_submit() -> anyhow::Result<()> {
+    use super::layer::{open_answer, test_answer};
+
+    let (mut app, window, layer) = open_answer(1.)?;
+    let sent = recorded_asks(&mut app, &layer);
+    let card = CardId::from(1u128);
+    let mut pending = test_answer(1);
+    pending.next = Some("Reading the next page".into());
+    let input = app.update_window(window, |_, w, cx| {
+        let input = layer.update(cx, |answer, cx| {
+            answer.set_answer(Some((pending.clone(), Point::default())), cx);
+            answer.focus_further(card, w, cx);
+            assert!(answer.further.is_none());
+
+            answer.set_answer(Some((test_answer(1), Point::default())), cx);
+            answer.focus_further(card, w, cx);
+            answer.further.as_ref().unwrap().0.clone()
+        });
+        input.update(cx, |state, cx| state.set_value("Unsent draft", w, cx));
+        w.blur(cx);
+        layer.update(cx, |answer, cx| {
+            answer.set_answer(Some((pending, Point::default())), cx);
+        });
+        input
+    })?;
+    app.update_window(window, |_, w, cx| {
+        w.draw(cx).clear(cx);
+        assert!(!input.focus_handle(cx).is_focused(w));
+        layer.update(cx, |answer, cx| {
+            answer.focus_further(card, w, cx);
+            answer.submit_further(&input, w, cx);
+        });
+        assert!(!input.focus_handle(cx).is_focused(w));
+        assert_eq!(input.read(cx).value(), "Unsent draft");
+    })?;
+    app.update_window(window, |_, w, cx| {
+        assert!(sent.read(cx).is_empty());
+        layer.update(cx, |answer, cx| {
+            answer.set_answer(Some((test_answer(1), Point::default())), cx);
+            answer.focus_further(card, w, cx);
+            answer.submit_further(&input, w, cx);
+        });
+    })?;
+    app.update_window(window, |_, _, cx| {
+        assert_eq!(
+            sent.read(cx).as_slice(),
+            &[(card, "Unsent draft".to_owned())]
+        );
+        assert!(input.read(cx).value().is_empty());
+    })?;
+    Ok(())
+}
