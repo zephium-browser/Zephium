@@ -229,7 +229,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             if let Some(id) = r.picture
                 && !self.state.answer.blocks().iter().any(|b| b.id == id)
             {
-                r.refuse("No picture was available.");
+                r.refuse("Picture unavailable. For a visual subject try a different relevant page marked picture. Do not retry this source.");
             }
             if !r.error && (r.card.is_some() || !r.more.is_empty() || r.action) {
                 let mut pages = vec![];
@@ -290,7 +290,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     r.body["pages"] = json!(pages);
                 } else if !r.action {
                     r.body["missing"] =
-                        json!("No readable page returned. Do not repeat this call.");
+                        json!("No page read. For public research try a known primary page with web_fetch or a shorter distinct query. Do not repeat this call.");
                 }
                 if !unread.is_empty() {
                     r.body["unread"] = json!(unread);

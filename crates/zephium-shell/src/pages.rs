@@ -69,6 +69,7 @@ pub struct Surfaces {
     /// Why a page could not be shown, as last logged.
     faults: HashMap<CardId, String>,
     frame: HashSet<CardId>,
+    pub(crate) divider_held: bool,
     requested: HashSet<CardId>,
     /// Attached at their destination size, but never placed on screen.
     starting: HashMap<CardId, Placement>,
@@ -307,6 +308,20 @@ impl Surfaces {
     pub fn tools(&self, id: CardId) -> Option<zephium_host::page_tools::PageFeed> {
         self.main.as_ref()?.borrow().tools(id)
     }
+    pub(crate) fn check_chrome(
+        &self,
+        id: CardId,
+        epoch: u64,
+        escape: bool,
+    ) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+        let (_, surface) = self.surfaces.get(&id)?;
+        let (send, receive) = tokio::sync::oneshot::channel();
+        surface.check_chrome(epoch, escape, move |answer| {
+            let _ = send.send(answer);
+        });
+        Some(receive)
+    }
+
     pub fn ask_page(
         &self,
         id: CardId,
@@ -555,6 +570,22 @@ impl Surfaces {
                 self.cancel_focus(id);
                 continue;
             }
+            #[cfg(target_os = "macos")]
+            if let Some(owner) = self.shell.clone() {
+                let (send, mut receive) = tokio::sync::mpsc::channel(1);
+                surface.observe_exit(send);
+                let task = window.spawn(cx, async move |cx| {
+                    while let Some(pinch) = receive.recv().await {
+                        if owner
+                            .update_in(cx, |s, w, cx| s.page_exit(id, pinch, w, cx))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+                surface.keep_input(task);
+            }
             surface.reserve::<FocusField>();
             surface.reserve::<NewPage>();
             surface.reserve::<NewWindow>();
@@ -767,7 +798,7 @@ impl Surfaces {
         if !main.can_place(id, *stage) {
             return None;
         }
-        let placement = Placement {
+        let mut placement = Placement {
             bounds: rect(live.bounds),
             laid: live
                 .laid
@@ -779,6 +810,9 @@ impl Surfaces {
             order: live.order,
             under: live.under,
         };
+        if self.divider_held && live.laid.is_none() {
+            placement = surface.moving_frame(placement);
+        }
         let placed = surface.place(placement, window).and_then(|_| {
             if main.covered {
                 surface.hide()
@@ -875,11 +909,7 @@ impl Surfaces {
     pub fn focus(&mut self, id: CardId, window: &mut Window, cx: &mut App) {
         // Opening a page asks for this before the page is made.
         if !self.frame.contains(&id) || self.main.as_ref().is_some_and(|m| m.borrow().covered) {
-            self.focus_on_show = Some(FocusOnShow {
-                card: id,
-                prior: window.focused(cx),
-                when: When::Placed,
-            });
+            self.focus_when_placed(id, window, cx);
             return;
         }
         self.focus_on_show = None;
@@ -890,6 +920,14 @@ impl Surfaces {
         if let Some((handle, ..)) = self.stand_ins.get(&id) {
             handle.focus(window, cx);
         }
+    }
+
+    pub(crate) fn focus_when_placed(&mut self, card: CardId, window: &Window, cx: &App) {
+        self.focus_on_show = Some(FocusOnShow {
+            card,
+            prior: window.focused(cx),
+            when: When::Placed,
+        });
     }
 
     pub(crate) fn focus_on_arrival(&mut self, card: CardId, window: &Window, cx: &App) {

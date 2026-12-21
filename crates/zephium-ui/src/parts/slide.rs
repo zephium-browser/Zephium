@@ -251,6 +251,14 @@ impl RenderOnce for Switch {
                                     .edge(Relief::Raised, Reach::Control)
                                     .gain(1. + warm.heat * 0.3);
                                 Outline::rounded(piece, end).paint(&edge.turned(at.lean()), window);
+                                let grip = Bounds::centered_at(
+                                    piece.center(),
+                                    area(line::edge() * 2., end),
+                                );
+                                window.paint_quad(
+                                    fill(grip, look.ink.tertiary.opacity(0.55))
+                                        .corner_radii(line::edge()),
+                                );
                             },
                         )
                         .size_full(),

@@ -56,9 +56,18 @@
     return "N";
   }
 
-  // Only a category leaves the document. Never request media, inspect a
-  // field value or copy a structured-data blob into the reader result.
+  // The category can come from metadata. Only an actual video can offer
+  // picture in picture. Keep the two optional flags and category in ten bytes.
   function pageKind() {
+    const elapsed = now() - escapeAt;
+    escapeAt = -Infinity;
+    const escape = !dispatching?.defaultPrevented && elapsed >= 0 && elapsed < 1500;
+    const video = doc.querySelector("video") !== null;
+    return (escape ? "E" : "") + (video ? "V" : "") + category();
+  }
+
+  // Never request media, inspect a field value or copy a structured-data blob.
+  function category() {
     const has = (selector) => !!doc.querySelector(selector);
     if (has('[itemtype$="/Product" i],meta[property="product:price:amount"],meta[property="og:type"][content="product" i]')) return "product";
     let article = false, video = false;
@@ -70,14 +79,14 @@
       if (!child || child.nodeType !== Node.TEXT_NODE) continue;
       const data = child.substringData(0, 4096);
       if (/"@type"\s*:\s*(?:\[\s*)?"Product(?:Group)?"/i.test(data)) return "product";
-      if (/"@type"\s*:\s*"SoftwareSourceCode"/i.test(data)) return "repository";
+      if (/"@type"\s*:\s*"SoftwareSourceCode"/i.test(data)) return "repo";
       if (/"@type"\s*:\s*"EmailMessage"/i.test(data)) return "mail";
       article ||= /"@type"\s*:\s*"(?:NewsArticle|Article|BlogPosting)"/i.test(data);
       video ||= /"@type"\s*:\s*"VideoObject"/i.test(data);
     }
     if (has('[itemtype$="/EmailMessage"],[role="main"] [role="listitem"][data-message-id],[data-thread-id] [data-message-id]')) return "mail";
     if (has('meta[name*="repository" i],a[href$=".git"],[itemtype$="/SoftwareSourceCode"]') ||
-        (has('a[href*="/tree/"]') && has('a[href*="/blob/"]'))) return "repository";
+        (has('a[href*="/tree/"]') && has('a[href*="/blob/"]'))) return "repo";
     if (video || has('meta[property="og:type"][content^="video"],main video:not([muted]),video track[kind="captions"]')) return "video";
     if (article || has('meta[property="og:type"][content="article"],[itemtype$="Article"],article h1')) return "article";
     if (has('form fieldset,[role="form"],main form:not([role="search"]) :is(textarea,select,input[required])') ||
@@ -437,6 +446,34 @@
     }
     return wire;
   }
+
+  // Check focus before the target handles Escape. A consumed key may have
+  // closed a dialog or moved focus before dispatch reaches the window.
+  let escapeAt = -Infinity, dispatching;
+  const eligible = new WeakSet();
+  addEventListener("keydown", event => {
+    if (!event.isTrusted || event.key !== "Escape" || event.repeat) return;
+    escapeAt = -Infinity;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing ||
+        doc.fullscreenElement || doc.pointerLockElement || doc.webkitFullscreenElement ||
+        doc.querySelector('dialog[open],[aria-modal="true"]:not([hidden],[aria-hidden="true"])') ||
+        doc.activeElement?.isContentEditable ||
+        doc.activeElement?.closest('input,textarea,select,[role="dialog"],[role="textbox"],[role="combobox"],[aria-expanded="true"]')) return;
+    eligible.add(event);
+  }, true);
+  // A stopped event never reaches this listener. Check preventDefault after
+  // the last window handler has run, then let native key-up consume it once.
+  addEventListener("keydown", event => {
+    if (!eligible.delete(event) || event.defaultPrevented) return;
+    const time = now();
+    escapeAt = time;
+    dispatching = event;
+    setTimeout(() => {
+      if (dispatching !== event) return;
+      if (event.defaultPrevented) escapeAt = -Infinity;
+      dispatching = undefined;
+    }, 0);
+  });
 
   // While steps hold the page: did the person press, type or scroll? Our own
   // steps' events are not trusted, so only the person's count.

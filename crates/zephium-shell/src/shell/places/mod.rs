@@ -14,6 +14,7 @@ pub(in crate::shell) use settings_owned::about;
 use zephium_core::tasks::Date;
 use zephium_ui::parts::inline::InputState;
 use zephium_ui::parts::place::column;
+use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{radius, size, space, ActiveLook as _};
 
 use super::Shell;
@@ -49,6 +50,7 @@ async fn load<T, F: Future<Output = Result<T, crate::model::Error>>>(
     }
 }
 
+mod agent;
 mod bookmarks;
 pub(super) mod books;
 mod downloads;
@@ -104,6 +106,8 @@ pub use words::Written;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Panel {
+    Agent,
+    Brief,
     Needs,
     Tasks,
     Notes,
@@ -236,6 +240,10 @@ struct Position {
 
 #[derive(Default)]
 pub struct PlacesState {
+    pub(super) coder: usize,
+    conversation: Option<agent::Draft>,
+    brief_kind: usize,
+    saving_brief: bool,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(super) control: crate::shell::check::Target,
     scope: Option<zephium_core::product::Scope>,
@@ -282,6 +290,7 @@ impl PlacesState {
                 self.books = Default::default();
                 self.hours = Default::default();
             }
+            self.conversation = None;
             self.positions.clear();
             self.trail.clear();
             self.scope = Some(scope);
@@ -314,12 +323,14 @@ impl PlacesState {
             } else {
                 self.trail.clear();
                 self.positions.retain(|p, pos| {
-                    matches!(p, Panel::Tasks | Panel::Knows | Panel::Time)
-                        && (pos
-                            .line
-                            .as_ref()
-                            .is_some_and(|(l, _)| !l.read(cx).value().is_empty())
-                            || pos.planner.as_ref().is_some_and(|plan| plan.has_draft(cx)))
+                    matches!(
+                        p,
+                        Panel::Tasks | Panel::Knows | Panel::Time | Panel::Agent | Panel::Brief
+                    ) && (pos
+                        .line
+                        .as_ref()
+                        .is_some_and(|(l, _)| !l.read(cx).value().is_empty())
+                        || pos.planner.as_ref().is_some_and(|plan| plan.has_draft(cx)))
                 });
             }
         }
@@ -327,7 +338,10 @@ impl PlacesState {
         let returning = saved.is_some();
         let position = saved.unwrap_or_default();
         self.planner = position.planner.map(|p| *p).unwrap_or_default();
-        self.beside = position.beside;
+        self.beside = if returning { position.beside } else { true };
+        if !returning && panel == Some(Panel::Tasks) {
+            self.planner.split = true;
+        }
         self.arriving = panel.is_some();
         self.open = panel;
         self.editing = None;
@@ -418,12 +432,17 @@ impl Shell {
             || self.places.editing.take().is_some()
         {
             self.focus_place(window, cx);
+        } else if let Some(input) = self.agent_input()
+            && !input.read(cx).value().is_empty()
+            && input.focus_handle(cx).is_focused(window)
+        {
+            self.focus_place(window, cx);
         } else if let Some((line, _)) = &self.places.line
             && !line.read(cx).value().is_empty()
         {
             if !matches!(
                 self.places.open,
-                Some(Panel::Tasks | Panel::Knows | Panel::Time)
+                Some(Panel::Tasks | Panel::Knows | Panel::Time | Panel::Brief | Panel::Agent)
             ) {
                 self.clear_line(window, cx);
             } else if line.focus_handle(cx).is_focused(window) {
@@ -487,7 +506,12 @@ impl Shell {
 
     /// Writes on the open place's line, as from the keyboard.
     pub fn write_in_place(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(line) = self.places.line.as_ref().map(|l| l.0.clone()) {
+        if let Some(input) = self.agent_input() {
+            input.update(cx, |input, cx| {
+                input.focus(window, cx);
+                input.set_value(words.to_owned(), window, cx);
+            });
+        } else if let Some(line) = self.places.line.as_ref().map(|l| l.0.clone()) {
             line.update(cx, |line, cx| {
                 line.focus(window, cx);
                 line.set_value(words.to_owned(), window, cx);
@@ -585,6 +609,12 @@ impl Shell {
         runs
     }
 
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(super) fn focus_for_picture(&mut self, cx: &mut Context<Self>) {
+        self.places.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
     #[cfg(feature = "check-app")]
     pub(super) fn has_places(&self) -> (bool, bool) {
         (
@@ -621,7 +651,17 @@ impl Shell {
         cx.notify()
     }
     pub(super) fn panel_beside(&self) -> bool {
-        self.tasks_beside()
+        matches!(
+            self.places.open,
+            Some(
+                Panel::Agent
+                    | Panel::Brief
+                    | Panel::Needs
+                    | Panel::Bookmarks
+                    | Panel::Downloads
+                    | Panel::History
+            )
+        ) || self.tasks_beside()
             || self.places.beside && matches!(self.places.open, Some(Panel::Notes | Panel::Time))
     }
 
@@ -655,6 +695,8 @@ impl Shell {
             _ if self.store.link.private && panel != Panel::Downloads => {
                 self.render_not_here(panel, wide, cx)
             }
+            Panel::Brief => self.render_brief(window, cx),
+            Panel::Agent => self.render_agent_panel(wide, window, cx),
             Panel::Needs => self.render_needs(wide, window, cx),
             Panel::Tasks => self.render_tasks(width, window, cx),
             Panel::Notes => self.render_books(width, window, cx),
@@ -695,8 +737,16 @@ impl Shell {
             .occlude()
             .rounded(radius::well())
             .overflow_hidden()
-            .bg(look.tone.well)
-            .pt(size::field_bar() + space::s32())
+            .bg(if split {
+                gpui::transparent_black()
+            } else {
+                look.tone.well
+            })
+            .pt(if split {
+                space::s8()
+            } else {
+                size::field_bar() + space::s32()
+            })
             .child(body);
         let el = if panel == Panel::Notes
             && !split
@@ -751,7 +801,12 @@ impl Shell {
                     && !this.places.planner.in_calendar()
                     && matches!(
                         panel,
-                        Panel::Tasks | Panel::History | Panel::Bookmarks | Panel::Downloads
+                        Panel::Agent
+                            | Panel::Brief
+                            | Panel::Tasks
+                            | Panel::History
+                            | Panel::Bookmarks
+                            | Panel::Downloads
                     )
                 {
                     this.focus_line(window, cx);
@@ -767,7 +822,9 @@ impl Shell {
     }
 
     fn focus_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(line) = self.places.line.as_ref().map(|l| l.0.clone()) {
+        if let Some(input) = self.agent_input() {
+            input.update(cx, |input, cx| input.focus(window, cx));
+        } else if let Some(line) = self.places.line.as_ref().map(|l| l.0.clone()) {
             line.update(cx, |line, cx| line.focus(window, cx));
             self.places.cursor = None;
             cx.notify();
@@ -881,6 +938,11 @@ impl Shell {
     pub(super) fn place_editor(&self, w: &Window, cx: &gpui::App) -> Option<super::voice::Editor> {
         use super::voice::Editor;
         use gpui::Focusable as _;
+        if let Some(input) = self.agent_input()
+            && input.focus_handle(cx).is_focused(w)
+        {
+            return Some(Editor::Area(input));
+        }
         let line = self.places.line.as_ref().map(|l| &l.0);
         let editing = self.places.editing.as_ref().map(|l| &l.1);
         for input in line.into_iter().chain(editing) {
@@ -892,5 +954,106 @@ impl Shell {
             .planner
             .focused_editor(w, cx)
             .or_else(|| self.places.books.focused_editor(w, cx))
+    }
+}
+
+pub(super) const CODING: [(&str, Sign); 3] = [
+    ("Codex", Sign::Code),
+    ("Claude Code", Sign::Keys),
+    ("Gemini", Sign::Monitor),
+];
+const BRIEFS: [&str; 3] = ["Build", "Fix", "Review"];
+
+impl Shell {
+    fn save_brief(&mut self, _: bool, _: &mut Window, cx: &mut Context<Self>) {
+        if self.places.saving_brief
+            || self.places.open != Some(Panel::Brief)
+            || self.store.link.private
+        {
+            return;
+        }
+        let Some((line, _)) = &self.places.line else {
+            return;
+        };
+        let line = line.clone();
+        let words = line.read(cx).value().trim().to_owned();
+        if words.is_empty() {
+            return;
+        }
+        let scope = self.store.scope().0;
+        let (name, _) = CODING[self.places.coder];
+        let kind = BRIEFS[self.places.brief_kind];
+        let text = format!("{name} · {kind}\n\n{words}");
+        self.places.saving_brief = true;
+        self.then(
+            crate::model::Ask::Note {
+                note: None,
+                text: text.into(),
+            },
+            move |s, done, w, cx| {
+                s.places.saving_brief = false;
+                cx.notify();
+                if s.store.scope().0 != scope || done.as_ref().and_then(|d| d.card).is_none() {
+                    return;
+                }
+                if line.read(cx).value().trim() == words {
+                    line.update(cx, |v, cx| v.set_value("", w, cx));
+                    if s.places.open == Some(Panel::Brief)
+                        && s.places.line.as_ref().is_some_and(|(l, _)| l == &line)
+                    {
+                        s.note_saved(done, w, cx)
+                    }
+                }
+            },
+        );
+    }
+
+    fn render_brief(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        use zephium_ui::{
+            parts::{place::Compose, Button, Segment, Segmented, Typed as _},
+            tokens::text,
+        };
+        let line = self.line("Describe the task", Self::save_brief, w, cx);
+        let look = cx.look();
+        let weak = cx.weak_entity();
+        let choice = Segmented::new(
+            "brief-kind",
+            "Task",
+            BRIEFS.map(Segment::new).to_vec(),
+            self.places.brief_kind,
+        )
+        .on_change(move |i, _, cx| {
+            let _ = weak.update(cx, |s, cx| {
+                s.places.brief_kind = i;
+                cx.notify()
+            });
+        });
+        let (name, sign) = CODING[self.places.coder];
+        self.place_frame("brief", cx)
+            .px(space::s24())
+            .pb(space::s16())
+            .gap(space::s16())
+            .child(div().step(text::title()).child(name))
+            .child(
+                div()
+                    .step(text::body())
+                    .truncate()
+                    .child(self.workspace_name()),
+            )
+            .child(choice)
+            .child(Compose::new(&line, "Describe the task").sign(sign))
+            .child(
+                div()
+                    .step(text::caption())
+                    .text_color(look.ink.secondary)
+                    .child("Save an editable note in this workspace. The agent won’t start."),
+            )
+            .child(
+                Button::new("save-brief", "Save brief on canvas")
+                    .sign(Sign::Note)
+                    .disabled(self.places.saving_brief || line.read(cx).value().trim().is_empty())
+                    .on_press(act(cx, |s, w, cx| s.save_brief(false, w, cx))),
+            )
+            .into_any_element()
     }
 }

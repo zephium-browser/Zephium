@@ -13,6 +13,7 @@ pub struct AnswerLayer {
     pub(in crate::shell) question: Option<QuestionCard>,
     frame: Entity<(Camera, Rect)>,
     prior_events: Option<gpui::Subscription>,
+    measuring_history: bool,
     pub(in crate::shell) history: Vec<Entity<AnswerLayer>>,
     pub(in crate::shell) doc: Option<(std::rc::Rc<AnswerView>, Point)>,
     pub(super) plan: Option<std::rc::Rc<super::sheet::Plan>>,
@@ -21,6 +22,7 @@ pub struct AnswerLayer {
     pub(super) written: HashMap<u16, i64>,
     pub(super) picks: HashMap<u16, Option<Cite>>,
     pub(super) cards: HashMap<CardId, Rect>,
+    pub(in crate::shell) page_turns: HashMap<CardId, CardId>,
     pub(super) arrived: HashMap<u16, Instant>,
     /// Comparison rows on their way from an earlier place: block, option, from.
     moving: HashMap<(u16, usize), (f32, Instant)>,
@@ -191,12 +193,14 @@ impl AnswerLayer {
             doc: None,
             history: vec![],
             prior_events: None,
+            measuring_history: false,
             plan: None,
             question: None,
             now: None,
             written: Default::default(),
             picks: Default::default(),
             cards: HashMap::new(),
+            page_turns: HashMap::new(),
             arrived: HashMap::new(),
             moving: HashMap::new(),
             bars: HashMap::new(),
@@ -262,7 +266,9 @@ impl AnswerLayer {
                 layer
             });
             self.listen_to(&previous, cx);
+            self.measuring_history = true;
             self.history.push(previous);
+            self.question = None;
             if self.history.len() > HISTORY {
                 self.history.remove(0);
             }
@@ -276,6 +282,8 @@ impl AnswerLayer {
             l
         });
         self.listen_to(&previous, cx);
+        self.extent.set(None);
+        self.measuring_history = true;
         self.history.insert(0, previous);
     }
 
@@ -299,7 +307,9 @@ impl AnswerLayer {
             Some(q) => self.note_landed(q, q.done || cx.look().reduce_motion),
             None => {
                 self.landed.clear();
+                self.measuring_history = false;
                 self.history.clear();
+                self.page_turns.clear();
             }
         }
         if self.doc.is_none() && question.is_none() != self.question.is_none() {
@@ -324,18 +334,19 @@ impl AnswerLayer {
     }
 
     /// Whether what the answer comes to can be read in this view.
-    fn reads(&self, sight: &Sight) -> bool {
-        self.bounds().is_some_and(|answer| {
-            let high = answer.size.y.min(200.);
-            let says = Rect::new(answer.origin.x, answer.origin.y, answer.size.x, high);
-            let at = sight.camera.project(says, sight.view);
-            let (from, to) = (sight.view.origin, sight.view.end());
-            sight.camera.zoom() >= 0.5
-                && at.origin.x >= from.x
-                && at.origin.y >= from.y
-                && at.end().x <= to.x
-                && at.end().y <= to.y
-        })
+    fn reads(&self, sight: &Sight, cx: &gpui::App) -> bool {
+        self.doc.is_some()
+            && self.latest(cx).is_some_and(|answer| {
+                let high = answer.size.y.min(200.);
+                let says = Rect::new(answer.origin.x, answer.origin.y, answer.size.x, high);
+                let at = sight.camera.project(says, sight.view);
+                let (from, to) = (sight.view.origin, sight.view.end());
+                sight.camera.zoom() >= 0.5
+                    && at.origin.x >= from.x
+                    && at.origin.y >= from.y
+                    && at.end().x <= to.x
+                    && at.end().y <= to.y
+            })
     }
 
     /// What the controls were set to when the words were written, and what
@@ -437,7 +448,11 @@ impl AnswerLayer {
         let rests = self
             .wide
             .is_some_and(|(_, to, since)| to == wants && eased(since) >= 1.);
-        let wide = if rests { size.x } else { wants };
+        let wide = if rests || !self.history.is_empty() {
+            size.x
+        } else {
+            wants
+        };
         Some(Rect::new(at.x, at.y, wide, size.y))
     }
 
@@ -691,7 +706,17 @@ impl Render for AnswerLayer {
         self.draw_answer(&sight, &mut lines, &mut kids, window, cx);
         self.looks.trim(cx);
         let turns = self.far.step(Instant::now());
-        if !self.seen && matches!(self.now, Some((_, Now::Done(_)))) && self.reads(&sight) {
+        if self.measuring_history
+            && let Some((doc, _)) = &self.doc
+            && self
+                .history
+                .iter()
+                .all(|l| l.read(cx).extent.get().is_some())
+        {
+            self.measuring_history = false;
+            cx.emit(TurnPositioned(doc.card));
+        }
+        if !self.seen && matches!(self.now, Some((_, Now::Done(_)))) && self.reads(&sight, cx) {
             self.seen = true;
             cx.emit(AnswerIntent::Seen);
         }

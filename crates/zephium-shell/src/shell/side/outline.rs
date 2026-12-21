@@ -97,11 +97,16 @@ impl Shell {
         self.choose(id, |c| c.symbol = n, cx);
     }
 
-    pub(super) fn fold_row(&mut self, key: RowKey, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn fold_row(&mut self, key: RowKey, cx: &mut Context<Self>) {
         let Some(id) = self.workspace() else { return };
         if key == workspace_key(id) {
             self.side.cursor = Some(key);
             self.choose(id, |c| c.closed = !c.closed, cx);
+        } else if let RowKey::Item(OutlineKey::Record(_)) = key {
+            self.side.cursor = Some(key);
+            self.side.expanded_run = (self.side.expanded_run != Some(key)).then_some(key);
+            gpui::App::notify(cx, self.side.layer.entity_id());
+            cx.notify();
         } else if key == MORE {
             self.side.cursor = if self.side.outline.choice(id).all {
                 Some(MORE)
@@ -158,8 +163,17 @@ impl Shell {
         } else {
             // Choose by recency, then keep the person's manual order.
             let mut ids = Vec::with_capacity(SHORT);
+            let first = self.place.card();
+            let second = self.front.beside.as_ref().map(|b| b.card);
+            let opener = active.and_then(|id| match self.card(id)?.origin {
+                m::Origin::Card(parent) => Some(parent),
+                _ => None,
+            });
             for &key in active
                 .iter()
+                .chain(first.iter())
+                .chain(second.iter())
+                .chain(opener.iter())
                 .chain(self.recent.iter())
                 .chain(outline.iter())
             {
@@ -185,7 +199,7 @@ impl Shell {
         row.inside.push(more);
     }
 
-    pub(super) fn workspace_lead(&self, w: &WorkspaceRow, name: &SharedString) -> Lead {
+    pub(super) fn workspace_lead(&self, w: &WorkspaceRow) -> Lead {
         let choice = self.side.outline.choice(w.id);
         if let Some((_, sign)) = choice.symbol.checked_sub(1).and_then(|i| SYMBOLS.get(i)) {
             return Lead::Sign(*sign);
@@ -208,8 +222,14 @@ impl Shell {
                     })
             })
             .flatten();
-        icon.or(current)
-            .map_or_else(|| Lead::Letter(name.clone()), Lead::Picture)
+        icon.or(current).map_or(
+            Lead::Sign(if w.site.is_some() {
+                Sign::Page
+            } else {
+                Sign::Folder
+            }),
+            Lead::Picture,
+        )
     }
 
     pub(super) fn distinguish(&self, rows: &mut [SidebarRow], workspaces: &[WorkspaceRow]) {
@@ -222,17 +242,19 @@ impl Shell {
                 .iter()
                 .map(|&i| {
                     let w = &workspaces[i];
-                    let date = w
+                    let opened = w
                         .opened_ms
                         .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
-                        .and_then(|t| {
-                            short_day(&t.to_zoned(jiff::tz::TimeZone::system()).date().to_string())
-                        });
-                    (w.site.clone(), date)
+                        .map(|t| t.to_zoned(jiff::tz::TimeZone::system()));
+                    let date = opened
+                        .as_ref()
+                        .and_then(|t| short_day(&t.date().to_string()));
+                    let time = opened.map(|t| t.strftime("%H:%M:%S").to_string());
+                    (w.site.clone(), date, time)
                 })
                 .collect();
             for (at, &i) in group.iter().enumerate() {
-                let (site, date) = &details[at];
+                let (site, date, time) = &details[at];
                 let detail = if site.is_some()
                     && details.iter().filter(|v| v.0 == *site).count() == 1
                 {
@@ -240,7 +262,9 @@ impl Shell {
                 } else if date.is_some() && details.iter().filter(|v| v.1 == *date).count() == 1 {
                     date.clone()
                 } else {
-                    Some(format!("{} of {}", at + 1, group.len()).into())
+                    time.clone()
+                        .map(SharedString::from)
+                        .or_else(|| site.clone().map(SharedString::from))
                 };
                 rows[i].end = detail;
             }

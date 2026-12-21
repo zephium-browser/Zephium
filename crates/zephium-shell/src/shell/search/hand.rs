@@ -94,6 +94,19 @@ impl SearchLayer {
         }
     }
 
+    #[cfg(feature = "check-app")]
+    pub fn check_target(&self, more: bool, cx: &gpui::App) -> Option<Point> {
+        let canvas = self.canvas.read(cx);
+        let view = canvas.viewport();
+        self.spots().find_map(|spot|{
+            if if more { !matches!(spot,Spot::More(_)) }
+                else { !matches!(spot,Spot::Cell(a,_) if self.laid.arms[a].topic==Topic::Views && self.has_page(spot)) }
+            {return None;}
+            let point=canvas.camera().screen(self.world(self.rect(spot)?).center(),view);
+            view.expand(Point::new(-40.,-80.)).overlaps(Rect::between(point,point)).then_some(point)
+        })
+    }
+
     /// Where the first picture in view is in the window.
     #[cfg(feature = "check-app")]
     pub fn a_picture(&self, cx: &gpui::App) -> Option<(Point, String)> {
@@ -174,7 +187,7 @@ impl SearchLayer {
                 if keys.shift || keys.secondary(cx) {
                     this.mark(spot, cx);
                 } else {
-                    this.press(spot, cx);
+                    this.activate(spot, e.click_count() >= 2, cx);
                 }
             }))
             .when(
@@ -228,6 +241,15 @@ impl SearchLayer {
             .gap(space::s4())
             .when(spot == Spot::Subject || self.has_page(spot), |el| {
                 el.child(
+                    button(
+                        "expand",
+                        Sign::Whole,
+                        "Open full size",
+                        "Double-click or Enter",
+                    )
+                    .on_press(act(|this, spot, cx| this.activate(spot, true, cx))),
+                )
+                .child(
                     button("look-at", Sign::Open, "Look without opening", "Space")
                         .on_press(act(|this, spot, cx| this.peek(spot, cx))),
                 )

@@ -292,6 +292,23 @@ impl AnswerView {
             .unwrap_or_else(|| first_line(&self.asked))
     }
 
+    /// A bounded reading of the evaluated answer, never the draft stream.
+    pub(in crate::shell) fn preview(&self) -> Option<SharedString> {
+        self.blocks.iter().find_map(|block| match &block.part {
+            Part::Pair(pair) if !pair.alike => {
+                Some(format!("{} {}", pair.to.large, pair.to.name).into())
+            }
+            Part::Text { title, text, .. } => {
+                let lead = if title.is_empty() { text } else { title };
+                (!lead.is_empty()).then(|| short(lead, 180).into())
+            }
+            Part::Figures { items } => items
+                .first()
+                .map(|(label, value, _)| format!("{label} · {value}").into()),
+            _ => None,
+        })
+    }
+
     /// The whole answer in words, for a note.
     pub(in crate::shell) fn kept(&self) -> String {
         let parts: Vec<String> = self.blocks.iter().filter_map(|b| b.part.kept()).collect();
