@@ -11,7 +11,7 @@ use gpui::{
 use zephium_ui::{
     parts::{
         inline, place, Body, Button, ButtonKind, ButtonSize, Check, Checked, ListRow, Menu,
-        MenuItem, SearchField, Typed as _,
+        MenuItem, Opens, SearchField, Typed as _,
     },
     sign::Sign,
     tokens::{motion, radius, size, space, text, ActiveLook as _},
@@ -186,7 +186,7 @@ impl Shell {
                         })),
                 )
                 .child(
-                    self.opens(
+                    Opens::new(
                         "note-menu",
                         |open, press| {
                             Button::icon("more-note", Sign::More, "Note actions")

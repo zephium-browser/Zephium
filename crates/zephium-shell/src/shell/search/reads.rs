@@ -95,9 +95,6 @@ impl Prepared {
                 let image = Arc::new(crate::media::render(image::RgbaImage::from_raw(
                     width, height, rgba,
                 )?));
-                if crate::media::sparse(&image) {
-                    return None;
-                }
                 let ground = ground(&image);
                 let revision = zephium_core::home::picture_revision(image.as_bytes(0)?);
                 Some((
@@ -507,10 +504,7 @@ impl SearchLayer {
                     let image = crate::media::decode(&fetched.bytes, side)?;
                     let size = image.size(0);
                     // An icon where a picture should be would only be blown up.
-                    if side > ICON
-                        && (size.width.0.min(size.height.0) < SMALLEST
-                            || crate::media::sparse(&image))
-                    {
+                    if side > ICON && size.width.0.min(size.height.0) < SMALLEST {
                         return None;
                     }
                     let ground = ground(&image);

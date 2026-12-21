@@ -139,49 +139,7 @@ pub(crate) fn bytes(image: &RenderImage) -> usize {
 /// paintable copy for the switcher and distant cards after detail is evicted.
 pub struct Snapshot {
     detail: Option<Arc<RenderImage>>,
-    small: Thumbnail,
-}
-
-struct Thumbnail {
-    image: Arc<RenderImage>,
-    sparse: bool,
-}
-
-// A few words at the top of an otherwise empty page disappear in a crop.
-// Sample a fixed grid during decode. Keep the actual capture for transitions.
-pub(crate) fn sparse(image: &RenderImage) -> bool {
-    let Some(bytes) = image.as_bytes(0) else {
-        return true;
-    };
-    let size = image.size(0);
-    let (width, height) = (size.width.0 as usize, size.height.0 as usize);
-    if width == 0 || height == 0 || width.checked_mul(height) != Some(bytes.len() / 4) {
-        return true;
-    }
-    let (pixels, _) = bytes.as_chunks::<4>();
-    let mut tones = [0u16; 16];
-    for y in 4..28 {
-        for x in 4..28 {
-            let [b, g, r, a] = pixels[y * height / 32 * width + x * width / 32];
-            let tone = if a < 32 {
-                15
-            } else {
-                (b as usize + g as usize + r as usize) / 48
-            };
-            tones[tone] += 1;
-        }
-    }
-    tones.into_iter().any(|n| n >= 24 * 23)
-}
-
-impl Thumbnail {
-    fn new(image: RgbaImage) -> Self {
-        let image = Arc::new(render(image));
-        Self {
-            sparse: sparse(&image),
-            image,
-        }
-    }
+    small: Arc<RenderImage>,
 }
 
 pub fn snapshot(bytes: &[u8]) -> Option<Snapshot> {
@@ -191,14 +149,14 @@ pub fn snapshot(bytes: &[u8]) -> Option<Snapshot> {
     if side <= SMALL {
         return Some(Snapshot {
             detail: None,
-            small: Thumbnail::new(image),
+            small: Arc::new(render(image)),
         });
     }
     let scale = |n: u32| ((n * SMALL + side / 2) / side).max(1);
     let small = image::imageops::thumbnail(&image, scale(image.width()), scale(image.height()));
     Some(Snapshot {
         detail: Some(Arc::new(render(image))),
-        small: Thumbnail::new(small),
+        small: Arc::new(render(small)),
     })
 }
 
@@ -206,7 +164,7 @@ pub fn snapshot(bytes: &[u8]) -> Option<Snapshot> {
 pub struct Media {
     pictures: Cache<CardId, Arc<RenderImage>, { 32 << 20 }>,
     snapshots: Cache<CardId, Arc<RenderImage>, { 2 << 20 }>,
-    small: Cache<CardId, Thumbnail, { 6 << 20 }>,
+    small: Cache<CardId, Arc<RenderImage>, { 6 << 20 }>,
     icons: Cache<CardId, Arc<RenderImage>, { 2 << 20 }>,
     sites: Cache<String, Arc<RenderImage>, { 1 << 20 }>,
 }
@@ -215,17 +173,8 @@ impl Media {
         self.pictures
             .get(&id)
             .or_else(|| self.snapshots.get(&id))
-            .or_else(|| self.small.get(&id).map(|p| &p.image))
+            .or_else(|| self.small.get(&id))
             .cloned()
-    }
-
-    /// Keep the original for live transitions and capture readiness.
-    pub fn preview(&self, id: CardId) -> Option<Arc<RenderImage>> {
-        if let Some(image) = self.pictures.get(&id) {
-            return Some(image.clone());
-        }
-        let small = self.small.get(&id)?;
-        (!small.sparse).then(|| self.snapshots.get(&id).unwrap_or(&small.image).clone())
     }
 
     #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
@@ -234,20 +183,20 @@ impl Media {
             self.pictures.values().map(|p| bytes(p)).sum(),
             self.snapshots
                 .values()
-                .chain(self.small.values().map(|p| &p.image))
+                .chain(self.small.values())
                 .map(|p| bytes(p))
                 .sum(),
         )
     }
 
     pub fn set_snapshot(&mut self, id: CardId, image: Snapshot, visible: &[CardId], cx: &mut App) {
-        let size = bytes(&image.small.image);
+        let size = bytes(&image.small);
         self.small.insert_beside(
             id,
             image.small,
             size,
             |key| visible.contains(key),
-            |old| cx.drop_image(old.image, None),
+            |old| cx.drop_image(old, None),
         );
         if let Some(detail) = image.detail {
             let size = bytes(&detail);
@@ -264,10 +213,8 @@ impl Media {
     }
 
     pub fn trim_snapshots(&mut self, visible: &[CardId], cx: &mut App) {
-        self.small.trim(
-            |key| visible.contains(key),
-            |old| cx.drop_image(old.image, None),
-        );
+        self.small
+            .trim(|key| visible.contains(key), |old| cx.drop_image(old, None));
         self.snapshots
             .trim(|key| visible.contains(key), |old| cx.drop_image(old, None));
     }
@@ -282,7 +229,7 @@ impl Media {
             .pictures
             .values()
             .chain(self.snapshots.values())
-            .chain(self.small.values().map(|p| &p.image))
+            .chain(self.small.values())
         {
             cx.drop_image(image.clone(), None);
         }
@@ -328,7 +275,7 @@ impl Media {
             cx.drop_image(old, None);
         }
         if let Some(old) = self.small.remove(&id) {
-            cx.drop_image(old.image, None);
+            cx.drop_image(old, None);
         }
         if let Some(old) = self.icons.remove(&id) {
             cx.drop_image(old, None);

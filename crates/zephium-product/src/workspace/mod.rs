@@ -15,8 +15,6 @@ pub use call::LeadModel;
 pub use evidence::{access_challenge, page_passages, Passage};
 pub(crate) use money::prices;
 pub use money::regional;
-#[cfg(feature = "test-support")]
-pub use run::replay::check_live_answers;
 pub use run::{Control, Document, Listing, Run, RunService};
 use serde::{Deserialize, Serialize};
 pub use skills::{describe, SkillInfo};
@@ -204,8 +202,6 @@ pub enum Job {
 pub enum ReadMode {
     /// An agent-created page or search. Anonymous, with public navigation policy.
     Public,
-    /// Read only the pinned document on this explicitly requested site.
-    Account(&'static str),
     /// Revalidate the caller's current disclosure and document before reading.
     Workspace,
 }
@@ -229,10 +225,6 @@ pub trait Host: Send + Sync {
     /// A bound window can share names without granting access to contents.
     fn visible_pages(&self, _key: Key) -> Option<Vec<CardId>> {
         None
-    }
-    /// Local ranking only. Never include these sites in a model request.
-    fn familiar_sites(&self, _key: Key) -> impl Future<Output = Vec<String>> + Send {
-        async { Vec::new() }
     }
     fn responding(&self) {}
     fn uses_memory(&self) -> bool {

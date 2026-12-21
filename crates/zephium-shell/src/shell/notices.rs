@@ -20,7 +20,6 @@ const STAYS: Duration = Duration::from_secs(8);
 #[derive(Default)]
 pub(super) struct Notices {
     message: Option<(gpui::SharedString, Sign, gpui::Task<()>)>,
-    pub(super) app_tab: Option<(crate::model::CardId, u64)>,
     pub(super) undo_space: Option<crate::model::SpaceId>,
     pub(super) undo_seen: Option<(zephium_host::product::ResourceId, String)>,
     height: std::rc::Rc<std::cell::Cell<f32>>,
@@ -53,7 +52,6 @@ impl Shell {
             cx.background_executor().timer(STAYS).await;
             let _ = this.update(cx, |this, cx| this.quiet(cx));
         });
-        self.notices.app_tab = None;
         self.notices.undo_space = None;
         self.notices.undo_seen = None;
         self.notices.message = Some((message, sign, leaves));
@@ -61,7 +59,6 @@ impl Shell {
     }
 
     pub(super) fn quiet(&mut self, cx: &mut Context<Self>) {
-        self.notices.app_tab = None;
         self.notices.undo_space = None;
         self.notices.undo_seen = None;
         self.notices.message = None;
@@ -94,12 +91,6 @@ impl Shell {
         let shell = cx.entity().downgrade();
         let tall = self.notices.height.clone();
         let height = px(tall.get()).max(size::control_l());
-        // A notice can arrive between aiming at a tool and pressing it.
-        // Leave the island's current footprint clear as it grows or folds.
-        let foot = self.island_bounds.map_or(foot, |island| {
-            let above = space::s16() + island.size.height + space::s8();
-            foot.max(above.min(px(ch) - height - space::s8()))
-        });
         let at = point((px(cw) - width) / 2., px(ch) - foot - height);
         let el = div()
             .absolute()
@@ -116,23 +107,6 @@ impl Shell {
             }))
             .children(said.map(|(words, sign)| {
                 let notice = Notice::new("said", sign, words).width(width);
-                if let Some((id, epoch)) = self.notices.app_tab {
-                    return notice.action(
-                        Button::new("workspace-tab", "Open tab")
-                            .size(ButtonSize::Small)
-                            .on_press(self.on_shell(cx, move |s, _, cx| {
-                                s.quiet(cx);
-                                if s.open_page_id() == Some(id)
-                                    && s.front.tools.epoch == epoch
-                                    && s.store.state.canvas.app(id).is_some()
-                                    && let Some(url) = s.page_state(id).map(|p| p.url.clone())
-                                    && (url.starts_with("https://") || url.starts_with("http://"))
-                                {
-                                    s.open_page(url, crate::model::Origin::Field);
-                                }
-                            })),
-                    );
-                }
                 if let Some(id) = self.notices.undo_space {
                     return notice.action(
                         Button::new("space-undo", "Undo")
