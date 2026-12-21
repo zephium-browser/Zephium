@@ -17,6 +17,11 @@ up only when the window was dragged or resized.
 
 ## Patch
 
+- In `src/events.rs` and `src/window.rs`, pass the signed screen point from
+  `WM_NCHITTEST` to GPUI in logical client coordinates. A query may precede the
+  first pointer move into the window. Keep `DefWindowProcW` in the path for
+  moves over `HTMAXBUTTON` and double clicks on `HTCAPTION` so Windows can
+  offer snap layouts and toggle the window size.
 - `src/fast/composition.rs` and `src/fast/teardown.rs` pass the foreground
   executor for the D3D11 overlay and tile cache's shared delayed release.
   `src/events.rs` consumes the single presentation retry after an overlay

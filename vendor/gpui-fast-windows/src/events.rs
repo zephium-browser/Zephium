@@ -123,7 +123,8 @@ impl WindowsWindowInner {
             WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
                 crate::fast::pointer_exit::handle_mouse_leave(self, handle, msg)
             }
-            WM_NCMOUSEMOVE => self.handle_nc_mouse_move_msg(handle, lparam),
+            WM_NCMOUSEMOVE => self.handle_nc_mouse_move_msg(handle, wparam, lparam),
+            WM_NCLBUTTONDBLCLK if wparam.0 == HTCAPTION as usize => None,
             // Treat double click as a second single click, since we track the double clicks ourselves.
             // If you don't interact with any elements, this will fall through to the windows default
             // behavior of toggling whether the window is maximized.
@@ -1043,9 +1044,21 @@ impl WindowsWindowInner {
             return None;
         }
 
+        let mut cursor = POINT {
+            x: lparam.signed_loword().into(),
+            y: lparam.signed_hiword().into(),
+        };
+        if !unsafe { ScreenToClient(handle, &mut cursor) }.as_bool() {
+            return None;
+        }
+        let position = logical_point(
+            cursor.x as f32,
+            cursor.y as f32,
+            self.state.scale_factor.get(),
+        );
         let callback = self.state.callbacks.hit_test_window_control.take();
         let drag_area = if let Some(mut callback) = callback {
-            let area = callback();
+            let area = callback(Some(position));
             self.state
                 .callbacks
                 .hit_test_window_control
@@ -1154,7 +1167,12 @@ impl WindowsWindowInner {
         })
     }
 
-    fn handle_nc_mouse_move_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
+    fn handle_nc_mouse_move_msg(
+        &self,
+        handle: HWND,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<isize> {
         self.start_tracking_mouse(handle, TME_LEAVE | TME_NONCLIENT);
         self.restore_cursor_after_hide();
 
@@ -1174,7 +1192,7 @@ impl WindowsWindowInner {
         let handled = !func(input).propagate;
         self.state.callbacks.input.set(Some(func));
 
-        if handled { Some(0) } else { None }
+        (handled && wparam.0 != HTMAXBUTTON as usize).then_some(0)
     }
 
     fn handle_nc_mouse_down_msg(
