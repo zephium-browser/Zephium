@@ -278,7 +278,7 @@ impl Shell {
             }
             (_, Some(v)) => {
                 // Loading an old turn must not undo a pan since it was selected.
-                if self.connected.agent.load.is_none() {
+                if self.connected.agent.load.is_none() && self.connected.agent.projected.is_none() {
                     self.lead_view(cx);
                 }
                 let say = cx.new(|cx| {

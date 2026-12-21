@@ -84,8 +84,34 @@ impl<H: Capture> Check<'_, H> {
         let first = self.enter(&home).await?;
         #[cfg(windows)]
         self.fullscreen(first).await?;
+        // An inactive window deliberately drops pending keyboard requests.
+        // Wait for the foreground without taking it from another application.
+        self.before_press().await?;
+        let start = Instant::now();
+        while !self.update(|_, w, _| w.is_visible() && w.is_window_active())?
+            || !windows::foreground(self.cx.window_handle(), self.cx)?
+        {
+            if start.elapsed() >= Duration::from_secs(8) {
+                record("front window active before navigation", false);
+                break;
+            }
+            self.pause(35).await;
+        }
         let second = self.enter(&long).await?;
-        let held = self.update(|s, w, cx| s.pages.borrow().has_keyboard(second, w, cx))?;
+        // Placement can hand off the keyboard on the next frame after loading.
+        let start = Instant::now();
+        let held = loop {
+            let (current, held) = self.update(|s, w, cx| {
+                (
+                    s.open_page_id() == Some(second) && w.is_window_active(),
+                    s.pages.borrow().has_keyboard(second, w, cx),
+                )
+            })?;
+            if !current || held || start.elapsed() >= Duration::from_secs(2) {
+                break current && held;
+            }
+            self.pause(35).await;
+        };
         record("new page has the keyboard before a press", held);
         self.picture("20-front", Some(second)).await?;
         if !press_only {
@@ -270,10 +296,10 @@ impl<H: Capture> Check<'_, H> {
                             b.held = held.then_some(0);
                         }
                         cx.notify();
+                        // on_next_frame schedules delivery itself. This runs outside render.
                         w.on_next_frame(move |_, _| {
                             let _ = tx.send(started.elapsed());
                         });
-                        w.request_animation_frame();
                     })?;
                     let elapsed = tokio::time::timeout(Duration::from_secs(2), rx).await??;
                     samples.push(elapsed.as_secs_f64() * 1000.);

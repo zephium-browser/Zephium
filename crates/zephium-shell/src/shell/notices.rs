@@ -94,6 +94,12 @@ impl Shell {
         let shell = cx.entity().downgrade();
         let tall = self.notices.height.clone();
         let height = px(tall.get()).max(size::control_l());
+        // A notice can arrive between aiming at a tool and pressing it.
+        // Leave the island's current footprint clear as it grows or folds.
+        let foot = self.island_bounds.map_or(foot, |island| {
+            let above = space::s16() + island.size.height + space::s8();
+            foot.max(above.min(px(ch) - height - space::s8()))
+        });
         let at = point((px(cw) - width) / 2., px(ch) - foot - height);
         let el = div()
             .absolute()

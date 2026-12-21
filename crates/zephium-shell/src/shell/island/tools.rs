@@ -6,6 +6,7 @@ use gpui::{
     StatefulInteractiveElement, Styled,
 };
 use zephium_canvas::model::Camera;
+use zephium_ui::material::{Lit, Reach, Relief};
 use zephium_ui::parts::{Body, Button, ButtonKind, ButtonSize, Menu, MenuButton, MenuItem};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{line, radius, size, space, ActiveLook as _};
@@ -23,6 +24,7 @@ impl Shell {
             (Sign::Pointer, "Switch to the hand")
         };
         Button::icon("pointer-mode", sign, action)
+            .size(ButtonSize::Large)
             .help_keys("Space")
             .on_press(self.on_shell(cx, move |s, _, cx| {
                 s.island.hand = !hand;
@@ -49,6 +51,7 @@ impl Shell {
             "island-adds",
             |open, key| {
                 Button::icon("island-add", Sign::Add, "Add")
+                    .size(ButtonSize::Large)
                     .on(open)
                     .on_press(move |window, cx| key(window, cx))
             },
@@ -58,31 +61,57 @@ impl Shell {
     }
 
     /// Drafts stay on the canvas. No local process is started or given access.
-    pub(super) fn coding_tools(&self, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn coding_tools(&self, compact: bool, cx: &Context<Self>) -> gpui::AnyElement {
+        use crate::shell::places::{Panel, CODING};
+        let choose = |i| {
+            self.on_shell(cx, move |s, _, cx| {
+                s.places.coder = i;
+                s.show_panel(Some(Panel::Brief), cx);
+            })
+        };
+        if compact {
+            let items = CODING
+                .into_iter()
+                .enumerate()
+                .map(|(i, (name, _))| MenuItem::new(("coding-agent", i), name).on_press(choose(i)))
+                .collect();
+            return self
+                .opens(
+                    "coding-menu",
+                    |open, key| {
+                        MenuButton::new("choose-coder", "Coding")
+                            .open(open)
+                            .on_press(move |w, cx| key(w, cx))
+                    },
+                    Body::Menu(
+                        Menu::new("coders", size::menu_choices()).titled("Coding agents", items),
+                    ),
+                )
+                .anchor(Anchor::BottomLeft)
+                .into_any_element();
+        }
         let look = cx.look();
         let mut group = div()
+            .id("coding-agents")
+            .role(gpui::Role::Group)
+            .aria_label("Coding agents")
             .flex()
             .flex_none()
             .items_center()
-            .rounded(radius::row())
             .bg(look.fill.quiet_hover)
+            .lit(radius::card(), look.edge(Relief::Level, Reach::Control))
             .p(space::s2());
-        for (i, (name, sign)) in crate::shell::places::CODING.into_iter().enumerate() {
+        for (i, (name, _)) in CODING.into_iter().enumerate() {
             if i > 0 {
                 group = group.child(div().w(line::edge()).h(size::icon_s()).bg(look.guide))
             }
             group = group.child(
-                Button::icon(("coding-agent", i), sign, name)
-                    .on(self.places.open == Some(crate::shell::places::Panel::Brief)
-                        && self.places.coder == i)
-                    .on_press(self.on_shell(cx, move |s, _, cx| {
-                        s.places.coder = i;
-                        s.show_panel(Some(crate::shell::places::Panel::Brief), cx);
-                        cx.notify()
-                    })),
+                Button::new(("coding-agent", i), name)
+                    .kind(ButtonKind::Bare)
+                    .on_press(choose(i)),
             );
         }
-        group
+        group.into_any_element()
     }
 
     /// How near the canvas is, and the ways to see more or less of it.
@@ -178,7 +207,7 @@ impl gpui::Render for Zoom {
             .pr(space::s2())
             .child(
                 MenuButton::new("zoom", format!("{}%", self.percent.read(cx)))
-                    .size(ButtonSize::Small)
+                    .size(ButtonSize::Medium)
                     .kind(ButtonKind::Bare)
                     .open(self.open)
                     .on_press(move |window, cx| key(window, cx)),

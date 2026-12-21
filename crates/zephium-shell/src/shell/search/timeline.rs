@@ -72,6 +72,10 @@ pub(in crate::shell) struct Visit(pub CardId);
 impl EventEmitter<Visit> for SearchLayer {}
 
 impl Chapter {
+    pub(in crate::shell) fn is_agent(&self) -> bool {
+        self.agent.is_some()
+    }
+
     pub(in crate::shell) fn target(&self, active: Option<CardId>) -> CardId {
         let run = &self.run;
         active

@@ -199,7 +199,7 @@ impl Sidebar {
                     .id("new-app")
                     .relative()
                     .child(self.actions.targets.area(Target::Apps))
-                    .h(size::row())
+                    .h(size::sidebar_row())
                     .flex()
                     .items_center()
                     .justify_center()
@@ -375,6 +375,7 @@ impl Sidebar {
                 },
                 Body::Menu(menu),
             )
+            .anchor(Anchor::BottomLeft)
             .into_any_element(),
             (None, None) => name.into_any_element(),
         };
@@ -390,12 +391,12 @@ impl Sidebar {
             .flex()
             .flex_none()
             .items_center()
-            .h(size::row())
+            .h(size::sidebar_row())
             .when(!self.narrow, |el| {
                 el.pl(space::s8())
                     .pr((size::control_m() - size::control_s()) / 2.)
             })
-            .when(self.narrow, |el| el.flex_col().h(size::row() * 2.))
+            .when(self.narrow, |el| el.flex_col().h(size::sidebar_row() * 2.))
             .child(name)
             .child(div().flex_1())
             .child(add)
@@ -417,7 +418,7 @@ impl Sidebar {
         let spacer = |n: usize| {
             div()
                 .flex_none()
-                .h(size::row() * n as f32)
+                .h(size::sidebar_row() * n as f32)
                 .into_any_element()
         };
         for (i, (row, spoken)) in siblings.iter().zip(names).enumerate() {
@@ -447,7 +448,7 @@ impl Sidebar {
                             .flex()
                             .flex_none()
                             .items_center()
-                            .h(size::row())
+                            .h(size::sidebar_row())
                             .bg(cx.look().fill.quiet_hover)
                             .rounded(radius::row())
                             .child(half().child(self.line(row, spoken, 0, at, walk, cx)))
@@ -483,7 +484,7 @@ impl Sidebar {
                 walk.at = from;
             }
             let current = self.model.current;
-            let height = size::row() * count as f32;
+            let height = size::sidebar_row() * count as f32;
             let fold = Fold::new(key.element(b"fold"), open, height, rows);
             if let RowKey::Workspace(id) = key
                 && current != Some(id)
@@ -669,7 +670,7 @@ impl Sidebar {
             } else {
                 TabRow::inset(depth) + size::icon_m() + space::s8()
             };
-            let gap = div().relative().flex_none().h(size::row()).child(
+            let gap = div().relative().flex_none().h(size::sidebar_row()).child(
                 div()
                     .absolute()
                     .left(left)
@@ -686,7 +687,8 @@ impl Sidebar {
                     key.element(b"drop"),
                     gpui::Animation::new(crate::motion::FADE),
                     |el, t| {
-                        el.h(space::s8() + (size::row() - space::s8()) * (1. - (1. - t).powi(3)))
+                        el.h(space::s8()
+                            + (size::sidebar_row() - space::s8()) * (1. - (1. - t).powi(3)))
                     },
                 ))
             }
@@ -762,7 +764,7 @@ impl Sidebar {
                         div()
                             .absolute()
                             .right(space::s8())
-                            .top((size::row() - size::badge()) / 2.)
+                            .top((size::sidebar_row() - size::badge()) / 2.)
                             .child(Badge::new(foot.needs_you.to_string(), Tone::Wait)),
                     )
                     .into_any_element(),
@@ -877,8 +879,8 @@ impl Sidebar {
             place: place.clone(),
             at: 0,
             count: rows.iter().map(|row| row.count(current)).sum(),
-            offset: -self.list.offset().y / size::row(),
-            high: self.list.bounds().size.height / size::row(),
+            offset: -self.list.offset().y / size::sidebar_row(),
+            high: self.list.bounds().size.height / size::sidebar_row(),
         };
         let list = self.rows(&rows, 0, &mut walk, cx);
         div()
@@ -910,15 +912,15 @@ impl RenderOnce for Sidebar {
         let margin = self.over_foot.is_none();
         // Let the app grid scroll before it crowds out the workspace list.
         let header = if self.narrow {
-            size::row() * 2.
+            size::sidebar_row() * 2.
         } else {
-            size::row()
+            size::sidebar_row()
         };
         let minimum = header
             + if margin {
-                size::row() * 2. + space::s8()
+                size::sidebar_row() * 2. + space::s8()
             } else {
-                size::row()
+                size::sidebar_row()
             };
         // While sliding, the sheet cannot accept a press, drop or hover.
         let actions = (self.offset != gpui::px(0.)).then(|| std::mem::take(&mut self.actions));

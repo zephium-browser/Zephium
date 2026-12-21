@@ -539,7 +539,6 @@ fn surface(
     let is_menu = !lines.is_empty();
     let (hear, out) = (flyout.clone(), flyout.clone());
     let seen = submenu.clone();
-    let out_at = flyout.read(cx).out.clone();
     Some(
         div()
             .id("flyout")
@@ -566,11 +565,6 @@ fn surface(
                 close(&out, window, cx);
             })
             .child(content)
-            .child(
-                canvas(move |at, _, _| out_at.set(at), |_, _, _, _| ())
-                    .absolute()
-                    .size_full(),
-            )
             .when_some(going, |el, (menu, row)| {
                 el.child(deferred(at_line(row).child(menu)).with_priority(POPUP_PRIORITY))
             })
@@ -685,10 +679,16 @@ impl RenderOnce for Opens {
                 toggle(&press, window, cx)
             });
         let content = surface(&flyout, self.body, From::of(self.anchor), window, cx);
+        // Use the popup's final rectangle, including any edge adjustment.
+        // An absolute child after the content may start below the menu.
+        let out = flyout.read(cx).out.clone();
         let popup = Popup::new(self.id, trigger)
             .anchor(self.anchor)
             .offset(space::s4())
-            .on_position(move |_, trigger| place.set(trigger));
+            .on_position(move |at, trigger| {
+                out.set(at.bounds);
+                place.set(trigger);
+            });
         match content {
             Some(content) => popup.content(content),
             None => popup,
@@ -704,10 +704,12 @@ pub fn menu_at(
     cx: &mut App,
 ) -> Option<AnyElement> {
     let from = flyout.read(cx).from;
+    let out = flyout.read(cx).out.clone();
     let content = surface(flyout, Body::Menu(menu), From::default(), window, cx)?;
     Some(
         deferred(
             Positioner::corner(Anchor::TopLeft, from)
+                .on_position(move |at| out.set(at.bounds))
                 .margin(space::s8())
                 .occlude()
                 .child(content),

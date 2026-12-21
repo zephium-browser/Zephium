@@ -242,7 +242,7 @@ impl SidebarModel {
             next += usize::from(!row.joined);
         });
         let Some(at) = found else { return };
-        let (row, high) = (size::row(), list.bounds().size.height);
+        let (row, high) = (size::sidebar_row(), list.bounds().size.height);
         let top = row * at as f32;
         let margin = if high >= row * 4. { row } else { px(0.) };
         let offset = -list.offset().y;

@@ -572,6 +572,11 @@ impl Shell {
                             .map(|v| v.1)
                     })
             {
+                // Loading a previous turn is not a request to centre it.
+                // Keep the saved view through the asynchronous inspection.
+                if state.canvas.workspace.camera != m::Camera::default() {
+                    self.canvas.update(cx, |canvas, _| canvas.touch());
+                }
                 self.select_agent(id, w, cx)
             }
             return;

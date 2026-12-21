@@ -362,7 +362,7 @@ impl Shell {
         let bounds = list.bounds();
         if bounds.contains(&drag.at) {
             let offset = list.offset();
-            let step = size::row();
+            let step = size::sidebar_row();
             let speed = ((bounds.top() + step - drag.at.y).max(px(0.))
                 - (drag.at.y - bounds.bottom() + step).max(px(0.)))
                 / 3.;
@@ -409,7 +409,7 @@ impl Shell {
             .items_center()
             .gap(space::s8())
             .px(space::s12())
-            .h(size::row())
+            .h(size::sidebar_row())
             .max_w(size::sidebar())
             .step(text::label())
             .text_color(look.ink.primary)
