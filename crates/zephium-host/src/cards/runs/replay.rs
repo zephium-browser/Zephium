@@ -71,19 +71,6 @@ impl WorkModelClient for Script {
                     json!({"kind":"text","sources":[1],"text":"The body has a resolution of 33 MP."}),
                 ),
                 2 | 4 | 6 if self.1 == Replay::Talk => ("finish", json!({})),
-                9 if self.1 == Replay::Pause && i == 11 => {
-                    let Some(WorkModelMessage::User(parts)) = request.messages.first() else {
-                        return Err(WorkModelError::Protocol);
-                    };
-                    if !parts.iter().any(|part| matches!(part, WorkModelPart::Text(t) if t.contains("earlier_answer"))) {
-                        return Err(WorkModelError::BadRequest);
-                    }
-                    publish(
-                        1,
-                        json!({"kind":"text","sources":[3],"text":"The A7 III body costs 1499 USD."}),
-                    )
-                }
-                10 if self.1 == Replay::Pause => ("finish", json!({})),
                 9 => ("use", json!({"source":2,"index":0})),
                 0 => (
                     "web_fetch",

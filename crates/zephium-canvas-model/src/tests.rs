@@ -263,39 +263,3 @@ fn the_island_never_splits_a_row_or_strands_the_last_control() {
         }
     }
 }
-
-#[test]
-fn results_grow_down_from_the_clicked_row_even_when_obstacles_arrive_out_of_order() {
-    let map = Rect::new(900., 100., 700., 600.);
-    let row = Rect::new(1300., 310., 300., 100.);
-    let first = crate::search::beside(map, row, &[]);
-    assert_eq!(first.origin.y, row.origin.y);
-    assert!(first.origin.x > map.end().x);
-    let next = crate::search::beside(map, row, &[first]);
-    let last = crate::search::beside(map, row, &[next, first]);
-    assert!(next.origin.y > first.end().y && last.origin.y > next.end().y);
-}
-
-#[test]
-fn more_does_not_move_neighbours_or_leave_clicks_under_the_new_rows() {
-    use search::{search_map, Arm, Body, SearchPlan};
-    let arm = Arm {
-        media: false,
-        far: false,
-        wide: false,
-        body: Body::Rows(vec![80.]),
-        more: true,
-    };
-    let plan = SearchPlan {
-        subject: 128.,
-        arms: vec![arm.clone(), arm.clone(), Arm { far: true, ..arm }],
-        ..Default::default()
-    };
-    let mut map = search_map(&plan);
-    let far = map.arms[2].clone();
-    let first = map.arms[0].cells[0];
-    map.expand(0, &Body::Rows(vec![80.; 6]));
-    assert_eq!(map.arms[2], far);
-    assert_eq!(map.arms[0].cells[0], first);
-    assert!(map.arms[1].cells.is_empty() && map.arms[1].more.is_none());
-}

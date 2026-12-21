@@ -60,8 +60,6 @@ impl Work {
     fn byte_cap(&self, cfg: &Config) -> u32 {
         if matches!(self, Self::Glance(_)) {
             cfg.glance_bytes.min(cfg.html_bytes)
-        } else if matches!(self, Self::Anonymous(..)) {
-            cfg.html_bytes.min(DocLimits::RESULTS.input_bytes)
         } else if *self == Self::Robots && cfg.text_bytes == MAX_TEXT_BYTES as u32 {
             crate::robots::MAX_ROBOTS_BYTES as u32
         } else {
@@ -622,23 +620,15 @@ impl Session {
         self.pending.insert(id, Pending::Cache(side));
         out.push(Effect::LookupSite { id, site });
     }
-    // A missing side has no browser partition in this driver. Only send
-    // its query to the public reader after checking the exact results URL.
-    fn anonymous_engine(&self) -> SearchEngine {
-        match self.cfg.engine {
-            SearchEngine::Google => SearchEngine::DuckDuckGo,
-            engine => engine,
+    fn read(&self, doc: &Doc, q: &QueryRead) -> Result<FirstLayer, Failure> {
+        match read_results(self.cfg.engine, None, q, doc) {
+            ResultsRead::Wall { wall: w } => Err(w.into()),
+            ResultsRead::FirstLayer { layer: l } => Ok(l),
         }
     }
-    fn side_seed(engine: SearchEngine, doc: &Doc, text: &str) -> Result<Seed, Failure> {
-        let read = read_query(text).map_err(|_| Failure::Missing)?;
-        match read_results(engine, None, &read, doc) {
-            ResultsRead::Wall {
-                wall: Wall::NoResults | Wall::Unreadable,
-            } => Err(Failure::Missing),
-            ResultsRead::Wall { wall } => Err(wall.into()),
-            ResultsRead::FirstLayer { layer } => Seed::official(&layer).ok_or(Failure::Missing),
-        }
+    fn side_seed(&self, doc: &Doc, text: &str) -> Option<Seed> {
+        let read = read_query(text).ok()?;
+        Seed::official(&self.read(doc, &read).ok()?)
     }
     fn results(&mut self, doc: Doc, out: &mut Vec<Effect>) -> Result<(), Failure> {
         if let Some(page) = self.spread.clone() {
@@ -694,7 +684,7 @@ impl Session {
             QueryKind::Compare { left, right, .. } => {
                 for (side, words) in [left, right].iter().enumerate() {
                     let text = words.join(" ");
-                    if let Ok(seed) = Self::side_seed(self.cfg.engine, &doc, &text) {
+                    if let Some(seed) = self.side_seed(&doc, &text) {
                         seeds.push((side, seed));
                     } else {
                         missing.push((side, text));
@@ -717,7 +707,7 @@ impl Session {
                     if query.terms().iter().any(|w| {
                         w.trim_end_matches('?') == site.as_str()
                             || !hit.sitelinks.is_empty() && w == name
-                    }) && let Ok(seed) = Self::side_seed(self.cfg.engine, &doc, site.as_str())
+                    }) && let Some(seed) = self.side_seed(&doc, site.as_str())
                     {
                         seeds.push((0, seed));
                     }
@@ -751,7 +741,8 @@ impl Session {
         for (side, query) in missing {
             self.unseeded[side] = Some(Unseeded::Failed(Failure::Missing));
             if let Some(url) = self
-                .anonymous_engine()
+                .cfg
+                .engine
                 .configured_search(&query, &self.cfg.custom_template)
             {
                 let queued = self.queue.len();
@@ -1282,12 +1273,22 @@ impl Session {
                         work: Work::Anonymous(i, text),
                         ..
                     })) => {
-                        self.reserved.remove(&id);
                         self.counts(Phase::AnonymousResults).completed += 1;
-                        match result
-                            .and_then(|doc| Self::side_seed(self.anonymous_engine(), &doc, &text))
-                        {
-                            Ok(seed) => self.lookup(i, seed, &mut out),
+                        match result {
+                            Ok(doc) => {
+                                if let Some(seed) = self.side_seed(&doc, &text) {
+                                    self.lookup(i, seed, &mut out);
+                                } else {
+                                    self.unseeded[i] = None;
+                                    self.emit(
+                                        MapEvent::PlaceFailed {
+                                            slot: i as u8,
+                                            failure: Failure::Missing,
+                                        },
+                                        &mut out,
+                                    );
+                                }
+                            }
                             Err(failure) => {
                                 self.unseeded[i] = None;
                                 self.refused(Phase::AnonymousResults, failure);
@@ -1313,7 +1314,7 @@ impl Session {
                 }
             }
             Input::Fetch { id, result } => {
-                if !matches!(self.pending.get(&id), Some(Pending::Job(j)) if !matches!(j.work, Work::Render(_)))
+                if !matches!(self.pending.get(&id),Some(Pending::Job(j)) if !matches!(j.work,Work::Render(_)|Work::Anonymous(..)))
                 {
                     return out;
                 }
@@ -1693,10 +1694,6 @@ mod slot_tests {
         assert_eq!(
             closing(Some(Ok("<main></main>")), false, None),
             ["place true", "failed Missing"]
-        );
-        assert_eq!(
-            closing(Some(Ok("<main><h1>Sign in</h1></main>")), false, None),
-            ["place true", "failed LoginRequired"]
         );
         assert_eq!(closing(None, false, None), ["place true", "failed Limit"]);
         assert_eq!(

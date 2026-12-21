@@ -26,7 +26,6 @@ impl Shell {
         );
         // Clear of the field hanging from the top edge and of the island.
         let (air, top) = (side(space::s32()), side(size::field_bar() + space::s24()));
-        let top = top + side(self.reply_height());
         let foot = air.max(side(self.island.settled() + space::s16() * 2.));
         let free = Rect::new(
             x + air,
@@ -47,16 +46,10 @@ impl Shell {
 
     pub(super) fn well_at(&self, sidebar: f32) -> gpui::Bounds<gpui::Pixels> {
         let (w, h) = self.size;
-        let available = (gpui::px(w) - self.right_width()).max(size::rim() * 2. + gpui::px(1.));
-        // A wide sidebar can still be sliding away as its panel opens.
-        // Leave the field and the live page a valid viewport at every step.
-        let side = self
-            .side_width()
-            .min((available - size::find()).max(size::rim()));
         zephium_ui::parts::ground::well_with_width(
-            gpui::size(available, gpui::px(h)),
+            gpui::size(gpui::px(w), gpui::px(h)),
             sidebar,
-            side,
+            self.side_width(),
         )
     }
 
@@ -83,52 +76,6 @@ impl Shell {
         }
     }
 
-    pub(super) fn activate_page(
-        &mut self,
-        id: CardId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.store.state.canvas.bindings.anonymous.contains(&id) {
-            self.open_card(id, window, cx);
-            return;
-        }
-        self.pages.borrow_mut().claim(id);
-        // The activating press belongs to the canvas. Let the next
-        // placement remove the guard before handing over the keyboard.
-        self.change_page(Some(id), window, cx);
-        self.pages.borrow_mut().focus_when_placed(id, window, cx);
-        if let Some(at) = self.card(id).map(|c| self.canvas_rect(c, cx)) {
-            self.canvas.update(cx, |c, _| {
-                c.touch();
-                c.selection.select(canvas_id(id), false);
-            });
-            if self.pages.borrow().presented(id)
-                && camera::shows(self.canvas.read(cx).camera(), at, self.area())
-            {
-                self.canvas.update(cx, |_, cx| cx.notify());
-            } else {
-                let zoom =
-                    (FOLLOWED * self.board.borrow().doc_width / at.size.x.max(1.)).clamp(0.25, 1.);
-                self.look_near(at, zoom, cx);
-            }
-        }
-    }
-
-    fn change_page(
-        &self,
-        card: Option<CardId>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<CardId> {
-        let old = std::mem::replace(&mut self.board.borrow_mut().in_use, card);
-        if let Some(old) = old.filter(|id| Some(*id) != card) {
-            self.pages.borrow_mut().capture(old);
-            self.pages.borrow_mut().blur(old, &self.focus, window, cx);
-        }
-        old
-    }
-
     /// Lets the page on this card have the pointer and the keyboard where it
     /// lies, or gives both back to the canvas. One too small to be read is
     /// brought nearer.
@@ -138,23 +85,18 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let old = self.change_page(card, window, cx);
+        self.board.borrow_mut().in_use = card;
         match card {
             Some(id) => {
                 self.pages.borrow_mut().focus(id, window, cx);
-                let at = self.card(id).map(|card| self.canvas_rect(card, cx));
+                let at = self.card(id).map(|card| card.bounds.rect());
                 let zoom = self.canvas.read(cx).camera().zoom();
                 let page = self.board.borrow().doc_width;
                 if let Some(at) = at.filter(|at| at.size.x * zoom < READABLE * page) {
                     self.look_near(at, READABLE, cx);
                 }
             }
-            None => {
-                self.focus_canvas(window, cx);
-                if old.is_some_and(|id| self.kept().any(|(_, page)| page == id)) {
-                    self.frame_map(cx);
-                }
-            }
+            None => self.focus_canvas(window, cx),
         }
         self.canvas.update(cx, |_, cx| cx.notify());
     }
@@ -169,10 +111,8 @@ impl Shell {
         self.followed = Some((newest, least));
         let area = self.area();
         let air = |rect: Rect| rect.expand(Point::new(AIR, AIR));
-        let mut made = self.cards().iter().filter(|card| {
-            self.is_run_card(card) && !self.search.read(cx).spine.hidden.contains(&card.id)
-        });
-        let whole = made.by_ref().map(|card| self.canvas_rect(card, cx));
+        let mut made = self.cards().iter().filter(|card| self.is_run_card(card));
+        let whole = made.by_ref().map(|card| card.bounds.rect());
         let whole = air(whole.fold(newest, join));
         let least = least.min(CALM);
         let now = self.canvas.read(cx).camera();
@@ -350,18 +290,13 @@ impl Shell {
             .into_iter()
             .chain(self.connected.workflow.rect)
             .chain(self.search.read(cx).bounds())
-            .chain(self.search.read(cx).spine.bounds())
             .chain(self.day_rect())
             .reduce(join);
         if let Some(rect) = extras {
             let all = self
                 .cards()
                 .iter()
-                .filter(|c| {
-                    !self.search.read(cx).spine.hidden.contains(&c.id)
-                        && self.store.subject(c.id).is_none()
-                })
-                .fold(rect, |all, c| join(all, self.canvas_rect(c, cx)));
+                .fold(rect, |all, c| join(all, c.bounds.rect()));
             let to = camera::fit(all.expand(Point::new(32., 32.)), self.area(), 0.05, 1.);
             self.canvas.update(cx, |canvas, cx| canvas.glide(to, cx));
         } else {
@@ -385,47 +320,16 @@ impl Shell {
     /// Goes to one card: framed at a size you can read, centred in the free area.
     pub(super) fn go_to(&mut self, id: CardId, cx: &mut Context<Self>) {
         self.canvas.update(cx, |canvas, _| canvas.touch());
-        if self.search.read(cx).spine.hidden.contains(&id) {
-            self.fold_map(cx);
-            self.focus_run(Some(id), cx);
-        }
-        // An older run may only have its title and links loaded.
-        if self
-            .card(id)
-            .is_some_and(|card| matches!(card.kind, m::CardKind::Search(_)))
-            && self.subject(id).is_none()
-        {
-            if !self.search.update(cx, |l, cx| l.reopen_card(id, cx)) {
-                self.request_map(id);
-            }
-            return;
-        }
         // A search is shown by its map, never by a card of its own.
         if self.store.subject(id).is_some() {
             if self.search.read(cx).card() == Some(id) {
                 self.show_search(cx);
             } else {
-                if !self.search.update(cx, |l, cx| l.reopen_card(id, cx))
-                    && let Some(view) = self.subject(id)
-                    && let Some(subject) = self.store.state.canvas.searches.get(&id).cloned()
-                {
-                    let saved = super::search::Folded::stored(
-                        id,
-                        super::connect::maps::asked(&subject),
-                        subject,
-                        view.places,
-                    );
-                    let origin = self.search.read(cx).spine.origin(id).unwrap_or_default();
-                    self.search.update(cx, |l, cx| {
-                        l.fold_now(cx);
-                        l.open(saved, origin, cx)
-                    });
-                    self.map_reopened(Some(id), cx);
-                }
+                self.search.update(cx, |l, cx| l.reopen_card(id, cx));
             }
             return;
         }
-        let Some(card) = self.card(id).map(|c| self.canvas_rect(c, cx)) else {
+        let Some(card) = self.card(id).map(|c| c.bounds.rect()) else {
             return;
         };
         let to = camera::fit(card.expand(Point::new(24., 24.)), self.area(), 0.3, 1.);
@@ -467,9 +371,11 @@ impl Shell {
     pub(super) fn in_sight_at_home(&self, id: CardId, cx: &Context<Self>) -> bool {
         self.card(id).is_some_and(|card| {
             matches!(card.kind, crate::model::CardKind::Page(_))
-                && self.canvas.read(cx).home().is_some_and(|home| {
-                    camera::shows(home, self.canvas_rect(card, cx), self.area())
-                })
+                && self
+                    .canvas
+                    .read(cx)
+                    .home()
+                    .is_some_and(|home| camera::shows(home, card.bounds.rect(), self.area()))
         })
     }
 
