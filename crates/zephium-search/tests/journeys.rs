@@ -344,6 +344,23 @@ fn shortcuts_keep_their_profile_and_cannot_override_a_typed_address() {
     assert_eq!(url.domain(), Some("www.apple.com"));
 }
 
+#[test]
+fn language_and_region_are_independent_on_the_default_engine() {
+    let mut request = Request::new("C++ & tea", Mode::Everything);
+    request.language = "en-GB".into();
+    for (country, expected) in [("", "gb"), ("PL", "pl")] {
+        request.country = country.into();
+        let url = request.engine_page(SearchEngine::default()).unwrap();
+        assert!(SearchEngine::Google.shows_results_for(&url, "C++ & tea"));
+        assert!(url.query_pairs().any(|(k, v)| k == "hl" && v == "en"));
+        assert!(url.query_pairs().any(|(k, v)| k == "gl" && v == expected));
+    }
+    request.language.clear();
+    let url = request.engine_page(SearchEngine::default()).unwrap();
+    assert!(url.query_pairs().any(|(k, v)| k == "gl" && v == "pl"));
+    assert!(!url.query_pairs().any(|(k, _)| k == "hl"));
+}
+
 #[tokio::test]
 async fn localized_results_preserve_distinct_products_and_the_original_query() {
     let mut req = Request::new("Apple", Mode::Everything);
@@ -352,7 +369,13 @@ async fn localized_results_preserve_distinct_products_and_the_original_query() {
     let engine = SearchEngine::default();
     let url = req.engine_page(engine).unwrap();
     assert!(engine.shows_results_for(&url, "Apple"));
-    assert!(url.query_pairs().any(|(k, v)| k == "kl" && v == "pl-pl"));
+    assert_eq!(engine, SearchEngine::Google);
+    assert!(url.query_pairs().any(|(k, v)| k == "hl" && v == "pl"));
+    assert!(url.query_pairs().any(|(k, v)| k == "gl" && v == "pl"));
+    let alternative = req.engine_page(SearchEngine::DuckDuckGo).unwrap();
+    assert!(alternative
+        .query_pairs()
+        .any(|(k, v)| k == "kl" && v == "pl-pl"));
     let reader=Saved("<main><article><h2><a href='https://apple.com/en/store?id=1'>Apple store</a></h2></article><article><h2><a href='https://apple.com/pl/store?id=1'>Apple sklep</a></h2></article><article><h2><a href='https://apple.com/pl/store?id=2'>Apple sklep 2</a></h2></article></main>".into());
     let subject = HiddenPage {
         engine,
@@ -361,6 +384,7 @@ async fn localized_results_preserve_distinct_products_and_the_original_query() {
     .search(req, Access::Private, |_| {})
     .await
     .unwrap();
+    assert_eq!(subject.request().query, "Apple");
     assert_eq!(subject.hits().len(), 2);
     assert!(subject
         .hits()
