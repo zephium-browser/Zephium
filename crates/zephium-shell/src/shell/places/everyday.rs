@@ -696,7 +696,34 @@ impl Shell {
         to: zephium_core::preferences::PreferenceValue,
         cx: &mut Context<Self>,
     ) {
-        self.browse(Ask::Set(SettingChange::Set(what, to)), cx);
+        let ask = Ask::Set(SettingChange::Set(what, to));
+        if what == zephium_core::preferences::Preference::Startup {
+            let profile = self.store.scope().0.profile;
+            self.browse_then(
+                ask,
+                move |this, done, cx| {
+                    if this.store.scope().0.profile == profile {
+                        this.startup_settled(done, cx);
+                    }
+                },
+                cx,
+            );
+        } else {
+            self.browse(ask, cx);
+        }
+    }
+
+    pub(super) fn startup_settled(
+        &mut self,
+        done: Result<(), &'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(why) = done {
+            self.notice(why, cx);
+            if why == owner::STALE {
+                self.browse(Ask::Set(SettingChange::ReloadStartup), cx);
+            }
+        }
     }
 }
 
