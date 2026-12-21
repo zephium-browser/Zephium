@@ -42,7 +42,7 @@ const escape = (value) => {
   }
   return out;
 };
-function words(root, limit, video) {
+function words(root, limit, video, omit) {
   let out = "",
     node = root;
   for (let steps = 0; node && steps < 256 && out.length < limit; steps++) {
@@ -67,7 +67,7 @@ function words(root, limit, video) {
     }
     if (
       type === 1 && (!video || (node !== video.channel && node !== video.date)) &&
-      !within(node, 'script,style,svg,noscript,[hidden],[aria-hidden="true"]')
+      !within(node, omit || 'script,style,svg,noscript,[hidden],[aria-hidden="true"]')
     ) {
       const child = apply(first, node, []);
       if (child) {
@@ -79,7 +79,7 @@ function words(root, limit, video) {
       node = apply(parent, node, []);
     node = node === root ? null : apply(next, node, []);
   }
-  return out;
+  return omit && node ? "" : out;
 }
 const layouts = {
   google: {
@@ -161,6 +161,11 @@ function results(engine, tileLimit) {
   );
   if (wall && !within(wall, '[hidden],[aria-hidden="true"]'))
     return "0<main><p>captcha</p></main>";
+  if (engine === "google") {
+    const consent = find('form[action^="https://consent.google.com/"]');
+    if (consent && !within(consent, '[hidden],[aria-hidden="true"],[inert]'))
+      return "0<main><p>Before you continue</p></main>";
+  }
   const modal = find('dialog[open],[role="dialog"][aria-modal="true"]');
   if (modal && !within(modal, '[hidden],[aria-hidden="true"]')) {
     const message = words(modal, 2048);
@@ -414,5 +419,9 @@ function results(engine, tileLimit) {
       '<form><input type="hidden" name="s" value="' +
       escape(value) +
       '"></form>';
-  return (pending ? "0<!--loading-->" : "0") + html + "</main>";
+  let answers = "";
+  if (engine === "google" && !images && !videos) {
+    try { answers = answerSnapshot(find); } catch {}
+  }
+  return (pending ? "0<!--loading-->" : "0") + html + "</main>" + answers;
 }

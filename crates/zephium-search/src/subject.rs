@@ -122,6 +122,7 @@ pub struct Subject {
     pub(crate) entity: Option<Entity>,
     pub(crate) entity_at: usize,
     pub(crate) tiles: Vec<std::sync::Arc<PageTile>>,
+    pub(crate) answers: std::sync::Arc<[answers::Answer]>,
     hits: Vec<Hit>,
     index: Index,
     folded: bool,
@@ -141,6 +142,7 @@ impl Subject {
             entity: None,
             entity_at: 0,
             tiles: vec![],
+            answers: Default::default(),
             hits: vec![],
             index: Index::default(),
             folded: false,
@@ -152,6 +154,9 @@ impl Subject {
     }
     pub fn take_tiles(&mut self) -> Vec<std::sync::Arc<PageTile>> {
         std::mem::take(&mut self.tiles)
+    }
+    pub fn answers(&self) -> &[answers::Answer] {
+        &self.answers
     }
     pub fn page_pictures(&self) -> impl Iterator<Item = &Url> {
         self.hits

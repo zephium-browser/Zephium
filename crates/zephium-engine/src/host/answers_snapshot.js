@@ -1,0 +1,186 @@
+const jsonText = JSON.stringify;
+const noPrototype = Object.setPrototypeOf;
+function answerSnapshot(find) {
+  const hidden = '[hidden],[inert],[aria-hidden="true"],[style*="display:none" i],[style*="display: none" i],script,style,svg,template,noscript,#tads,#tadsb,[data-text-ad],[data-ad-client],.uEierd,.commercial-unit-desktop-top,a[rel~="sponsored"],[data-type="ad"],[aria-label="Sponsored"],[aria-label="AI Overview"],[data-attrid="wa:/description"]';
+  const visible = (el) => el && !within(el, hidden);
+  const field = (el, size = 160) => {
+    if (!visible(el)) return;
+    const value = words(el, size + 1, null, hidden);
+    if (value && value.length <= size) return value;
+  };
+  const read = (root, selector, size) => field(select(root, selector), size);
+  const prop = (el, name, size = 2048) => {
+    if (!visible(el)) return;
+    const value = attribute(el, name);
+    if (value && value.length <= size) return value;
+  };
+  const href = (root, selector) => prop(select(root, selector), "href");
+  const photo = (image) => {
+    const source = prop(image, "data-src") || prop(image, "src");
+    if (source && apply(test, /^https:\/\//i, [source])) return source;
+  };
+  const rows = noPrototype([], null);
+  const add = (value) => {
+    if (rows.length < 40) rows[rows.length] = noPrototype(value, null);
+  };
+  const list = (root, selector, limit, project) => {
+    const result = noPrototype([], null);
+    if (!root) return result;
+    const nodes = apply(many, root, [selector]);
+    for (let i = 0; i < limit; i++) {
+      const node = apply(item, nodes, [i]);
+      if (!node) break;
+      if (!visible(node)) continue;
+      const record = project(node);
+      if (record) result[result.length] = noPrototype(record, null);
+    }
+    return result;
+  };
+  const search = find("#search, #rso");
+  const weather = find("#wob_wc");
+  if (visible(weather)) {
+    const primary = select(weather, "#wob_tm");
+    const alternate = select(weather, "#wob_ttm");
+    const active = visible(primary) ? primary : alternate;
+    const units = list(weather, ".wob-unit .wob_t", 4, (el) => {
+      const label = field(el, 8);
+      if (label === "°C" || label === "°F") return { label };
+    });
+    if (visible(active) && !(visible(primary) && visible(alternate)) && units.length === 1) {
+      const unit = units[0].label;
+      const temperature = (el) => {
+        const nodes = apply(many, el, [".wob_t"]);
+        return field(apply(item, nodes, [active === primary ? 0 : 1]), 12);
+      };
+      add({
+        kind: "weather", unit, temperature: field(active, 12),
+        place: field(find("#wob_loc")), at: read(weather, "#wob_dts"),
+        condition: read(weather, "#wob_dc"),
+        hourly: list(weather, '#wob_gs [aria-label]', 32, (el) => {
+          const label = prop(el, "aria-label", 96);
+          const parts = label && apply(test, /^(\d{1,2}(?::\d\d)?\s*(?:am|pm)?)\s*[:,]\s*([−-]?\d{1,3})\s*°([CF])?$/i, [label]);
+          if (parts && (!parts[3] || "°" + parts[3] === unit))
+            return { at: parts[1], temperature: parts[2] };
+        }),
+        days: list(weather, "#wob_dp .wob_df", 10, (day) => {
+          const high = select(day, ".gNCp2e,.wob_max");
+          const low = select(day, ".QrNVmd,.wob_min");
+          if (low && high) return {
+            name: prop(select(day, "[aria-label]"), "aria-label", 64),
+            condition: prop(select(day, "img"), "alt", 128),
+            high: temperature(high), low: temperature(low),
+          };
+        }),
+      });
+    }
+  }
+  const clock = find('#search .vk_gy.vk_sh, #search [data-attrid="local_time"]');
+  if (visible(clock)) {
+    const box = within(clock, ".vk_c,.kp-wholepage,.xpdopen,[data-attrid=local_time]");
+    const heading = read(box, ".vk_gy.vk_sh,[data-attrid=location]");
+    const place = heading && apply(test, /^(?:Time in|Heure (?:locale )?[àa])\s+(.+)$/i, [heading]);
+    if (place) add({
+      kind: "time", clock: read(box, ".vk_bk.dDoNo,[data-attrid=time]", 24),
+      date: read(box, ".vk_gy.vk_sh + div,.vk_gy.vk_sh ~ .vk_gy,time"),
+      place: place[1],
+    });
+  }
+  const result = find("#cwos");
+  if (visible(result)) {
+    const calculator = within(result, "#wtw,.tyYmIf,.vk_c,.xpdopen,#rso");
+    add({ kind: "sum", expression: read(calculator, ".vUGUtc,.XH1CIc", 256), result: field(result, 128) });
+  }
+  const exchange = find("#search .DFlfde.SwHCTb");
+  const currency = find("#knowledge-currency__updatable-data-column") || (exchange && within(exchange, ".card-section"));
+  if (visible(currency)) {
+    add({
+      kind: "currency",
+      from: read(currency, ".vLqKYe", 64), from_unit: read(currency, ".MWvIVe", 96),
+      to: read(currency, ".DFlfde.SwHCTb", 64), to_unit: read(currency, ".MWvIVe[role],.DFlfde ~ .MWvIVe,.SwHCTb + span", 96),
+    });
+  }
+  const quantity = find("#search .vk_c_dct");
+  const unit = find("#NotFQb,#search [data-attrid=unit_converter]") || (quantity && within(quantity, ".vk_c"));
+  if (visible(unit)) {
+    const pair = list(unit, ".vk_c_dct,.rpnBye,[data-attrid=quantity]", 2, (node) => ({
+      amount: read(node, ".dDoNo,[data-attrid=amount]", 64) || prop(select(node, "input[value]"), "value", 64),
+      unit: read(node, "option:checked,[data-attrid=unit]", 96),
+    }));
+    if (pair.length === 2) add({
+      kind: "units",
+      from: pair[0].amount, from_unit: pair[0].unit,
+      to: pair[1].amount, to_unit: pair[1].unit,
+    });
+  }
+  const dictionary = find('[data-dobid="hdw"]');
+  if (visible(dictionary)) {
+    const entry = within(dictionary, ".lr_container,.lr_dct_ent,[data-dobid=entry]");
+    add({
+      kind: "definition", word: field(dictionary, 128),
+      part: read(entry, ".YrbPuc,[data-dobid=pos]", 64),
+      meanings: list(entry, '[data-dobid="dfn"]', 8, (part) => ({ text: field(part, 1024) })),
+    });
+  }
+  const panel = find("#rhs .kp-wholepage, #rhs .osrp-blk, #rhs .kp-blk");
+  if (visible(panel)) {
+    const name = read(panel, '[data-attrid=title]', 256);
+    const offers = select(panel, "[data-attrid=organic_offers_grid]");
+    if (visible(offers)) {
+      list(offers, "a.hMk97e[href]", 12, (offer) => {
+        const title = read(offer, ".rYkzq", 256);
+        if (!title) return;
+        add({
+          kind: "product", name: title,
+          picture: photo(select(offer, "img:not(.XNo5Ab)")),
+          shop: read(offer, ".gUf0b"), price: read(offer, ".QcEgce .AzSfDe,.QcEgce .HDOUoe", 64),
+          url: prop(offer, "href"),
+        });
+      });
+    } else if (name) {
+      add({
+        kind: "panel", name,
+        subtitle: read(panel, "[data-attrid=subtitle]"),
+        picture: photo(select(panel, "[data-attrid=image] img")),
+        rating: read(panel, "[data-attrid$=':rating'] [aria-label],.Aq14fc,[itemprop=ratingValue]", 32),
+        site: href(panel, '[data-attrid$=":website"] a[href],a[aria-label="Website"],a[aria-label="Site Web"]'),
+        facts: list(panel, '[data-attrid^="kc:/"]', 16, (fact) => ({
+          id: prop(fact, "data-attrid", 128),
+          label: read(fact, ".w8qArf", 96), value: read(fact, ".kno-fv,.LrzXr", 512),
+        })),
+        watch: list(panel, '[data-attrid$=":watch"] a[href],[data-attrid$=":watch_options"] a[href]', 8, (a) => ({
+          url: prop(a, "href"), service: field(a, 96) || prop(a, "aria-label", 96),
+        })),
+      });
+    }
+  }
+  list(search, ".sh-dgr__grid-result", 8, (product) => {
+    add({
+      kind: "product", name: read(product, "h3", 256),
+      shop: read(product, ".aULzUe"), price: read(product, ".a8Pemb", 64),
+      url: href(product, "a[href^='https://']"), picture: photo(select(product, "img")),
+    });
+  });
+  list(search, 'g-video-result a[href],g-video a[href],a.X5OiLe[href],.vt6azd a.zReHs[href]', 8, (a) => {
+    const card = within(a, ".vt6azd");
+    const url = prop(a, "href");
+    if (card && href(card, "a.rIRoqf[href]") !== url) return;
+    add({
+      kind: "video", title: read(a, "h3,[role=heading],.cHaqb", 512),
+      url, picture: photo(select(a, "img")), publisher: read(a, ".VuuXrf,cite,[itemprop=author]"),
+      duration: read(a, ".J1mWY,[itemprop=duration],.LoygG", 12),
+    });
+  });
+  list(search, "a.WlydOe[href]", 8, (a) => {
+    add({
+      kind: "story", title: read(a, "[role=heading],h3", 512), publisher: read(a, ".CEMjEf,.MgUUmf"),
+      url: prop(a, "href"), published: read(a, "time,.OSrXXb", 80), picture: photo(select(a, "img")),
+    });
+  });
+  list(search, ".related-question-pair[data-q]", 8, (el) => {
+    add({ kind: "question", question: prop(el, "data-q", 512) });
+  });
+  if (!rows.length) return "";
+  const json = jsonText(rows);
+  if (json.length > 65536 || apply(test, /[<>]|-->/, [json])) return "";
+  return "<!--answers:" + json + "-->";
+}

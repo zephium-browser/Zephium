@@ -1,0 +1,219 @@
+use std::collections::BTreeMap;
+use zephium_core::search::SearchEngine::Google;
+use zephium_search::{
+    answers::{read_answers, Answer, ConversionKind, PanelKind, TemperatureUnit},
+    inspect_results, Access, Error, HiddenPage, Mode, PageFailure, Reading, Request, ResultsPage,
+    ResultsSource, Source, Wall,
+};
+
+const EN: &str = include_str!("fixtures/answers/en.json");
+const FR: &str = include_str!("fixtures/answers/fr.json");
+
+fn fixtures(lang: &str) -> BTreeMap<String, String> {
+    serde_json::from_str(lang).unwrap()
+}
+
+fn page(html: &str) -> ResultsPage {
+    ResultsPage {
+        url: Google.search("example").unwrap(),
+        html: html.into(),
+        truncated: false,
+    }
+}
+
+fn answers(html: &str) -> Vec<Answer> {
+    read_answers(&page(html), "example").unwrap()
+}
+
+#[test]
+fn the_visible_unit_and_local_clock_stay_with_the_forecast() {
+    for (lang, place, unit, now, clock, hourly, range) in [
+        (
+            EN,
+            "London",
+            TemperatureUnit::Fahrenheit,
+            50,
+            "9:17 AM",
+            52,
+            (39, 57),
+        ),
+        (
+            FR,
+            "Londres",
+            TemperatureUnit::Celsius,
+            -2,
+            "09:17",
+            -1,
+            (4, 14),
+        ),
+    ] {
+        let pages = fixtures(lang);
+        let [Answer::Weather(w)] = &answers(&pages["weather"])[..] else {
+            panic!("missing weather")
+        };
+        assert_eq!(w.place, place);
+        assert_eq!(w.unit, unit);
+        assert_eq!(w.temperature, now);
+        assert_eq!(w.hourly.len(), 2);
+        assert_eq!(w.hourly[0].temperature, hourly);
+        assert_eq!((w.days[0].low, w.days[0].high), range);
+        assert!(matches!(&answers(&pages["time"])[..],
+            [Answer::Time(answer)] if answer.clock == clock && answer.place == place));
+    }
+}
+
+#[test]
+fn localized_quantities_are_not_rounded_or_converted_twice() {
+    for (lang, distance, rate, word) in [
+        (EN, "8.047", "0.94", "island"),
+        (FR, "8,047", "0,94", "île"),
+    ] {
+        let pages = fixtures(lang);
+        for (case, expected, kind) in [
+            ("units", distance, ConversionKind::Units),
+            ("currency", rate, ConversionKind::Currency),
+        ] {
+            assert!(matches!(&answers(&pages[case])[..],
+                [Answer::Conversion(c)] if c.to == expected && c.kind == kind && c.to_unit != c.from_unit));
+        }
+        assert!(matches!(&answers(&pages["sum"])[..],
+            [Answer::Calculation(c)] if c.result == "4" && c.expression.ends_with('=')));
+        assert!(matches!(&answers(&pages["definition"])[..],
+            [Answer::Definition(d)] if d.word == word && d.meanings.len() == 1));
+    }
+}
+
+#[test]
+fn panels_use_subject_metadata_and_offers_keep_the_sellers_product() {
+    for lang in [EN, FR] {
+        let pages = fixtures(lang);
+        for (case, kind) in [
+            ("movie", PanelKind::Movie),
+            ("show", PanelKind::Show),
+            ("person", PanelKind::Person),
+            ("place", PanelKind::Place),
+            ("company", PanelKind::Company),
+        ] {
+            let [Answer::Panel(panel)] = &answers(&pages[case])[..] else {
+                panic!("missing {case}")
+            };
+            assert_eq!(panel.kind, kind);
+            assert!(panel.picture.is_some());
+            assert_eq!(panel.facts.len(), 1);
+            if kind == PanelKind::Movie {
+                assert_eq!(panel.rating.as_deref(), Some("8/10"));
+                assert_eq!(panel.watch[0].url.host_str(), Some("player.example"));
+            }
+            if kind == PanelKind::Company {
+                assert_eq!(
+                    panel.official_site.as_ref().and_then(url::Url::host_str),
+                    Some("atelier.example")
+                );
+            }
+        }
+        let [Answer::Product(product)] = &answers(&pages["product"])[..] else {
+            panic!("missing product")
+        };
+        assert_eq!(product.name, "Coast 2");
+        assert_eq!(product.offers.len(), 2);
+        assert_eq!(product.pictures.len(), 1);
+        assert_eq!(product.offers[1].shop, "West");
+        assert_eq!(product.offers[1].url.host_str(), Some("market.example"));
+        assert!(matches!(
+            product.offers[1].price.as_str(),
+            "$499.99" | "499,99 €"
+        ));
+        assert!(matches!(&answers(&pages["media"])[..],
+            [Answer::Video(v), Answer::TopStory(s), Answer::RelatedQuestion(q)]
+            if v.duration.as_deref() == Some("2:20") && s.publisher == "Daily" && !q.contains("Sponsored")));
+        assert!(matches!(&answers(&pages["video-card"])[..],
+            [Answer::Video(video)] if video.url.path() == "/watch" && video.publisher.is_some()));
+    }
+}
+
+#[test]
+fn refuse_bad_values_truncated_snapshots_and_other_origins() {
+    let pages = fixtures(EN);
+    let mut sample = page(&pages["time"]);
+    sample.truncated = true;
+    assert!(read_answers(&sample, "example").unwrap().is_empty());
+    sample.truncated = false;
+    assert!(read_answers(&sample, "other").unwrap().is_empty());
+    for (key, value) in [("q", "unrelated"), ("udm", "2"), ("tbm", "vid")] {
+        let mut tab = page(&pages["time"]);
+        tab.url.query_pairs_mut().append_pair(key, value);
+        assert!(read_answers(&tab, "example").unwrap().is_empty());
+    }
+    sample.url.set_host(Some("www.google.com.example")).unwrap();
+    assert!(read_answers(&sample, "example").unwrap().is_empty());
+    for bad in [
+        "<main>Weather in London 32°</main>".into(),
+        pages["time"].replace("9:17 AM", "25:71"),
+        format!("<!--loading-->{}", pages["time"]),
+        format!("{}{}", pages["sum"], pages["time"]),
+        pages["units"].replace("8.047", "8.0.47"),
+        pages["currency"].replace("0.94", "0,9.4"),
+        pages["sum"].replace("\"result\":\"4\"", "\"result\":\"4+++\""),
+        pages["sum"].replace("\"result\":\"4\"", "\"result\":\"5\""),
+        pages["sum"].replace("1.5 + 2.5 =", "4 / 0 ="),
+        pages["sum"].replace("1.5 + 2.5 =", "unrelated 1 ="),
+        pages["weather"].replace("°F", "°X"),
+        pages["company"].replace("kc:/organization/", "other/"),
+        pages["sum"].replace("<!--answers:", "<!--changed:"),
+        pages["sum"].replace("-->", ""),
+        pages["sum"].replace("1.5 + 2.5 =", &"1".repeat(70_000)),
+        pages["product"].replace("https://", "javascript:"),
+        pages["product"].replace("https://", "https://user@"),
+        pages["product"].replace("$499.", "save $499."),
+        "<main></main><!--answers:[{\"kind\":\"other\"}]-->".into(),
+        "<main></main><!--answers:[{\"kind\":\"sum\",\"result\":3}]-->".into(),
+    ] {
+        assert!(answers(&bad).is_empty());
+    }
+}
+
+struct Snapshot(String);
+
+impl ResultsSource for Snapshot {
+    fn load(&self, url: url::Url) -> Reading<Result<ResultsPage, PageFailure>> {
+        let html = self.0.clone();
+        Box::pin(async move {
+            Ok(ResultsPage {
+                html,
+                url,
+                truncated: false,
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn answer_only_pages_finish_and_consent_never_becomes_an_answer() {
+    for lang in [EN, FR] {
+        let pages = fixtures(lang);
+        let weather = &pages["weather"];
+        assert!(!inspect_results(&page(weather), Google, "example").pending);
+        let request = Request::new("weather", Mode::Everything);
+        let subject = HiddenPage {
+            engine: Google,
+            reader: &Snapshot(weather.clone()),
+        }
+        .search(request.clone(), Access::Private, |_| {})
+        .await
+        .unwrap();
+        assert!(matches!(subject.answers(), [Answer::Weather(_)]));
+        let consent = HiddenPage {
+            engine: Google,
+            reader: &Snapshot(pages["consent"].clone()),
+        }
+        .search(request, Access::Private, |_| {})
+        .await;
+        assert!(matches!(consent, Err(Error::Wall(Wall::Consent))));
+    }
+    let mut redirected = page(&fixtures(EN)["product"]);
+    redirected.url = url::Url::parse("https://consent.google.com/m").unwrap();
+    assert_eq!(
+        read_answers(&redirected, "example"),
+        Err(Error::Wall(Wall::Consent))
+    );
+}

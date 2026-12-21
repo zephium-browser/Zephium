@@ -587,6 +587,7 @@ pub(super) const EXTRACT_HTML_BOOTSTRAP_JS: &str = concat!(
       try {
  "#,
     include_str!("results_snapshot.js"),
+    include_str!("answers_snapshot.js"),
     result_reader!(),
     r#"
       } catch (_) {}
