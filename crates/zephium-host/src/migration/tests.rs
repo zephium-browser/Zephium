@@ -63,6 +63,8 @@ fn display_snapshot_accepts_only_valid_display_choices_for_the_imported_profiles
         display: BTreeMap::from([
             ("appearance".into(), "dark".into()),
             ("zoom.default".into(), "101".into()),
+            ("sidebar.width".into(), "461".into()),
+            ("sidebar.mode".into(), "minimized".into()),
             ("work.answer-model".into(), "ignored".into()),
             ("outside.enabled".into(), "true".into()),
         ]),
@@ -128,6 +130,8 @@ async fn locked_interrupted_then_reopened() {
     assert!(store.set_app_setting("ui.reduce-motion".into(), "true".into()));
     assert!(store.set_app_setting("ui.text-size".into(), "large".into()));
     assert!(store.set_app_setting("ui.density".into(), "invalid".into()));
+    assert!(store.set_app_setting("sidebar.mode".into(), "compact".into()));
+    assert!(store.set_app_setting("sidebar.width".into(), "326".into()));
     // The first visit opens and migrates the profile database. Wait for
     // durability before starting the interactive bookmark request's timeout.
     assert!(store.flush());
@@ -151,6 +155,10 @@ async fn locked_interrupted_then_reopened() {
     let open = || Profile::prepare(ProfileDirectory::open(root.clone()).unwrap());
     let first = open().await.unwrap();
     let original = first.id();
+    let live = first.fixture_store();
+    assert!(live.set_app_setting("sidebar.width".into(), "410".into()));
+    assert!(live.flush());
+    drop(live);
     let (window, writer) = Window::connect(&first).await.unwrap();
     let owner = new(
         root.clone(),
@@ -252,6 +260,11 @@ async fn locked_interrupted_then_reopened() {
     );
     assert_eq!(store.app_setting("zoom.default").as_deref(), Some("125"));
     assert_eq!(store.app_setting(&format!("{id}.zoom.default")), None);
+    assert_eq!(store.app_setting(&format!("{id}.sidebar.mode")), None);
+    assert_eq!(store.app_setting(&format!("{id}.sidebar.width")), None);
+    assert_eq!(store.app_setting("sidebar.mode").as_deref(), Some("hidden"));
+    assert_eq!(store.app_setting("sidebar.width").as_deref(), Some("410"));
+    assert_eq!(store.app_setting("ui.density"), None);
     assert!(store.set_app_setting("zoom.default".into(), "150".into()));
     assert!(store.flush());
     assert_eq!(
@@ -269,6 +282,23 @@ async fn locked_interrupted_then_reopened() {
         PreferenceValue::Number(15)
     ));
     assert!(!settings.value.values.contains_key(&Preference::Density));
+    assert!(matches!(
+        settings.value.value(Preference::Width),
+        PreferenceValue::Number(326)
+    ));
+    assert!(
+        matches!(settings.value.value(Preference::Sidebar), PreferenceValue::Text(mode) if mode == "hidden")
+    );
+    profile
+        .settings
+        .ask(SettingChange::Set(
+            Preference::Sidebar,
+            PreferenceValue::Text("default".into()),
+        ))
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
     profile
         .settings
         .ask(SettingChange::Set(
@@ -357,6 +387,21 @@ async fn locked_interrupted_then_reopened() {
     assert_eq!(reopened.id(), id);
     assert_eq!(reopened.settings.latest().value.zoom(), 100);
     assert!(reopened.settings.latest().value.enabled(Preference::Motion));
+    let settings = reopened.settings.latest();
+    assert!(matches!(
+        settings.value.value(Preference::Width),
+        PreferenceValue::Number(326)
+    ));
+    assert!(
+        matches!(settings.value.values.get(&Preference::Sidebar), Some(PreferenceValue::Text(mode)) if mode == "default")
+    );
+    assert_eq!(
+        reopened
+            .fixture_store()
+            .app_setting("sidebar.mode")
+            .as_deref(),
+        Some("hidden")
+    );
     assert_eq!(
         reopened
             .fixture_store()
@@ -551,6 +596,8 @@ async fn late_import_keeps_the_open_work_and_explicit_settings() {
     });
     assert!(old.set_app_setting("zoom.default".into(), "125".into()));
     assert!(old.set_app_setting("search.suggestions".into(), "false".into()));
+    assert!(old.set_app_setting("sidebar.mode".into(), "invalid".into()));
+    assert!(old.set_app_setting("sidebar.width".into(), "0180".into()));
     assert!(old.flush());
     assert_eq!(
         old.shutdown_until(Instant::now() + Duration::from_secs(30)),
@@ -627,8 +674,12 @@ async fn late_import_keeps_the_open_work_and_explicit_settings() {
             Some(PreferenceValue::Number(125))
         ));
         assert!(!defaults.contains_key(&Preference::Suggestions));
+        assert!(!defaults.contains_key(&Preference::Sidebar));
+        assert!(!defaults.contains_key(&Preference::Width));
     }
     assert!(display(&raw, original).is_none());
+    assert_eq!(store.app_setting("sidebar.mode"), None);
+    assert_eq!(store.app_setting("sidebar.width"), None);
     assert_eq!(
         store.app_setting("search.suggestions").as_deref(),
         Some("false")

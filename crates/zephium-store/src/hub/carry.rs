@@ -30,13 +30,15 @@ pub struct BrowserImport {
     pub display: BTreeMap<String, String>,
 }
 impl BrowserImport {
-    pub const DISPLAY: [Preference; 7] = [
+    pub const DISPLAY: [Preference; 9] = [
         Preference::Appearance,
         Preference::Motion,
         Preference::Contrast,
         Preference::FontSize,
         Preference::Density,
         Preference::Material,
+        Preference::Sidebar,
+        Preference::Width,
         Preference::Zoom,
     ];
 }
@@ -83,17 +85,22 @@ pub fn import_browser(
         .copied()
         .chain(["keymap"])
     {
-        let Some(value) = source.app_setting(key) else {
+        let Some(mut value) = source.app_setting(key) else {
             continue;
         };
-        if !target.set_app_setting(key, &value)? {
-            return Err(rusqlite::Error::InvalidQuery.into());
-        }
         if let Some(pref) = Preference::named(key)
             && BrowserImport::DISPLAY.contains(&pref)
-            && pref.spec().accepts(&value)
         {
-            display.insert(key.to_owned(), value);
+            if !pref.spec().accepts(&value) {
+                continue;
+            }
+            if pref == Preference::Sidebar && value == "compact" {
+                value = "hidden".into();
+            }
+            display.insert(key.to_owned(), value.clone());
+        }
+        if !target.set_app_setting(key, &value)? {
+            return Err(rusqlite::Error::InvalidQuery.into());
         }
     }
     let selected = state
