@@ -328,3 +328,4 @@ jobs:
             evidence/checks/*/result.md
             evidence/checks/*/*.png
           retention-days: 7
+          if-no-files-found: error
