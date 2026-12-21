@@ -15,6 +15,65 @@ use zephium_ui::parts::found::{
 use zephium_ui::parts::Handler;
 use zephium_ui::tokens::{motion, ActiveLook};
 
+/// Adapt engine answers here. Both layout and painting use this card.
+/// A local result must never acquire the web results’ photo or attribution.
+fn fill_answer(now: &Now, card: &mut SubjectCard) {
+    if let Some(answer) = &now.answer {
+        card.name = if answer.label.is_empty() {
+            now.search.query.clone()
+        } else {
+            answer.label.clone().into()
+        };
+        card.value = Some(answer.value.clone().into());
+        card.words = SharedString::default();
+        card.facts = answer
+            .from
+            .iter()
+            .map(|(label, value)| (label.clone().into(), value.clone().into()))
+            .collect();
+        card.source = Source {
+            icon: None,
+            name: SharedString::default(),
+            end: SharedString::default(),
+        };
+        card.picture = Still::None;
+        return;
+    }
+    // Story has already chosen the entity description, picture and supporting
+    // facts. Promote only an explicitly labelled, unit-bearing observation.
+    let Some(entity) = now.subject.as_ref().and_then(|s| s.entity()) else {
+        return;
+    };
+    if !entity.kind.eq_ignore_ascii_case("weather") {
+        return;
+    }
+    let Some((fact, value, unit)) = entity.facts.iter().find_map(|f| {
+        if !f.name.eq_ignore_ascii_case("temperature") {
+            return None;
+        }
+        let zephium_search::Value::Number(n) = &f.value else {
+            return None;
+        };
+        Some((f, n, f.unit.as_deref().filter(|u| !u.is_empty())?))
+    }) else {
+        return;
+    };
+    card.value = Some(format!("{value} {unit}").into());
+    card.facts
+        .retain(|(label, _)| !label.eq_ignore_ascii_case(&fact.name));
+    card.source = Source {
+        icon: None,
+        name: fact
+            .source
+            .as_ref()
+            .and_then(|url| url.host_str())
+            .unwrap_or_default()
+            .to_owned()
+            .into(),
+        end: fact.as_of.clone().unwrap_or_default().into(),
+    };
+}
+
 /// How high a row of pictures may be, the least first.
 const ROWS: [f32; 5] = [104., 132., 168., 208., 250.];
 /// The most of one topic that is ever drawn.
@@ -159,6 +218,11 @@ impl SearchLayer {
             return Some((wall, false));
         }
         let found = now.subject.as_ref().map_or(0, |s| s.hits().len());
+        let answered =
+            now.answer.is_some() || now.subject.as_ref().is_some_and(|s| s.entity().is_some());
+        if answered && !matches!(now.state, State::Failed(_)) {
+            return None;
+        }
         let says = now.story.about.text.is_some()
             || found > 0 && self.subject().is_some_and(|s| s.engine().is_some());
         Some(match now.state {
@@ -187,6 +251,7 @@ impl SearchLayer {
         self.now.as_ref().is_some_and(|n| {
             let about = &n.story.about;
             n.answer.is_none()
+                && !n.subject.as_ref().is_some_and(|s| s.entity().is_some())
                 && about.facts.is_empty()
                 && about.text.is_none()
                 && n.subject.as_ref().is_some_and(|s| {
@@ -230,13 +295,9 @@ impl SearchLayer {
             State::Failed(_) if found.is_some_and(|s| !s.hits().is_empty()) => "not complete",
             _ => about.end.as_deref().unwrap_or_default(),
         };
-        Some(SubjectCard {
-            name: now
-                .answer
-                .as_ref()
-                .map(|a| a.value.clone())
-                .unwrap_or_else(|| about.name.clone())
-                .into(),
+        let mut card = SubjectCard {
+            name: about.name.clone().into(),
+            value: None,
             source: Source {
                 icon: about
                     .url
@@ -256,11 +317,7 @@ impl SearchLayer {
                     .into(),
                 end: end.to_owned().into(),
             },
-            words: if now.answer.is_some() {
-                now.search.query.clone()
-            } else {
-                about.text.clone().unwrap_or_default().into()
-            },
+            words: about.text.clone().unwrap_or_default().into(),
             facts: about
                 .facts
                 .iter()
@@ -278,7 +335,9 @@ impl SearchLayer {
             open,
             hold,
             scale,
-        })
+        };
+        fill_answer(now, &mut card);
+        Some(card)
     }
 
     pub(super) fn subject_seen(&self) -> Seen {
@@ -286,6 +345,9 @@ impl SearchLayer {
             return Seen::None;
         };
         let about = &now.story.about;
+        if now.answer.is_some() {
+            return Seen::None;
+        }
         // Until the subject is known, no picture is its picture.
         if about.url.is_none() && now.looking() {
             return Seen::None;

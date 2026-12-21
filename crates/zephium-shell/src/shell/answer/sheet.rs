@@ -93,6 +93,10 @@ fn fact(view: &AnswerView) -> bool {
     small && long <= 220
 }
 
+pub(super) fn room(view: f32) -> f32 {
+    (view - AIR).max(FACT)
+}
+
 /// How wide the sheet is for what it holds.
 pub(super) fn wide(view: &AnswerView) -> f32 {
     if fact(view) {
@@ -179,6 +183,23 @@ impl AnswerLayer {
         plan
     }
 
+    /// The latest turn starts below the measured earlier answers.
+    pub(in crate::shell) fn latest(&self, cx: &gpui::App) -> Option<Rect> {
+        let mut rect = self.paper()?;
+        for layer in &self.history {
+            let prev = layer.read(cx);
+            let Some((view, _)) = &prev.doc else { continue };
+            let size = prev.extent.get().unwrap_or_else(|| guess(view));
+            rect.origin.y += size.y;
+            rect.size.y = (rect.size.y - size.y).max(0.);
+            rect.size.x = rect.size.x.max(size.x);
+        }
+        if !self.history.is_empty() && rect.size.y < LEVEL {
+            rect.size.y = self.doc.as_ref().map_or(320., |(doc, _)| guess(doc).y);
+        }
+        Some(rect)
+    }
+
     /// Where the sheet stands, as a question or as an answer.
     pub(in crate::shell) fn paper(&self) -> Option<Rect> {
         self.bounds().or_else(|| {
@@ -191,7 +212,7 @@ impl AnswerLayer {
     /// How wide the sheet is now. It only grows while an answer comes in.
     fn width(&mut self, view: f32) -> f32 {
         let wants = self.doc.as_ref().map_or(READ, |(doc, _)| wide(doc));
-        let room = (view - AIR).max(FACT);
+        let room = room(view);
         let now = match self.wide {
             Some((from, to, at)) if to != wants => {
                 let here = from + (to - from) * eased(at);
@@ -231,7 +252,7 @@ impl AnswerLayer {
     ) {
         let Some(paper) = self.paper() else { return };
         let doc = self.doc.clone().map(|d| d.0);
-        self.cables_in(doc.as_deref(), paper, sight, lines);
+        self.cables_in(doc.as_deref(), paper, sight, lines, cx);
         let drawn = self.extent.get().is_some();
         if drawn && !sight.sees(paper) {
             return;
@@ -247,14 +268,49 @@ impl AnswerLayer {
         let mut width = self.width(sight.wide());
         for layer in &self.history {
             if let Some((view, _)) = &layer.read(cx).doc {
-                width = width.max(wide(view).min((sight.wide() - AIR).max(FACT)));
+                width = width.max(wide(view).min(room(sight.wide())));
             }
         }
         let mut previous = Vec::new();
+        let mut top = paper.origin.y;
         for (i, layer) in self.history.iter().enumerate() {
             if let Some((doc, _)) = layer.read(cx).doc.clone() {
+                let extent = layer.read(cx).extent.clone();
+                let measured = extent.get().filter(|size| (size.x - width).abs() < 1.);
+                let height = measured.unwrap_or_else(|| guess(&doc)).y;
+                let visible = sight.sees(Rect::new(paper.origin.x, top, width, height));
+                top += height;
+                if !visible && measured.is_some() {
+                    previous.push(div().id(("earlier-turn", i)).h(s.at(height)));
+                    continue;
+                }
                 let page = layer.update(cx, |l, cx| l.answered(&doc, width, None, sight, None, cx));
-                previous.push(div().id(("earlier-turn", i)).child(page));
+                let measure = canvas(
+                    move |bounds, window, _| {
+                        let size = Point::new(
+                            f32::from(bounds.size.width) / s.0,
+                            f32::from(bounds.size.height) / s.0,
+                        );
+                        if extent
+                            .replace(Some(size))
+                            .is_none_or(|old| (old.y - size.y).abs() > 0.5)
+                        {
+                            window.request_animation_frame();
+                        }
+                    },
+                    |_, _, _, _| (),
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full();
+                previous.push(
+                    div()
+                        .id(("earlier-turn", i))
+                        .relative()
+                        .child(page)
+                        .child(measure),
+                );
             }
         }
         let sheet = match &doc {
@@ -316,6 +372,7 @@ impl AnswerLayer {
         paper: Rect,
         sight: &Sight,
         lines: &mut Vec<(bool, Cable)>,
+        cx: &gpui::App,
     ) {
         let mut seen = HashSet::new();
         let own = self
@@ -324,8 +381,24 @@ impl AnswerLayer {
             .flat_map(|q| q.pages.iter().map(|p| p.0));
         let cards = self.plan.iter().flat_map(|plan| plan.cards.iter().copied());
         let lit = self.hover.and_then(|n| doc?.source(n)).and_then(|s| s.card);
-        let level = paper.origin.y + LEVEL;
-        for card in own.chain(cards).filter(|c| seen.insert(*c)) {
+        let mut level = paper.origin.y + LEVEL;
+        let mut levels = HashMap::new();
+        for previous in &self.history {
+            let layer = previous.read(cx);
+            if let Some((doc, _)) = &layer.doc {
+                levels.insert(doc.card, level);
+                level += layer.extent.get().unwrap_or_else(|| guess(doc)).y;
+            }
+        }
+        let earlier = self.page_turns.keys().copied();
+        for card in own.chain(cards).chain(earlier).filter(|c| seen.insert(*c)) {
+            let level = match self.page_turns.get(&card) {
+                Some(id) => match levels.get(id) {
+                    Some(y) => *y,
+                    None => continue,
+                },
+                None => level,
+            };
             let Some(page) = self.cards.get(&card) else {
                 continue;
             };
@@ -418,6 +491,29 @@ impl AnswerLayer {
             told.title = title.clone();
             told.words = text.clone();
             told.new = lead.map_or(0., |id| self.fresh(id, 0));
+        }
+        if let Some(next) = &doc.next {
+            under.push(
+                words(
+                    next.clone(),
+                    text::small(),
+                    1,
+                    sight.look.ink.secondary,
+                    sight.scale,
+                )
+                .into_any_element(),
+            );
+        }
+        if leads && let Some(block) = of(lead) {
+            let cites = block.citations();
+            if !cites.is_empty() {
+                under.push(
+                    div()
+                        .id("lead-sources")
+                        .child(self.origins(doc, &cites, sight, cx))
+                        .into_any_element(),
+                );
+            }
         }
         let picture = match of(cover).map(|b| &b.part) {
             Some(Part::Image {
@@ -696,15 +792,6 @@ impl AnswerLayer {
                 .children(keep.map(|keep| div().opacity(if over { 1. } else { 0. }).child(keep)))
                 .children(drawn.act)
         });
-        // What names its pages in its own cells says them no second time.
-        // The sheet's own foot names them where one part rests on pages.
-        let lead = first(doc).1.or(first(doc).0);
-        let cites = |b: &&Block| Some(b.id) != lead && !super::parts::cited(&b.part).is_empty();
-        let many = doc.blocks.iter().filter(cites).count() > 1;
-        let says = matches!(
-            block.part,
-            Part::Text { .. } | Part::Excerpt { .. } | Part::Image { .. } | Part::Pair(_)
-        );
         Some(
             div()
                 .id(("part", id as usize))
@@ -721,7 +808,7 @@ impl AnswerLayer {
                 }))
                 .children(head)
                 .child(drawn.body)
-                .when(says && many && !drawn.cites.is_empty(), |el| {
+                .when(!drawn.cites.is_empty(), |el| {
                     el.child(self.origins(doc, &drawn.cites, sight, cx))
                 })
                 .into_any_element(),
@@ -737,9 +824,7 @@ impl AnswerLayer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut out: Vec<Origin> = Vec::new();
-        let mut list = list.to_vec();
-        list.sort_unstable();
-        for n in list {
+        for &n in list {
             let Some(s) = doc.source(n) else { continue };
             if out.iter().all(|o| o.site != s.site) {
                 out.push(Origin {

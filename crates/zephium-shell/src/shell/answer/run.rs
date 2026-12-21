@@ -77,11 +77,15 @@ impl EventEmitter<AnswerIntent> for Shell {}
 
 // Reserve the widest sheet. Parts may grow downwards as controls change or
 // the reader unfolds the way there.
-fn clear_place(mut at: Point, mut taken: Vec<Rect>) -> Point {
+fn clear_place(at: Point, taken: Vec<Rect>) -> Point {
+    clear_width(at, taken, sheet::WIDTH)
+}
+
+fn clear_width(mut at: Point, mut taken: Vec<Rect>, width: f32) -> Point {
     taken.retain(|r| r.end().y > at.y && r.end().x > at.x);
     taken.sort_unstable_by(|a, b| a.origin.x.total_cmp(&b.origin.x));
     for r in taken {
-        if r.origin.x >= at.x + sheet::WIDTH {
+        if r.origin.x >= at.x + width {
             break;
         }
         if r.end().x > at.x {
@@ -92,6 +96,88 @@ fn clear_place(mut at: Point, mut taken: Vec<Rect>) -> Point {
 }
 
 impl Shell {
+    /// System pages stand beside their thread. Dragged cards retain their
+    /// saved position and reserve space before the first page is placed.
+    pub(in crate::shell) fn arrange_thread(
+        cards: &[Arc<crate::model::Card>],
+        run: &zephium_host::contract::CanvasRun,
+        at: Point,
+        hidden: &HashSet<CardId>,
+    ) -> (Point, HashMap<CardId, Rect>) {
+        use crate::model::{CardKind, PlacedBy};
+        const GUTTER: f32 = 96.;
+        const GAP: f32 = 32.;
+        let mut pages = HashMap::new();
+        let mut taken = Vec::new();
+        let mut width = 0_f32;
+        for card in cards.iter().filter(|c| !hidden.contains(&c.id)) {
+            let rect = card.bounds.rect();
+            if run.opened_by.contains_key(&card.id) && card.placed_by == PlacedBy::System {
+                width = width.max(rect.size.x);
+                pages.insert(card.id, rect);
+            } else if !matches!(card.kind, CardKind::Search(_)) {
+                taken.push(rect);
+            }
+        }
+        let at = clear_width(
+            at,
+            taken,
+            sheet::WIDTH + if pages.is_empty() { 0. } else { GUTTER + width },
+        );
+        let mut y = at.y;
+        for id in &run.pages {
+            if let Some(rect) = pages.get_mut(id) {
+                rect.origin = Point::new(at.x + sheet::WIDTH + GUTTER, y);
+                y = rect.end().y + GAP;
+            }
+        }
+        (at, pages)
+    }
+
+    pub(in crate::shell) fn canvas_rect(&self, card: &crate::model::Card, cx: &gpui::App) -> Rect {
+        self.search
+            .read(cx)
+            .spine
+            .positions
+            .get(&card.id)
+            .copied()
+            .unwrap_or_else(|| card.bounds.rect())
+    }
+
+    /// Keep hit testing, source wires and the sheet on the same positions
+    /// after a drag, including a move that did not change the run itself.
+    pub(in crate::shell) fn move_answer(
+        &self,
+        changed: &[(u128, Rect)],
+        removed: &[u128],
+        cx: &mut Context<Self>,
+    ) {
+        let Some(at) = self
+            .search
+            .read(cx)
+            .spine
+            .paper
+            .filter(|_| self.shows_answer(cx))
+        else {
+            return;
+        };
+        self.answer_layer.update(cx, |layer, cx| {
+            if let Some(q) = &mut layer.question {
+                q.at = at;
+            }
+            if let Some((_, point)) = &mut layer.doc {
+                *point = at;
+            }
+            for &id in removed {
+                layer.cards.remove(&CardId::from(id));
+            }
+            for &(id, rect) in changed {
+                layer.cards.insert(CardId::from(id), rect);
+            }
+            cx.notify();
+        });
+    }
+
     pub(in crate::shell) fn answer_room(&self, cx: &gpui::App) -> Option<Rect> {
         let mut r = self.answer_bounds(cx)?;
         r.size.x = r.size.x.max(sheet::WIDTH);
@@ -139,7 +225,8 @@ impl Shell {
 
     pub(in crate::shell) fn shows_answer(&self, cx: &gpui::App) -> bool {
         let layer = self.search.read(cx);
-        layer.asked().is_none()
+        !layer.spine.folded
+            && layer.asked().is_none()
             && layer.spine.active.is_none_or(|id| {
                 self.store.state.canvas.row(id).is_some_and(|card| {
                     matches!(card.kind, crate::model::CardKind::AgentSession(_))
@@ -211,20 +298,20 @@ impl Shell {
     /// Shows the answer of this workspace, or none. It keeps the place it
     /// was first given: its own card's, or beside every card.
     pub fn show_answer(&mut self, view: Option<AnswerView>, cx: &mut Context<Self>) {
+        let spine = &self.search.read(cx).spine;
         let rects: HashMap<CardId, Rect> = self
             .cards()
             .iter()
-            .map(|c| (c.id, c.bounds.rect()))
+            .filter(|c| !spine.hidden.contains(&c.id))
+            .map(|c| (c.id, self.canvas_rect(c, cx)))
             .collect();
         let held = self.answer_layer.read(cx).place();
         self.island.result = view.as_ref().map(AnswerView::name);
         let doc = view.map(|v| {
             let question = self.answer_layer.read(cx).question.as_ref();
-            let at = held
-                .filter(|(id, _)| *id == v.card)
-                .map(|(_, at)| at)
-                // The answer is said where the question stands.
-                .or_else(|| question.map(|q| q.at))
+            let at = question
+                .map(|q| q.at)
+                .or_else(|| held.filter(|(id, _)| *id == v.card).map(|(_, at)| at))
                 .or_else(|| rects.get(&v.card).map(|r| r.origin))
                 .or_else(|| {
                     let b = self.run_cards().get(&v.card)?.bounds;
@@ -266,11 +353,15 @@ impl Shell {
         const ABOVE: f32 = 0.4;
         // A longer one still grows, so it begins near the top at once.
         const MOST: f32 = 72.;
-        let Some(answer) = self.answer_bounds(cx) else {
+        if !self.shows_answer(cx) {
+            return;
+        }
+        let Some(mut answer) = self.answer_layer.read(cx).latest(cx) else {
             return;
         };
         self.followed = None;
         let area = self.area();
+        answer.size.x = answer.size.x.min(sheet::room(area.view.size.x));
         let zoom = (area.free.size.x / answer.size.x).min(1.);
         let room = area.free.size.scaled(1. / zoom);
         let free = Point::new(
@@ -288,7 +379,12 @@ impl Shell {
 
     /// Whether what the answer comes to can be read where the person is.
     pub(in crate::shell) fn answer_in_sight(&self, cx: &gpui::App) -> bool {
-        let Some(answer) = self.answer_bounds(cx) else {
+        let Some(answer) = self
+            .answer_layer
+            .read(cx)
+            .latest(cx)
+            .filter(|_| self.shows_answer(cx) && self.answer_layer.read(cx).doc.is_some())
+        else {
             return false;
         };
         let now = self.canvas.read(cx).camera();
@@ -334,6 +430,7 @@ impl Shell {
             r.say.update(cx, |s, cx| s.set_value("", window, cx));
         }
         if let (RunIntent::Dismiss(_), true) = (&i, self.running.is_some()) {
+            self.connected.agent.preview = None;
             self.running = None;
         }
         cx.emit(i);
@@ -344,6 +441,53 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn opened_pages_clear_the_sheet_each_other_and_a_hand_placed_page() {
+        use crate::model::{Bounds, Card, CardKind, Origin, PlacedBy};
+        let session = CardId::generate();
+        let page = |x, placed_by| {
+            Arc::new(Card {
+                id: CardId::generate(),
+                kind: CardKind::Page(1.into()),
+                title: String::new(),
+                origin: Origin::Agent(session),
+                group: 1.into(),
+                placed_by,
+                bounds: Bounds {
+                    x,
+                    y: 0,
+                    width: 480,
+                    height: 394,
+                },
+                open: false,
+                changed: 0,
+            })
+        };
+        let cards = [
+            page(0, PlacedBy::System),
+            page(0, PlacedBy::System),
+            page(1100, PlacedBy::Person),
+        ];
+        let run = zephium_host::contract::CanvasRun {
+            root: session,
+            requests: vec![session],
+            started_ms: 0,
+            pages: cards.iter().map(|c| c.id).collect(),
+            opened_by: cards.iter().map(|c| (c.id, session)).collect(),
+        };
+        let (at, pages) = Shell::arrange_thread(&cards, &run, Point::default(), &HashSet::new());
+        assert!(!pages.contains_key(&cards[2].id));
+        let occupied = [
+            Rect::new(at.x, at.y, sheet::WIDTH, 1800.),
+            pages[&cards[0].id],
+            pages[&cards[1].id],
+            cards[2].bounds.rect(),
+        ];
+        for (i, rect) in occupied.iter().enumerate() {
+            assert!(occupied[..i].iter().all(|other| !other.overlaps(*rect)));
+        }
+    }
+
     #[test]
     fn an_answer_clears_the_map_and_cards_beyond_it() {
         let start = Point::new(200., 100.);

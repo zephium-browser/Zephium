@@ -4,7 +4,7 @@ use super::{
     draw::{placed, Sight},
     *,
 };
-use crate::model::{CanvasBounds as _, CardKind};
+use crate::model::{CanvasBounds as _, CardKind, ResourceId};
 use crate::shell::{canvas_id, Board, Shell};
 use gpui::{
     div, AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,
@@ -25,11 +25,16 @@ pub(in crate::shell) struct Spine {
     pub(in crate::shell) board: Weak<RefCell<Board>>,
     pub(in crate::shell) rows: Vec<Chapter>,
     pub(in crate::shell) active: Option<CardId>,
+    pub(in crate::shell) positions: HashMap<CardId, Rect>,
+    pub(in crate::shell) paper: Option<Point>,
+    pub(in crate::shell) folded: bool,
+    pub(in crate::shell) runs: Option<Arc<zephium_host::contract::RunsView>>,
     pub(super) cursor: Option<CardId>,
     pub(in crate::shell) hidden: HashSet<CardId>,
 }
 pub(in crate::shell) struct Chapter {
     pub(in crate::shell) run: CanvasRun,
+    agent: Option<ResourceId>,
     sign: zephium_ui::sign::Sign,
     name: SharedString,
     detail: SharedString,
@@ -41,6 +46,9 @@ impl Spine {
         self.rows.iter().position(|row| {
             row.run.root == id || row.run.requests.contains(&id) || row.run.pages.contains(&id)
         })
+    }
+    pub(in crate::shell) fn run(&self, id: CardId) -> Option<&CanvasRun> {
+        Some(&self.rows[self.index(id)?].run)
     }
     pub(in crate::shell) fn origin(&self, id: CardId) -> Option<Point> {
         Some(Self::desk(self.index(id)?))
@@ -63,6 +71,7 @@ impl Chapter {
     fn target(&self, active: Option<CardId>) -> CardId {
         let run = &self.run;
         active
+            .filter(|_| self.agent.is_none())
             .and_then(|id| run.requests.iter().position(|r| *r == id))
             .map(|n| run.requests[(n + 1) % run.requests.len()])
             .or_else(|| run.requests.last().copied())
@@ -134,10 +143,17 @@ impl SearchLayer {
                 .rev()
                 .filter_map(|id| board.media.picture(*id));
             let picture = cover.or_else(|| photos.next()).map_or(Still::None, image);
+            let live = row
+                .agent
+                .and_then(|id| self.spine.runs.as_ref()?.entries.get(&id))
+                .filter(|r| r.live);
             let face = Past {
                 sign: row.sign,
                 name: row.name.clone(),
-                detail: row.detail.clone(),
+                detail: live.map_or_else(
+                    || row.detail.clone(),
+                    |r| crate::shell::connect::agent::doing(r),
+                ),
                 picture,
                 pages: photos.take(2).map(image).collect(),
                 gap: row.gap.clone(),
@@ -192,7 +208,7 @@ impl Shell {
             .collect();
         let mut previous = None;
         let rows = canvas
-            .timeline()
+            .timeline(&self.store.state.runs)
             .into_iter()
             .filter_map(|run| {
                 let card = cards.get(run.requests.last().unwrap_or(&run.root))?;
@@ -208,14 +224,17 @@ impl Shell {
                         }
                     });
                 let agent = match card.kind {
-                    CardKind::AgentSession(id) => self.store.state.runs.entries.get(&id),
+                    CardKind::AgentSession(id) => Some(id),
                     _ => None,
                 };
                 let subject = canvas.searches.get(&card.id);
-                let name = agent
-                    .map(|a| a.words.as_str())
-                    .or_else(|| subject.map(|s| s.request().query.as_str()))
-                    .unwrap_or(&card.title);
+                let name = if agent.is_some() {
+                    &cards.get(&run.root)?.title
+                } else {
+                    subject
+                        .map(|s| s.request().query.as_str())
+                        .unwrap_or(&card.title)
+                };
                 let name = if name.trim().is_empty() {
                     self.board
                         .borrow()
@@ -237,13 +256,20 @@ impl Shell {
                         item.text.as_deref().unwrap_or(&item.title)
                     })
                     .or_else(|| {
-                        agent.map(|a| {
-                            if a.streaming.is_empty() {
-                                a.status.as_str()
-                            } else {
-                                a.streaming.as_ref()
-                            }
-                        })
+                        self.store
+                            .state
+                            .attention
+                            .outcomes
+                            .get(&agent?)
+                            .map(|o| o.line.as_str())
+                    })
+                    .or_else(|| {
+                        self.store
+                            .state
+                            .runs
+                            .entries
+                            .get(&agent?)
+                            .map(|a| a.status.as_str())
                     })
                     .or_else(|| {
                         run.pages
@@ -257,6 +283,7 @@ impl Shell {
                     .collect::<String>()
                     .into();
                 Some(Chapter {
+                    agent,
                     sign: match card.kind {
                         CardKind::AgentSession(_) => zephium_ui::sign::Sign::Agent,
                         CardKind::Page(_) => zephium_ui::sign::Sign::Page,
@@ -270,6 +297,7 @@ impl Shell {
             })
             .collect();
         self.search.update(cx, |layer, cx| {
+            layer.spine.runs = Some(self.store.state.runs.clone());
             layer.spine.rows = rows;
             layer.spine.cursor = layer
                 .spine
@@ -290,14 +318,45 @@ impl Shell {
             .flat_map(|(_, row)| row.run.pages.iter().copied())
             .filter(|id| self.place.card() != Some(*id))
             .collect();
-        if spine.hidden == hidden && spine.active == active {
+        let (paper, positions) = index
+            .and_then(|i| {
+                let row = &spine.rows[i];
+                row.agent?;
+                Some(Shell::arrange_thread(
+                    self.cards(),
+                    &row.run,
+                    Spine::desk(i),
+                    &hidden,
+                ))
+            })
+            .unzip();
+        let positions = positions.unwrap_or_default();
+        if spine.hidden == hidden
+            && spine.active == active
+            && spine.positions == positions
+            && spine.paper == paper
+        {
             return;
         }
-        let restored: Vec<_> = spine
+        let mut restored: Vec<_> = spine
             .hidden
             .difference(&hidden)
+            .filter(|id| !positions.contains_key(id))
             .filter_map(|id| Some((canvas_id(*id), self.card(*id)?.bounds.rect())))
             .collect();
+        restored.extend(
+            spine
+                .positions
+                .keys()
+                .filter(|id| !hidden.contains(id) && !positions.contains_key(id))
+                .filter_map(|id| Some((canvas_id(*id), self.card(*id)?.bounds.rect()))),
+        );
+        restored.extend(
+            positions
+                .iter()
+                .filter(|(id, rect)| spine.positions.get(id) != Some(rect))
+                .map(|(id, rect)| (canvas_id(*id), *rect)),
+        );
         let previous = self
             .board
             .borrow_mut()
@@ -315,12 +374,38 @@ impl Shell {
             .collect();
         self.search.update(cx, |layer, cx| {
             layer.spine.active = active;
+            if active.is_some() {
+                layer.spine.folded = false;
+            }
+            layer.spine.positions = positions;
+            layer.spine.paper = paper;
             layer.spine.hidden = hidden;
             cx.notify();
         });
         if !restored.is_empty() || !removed.is_empty() {
             self.update_shapes(&restored, &removed, cx);
+        } else if paper.is_some() {
+            self.move_answer(&[], &[], cx);
         }
+    }
+
+    pub(in crate::shell) fn fold_agent(&mut self, cx: &mut Context<Self>) -> bool {
+        let spine = &self.search.read(cx).spine;
+        let Some(id) = spine
+            .active
+            .filter(|_| spine.paper.is_some() && self.shows_answer(cx))
+        else {
+            return false;
+        };
+        let Some(origin) = spine.origin(id) else {
+            return false;
+        };
+        self.connected.agent.preview = None;
+        self.canvas.update(cx, |c, _| c.touch());
+        self.search.update(cx, |l, _| l.spine.folded = true);
+        self.focus_run(None, cx);
+        self.look_at(Rect::new(origin.x, -REACH, WIDTH, HIGH), cx);
+        true
     }
 
     pub(in crate::shell) fn visit_run(
@@ -332,16 +417,18 @@ impl Shell {
         let Some(card) = self.store.state.canvas.row(id) else {
             return;
         };
+        self.connected.agent.preview = None;
         match card.kind {
             CardKind::Search(_) => self.go_to(id, cx),
             CardKind::AgentSession(run) => {
                 if self.connected.agent.start.is_some() || self.connected.workflow.busy() {
                     return;
                 }
-                self.fold_map(cx);
-                self.focus_run(Some(id), cx);
+                if self.search.read(cx).spine.active == Some(id) && self.fold_agent(cx) {
+                    self.focus_canvas(w, cx);
+                    return;
+                }
                 self.view_agent(run, w, cx);
-                self.face_answer(cx);
             }
             CardKind::Page(_) => {
                 self.fold_map(cx);

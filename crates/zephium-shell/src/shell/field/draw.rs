@@ -212,6 +212,29 @@ impl Shell {
                     .bg(cx.look().tone.raised)
                     .child(card),
             )
+        } else if open == 0.
+            && !opens
+            && let Some(reply) = self.reply_card(cx)
+        {
+            let at = covers.bottom() + space::s12();
+            let high = self.reply_height();
+            let width = size::field_closed().min(well.size.width - space::s16() * 2.);
+            let left = (covers.center().x - width / 2.)
+                .min(well.right() - width - space::s16())
+                .max(well.left() + space::s16());
+            covers = covers.union(&Bounds::new(
+                gpui::point(left, at),
+                gpui::size(width, high - space::s12()),
+            ));
+            Some(
+                div()
+                    .absolute()
+                    .left(left)
+                    .top(at)
+                    .w(width)
+                    .h(high - space::s12())
+                    .child(reply),
+            )
         } else {
             None
         };
@@ -349,7 +372,10 @@ impl Shell {
             if self.agent_first() && !self.field.attached.is_empty() {
                 let n = self.field.attached.len();
                 let summary = if n == 1 {
-                    self.card(self.field.attached[0].card)
+                    self.store
+                        .state
+                        .canvas
+                        .row(self.field.attached[0].card)
                         .map(|c| c.title.as_str())
                         .filter(|title| !title.is_empty())
                         .unwrap_or("1 item")

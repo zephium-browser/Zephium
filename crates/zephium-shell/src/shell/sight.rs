@@ -26,6 +26,7 @@ impl Shell {
         );
         // Clear of the field hanging from the top edge and of the island.
         let (air, top) = (side(space::s32()), side(size::field_bar() + space::s24()));
+        let top = top + side(self.reply_height());
         let foot = air.max(side(self.island.settled() + space::s16() * 2.));
         let free = Rect::new(
             x + air,
@@ -91,7 +92,7 @@ impl Shell {
         // placement remove the guard before handing over the keyboard.
         self.change_page(Some(id), window, cx);
         self.pages.borrow_mut().focus_when_placed(id, window, cx);
-        if let Some(at) = self.card(id).map(|c| c.bounds.rect()) {
+        if let Some(at) = self.card(id).map(|c| self.canvas_rect(c, cx)) {
             self.canvas.update(cx, |c, _| {
                 c.touch();
                 c.selection.select(canvas_id(id), false);
@@ -135,7 +136,7 @@ impl Shell {
         match card {
             Some(id) => {
                 self.pages.borrow_mut().focus(id, window, cx);
-                let at = self.card(id).map(|card| card.bounds.rect());
+                let at = self.card(id).map(|card| self.canvas_rect(card, cx));
                 let zoom = self.canvas.read(cx).camera().zoom();
                 let page = self.board.borrow().doc_width;
                 if let Some(at) = at.filter(|at| at.size.x * zoom < READABLE * page) {
@@ -162,8 +163,10 @@ impl Shell {
         self.followed = Some((newest, least));
         let area = self.area();
         let air = |rect: Rect| rect.expand(Point::new(AIR, AIR));
-        let mut made = self.cards().iter().filter(|card| self.is_run_card(card));
-        let whole = made.by_ref().map(|card| card.bounds.rect());
+        let mut made = self.cards().iter().filter(|card| {
+            self.is_run_card(card) && !self.search.read(cx).spine.hidden.contains(&card.id)
+        });
+        let whole = made.by_ref().map(|card| self.canvas_rect(card, cx));
         let whole = air(whole.fold(newest, join));
         let least = least.min(CALM);
         let now = self.canvas.read(cx).camera();
@@ -352,7 +355,7 @@ impl Shell {
                     !self.search.read(cx).spine.hidden.contains(&c.id)
                         && self.store.subject(c.id).is_none()
                 })
-                .fold(rect, |all, c| join(all, c.bounds.rect()));
+                .fold(rect, |all, c| join(all, self.canvas_rect(c, cx)));
             let to = camera::fit(all.expand(Point::new(32., 32.)), self.area(), 0.05, 1.);
             self.canvas.update(cx, |canvas, cx| canvas.glide(to, cx));
         } else {
@@ -376,6 +379,10 @@ impl Shell {
     /// Goes to one card: framed at a size you can read, centred in the free area.
     pub(super) fn go_to(&mut self, id: CardId, cx: &mut Context<Self>) {
         self.canvas.update(cx, |canvas, _| canvas.touch());
+        if self.search.read(cx).spine.hidden.contains(&id) {
+            self.fold_map(cx);
+            self.focus_run(Some(id), cx);
+        }
         // An older run may only have its title and links loaded.
         if self
             .card(id)
@@ -412,7 +419,7 @@ impl Shell {
             }
             return;
         }
-        let Some(card) = self.card(id).map(|c| c.bounds.rect()) else {
+        let Some(card) = self.card(id).map(|c| self.canvas_rect(c, cx)) else {
             return;
         };
         let to = camera::fit(card.expand(Point::new(24., 24.)), self.area(), 0.3, 1.);
@@ -454,11 +461,9 @@ impl Shell {
     pub(super) fn in_sight_at_home(&self, id: CardId, cx: &Context<Self>) -> bool {
         self.card(id).is_some_and(|card| {
             matches!(card.kind, crate::model::CardKind::Page(_))
-                && self
-                    .canvas
-                    .read(cx)
-                    .home()
-                    .is_some_and(|home| camera::shows(home, card.bounds.rect(), self.area()))
+                && self.canvas.read(cx).home().is_some_and(|home| {
+                    camera::shows(home, self.canvas_rect(card, cx), self.area())
+                })
         })
     }
 

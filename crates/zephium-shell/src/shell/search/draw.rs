@@ -555,7 +555,10 @@ impl SearchLayer {
                     else {
                         continue;
                     };
-                    let name = card.name.to_string();
+                    let name = match &card.value {
+                        Some(value) => format!("{} · {value}", card.name),
+                        None => card.name.to_string(),
+                    };
                     (card.into_any_element(), name)
                 }
                 Spot::Part(i) => {

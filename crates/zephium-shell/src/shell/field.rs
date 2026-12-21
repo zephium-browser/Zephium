@@ -4,6 +4,7 @@ mod draw;
 mod find;
 mod local;
 mod quick;
+mod reply;
 mod today;
 
 use std::collections::VecDeque;
@@ -448,6 +449,7 @@ impl Shell {
     /// Cmd/Ctrl+T: the field, for a new card. Words typed for a new card and
     /// not sent are still there.
     pub(super) fn new_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.connected.agent.preview = None;
         if let Some(id) = self.front_card() {
             self.pages.borrow_mut().blur(id, &self.focus, window, cx);
         }

@@ -670,9 +670,20 @@ impl Shell {
         };
         subs.push(cx.subscribe(
             &answer_layer,
+            |this: &mut Self, _, e: &answer::TurnPositioned, cx| {
+                if this.connected.agent.answer == Some(e.0)
+                    && this.place == Place::Canvas
+                    && !this.canvas.read(cx).touched()
+                {
+                    this.face_answer(cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &answer_layer,
             |this: &mut Self, _, e: &answer::AnswerIntent, cx| {
                 if let answer::AnswerIntent::OpenSource(card) = e
-                    && let Some(rect) = this.card(*card).map(|c| c.bounds.rect())
+                    && let Some(rect) = this.card(*card).map(|c| this.canvas_rect(c, cx))
                 {
                     let to = camera::reveal(this.canvas.read(cx).camera(), rect, this.area());
                     this.canvas.update(cx, |c, cx| c.glide(to, cx));
@@ -874,6 +885,7 @@ impl Shell {
     }
 
     fn begin_map(&mut self, s: search::Search, card: Option<CardId>, cx: &mut Context<Self>) {
+        self.connected.agent.preview = None;
         self.board.borrow_mut().in_use = None;
         if card.is_some() {
             self.focus_run(card, cx);
@@ -1119,19 +1131,22 @@ impl Shell {
     }
 
     fn update_shapes(&self, changed: &[(u128, Rect)], removed: &[u128], cx: &mut Context<Self>) {
-        let hidden = &self.search.read(cx).spine.hidden;
-        let mut visible = Vec::new();
-        let changed = if hidden.is_empty() {
+        let spine = &self.search.read(cx).spine;
+        let visible;
+        let changed = if spine.hidden.is_empty() && spine.positions.is_empty() {
             changed
         } else {
-            visible.extend(
-                changed
-                    .iter()
-                    .copied()
-                    .filter(|(id, _)| !hidden.contains(&CardId::from(*id))),
-            );
+            visible = changed
+                .iter()
+                .filter_map(|&(id, rect)| {
+                    let key = CardId::from(id);
+                    (!spine.hidden.contains(&key))
+                        .then(|| (id, spine.positions.get(&key).copied().unwrap_or(rect)))
+                })
+                .collect::<Vec<_>>();
             &visible
         };
+        self.move_answer(changed, removed, cx);
         let (shapes, connections) = (self.shapes(cx), self.connections());
         self.canvas.update(cx, |canvas, cx| {
             canvas.update_scene(changed, removed, shapes, connections, cx)
@@ -1962,6 +1977,9 @@ impl Shell {
             cx.notify();
             return;
         }
+        if !self.field.open && self.dismiss_reply(cx) {
+            return;
+        }
         if self.dismiss_question(cx) {
             return;
         }
@@ -1994,6 +2012,9 @@ impl Shell {
         if self.place != Place::Canvas {
             self.go_back(window, cx);
         } else if !self.search.update(cx, |l, cx| l.step_back(window, cx)) {
+            if self.canvas_selection(cx).is_empty() && self.fold_agent(cx) {
+                return;
+            }
             self.canvas.update(cx, |c, cx| {
                 c.selection = Default::default();
                 cx.notify();

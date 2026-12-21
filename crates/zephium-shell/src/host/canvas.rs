@@ -139,11 +139,14 @@ impl Shell {
         drop(board);
         self.refresh_runs(cx);
         let active = self.search.read(cx).spine.active;
-        if active.is_some() && !switched {
+        if (active.is_some() || self.search.read(cx).spine.folded) && !switched {
             self.focus_run(active, cx);
         } else if switched {
             self.search.update(cx, |l, _| {
                 l.spine.active = None;
+                l.spine.folded = false;
+                l.spine.positions.clear();
+                l.spine.paper = None;
                 l.spine.hidden.clear()
             });
         }
