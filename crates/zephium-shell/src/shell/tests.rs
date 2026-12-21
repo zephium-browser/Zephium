@@ -1529,16 +1529,20 @@ fn answer_zoom_does_not_trigger_a_second_draw() -> anyhow::Result<()> {
         };
         b.update(|s, w, cx| {
             s.set_travel(Duration::ZERO, cx);
-            s.answer_layer
-                .update(cx, |l, cx| l.set_answer(Some((doc, Point::default())), cx));
+            s.show_answer(Some(doc), cx);
             s.canvas.update(cx, |c, cx| {
                 c.set_camera(Camera::new(Point::default(), 1.), cx)
             });
             s.focus_canvas(w, cx);
         })?;
         for _ in 0..10 {
+            b.cx.advance_clock(zephium_ui::motion::FADE);
             draw(b)?;
         }
+        b.update(|s, _, cx| {
+            assert!(s.answer_bounds(cx).is_some());
+            assert!(s.has_tools(cx));
+        })?;
         let before_shell = bench::SHELL.get();
         let before_counts = (bench::SIDE.get(), bench::FIELD.get());
         let steps = 8u32;

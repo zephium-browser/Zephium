@@ -64,11 +64,10 @@ impl AnswerLayer {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .text_color(look.ink.primary)
                 .child(
-                    Input::new(state)
+                    gpui::Styled::h(Input::new(state), s.of(step.line))
                         .appearance(false)
                         .px_0()
                         .py_0()
-                        .h(s.of(step.line))
                         .text_size(s.step(step).size)
                         .aria_label(FURTHER_LABEL),
                 )

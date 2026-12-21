@@ -742,7 +742,9 @@ fn test_answer(card: u128) -> AnswerView {
 }
 
 #[cfg(test)]
-fn open_answer() -> anyhow::Result<(
+fn open_answer(
+    zoom: f32,
+) -> anyhow::Result<(
     gpui::HeadlessAppContext,
     gpui::AnyWindowHandle,
     Entity<AnswerLayer>,
@@ -757,7 +759,12 @@ fn open_answer() -> anyhow::Result<(
         gpui_component::init(cx);
         zephium_ui::theme::install(zephium_ui::Appearance::Light, cx);
     });
-    let frame = app.new(|_| (Camera::default(), Rect::new(0., 0., 1280., 820.)));
+    let frame = app.new(|_| {
+        (
+            Camera::new(Point::default(), zoom),
+            Rect::new(0., 0., 1280., 820.),
+        )
+    });
     let layer = app.new(|cx| {
         let mut layer = AnswerLayer::with_frame(frame);
         layer.set_answer(Some((test_answer(1), Point::default())), cx);
@@ -779,19 +786,22 @@ fn open_answer() -> anyhow::Result<(
 fn ask_further_opens_from_the_tab_order() -> anyhow::Result<()> {
     use gpui::{Focusable as _, KeyUpEvent, Keystroke, PlatformInput};
 
-    let (mut app, window, layer) = open_answer()?;
+    let (mut app, window, layer) = open_answer(0.8)?;
     for key in ["enter", "space"] {
         let keystroke = Keystroke::parse(key)?;
-        app.update_window(window, |_, w, cx| {
+        let resting = app.update_window(window, |_, w, cx| {
             w.blur(cx);
             w.draw(cx).clear(cx);
+            let resting = layer.read(cx).extent.get().unwrap();
             w.focus_next(cx);
             w.draw(cx).clear(cx);
             w.dispatch_keystroke(keystroke.clone(), cx);
             w.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+            resting
         })?;
         app.update_window(window, |_, w, cx| {
             w.draw(cx).clear(cx);
+            assert_eq!(layer.read(cx).extent.get().unwrap(), resting);
             let input = layer
                 .read(cx)
                 .further
@@ -815,7 +825,7 @@ fn ask_further_keeps_a_draft_only_for_its_answer_and_sends_once() -> anyhow::Res
     use zephium_ui::parts::answer::PAD;
     use zephium_ui::tokens::{size, space};
 
-    let (mut app, window, layer) = open_answer()?;
+    let (mut app, window, layer) = open_answer(1.)?;
     let sent = app.new(|cx| {
         cx.subscribe(&layer, |sent: &mut Vec<_>, _, intent, _| {
             if let AnswerIntent::Further(card, words) = intent {
