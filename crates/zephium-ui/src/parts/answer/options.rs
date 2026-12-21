@@ -39,7 +39,7 @@ pub struct Options {
 }
 
 impl Options {
-    pub const ROW: f32 = 48.;
+    pub const ROW: f32 = 60.;
     /// The room the line between the two kinds takes.
     pub const CUT: f32 = 36.;
     const VALUE: f32 = 96.;
@@ -50,7 +50,6 @@ impl RenderOnce for Options {
         let look = cx.look();
         let s = self.scale;
         let trace = self.trace;
-        let pictured = self.options.iter().any(|o| !o.picture.is_none());
         let none = !self.options.iter().any(|o| o.fits);
         let head = div()
             .flex()
@@ -58,7 +57,7 @@ impl RenderOnce for Options {
             .pb(s.of(space::s4()))
             .child(div().flex_1())
             .children(self.heads.into_iter().map(|head| {
-                words(head, text::small(), 1, look.ink.tertiary, s)
+                words(head, text::body(), 1, look.ink.secondary, s)
                     .flex_none()
                     .w(s.at(Self::VALUE))
             }));
@@ -95,12 +94,27 @@ impl RenderOnce for Options {
                 })
                 .when(lit && !o.best, |el| el.bg(look.fill.quiet))
                 .when(!o.fits, |el| el.opacity(opacity::disabled().max(0.5)))
-                .when(pictured, |el| {
-                    el.child(div().flex_none().size(s.at(32.)).child(Pane {
-                        still: o.picture,
-                        corner: radius::badge(),
-                        scale: s,
-                    }))
+                .child({
+                    let place = div().flex_none().size(s.at(40.));
+                    if matches!(o.picture, Still::Ready { .. }) {
+                        place.child(Pane {
+                            still: o.picture,
+                            corner: radius::badge(),
+                            scale: s,
+                        })
+                    } else {
+                        let initial = o.name.chars().find(|c| c.is_alphanumeric()).map_or_else(
+                            || (i + 1).to_string(),
+                            |c| c.to_ascii_uppercase().to_string(),
+                        );
+                        place
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(s.of(radius::badge()))
+                            .bg(look.fill.quiet_on)
+                            .child(words(initial, text::title(), 1, look.ink.primary, s))
+                    }
                 })
                 .child(
                     div()
@@ -111,7 +125,7 @@ impl RenderOnce for Options {
                                 .flex()
                                 .items_center()
                                 .gap(s.of(space::s8()))
-                                .child(words(o.name, text::label(), 1, look.ink.primary, s))
+                                .child(words(o.name, text::title(), 1, look.ink.primary, s))
                                 .when(o.best, |el| {
                                     el.child(
                                         div()
@@ -133,11 +147,11 @@ impl RenderOnce for Options {
                                 }),
                         )
                         .when(!o.about.is_empty(), |el| {
-                            el.child(words(o.about, text::small(), 1, look.ink.tertiary, s))
+                            el.child(words(o.about, text::body(), 1, look.ink.secondary, s))
                         }),
                 )
                 .children(o.values.into_iter().map(|v| {
-                    words(v, text::label(), 2, look.ink.primary, s)
+                    words(v, text::title(), 2, look.ink.primary, s)
                         .figures()
                         .flex_none()
                         .w(s.at(Self::VALUE))
@@ -178,7 +192,7 @@ impl RenderOnce for Options {
                                 "Outside what you set",
                                 text::small(),
                                 1,
-                                look.ink.tertiary,
+                                look.ink.secondary,
                                 s,
                             ))
                             .child(div().flex_1().h(line::edge()).bg(rule(&look)))

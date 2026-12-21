@@ -658,7 +658,7 @@ impl Render for Workspace {
             well,
             open,
             tall: px(self.tall.value()),
-            beside: px(0.),
+            beside: (px(0.), px(0.)),
             over: None,
         };
         // A real window has its own corners.

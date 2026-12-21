@@ -2038,6 +2038,21 @@ fn planner_upgrades_65_and_rolls_back_whole_selections() {
     assert!(list(&store, TaskList::Board).contains(&id));
     change(
         &mut store,
+        PlannerEdit::Change(vec![id], TaskChange::MoveTo(TaskState::Cancelled)),
+    )
+    .unwrap();
+    drop(store);
+    let mut store = ProductStore::open(dir.path(), s.profile, None).unwrap();
+    assert!(list(&store, TaskList::Board).contains(&id));
+    assert!(!list(&store, TaskList::Trash).contains(&id));
+    assert!(
+        planner::detail(&store.db, s.space, id)
+            .unwrap()
+            .plan
+            .declined
+    );
+    change(
+        &mut store,
         PlannerEdit::Change(vec![id], TaskChange::MoveTo(TaskState::Running)),
     )
     .unwrap();

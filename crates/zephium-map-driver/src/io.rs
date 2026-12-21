@@ -44,6 +44,12 @@ pub struct FetchRequest {
 pub trait Fetcher: Send + Sync {
     fn learn_robots(&self, _url: &Url, _rules: &zephium_map::robots::Robots) {}
     fn fetch(&self, request: FetchRequest) -> Reading<Result<FetchResult, Failure>>;
+
+    /// A site reader alone does not grant permission to send search terms.
+    #[cfg(feature = "legacy-map")]
+    fn fetch_results(&self, _request: FetchRequest) -> Reading<Result<FetchResult, Failure>> {
+        Box::pin(async { Err(Failure::Unavailable) })
+    }
 }
 
 /// One raster image, read anonymously under its own type and size rules.

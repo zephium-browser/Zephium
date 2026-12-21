@@ -24,6 +24,8 @@ const WORDS: usize = 2;
 #[derive(IntoElement)]
 pub struct SubjectCard {
     pub name: SharedString,
+    /// When present, the name labels this reading. Source and date follow it.
+    pub value: Option<SharedString>,
     pub source: Source,
     pub words: SharedString,
     pub facts: Vec<(SharedString, SharedString)>,
@@ -37,6 +39,14 @@ pub struct SubjectCard {
 }
 
 impl SubjectCard {
+    fn heading(&self) -> crate::tokens::Step {
+        if self.value.is_some() {
+            text::small()
+        } else {
+            text::heading()
+        }
+    }
+
     fn inside(width: f32) -> f32 {
         width - PAD * 2.
     }
@@ -49,9 +59,16 @@ impl SubjectCard {
             tall += f32::from(frame()) + PICTURE;
         }
         tall += high(
-            text::heading(),
-            lines(&self.name, text::heading(), inside, 2, cx),
+            self.heading(),
+            lines(&self.name, self.heading(), inside, 2, cx),
         );
+        if let Some(value) = &self.value {
+            tall += 4.
+                + high(
+                    text::display(),
+                    lines(value, text::display(), inside, 2, cx),
+                );
+        }
         if !self.source.is_empty() {
             tall += 4. + high(text::small(), 1);
         }
@@ -122,6 +139,12 @@ impl RenderOnce for SubjectCard {
                         .flex_1(),
                 )
         };
+        let heading = self.heading();
+        let label = if self.value.is_some() {
+            look.ink.secondary
+        } else {
+            look.ink.primary
+        };
         let (words, ink) = match self.state {
             Some(state) => (state, look.ink.tertiary),
             None => (self.words, look.ink.secondary),
@@ -131,7 +154,14 @@ impl RenderOnce for SubjectCard {
             .flex_col()
             .px(s.at(PAD))
             .pt(s.at(PAD))
-            .child(say(self.name, text::heading(), 2, look.ink.primary, s))
+            .child(say(self.name, heading, 2, label, s))
+            .when_some(self.value, |el, value| {
+                el.child(
+                    div()
+                        .pt(s.at(4.))
+                        .child(say(value, text::display(), 2, look.ink.primary, s).figures()),
+                )
+            })
             .when(!self.source.is_empty(), |el| {
                 el.child(div().pt(s.at(4.)).child(self.source.draw(&look, s)))
             })

@@ -93,19 +93,10 @@ impl Shell {
             .map(|task| Done { task })
             .collect();
         let left = self.left_off();
-        let first = changes.is_empty()
-            && needs.is_empty()
-            && tasks.is_empty()
-            && done.is_empty()
-            && left.is_empty();
         let open = tasks.iter().filter(|task| !task.is_over()).count();
         Day {
             name: say_whole_day(self.today()).into(),
-            about: if first {
-                "Your tasks and recent work will appear here.".into()
-            } else {
-                summary(needs.len(), done.len(), open, changes.len()).into()
-            },
+            about: summary(needs.len(), done.len(), open, changes.len()).into(),
             needs,
             tasks,
             done,
