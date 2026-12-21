@@ -102,7 +102,7 @@ pub fn words(
 }
 
 /// How wide words are on one line, at their natural size.
-fn wide(words: &str, step: Step, window: &Window) -> f32 {
+fn wide(words: &str, step: Step, cx: &App) -> f32 {
     let run = gpui::TextRun {
         len: words.len(),
         font: step.font(),
@@ -111,9 +111,8 @@ fn wide(words: &str, step: Step, window: &Window) -> f32 {
         underline: None,
         strikethrough: None,
     };
-    let line = window
-        .text_system()
-        .shape_line(words.to_owned().into(), step.size, &[run], None);
+    let system = gpui::WindowTextSystem::new(cx.text_system().clone());
+    let line = system.shape_line(words.to_owned().into(), step.size, &[run], None);
     f32::from(line.width())
 }
 
@@ -281,7 +280,7 @@ pub fn site_mark(
                 div()
                     .font_family(text::family())
                     .text_size((at * 0.64 * 2.).round() / 2.)
-                    .line_height((at * 2.).round() / 2.)
+                    .line_height(at)
                     .font_weight(gpui::FontWeight(text::label().weight))
                     .text_color(look.ink.secondary)
                     .child(letter),

@@ -205,48 +205,17 @@ fn site_mark(icon: Arc<RenderImage>, at: Bounds<Pixels>, window: &mut Window) {
 fn ground(plan: &Plan, frame: &CardFrame, look: &Look, window: &mut Window) {
     let lies = 1. - plan.open;
     if lies > 0. {
-        let mut layers = std::array::from_fn::<_, 4, _>(|_| {
-            gpui::BoxShadow::new(px(0.), px(0.), gpui::transparent_black())
-        });
-        let count = if frame.lift <= 0. {
-            let casts = &look.shadow.card;
-            for (slot, cast) in layers.iter_mut().zip(casts) {
-                *slot = scaled_shadow(*cast, plan.near, lies);
-            }
-            casts.len()
-        } else {
-            let mut n = 0;
-            for cast in &look.shadow.card {
-                layers[n] = scaled_shadow(*cast, plan.near, (1. - frame.lift) * lies);
-                n += 1;
-            }
-            for cast in &look.shadow.overlay {
-                layers[n] = scaled_shadow(*cast, plan.near, frame.lift * lies);
-                n += 1;
-            }
-            n
-        };
-        paint::shadows(window, plan.card, plan.corner, &layers[..count]);
+        let mut shadow = look.lifted(frame.lift);
+        for cast in &mut shadow {
+            cast.color = cast.color.opacity(lies);
+            cast.offset = point(cast.offset.x * plan.near, cast.offset.y * plan.near);
+            cast.blur_radius *= plan.near;
+            cast.spread_radius *= plan.near;
+        }
+        paint::shadows(window, plan.card, plan.corner, &shadow);
     }
-    let tone = if plan.open <= 0. {
-        look.tone.raised
-    } else if plan.open >= 1. {
-        look.tone.well
-    } else {
-        mix(look.tone.raised, look.tone.well, plan.open)
-    };
+    let tone = mix(look.tone.raised, look.tone.well, plan.open);
     window.paint_quad(fill(plan.card, tone).corner_radii(plan.corner));
-}
-
-fn scaled_shadow(cast: zephium_ui::tokens::Cast, near: f32, opacity: f32) -> gpui::BoxShadow {
-    let y = cast.y * near;
-    gpui::BoxShadow {
-        color: gpui::hsla(0., 0., 0., cast.dark * opacity),
-        offset: point(px(y * zephium_ui::tokens::depth::lean()), px(y)),
-        blur_radius: px(cast.blur * near),
-        spread_radius: px(cast.spread * near),
-        inset: false,
-    }
 }
 
 fn edge(plan: &Plan, frame: &CardFrame, look: &Look, window: &mut Window) {
@@ -386,14 +355,8 @@ fn note(plan: &Plan, face: &Face, look: &Look, window: &mut Window, cx: &mut App
                 room,
             }
             .paint(window, cx);
-        } else if room > px(0.) {
-            let max_chars = ((f32::from(room) / (f32::from(size) * 0.5)).ceil() as usize).max(1);
-            let count = if words.is_ascii() {
-                words.len().min(max_chars)
-            } else {
-                words.chars().take(max_chars).count()
-            };
-            let wide = (size * count as f32 * 0.5).min(room);
+        } else {
+            let wide = (size * words.chars().count() as f32 * 0.5).min(room);
             let bar = Bounds::new(point(x, middle - size * 0.3), area(wide, size * 0.6));
             window.paint_quad(fill(bar, look.fill.quiet_on).corner_radii(size * 0.3));
         }
@@ -416,12 +379,7 @@ fn file(
     let place = Bounds::new(at, area(tile, tile));
     let corner = radius::inner(radius::card(), space::s8()) * near;
     window.paint_quad(fill(place, look.fill.quiet).corner_radii(corner));
-    let sign = if face
-        .title
-        .as_bytes()
-        .last_chunk::<4>()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case(b".pdf"))
-    {
+    let sign = if face.title.to_lowercase().ends_with(".pdf") {
         Sign::Pdf
     } else {
         Sign::File

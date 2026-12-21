@@ -310,7 +310,7 @@ pub struct Figures {
 }
 
 impl RenderOnce for Figures {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         /// A number this long still stands large beside two others.
         const SHORT: usize = 11;
         let look = cx.look();
@@ -326,8 +326,8 @@ impl RenderOnce for Figures {
         };
         // Each takes the room it needs where all of them fit on one line.
         let each = self.items.iter().map(|f| {
-            let name = super::wide(&f.name, text::small(), window);
-            super::wide(&f.value, step, window).max(name)
+            let name = super::wide(&f.name, text::small(), cx);
+            super::wide(&f.value, step, cx).max(name)
         });
         let gaps = (self.items.len().max(1) - 1) as f32 * f32::from(space::s24());
         let one = self.items.len() <= 4 && each.sum::<f32>() + gaps <= self.room;

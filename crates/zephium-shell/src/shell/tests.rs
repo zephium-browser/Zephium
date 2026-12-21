@@ -1477,8 +1477,9 @@ fn answer_zoom_does_not_trigger_a_second_draw() -> anyhow::Result<()> {
             s.set_travel(Duration::ZERO, cx);
             s.answer_layer
                 .update(cx, |l, cx| l.set_answer(Some((doc, Point::default())), cx));
-            s.canvas
-                .update(cx, |c, cx| c.set_camera(Camera::new(Point::default(), 1.), cx));
+            s.canvas.update(cx, |c, cx| {
+                c.set_camera(Camera::new(Point::default(), 1.), cx)
+            });
             s.focus_canvas(w, cx);
         })?;
         for _ in 0..10 {
@@ -1490,8 +1491,9 @@ fn answer_zoom_does_not_trigger_a_second_draw() -> anyhow::Result<()> {
         for i in 1..=steps {
             let zoom = 1. + 0.1 * (i as f32 * 0.4).sin();
             b.update(|s, _, cx| {
-                s.canvas
-                    .update(cx, |c, cx| c.set_camera(Camera::new(Point::default(), zoom), cx));
+                s.canvas.update(cx, |c, cx| {
+                    c.set_camera(Camera::new(Point::default(), zoom), cx)
+                });
             })?;
             draw(b)?;
         }

@@ -117,27 +117,18 @@ impl Canvas {
         let request = |&id: &Id| Some((self.cards.image(id)?, detail(id)));
         let mut requests: Vec<_> = visible.iter().filter_map(request).collect();
         let visible_count = requests.len();
-        if self.progress < 1. && !self.culling.near.is_empty() {
-            if requests.is_empty() {
-                requests.extend(self.culling.near.iter().filter_map(request));
-            } else {
-                let onscreen: std::collections::HashSet<_> =
-                    requests.iter().map(|(image, _)| image.key).collect();
-                requests.extend(
-                    self.culling
-                        .near
-                        .iter()
-                        .filter_map(request)
-                        .filter(|(image, _)| !onscreen.contains(&image.key)),
-                );
-            }
+        if self.progress < 1. {
+            let onscreen: std::collections::HashSet<_> =
+                requests.iter().map(|(image, _)| image.key).collect();
+            requests.extend(
+                self.culling
+                    .near
+                    .iter()
+                    .filter_map(request)
+                    .filter(|(image, _)| !onscreen.contains(&image.key)),
+            );
         }
         self.images.sync(requests, visible_count, cx);
-        let clip_rect = rect(clip);
-        let scale_factor = window.scale_factor();
-        let pixel = 1. / scale_factor;
-        let moving = self.travel.is_some() || self.manipulating();
-        let a11y = window.is_a11y_active();
         let mut pages = std::mem::take(&mut self.placements);
         let mut prepared = std::mem::take(&mut self.prepared);
         prepared.reserve(visible.len());
@@ -152,12 +143,16 @@ impl Canvas {
                 projected.size = projected.size.lerp(self.viewport.size, self.progress);
                 scale = zoom + (1. - zoom) * self.progress;
             }
-            if !projected.overlaps(clip_rect) {
+            if !projected.overlaps(rect(clip)) {
                 continue;
             }
             let detail = detail(id);
             let text = (detail != Detail::Far).then(|| {
-                text_size(self.style.text_size, scale, moving)
+                text_size(
+                    self.style.text_size,
+                    scale,
+                    self.travel.is_some() || self.manipulating(),
+                )
             });
             let frame = CardFrame {
                 id,
@@ -165,7 +160,7 @@ impl Canvas {
                 detail,
                 scale,
                 text_size: text,
-                pixel,
+                pixel: 1. / window.scale_factor(),
                 selected: self.selection.ids.contains(&id),
                 focused: self.selection.focus == Some(id),
                 over: self.over.is_some_and(|(over, _)| over == id),
@@ -192,8 +187,8 @@ impl Canvas {
                         bounds: slot,
                         clip: visible,
                         scale,
-                        display_scale: scale_factor,
-                        moving,
+                        display_scale: window.scale_factor(),
+                        moving: self.travel.is_some() || self.manipulating(),
                         destination: self.travel.map(|travel| {
                             let camera = travel.to().camera;
                             (camera.project(card, self.viewport), camera.zoom())
@@ -213,7 +208,7 @@ impl Canvas {
                 }
                 view
             };
-            let view = if view.is_some() || a11y {
+            let view = if view.is_some() || window.is_a11y_active() {
                 let mut element = div()
                     .id({
                         let mut key = [0; 20];

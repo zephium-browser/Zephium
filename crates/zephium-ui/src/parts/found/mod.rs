@@ -43,7 +43,7 @@ impl Scale {
     pub fn step(self, step: Step) -> Step {
         Step {
             size: (self.of(step.size) * 2.).round() / 2.,
-            line: (self.of(step.line) * 2.).round() / 2.,
+            line: self.of(step.line),
             weight: step.weight,
         }
     }
@@ -141,17 +141,13 @@ impl Source {
             (true, _) => self.end,
             (_, true) => self.name,
         };
-        let label = say(words, text::small(), 1, look.ink.tertiary, scale);
-        let Some(icon) = self.icon else {
-            return label;
-        };
         div()
             .flex()
             .flex_none()
             .items_center()
             .gap(scale.of(space::s6()))
-            .child(mark(icon, scale))
-            .child(label.flex_1())
+            .children(self.icon.map(|icon| mark(icon, scale)))
+            .child(say(words, text::small(), 1, look.ink.tertiary, scale).flex_1())
     }
 }
 

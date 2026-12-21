@@ -47,14 +47,6 @@ impl Images {
         visible_count: usize,
         cx: &mut Context<Canvas>,
     ) {
-        if requests.is_empty()
-            && self.ready.is_empty()
-            && self.pending.is_empty()
-            && self.wanted.is_empty()
-            && self.visible.is_empty()
-        {
-            return;
-        }
         let wanted: HashSet<_> = requests
             .iter()
             .map(|(image, detail)| (image.key, *detail))

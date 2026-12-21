@@ -26,13 +26,9 @@ pub struct Shelf {
 
 /// The ground under a row: nothing, until it is pointed at.
 pub(super) fn row(shelf: Shelf, look: &Look, scale: Scale) -> Div {
-    let base = div().relative().size_full();
-    if !shelf.over && !shelf.marked && !shelf.focused {
-        return base;
-    }
     let corner = scale.of(radius::row());
     let out = scale.at(OUT);
-    base.child(
+    div().relative().size_full().child(
         div()
             .absolute()
             .top(-scale.at(OUT / 2.))

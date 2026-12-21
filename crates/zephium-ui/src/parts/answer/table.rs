@@ -108,7 +108,11 @@ fn with_figure(
     }
     div()
         .min_w_0()
-        .step(s.step(step))
+        .step(Step {
+            size: s.step(step).size,
+            line: s.of(step.line),
+            weight: step.weight,
+        })
         .text_color(ink)
         .line_clamp(5)
         .text_ellipsis()

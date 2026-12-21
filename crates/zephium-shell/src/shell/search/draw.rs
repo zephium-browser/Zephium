@@ -10,7 +10,7 @@ use gpui::{
 };
 use url::Url;
 use zephium_canvas::model::{search as map, Camera};
-use zephium_search::Picture as Found;
+use zephium_search::{Entry, Picture as Found};
 use zephium_ui::movement::arrival;
 use zephium_ui::parts::card::Hold;
 use zephium_ui::parts::found::{
@@ -166,11 +166,23 @@ impl SearchLayer {
         self.site_icon(&place.url, None, dark)
     }
 
-    fn load_icon(&mut self, icon: &Url, cx: &mut Context<Self>) {
-        if self.reads.ready(icon).is_some() {
-            self.reads.show(icon);
-            return;
+    fn source(&mut self, e: &Entry, end: SharedString, cx: &mut Context<Self>) -> Source {
+        if let Some(icon) = &e.icon {
+            self.load_icon(icon, cx);
         }
+        let dark = cx.look().is_dark();
+        Source {
+            icon: e
+                .url
+                .as_ref()
+                .filter(|_| e.source.is_some())
+                .and_then(|u| self.site_icon(u, e.icon.as_ref(), dark)),
+            name: e.source.clone().unwrap_or_default().into(),
+            end,
+        }
+    }
+
+    fn load_icon(&mut self, icon: &Url, cx: &mut Context<Self>) {
         let icon = Found {
             url: icon.clone(),
             width: None,
@@ -178,6 +190,9 @@ impl SearchLayer {
             shape: None,
         };
         self.load(&icon, reads::ICON, cx);
+        if self.reads.ready(&icon.url).is_some() {
+            self.reads.show(&icon.url);
+        }
     }
 
     /// One thing found, in the shape its topic asks for.
@@ -185,16 +200,14 @@ impl SearchLayer {
         &mut self,
         arm: usize,
         i: usize,
+        e: &Entry,
         size: Point,
         sight: &Sight,
         cx: &mut Context<Self>,
-    ) -> Option<(AnyElement, SharedString, bool)> {
+    ) -> AnyElement {
         let topic = self.laid.arms[arm].topic;
-        let entry = self.entry(arm, i)?;
-        let fits = self.fits(topic, entry);
-        let entry_id_key = key(&entry.id);
-        let entry_waiting = entry.waiting;
-        let entry_icon = entry.icon.clone();
+        let shelf = self.shelf(Spot::Cell(arm, i));
+        let scale = sight.scale;
         let first = i == 0;
         let wide = match topic {
             // As large as it may become.
@@ -204,119 +217,68 @@ impl SearchLayer {
             _ => 120.,
         };
         let picture = if reads::shows_picture(topic) {
-            match self.still(entry_id_key, entry_waiting, wide, &sight.look, cx) {
+            match self.still(key(&e.id), e.waiting, wide, &sight.look, cx) {
                 Still::None if topic == Topic::Videos => Still::Coming,
                 still => still,
             }
         } else {
             Still::None
         };
-        if let Some(icon) = entry_icon.as_ref()
-            && !matches!(
-                topic,
-                Topic::Pictures | Topic::Picks | Topic::Leaders | Topic::Shops | Topic::Figures
-            )
-        {
-            self.load_icon(icon, cx);
-        }
-        let e = self.entry(arm, i)?;
-        let shelf = self.shelf(Spot::Cell(arm, i));
-        let scale = sight.scale;
-        let dark = sight.look.is_dark();
-        let source = |end: SharedString| Source {
-            icon: e
-                .url
-                .as_ref()
-                .filter(|_| e.source.is_some())
-                .and_then(|u| self.site_icon(u, e.icon.as_ref(), dark)),
-            name: e.source.clone().unwrap_or_default().into(),
-            end,
-        };
-        let when = || -> SharedString {
-            if topic == Topic::Videos {
-                match (e.when.as_deref(), e.views.as_deref()) {
-                    (Some(a), Some(b)) => format!("{a} · {b}").into(),
-                    (Some(a), None) => a.to_owned().into(),
-                    (None, Some(b)) => b.to_owned().into(),
-                    (None, None) => SharedString::default(),
-                }
-            } else if topic == Topic::Views {
-                use std::fmt::Write;
-                let mut out = String::new();
-                if let Some(price) = &e.price {
-                    out.push_str(&zephium_search::price(price));
-                }
-                if let Some((r, _)) = e.rating {
-                    if !out.is_empty() {
-                        out.push_str(" · ");
-                    }
-                    let _ = write!(out, "{}.{} of 5", r / 10, r % 10);
-                }
-                if let Some(w) = &e.when {
-                    if !out.is_empty() {
-                        out.push_str(" · ");
-                    }
-                    out.push_str(w);
-                }
-                out.into()
-            } else {
-                e.when.clone().unwrap_or_default().into()
-            }
-        };
-        let price = || -> SharedString {
-            e.price
-                .as_ref()
-                .map(zephium_search::price)
-                .unwrap_or_default()
+        let when: SharedString = if topic == Topic::Videos {
+            [e.when.as_deref(), e.views.as_deref()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ")
                 .into()
+        } else if topic == Topic::Views {
+            [
+                e.price.as_ref().map(zephium_search::price),
+                e.rating.map(|(r, _)| format!("{}.{} of 5", r / 10, r % 10)),
+                e.when.clone(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ")
+            .into()
+        } else {
+            e.when.clone().unwrap_or_default().into()
         };
         let title: SharedString = e.title.clone().into();
-        let name = if self.laid.arms[arm].topic == Topic::Videos
-            && let Some(seconds) = e.seconds
-        {
-            format!("{}, {}", e.title, clock(seconds)).into()
-        } else {
-            title.clone()
-        };
-        let face = match topic {
+        let words: SharedString = e.text.clone().unwrap_or_default().into();
+        let price: SharedString = e
+            .price
+            .as_ref()
+            .map(zephium_search::price)
+            .unwrap_or_default()
+            .into();
+        let length: SharedString = e.seconds.map(clock).unwrap_or_default().into();
+        match topic {
             Topic::News | Topic::Filings | Topic::Money => Line {
-                when: e
-                    .when
-                    .as_deref()
-                    .map(zephium_search::when_short)
-                    .unwrap_or_default()
-                    .into(),
+                when: zephium_search::when_short(&when).into(),
                 title,
-                source: source(SharedString::default()),
+                source: self.source(e, "".into(), cx),
                 shelf,
                 scale,
             }
             .into_any_element(),
             Topic::Discussions => {
                 let said = e.text.is_some();
-                let words: SharedString = if let Some(text) = &e.text {
-                    text.clone().into()
-                } else {
-                    title
-                };
                 Remark {
-                    words,
+                    words: if said { words } else { title },
                     said,
-                    source: source(when()),
+                    source: self.source(e, when, cx),
                     shelf,
                     scale,
                 }
                 .into_any_element()
             }
             Topic::Papers => Paper {
-                year: e
-                    .when
-                    .as_deref()
-                    .map(place::year)
-                    .unwrap_or_default(),
+                year: place::year(&when),
                 title,
-                claim: e.text.clone().unwrap_or_default().into(),
-                source: source(SharedString::default()),
+                claim: words,
+                source: self.source(e, "".into(), cx),
                 shelf,
                 scale,
             }
@@ -340,10 +302,10 @@ impl SearchLayer {
                 let pictured = self.pictured((0..there).filter_map(|i| self.entry(arm, i)));
                 Product {
                     pictured,
-                    title: e.short.as_ref().map_or(title, |s| s.clone().into()),
-                    price: price(),
+                    title: e.short.clone().map_or(title, Into::into),
+                    price,
                     over: !self.affordable(e),
-                    source: source(rated.unwrap_or_default().into()),
+                    source: self.source(e, rated.unwrap_or_default().into(), cx),
                     picture: if pictured { picture } else { Still::None },
                     shelf,
                     scale,
@@ -352,8 +314,8 @@ impl SearchLayer {
             }
             Topic::Picks | Topic::Leaders => Offer {
                 shop: title,
-                title: e.text.clone().unwrap_or_default().into(),
-                price: price(),
+                title: words,
+                price,
                 over: !self.affordable(e),
                 picture,
                 shelf,
@@ -362,8 +324,8 @@ impl SearchLayer {
             .into_any_element(),
             Topic::Shops => Offer {
                 shop: e.source.clone().unwrap_or_default().into(),
-                title: e.short.as_ref().map_or(title, |s| s.clone().into()),
-                price: price(),
+                title: e.short.clone().map_or(title, Into::into),
+                price,
                 over: !self.affordable(e),
                 picture,
                 shelf,
@@ -372,8 +334,8 @@ impl SearchLayer {
             .into_any_element(),
             Topic::Videos if first => Film {
                 title,
-                length: e.seconds.map(clock).unwrap_or_default().into(),
-                source: source(when()),
+                length,
+                source: self.source(e, when, cx),
                 picture,
                 shelf,
                 scale,
@@ -423,10 +385,10 @@ impl SearchLayer {
                     ViewKind::Row
                 },
                 title,
-                words: e.text.clone().unwrap_or_default().into(),
-                source: source(when()),
+                words,
+                source: self.source(e, when, cx),
                 length: if topic == Topic::Videos {
-                    e.seconds.map(clock).unwrap_or_default().into()
+                    length
                 } else {
                     SharedString::default()
                 },
@@ -435,18 +397,17 @@ impl SearchLayer {
                 scale,
             }
             .into_any_element(),
-        };
-        Some((face, name, fits))
+        }
     }
 
-    fn draw_past(&self, i: usize, sight: &Sight) -> Option<(Past, SharedString)> {
+    fn draw_past(&self, i: usize, sight: &Sight) -> Option<(Past, String)> {
         let n = self.trail.len();
         let shown = self.past_shown();
         let rest = n > shown + 1;
         let spot = Spot::Past(i);
         let shelf = self.shelf(spot);
         if rest && i == shown {
-            let name: SharedString = format!("{} earlier searches", n - shown).into();
+            let name = format!("{} earlier searches", n - shown);
             let detail = if self.listed {
                 "Fold them"
             } else {
@@ -454,7 +415,7 @@ impl SearchLayer {
             };
             return Some((
                 Past {
-                    name: name.clone(),
+                    name: name.clone().into(),
                     detail: detail.into(),
                     picture: Still::None,
                     shelf,
@@ -493,7 +454,7 @@ impl SearchLayer {
                 shelf,
                 scale: sight.scale,
             },
-            past.name.clone(),
+            past.name.to_string(),
         ))
     }
 
@@ -536,8 +497,7 @@ impl SearchLayer {
                     .into_any_element(),
             );
         }
-        let spots = self.laid.spots.clone();
-        for &(spot, id) in spots.iter() {
+        for &(spot, id) in self.laid.spots.clone().iter() {
             let Some(rect) = self.rect(spot).map(|r| self.world(r)) else {
                 continue;
             };
@@ -589,27 +549,26 @@ impl SearchLayer {
                     else {
                         continue;
                     };
-                    let name = card.name.clone();
+                    let name = card.name.to_string();
                     (card.into_any_element(), name)
                 }
                 Spot::Part(i) => {
-                    let Some(part) = self.parts().nth(i) else {
+                    let Some(part) = self.parts().nth(i).cloned() else {
                         continue;
                     };
-                    let name: SharedString = part.name.clone().into();
                     let icon = self.place_icon(i, look.is_dark());
                     let row = PartRow {
                         account: self
                             .now
                             .as_ref()
                             .is_some_and(|n| i >= n.story.about.parts.len()),
-                        name: name.clone(),
+                        name: part.name.clone().into(),
                         icon,
                         lit,
                         focused: self.cursor == Some(spot),
                         scale,
                     };
-                    (row.into_any_element(), name)
+                    (row.into_any_element(), part.name)
                 }
                 Spot::Past(i) => {
                     let Some((past, name)) = self.draw_past(i, sight) else {
@@ -619,16 +578,16 @@ impl SearchLayer {
                 }
                 Spot::More(arm) => {
                     let laid = &self.laid.arms[arm];
-                    let words: SharedString = if laid.open {
-                        "Fewer".into()
+                    let words = if laid.open {
+                        "Fewer".to_owned()
                     } else if laid.slots.is_empty()
                         && matches!(laid.topic, Topic::Pictures | Topic::Videos)
                     {
-                        format!("{}, {}", laid.topic.name(), laid.hidden).into()
+                        format!("{}, {}", laid.topic.name(), laid.hidden)
                     } else if laid.slots.is_empty() {
                         laid.topic.name().into()
                     } else {
-                        format!("{} more", laid.hidden).into()
+                        format!("{} more", laid.hidden)
                     };
                     (
                         more(words.clone(), lit, &look, scale).into_any_element(),
@@ -636,12 +595,19 @@ impl SearchLayer {
                     )
                 }
                 Spot::Cell(arm, i) => {
-                    let Some((face, name, fits)) = self.face(arm, i, rect.size, sight, cx) else {
+                    let Some(entry) = self.entry(arm, i).cloned() else {
                         continue;
                     };
-                    if !fits {
+                    if !self.fits(self.laid.arms[arm].topic, &entry) {
                         seen *= 0.28;
                     }
+                    let face = self.face(arm, i, &entry, rect.size, sight, cx);
+                    let name = match entry.seconds {
+                        Some(seconds) if self.laid.arms[arm].topic == Topic::Videos => {
+                            format!("{}, {}", entry.title, clock(seconds))
+                        }
+                        _ => entry.title,
+                    };
                     (face, name)
                 }
             };
@@ -652,7 +618,7 @@ impl SearchLayer {
                 && scale.0 > 0.7
                 && (spot == Spot::Subject || self.has_page(spot) || self.can_compare(spot));
             out.push(
-                self.wire(placed(div(), at), spot, id, name, cx)
+                self.wire(placed(div(), at), spot, id, &name, cx)
                     .opacity(seen)
                     .child(face)
                     .when(acts, |el| el.child(self.actions(spot, id, scale, cx)))

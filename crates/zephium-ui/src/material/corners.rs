@@ -94,17 +94,11 @@ fn inside(radius: f32, away: f32) -> f32 {
 /// The lit edge around a quarter turn, `width` device pixels wide, just
 /// inside the material. `ends` is the light left at its level end and at its
 /// upright one.
-pub fn edge(
-    turn: Turn,
-    width: f32,
-    edge: &Edge,
-    edge_key: [u32; 4],
-    ends: (f32, f32),
-) -> Arc<RenderImage> {
+pub fn edge(turn: Turn, width: f32, edge: &Edge, ends: (f32, f32)) -> Arc<RenderImage> {
     let key = Key::Edge {
         turn,
         width: width.to_bits(),
-        edge: edge_key,
+        edge: edge.key(),
         ends: [ends.0.to_bits(), ends.1.to_bits()],
     };
     kept(key, || {
