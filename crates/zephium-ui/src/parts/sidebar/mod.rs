@@ -54,7 +54,6 @@ pub struct Sidebar {
     space_mark: Option<(Sign, u8)>,
     person_menu: Option<Menu>,
     person_asked: usize,
-    agents: Option<AnyElement>,
     over_foot: Option<AnyElement>,
     list: ScrollHandle,
     focus: Option<FocusHandle>,
@@ -77,7 +76,6 @@ impl Sidebar {
             space_mark: None,
             person_menu: None,
             person_asked: 0,
-            agents: None,
             over_foot: None,
             list: ScrollHandle::default(),
             focus: None,
@@ -125,10 +123,6 @@ impl Sidebar {
         self
     }
     /// Something under way that has to do with no workspace, like a download.
-    pub fn agents(mut self, agents: Option<AnyElement>) -> Self {
-        self.agents = agents;
-        self
-    }
     pub fn over_foot(mut self, line: Option<AnyElement>) -> Self {
         self.over_foot = line;
         self
@@ -199,7 +193,7 @@ impl Sidebar {
                     .id("new-app")
                     .relative()
                     .child(self.actions.targets.area(Target::Apps))
-                    .h(size::sidebar_row())
+                    .h(size::row())
                     .flex()
                     .items_center()
                     .justify_center()
@@ -375,7 +369,6 @@ impl Sidebar {
                 },
                 Body::Menu(menu),
             )
-            .anchor(Anchor::BottomLeft)
             .into_any_element(),
             (None, None) => name.into_any_element(),
         };
@@ -391,12 +384,12 @@ impl Sidebar {
             .flex()
             .flex_none()
             .items_center()
-            .h(size::sidebar_row())
+            .h(size::row())
             .when(!self.narrow, |el| {
                 el.pl(space::s8())
                     .pr((size::control_m() - size::control_s()) / 2.)
             })
-            .when(self.narrow, |el| el.flex_col().h(size::sidebar_row() * 2.))
+            .when(self.narrow, |el| el.flex_col().h(size::row() * 2.))
             .child(name)
             .child(div().flex_1())
             .child(add)
@@ -418,7 +411,7 @@ impl Sidebar {
         let spacer = |n: usize| {
             div()
                 .flex_none()
-                .h(size::sidebar_row() * n as f32)
+                .h(size::row() * n as f32)
                 .into_any_element()
         };
         for (i, (row, spoken)) in siblings.iter().zip(names).enumerate() {
@@ -439,52 +432,21 @@ impl Sidebar {
                 out.push(spacer(skipped));
                 skipped = 0;
             }
-            let mate = row.inside.first().filter(|r| r.joined);
             if visible {
-                if let Some(other) = mate {
-                    let half = || div().flex_1().min_w_0().overflow_hidden();
-                    out.push(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .h(size::sidebar_row())
-                            .bg(cx.look().fill.quiet_hover)
-                            .rounded(radius::row())
-                            .child(half().child(self.line(row, spoken, 0, at, walk, cx)))
-                            .child(
-                                div()
-                                    .w(crate::tokens::line::edge())
-                                    .h(size::icon_m())
-                                    .bg(cx.look().guide),
-                            )
-                            .child(half().child(self.line(
-                                other,
-                                other.name.clone(),
-                                0,
-                                at,
-                                walk,
-                                cx,
-                            )))
-                            .into_any_element(),
-                    );
-                } else {
-                    out.push(self.line(row, spoken, depth, at, walk, cx));
-                }
+                out.push(self.line(row, spoken, depth, at, walk, cx));
             }
-            let inside = &row.inside[usize::from(mate.is_some())..];
-            if inside.is_empty() {
+            if row.inside.is_empty() {
                 continue;
             }
             let open = row.is_open(self.model.current);
             let from = walk.at;
-            let rows = self.rows(inside, depth + 1, walk, cx);
+            let rows = self.rows(&row.inside, depth + 1, walk, cx);
             let count = walk.at - from;
             if !open {
                 walk.at = from;
             }
             let current = self.model.current;
-            let height = size::sidebar_row() * count as f32;
+            let height = size::row() * count as f32;
             let fold = Fold::new(key.element(b"fold"), open, height, rows);
             if let RowKey::Workspace(id) = key
                 && current != Some(id)
@@ -670,7 +632,7 @@ impl Sidebar {
             } else {
                 TabRow::inset(depth) + size::icon_m() + space::s8()
             };
-            let gap = div().relative().flex_none().h(size::sidebar_row()).child(
+            let gap = div().relative().flex_none().h(size::row()).child(
                 div()
                     .absolute()
                     .left(left)
@@ -687,8 +649,7 @@ impl Sidebar {
                     key.element(b"drop"),
                     gpui::Animation::new(crate::motion::FADE),
                     |el, t| {
-                        el.h(space::s8()
-                            + (size::sidebar_row() - space::s8()) * (1. - (1. - t).powi(3)))
+                        el.h(space::s8() + (size::row() - space::s8()) * (1. - (1. - t).powi(3)))
                     },
                 ))
             }
@@ -742,34 +703,52 @@ impl Sidebar {
 
     fn foot(&mut self, place: &Place) -> Vec<AnyElement> {
         let foot = self.model.foot.clone();
-        let mut rows = Vec::new();
-        if foot.needs_you > 0 && !foot.alone {
-            let at = FootPlace::NeedsYou;
-            let name = "Notifications";
-            let mut row = TabRow::new(name, name)
-                .icons_only(self.narrow)
-                .sign(Sign::Bell)
-                .chosen(foot.open == Some(at))
-                .place(place, u128::MAX - at as u128)
-                .spoken(format!("{name}, {} waiting", foot.needs_you));
-            if let Some(press) = self.actions.on_foot.clone() {
-                row = row.on_press(move |w, cx| press(at, w, cx));
-            }
-            rows.push(
+        let there = FootPlace::ALL.into_iter().filter(|_| !foot.alone);
+        let rows: Vec<_> = there
+            .map(|at| {
+                let (name, sign) = at.about();
+                let chosen = foot.open == Some(at);
+                let mut row = TabRow::new(name, name)
+                    .icons_only(self.narrow)
+                    .sign(sign)
+                    .chosen(chosen)
+                    .place(place, u128::MAX - at as u128);
+                let mut badge = None;
+                match at {
+                    FootPlace::NeedsYou if foot.needs_you > 0 => {
+                        row = row
+                            .strong()
+                            .spoken(format!("{name}, {} waiting", foot.needs_you));
+                        badge = Some(Badge::new(foot.needs_you.to_string(), Tone::Wait));
+                    }
+                    FootPlace::Tasks => {
+                        if let Some(count) = &foot.tasks {
+                            row = row
+                                .end(count.clone())
+                                .spoken(format!("{name}, {count} today"));
+                        }
+                    }
+                    _ => {}
+                }
+                if let Some(press) = self.actions.on_foot.clone() {
+                    row = row.on_press(move |window, cx| press(at, window, cx));
+                }
                 div()
                     .relative()
                     .flex_none()
                     .child(row)
-                    .child(
-                        div()
-                            .absolute()
-                            .right(space::s8())
-                            .top((size::sidebar_row() - size::badge()) / 2.)
-                            .child(Badge::new(foot.needs_you.to_string(), Tone::Wait)),
-                    )
-                    .into_any_element(),
-            );
-        }
+                    .when_some(badge, |el, badge| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .right(space::s8())
+                                .top((size::row() - size::badge()) / 2.)
+                                .child(badge),
+                        )
+                    })
+                    .into_any_element()
+            })
+            .collect();
         let narrow = self.narrow;
         let (name, face) = (foot.person, foot.face);
         let person = match self.person_menu.take() {
@@ -784,7 +763,7 @@ impl Sidebar {
                 },
                 Body::Menu(menu),
             )
-            .anchor(Anchor::TopLeft)
+            .anchor(Anchor::BottomLeft)
             .asked(self.person_asked)
             .into_any_element(),
             None => PersonRow {
@@ -796,17 +775,15 @@ impl Sidebar {
             }
             .into_any_element(),
         };
-        std::iter::once(
-            div()
+        rows.into_iter()
+            .chain([div()
                 .flex()
                 .flex_col()
                 .flex_none()
                 .mt(space::s8())
                 .child(person)
-                .into_any_element(),
-        )
-        .chain(rows)
-        .collect()
+                .into_any_element()])
+            .collect()
     }
 }
 
@@ -879,8 +856,8 @@ impl Sidebar {
             place: place.clone(),
             at: 0,
             count: rows.iter().map(|row| row.count(current)).sum(),
-            offset: -self.list.offset().y / size::sidebar_row(),
-            high: self.list.bounds().size.height / size::sidebar_row(),
+            offset: -self.list.offset().y / size::row(),
+            high: self.list.bounds().size.height / size::row(),
         };
         let list = self.rows(&rows, 0, &mut walk, cx);
         div()
@@ -912,15 +889,15 @@ impl RenderOnce for Sidebar {
         let margin = self.over_foot.is_none();
         // Let the app grid scroll before it crowds out the workspace list.
         let header = if self.narrow {
-            size::sidebar_row() * 2.
+            size::row() * 2.
         } else {
-            size::sidebar_row()
+            size::row()
         };
         let minimum = header
             + if margin {
-                size::sidebar_row() * 2. + space::s8()
+                size::row() * 2. + space::s8()
             } else {
-                size::sidebar_row()
+                size::row()
             };
         // While sliding, the sheet cannot accept a press, drop or hover.
         let actions = (self.offset != gpui::px(0.)).then(|| std::mem::take(&mut self.actions));
@@ -949,8 +926,8 @@ impl RenderOnce for Sidebar {
             if fade { gpui::px(0.) } else { offset },
             if fade { 1. - part } else { 1. },
         )
-        .child(list)
-        .child(space);
+        .child(space)
+        .child(list);
         let next = self.next.take().map(|model| {
             let mut other =
                 Sidebar::new(model, SidebarActions::default()).width(width, self.narrow);
@@ -965,8 +942,8 @@ impl RenderOnce for Sidebar {
             };
             sheet(x, if fade { part } else { 1. })
                 .id("adjacent-space")
-                .child(list)
                 .child(name)
+                .child(list)
         });
         // The ring around a row and its slip reach past the list's sides.
         let side = space::s8();
@@ -989,8 +966,7 @@ impl RenderOnce for Sidebar {
             .relative()
             .child(Slip::new("places", &place, radius::groove()).ground(Ground::Sidebar))
             .child(top)
-            .children(foot)
-            .children(self.agents)
+            .children(tiles)
             .child(
                 div()
                     .relative()
@@ -1005,6 +981,6 @@ impl RenderOnce for Sidebar {
                 self.over_foot
                     .map(|line| div().flex_none().py(space::s8()).child(line)),
             )
-            .children(tiles)
+            .children(foot)
     }
 }

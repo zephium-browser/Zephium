@@ -271,7 +271,7 @@ impl Shell {
         let hang = Hang {
             well,
             open,
-            beside: (px(0.), px(0.)),
+            beside: px(0.),
             over: None,
             tall: tall(size::control_l() * rows),
         };

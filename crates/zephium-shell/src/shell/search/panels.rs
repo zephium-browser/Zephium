@@ -70,6 +70,23 @@ impl SearchLayer {
             out.push(look);
         } else if !self.marked.is_empty() {
             out.push(self.marked_panel(view, cx));
+        } else if self.can_deepen() && self.subject_in(sight.seen) {
+            out.push(
+                div()
+                    .absolute()
+                    .bottom(space::s16())
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        Button::new("deeper-search", "Look deeper")
+                            .kind(ButtonKind::Usual)
+                            .size(zephium_ui::parts::ButtonSize::Small)
+                            .on_press(act(Self::deepen, cx)),
+                    )
+                    .into_any_element(),
+            );
         }
         out
     }

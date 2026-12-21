@@ -3,7 +3,6 @@
 use super::*;
 mod a11y;
 mod everyday_places;
-mod frame;
 mod front;
 mod home;
 mod look;
@@ -158,12 +157,6 @@ impl PicturePointer {
     }
 }
 
-#[derive(Clone, Copy)]
-enum PagePicture {
-    Live(CardId),
-    Card(CardId),
-}
-
 type Opened = (gpui::AnyWindowHandle, WeakEntity<Shell>);
 thread_local! {
     /// Every window of this run, in the order they came.
@@ -299,13 +292,12 @@ impl<H: Capture> Check<'_, H> {
         Ok(())
     }
     async fn picture(&mut self, name: &str, live: Option<CardId>) -> Result<()> {
-        self.picture_with(name, live.map(PagePicture::Live), None, None)
-            .await
+        self.picture_with(name, live, None, None).await
     }
     async fn picture_with(
         &mut self,
         name: &str,
-        expected: Option<PagePicture>,
+        live: Option<CardId>,
         held: Option<Held>,
         pointer: Option<PicturePointer>,
     ) -> Result<()> {
@@ -319,7 +311,7 @@ impl<H: Capture> Check<'_, H> {
                 println!("MEASURE photo {file}");
             }
             if let Err(why) = self
-                .capture(&file, appearance, expected, held.clone(), pointer)
+                .capture(&file, appearance, live, held.clone(), pointer)
                 .await
             {
                 println!("SEEN picture {file} unavailable ({why})");
@@ -371,7 +363,7 @@ impl<H: Capture> Check<'_, H> {
         &mut self,
         file: &str,
         appearance: Appearance,
-        expected: Option<PagePicture>,
+        live: Option<CardId>,
         held: Option<Held>,
         pointer: Option<PicturePointer>,
     ) -> Result<()> {
@@ -386,28 +378,10 @@ impl<H: Capture> Check<'_, H> {
         }
         let mut pages = self.held(held.as_ref().map(|h| h.id)).await?;
         pages.extend(held);
-        if let Some(requirement) = expected {
-            let (PagePicture::Live(id) | PagePicture::Card(id)) = requirement;
-            // A card can already be in the renderer when its native page sleeps.
-            if !pages.iter().any(|p| p.id == id) {
-                ensure!(
-                    matches!(requirement, PagePicture::Card(_))
-                        && self.update(|s, _, cx| {
-                            s.place == Place::Canvas
-                                && !s.search.read(cx).spine.hidden.contains(&id)
-                                && s.card(id).is_some_and(|card| {
-                                    camera::shows(
-                                        s.canvas.read(cx).camera(),
-                                        s.canvas_rect(card, cx),
-                                        s.area(),
-                                    )
-                                })
-                                && s.board.borrow().media.preview(id).is_some()
-                        })?,
-                    "no preview"
-                );
-            }
-        }
+        ensure!(
+            live.is_none_or(|id| pages.iter().any(|p| p.id == id)),
+            "no preview"
+        );
         let frames = pages
             .into_iter()
             .map(|p| Frame {
@@ -468,7 +442,7 @@ impl<H: Capture> Check<'_, H> {
             // Kept even when a condition below fails, so it can be looked at.
             frame.save(path)?;
             ensure!(frame.pixels().any(|p| p != frame.get_pixel(0, 0)));
-            if expected.is_some() {
+            if live.is_some() {
                 ensure!(
                     frame
                         .pixels()
@@ -777,8 +751,7 @@ impl<H: Capture> Check<'_, H> {
                     })?
                     .context("question lost")?;
                 if refuse {
-                    self.picture_with(name, Some(PagePicture::Live(page)), before, None)
-                        .await?;
+                    self.picture_with(name, Some(page), before, None).await?;
                 }
                 if !self.press(id, usize::from(refuse)).await? {
                     record("dialog button", false);
@@ -865,14 +838,7 @@ impl<H: Capture> Check<'_, H> {
         if !record("page kept the canvas", seen && kept == was_seen) {
             println!("SEEN canvas kept {kept}, page in sight before {was_seen}, now {seen}");
         }
-        self.until(3, |s, cx| {
-            !s.canvas.read(cx).travelling()
-                && (s.board.borrow().media.preview(page).is_some()
-                    || s.pages.borrow().presented(page))
-        })
-        .await;
-        self.picture_with("03-card", Some(PagePicture::Card(page)), None, None)
-            .await?;
+        self.picture("03-card", Some(page)).await?;
         ensure!(self.open(page).await?);
         ensure!(record(
             "same page from address and card",
@@ -1055,14 +1021,7 @@ impl<H: Capture> Check<'_, H> {
             c.workspace.id != today && c.workspace.day.is_none() && c.cards.is_empty()
         })
         .await?;
-        self.update(|s, w, cx| {
-            if s.field.open {
-                s.field_escape(w, cx);
-            }
-        })?;
         self.picture("09-new-workspace", None).await?;
-        self.key("right")?;
-        self.picture("09-workspace-keyboard", None).await?;
         self.update(|s, w, cx| {
             s.escape(w, cx);
             s.switch_workspace(today, w, cx);
@@ -1323,10 +1282,6 @@ pub async fn run<H: Capture>(
     }
     if std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_some() {
         live(&mut check).await;
-    }
-    if let Err(why) = scene!(frame, check.frame()) {
-        println!("SEEN frame interrupted ({why:#})");
-        record("frame interrupted", false);
     }
     if scene!(look, check.look()).is_err() {
         record("look interrupted", false);

@@ -131,9 +131,7 @@ impl AnswerLayer {
                 tokio::task::spawn_blocking(move || {
                     let image = crate::media::decode(&bytes, SIDE)?;
                     let size = image.size(0);
-                    if size.width.0.min(size.height.0) < SMALLEST.max(ICON as i32)
-                        || crate::media::sparse(&image)
-                    {
+                    if size.width.0.min(size.height.0) < SMALLEST.max(ICON as i32) {
                         return None;
                     }
                     let ground = ground(&image);

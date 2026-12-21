@@ -267,7 +267,7 @@ fn name(
         }
     }
     x += side + space::s8() * plan.near.max(0.7);
-    let size = plan.text(text::label());
+    let size = plan.text(text::small());
     let mut right = plan.card.right() - ends;
     if stopped {
         let words = "Stopped";
@@ -278,7 +278,7 @@ fn name(
             at: (right, middle),
             size,
             weight: FontWeight::NORMAL,
-            ink: look.ink.secondary.opacity(seen),
+            ink: look.ink.tertiary.opacity(seen),
             room,
         }
         .paint(window, cx);
@@ -465,35 +465,9 @@ pub(super) fn paint_card(
                     round_off(plan.pane, corner, look.tone.raised, window);
                 }
             } else {
-                let preview = if plan.open > 0. {
-                    board.media.picture(id)
-                } else {
-                    board.media.preview(id)
-                };
-                match preview {
+                match board.media.picture(id) {
                     Some(shown) => paint::cover(window, plan.pane, Corners::all(corner), shown),
-                    None => {
-                        plate(plan.pane, corner, icon, plan.near, &look, window, cx);
-                        if let Some(site) = &face.site
-                            && plan.pane.size.height > size::control_l() * 3.
-                            && plan.pane.size.width > size::control_l() * 4.
-                        {
-                            let middle = plan.pane.center();
-                            let step = text::title();
-                            let size = plan.text(step);
-                            let room = plan.pane.size.width - space::s24() * 2.;
-                            let wide = (size * site.chars().count() as f32 * 0.54).min(room);
-                            Words {
-                                words: site.clone().into(),
-                                at: (middle.x - wide / 2., middle.y + space::s32()),
-                                size,
-                                weight: FontWeight(step.weight),
-                                ink: look.ink.secondary,
-                                room: (room + wide) / 2.,
-                            }
-                            .paint(window, cx);
-                        }
-                    }
+                    None => plate(plan.pane, corner, icon, plan.near, &look, window, cx),
                 }
             }
             let lies = card::pane_edge(&look).gain(1. - plan.open);
@@ -596,14 +570,7 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
                 )
                 .child(RunMark::new(state).size(plan.mark()))
         }));
-    Some(
-        div()
-            .id("over")
-            .w_full()
-            .h(plan.head)
-            .child(line)
-            .into_any_element(),
-    )
+    Some(div().id("over").size_full().child(line).into_any_element())
 }
 
 /// Using the page where it lies, or opening it whole.
@@ -634,8 +601,7 @@ fn tools_for(id: CardId, used: bool, high: Pixels, board: &Board, look: &Look) -
                 })),
         )
         .child(
-            Button::icon("open", Sign::Whole, "Open full size")
-                .help_keys("Double-click or Enter · Space to peek")
+            Button::icon("open", Sign::Whole, "Open")
                 .size(ButtonSize::Small)
                 .on_press(on(|this, id, window, cx| this.open_card(id, window, cx))),
         )

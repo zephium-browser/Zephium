@@ -9,9 +9,7 @@ use zephium_product::CanvasEdit;
 
 use crate::owner;
 mod services;
-mod timeline;
 pub use crate::settings::SettingChange;
-pub use timeline::CanvasRun;
 pub use zephium_product::workspace::SkillInfo;
 #[derive(Default)]
 pub struct Prompts {

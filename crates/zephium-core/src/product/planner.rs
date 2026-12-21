@@ -3,9 +3,6 @@ use crate::tasks::{Reminder, TaskPriority, TaskStep};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskPlan {
-    /// A deliberate decision to stop, kept on the board instead of in Trash.
-    #[serde(default)]
-    pub declined: bool,
     pub priority: TaskPriority,
     pub duration: Option<u32>,
     pub steps: Vec<TaskStep>,

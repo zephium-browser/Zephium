@@ -2,8 +2,9 @@
 //! with its dots, and the lines between cards.
 
 use gpui::{
-    canvas, div, fill, pattern_dots, point, AnyElement, App, Bounds, ContentMask, IntoElement,
-    PathBuilder, Pixels, Point, Size, Styled, Window,
+    canvas, div, fill, linear_color_stop, linear_gradient, pattern_dots, point, AnyElement, App,
+    Bounds, ContentMask, IntoElement, ParentElement, PathBuilder, Pixels, Point, Size, Styled,
+    Window,
 };
 
 use crate::tokens::{line, radius, size, space, ActiveLook, Look};
@@ -29,21 +30,41 @@ pub fn window_buttons() -> Point<Pixels> {
     point(space::s16() + space::s2(), down)
 }
 
-/// The native backdrop is already behind the frame. Only the well is opaque.
+/// The window's material. Over the sidebar the desktop comes through a
+/// little; from the canvas on, the material is whole. `corner` rounds it
+/// where no system window does.
 pub fn material(
     _window: Size<Pixels>,
     well: Bounds<Pixels>,
-    _corner: Pixels,
+    corner: Pixels,
     look: &Look,
 ) -> impl IntoElement {
+    let tone = look.tone.material;
+    let clear = tone.opacity(look.sidebar_cover);
+    let layer = || div().absolute().top_0().h_full();
     div()
         .absolute()
-        .left(well.left())
-        .top(well.top())
-        .w(well.size.width)
-        .h(well.size.height)
-        .rounded(radius::well())
-        .bg(look.tone.well)
+        .top_0()
+        .left_0()
+        .size_full()
+        .child(
+            layer()
+                .left_0()
+                .w(well.left())
+                .rounded_l(corner)
+                .bg(linear_gradient(
+                    90.,
+                    linear_color_stop(clear, 0.8),
+                    linear_color_stop(tone, 1.),
+                )),
+        )
+        .child(
+            layer()
+                .left(well.left())
+                .right_0()
+                .rounded_r(corner)
+                .bg(tone),
+        )
 }
 
 /// Cover the corners of all layers sharing the well, including opaque panels.
