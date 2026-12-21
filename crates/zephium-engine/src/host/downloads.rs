@@ -264,7 +264,7 @@ pub(crate) struct Downloads {
     retired: RefCell<HashSet<ProfileId>>,
     drained_profiles: RefCell<HashSet<ProfileId>>,
     waiters: RefCell<Vec<DrainWaiter>>,
-    persistence_failed: Cell<bool>,
+    failure: Cell<Option<&'static str>>,
     recovery: RefCell<recovery::Recovery>,
     work: Cell<usize>,
     directory_panels: RefCell<HashMap<u64, (DirectoryPanel, DialogLease)>>,
@@ -318,6 +318,12 @@ impl Downloads {
                 .any(|call| call.partition.profile() == profile)
         })
     }
+    fn record_failure(&self, reason: &'static str) {
+        if self.failure.get().is_none() {
+            self.failure.set(Some(reason));
+        }
+    }
+
     fn changed(&self, profile: ProfileId) {
         (self.notify)(profile);
         if let Some(watch) = &*self.watch.borrow() {
@@ -353,7 +359,7 @@ impl Downloads {
             retired: RefCell::new(HashSet::new()),
             drained_profiles: RefCell::new(HashSet::new()),
             waiters: RefCell::new(Vec::new()),
-            persistence_failed: Cell::new(false),
+            failure: Cell::new(None),
             recovery: RefCell::default(),
             work: Cell::new(0),
             directory_panels: RefCell::new(HashMap::new()),
@@ -847,6 +853,12 @@ impl Downloads {
         }
         #[cfg(target_os = "windows")]
         self.release_retained_views();
+        // The last sweep must follow both the runtime notice and the drop
+        // of every Destination. Its directory lease denies recovery's DELETE.
+        #[cfg(windows)]
+        if self.stopping.get() {
+            self.begin_shutdown_recovery();
+        }
         if self.work.get() == 0 {
             let mut ready = Vec::new();
             {
@@ -875,7 +887,14 @@ impl Downloads {
                     .borrow_mut()
                     .retain(|owner, _| profile.is_some_and(|profile| *owner != profile));
                 let clean =
-                    !self.persistence_failed.get() && self.finish_retirement_recovery(profile);
+                    self.failure.get().is_none() && self.finish_retirement_recovery(profile);
+                if !clean && profile.is_none() {
+                    let reason = self
+                        .failure
+                        .get()
+                        .unwrap_or_else(|| self.recovery.borrow().failure_reason());
+                    eprintln!("Browser shutdown downloads failed ({reason})");
+                }
                 if clean && let Some(profile) = profile {
                     self.drained_profiles.borrow_mut().insert(profile);
                 }
@@ -909,12 +928,11 @@ impl Downloads {
 
     fn message(self: &Rc<Self>, message: Message) {
         #[cfg(target_os = "macos")]
-        let native_notice = matches!(message, Message::Cancelled(_));
-        #[cfg(target_os = "windows")]
-        let native_notice = matches!(message, Message::RuntimeExited(_));
-        if !native_notice {
+        if !matches!(message, Message::Cancelled(_)) {
             self.work.set(self.work.get().saturating_sub(1));
         }
+        #[cfg(windows)]
+        self.work.set(self.work.get().saturating_sub(1));
         match message {
             Message::RecoveryProfiles(reply) => self.recovery_profiles(reply),
             Message::RecoveryPage(profile, reply) => self.recovery_page(profile, reply),
@@ -990,10 +1008,28 @@ impl Downloads {
                     let transfer = self.active.borrow_mut().remove(&id);
                     if let Some(mut transfer) = transfer {
                         if !saved {
-                            self.persistence_failed.set(true);
+                            self.record_failure(match reply {
+                                DownloadStoreReply::Error(DownloadError::Invalid) => {
+                                    "terminal record rejected"
+                                }
+                                DownloadStoreReply::Error(DownloadError::Capacity) => {
+                                    "terminal record capacity"
+                                }
+                                _ => "terminal record save",
+                            });
                             transfer.record.error = Some(DownloadError::Storage);
                         }
                         let profile = transfer.partition.profile();
+                        #[cfg(windows)]
+                        if self.stopping.get() {
+                            // A late save must not refill the retry list cleared by quiesce.
+                            transfer.retry = None;
+                            if !matches!(transfer.partition, Partition::Ephemeral(_)) {
+                                self.recovery
+                                    .borrow_mut()
+                                    .remember_stage(profile, &transfer.record);
+                            }
+                        }
                         if matches!(
                             transfer.record.state,
                             DownloadState::Failed | DownloadState::Interrupted

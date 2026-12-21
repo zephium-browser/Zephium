@@ -286,6 +286,12 @@ impl SourceMaterialSignal {
 }
 
 impl ManagedBlocker {
+    /// Stop speculative list updates before the rest of the profile drains.
+    #[cfg(windows)]
+    pub fn stop_preparation(&self) {
+        self.compiler.stop_preparation();
+    }
+
     /// Starts a cache-backed compiler without a provisioned update repository.
     ///
     /// Disabled profiles still receive an explicit allow-all generation.
@@ -750,6 +756,8 @@ impl ManagedBlocker {
                 }
                 let completion = Arc::clone(&self.transitions);
                 let native_validation = self.native_validation.clone();
+                #[cfg(windows)]
+                let compiler = Arc::downgrade(&self.compiler);
                 let dispatch = self.compiler.prepare_catalog_rules(
                     identity.manifest_sha256,
                     candidate.catalog,
@@ -776,6 +784,15 @@ impl ManagedBlocker {
                                 ),
                             });
                         };
+                        // A cancelled candidate can be retried next launch. Never
+                        // reject its authenticated source or publish a failure.
+                        #[cfg(windows)]
+                        if compiler
+                            .upgrade()
+                            .is_none_or(|worker| worker.preparation_stopped())
+                        {
+                            return finish(None);
+                        }
                         match (outcome, native_validation) {
                             (Err(failure), _) => {
                                 finish(Some(CatalogPreparationOutcome::Failed(failure)))
@@ -2042,6 +2059,8 @@ impl BlockerCompiler for ManagedBlocker {
     }
 
     fn shutdown_until(&self, deadline: Instant) -> BlockerShutdownOutcome {
+        #[cfg(windows)]
+        self.stop_preparation();
         let Some(_serial) = lock_until(&self.shutdown_serial, deadline) else {
             return BlockerShutdownOutcome::Unclean;
         };

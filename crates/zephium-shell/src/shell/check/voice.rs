@@ -7,7 +7,7 @@ use zephium_host::voice::{Control, Conversation, Fault, Listener, Stop, Utteranc
 #[cfg(windows)]
 mod windows;
 
-struct Script {
+pub(super) struct Script {
     input: Mutex<Option<Arc<dyn Listener>>>,
     words: &'static str,
     stopped: Mutex<Option<Stop>>,
@@ -15,6 +15,14 @@ struct Script {
 }
 
 impl Script {
+    pub(super) fn listening(&self, s: &Shell) -> bool {
+        matches!(s.island.voice, Some(Voice::Listening(_)))
+            && self.input.lock().is_ok_and(|i| i.is_some())
+            && self.stopped.lock().is_ok_and(|stop| stop.is_none())
+            && !s.voice.settings_requested
+            && s.asking.is_empty()
+    }
+
     fn partial(&self) -> Result<()> {
         self.input
             .lock()
@@ -109,6 +117,22 @@ impl<H: Capture> Check<'_, H> {
             s.system_voice(false)
                 .is_some_and(|v| Arc::ptr_eq(&v, &expected))
         })?);
+        Ok(script)
+    }
+
+    pub(super) async fn listen_until_quit(&mut self) -> Result<Arc<Script>> {
+        let script = self.script_voice("", None)?;
+        self.update(|s, w, cx| {
+            #[cfg(windows)]
+            {
+                s.voice.windows.background_script = true;
+            }
+            s.listen_voice(false, w, cx);
+        })?;
+        ensure!(
+            self.wait("script listening", |s| script.listening(s))
+                .await?
+        );
         Ok(script)
     }
 

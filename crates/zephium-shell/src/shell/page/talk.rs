@@ -653,7 +653,7 @@ impl Shell {
                     Button::icon("talk-copy", Sign::Copy, "Copy answer with source").on_press(
                         self.on_shell(cx, move |s, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()));
-                            s.notice("Answer copied", cx)
+                            s.confirmed("Answer copied", cx)
                         }),
                     ),
                 )

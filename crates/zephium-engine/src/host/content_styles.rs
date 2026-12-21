@@ -364,6 +364,34 @@ struct DocumentIdentity {
 }
 
 impl EngineHost {
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(crate) fn check_block_loopback(&self, item: ItemId, address: String) {
+        struct Rule(String, Option<Policy>);
+        impl NetworkRequestPolicy for Rule {
+            fn for_profile(&self) -> Policy {
+                Arc::new(Self(
+                    self.0.clone(),
+                    self.1.as_ref().map(|p| p.for_profile()),
+                ))
+            }
+            fn decide(&self, request: &NetworkRequest<'_>) -> NetworkDecision {
+                if request.resource_type() == NetworkResourceType::Document
+                    && request.url() == self.0
+                {
+                    NetworkDecision::Block
+                } else {
+                    self.1
+                        .as_ref()
+                        .map_or(NetworkDecision::Allow, |p| p.decide(request))
+                }
+            }
+        }
+        if let Some(view) = self.views.get(&item) {
+            let mut guard = view.site_scope.navigation.borrow_mut();
+            guard.lists = Some(Arc::new(Rule(address, guard.lists.take())));
+        }
+    }
+
     /// Replaces the Ask panel style of one registrable site; empty removes it.
     /// The CSS was validated and re-serialized by the page-assist core.
     pub(crate) fn set_page_style(&mut self, profile: ProfileId, site: String, css: Arc<str>) {

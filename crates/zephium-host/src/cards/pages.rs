@@ -808,3 +808,25 @@ async fn a_permission_request_moves_twice_without_extending_its_life_or_reusing_
     }
     assert!(profile.close().await);
 }
+
+impl CardPages {
+    pub fn active_for_extensions(&self) -> bool {
+        self.active && !self.private
+    }
+}
+
+#[cfg(windows)]
+impl CardPages {
+    pub(crate) fn open_options(
+        &self,
+        item: ItemId,
+        url: &url::Url,
+        bounds: zephium_core::geometry::Rect,
+    ) -> bool {
+        self.ready()
+            && self.active_for_extensions()
+            && self
+                .engine
+                .create_view(item, self.partition, url.as_str(), bounds)
+    }
+}

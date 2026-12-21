@@ -32,6 +32,15 @@ pub enum SiteAsk {
     /// Ads and trackers may show on a site the person names.
     Pause(BlockerSite),
     Inspect(PageOrigin),
+    Hide {
+        origin: PageOrigin,
+        selector: String,
+        label: String,
+    },
+    Restore {
+        origin: PageOrigin,
+        rule: u64,
+    },
     Permission {
         origin: PageOrigin,
         kind: SitePermissionKind,
@@ -69,6 +78,7 @@ pub struct SiteState {
     /// Saved target. Policy installation is asynchronous.
     pub enabled: bool,
     pub exceptions: Arc<[BlockerSite]>,
+    pub hidden: Vec<PersonalHide>,
     pub grants: Arc<[SitePermission]>,
     pub origin: Option<PageOrigin>,
     pub permissions: Vec<SitePermission>,
@@ -352,6 +362,8 @@ impl Service {
                 });
             }
             SiteAsk::Inspect(o)
+            | SiteAsk::Hide { origin: o, .. }
+            | SiteAsk::Restore { origin: o, .. }
             | SiteAsk::ClearData(o)
             | SiteAsk::Permission { origin: o, .. }
             | SiteAsk::Block { origin: o, .. }
@@ -425,6 +437,34 @@ impl Service {
                     _ => return Err("Couldn’t clear this site’s cookies and data."),
                 }
             }
+            SiteAsk::Hide {
+                selector, label, ..
+            } => {
+                let selector = self
+                    .blocker
+                    .get()
+                    .and_then(|b| b.validate_personal_selector(&selector))
+                    .ok_or("That part of the page can’t be hidden safely.")?;
+                let hide = PersonalHide {
+                    id: 0,
+                    site: site.clone(),
+                    selector,
+                    label: zephium_core::item::sanitize_page_title(&label),
+                    enabled: true,
+                };
+                self.change_site(
+                    &engine,
+                    id,
+                    site.clone(),
+                    SitePreferenceChange::AddHide(hide),
+                )?;
+            }
+            SiteAsk::Restore { rule, .. } => self.change_site(
+                &engine,
+                id,
+                site.clone(),
+                SitePreferenceChange::RemoveHide { id: rule },
+            )?,
             SiteAsk::Block { enabled, .. } => self.block(&engine, id, site.clone(), enabled)?,
         }
         let grants = self.list(id)?;
@@ -439,6 +479,12 @@ impl Service {
         Ok(SiteState {
             enabled,
             exceptions: sites.paused_sites().cloned().collect(),
+            hidden: sites
+                .hides()
+                .iter()
+                .filter(|h| h.site == site)
+                .cloned()
+                .collect(),
             grants: grants.into(),
             origin: Some(origin),
             permissions,
@@ -464,12 +510,32 @@ impl Service {
         site: BlockerSite,
         enabled: bool,
     ) -> Result<()> {
-        let old = self.sites(id)?;
-        let next = old
-            .changed(SitePreferenceChange::Pause {
+        self.change_site(
+            engine,
+            id,
+            site.clone(),
+            SitePreferenceChange::Pause {
                 site,
                 paused: !enabled,
-            })
+            },
+        )
+    }
+
+    fn change_site(
+        &self,
+        engine: &WebviewEngine,
+        id: ProfileId,
+        site: BlockerSite,
+        change: SitePreferenceChange,
+    ) -> Result<()> {
+        let old = self.sites(id)?;
+        if let SitePreferenceChange::RemoveHide { id } = &change
+            && !old.hides().iter().any(|h| h.id == *id && h.site == site)
+        {
+            return Err(STALE);
+        }
+        let next = old
+            .changed(change)
             .map_err(|_| "Couldn’t change blocking for this site.")?;
         let prepared = self
             .blocker

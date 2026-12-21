@@ -1068,7 +1068,7 @@ impl Shell {
                     if done.is_some() {
                         remaining.set(remaining.get() - 1);
                         if remaining.get() == 0 {
-                            this.notice("Added to Tasks", cx)
+                            this.confirmed("Added to Tasks", cx)
                         }
                     }
                 },

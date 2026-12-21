@@ -4,16 +4,69 @@ use anyhow::{ensure, Context, Result};
 use zephium_core::ports::engine::{Engine, TabPreviewTarget, TabPreviewTiming};
 use zephium_core::{ports::engine::NativeDispatch, product::PagePosition};
 
+// Never print a prompt's text, file name or address.
+pub(crate) fn prompt_name(prompt: Option<&Prompt>) -> &'static str {
+    match prompt.map(|p| &p.question) {
+        Some(Question::Download(_)) => "download permission",
+        Some(Question::Permission(_)) => "site permission",
+        Some(Question::SignIn(_)) => "sign in",
+        Some(Question::KeepPassword { .. }) => "save password",
+        Some(Question::Certificate { .. }) => "certificate",
+        Some(Question::Unresponsive) => "unresponsive page",
+        Some(Question::Panel(Panel::Dialog { .. })) => "script dialog",
+        Some(Question::Panel(Panel::Files { .. })) => "file picker",
+        #[cfg(windows)]
+        Some(Question::Panel(Panel::Location { .. })) => "location",
+        None => "none",
+    }
+}
+
+pub(super) fn allow_answer(
+    main: &MainThread,
+    link: &Link,
+    ticket: Ticket,
+    answer: &Answer,
+) -> bool {
+    let prompt = link
+        .current()
+        .prompts
+        .entries
+        .iter()
+        .find(|p| p.ticket == ticket);
+    let local = |site: &str| {
+        main.core.fixture().is_some()
+            && std::env::var("ZEPHIUM_CHECK_PORT")
+                .is_ok_and(|port| site == format!("http://127.0.0.1:{port}"))
+    };
+    let allowed = prompt.is_some_and(|p| match &p.question {
+        Question::Panel(Panel::Dialog { .. }) => true,
+        Question::KeepPassword { site, .. } => local(site.as_str()),
+        // Only this one-file grant has a destination inside the quit fixture.
+        Question::Download(download) => {
+            matches!(answer, Answer::AllowOnce)
+                && std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("quit")
+                && matches!(
+                    std::env::var("ZEPHIUM_QUIT_WITH").as_deref(),
+                    Ok("download" | "all")
+                )
+                && download.filename == "journal.txt"
+                && local(download.site.as_str())
+                && main
+                    .resident(p.card)
+                    .is_some_and(|page| page.url == format!("{}/workflow", download.site.as_str()))
+        }
+        _ => false,
+    });
+    if !allowed {
+        println!("FAIL unexpected native prompt - {}", prompt_name(prompt));
+    }
+    allowed
+}
+
 #[cfg(windows)]
 impl Surfaces {
     pub(crate) fn voice_item(&self, id: CardId) -> Option<zephium_core::ids::ItemId> {
         self.main.as_ref()?.borrow().resident(id).map(|p| p.item)
-    }
-
-    pub(crate) fn native_keyboard(&self, id: CardId) -> bool {
-        self.surfaces
-            .get(&id)
-            .is_some_and(|(_, surface)| surface.native_keyboard())
     }
 
     pub(crate) fn presentation_status(&self, id: CardId) -> String {
@@ -38,6 +91,12 @@ impl Surfaces {
 }
 
 impl Surfaces {
+    pub(crate) fn native_keyboard(&self, id: CardId) -> bool {
+        self.surfaces
+            .get(&id)
+            .is_some_and(|(_, surface)| surface.native_keyboard())
+    }
+
     pub(crate) fn ready_for_input(&self, id: CardId) -> bool {
         self.presented(id)
             && self.surfaces.get(&id).is_some_and(|(stage, surface)| {
