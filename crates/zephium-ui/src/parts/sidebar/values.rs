@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use crate::parts::{AppIcon, Changed, Face, Handler, Lead, RunState};
-use crate::sign::Sign;
+
 use crate::tokens::size;
 
 /// Which row: a workspace, or something in the open workspace.
@@ -103,6 +103,8 @@ pub struct SidebarRow {
     pub arrow: Option<bool>,
     /// It can be dragged to another place in its list.
     pub moves: bool,
+    /// The second tab in a split occupies the same line as its parent.
+    pub joined: bool,
     pub inside: Vec<SidebarRow>,
 }
 
@@ -121,6 +123,7 @@ impl SidebarRow {
             strong: false,
             arrow: None,
             moves: false,
+            joined: false,
             inside: Vec::new(),
         }
     }
@@ -146,7 +149,7 @@ impl SidebarRow {
     /// How many rows it takes with everything in it that shows.
     pub(super) fn count(&self, current: Option<u128>) -> usize {
         let mut count = 0;
-        self.walk(current, &mut |_| count += 1);
+        self.walk(current, &mut |row| count += usize::from(!row.joined));
         count
     }
 }
@@ -159,26 +162,6 @@ pub enum FootPlace {
     Notes,
     Time,
     System,
-}
-
-impl FootPlace {
-    pub(super) const ALL: [Self; 5] = [
-        Self::NeedsYou,
-        Self::Tasks,
-        Self::Notes,
-        Self::Time,
-        Self::System,
-    ];
-
-    pub(super) fn about(self) -> (&'static str, Sign) {
-        match self {
-            Self::NeedsYou => ("Needs you", Sign::NeedsYou),
-            Self::Tasks => ("Tasks", Sign::Task),
-            Self::Notes => ("Notes", Sign::Note),
-            Self::Time => ("Time", Sign::Clock),
-            Self::System => ("System", Sign::Settings),
-        }
-    }
 }
 
 #[derive(Clone, Default)]
@@ -250,10 +233,15 @@ impl SidebarModel {
     /// Scrolls `list` until the row of `key` is in sight, away from the edge
     /// rows fade at.
     pub fn reveal(&self, key: RowKey, list: &ScrollHandle) {
-        let keys = self.keys();
-        let Some(at) = keys.iter().position(|k| *k == key) else {
-            return;
-        };
+        let mut next = 0usize;
+        let mut found = None;
+        self.walk(&mut |row| {
+            if row.key == key {
+                found = Some(next.saturating_sub(usize::from(row.joined)))
+            }
+            next += usize::from(!row.joined);
+        });
+        let Some(at) = found else { return };
         let (row, high) = (size::row(), list.bounds().size.height);
         let top = row * at as f32;
         let margin = if high >= row * 4. { row } else { px(0.) };
@@ -441,7 +429,7 @@ mod tests {
         SidebarRow {
             inside,
             arrow,
-            ..SidebarRow::new(key, "row", Lead::Sign(Sign::Canvas))
+            ..SidebarRow::new(key, "row", Lead::Sign(crate::sign::Sign::Canvas))
         }
     }
 

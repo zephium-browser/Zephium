@@ -158,8 +158,17 @@ impl Shell {
         } else {
             // Choose by recency, then keep the person's manual order.
             let mut ids = Vec::with_capacity(SHORT);
+            let first = self.place.card();
+            let second = self.front.beside.as_ref().map(|b| b.card);
+            let opener = active.and_then(|id| match self.card(id)?.origin {
+                m::Origin::Card(parent) => Some(parent),
+                _ => None,
+            });
             for &key in active
                 .iter()
+                .chain(first.iter())
+                .chain(second.iter())
+                .chain(opener.iter())
                 .chain(self.recent.iter())
                 .chain(outline.iter())
             {

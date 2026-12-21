@@ -42,7 +42,9 @@ pub fn controls_height() -> Pixels {
 
 /// How wide it is closed in a canvas `wide`, with `beside` free on each side.
 pub fn closed(wide: Pixels, beside: Pixels) -> Pixels {
-    size::field_closed().min(wide - beside.max(space::s32()) * 2.)
+    size::field_closed()
+        .min(wide - beside.max(space::s32()) * 2.)
+        .max(Pixels::ZERO)
 }
 
 /// How far the field hangs into the canvas.
@@ -115,6 +117,10 @@ impl Hang {
 /// The field's body and the one edge around it and the canvas, over the whole
 /// window.
 pub fn body(hang: Hang) -> impl IntoElement {
+    body_on(hang, false)
+}
+
+pub fn body_on(hang: Hang, on_material: bool) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |_, _, window, cx| {
@@ -130,7 +136,9 @@ pub fn body(hang: Hang) -> impl IntoElement {
                 }
                 window.paint_drop_shadows(hung, gpui::Corners::all(cut.field_radius), &shadow);
             });
-            cut.paint_field(look.tone.material, window);
+            if !on_material || open > 0. {
+                cut.paint_field(look.tone.material, window);
+            }
             Outline::Cut(cut).paint(&look.edge(Relief::Raised, Reach::Window), window);
         },
     )

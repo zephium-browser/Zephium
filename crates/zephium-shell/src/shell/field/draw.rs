@@ -9,7 +9,7 @@ use gpui::{
 use std::time::{Duration, Instant};
 use zephium_ui::motion::Fade;
 use zephium_ui::parts::field::{
-    body, controls, controls_height, tall, Field, Found, Hang, Rest, Writing,
+    body_on, controls, controls_height, tall, Field, Found, Hang, Rest, Writing,
 };
 use zephium_ui::parts::{
     coming, Body, Button, ButtonKind, ButtonSize, Chip, KeyHint, Lead, ListRow, Menu, MenuItem,
@@ -191,7 +191,10 @@ impl Shell {
                 .top_0()
                 .left_0()
                 .size_full()
-                .child(body(hang))
+                .child(body_on(
+                    hang,
+                    self.open_page_id().is_some() && self.top.value() > 0.99,
+                ))
                 .children(light.map(|(part, strong)| coming(hang, part, strong)))
                 .into_any_element(),
             field: div()

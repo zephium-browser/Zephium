@@ -233,6 +233,71 @@ impl<H: Capture> Check<'_, H> {
         self.click(position.context("missing page beside")?).await
     }
 
+    /// Repeat one motion on presented pages, first reflowing at each step,
+    /// then holding the viewport until release.
+    async fn divider_frames(&mut self) -> Result<()> {
+        let (width, part, visible) = self.update(|s, _, _| {
+            (
+                s.side_width(),
+                s.front.beside.as_ref().map(|b| b.part),
+                s.sidebar.value() > 0.99 && !s.narrow_side(),
+            )
+        })?;
+        let Some(part) = part else { return Ok(()) };
+        for sidebar in [false, true] {
+            if sidebar && !visible {
+                continue;
+            }
+            for held in [false, true] {
+                let mut samples = Vec::new();
+                for step in 1..=24 {
+                    let t = (12 - (12i32 - step).abs()) as f32 / 12.;
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    let started = Instant::now();
+                    self.update(move |s, w, cx| {
+                        if sidebar {
+                            let x = width + zephium_ui::tokens::space::s32() * t;
+                            if held {
+                                s.side.resize = Some(x)
+                            } else {
+                                s.side.pending_width = Some(x)
+                            }
+                        } else if let Some(b) = &mut s.front.beside {
+                            b.part = part + 0.12 * t;
+                            b.held = held.then_some(0);
+                        }
+                        cx.notify();
+                        w.on_next_frame(move |_, _| {
+                            let _ = tx.send(started.elapsed());
+                        });
+                        w.request_animation_frame();
+                    })?;
+                    let elapsed = tokio::time::timeout(Duration::from_secs(2), rx).await??;
+                    samples.push(elapsed.as_secs_f64() * 1000.);
+                }
+                self.update(move |s, _, cx| {
+                    s.side.resize = None;
+                    s.side.pending_width = None;
+                    if let Some(b) = &mut s.front.beside {
+                        b.part = part;
+                        b.held = None;
+                    }
+                    cx.notify()
+                })?;
+                self.pause(150).await;
+                samples.sort_by(f64::total_cmp);
+                println!(
+                    "DIVIDER {} {} median {:.2} ms p95 {:.2} ms",
+                    if sidebar { "sidebar" } else { "split" },
+                    if held { "after" } else { "before" },
+                    samples[12],
+                    samples[22]
+                );
+            }
+        }
+        Ok(())
+    }
+
     async fn beside(&mut self, first: CardId, second: CardId, press_only: bool) -> Result<()> {
         self.update(|s, w, cx| s.command(Command::SideBySide, w, cx))?;
         let both = |s: &Shell| {
@@ -261,6 +326,7 @@ impl<H: Capture> Check<'_, H> {
         }
         self.pause(600).await;
         self.picture("24-beside-pressed", Some(second)).await?;
+        self.divider_frames().await?;
         #[cfg(windows)]
         self.press_side(first).await?;
         #[cfg(target_os = "macos")]

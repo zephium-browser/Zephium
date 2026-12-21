@@ -723,15 +723,23 @@ impl Shell {
             .flex_none()
             .items_center()
             .gap(space::s2())
-            .children(self.pointers(cx))
+            .child(self.pointer(cx))
             .child(apart(cx))
             .child(self.adds(cx))
             .child(
-                Button::icon("island-voice", Sign::Speak, "Talk or dictate")
-                    .when_some(self.keys_of("work.dictate"), |b, k| b.help_keys(k))
-                    .on_press(self.on_shell(cx, |s, w, cx| s.toggle_voice(w, cx))),
+                div()
+                    .id("voice-help")
+                    .tooltip(|_, cx| zephium_ui::parts::Tooltip::new("Live voice").view(cx))
+                    .child(
+                        Button::new("island-voice", "Voice")
+                            .sign(Sign::Speak)
+                            .kind(ButtonKind::Bare)
+                            .disabled(true),
+                    ),
             )
-            .when(!self.store.link.private, |el| el.child(self.asks(cx)))
+            .when(!self.store.link.private, |el| {
+                el.child(self.coding_tools(cx))
+            })
             .child(apart(cx))
             .child(self.nearness(cx))
             .child(noted(move |size| {

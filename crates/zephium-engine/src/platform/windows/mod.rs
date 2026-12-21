@@ -2213,6 +2213,7 @@ pub fn install_accelerators(
 ) -> windows_core::Result<Option<AcceleratorRegistration>> {
     let controller = view.controller();
     let held = Cell::new(None::<(std::time::Instant, u32, bool, bool, bool)>);
+    let fullscreen_escape = Cell::new(false);
     let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |controller, args| {
         let Some(args) = args else {
             return Ok(());
@@ -2226,6 +2227,13 @@ pub fn install_accelerators(
             || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP
         {
             VoiceChord::key_event(key, true);
+            if key == u32::from(VK_ESCAPE.0) && !fullscreen_escape.replace(false) {
+                sink(EngineEvent::ShortcutPressed {
+                    item: item(),
+                    command: "page.escapeReleased".into(),
+                    at,
+                });
+            }
             if let Some((pressed, main, ctrl, shift, alt)) = held.get()
                 && (key == main
                     || (ctrl && key == u32::from(VK_CONTROL.0))
@@ -2262,6 +2270,7 @@ pub fn install_accelerators(
                 .and_then(|controller| unsafe { controller.CoreWebView2() }.ok())
                 .is_some_and(|core| fullscreen::exit_core(&core))
         {
+            fullscreen_escape.set(true);
             return Ok(());
         }
         let hit = {

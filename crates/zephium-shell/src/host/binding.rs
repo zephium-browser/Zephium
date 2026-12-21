@@ -123,10 +123,7 @@ impl Shell {
     }
     pub fn workflows(&self) -> Option<crate::pages::workflows::Workflows> {
         let (scope, _) = self.store.scope();
-        let card = self
-            .place
-            .card()
-            .filter(|id| self.pages.borrow().exists(*id));
+        let card = self.open_page_id();
         self.pages.borrow().workflows(scope, card)
     }
 
