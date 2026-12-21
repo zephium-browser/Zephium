@@ -169,6 +169,11 @@ fn borderless(w: &Edges<ScaledPixels>) -> bool {
     w.top.is_zero() && w.right.is_zero() && w.bottom.is_zero() && w.left.is_zero()
 }
 
+/// Exactly the quads that write depth in shaders.hlsl's is_opaque_rectangle.
+pub(crate) fn writes_depth(quad: &Quad) -> bool {
+    borderless(&quad.border_widths) && is_occluder(quad)
+}
+
 /// Whether `quad` paints every pixel of its rectangle opaquely.
 pub(crate) fn is_occluder(quad: &Quad) -> bool {
     square(&quad.corner_radii)
@@ -371,6 +376,20 @@ mod tests {
             corner_radii: Corners::default(),
             border_widths: Edges::default(),
         }
+    }
+
+    #[test]
+    fn depth_writers_exclude_cutouts_and_bordered_occluders() {
+        let mut rect = quad(1, 0.0, 0.0, 32.0, 32.0, 1.0);
+        assert!(super::writes_depth(&rect));
+        rect.border_widths.top = ScaledPixels(1.0);
+        rect.border_color = hsla(0.0, 0.0, 0.0, 1.0);
+        assert!(super::is_occluder(&rect));
+        assert!(!super::writes_depth(&rect));
+        rect.border_widths = Edges::default();
+        rect.corner_radii.top_left = ScaledPixels(1.0);
+        assert!(!super::writes_depth(&rect));
+        assert!(!super::writes_depth(&quad(2, 0.0, 0.0, 32.0, 32.0, 0.9)));
     }
 
     #[test]

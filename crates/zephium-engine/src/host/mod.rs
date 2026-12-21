@@ -30,6 +30,8 @@ pub mod panels;
     any(target_os = "macos", target_os = "windows")
 ))]
 pub mod workflow;
+#[cfg(windows)]
+pub use dispatch::release_main_thread_host;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use dispatch::stage_screen_bounds;
 #[cfg(target_os = "macos")]

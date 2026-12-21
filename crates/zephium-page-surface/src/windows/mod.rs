@@ -800,6 +800,50 @@ impl Drop for Host {
     }
 }
 
+impl Drop for Page {
+    fn drop(&mut self) {
+        // The composition tree owns the attachment independently of this
+        // page. Let the hide frame move any open menus to the base before
+        // removing the last portal (which switches GPUI to plain drawing).
+        let id = self.portal.id();
+        self.window
+            .spawn(async move |cx| {
+                let _ = cx.update(|window, _| {
+                    // A minimized window stops getting frames. Whichever
+                    // happens first, hiding or presenting, retires this id once.
+                    let pending = Rc::new(Cell::new(Some(id)));
+                    let remove = move |window: &mut Window| {
+                        if let Some(id) = pending.take()
+                            && let Err(error) = window
+                                .enable_window_composition()
+                                .and_then(|tree| tree.remove_surface(id))
+                        {
+                            eprintln!("page-surface: cannot remove portal: {error:#}");
+                        }
+                    };
+                    if !window.is_visible() {
+                        return remove(window);
+                    }
+                    let on_hide = remove.clone();
+                    let visibility = window.observe_window_visibility(move |state, window, _| {
+                        if !state.is_visible() {
+                            on_hide(window);
+                        }
+                    });
+                    window.on_next_frame(move |window, cx| {
+                        drop(visibility);
+                        window
+                            .spawn(cx, async move |cx| {
+                                let _ = cx.update(|window, _| remove(window));
+                            })
+                            .detach();
+                    });
+                });
+            })
+            .detach();
+    }
+}
+
 pub fn configure_frame(window: &Window) -> Result<()> {
     use windows::Win32::{
         Foundation::{LPARAM, LRESULT, WPARAM},

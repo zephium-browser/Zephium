@@ -227,6 +227,8 @@ async fn admit(
                     ensure!(bytes.len() <= LIMIT);
                     stream.write_u32(bytes.len() as u32).await?;
                     stream.write_all(&bytes).await?;
+                    // A missing reply cannot distinguish a lost request from
+                    // a lost acknowledgement. Only CLOSING permits replay.
                     return match stream.read_u8().await? {
                         ACCEPTED => Ok(Admission::Delivered),
                         CLOSING => Ok(Admission::Closing(stream)),
@@ -253,7 +255,7 @@ async fn admit(
         match released {
             Ok(0) => (),
             #[cfg(windows)]
-            Err(error) if matches!(error.raw_os_error(), Some(109 | 233)) => (),
+            Err(error) if matches!(error.raw_os_error(), Some(109 | 232 | 233)) => (),
             Err(error) => return Err(error.into()),
             Ok(_) => anyhow::bail!("unexpected launch reply"),
         }
@@ -313,6 +315,10 @@ async fn listen(
                     Ok(()) => {
                         stream.write_u8(ACCEPTED).await?;
                         stream.flush().await?;
+                        // DisconnectNamedPipe discards unread replies. The client
+                        // closes on ACCEPTED. The enclosing timeout bounds this read.
+                        #[cfg(windows)]
+                        let _ = stream.read_u8().await;
                     }
                     Err(async_channel::TrySendError::Closed(_)) => {
                         ensure!(waiting.len() < MAX_LAUNCHES, "too many waiting launches");
@@ -477,6 +483,42 @@ mod tests {
     #[tokio::test]
     async fn launch_waits_for_the_closing_owner_and_keeps_its_address() {
         handover("one", &["https://one.invalid/"]).await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_lost_reply_does_not_replay_a_possibly_accepted_link() {
+        let launches = Launches::new("before-reply");
+        let mut old = Listener::bind(launches.id.clone()).await.unwrap();
+        launches
+            .files
+            .publish(&Discovery {
+                protocol: 1,
+                endpoint: old.endpoint().into(),
+                pid: std::process::id(),
+                exe: std::env::current_exe().unwrap().canonicalize().unwrap(),
+                app_version: "test".into(),
+                profiles: vec![],
+            })
+            .unwrap();
+        let url = "https://one.invalid/";
+        let waiter = launches.launch(url);
+        let (mut client, _) = tokio::time::timeout(WAIT, old.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let n = client.read_u32().await.unwrap() as usize;
+        assert!(n <= LIMIT);
+        let mut bytes = vec![0; n];
+        client.read_exact(&mut bytes).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Vec<String>>(&bytes).unwrap(),
+            [url]
+        );
+        // The owner received the link, then exited before acknowledging it.
+        drop(client);
+        drop(old);
+        assert!(waiter.await.unwrap().is_err());
     }
 
     #[tokio::test]

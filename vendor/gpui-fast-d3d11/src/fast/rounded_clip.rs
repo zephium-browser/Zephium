@@ -214,7 +214,9 @@ fn group_globals(
     crate::fast::globals::write_globals(
         target.globals,
         context,
-        &[crate::fast::frame::scene_globals(&viewport, draws_opaque)],
+        &[target
+            .globals
+            .scene_globals([viewport.Width, viewport.Height], 0., draws_opaque)],
     )?;
     let at_depth = windows::Win32::Graphics::Direct3D11::D3D11_VIEWPORT {
         MinDepth: depth,
@@ -230,8 +232,11 @@ fn restore_globals(
     target: &Target<'_>,
     viewport: &windows::Win32::Graphics::Direct3D11::D3D11_VIEWPORT,
 ) -> Result<()> {
-    let mut params = crate::fast::frame::scene_globals(viewport, false);
-    params.depth_scale = target.depth_scale.unwrap_or(0.0);
+    let params = target.globals.scene_globals(
+        [viewport.Width, viewport.Height],
+        target.depth_scale.unwrap_or(0.0),
+        false,
+    );
     crate::fast::globals::write_globals(target.globals, target.device_context, &[params])?;
     unsafe {
         target

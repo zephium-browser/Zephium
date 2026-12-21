@@ -30,6 +30,13 @@ const MAX_ATLAS_SIZE: Size<DevicePixels> = Size {
 const DEDICATED_TEXTURE_THRESHOLD: i32 = 512;
 const MAX_PACKED_TILES_PER_TEXTURE: u32 = 16_384;
 
+// Keep the full allocator and row width so packing, texture ids and batching
+// stay identical. Only back the occupied rows, in power-of-two steps. Shaders
+// derive UVs from texel bounds and the current view's dimensions.
+fn packed_height(bottom: u32) -> u32 {
+    bottom.max(256).next_power_of_two()
+}
+
 fn is_dedicated_size(size: Size<DevicePixels>) -> bool {
     size.width.0 > DEDICATED_TEXTURE_THRESHOLD || size.height.0 > DEDICATED_TEXTURE_THRESHOLD
 }
@@ -56,6 +63,7 @@ struct DirectXAtlasTexture {
     byte_size: usize,
     bytes_per_pixel: u32,
     allocator: AtlasAllocator,
+    height: u32,
     texture: ID3D11Texture2D,
     view: [Option<ID3D11ShaderResourceView>; 1],
     live_atlas_keys: u32,
@@ -225,14 +233,16 @@ impl DirectXAtlasTextures {
                 .iter_mut()
                 .rev()
                 .filter(|texture| !texture.dedicated && texture.is_image == is_image)
-                .find_map(|texture| texture.allocate(size))
+                .find_map(|texture| texture.allocate(size, &self.device, &self.device_context))
             {
                 return Some(tile);
             }
         }
 
-        let texture = self.push_texture(size, texture_kind, dedicated, is_image)?;
-        texture.allocate(size)
+        let device = self.device.clone();
+        let context = self.device_context.clone();
+        self.push_texture(size, texture_kind, dedicated, is_image)?
+            .allocate(size, &device, &context)
     }
 
     fn push_texture(
@@ -267,9 +277,14 @@ impl DirectXAtlasTextures {
                 bytes_per_pixel = 4;
             }
         }
+        let height = if dedicated {
+            size.height.0 as u32
+        } else {
+            packed_height(min_size.height.0 as u32)
+        };
         let texture_desc = D3D11_TEXTURE2D_DESC {
             Width: size.width.0 as u32,
-            Height: size.height.0 as u32,
+            Height: height,
             MipLevels: 1,
             ArraySize: 1,
             Format: pixel_format,
@@ -297,7 +312,6 @@ impl DirectXAtlasTextures {
             AtlasTextureKind::Polychrome => &mut self.polychrome_textures,
             AtlasTextureKind::Subpixel => &mut self.subpixel_textures,
         };
-        let index = texture_list.free_list.pop();
         let view = unsafe {
             let mut view = None;
             self.device
@@ -305,8 +319,9 @@ impl DirectXAtlasTextures {
                 .ok()?;
             [view]
         };
+        let index = texture_list.free_list.pop();
         let byte_size = (size.width.0 as usize)
-            .saturating_mul(size.height.0 as usize)
+            .saturating_mul(height as usize)
             .saturating_mul(bytes_per_pixel as usize);
         let atlas_texture = DirectXAtlasTexture {
             id: AtlasTextureId {
@@ -318,6 +333,7 @@ impl DirectXAtlasTextures {
             byte_size,
             bytes_per_pixel,
             allocator: AtlasAllocator::new(device_size_to_etagere(size)),
+            height,
             texture,
             view,
             live_atlas_keys: 0,
@@ -342,11 +358,21 @@ impl DirectXAtlasTextures {
 }
 
 impl DirectXAtlasTexture {
-    fn allocate(&mut self, size: Size<DevicePixels>) -> Option<AtlasTile> {
+    fn allocate(
+        &mut self,
+        size: Size<DevicePixels>,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+    ) -> Option<AtlasTile> {
         if !self.dedicated && self.live_atlas_keys >= MAX_PACKED_TILES_PER_TEXTURE {
             return None;
         }
         let allocation = self.allocator.allocate(device_size_to_etagere(size))?;
+        let bottom = (allocation.rectangle.min.y + size.height.0) as u32;
+        if bottom > self.height && self.grow(device, context, packed_height(bottom)).is_err() {
+            self.allocator.deallocate(allocation.id);
+            return None;
+        }
         let tile = AtlasTile {
             texture_id: self.id,
             tile_id: allocation.id.into(),
@@ -358,6 +384,33 @@ impl DirectXAtlasTexture {
         };
         self.live_atlas_keys += 1;
         Some(tile)
+    }
+
+    fn grow(
+        &mut self,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        height: u32,
+    ) -> anyhow::Result<()> {
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        let mut texture = None;
+        let mut view = None;
+        unsafe {
+            self.texture.GetDesc(&mut desc);
+            desc.Height = height;
+            device.CreateTexture2D(&desc, None, Some(&mut texture))?;
+        }
+        let texture = texture.ok_or_else(|| anyhow::anyhow!("missing atlas texture"))?;
+        unsafe {
+            device.CreateShaderResourceView(&texture, None, Some(&mut view))?;
+            // Same immediate context as tile uploads. No CPU readback or resampling.
+            context.CopySubresourceRegion(&texture, 0, 0, 0, 0, &self.texture, 0, None);
+        }
+        self.height = height;
+        self.byte_size = desc.Width as usize * height as usize * self.bytes_per_pixel as usize;
+        self.texture = texture;
+        self.view = [view];
+        Ok(())
     }
 
     fn upload(
@@ -457,6 +510,21 @@ mod tests {
             &device.expect("D3D11CreateDevice returned no device"),
             &device_context.expect("D3D11CreateDevice returned no device context"),
         )
+    }
+
+    #[test]
+    fn packed_rows_grow_only_at_crossings_and_never_exceed_the_allocator() {
+        let mut allocator = AtlasAllocator::new(device_size_to_etagere(DEFAULT_ATLAS_SIZE));
+        let mut heights = Vec::new();
+        while let Some(tile) = allocator.allocate(etagere::Size::new(512, 256)) {
+            let bottom = tile.rectangle.max.y as u32;
+            let height = packed_height(bottom);
+            assert!(height >= bottom && height <= DEFAULT_ATLAS_SIZE.height.0 as u32);
+            heights.push(height);
+        }
+        assert_eq!(heights, [256, 256, 512, 512, 1024, 1024, 1024, 1024]);
+        assert_eq!(packed_height(257), 512);
+        assert_eq!(packed_height(513), 1024);
     }
 
     fn make_image_key(image_id: usize) -> AtlasKey {
