@@ -422,8 +422,9 @@ impl Hub {
 
     pub(super) fn purge_legacy_profile_state(&mut self) -> rusqlite::Result<()> {
         if let Some(dir) = &self.dir {
-            let degraded = harden_registered_profile_files(dir, &self.registry, true, true)?;
+            let (degraded, opened) = harden_registered_profile_files(dir, &self.registry, true, true)?;
             self.degraded_profiles.extend(degraded);
+            self.profiles.extend(opened);
             self.profiles
                 .retain(|profile, _| !self.degraded_profiles.contains(profile));
             return Ok(());

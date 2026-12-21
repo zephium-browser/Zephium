@@ -1,6 +1,6 @@
 //! Filesystem identity, database admission, and connection hardening.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags};
@@ -10,6 +10,7 @@ use crate::migrations;
 
 use super::compatibility::clear_legacy_session_rows_once;
 use super::history::enforce_history_budget;
+use super::resources;
 
 pub(super) fn open_database(path: &Path) -> rusqlite::Result<Connection> {
     let path = canonical_child_path(path)?;
@@ -347,7 +348,10 @@ pub(super) fn configure(conn: &Connection) -> rusqlite::Result<()> {
 /// the session, keeps FULL.
 pub(super) fn configure_profile(conn: &Connection) -> rusqlite::Result<()> {
     configure(conn)?;
-    conn.execute_batch("PRAGMA synchronous=NORMAL;")
+    conn.execute_batch(
+        "PRAGMA synchronous=NORMAL;
+         PRAGMA cache_size=-8000;",
+    )
 }
 
 pub(super) fn configure_validation(conn: &Connection) -> rusqlite::Result<()> {
@@ -372,10 +376,11 @@ pub(super) fn harden_registered_profile_files(
     registry: &HashSet<ProfileId>,
     purge_session: bool,
     allow_degraded: bool,
-) -> rusqlite::Result<HashSet<ProfileId>> {
+) -> rusqlite::Result<(HashSet<ProfileId>, HashMap<ProfileId, Connection>)> {
     let mut profiles: Vec<ProfileId> = registry.iter().copied().collect();
     profiles.sort_unstable_by_key(ToString::to_string);
     let mut degraded = HashSet::new();
+    let mut opened = HashMap::new();
     for profile in profiles {
         let path = dir.join(format!("profile-{profile}.sqlite"));
         if !regular_file_exists(&path)? {
@@ -421,6 +426,7 @@ pub(super) fn harden_registered_profile_files(
         let result = configure_profile(&conn)
             .and_then(|()| migrations::apply(&mut conn, migrations::PROFILE))
             .and_then(|()| enforce_history_budget(&conn))
+            .and_then(|()| resources::prune_receipts(&conn))
             .and_then(|()| {
                 if purge_session {
                     clear_legacy_session_rows_once(&mut conn)
@@ -428,15 +434,22 @@ pub(super) fn harden_registered_profile_files(
                     Ok(())
                 }
             });
-        if let Err(error) = result {
-            if !allow_degraded {
-                return Err(error);
+        match result {
+            Ok(()) => {
+                opened.insert(profile, conn);
             }
-            eprintln!("store: disabling failed ancillary database for profile {profile}: {error}");
-            degraded.insert(profile);
+            Err(error) => {
+                if !allow_degraded {
+                    return Err(error);
+                }
+                eprintln!(
+                    "store: disabling failed ancillary database for profile {profile}: {error}"
+                );
+                degraded.insert(profile);
+            }
         }
     }
-    Ok(degraded)
+    Ok((degraded, opened))
 }
 
 fn validate_directory(path: &Path) -> rusqlite::Result<()> {

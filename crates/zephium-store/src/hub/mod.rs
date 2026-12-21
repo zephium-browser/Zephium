@@ -115,12 +115,17 @@ pub struct Hub {
     /// files are preserved and never retried, opened read-write, or recreated
     /// during this process.
     degraded_profiles: HashSet<ProfileId>,
+    /// Registered profiles whose media orphan scan has already completed.
+    media_orphans_reconciled: HashSet<ProfileId>,
     /// Visits recorded per profile since history was last held to its row
     /// cap; the cap's ordered walk runs once per batch of visits, not each.
     visits_since_prune: HashMap<ProfileId, u32>,
     legacy_state_purged: bool,
     /// The session this Hub last committed, to skip rewriting an identical one.
     committed_session: Option<String>,
+    /// The canonical session state matching `committed_session` and `registry`,
+    /// to skip cloning, canonicalizing, and serializing on no-op persists.
+    committed_session_state: Option<SessionState>,
     /// Exact source bytes awaiting a backup before canonical state replaces them.
     pending_session_backup: Option<session::SessionBackupSource>,
     session_backup_checkpoint_pending: bool,
@@ -215,9 +220,11 @@ impl Hub {
             registry: HashSet::new(),
             session_scopes: HashSet::new(),
             degraded_profiles: HashSet::new(),
+            media_orphans_reconciled: HashSet::new(),
             visits_since_prune: HashMap::new(),
             legacy_state_purged: false,
             committed_session: None,
+            committed_session_state: None,
             pending_session_backup: None,
             session_backup_checkpoint_pending: false,
             session_backup_expiry: None,
@@ -268,8 +275,10 @@ impl Hub {
             // SQLite sidecars remain absent. A resurrected artifact reopens
             // local cleanup without repeating native erasure.
             hub.reconcile_completed_profile_deletion_tombstones()?;
-            hub.degraded_profiles =
+            let (degraded, opened) =
                 harden_registered_profile_files(&dir, &hub.registry, authoritative, authoritative)?;
+            hub.degraded_profiles = degraded;
+            hub.profiles.extend(opened);
         }
         hub.legacy_state_purged = authoritative;
         if hub.recovery_required.is_some() {
@@ -338,9 +347,11 @@ impl Hub {
             registry: HashSet::new(),
             session_scopes: HashSet::new(),
             degraded_profiles: HashSet::new(),
+            media_orphans_reconciled: HashSet::new(),
             visits_since_prune: HashMap::new(),
             legacy_state_purged: false,
             committed_session: None,
+            committed_session_state: None,
             pending_session_backup: None,
             session_backup_checkpoint_pending: false,
             session_backup_expiry: None,
@@ -405,7 +416,6 @@ impl Hub {
             ));
         }
         use std::collections::hash_map::Entry;
-        let media = self.media.clone();
         let conn = match self.profiles.entry(id) {
             Entry::Occupied(slot) => slot.into_mut(),
             Entry::Vacant(slot) => {
@@ -420,9 +430,17 @@ impl Hub {
                 slot.insert(conn)
             }
         };
-        if let Some(media) = media {
-            if media.reconcile_orphans(id, conn).is_err() {
-                eprintln!("store: media orphan reconciliation deferred");
+        if !self.media_orphans_reconciled.contains(&id) {
+            if let Some(media) = &self.media {
+                match media.reconcile_orphans(id, conn) {
+                    Ok(true) => {
+                        self.media_orphans_reconciled.insert(id);
+                    }
+                    Ok(false) => {}
+                    Err(_) => {
+                        eprintln!("store: media orphan reconciliation deferred");
+                    }
+                }
             }
         }
         Ok(conn)
