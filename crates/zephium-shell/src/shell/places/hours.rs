@@ -203,14 +203,19 @@ impl Shell {
     fn set_minutes(&mut self, n: Option<u16>, w: &mut Window, cx: &mut Context<Self>) {
         use zephium_ui::parts::inline::{InputEvent, InputState};
         let h = &mut self.places.hours;
+        let previous = h.minutes.unwrap_or(25);
         h.minutes = n;
         h.custom = None;
         if n.is_none() {
-            let input = cx.new(|cx| InputState::new(w, cx).placeholder("5–180 minutes"));
-            let sub = cx.subscribe_in(&input, w, |s, _, e: &InputEvent, _, cx| {
-                if matches!(e, InputEvent::PressEnter { .. }) {
-                    s.begin_round(cx)
-                }
+            let input = cx.new(|cx| {
+                InputState::new(w, cx)
+                    .default_value(previous.to_string())
+                    .placeholder("5–180 minutes")
+            });
+            let sub = cx.subscribe_in(&input, w, |s, _, e: &InputEvent, _, cx| match e {
+                InputEvent::PressEnter { .. } => s.begin_round(cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
             });
             input.update(cx, |v, cx| v.focus(w, cx));
             h.custom = Some((input, sub));

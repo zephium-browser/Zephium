@@ -109,7 +109,36 @@ impl Fetcher for PublicIo {
             robots.learn_origin(url, rules);
         }
     }
+    #[cfg(feature = "legacy-map")]
+    fn fetch_results(&self, request: FetchRequest) -> Reading<Result<FetchResult, Failure>> {
+        use zephium_core::search::SearchEngine;
+        if !matches!(
+            SearchEngine::of_results_url(&request.url),
+            Some(SearchEngine::DuckDuckGo | SearchEngine::Bing | SearchEngine::Brave)
+        ) {
+            return Box::pin(async { Err(Failure::Unavailable) });
+        }
+        if !self
+            .robots
+            .as_ref()
+            .is_some_and(|book| book.permits_redirect(&request.url))
+        {
+            return Box::pin(async { Err(Failure::Robots) });
+        }
+        self.read(request, false)
+    }
+
     fn fetch(&self, request: FetchRequest) -> Reading<Result<FetchResult, Failure>> {
+        self.read(request, true)
+    }
+}
+
+impl PublicIo {
+    fn read(
+        &self,
+        request: FetchRequest,
+        redirects: bool,
+    ) -> Reading<Result<FetchResult, Failure>> {
         let session = Arc::clone(&self.session);
         let refused_redirect = self.refused_redirect.clone();
         let robots = self.robots.clone();
@@ -138,6 +167,9 @@ impl Fetcher for PublicIo {
             let work_policy_file = policy_file && refused_redirect.is_some();
             session
                 .read_with_redirect_policy(read, &|url| {
+                    if !redirects && url != &requested {
+                        return false;
+                    }
                     if let Some(slot) = &refused_redirect
                         && !work_hop(&requested, url, policy_file, slot)
                     {

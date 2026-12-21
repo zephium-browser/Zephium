@@ -138,7 +138,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         } else {
             self.log(read);
         }
-        if beside && !self.state.request.asks_to_act() {
+        if matches!(mode, ReadMode::Account(_)) || beside && !self.state.request.asks_to_act() {
             self.actions.clear();
             return Ok(());
         }
@@ -490,6 +490,22 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         {
             return Err(why("Wait for the current reads to finish".into()));
         }
+        if matches!(
+            tool,
+            Tool::WebSearch { .. } | Tool::WebFetch { .. } | Tool::ReadResults { .. }
+        ) && (self.budget()?
+            || self.state.evidence_room() <= self.state.queue.len() + self.state.fetches.len())
+        {
+            return Err(why(
+                "Conclude from available evidence and state any gap.".into()
+            ));
+        }
+        if self.state.request.account_site().is_some() {
+            require(matches!(
+                tool,
+                Tool::Skill { .. } | Tool::Publish { .. } | Tool::Finish {}
+            ))?;
+        }
         if self.state.request.beside {
             match &tool {
                 Tool::Use { .. } if !self.state.request.asks_to_act() => {
@@ -633,7 +649,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 require(self.host.reads_results())?;
                 let opened = self.opened_pages().await?;
                 let mut fresh = 0;
+                let room = self
+                    .state
+                    .evidence_room()
+                    .saturating_sub(self.state.queue.len());
                 for url in urls {
+                    if self.state.fetches.len() >= room.min(MAX_FETCHES) {
+                        break;
+                    }
                     let Ok(parsed) = url::Url::parse(&url) else {
                         continue;
                     };
@@ -645,7 +668,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             .iter()
                             .chain(&self.state.fetches)
                             .any(|(_, u)| url::Url::parse(u).is_ok_and(|v| same_page(&parsed, &v)))
-                        || self.state.fetches.len() >= MAX_FETCHES
                     {
                         continue;
                     }
@@ -661,7 +683,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     ));
                 }
             }
-            Tool::WebSearch { query, step } => {
+            Tool::WebSearch { query, step, pages } => {
                 if self
                     .queries
                     .iter()
@@ -669,12 +691,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 {
                     return Err(why(
                         "Already searched. Use what came back or explain the gap.".into(),
-                    ));
-                }
-                // Searching again and again is a loop, not research.
-                if self.state.searches_left() == 0 {
-                    return Err(why(
-                        "no searches left; write the answer from the pages that were read".into(),
                     ));
                 }
                 require(
@@ -685,9 +701,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             self.private(),
                         ),
                 )?;
+                require(self.state.depth.len() < 64)?;
                 self.queries.push(query.trim().to_owned());
                 let item = self.open(Open::Search(query), None).await?;
                 let item = self.lay_out(item).await;
+                self.state
+                    .depth
+                    .push((item.id, pages.unwrap_or(5).clamp(1, 8)));
                 self.log(Activity::Search(item.id));
                 let label = step.filter(|s| safe(s, 80)).unwrap_or_else(|| {
                     truncate(self.queries.last().map_or("", String::as_str), 80).0

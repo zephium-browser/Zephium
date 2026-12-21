@@ -60,12 +60,13 @@ pub(super) fn task(db: &Connection, id: ResourceId) -> Result<Task> {
     let mut task = make_task(id, title, state, context, review, draft)?;
     if !run {
         db.query_row(
-            "SELECT labels,heading,someday FROM user_resources WHERE id=?1",
+            "SELECT labels,heading,someday,coalesce(task_context->>'$.declined',0) FROM user_resources WHERE id=?1",
             [key],
             |r| {
                 task.plan.labels = decode(r.get_ref(0)?.as_str()?)?;
                 task.plan.heading = r.get(1)?;
                 task.plan.someday = r.get(2)?;
+                task.plan.declined = state==TaskState::Cancelled && r.get(3)?;
                 Ok(())
             },
         )?;
@@ -316,8 +317,8 @@ impl Edit<'_> {
         resources::save_record(db, self.scope.profile, true, write)?
             .map_err(|_| DbError::InvalidQuery)?;
         db.execute(
-            "UPDATE user_resources SET task_context=?2,task_changed=?3,labels=?4,heading=?5,someday=?6 WHERE id=?1",
-            params![key, json(ctx)?, self.next,json(&t.plan.labels)?,t.plan.heading,t.plan.someday],
+            "UPDATE user_resources SET task_context=CASE WHEN ?7 THEN json_set(?2,'$.declined',1) ELSE ?2 END,task_changed=?3,labels=?4,heading=?5,someday=?6 WHERE id=?1",
+            params![key, json(ctx)?, self.next,json(&t.plan.labels)?,t.plan.heading,t.plan.someday,t.state==TaskState::Cancelled && t.plan.declined],
         )?;
         self.changes.push(Change::Task(t.id));
         if let Some(w) = ctx.workspace {
@@ -380,6 +381,7 @@ pub(super) fn window(db: &Connection, space: SpaceId) -> Result<Vec<WindowTask>>
                     task.plan.labels = decode(r.get_ref(15)?.as_str()?)?;
                     task.plan.heading = r.get(16)?;
                     task.plan.someday = r.get(17)?;
+                    task.plan.declined = task.state == TaskState::Cancelled && r.get(18)?;
                 }
                 let outcome = if task.review && task.state == TaskState::Done {
                     let line = r.get::<_, Option<String>>(12)?.unwrap_or_default();

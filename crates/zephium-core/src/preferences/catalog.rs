@@ -150,6 +150,7 @@ catalog! {
         FontSize "ui.font-size" Number, PreferenceValue::Number(14), check=|v|matches!(v,"13"|"14"|"15") => "Set the size of interface text.";
         CodeFont "ui.code-font" Choice(super::CODE_FONTS), PreferenceValue::Text("system".into()) => "Choose the font for code.";
         Sidebar "sidebar.mode" Choice(&["default", "compact", "hidden"]), PreferenceValue::Text("default".into()) => "Choose how much of the sidebar to show.";
+        Toolbar "toolbar.pins" Number, PreferenceValue::Number(7), check=|v| v.parse::<u8>().is_ok() => "Choose which tools stay on the right.";
         SidebarRows "sidebar.rows" Lines, PreferenceValue::Text(String::new()), check=|v| v.lines().count()<=512 && v.lines().all(|l|l.split_once(' ').is_some_and(|(id,flags)|id.parse::<u128>().is_ok() && flags.parse::<u8>().is_ok_and(|n|n<24))) => "Remember folded workspaces and their symbols.";
         Width "sidebar.width" Number, PreferenceValue::Number(240), check=|v|v.parse().is_ok_and(|n:u16|(180..=460).contains(&n)) => "Set the width of the open sidebar.";
     }

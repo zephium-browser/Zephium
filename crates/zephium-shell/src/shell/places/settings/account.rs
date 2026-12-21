@@ -40,6 +40,7 @@ impl Shell {
             return;
         }
         let models = matches!(request, Request::Models);
+        let owner = self.store.scope().0.profile;
         let read = self.store.link.account(request);
         let state = &mut self.everyday.settings.account;
         state.message = None;
@@ -49,12 +50,14 @@ impl Shell {
                 .await
                 .unwrap_or(Err("Couldn’t check your account."));
             let _ = this.update(cx, |this, cx| {
+                let same_profile = this.store.scope().0.profile == owner;
                 let settings = &mut this.everyday.settings;
                 let state = &mut settings.account;
                 state.working = None;
                 cx.notify();
                 if this.store.link.private
-                    || this.places.open != Some(Panel::Settings)
+                    || !same_profile
+                    || !(this.places.open == Some(Panel::Settings) || models && this.field.open)
                     || (!models && settings.group != Group::Account)
                 {
                     return;
@@ -266,7 +269,49 @@ impl Shell {
         rows
     }
 
-    pub(super) fn model_rows(&self, cx: &Context<Self>) -> Vec<Row> {
+    fn focus_composer(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.places.open == Some(crate::shell::places::Panel::Agent) && !self.field.open {
+            self.focus_line(w, cx);
+        } else {
+            self.field.focus(w, cx);
+        }
+    }
+
+    pub(in crate::shell) fn field_models(&self, cx: &Context<Self>) -> Menu {
+        let (options, chosen) = self.model_options();
+        let items = options
+            .into_iter()
+            .enumerate()
+            .map(|(i, (label, value))| {
+                let item =
+                    MenuItem::new(("field-model", i), label).on_press(act(cx, move |s, w, cx| {
+                        s.set(P::AnswerModel, value.clone(), cx);
+                        s.focus_composer(w, cx);
+                    }));
+                if i == chosen {
+                    item.ticked()
+                } else {
+                    item
+                }
+            })
+            .collect();
+        Menu::new("field-models", size::menu_wide())
+            .titled("Model for new runs", items)
+            .group(vec![
+                MenuItem::new("load-models", "Refresh models").on_press(act(cx, |s, w, cx| {
+                    s.focus_composer(w, cx);
+                    s.read_account(Request::Models, cx);
+                })),
+                MenuItem::new("manage-models", "Manage models")
+                    .sign(Sign::Settings)
+                    .on_press(act(cx, |s, w, cx| {
+                        s.field.close(w, cx);
+                        s.show_settings(Group::Agent, cx);
+                    })),
+            ])
+    }
+
+    fn model_options(&self) -> (Vec<(SharedString, V)>, usize) {
         let state = &self.everyday.settings.account;
         let selected = self.word(P::AnswerModel, "");
         let mut options = vec![("Zephium’s choice".into(), V::Text(String::new()))];
@@ -286,6 +331,13 @@ impl Shell {
             .iter()
             .position(|(_, v)| v == &V::Text(selected.clone()))
             .unwrap_or_default();
+        (options, chosen)
+    }
+
+    pub(super) fn model_rows(&self, cx: &Context<Self>) -> Vec<Row> {
+        let state = &self.everyday.settings.account;
+        let selected = self.word(P::AnswerModel, "");
+        let (options, chosen) = self.model_options();
         let mut rows = vec![(
             PROVIDER.into(),
             self.choice(

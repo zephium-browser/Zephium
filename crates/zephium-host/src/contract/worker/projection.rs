@@ -64,7 +64,13 @@ impl Worker {
     pub(super) async fn load(&mut self, scope: p::Scope) -> Result<State> {
         let mut snap = self.service.snapshot(scope).await?;
         let mut raw = snap.canvas.take().ok_or(Error::Missing)?;
-        if self.slot != 0 {
+        if self.slot == 0 {
+            // The final window snapshot can be newer than the last workspace
+            // write. Use it once, then let normal camera edits take over.
+            if let Some(saved) = self.cameras.remove(&raw.workspace.id) {
+                raw.workspace.camera = saved;
+            }
+        } else {
             raw.workspace.camera = *self
                 .cameras
                 .entry(raw.workspace.id)

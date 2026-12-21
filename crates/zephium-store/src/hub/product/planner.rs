@@ -49,8 +49,8 @@ pub(super) fn projects(db: &Connection, space: SpaceId) -> Result<Vec<TaskProjec
 // The only SQL fragments below are fixed by the list enum.
 fn parts(list: TaskList) -> (&'static str, &'static str, &'static str) {
     match list {
-        TaskList::Board => ("task_owner='you' AND task_run IS NULL AND status IN ('inbox','ready','running','waiting','done')","sort_key","id"),
-        TaskList::Trash => ("status='cancelled' AND task_run IS NULL","task_changed DESC","id"),
+        TaskList::Board => ("task_owner='you' AND task_run IS NULL AND (status IN ('inbox','ready','running','waiting','done') OR (status='cancelled' AND task_context->>'$.declined'=1))","sort_key","id"),
+        TaskList::Trash => ("status='cancelled' AND task_run IS NULL AND coalesce(task_context->>'$.declined',0)=0","task_changed DESC","id"),
         TaskList::Today => (
             "completed=0 AND day_due IS NOT NULL AND day_due<=?2",
             "today_order",
@@ -405,10 +405,15 @@ impl Edit<'_> {
                     let mut bytes = 0;
                     for id in ids {
                         let t = detail(db, space, id)?;
-                        require(
+                        require(if t.plan.declined {
+                            matches!(
+                                change,
+                                TaskChange::MoveTo(_) | TaskChange::Remove | TaskChange::Reopen
+                            )
+                        } else {
                             (t.state == TaskState::Cancelled)
-                                == matches!(change, TaskChange::Restore),
-                        )?;
+                                == matches!(change, TaskChange::Restore)
+                        })?;
                         bytes += json(&t)?.len();
                         limit(bytes <= 4 * 1024 * 1024)?;
                         let mut next = t.clone();
@@ -419,7 +424,7 @@ impl Edit<'_> {
                                 next.complete(self.today)
                             }
                             TaskChange::Reopen => {
-                                require(next.state == TaskState::Done)?;
+                                require(next.state == TaskState::Done || next.plan.declined)?;
                                 next.state = TaskState::Ready
                             }
                             TaskChange::Restore => {
@@ -428,7 +433,7 @@ impl Edit<'_> {
                             }
                             TaskChange::MoveTo(state) => {
                                 require(next.context.owner==Owner::Person
-                                    && matches!(state,TaskState::Ready|TaskState::Running|TaskState::Waiting|TaskState::Done)
+                                    && matches!(state,TaskState::Ready|TaskState::Running|TaskState::Waiting|TaskState::Done|TaskState::Cancelled)
                                     && !matches!(next.state,TaskState::NeedsYou)
                                     && db.prepare_cached("SELECT 1 FROM user_resources WHERE id=?1 AND task_run IS NULL AND task_owner='you'")?
                                         .exists([id.to_string()])?
@@ -482,6 +487,8 @@ impl Edit<'_> {
                                 .reminders
                                 .retain(|r| matches!(r, zephium_core::tasks::Reminder::At { .. }));
                         }
+                        next.plan.declined =
+                            matches!(change, TaskChange::MoveTo(TaskState::Cancelled));
                         self.save_task(next)?;
                     }
                     Previous::Tasks(old)
