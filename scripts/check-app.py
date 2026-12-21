@@ -391,11 +391,14 @@ def report(out, log, status, samples, windows, *, camera=True):
 
 
 def main():
+    if sys.argv[1:] not in ([], ["--debug"]):
+        sys.exit("usage: check-app.py [--debug]")
+    profile = "debug" if sys.argv[1:] else "app"
     common = subprocess.check_output(["git", "rev-parse", "--git-common-dir"], text=True).strip()
     base = Path(common).resolve().parent / ".claude/plans/zephium-2/build/checks"
     out = Path(os.getenv("ZEPHIUM_CHECK_ROOT", base)).resolve() / datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     out.mkdir(mode=0o700, parents=True)
-    binary = ROOT / "target/app" / ("zephium-shell.exe" if os.name == "nt" else "zephium-shell")
+    binary = ROOT / "target" / profile / ("zephium-shell.exe" if os.name == "nt" else "zephium-shell")
     if os.getenv("ZEPHIUM_CHECK_SAVE_SEARCHES") == "1":
         cases = ROOT / "crates/zephium-search/tests/fixtures/journeys.tsv"
         rows = cases.read_text(encoding="utf-8").splitlines()[27:]

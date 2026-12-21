@@ -18,6 +18,9 @@ class NativeGates(unittest.TestCase):
         for dirs in (None, ["crates/removed"], ["*"]):
             self.assertEqual(select(dirs, members, set()), (["--workspace"], ["--workspace"]))
         graph = {"zephium-shell", "zephium-store", "zephium-host", "third-party"}
+        lint, tests = select([], members, graph)
+        self.assertEqual(lint, ["--package=zephium-shell"])
+        self.assertEqual(set(tests), {"--package=" + name for name in graph if name != "third-party"})
         lint, tests = select(["xtask"], members, graph)
         self.assertIn("--package=xtask", lint)
         self.assertEqual(set(tests), {"--package=" + name for name in members.values()})
