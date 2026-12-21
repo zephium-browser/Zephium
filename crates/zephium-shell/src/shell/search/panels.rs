@@ -70,7 +70,7 @@ impl SearchLayer {
             out.push(look);
         } else if !self.marked.is_empty() {
             out.push(self.marked_panel(view, cx));
-        } else if self.can_deepen() && self.subject_in(sight.seen) {
+        } else if self.subject_in(sight.seen) && self.now.is_some() {
             out.push(
                 div()
                     .absolute()
@@ -79,12 +79,21 @@ impl SearchLayer {
                     .right_0()
                     .flex()
                     .justify_center()
+                    .gap(space::s8())
                     .child(
-                        Button::new("deeper-search", "Look deeper")
+                        Button::new("open-results", "Open search page")
                             .kind(ButtonKind::Usual)
                             .size(zephium_ui::parts::ButtonSize::Small)
-                            .on_press(act(Self::deepen, cx)),
+                            .on_press(act(Self::open_engine, cx)),
                     )
+                    .when(self.can_deepen(), |el| {
+                        el.child(
+                            Button::new("deeper-search", "Look deeper")
+                                .kind(ButtonKind::Usual)
+                                .size(zephium_ui::parts::ButtonSize::Small)
+                                .on_press(act(Self::deepen, cx)),
+                        )
+                    })
                     .into_any_element(),
             );
         }

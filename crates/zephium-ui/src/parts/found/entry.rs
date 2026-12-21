@@ -86,22 +86,24 @@ pub struct View {
 
 impl View {
     const PICTURE: f32 = 182.;
-    const SMALL: (f32, f32) = (92., 60.);
+    const SMALL: (f32, f32) = (92., 68.);
     const WORDS: usize = 4;
 
     /// With a picture, or the room kept for one.
     pub fn height(kind: ViewKind, title: &str, width: f32, cx: &App) -> f32 {
         match kind {
             ViewKind::Lead => {
+                let width = width - 16.;
                 let title = high(text::label(), lines(title, text::label(), width, 2, cx));
                 Self::PICTURE + 10. + title + 4. + high(text::small(), 1)
             }
-            ViewKind::Row | ViewKind::Video => Self::SMALL.1,
+            ViewKind::Row | ViewKind::Video => Self::SMALL.1 + 16.,
         }
     }
 
     /// A row that is only words.
     pub fn bare(title: &str, words: bool, width: f32, cx: &App) -> f32 {
+        let width = width - 16.;
         let said = if words {
             high(text::small(), 2) + 2.
         } else {
@@ -115,6 +117,7 @@ impl View {
 
     /// A lead that is only words, as high as they are.
     pub fn told(title: &str, words: &str, width: f32, cx: &App) -> f32 {
+        let width = width - 16.;
         let said = if words.is_empty() {
             0.
         } else {
@@ -202,13 +205,17 @@ impl RenderOnce for View {
                         .gap(s.of(space::s2()))
                         .child(title(text::label(), 2, self.title))
                         .when(bare && !self.words.is_empty(), |el| {
-                            el.child(say(self.words, text::small(), 2, look.ink.secondary, s))
+                            el.child(say(self.words, text::small(), 1, look.ink.secondary, s))
                         })
                         .child(self.source.draw(&look, s)),
                 ),
         };
+        let corner = s.of(radius::row());
         row(self.shelf, &look, s)
-            .child(inside)
+            .bg(look.tone.raised)
+            .rounded(corner)
+            .lit(corner, look.edge(Relief::Raised, Reach::Panel))
+            .child(inside.px(s.of(space::s8())).overflow_hidden())
             .when(marked, |el| el.child(tick(&look, s)))
     }
 }
@@ -488,8 +495,11 @@ impl RenderOnce for Plate {
 /// An earlier search, folded to its name.
 #[derive(IntoElement)]
 pub struct Past {
+    pub sign: Sign,
     pub name: SharedString,
     pub detail: SharedString,
+    pub pages: Vec<Still>,
+    pub gap: SharedString,
     pub picture: Still,
     pub shelf: Shelf,
     pub scale: Scale,
@@ -505,7 +515,11 @@ impl RenderOnce for Past {
         } else {
             1.
         };
-        let side = s.at(36.);
+        let side = s.at(if self.gap.is_empty() && self.pages.is_empty() {
+            36.
+        } else {
+            52.
+        });
         let bare = self.picture.is_none();
         div()
             .relative()
@@ -526,7 +540,7 @@ impl RenderOnce for Past {
                     .justify_center()
                     .when(bare, |el| {
                         el.rounded(s.of(radius::badge())).bg(look.fill.quiet).child(
-                            Glyph::new(Sign::Search)
+                            Glyph::new(self.sign)
                                 .size(s.of(size::icon_m()))
                                 .color(look.ink.secondary),
                         )
@@ -543,9 +557,20 @@ impl RenderOnce for Past {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .when(!self.gap.is_empty(), |el| {
+                        el.child(say(self.gap, text::small(), 1, look.ink.tertiary, s))
+                    })
                     .child(say(self.name, text::label(), 1, look.ink.primary, s))
                     .child(say(self.detail, text::small(), 1, look.ink.tertiary, s)),
             )
+            .children(self.pages.into_iter().map(|still| {
+                div().flex_none().w(s.at(40.)).h(s.at(48.)).child(Pane {
+                    still,
+                    corner: radius::badge(),
+                    scale: s,
+                })
+            }))
+            .when(self.shelf.marked, |el| el.bg(look.fill.slip))
             .lit(corner, look.edge(Relief::Raised, Reach::Panel).gain(gain))
             .when(self.shelf.focused, |el| el.child(focus_ring(corner, &look)))
     }

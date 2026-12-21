@@ -112,7 +112,12 @@ impl Shell {
         taken.extend(
             self.cards()
                 .iter()
-                .filter(|c| c.id != card && self.store.subject(c.id).is_none() && !of_run(c))
+                .filter(|c| {
+                    c.id != card
+                        && !search.spine.hidden.contains(&c.id)
+                        && self.store.subject(c.id).is_none()
+                        && !of_run(c)
+                })
                 .map(|c| c.bounds.rect()),
         );
         let free = clear_place(at, taken.clone());
@@ -120,7 +125,10 @@ impl Shell {
             return at;
         }
         // Something of the person's is in the way, so the pages count too.
-        let pages = self.cards().iter().filter(|c| self.is_run_card(c));
+        let pages = self
+            .cards()
+            .iter()
+            .filter(|c| !search.spine.hidden.contains(&c.id) && self.is_run_card(c));
         taken.extend(
             pages
                 .filter(|c| matches!(c.kind, crate::model::CardKind::Page(_)))
@@ -129,7 +137,20 @@ impl Shell {
         clear_place(at, taken)
     }
 
+    pub(in crate::shell) fn shows_answer(&self, cx: &gpui::App) -> bool {
+        let layer = self.search.read(cx);
+        layer.asked().is_none()
+            && layer.spine.active.is_none_or(|id| {
+                self.store.state.canvas.row(id).is_some_and(|card| {
+                    matches!(card.kind, crate::model::CardKind::AgentSession(_))
+                })
+            })
+    }
+
     pub(crate) fn keep_answer_clear(&mut self, cx: &mut Context<Self>) {
+        if !self.shows_answer(cx) {
+            return;
+        }
         if let Some((card, at)) = self.answer_layer.read(cx).place() {
             let free = self.answer_place(card, at, cx);
             if free != at {
@@ -280,7 +301,9 @@ impl Shell {
 
     /// The answer's extent on the canvas.
     pub fn answer_bounds(&self, cx: &gpui::App) -> Option<Rect> {
-        self.answer_layer.read(cx).bounds()
+        self.shows_answer(cx)
+            .then(|| self.answer_layer.read(cx).bounds())
+            .flatten()
     }
 
     /// Points at a source of the answer, as hovering a figure does.

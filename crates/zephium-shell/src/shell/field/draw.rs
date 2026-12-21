@@ -7,7 +7,7 @@ use gpui::{
     Window,
 };
 use std::time::{Duration, Instant};
-use zephium_ui::motion::Fade;
+use zephium_ui::movement::Spring;
 use zephium_ui::parts::field::{
     body, controls, controls_height, tall, Field, Found, Hang, Rest, Writing,
 };
@@ -27,31 +27,23 @@ const HINT: &str = "Search, open or ask";
 const PRIVATE_HINT: &str = "Search or open";
 
 /// A change of size starts where the previous frame left the field.
-#[derive(Default)]
 pub(super) struct Extent {
     value: f32,
-    from: f32,
-    to: f32,
-    fade: Fade,
+    spring: Spring,
 }
-
+impl Default for Extent {
+    fn default() -> Self {
+        Self {
+            value: 0.,
+            spring: Spring::at(0., motion::lead()),
+        }
+    }
+}
 impl Extent {
     fn step(&mut self, to: f32, now: Instant, time: Duration, instant: bool) -> bool {
-        if self.to != to || instant {
-            self.from = self.value;
-            self.to = to;
-            self.fade = if instant {
-                Fade::done()
-            } else {
-                Fade::start(now, time)
-            };
-        }
-        let (part, moving) = self.fade.progress(now);
-        self.value = if moving {
-            self.from + (self.to - self.from) * part
-        } else {
-            self.to
-        };
+        self.spring.aim(to, time, instant);
+        let moving = self.spring.step(now);
+        self.value = self.spring.value();
         moving
     }
 }
@@ -88,7 +80,7 @@ impl Shell {
 
     /// How far the field is open.
     pub(in crate::shell) fn field_part(&self) -> f32 {
-        self.field.opening.value
+        self.field.opening.value / f32::from(size::field_open())
     }
 
     /// Draws the field into the canvas at `well`, with `beside` left free on
@@ -107,6 +99,17 @@ impl Shell {
         let over_page = self.place != Place::Canvas;
         let opens = self.field.open;
         if opens {
+            let profile = self.store.scope().0.profile;
+            let settings = &self.store.state.settings;
+            if self
+                .field
+                .shortcuts
+                .as_ref()
+                .is_none_or(|(owner, rev, _)| *owner != profile || *rev != settings.revision)
+            {
+                self.field.shortcuts =
+                    Some((profile, settings.revision, settings.value.shortcuts()));
+            }
             self.field.shows = Shows::Words;
         }
         let now = cx.background_executor().now();
@@ -115,11 +118,16 @@ impl Shell {
         } else {
             motion::menu_close()
         };
-        let mut moving = self
-            .field
-            .opening
-            .step(f32::from(opens), now, duration, reduce);
-        let open = self.field.opening.value;
+        let starting = opens && self.field.opening.value == 0.;
+        let mut moving = self.field.opening.step(
+            f32::from(opens) * f32::from(size::field_open()),
+            now,
+            duration,
+            reduce,
+        );
+        // The spring settles within a fraction of a point. Run it in
+        // points so the final step cannot snap several rows into place.
+        let open = self.field_part().clamp(0., 1.);
         if open == 0. && !opens {
             self.field.shows = Shows::Line;
             self.field.rows.clear();
@@ -134,7 +142,7 @@ impl Shell {
         moving |= self
             .field
             .tall
-            .step(high, now, motion::lead(), reduce || open == 0.);
+            .step(high, now, motion::lead(), reduce || starting || open == 0.);
         let (over, gliding) = self.over_side(well.size.width, beside, now);
         moving |= gliding;
         if moving {
@@ -184,7 +192,29 @@ impl Shell {
             field = field.end(end);
         }
         let light = self.page_coming(window, cx);
-        let covers = hang.bounds();
+        let mut covers = hang.bounds();
+        let quick = if open > 0.
+            && !self.field.folded
+            && let Some(Pick::Copy(answer)) = self.field.rows.first().map(|r| &r.pick)
+        {
+            let (card, h) = self.quick_card(answer, covers.size.width, cx);
+            let at = covers.bottom() + space::s12();
+            covers.size.height += space::s12() + h;
+            Some(
+                div()
+                    .absolute()
+                    .left(covers.left())
+                    .top(at)
+                    .w(covers.size.width)
+                    .h(h)
+                    .opacity(open)
+                    .rounded(radius::card())
+                    .bg(cx.look().tone.raised)
+                    .child(card),
+            )
+        } else {
+            None
+        };
         Drawn {
             outline: div()
                 .absolute()
@@ -202,6 +232,7 @@ impl Shell {
                 .track_focus(&self.field.within)
                 .capture_key_down(cx.listener(Self::field_key))
                 .child(field)
+                .children(quick)
                 .into_any_element(),
             covers,
         }
@@ -303,21 +334,59 @@ impl Shell {
             return size::field_bar();
         }
         if let Some(Row {
-            pick: Pick::Copy(answer),
+            pick: Pick::Copy(_),
             ..
         }) = self.field.rows.first()
         {
-            let (card, height) = self.quick_card(answer, well.size.width, cx);
-            parts.push(card);
-            return tall(height);
+            return size::field_bar();
         }
         let direct = self.field.rows.len() == 1
             && matches!(self.field.rows[0].pick, Pick::Go(_) | Pick::Site(_));
         let mut high = px(0.);
         // There is no agent to turn to, and nothing to record.
         if anew && !direct && !self.store.link.private {
-            parts.push(self.controls(well.size.width, cx).into_any_element());
             high += controls_height();
+            if self.agent_first() && !self.field.attached.is_empty() {
+                let n = self.field.attached.len();
+                let summary = if n == 1 {
+                    self.card(self.field.attached[0].card)
+                        .map(|c| c.title.as_str())
+                        .filter(|title| !title.is_empty())
+                        .unwrap_or("1 item")
+                        .to_owned()
+                } else {
+                    format!("{n} items")
+                };
+                parts.push(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(space::s8())
+                        .h(size::control_l())
+                        .px(space::s6())
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .step(text::small())
+                                .text_color(cx.look().ink.secondary)
+                                .child(format!("Attached · {summary}")),
+                        )
+                        .child(
+                            Button::icon("detach", Sign::Close, "Remove attachments").on_press(
+                                self.on_shell(cx, |s, w, cx| {
+                                    s.field.attached.clear();
+                                    s.field.focus(w, cx);
+                                    cx.notify()
+                                }),
+                            ),
+                        )
+                        .into_any_element(),
+                );
+                high += size::control_l();
+            }
         }
         if anew && !direct && self.search.read(cx).offline() {
             let look = cx.look();
@@ -340,6 +409,9 @@ impl Shell {
         let fits = (room / ListRow::stacked_height()).floor().max(1.) as usize;
         let rows = self.field.rows.len().min(fits);
         parts.push(self.found(rows, cx).into_any_element());
+        if anew && !direct && !self.store.link.private {
+            parts.push(self.controls(well.size.width, cx).into_any_element());
+        }
         tall(high + ListRow::stacked_height() * rows as f32)
     }
 
@@ -362,15 +434,75 @@ impl Shell {
             let _ = shell.update(cx, |this, cx| {
                 this.field.suggestions = None;
                 this.field.agent = Some(choice == 1);
+                if choice == 0 {
+                    this.field.attached.clear();
+                }
                 this.field.focus(window, cx);
                 this.suggest(cx);
             });
         });
         let mut left = vec![who.into_any_element()];
+        let menu = |id, sign, label: &'static str, menu| {
+            Opens::new(
+                id,
+                move |open, key| {
+                    Button::icon(id, sign, label)
+                        .on(open)
+                        .on_press(move |w, cx| key(w, cx))
+                },
+                Body::Menu(menu),
+            )
+            .anchor(Anchor::TopRight)
+            .into_any_element()
+        };
+        if asks {
+            left.push(menu(
+                "choose-model",
+                Sign::Agent,
+                "Choose model",
+                self.field_models(cx),
+            ));
+            left.push(
+                Button::icon("dictate", Sign::Speak, "Dictate")
+                    .on(self.island.voice.is_some())
+                    .on_press(self.on_shell(cx, |s, w, cx| {
+                        s.field.focus(w, cx);
+                        s.toggle_voice(w, cx)
+                    }))
+                    .into_any_element(),
+            );
+        } else if let Some((_, _, entries)) = &self.field.shortcuts {
+            let items = entries
+                .entries()
+                .iter()
+                .filter(|e| e.enabled)
+                .enumerate()
+                .filter_map(|(i, e)| {
+                    let key = format!("!{}", e.keywords.first()?);
+                    Some(
+                        MenuItem::new(("shortcut", i), e.name.clone())
+                            .keys(key.clone())
+                            .on_press(self.on_shell(cx, move |s, w, cx| {
+                                let words = format!("{key} {}", s.field.text(cx).trim());
+                                s.field.focus(w, cx);
+                                s.write_in_field(&words, w, cx)
+                            })),
+                    )
+                })
+                .collect::<Vec<_>>();
+            if !items.is_empty() {
+                left.push(menu(
+                    "shortcuts",
+                    Sign::Down,
+                    "Search shortcuts",
+                    Menu::new("field-shortcuts", size::menu_wide()).titled("Search with", items),
+                ));
+            }
+        }
         let words = self.field.text(cx);
         if self.maps_enabled()
             && !asks
-            && width >= size::field_open()
+            && width >= size::field_open() + space::s32()
             && matches!(
                 self.field.rows.first().map(|r| &r.pick),
                 Some(Pick::Search { .. })
@@ -385,7 +517,61 @@ impl Shell {
             this.pick(Pick::Note(words), window, cx);
         });
         let record = self.on_shell(cx, |this, window, cx| this.pick(Pick::Record, window, cx));
-        let add = Menu::new("add-menu", size::menu_choices()).group(vec![
+        let mut add = Menu::new("add-menu", size::menu_choices());
+        if asks {
+            let items = self
+                .cards()
+                .iter()
+                .rev()
+                .filter(|c| {
+                    matches!(
+                        c.kind,
+                        CardKind::Page(_)
+                            | CardKind::Note(_)
+                            | CardKind::Image(_)
+                            | CardKind::File(_)
+                    )
+                })
+                .filter(|c| !self.store.state.canvas.bindings.anonymous.contains(&c.id))
+                .take(24)
+                .enumerate()
+                .map(|(i, c)| {
+                    let id = c.id;
+                    let title = if c.title.is_empty() {
+                        "Untitled".to_string()
+                    } else {
+                        c.title.clone()
+                    };
+                    let item = MenuItem::new(("attach-card", i), title).on_press(self.on_shell(
+                        cx,
+                        move |s, w, cx| {
+                            if let Some(i) = s.field.attached.iter().position(|a| a.card == id) {
+                                s.field.attached.remove(i);
+                            } else if let Some(&changed) =
+                                s.store.state.canvas.bindings.cards.get(&id)
+                            {
+                                s.field.attached.push(crate::pages::runs::Selection {
+                                    card: id,
+                                    changed,
+                                    quote: None,
+                                });
+                            }
+                            s.field.focus(w, cx);
+                            cx.notify();
+                        },
+                    ));
+                    if self.field.attached.iter().any(|a| a.card == id) {
+                        item.ticked()
+                    } else {
+                        item
+                    }
+                })
+                .collect::<Vec<_>>();
+            if !items.is_empty() {
+                add = add.titled("Attach from this workspace", items);
+            }
+        }
+        let add = add.group(vec![
             MenuItem::new("add-note", "A note")
                 .sign(Sign::Note)
                 .on_press(note),
@@ -393,11 +579,12 @@ impl Shell {
                 .sign(Sign::Record)
                 .on_press(record),
         ]);
+        let attached = asks && !self.field.attached.is_empty();
         let add = Opens::new(
             "add-opens",
-            |open, key| {
-                Button::icon("add", Sign::Add, "Add")
-                    .on(open)
+            move |open, key| {
+                Button::icon("add", Sign::Add, if asks { "Attach or add" } else { "Add" })
+                    .on(open || attached)
                     .on_press(move |window, cx| key(window, cx))
             },
             Body::Menu(add),

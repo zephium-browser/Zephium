@@ -274,6 +274,16 @@ impl Shell {
                 return;
             }
             if let Outcome::Done(done) = result {
+                if self.connected.agent.page.is_none() && done.run.is_some() {
+                    self.fold_map(cx);
+                    let card = done.run.and_then(|key| {
+                        self.run_cards()
+                            .values()
+                            .find(|c| c.kind == p::CardKind::AgentSession(key.run))
+                            .map(|c| c.id)
+                    });
+                    self.focus_run(card, cx);
+                }
                 self.connected.agent.key = done.run;
                 self.hand_over();
             }
@@ -544,6 +554,7 @@ impl Shell {
             && (row.live || agent.live)
             && row.document.is_some()
             && (agent.document.is_none() || (!agent.done && row.state == p::TaskState::Done));
+        let finished = changed && agent.live && !row.live;
         if changed {
             agent.projected.replace(row.clone());
             agent.words = row.words.clone();
@@ -652,6 +663,15 @@ impl Shell {
         else {
             return;
         };
+        if self.connected.agent.live
+            && self.search.read(cx).spine.active.is_none()
+            && self.search.read(cx).asked().is_none()
+        {
+            self.focus_run(Some(parent.id), cx);
+        }
+        if finished {
+            self.refresh_runs(cx);
+        }
         self.earlier_turns(key, parent.origin, cx);
         let bounds = parent.bounds;
         let parent = parent.id;
@@ -751,7 +771,11 @@ impl Shell {
                 .unwrap_or_else(|| {
                     self.answer_place(
                         answer.unwrap_or(parent),
-                        Point::new(bounds.x as f32, bounds.y as f32),
+                        self.search
+                            .read(cx)
+                            .spine
+                            .origin(parent)
+                            .unwrap_or_else(|| Point::new(bounds.x as f32, bounds.y as f32)),
                         cx,
                     )
                 }),

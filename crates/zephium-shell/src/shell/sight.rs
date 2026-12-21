@@ -76,6 +76,52 @@ impl Shell {
         }
     }
 
+    pub(super) fn activate_page(
+        &mut self,
+        id: CardId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.store.state.canvas.bindings.anonymous.contains(&id) {
+            self.open_card(id, window, cx);
+            return;
+        }
+        self.pages.borrow_mut().claim(id);
+        // The activating press belongs to the canvas. Let the next
+        // placement remove the guard before handing over the keyboard.
+        self.change_page(Some(id), window, cx);
+        self.pages.borrow_mut().focus_when_placed(id, window, cx);
+        if let Some(at) = self.card(id).map(|c| c.bounds.rect()) {
+            self.canvas.update(cx, |c, _| {
+                c.touch();
+                c.selection.select(canvas_id(id), false);
+            });
+            if self.pages.borrow().presented(id)
+                && camera::shows(self.canvas.read(cx).camera(), at, self.area())
+            {
+                self.canvas.update(cx, |_, cx| cx.notify());
+            } else {
+                let zoom =
+                    (FOLLOWED * self.board.borrow().doc_width / at.size.x.max(1.)).clamp(0.25, 1.);
+                self.look_near(at, zoom, cx);
+            }
+        }
+    }
+
+    fn change_page(
+        &self,
+        card: Option<CardId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<CardId> {
+        let old = std::mem::replace(&mut self.board.borrow_mut().in_use, card);
+        if let Some(old) = old.filter(|id| Some(*id) != card) {
+            self.pages.borrow_mut().capture(old);
+            self.pages.borrow_mut().blur(old, &self.focus, window, cx);
+        }
+        old
+    }
+
     /// Lets the page on this card have the pointer and the keyboard where it
     /// lies, or gives both back to the canvas. One too small to be read is
     /// brought nearer.
@@ -85,7 +131,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.board.borrow_mut().in_use = card;
+        let old = self.change_page(card, window, cx);
         match card {
             Some(id) => {
                 self.pages.borrow_mut().focus(id, window, cx);
@@ -96,7 +142,12 @@ impl Shell {
                     self.look_near(at, READABLE, cx);
                 }
             }
-            None => self.focus_canvas(window, cx),
+            None => {
+                self.focus_canvas(window, cx);
+                if old.is_some_and(|id| self.kept().any(|(_, page)| page == id)) {
+                    self.frame_map(cx);
+                }
+            }
         }
         self.canvas.update(cx, |_, cx| cx.notify());
     }
@@ -290,12 +341,17 @@ impl Shell {
             .into_iter()
             .chain(self.connected.workflow.rect)
             .chain(self.search.read(cx).bounds())
+            .chain(self.search.read(cx).spine.bounds())
             .chain(self.day_rect())
             .reduce(join);
         if let Some(rect) = extras {
             let all = self
                 .cards()
                 .iter()
+                .filter(|c| {
+                    !self.search.read(cx).spine.hidden.contains(&c.id)
+                        && self.store.subject(c.id).is_none()
+                })
                 .fold(rect, |all, c| join(all, c.bounds.rect()));
             let to = camera::fit(all.expand(Point::new(32., 32.)), self.area(), 0.05, 1.);
             self.canvas.update(cx, |canvas, cx| canvas.glide(to, cx));
@@ -320,12 +376,39 @@ impl Shell {
     /// Goes to one card: framed at a size you can read, centred in the free area.
     pub(super) fn go_to(&mut self, id: CardId, cx: &mut Context<Self>) {
         self.canvas.update(cx, |canvas, _| canvas.touch());
+        // An older run may only have its title and links loaded.
+        if self
+            .card(id)
+            .is_some_and(|card| matches!(card.kind, m::CardKind::Search(_)))
+            && self.subject(id).is_none()
+        {
+            if !self.search.update(cx, |l, cx| l.reopen_card(id, cx)) {
+                self.request_map(id);
+            }
+            return;
+        }
         // A search is shown by its map, never by a card of its own.
         if self.store.subject(id).is_some() {
             if self.search.read(cx).card() == Some(id) {
                 self.show_search(cx);
             } else {
-                self.search.update(cx, |l, cx| l.reopen_card(id, cx));
+                if !self.search.update(cx, |l, cx| l.reopen_card(id, cx))
+                    && let Some(view) = self.subject(id)
+                    && let Some(subject) = self.store.state.canvas.searches.get(&id).cloned()
+                {
+                    let saved = super::search::Folded::stored(
+                        id,
+                        super::connect::maps::asked(&subject),
+                        subject,
+                        view.places,
+                    );
+                    let origin = self.search.read(cx).spine.origin(id).unwrap_or_default();
+                    self.search.update(cx, |l, cx| {
+                        l.fold_now(cx);
+                        l.open(saved, origin, cx)
+                    });
+                    self.map_reopened(Some(id), cx);
+                }
             }
             return;
         }

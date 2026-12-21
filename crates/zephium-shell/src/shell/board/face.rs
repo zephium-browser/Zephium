@@ -570,7 +570,14 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
                 )
                 .child(RunMark::new(state).size(plan.mark()))
         }));
-    Some(div().id("over").size_full().child(line).into_any_element())
+    Some(
+        div()
+            .id("over")
+            .w_full()
+            .h(plan.head)
+            .child(line)
+            .into_any_element(),
+    )
 }
 
 /// Using the page where it lies, or opening it whole.
@@ -601,7 +608,8 @@ fn tools_for(id: CardId, used: bool, high: Pixels, board: &Board, look: &Look) -
                 })),
         )
         .child(
-            Button::icon("open", Sign::Whole, "Open")
+            Button::icon("open", Sign::Whole, "Open full size")
+                .help_keys("Double-click or Enter · Space to peek")
                 .size(ButtonSize::Small)
                 .on_press(on(|this, id, window, cx| this.open_card(id, window, cx))),
         )

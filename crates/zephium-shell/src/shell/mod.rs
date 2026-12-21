@@ -560,8 +560,19 @@ impl Shell {
         zephium_ui::theme::set_caret_live(window.is_window_active(), cx);
         let search = {
             let canvas = canvas.clone();
-            cx.new(|cx| search::SearchLayer::new(canvas, cx))
+            cx.new(|cx| {
+                let mut layer = search::SearchLayer::new(canvas, cx);
+                layer.spine.board = Rc::downgrade(&board);
+                layer
+            })
         };
+        subs.push(cx.subscribe_in(
+            &search,
+            window,
+            |this: &mut Self, _, e: &search::timeline::Visit, w, cx| {
+                this.visit_run(e.0, w, cx);
+            },
+        ));
         subs.push(cx.subscribe_in(
             &search,
             window,
@@ -587,8 +598,20 @@ impl Shell {
             }),
         );
         subs.push(
-            cx.subscribe(&search, |this: &mut Self, _, e: &search::OpenEngine, _| {
-                this.open_page(e.0.to_string(), Origin::Field);
+            cx.subscribe(&search, |this: &mut Self, _, e: &search::OpenEngine, cx| {
+                let url =
+                    e.0.clone()
+                        .or_else(|| this.pages.borrow().search()?.field_target(&e.1));
+                if let Some(url) = url {
+                    let origin = this
+                        .search
+                        .read(cx)
+                        .card()
+                        .map_or(Origin::Field, Origin::Search);
+                    this.open_page(url.into(), origin);
+                } else {
+                    this.notice("Couldn’t open this search", cx);
+                }
             }),
         );
         subs.push(
@@ -835,9 +858,8 @@ impl Shell {
     }
 
     /// Starts drawing `search` on the canvas and moves the view to it once.
-    /// It stands where the last one did, which folds to a small card over
-    /// it; a first one stands beside what is already there. Results added
-    /// later never move the view.
+    /// The last run folds onto the time line. A new search starts at
+    /// the right edge until the host identifies an earlier subject.
     pub fn begin_search(&mut self, s: search::Search, cx: &mut Context<Self>) {
         if self
             .pages
@@ -852,11 +874,14 @@ impl Shell {
     }
 
     fn begin_map(&mut self, s: search::Search, card: Option<CardId>, cx: &mut Context<Self>) {
-        let layer = self.search.read(cx);
-        let origin = layer
-            .next_origin()
-            .filter(|at| self.map_fits(*at, cx))
-            .unwrap_or_else(|| self.map_origin(cx));
+        self.board.borrow_mut().in_use = None;
+        if card.is_some() {
+            self.focus_run(card, cx);
+        }
+        let spine = &self.search.read(cx).spine;
+        let origin = card
+            .and_then(|id| spine.origin(id))
+            .unwrap_or_else(|| spine.next());
         let narrow = self.map_narrow();
         self.search
             .update(cx, |l, cx| l.resume(s, card, origin, narrow, cx));
@@ -864,17 +889,6 @@ impl Shell {
             self.lead_view(cx);
             self.frame_map(cx);
         }
-    }
-
-    /// Whether a map at `origin` covers none of the cards. Those kept from a
-    /// search lie over it, clear of its subject.
-    fn map_fits(&self, origin: Point, cx: &gpui::App) -> bool {
-        let room = Rect::new(origin.x, origin.y - 112., 1200., 848.);
-        !self.answer_room(cx).is_some_and(|r| room.overlaps(r))
-            && !self.cards().iter().any(|c| {
-                // A search's own card is the map itself.
-                self.store.subject(c.id).is_none() && room.overlaps(c.bounds.rect())
-            })
     }
 
     /// Where a map stands: beside everything else.
@@ -916,19 +930,13 @@ impl Shell {
             return;
         };
         if matches!(self.place, Place::Canvas | Place::Closing(_)) {
-            // The first engine results and their camera appear together.
-            let duration = if self
-                .search
-                .read(cx)
-                .subject()
-                .is_some_and(|subject| subject.engine().is_some() && !subject.hits().is_empty())
-            {
-                std::time::Duration::ZERO
-            } else {
-                motion::lead()
-            };
-            self.canvas
-                .update(cx, |c, cx| c.frame_view(to, duration, cx));
+            self.canvas.update(cx, |c, cx| {
+                if c.entered().is_some() {
+                    c.frame_view(to, motion::lead(), cx)
+                } else {
+                    c.glide(to, cx)
+                }
+            });
         }
         cx.notify();
     }
@@ -1066,10 +1074,16 @@ impl Shell {
     }
 
     /// Each group of more than one card: where it begins and what it is called.
-    fn shapes(&self) -> Vec<Shape> {
+    fn shapes(&self, cx: &gpui::App) -> Vec<Shape> {
         let board = self.board.borrow();
         let groups = self.store.state.canvas.canvas_groups().into_iter();
         groups
+            .filter(|(_, cards)| {
+                !cards.iter().any(|c| {
+                    self.search.read(cx).spine.hidden.contains(&c.id)
+                        || matches!(c.kind, CardKind::Search(_))
+                })
+            })
             .filter(|(_, cards)| cards.len() > 1 && !cards.iter().any(|c| self.is_run_card(c)))
             .filter_map(|(group, cards)| {
                 Some(Shape {
@@ -1105,7 +1119,20 @@ impl Shell {
     }
 
     fn update_shapes(&self, changed: &[(u128, Rect)], removed: &[u128], cx: &mut Context<Self>) {
-        let (shapes, connections) = (self.shapes(), self.connections());
+        let hidden = &self.search.read(cx).spine.hidden;
+        let mut visible = Vec::new();
+        let changed = if hidden.is_empty() {
+            changed
+        } else {
+            visible.extend(
+                changed
+                    .iter()
+                    .copied()
+                    .filter(|(id, _)| !hidden.contains(&CardId::from(*id))),
+            );
+            &visible
+        };
+        let (shapes, connections) = (self.shapes(cx), self.connections());
         self.canvas.update(cx, |canvas, cx| {
             canvas.update_scene(changed, removed, shapes, connections, cx)
         });
@@ -1209,6 +1236,10 @@ impl Shell {
     /// Opens what a card holds: pages and pictures fill the view, notes take the keyboard.
     fn open_card(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
         self.show_panel(None, cx);
+        if self.search.read(cx).spine.hidden.contains(&id) {
+            self.fold_map(cx);
+            self.focus_run(Some(id), cx);
+        }
         let product = &self.store;
         if product.state.canvas.bindings.anonymous.contains(&id)
             && let Some(changed) = product.state.canvas.bindings.cards.get(&id)
@@ -1225,6 +1256,10 @@ impl Shell {
 
     // The canvas keeps its camera. An app has no rectangle to travel to.
     pub fn show_page(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.read(cx).spine.hidden.contains(&id) {
+            self.fold_map(cx);
+            self.focus_run(Some(id), cx);
+        }
         if !self
             .card(id)
             .is_some_and(|c| matches!(c.kind, CardKind::Page(_)))
@@ -1362,6 +1397,7 @@ impl Shell {
         }
         #[cfg(windows)]
         self.leave_voice_page(cx);
+        self.board.borrow_mut().quick = None;
         self.field.close(window, cx);
         self.pages.borrow_mut().blur(id, &self.focus, window, cx);
         if let Some(beside) = self.front.beside.take() {
@@ -1398,9 +1434,11 @@ impl Shell {
             Some(id) => {
                 let opening = self.place == Place::Opening(id);
                 self.place = Place::Open(id);
+                self.board.borrow_mut().in_use = None;
                 self.board.borrow_mut().open = Some(id);
                 self.top.set(1., self.reduce());
                 if self.open_page_id() == Some(id)
+                    && self.board.borrow().quick.is_none()
                     && self.front.talk.is_none()
                     && !self.field.open
                     && !self.asking.iter().any(|a| a.card == id)
@@ -1424,7 +1462,10 @@ impl Shell {
                 }
                 self.place = Place::Canvas;
                 if left.is_some() {
-                    self.search.update(cx, |layer, cx| layer.revisit(cx));
+                    self.search.update(cx, |layer, cx| layer.resume_reads(cx));
+                    if let Some(active) = self.search.read(cx).spine.active {
+                        self.focus_run(Some(active), cx);
+                    }
                 }
                 self.board.borrow_mut().open = None;
                 if let Some(id) = self.remove_after.take() {
@@ -1562,9 +1603,34 @@ impl Shell {
                 self.sync(Some(&old), window, cx);
             }
             CanvasIntent::Connect { .. } => {}
+            CanvasIntent::Activate(id) => {
+                let id = CardId::from(*id);
+                if self
+                    .card(id)
+                    .is_some_and(|c| matches!(c.kind, CardKind::Page(_)))
+                {
+                    self.activate_page(id, window, cx);
+                }
+            }
+            CanvasIntent::Look(id) => {
+                let id = CardId::from(*id);
+                if self.board.borrow().quick == Some(id) {
+                    self.go_back(window, cx);
+                } else if self.place == Place::Canvas
+                    && self
+                        .card(id)
+                        .is_some_and(|c| matches!(c.kind, CardKind::Page(_)))
+                {
+                    self.board.borrow_mut().quick = Some(id);
+                    self.open_card(id, window, cx);
+                    self.pages.borrow_mut().cancel_focus(id);
+                }
+            }
             CanvasIntent::Open(id) => self.open_card((*id).into(), window, cx),
             CanvasIntent::Back => {
-                if self.place != Place::Canvas {
+                if self.board.borrow().in_use.is_some() && self.place == Place::Canvas {
+                    self.use_here(None, window, cx);
+                } else if self.place != Place::Canvas {
                     self.go_back(window, cx);
                 } else {
                     self.canvas.update(cx, |c, cx| {
@@ -1599,15 +1665,19 @@ impl Shell {
         }
     }
     pub(crate) fn give_keyboard(&self, w: &mut Window, cx: &mut gpui::App) {
-        let front = self.open_page_id().filter(|id| {
-            matches!(self.place, Place::Open(_))
-                && self.screen.card().is_none_or(|shown| shown == *id)
-                && !self.side.focus.is_focused(w)
-                && self.front.talk.is_none()
-                && !self.page_state(*id).is_some_and(|p| p.gone || p.failed)
-                && !self.asking.iter().any(|a| a.card == *id)
-                && !self.field.open
-        });
+        let front = self
+            .open_page_id()
+            .or(self.board.borrow().in_use)
+            .filter(|id| {
+                matches!(self.place, Place::Open(_) | Place::Canvas)
+                    && self.board.borrow().quick.is_none()
+                    && self.screen.card().is_none_or(|shown| shown == *id)
+                    && !self.side.focus.is_focused(w)
+                    && self.front.talk.is_none()
+                    && !self.page_state(*id).is_some_and(|p| p.gone || p.failed)
+                    && !self.asking.iter().any(|a| a.card == *id)
+                    && !self.field.open
+            });
         self.pages.borrow_mut().give_keyboard(front, w, cx)
     }
     pub(crate) fn ack_pages(
@@ -1895,7 +1965,7 @@ impl Shell {
         if self.dismiss_question(cx) {
             return;
         }
-        if self.board.borrow().in_use.is_some() {
+        if self.place == Place::Canvas && self.board.borrow().in_use.is_some() {
             self.use_here(None, window, cx);
             return;
         }

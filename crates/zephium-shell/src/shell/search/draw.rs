@@ -30,7 +30,7 @@ pub(super) struct Sight {
     camera: Camera,
     view: Rect,
     pub(super) seen: Rect,
-    scale: Scale,
+    pub(super) scale: Scale,
     pub look: Look,
 }
 
@@ -46,7 +46,7 @@ impl Sight {
 }
 
 /// An element in a place of its own on the map.
-fn placed(el: Div, r: Rect) -> Div {
+pub(super) fn placed(el: Div, r: Rect) -> Div {
     el.absolute()
         .left(px(r.origin.x))
         .top(px(r.origin.y))
@@ -379,8 +379,6 @@ impl SearchLayer {
             | Topic::Other => View {
                 kind: if topic == Topic::Videos {
                     ViewKind::Video
-                } else if first && topic == Topic::Views {
-                    ViewKind::Lead
                 } else {
                     ViewKind::Row
                 },
@@ -415,6 +413,9 @@ impl SearchLayer {
             };
             return Some((
                 Past {
+                    sign: zephium_ui::sign::Sign::Search,
+                    pages: vec![],
+                    gap: Default::default(),
                     name: name.clone().into(),
                     detail: detail.into(),
                     picture: Still::None,
@@ -437,6 +438,9 @@ impl SearchLayer {
         };
         Some((
             Past {
+                sign: zephium_ui::sign::Sign::Search,
+                pages: vec![],
+                gap: Default::default(),
                 name: past.name.clone(),
                 detail: detail.into(),
                 picture: past.face.and_then(|f| self.reads.face(f)).cloned().map_or(
@@ -467,7 +471,7 @@ impl SearchLayer {
             let Some(head) = self.head(arm).map(|r| self.world(r)) else {
                 continue;
             };
-            if self.laid.arms[arm].slots.is_empty() {
+            if self.laid.arms[arm].slots.is_empty() || self.laid.arms[arm].open {
                 continue;
             }
             if sight.seen.overlaps(head) {
@@ -477,6 +481,8 @@ impl SearchLayer {
                     && self.now.as_ref().is_some_and(|n| n.story.about.model)
                 {
                     "Reviews"
+                } else if topic == Topic::Views {
+                    "Sources"
                 } else {
                     topic.name()
                 };
@@ -579,7 +585,7 @@ impl SearchLayer {
                 Spot::More(arm) => {
                     let laid = &self.laid.arms[arm];
                     let words = if laid.open {
-                        "Fewer".to_owned()
+                        format!("{} · Fewer", laid.topic.name())
                     } else if laid.slots.is_empty()
                         && matches!(laid.topic, Topic::Pictures | Topic::Videos)
                     {
@@ -672,12 +678,18 @@ impl SearchLayer {
 
 impl Render for SearchLayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.focus.is_focused(window) && self.cursor.take().is_some() {
-            self.look = None;
+        if !self.focus.is_focused(window) {
+            self.spine.cursor = None;
+            if self.cursor.take().is_some() {
+                self.look = None;
+            }
         }
         let root = div()
             .id(("map", cx.entity_id().as_u64()))
-            .track_focus(&self.focus)
+            // The map spans the viewport, including the live page. Only
+            // actual targets may take focus on a press. Keep a keyboard
+            // destination for F6 without a viewport-sized focus hitbox.
+            .child(div().absolute().size_0().track_focus(&self.focus))
             .on_scroll(cx.listener(|this, _, _, _| this.pin()))
             .on_key_down(cx.listener(|this, e, window, cx| {
                 if this.focus.is_focused(window) {
@@ -698,7 +710,7 @@ impl Render for SearchLayer {
                 }
             }));
         let (camera, view) = *self.frame.read(cx);
-        if self.now.is_none() || view.size.x < 1. {
+        if view.size.x < 1. {
             return root;
         }
         let look = cx.look();
@@ -709,6 +721,10 @@ impl Render for SearchLayer {
             scale: Scale(camera.zoom()),
             look,
         };
+        let root = root.children(self.timeline(&sight, cx));
+        if self.now.is_none() {
+            return root;
+        }
         let canvas = self.canvas.read(cx);
         if let Some(id) = self.card()
             && self.unseen()

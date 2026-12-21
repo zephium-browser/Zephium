@@ -75,15 +75,8 @@ pub(super) fn year(when: &str) -> SharedString {
 
 fn height(topic: Topic, first: bool, bare: bool, e: &Entry, width: f32, cx: &App) -> f32 {
     match topic {
-        // Without a picture the words take its room, and no more.
-        Topic::Views if first && bare => {
-            View::told(&e.title, e.text.as_deref().unwrap_or(""), width, cx)
-        }
-        Topic::Views if bare => View::bare(&e.title, e.text.is_some(), width, cx),
-        Topic::Views => {
-            let kind = if first { ViewKind::Lead } else { ViewKind::Row };
-            View::height(kind, &e.title, width, cx)
-        }
+        // The text and the preview use the same fixed row.
+        Topic::Views => View::height(ViewKind::Row, &e.title, width, cx),
         Topic::Discussions => Remark::height(e.text.as_deref().unwrap_or(&e.title), width, cx),
         Topic::News | Topic::Filings => {
             Line::height(&e.title, e.when.is_some(), e.source.is_some(), width, cx)
@@ -193,18 +186,20 @@ impl SearchLayer {
     pub(super) fn query_only(&self) -> bool {
         self.now.as_ref().is_some_and(|n| {
             let about = &n.story.about;
-            n.subject.as_ref().is_some_and(|s| {
-                !s.hits().is_empty()
-                    && (s.engine().is_some() && about.url.is_none()
-                        || n.search.mode == Mode::Everything
-                            && !about.official
-                            && about.id.is_none()
-                            && about.text.is_none()
-                            && about.url.is_some()
-                            && n.story
-                                .branch(Topic::Views)
-                                .is_some_and(|b| b.entries.iter().any(|e| e.url == about.url)))
-            })
+            n.answer.is_none()
+                && about.facts.is_empty()
+                && about.text.is_none()
+                && n.subject.as_ref().is_some_and(|s| {
+                    !s.hits().is_empty()
+                        && (s.engine().is_some() && about.url.is_none()
+                            || n.search.mode == Mode::Everything
+                                && !about.official
+                                && about.id.is_none()
+                                && about.url.is_some()
+                                && n.story
+                                    .branch(Topic::Views)
+                                    .is_some_and(|b| b.entries.iter().any(|e| e.url == about.url)))
+                })
         })
     }
 
@@ -236,7 +231,12 @@ impl SearchLayer {
             _ => about.end.as_deref().unwrap_or_default(),
         };
         Some(SubjectCard {
-            name: about.name.clone().into(),
+            name: now
+                .answer
+                .as_ref()
+                .map(|a| a.value.clone())
+                .unwrap_or_else(|| about.name.clone())
+                .into(),
             source: Source {
                 icon: about
                     .url
@@ -256,7 +256,11 @@ impl SearchLayer {
                     .into(),
                 end: end.to_owned().into(),
             },
-            words: about.text.clone().unwrap_or_default().into(),
+            words: if now.answer.is_some() {
+                now.search.query.clone()
+            } else {
+                about.text.clone().unwrap_or_default().into()
+            },
             facts: about
                 .facts
                 .iter()
@@ -288,6 +292,23 @@ impl SearchLayer {
         }
         self.reads
             .look(key("subject"), about.waiting || now.media_pending)
+    }
+
+    pub(super) fn cover(&self) -> Option<Arc<RenderImage>> {
+        self.subject_picture().or_else(|| {
+            self.now
+                .as_ref()?
+                .story
+                .branches
+                .iter()
+                .flat_map(|b| &b.entries)
+                .find_map(|e| {
+                    let Seen::Ready(url) = self.entry_seen(e) else {
+                        return None;
+                    };
+                    Some(self.reads.ready(&url)?.0.clone())
+                })
+        })
     }
 
     pub(super) fn subject_picture(&self) -> Option<Arc<RenderImage>> {
@@ -344,6 +365,7 @@ impl SearchLayer {
         let mode = now.search.mode;
         let subject_seen = self.subject_seen();
         let mut arms = Vec::new();
+        let mut expanded = None;
         let mut plans: Vec<Arm> = Vec::new();
         let mut sides = now.sides.clone();
         let mut ends = [0f32; 2];
@@ -353,6 +375,7 @@ impl SearchLayer {
         let compact = self.query_only()
             && !now.looking()
             && !now.media_pending
+            && !now.pinned
             && needs == 0.
             && self.parts().next().is_none()
             && !now
@@ -405,23 +428,33 @@ impl SearchLayer {
             }
             let open = now.unfolded.contains(&topic);
             let first = match (mode, topic) {
+                (Mode::Everything, Topic::Pictures) => 4,
                 (Mode::Pictures, Topic::Pictures) => 18,
                 (_, Topic::Videos) if roomy => topic.first() + 1,
-                (_, Topic::Views) if roomy && now.story.branches.len() <= 2 => topic.first() + 1,
+                (_, Topic::Views) if roomy => topic.first() + 1,
                 _ => topic.first(),
             };
             // One more takes the room of the line that would hide it.
-            let shown = if topic == Topic::Other && !open {
+            let shown = if topic == Topic::Other {
                 0
-            } else if open || there.len() <= first + 1 {
+            } else if there.len() <= first + usize::from(topic != Topic::Pictures) {
                 there.len()
             } else {
                 first
             };
             let hidden = there.len() - shown;
-            let slots: Vec<usize> = there.into_iter().take(shown).collect();
+            let slots = if open {
+                there
+            } else {
+                there.into_iter().take(shown).collect()
+            };
             let entries = slots.iter().map(|i| &branch.entries[*i]);
             let mut body = match topic {
+                Topic::Pictures if !grid => Body::Tiles {
+                    across: slots.len().clamp(1, 4),
+                    height: ROWS[0],
+                    count: slots.len(),
+                },
                 Topic::Pictures => Body::Mosaic {
                     ratios: entries.map(|e| self.ratio(e)).collect(),
                     wish: if grid {
@@ -433,15 +466,19 @@ impl SearchLayer {
                     },
                 },
                 Topic::Products => Body::Tiles {
-                    across: match slots.len() {
+                    across: match shown {
                         _ if self.narrow => 2,
                         n @ 2..=3 => n,
                         5 | 6 | 9 => 3,
                         _ => 4,
                     },
                     height: Product::height(
-                        self.pictured(slots.iter().map(|i| &branch.entries[*i])),
-                        !self.narrow && slots.iter().all(|i| branch.entries[*i].short.is_some()),
+                        self.pictured(slots.iter().take(shown).map(|i| &branch.entries[*i])),
+                        !self.narrow
+                            && slots
+                                .iter()
+                                .take(shown)
+                                .all(|i| branch.entries[*i].short.is_some()),
                     ),
                     count: slots.len(),
                 },
@@ -470,12 +507,20 @@ impl SearchLayer {
                     *height = height.max(old.size.y);
                 }
             }
+            if open {
+                expanded = Some((plans.len(), body.clone()));
+                match &mut body {
+                    Body::Rows(rows) => rows.truncate(shown),
+                    Body::Tiles { count, .. } => *count = shown,
+                    Body::Mosaic { ratios, .. } => ratios.truncate(shown),
+                }
+            }
             let mut arm = Arm {
                 media: matches!(topic, Topic::Videos | Topic::Pictures),
                 far: topic.far() || mode == Mode::Shopping && topic == Topic::Views,
                 wide: grid,
                 body,
-                more: hidden > 0 || open,
+                more: hidden > 0,
             };
             let tall = search::arm_height(&arm);
             if grid {
@@ -484,7 +529,7 @@ impl SearchLayer {
                 // Fit the gallery after the other branches. Keep the second
                 // column free for videos while their tab is on its way.
                 if topic == Topic::Pictures {
-                    arm.far = ends[1] < ends[0] && (ends[1] > 0. || !now.media_pending);
+                    arm.far = false;
                 }
                 if engine || topic != Topic::Pictures {
                     arm.far = *sides.entry(topic).or_insert(arm.far);
@@ -498,7 +543,7 @@ impl SearchLayer {
             arms.push(LaidArm {
                 topic,
                 slots,
-                hidden,
+                hidden: if open { 0 } else { hidden },
                 open,
             });
         }
@@ -511,6 +556,7 @@ impl SearchLayer {
             ends.swap(0, 1);
         }
         let still = match subject_seen {
+            Seen::None if now.media_pending && now.story.about.url.is_some() => Still::Coming,
             Seen::None => Still::None,
             _ => Still::Coming,
         };
@@ -528,10 +574,14 @@ impl SearchLayer {
             self.subject_card(still, idle, Scale(1.), Hold::default(), true)
                 .map_or(1., |card| card.height(search::SUBJECT, cx))
         };
-        let past = self.trail.len();
+        let past = if self.spine.rows.is_empty() {
+            self.trail.len()
+        } else {
+            0
+        };
         let shown = past.min(self.past_shown() + 1);
         let centered = now.centered.unwrap_or(false);
-        let bottom = if mode == Mode::Everything && now.unfolded.is_empty() && self.room.y > 0. {
+        let bottom = if mode == Mode::Everything && self.room.y > 0. {
             let columns = if !self.narrow && (centered || plans.iter().any(|a| a.far || a.wide)) {
                 2.
             } else {
@@ -543,14 +593,14 @@ impl SearchLayer {
                 search::SUBJECT
             };
             let zoom = (self.room.x / (width + columns * (column + search::GUTTER))).clamp(0.6, 1.);
-            let trail = if past > 0 { search::PAST_REACH } else { 0. };
+            let trail = self.overhead();
             Some((self.room.y / zoom - trail - 24.).max(0.))
         } else {
             None
         };
         let plan = SearchPlan {
             bottom,
-            arriving: now.media_pending,
+            arriving: now.media_pending || (engine && mode == Mode::Everything),
             subject: if now.media_pending && !self.query_only() {
                 subject.max(self.laid.map.subject.size.y)
             } else {
@@ -571,9 +621,12 @@ impl SearchLayer {
                 0
             },
         };
-        let Some(map) = self.now.as_ref().and_then(|n| n.places.place(plan)) else {
+        let Some(mut map) = self.now.as_ref().and_then(|n| n.places.place(plan)) else {
             return;
         };
+        if let Some((index, body)) = expanded {
+            Arc::make_mut(&mut map).expand(index, &body);
+        }
         for (arm, place) in arms.iter_mut().zip(&map.arms) {
             arm.hidden += arm.slots.len() - place.cells.len();
             arm.slots.truncate(place.cells.len());
@@ -751,7 +804,10 @@ impl SearchLayer {
         all.extend(&map.parts);
         all.extend(map.arms.iter().map(|a| a.bounds()));
         all.extend(map.past.iter().map(|p| p.0));
-        all.into_iter().map(|r| self.world(r)).collect()
+        all.into_iter()
+            .map(|r| self.world(r))
+            .chain(self.spine.bounds())
+            .collect()
     }
 
     /// An arrival only counts once the result has actually been drawn.
@@ -769,18 +825,39 @@ impl SearchLayer {
         Some(self.world(self.laid.map.subject))
     }
 
+    fn overhead(&self) -> f32 {
+        if !self.spine.rows.is_empty() {
+            timeline::REACH
+        } else if self.trail.is_empty() {
+            0.
+        } else {
+            search::PAST_REACH
+        }
+    }
+
     pub fn first_view(&self) -> Option<Rect> {
         self.now.as_ref()?;
         let map = &self.laid.map;
         // A two-sided map may still be waiting for either side.
         let width = map.bounds().size.x.max(map.subject.center().x * 2.);
-        let over = if self.trail.is_empty() {
-            0.
-        } else {
-            search::PAST_REACH
-        };
+        let over = self.overhead();
         let height = map.bounds().end().y;
-        Some(self.world(Rect::new(0., -24. - over, width, height + 24. + over)))
+        // The active card stays directly above its work. Show the previous
+        // run too when it fits without reducing the reading size.
+        let previous = if self.now.as_ref()?.origin.x >= timeline::STEP
+            && self.room.x >= width + timeline::STEP
+            && !self.spine.rows.is_empty()
+        {
+            timeline::STEP
+        } else {
+            0.
+        };
+        Some(self.world(Rect::new(
+            -previous,
+            -24. - over,
+            width + previous,
+            height + 24. + over,
+        )))
     }
 
     /// Takes every earlier search from where it stood to where it stands now,

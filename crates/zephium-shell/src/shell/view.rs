@@ -385,7 +385,7 @@ impl Shell {
                         if !self.flow_layer.read(cx).is_empty() {
                             layers = layers.child(self.flow_layer.clone().cached(fill()));
                         }
-                        if !self.answer_layer.read(cx).is_empty() {
+                        if !self.answer_layer.read(cx).is_empty() && self.shows_answer(cx) {
                             layers = layers.child(self.answer_layer.clone().cached(fill()));
                         }
                         el.child(layers)

@@ -296,7 +296,10 @@ pub fn search_map(plan: &SearchPlan) -> SearchMap {
     let mut arms = Vec::with_capacity(plan.arms.len());
     for (index, arm) in plan.arms.iter().enumerate() {
         let wide = arm.wide && !plan.narrow;
-        let gallery = !plan.compact && !arm.wide && matches!(arm.body, Body::Mosaic { .. });
+        let gallery = !plan.compact
+            && !arm.wide
+            && matches!(arm.body, Body::Mosaic { .. } | Body::Tiles { .. })
+            && arm.media;
         let far = arm.far && !plan.narrow && !wide;
         let under = gallery && below <= ends[usize::from(far)];
         let y = if under {
@@ -482,6 +485,30 @@ pub fn search_map(plan: &SearchPlan) -> SearchMap {
 }
 
 impl SearchMap {
+    /// Extend one column in place. Neighbours covered by the extra rows
+    /// lose their hit targets until the column is folded again.
+    pub fn expand(&mut self, index: usize, body: &Body) {
+        let Some(arm) = self.arms.get_mut(index) else {
+            return;
+        };
+        let width = arm.head.size.x;
+        let from = arm.head.origin + Point::new(0., HEAD + UNDER);
+        arm.cells = cells(body, width)
+            .into_iter()
+            .map(|r| r.translated(from))
+            .collect();
+        arm.more = Some(Rect::new(arm.head.origin.x, arm.head.origin.y, width, MORE));
+        let area = arm.bounds();
+        for (i, other) in self.arms.iter_mut().enumerate() {
+            if i != index && area.overlaps(other.bounds()) {
+                other.cells.clear();
+                other.more = None;
+                other.cable.clear();
+                other.head = Rect::default();
+            }
+        }
+    }
+
     /// Everything but the earlier searches.
     pub fn bounds(&self) -> Rect {
         let top = Rect::new(0., -RAIL, SUBJECT, RAIL);
@@ -578,4 +605,26 @@ pub enum Way {
     Right,
     Up,
     Down,
+}
+
+/// Reserve the media column even before it arrives. Additional pages
+/// descend from the clicked row, never above the map.
+pub fn beside(map: Rect, row: Rect, taken: &[Rect]) -> Rect {
+    let edge = map
+        .end()
+        .x
+        .max(map.origin.x + SUBJECT + 2. * (COLUMN + GUTTER));
+    let mut page = Rect::new(edge + GUTTER, row.origin.y.max(map.origin.y), 760., 540.);
+    let mut obstacles: Vec<_> = taken
+        .iter()
+        .filter(|r| r.end().x + CELL_GAP > page.origin.x && r.origin.x - CELL_GAP < page.end().x)
+        .collect();
+    obstacles.sort_unstable_by(|a, b| a.origin.y.total_cmp(&b.origin.y));
+    for r in obstacles {
+        if page.end().y + CELL_GAP <= r.origin.y {
+            break;
+        }
+        page.origin.y = page.origin.y.max(r.end().y + CELL_GAP);
+    }
+    page
 }

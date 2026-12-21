@@ -197,7 +197,35 @@ impl<H: Capture> Check<'_, H> {
                 record(&format!("search {n} recorded"), saved);
                 continue;
             }
+            let position =
+                |p: zephium_canvas::model::Point| gpui::point(gpui::px(p.x), gpui::px(p.y));
+            if let Some(point) = self.update(|s, _, cx| s.search.read(cx).check_target(true, cx))? {
+                self.click(position(point)).await?;
+                self.pause(600).await;
+                self.picture(&name("d-expanded"), None).await?;
+                self.key("escape")?;
+                self.pause(600).await;
+            }
             self.carry_out(n).await?;
+            if let Some(point) =
+                self.update(|s, _, cx| s.search.read(cx).check_target(false, cx))?
+            {
+                self.click(position(point)).await?;
+                let live = self
+                    .until(12, |s, _| {
+                        s.place == Place::Canvas
+                            && s.board
+                                .borrow()
+                                .in_use
+                                .is_some_and(|id| s.pages.borrow().presented(id))
+                    })
+                    .await;
+                record(&format!("search {n} live beside source"), live);
+                self.pause(700).await;
+                self.picture(&name("d-live"), None).await?;
+                self.update(|s, w, cx| s.use_here(None, w, cx))?;
+                self.pause(600).await;
+            }
 
             let map = self.update(|s, _, cx| s.search.read(cx).focus())?;
             self.cx.update(|w, cx| map.focus(w, cx))?;
@@ -231,7 +259,28 @@ impl<H: Capture> Check<'_, H> {
         if save {
             return Ok(());
         }
-        // The first one again, as its row in the sidebar opens it.
+        self.update(|s, _, cx| s.show_all(cx))?;
+        self.pause(900).await;
+        self.picture("real-timeline", None).await?;
+        for agent in [false, true] {
+            self.update(|s, w, cx| {
+                s.new_field(w, cx);
+                s.field.agent = Some(agent);
+                s.suggest(cx);
+            })?;
+            self.pause(500).await;
+            self.picture(
+                if agent {
+                    "real-field-agent"
+                } else {
+                    "real-field-search"
+                },
+                None,
+            )
+            .await?;
+        }
+        self.key("escape")?;
+        // Return to the first search from the day.
         let first = self.update(|s, _, cx| {
             let first = s.cards().iter().find(|c| s.subject(c.id).is_some())?.id;
             s.go_to(first, cx);

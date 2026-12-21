@@ -889,11 +889,7 @@ impl Surfaces {
     pub fn focus(&mut self, id: CardId, window: &mut Window, cx: &mut App) {
         // Opening a page asks for this before the page is made.
         if !self.frame.contains(&id) || self.main.as_ref().is_some_and(|m| m.borrow().covered) {
-            self.focus_on_show = Some(FocusOnShow {
-                card: id,
-                prior: window.focused(cx),
-                when: When::Placed,
-            });
+            self.focus_when_placed(id, window, cx);
             return;
         }
         self.focus_on_show = None;
@@ -904,6 +900,14 @@ impl Surfaces {
         if let Some((handle, ..)) = self.stand_ins.get(&id) {
             handle.focus(window, cx);
         }
+    }
+
+    pub(crate) fn focus_when_placed(&mut self, card: CardId, window: &Window, cx: &App) {
+        self.focus_on_show = Some(FocusOnShow {
+            card,
+            prior: window.focused(cx),
+            when: When::Placed,
+        });
     }
 
     pub(crate) fn focus_on_arrival(&mut self, card: CardId, window: &Window, cx: &App) {

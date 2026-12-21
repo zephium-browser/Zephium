@@ -695,6 +695,7 @@ impl Shell {
         &mut self,
         search: CardId,
         keep: bool,
+        full: bool,
         done: Option<Done>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -704,8 +705,12 @@ impl Shell {
             && self.current_search(search)
         {
             self.link_search(cx);
-            if !keep {
-                self.open_card(id, window, cx)
+            if !keep && self.place == Place::Canvas && !self.field.open {
+                if full {
+                    self.open_card(id, window, cx)
+                } else {
+                    self.activate_page(id, window, cx)
+                }
             }
         }
     }
@@ -732,7 +737,11 @@ impl Shell {
             if child.0 == 0 || (adopted && self.pages.borrow().foreground(id)) {
                 self.open_card(id, window, cx)
             }
+        } else if matches!(origin, Origin::Search(_)) {
+            self.open_card(id, window, cx);
         } else if origin == Origin::Field {
+            self.fold_map(cx);
+            self.focus_run(Some(id), cx);
             self.show_page(id, window, cx)
         } else if self.place == Place::Canvas {
             self.bring_into_view(id, cx);
