@@ -21,12 +21,12 @@ quit_check = check.check_quit
 
 class Launch(unittest.TestCase):
     def test_only_checkout_builds_run_and_failures_propagate(self):
-        with tempfile.TemporaryDirectory() as out, patch.dict(
-                check.os.environ, {"ZEPHIUM_CHECK_ROOT": out}, clear=True), \
-                patch.object(check.subprocess, "check_output", return_value=".git"), \
+        with patch.object(check.subprocess, "check_output", return_value=".git"), \
                 patch.object(check, "run", return_value=1) as run:
             for args, profile in (([], "app"), (["--debug"], "debug")):
-                with self.subTest(profile=profile), patch.object(check.sys, "argv", ["check-app.py", *args]):
+                with self.subTest(profile=profile), tempfile.TemporaryDirectory() as out, \
+                        patch.dict(check.os.environ, {"ZEPHIUM_CHECK_ROOT": out}, clear=True), \
+                        patch.object(check.sys, "argv", ["check-app.py", *args]):
                     self.assertEqual(check.main(), 1)
                     self.assertEqual(run.call_args.args[0].parent, check.ROOT / "target" / profile)
                     self.assertTrue(run.call_args.kwargs["windows"])
