@@ -110,6 +110,7 @@ pub(super) fn create(
         // history, download path or permission grant in the product copy.
         if source.is_some() {
             tx.execute_batch("DELETE FROM history; DELETE FROM search_queries;
+                DELETE FROM userscripts; DELETE FROM settings;
                 DELETE FROM page_favicons; DELETE FROM site_zoom; DELETE FROM bookmarks;
                 DELETE FROM page_permission_grants; DELETE FROM download_sites;
                 DELETE FROM popup_sites; DELETE FROM app_link_sites;

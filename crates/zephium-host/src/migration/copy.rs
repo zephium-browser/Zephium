@@ -246,13 +246,17 @@ pub(super) fn build(
     }
     progress.show(MigrationPart::CopyBytes, 0, Some(scan.bytes))?;
     let mut transfer = Copy::new(progress, Some(scan.bytes));
-    {
+    let extensions = {
         let _lock = zephium_store::lock_legacy_store(source).map_err(|e| match e {
             StoreOpenError::AlreadyOpen => BUSY,
             _ => "Open Zephium 1.0 once and close it so the copy can be checked.",
         })?;
         transfer.scan(source, &copy)?;
-    }
+        if transfer.bytes != scan.bytes {
+            return Err("The previous profile changed during the copy.");
+        }
+        extension_counts(source, progress)?
+    };
     progress.show(MigrationPart::ReadProfiles, 0, None)?;
     let zephium_store::BrowserImport {
         staged,
@@ -281,6 +285,7 @@ pub(super) fn build(
         }
     }
     for (i, p) in state.profiles.iter().enumerate() {
+        report.extensions_to_reinstall += extensions.get(&p.id).copied().unwrap_or_default();
         progress.show(
             MigrationPart::Workspaces,
             i as u64,
@@ -303,6 +308,55 @@ pub(super) fn build(
     fs::remove_dir_all(copy).map_err(|_| FAILED)?;
     Ok((report, staged))
 }
+
+fn extension_counts(
+    source: &Path,
+    progress: &Progress,
+) -> Result<std::collections::HashMap<ProfileId, usize>> {
+    #[derive(serde::Deserialize)]
+    struct Registry {
+        extensions: Vec<Registration>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Registration {
+        id: zephium_webext::ExtensionId,
+    }
+    let mut counts = std::collections::HashMap::new();
+    let base = source.join("webext");
+    let profiles = base.join("profiles");
+    if directory(&base).is_err() || directory(&profiles).is_err() {
+        return Ok(counts);
+    }
+    let Ok(files) = fs::read_dir(profiles) else {
+        return Ok(counts);
+    };
+    for file in files
+        .take(zephium_core::session::MAX_SESSION_PROFILES)
+        .flatten()
+    {
+        progress.tick()?;
+        let path = file.path();
+        let Some(id) = path
+            .file_name()
+            .and_then(|f| f.to_str())
+            .and_then(|s| s.strip_suffix(".json"))
+            .and_then(ProfileId::parse)
+        else {
+            continue;
+        };
+        if let Ok(bytes) = read_file(&path, 1 << 20)
+            && let Ok(registry) = serde_json::from_slice::<Registry>(&bytes)
+            && registry.extensions.len()
+                <= zephium_core::extensions::MAX_EXTENSION_INSTALLS_PER_PROFILE
+        {
+            let installed: std::collections::HashSet<_> =
+                registry.extensions.into_iter().map(|e| e.id).collect();
+            counts.insert(id, installed.len());
+        }
+    }
+    Ok(counts)
+}
+
 pub(super) fn directory(path: &Path) -> Result<()> {
     let m = path.symlink_metadata().map_err(|_| FAILED)?;
     if !m.is_dir() {
@@ -349,8 +403,19 @@ fn open(path: &Path) -> Result<File> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::fs::MetadataExt;
-        if m.file_attributes() & 0x400 != 0 {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::{
+            Foundation::HANDLE,
+            Storage::FileSystem::{
+                GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+                FILE_ATTRIBUTE_REPARSE_POINT,
+            },
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the open file and the output buffer live through the call.
+        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
+            .map_err(|_| FAILED)?;
+        if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 || info.nNumberOfLinks != 1 {
             return Err(FAILED);
         }
     }
@@ -446,4 +511,16 @@ fn import_notes(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn legacy_snapshot_rejects_multiple_links_to_the_same_file() {
+    let (dir, _keep) = ProfileDirectory::throwaway().unwrap();
+    let original = dir.path.join("original");
+    let alias = dir.path.join("meta.sqlite");
+    fs::write(&original, b"unchanged").unwrap();
+    fs::hard_link(&original, &alias).unwrap();
+    assert!(open(&alias).is_err());
+    assert_eq!(fs::read(&original).unwrap(), b"unchanged");
 }

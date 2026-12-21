@@ -251,6 +251,90 @@ async fn locked_interrupted_then_reopened() {
 }
 
 #[tokio::test]
+async fn interrupted_105_copy_resumes_without_transferring_private_state_or_code() {
+    let (parent, _keep) = ProfileDirectory::throwaway().unwrap();
+    let source = parent.path.join("legacy");
+    let id = zephium_store::legacy_fixture::create(&source).unwrap();
+    let browser = format!("profile-{id}.sqlite");
+    let registry = format!("webext/profiles/{id}.json");
+    let snapshot = || {
+        ["meta.sqlite", &browser, &registry, ".store-lock"]
+            .map(|name| fs::read(source.join(name)).unwrap())
+    };
+    let before = snapshot();
+    let (destination, _dest) = ProfileDirectory::throwaway().unwrap();
+    let root = destination.path.clone();
+    let stage = root.join(".carry-stage");
+    fs::create_dir_all(stage.join("copy")).unwrap();
+    fs::write(stage.join("copy/meta.sqlite"), b"unfinished").unwrap();
+    let profile = Profile::prepare(destination).await.unwrap();
+    let migration = || {
+        new(
+            root.clone(),
+            Some(source.clone()),
+            profile.fixture_store(),
+            &profile.profiles,
+            &profile.settings,
+        )
+    };
+    let owner = migration();
+    ask(&owner, MigrationAsk::Check).await.unwrap();
+    assert!(matches!(&*owner.latest(), MigrationState::Interrupted));
+    assert!(!stage.exists());
+    assert_eq!(profile.profiles.latest().value.profiles.len(), 1);
+    assert!(owner.drain().await);
+    let owner = migration();
+    ask(&owner, MigrationAsk::Check).await.unwrap();
+    assert!(matches!(&*owner.latest(), MigrationState::Interrupted));
+    ask(&owner, MigrationAsk::Bring).await.unwrap();
+    assert!(matches!(&*owner.latest(), MigrationState::Done(m)
+        if (m.profiles, m.bookmarks, m.visits, m.pages, m.extensions_to_reinstall) == (1, 2, 1, 2, 1)));
+    assert_eq!(profile.settings.latest().value.zoom(), 125);
+    assert_eq!(
+        profile.fixture_store().app_setting("unrelated.private"),
+        None
+    );
+    assert_eq!(profile.profiles.latest().value.profiles.len(), 2);
+
+    fs::create_dir_all(stage.join("ready")).unwrap();
+    ask(&owner, MigrationAsk::Check).await.unwrap();
+    assert!(matches!(&*owner.latest(), MigrationState::Done(m) if m.profiles == 1));
+    assert!(!stage.exists());
+    assert!(owner.drain().await);
+    assert!(profile.close().await);
+    assert!(snapshot() == before, "the 1.0 files changed during import");
+    assert!(!root.join(registry).exists());
+
+    let db = |file| {
+        rusqlite::Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap()
+    };
+    let browser = db(root.join(browser));
+    let product = db(root.join(format!("product/product-{id}.sqlite")));
+    let has = |db: &rusqlite::Connection, sql: &str| db.prepare(sql).unwrap().exists([]).unwrap();
+    assert!(has(
+        &browser,
+        "SELECT 1 FROM history WHERE title='Trail map' AND url='https://example.org/map'"
+    ));
+    assert!(has(&browser, "SELECT 1 FROM bookmarks b JOIN bookmarks f ON b.parent_id=f.id WHERE f.title='Trips' AND b.title='Trail map'"));
+    assert!(has(
+        &product,
+        "SELECT 1 FROM pages WHERE url='https://example.org/coast' AND zoom=1.25"
+    ));
+    assert!(has(
+        &product,
+        "SELECT 1 FROM apps WHERE title='Coastal walks'"
+    ));
+    for db in [&browser, &product] {
+        assert!(!has(db, "SELECT 1 FROM userscripts"));
+        assert!(!has(
+            db,
+            "SELECT 1 FROM settings WHERE key='legacy.private'"
+        ));
+    }
+}
+
+#[tokio::test]
 async fn late_import_keeps_the_open_work_and_explicit_settings() {
     use crate::contract::{Ask, Content, Outcome};
     let (source, _keep) = ProfileDirectory::throwaway().unwrap();

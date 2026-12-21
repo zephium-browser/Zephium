@@ -7,7 +7,7 @@ if [ "${1:-}" = watch ]; then
     unset ZEPHIUM_MODEL_ORIGIN ZEPHIUM_CHECK_LIVE_ONLY ZEPHIUM_CHECK_SAVE_SEARCHES ZEPHIUM_CHECK_SEARCHES
     export ZEPHIUM_CHECK_ONLY=watch ZEPHIUM_CHECK_ROOT="$PWD/target/w1"
     jobs=2
-elif [ "${1:-}" = pages ] || [ "${1:-}" = places ] || [ "${1:-}" = morning ] || [ "${1:-}" = talk ] || [ "${1:-}" = voice ]; then
+elif [ "${1:-}" = pages ] || [ "${1:-}" = places ] || [ "${1:-}" = morning ] || [ "${1:-}" = talk ] || [ "${1:-}" = voice ] || [ "${1:-}" = migration ]; then
     unset ZEPHIUM_MODEL_ORIGIN ZEPHIUM_CHECK_LIVE_ONLY ZEPHIUM_CHECK_SAVE_SEARCHES ZEPHIUM_CHECK_SEARCHES
     export ZEPHIUM_CHECK_ONLY="$1"
     folder=q2
@@ -15,6 +15,7 @@ elif [ "${1:-}" = pages ] || [ "${1:-}" = places ] || [ "${1:-}" = morning ] || 
     if [ "${1:-}" = morning ]; then folder=h5-check; fi
     if [ "$1" = places ]; then folder=g3-check; fi
     if [ "$1" = voice ]; then folder=v2; fi
+    if [ "$1" = migration ]; then folder=migration-check; fi
     export ZEPHIUM_CHECK_ROOT="${ZEPHIUM_CHECK_ROOT:-$PWD/target/$folder}"
     jobs=2
 fi

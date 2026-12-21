@@ -195,7 +195,11 @@ impl Shell {
                 media.set_site_icon(site, Arc::new(mark), cx);
             }
         }
-        // Not finding another browser is an answer, not a fault.
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("migration") {
+            cx.notify();
+            return;
+        }
         self.browse_then(
             Ask::Bookmarks(BookmarkAsk::Discover),
             |this, _, cx| this.read_app_icons(cx),
@@ -556,6 +560,10 @@ impl Shell {
                 "Spaces, pages, notes, bookmarks, history and settings".to_owned(),
                 vec![ask("bring-before", "Bring", MigrationAsk::Bring)],
             ),
+            MigrationState::Interrupted => (
+                "The copy stopped. Your Zephium 1.0 data is intact.".to_owned(),
+                vec![ask("bring-before", "Try again", MigrationAsk::Bring)],
+            ),
             MigrationState::Open { message, action } => (
                 (*message).to_owned(),
                 vec![ask("bring-before", action, MigrationAsk::Bring)],
@@ -584,15 +592,37 @@ impl Shell {
                 };
                 (part.label().to_owned(), end)
             }
-            MigrationState::Done(n) => (
-                [
+            MigrationState::Done(n) => {
+                let mut details = vec![
                     many(n.pages, "page", "pages"),
                     many(n.bookmarks, "bookmark", "bookmarks"),
                     many(n.visits, "visit", "visits"),
-                ]
-                .join(" · "),
-                vec![tick()],
-            ),
+                ];
+                if n.notes > 0 {
+                    details.push(many(n.notes, "note", "notes"));
+                }
+                let mut help = String::new();
+                if n.reopen_for_changes
+                    || view.profiles.value.selected != view.profiles.value.current
+                {
+                    help.push_str("Reopen Zephium to see your imported profile. ");
+                }
+                if n.extensions_to_reinstall > 0 {
+                    help.push_str(&format!(
+                        "Reinstall {} to review access. ",
+                        many(n.extensions_to_reinstall, "extension", "extensions")
+                    ));
+                }
+                help.push_str("Passwords and passkeys stay with the system.");
+                under = Some(
+                    div()
+                        .step(text::body())
+                        .text_color(cx.look().ink.secondary)
+                        .child(help)
+                        .into_any_element(),
+                );
+                (details.join(" · "), vec![tick()])
+            }
         };
         let start = self.everyday.start.as_ref();
         let mine = start.and_then(|s| s.greeting.mark());
@@ -1046,14 +1076,17 @@ impl Shell {
     fn start_foot(&self, way: f32, cx: &Context<Self>) -> Option<AnyElement> {
         let start = self.everyday.start.as_ref()?;
         let (step, alone) = (start.step, start.alone);
-        let busy = start
-            .brought
-            .iter()
-            .any(|(_, s)| matches!(s, Bringing::Bookmarks | Bringing::History { .. }));
-        let some = start
-            .brought
-            .iter()
-            .any(|(_, s)| matches!(s, Bringing::Done { .. }));
+        let previous = self.everyday.view.as_ref().map(|v| v.bringing.as_ref());
+        let busy = matches!(previous, Some(MigrationState::Bringing { .. }))
+            || start
+                .brought
+                .iter()
+                .any(|(_, s)| matches!(s, Bringing::Bookmarks | Bringing::History { .. }));
+        let some = matches!(previous, Some(MigrationState::Done(_)))
+            || start
+                .brought
+                .iter()
+                .any(|(_, s)| matches!(s, Bringing::Done { .. }));
         let look = cx.look();
         let marks = (!alone).then(|| {
             div()
@@ -1089,7 +1122,7 @@ impl Shell {
         if busy {
             next = next.busy(Some(Turning::Going));
         }
-        let back = (!alone).then(|| match step {
+        let back = (!alone && !busy).then(|| match step {
             Step::Bring => Button::new("start-skip", "Skip all")
                 .on_press(act(cx, |this, window, cx| this.end_start(None, window, cx))),
             Step::Apps => Button::new("start-back", "Back")
@@ -1108,6 +1141,7 @@ impl Shell {
                 .left_0()
                 .w_full()
                 .h(foot())
+                .opacity(start.greeting.come())
                 .flex()
                 .justify_center()
                 .child(
@@ -1148,7 +1182,6 @@ impl Shell {
             window.request_animation_frame();
         }
         let (alone, way) = (start.alone, start.way.value());
-        let come = start.greeting.come();
         let look = cx.look();
         let mut steps = Vec::new();
         for step in Step::ALL {
@@ -1157,9 +1190,7 @@ impl Shell {
             }
         }
         let line = self.greeting_line(window, cx);
-        let foot = self
-            .start_foot(way, cx)
-            .map(|foot| div().opacity(come).child(foot));
+        let foot = self.start_foot(way, cx);
         let field = self.trial_field(way - 1., window, cx);
         let focus = self
             .places

@@ -282,6 +282,12 @@ def report(out, log, status, samples, windows, *, camera=True):
                      "tasks", "knowledge corrected", "knowledge forgotten", "search map",
                      "page place kept", "page stopped", "page reloaded",
                      "page place restored")
+    if only == "migration":
+        required_steps = ("clean quit", "journey complete", "previous profile found", "previous profile imported")
+        for stage in ("retry", "imported"):
+            for theme in ("light", "dark"):
+                if not (out / f"migration-{stage}-{theme}.png").is_file():
+                    failures.append(f"missing migration {stage} {theme}")
     if only == "pages":
         required_steps = ("clean quit", "journey complete", "previous page", "next page",
                           "return after close", "recently closed in field", "reopened in place",
@@ -340,7 +346,7 @@ def report(out, log, status, samples, windows, *, camera=True):
         walked, broken = check_windows.verdict(windows)
         passes += walked
         failures += broken
-    full = not (talk or voice or watch or morning or press or only in ("browse", "workflow", "agent", "pages", "places"))
+    full = not (talk or voice or watch or morning or press or only in ("browse", "workflow", "agent", "pages", "places", "migration"))
     if (full and not {5, 60} <= set(samples)) or ((full or only == "browse") and elapsed == "missing"):
         failures.append("missing measurements")
     if errors:

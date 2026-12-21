@@ -33,6 +33,8 @@ pub struct Migration {
     pub notes: usize,
     pub skipped_notes: usize,
     pub skipped_pages: usize,
+    #[serde(default)]
+    pub extensions_to_reinstall: usize,
     /// The commit succeeded but a live feed couldn't be refreshed.
     #[serde(skip)]
     pub reopen_for_changes: bool,
@@ -61,6 +63,7 @@ pub(crate) const DUPLICATE: &str = "One of these profiles is already here.";
 const BUSY: &str = "Close Zephium 1.0 to bring over your profiles.";
 const CANCELLED: &str = "Cancelled.";
 const DEFERRED: &str = "later";
+const INTERRUPTED: &str = "interrupted";
 
 /// Browser and workspace counts are completed profiles. Files and notes
 /// are counted individually, and the copy reports bytes for large databases.
@@ -92,6 +95,7 @@ impl MigrationPart {
 pub enum MigrationState {
     Absent,
     Available,
+    Interrupted,
     NotNow,
     Open {
         message: &'static str,
@@ -227,6 +231,16 @@ pub(crate) fn installed(
             .map(|p| p.join("app.zephium"));
         path
     };
+    #[cfg(all(debug_assertions, feature = "migration-check"))]
+    let source = if dir.temporary
+        && std::env::args_os().any(|a| a == "--temporary")
+        && std::env::args_os().any(|a| a == "--check-app")
+        && std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("migration")
+    {
+        Some(dir.path.join("legacy-check"))
+    } else {
+        source
+    };
     new(dir.path.clone(), source, store, profiles, settings)
 }
 
@@ -322,19 +336,51 @@ impl Context {
                 Err("No Zephium 1.0 profiles are available.")
             };
         };
+        #[cfg(all(debug_assertions, feature = "migration-check"))]
+        if source == self.root.join("legacy-check") && !source.try_exists().map_err(|_| FAILED)? {
+            zephium_store::legacy_fixture::create(source).map_err(|_| FAILED)?;
+            fs::create_dir(self.root.join(".carry-stage")).map_err(|_| FAILED)?;
+        }
         if ask == MigrationAsk::Bring {
             return self.bring(source);
         }
-        let deferred = match self.store.app_setting_readback(IMPORT_REPORT) {
-            AppSettingReadback::Value(s) if s != DEFERRED => {
-                return serde_json::from_str(&s)
-                    .map(MigrationState::Done)
-                    .map_err(|_| FAILED)
+        let stage = self.root.join(".carry-stage");
+        let destination = if stage.try_exists().map_err(|_| FAILED)? {
+            Some(
+                zephium_store::lock_import_destination(&self.root)
+                    .map_err(|_| "Another window is bringing over profiles.")?,
+            )
+        } else {
+            None
+        };
+        let mut state = match self.store.app_setting_readback(IMPORT_REPORT) {
+            AppSettingReadback::Value(s) if s == DEFERRED => MigrationState::NotNow,
+            AppSettingReadback::Value(s) if s == INTERRUPTED => MigrationState::Interrupted,
+            AppSettingReadback::Value(s) => {
+                MigrationState::Done(serde_json::from_str(&s).map_err(|_| FAILED)?)
             }
-            AppSettingReadback::Value(_) => true,
-            AppSettingReadback::Missing => false,
+            AppSettingReadback::Missing => MigrationState::Available,
             AppSettingReadback::Unavailable => return Err(FAILED),
         };
+        if destination.is_some() && stage.try_exists().map_err(|_| FAILED)? {
+            if !self.store.undo_interrupted_import() {
+                return Err(FAILED);
+            }
+            if !matches!(state, MigrationState::Done(_)) {
+                if !self
+                    .store
+                    .set_app_setting(IMPORT_REPORT.into(), INTERRUPTED.into())
+                    || !self.store.flush()
+                {
+                    return Err(FAILED);
+                }
+                state = MigrationState::Interrupted;
+            }
+            copy::clear(&stage)?;
+        }
+        if matches!(state, MigrationState::Done(_)) {
+            return Ok(state);
+        }
         if !source.try_exists().map_err(|_| FAILED)? {
             return Ok(MigrationState::Absent);
         }
@@ -354,10 +400,10 @@ impl Context {
         {
             return Err("Couldn’t save your choice.");
         }
-        Ok(if deferred || ask == MigrationAsk::NotNow {
+        Ok(if ask == MigrationAsk::NotNow {
             MigrationState::NotNow
         } else {
-            MigrationState::Available
+            state
         })
     }
 
