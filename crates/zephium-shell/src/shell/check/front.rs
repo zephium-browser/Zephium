@@ -84,10 +84,39 @@ impl<H: Capture> Check<'_, H> {
         let first = self.enter(&home).await?;
         #[cfg(windows)]
         self.fullscreen(first).await?;
+        // An inactive window deliberately drops pending keyboard requests.
+        // Wait for the foreground without taking it from another application.
+        self.before_press().await?;
+        let start = Instant::now();
+        while !self.update(|_, w, _| w.is_visible() && w.is_window_active())?
+            || !windows::foreground(self.cx.window_handle(), self.cx)?
+        {
+            if start.elapsed() >= Duration::from_secs(8) {
+                record("front window active before navigation", false);
+                break;
+            }
+            self.pause(35).await;
+        }
         let second = self.enter(&long).await?;
-        let held = self.update(|s, w, cx| s.pages.borrow().has_keyboard(second, w, cx))?;
+        // Placement can hand off the keyboard on the next frame after loading.
+        let start = Instant::now();
+        let held = loop {
+            let (current, held) = self.update(|s, w, cx| {
+                (
+                    s.open_page_id() == Some(second) && w.is_window_active(),
+                    s.pages.borrow().has_keyboard(second, w, cx),
+                )
+            })?;
+            if !current || held || start.elapsed() >= Duration::from_secs(2) {
+                break current && held;
+            }
+            self.pause(35).await;
+        };
         record("new page has the keyboard before a press", held);
         self.picture("20-front", Some(second)).await?;
+        if !press_only {
+            self.page_frame(second).await?;
+        }
 
         self.update(|s, w, cx| s.find_in_page("Mile", w, cx))?;
         self.wait("find counted", |s| {
@@ -233,6 +262,71 @@ impl<H: Capture> Check<'_, H> {
         self.click(position.context("missing page beside")?).await
     }
 
+    /// Repeat one motion on presented pages, first reflowing at each step,
+    /// then holding the viewport until release.
+    async fn divider_frames(&mut self) -> Result<()> {
+        let (width, part, visible) = self.update(|s, _, _| {
+            (
+                s.side_width(),
+                s.front.beside.as_ref().map(|b| b.part),
+                s.sidebar.value() > 0.99 && !s.narrow_side(),
+            )
+        })?;
+        let Some(part) = part else { return Ok(()) };
+        for sidebar in [false, true] {
+            if sidebar && !visible {
+                continue;
+            }
+            for held in [false, true] {
+                let mut samples = Vec::new();
+                for step in 1..=24 {
+                    let t = (12 - (12i32 - step).abs()) as f32 / 12.;
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    let started = Instant::now();
+                    self.update(move |s, w, cx| {
+                        if sidebar {
+                            let x = width + zephium_ui::tokens::space::s32() * t;
+                            if held {
+                                s.side.resize = Some(x)
+                            } else {
+                                s.side.pending_width = Some(x)
+                            }
+                        } else if let Some(b) = &mut s.front.beside {
+                            b.part = part + 0.12 * t;
+                            b.held = held.then_some(0);
+                        }
+                        cx.notify();
+                        // on_next_frame schedules delivery itself. This runs outside render.
+                        w.on_next_frame(move |_, _| {
+                            let _ = tx.send(started.elapsed());
+                        });
+                    })?;
+                    let elapsed = tokio::time::timeout(Duration::from_secs(2), rx).await??;
+                    samples.push(elapsed.as_secs_f64() * 1000.);
+                }
+                self.update(move |s, _, cx| {
+                    s.side.resize = None;
+                    s.side.pending_width = None;
+                    if let Some(b) = &mut s.front.beside {
+                        b.part = part;
+                        b.held = None;
+                    }
+                    cx.notify()
+                })?;
+                self.pause(150).await;
+                samples.sort_by(f64::total_cmp);
+                println!(
+                    "DIVIDER {} {} median {:.2} ms p95 {:.2} ms",
+                    if sidebar { "sidebar" } else { "split" },
+                    if held { "after" } else { "before" },
+                    samples[12],
+                    samples[22]
+                );
+            }
+        }
+        Ok(())
+    }
+
     async fn beside(&mut self, first: CardId, second: CardId, press_only: bool) -> Result<()> {
         self.update(|s, w, cx| s.command(Command::SideBySide, w, cx))?;
         let both = |s: &Shell| {
@@ -261,6 +355,8 @@ impl<H: Capture> Check<'_, H> {
         }
         self.pause(600).await;
         self.picture("24-beside-pressed", Some(second)).await?;
+        self.divider_frames().await?;
+        self.split_field().await?;
         #[cfg(windows)]
         self.press_side(first).await?;
         #[cfg(target_os = "macos")]

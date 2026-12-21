@@ -773,6 +773,7 @@ impl Run {
                         max_bytes,
                         timeout,
                     },
+                    false,
                 ),
                 Effect::Render { id, .. } => {
                     bump(&self.shared.render_unavailable);
@@ -781,13 +782,22 @@ impl Run {
                         result: Err(Failure::Unavailable),
                     });
                 }
-                Effect::ReadResultsAnonymously { id, .. } => {
-                    bump(&self.shared.anonymous_unavailable);
-                    self.immediate.push_back(Input::Results {
-                        id,
-                        result: Err(Failure::Unavailable),
-                    });
-                }
+                Effect::ReadResultsAnonymously {
+                    id,
+                    url,
+                    max_bytes,
+                    timeout,
+                    ..
+                } => self.fetch(
+                    id,
+                    FetchRequest {
+                        url,
+                        expect: zephium_map::session::Expect::Html,
+                        max_bytes,
+                        timeout,
+                    },
+                    true,
+                ),
                 Effect::LookupSite { id, site } => {
                     let memo = if self.private {
                         None
@@ -865,7 +875,7 @@ impl Run {
         self.tasks.insert(read.id(), (id, Kind::Results));
     }
 
-    fn fetch(&mut self, id: Id, mut request: FetchRequest) {
+    fn fetch(&mut self, id: Id, mut request: FetchRequest, results: bool) {
         let Some(started) = self.started else {
             self.immediate.push_back(Input::Fetch {
                 id,
@@ -901,9 +911,18 @@ impl Run {
             }
             request.timeout = request.timeout.min(remaining);
             bump(&shared.fetches);
-            let result = tokio::time::timeout(request.timeout, fetcher.fetch(request))
+            let timeout = request.timeout;
+            let read = if results {
+                fetcher.fetch_results(request)
+            } else {
+                fetcher.fetch(request)
+            };
+            let result = tokio::time::timeout(timeout, read)
                 .await
                 .unwrap_or(Err(Failure::Timeout));
+            if results && matches!(result, Err(Failure::Unavailable)) {
+                bump(&shared.anonymous_unavailable);
+            }
             Input::Fetch { id, result }
         });
         self.tasks.insert(read.id(), (id, Kind::Fetch));

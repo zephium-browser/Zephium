@@ -173,7 +173,7 @@ impl TabRow {
     fn arrow(id: &ElementId, open: bool, fold: Option<Handler>, look: &Look) -> AnyElement {
         let arrow = Glyph::new(if open { Sign::Down } else { Sign::Next })
             .size(size::icon_s())
-            .color(look.ink.tertiary);
+            .color(look.ink.secondary);
         let Some(fold) = fold else {
             return arrow.into_any_element();
         };
@@ -186,8 +186,8 @@ impl TabRow {
             .flex_none()
             .items_center()
             .justify_center()
-            .size(size::row())
-            .mx((size::icon_s() - size::row()) / 2.)
+            .size(size::sidebar_row())
+            .mx((size::icon_s() - size::sidebar_row()) / 2.)
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
@@ -224,12 +224,12 @@ impl RenderOnce for TabRow {
             let rest = if strong { ink.primary } else { ink.secondary };
             warm.tone(rest, ink.primary, ink.primary)
         };
-        let words = if self.described {
-            ink.tertiary
+        let words = if self.described && !self.strong && !self.chosen {
+            ink.secondary
         } else {
-            inked(self.chosen || self.strong)
+            ink.primary
         };
-        let sign_ink = inked(self.chosen);
+        let sign_ink = inked(self.chosen || self.strong);
         // A slip that slides is drawn by the list.
         let slip = self.chosen && self.place.is_none();
         let tone = ground(slip, self.chosen, warm, &look);
@@ -255,17 +255,17 @@ impl RenderOnce for TabRow {
             .flex_none()
             .items_center()
             .gap(space::s8())
-            .h(size::row())
+            .h(size::sidebar_row())
             .when(!self.icons_only, |el| {
                 el.pl(Self::inset(self.depth)).pr(space::s8())
             })
             .when(self.icons_only, |el| el.justify_center())
             .rounded(radius::groove())
             .bg(tone)
-            .step(if self.chosen {
-                text::label()
+            .step(if self.strong {
+                text::title()
             } else {
-                text::body()
+                text::navigation()
             })
             .text_color(words)
             .when_some(self.open, |el, open| el.aria_expanded(open))
@@ -308,7 +308,7 @@ impl RenderOnce for TabRow {
                                 .figures()
                                 .max_w(size::sidebar() / 3.)
                                 .one_line()
-                                .text_color(look.ink.tertiary)
+                                .text_color(look.ink.secondary)
                                 .child(end),
                         )
                     })
@@ -366,7 +366,7 @@ impl RenderOnce for Fold {
             let moving = spring.step(now);
             (px(spring.value().max(0.)), moving)
         });
-        let part = (shown / self.height.max(size::row())).min(1.);
+        let part = (shown / self.height.max(size::sidebar_row())).min(1.);
         if moving {
             window.request_animation_frame();
         }
@@ -377,7 +377,7 @@ impl RenderOnce for Fold {
             .when(moving || !open, |el| {
                 el.h(shown)
                     .overflow_hidden()
-                    .opacity(arrival((shown / size::row()).min(1.), 0.))
+                    .opacity(arrival((shown / size::sidebar_row()).min(1.), 0.))
             })
             .when(part > 0., |el| el.children(self.rows))
     }

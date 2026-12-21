@@ -34,18 +34,33 @@ impl Shell {
                 (size::window_buttons() - self.side_width() * self.sidebar.value()).max(px(0.)),
                 px(0.),
             ),
-            Chrome::Windows => (px(0.), size::caption_button() * 3. - size::rim()),
+            Chrome::Windows => (
+                px(0.),
+                (size::caption_button() * 3. - size::rim() - self.right_width()).max(px(0.)),
+            ),
         }
     }
 
-    /// The room the tools take at each end of the line, with the window's own
-    /// buttons and the air before the field.
+    /// Move secondary commands into the menu before they crowd out the address.
+    pub(super) fn compact_head(&self) -> bool {
+        let (left, right) = self.window_buttons();
+        let tools = left + self.private_room() + size::control_m() * (3. + 2. * self.away());
+        let media = right + size::control_m() * (3. + self.media_count() as f32);
+        self.well().size.width < size::menu_wide() + (tools.max(media) + space::s24()) * 2.
+    }
+
     pub(super) fn tools_room(&self) -> (Pixels, Pixels) {
         let (left, right) = self.window_buttons();
-        let tools = size::control_m() * (4. + self.away());
+        if self.compact_head() {
+            return (
+                left + size::control_m() * self.away() + space::s12(),
+                right + size::control_m() + space::s12(),
+            );
+        }
+        let tools = size::control_m() * (3. + 2. * self.away());
         (
             left + tools + self.private_room() + space::s24(),
-            right + size::control_m() * (4. + self.media_count() as f32) + space::s24(),
+            right + size::control_m() * (3. + self.media_count() as f32) + space::s24(),
         )
     }
 
@@ -59,17 +74,11 @@ impl Shell {
         }
     }
 
-    /// What the field leaves free on each side while it is closed. The same
-    /// in every place, so it never changes its width between them.
-    pub(super) fn beside(&self) -> Pixels {
-        let (left, right) = self.tools_room();
-        left.max(right)
-    }
-
     /// The line itself, in the canvas's own coordinates.
     pub(super) fn render_head(
         &mut self,
         well: Bounds<Pixels>,
+        field_left: Pixels,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let away = self.away();
@@ -81,8 +90,9 @@ impl Shell {
                 let _ = shell.update(cx, |this, cx| this.command(command, window, cx));
             })
         };
-        let private = self.private_room();
-        let show = (away > 0.).then(|| {
+        let compact = self.compact_head();
+        let private = if compact { px(0.) } else { self.private_room() };
+        let show = (away > 0. && (!compact || self.front_card().is_none())).then(|| {
             div()
                 .flex_none()
                 .mr(-size::control_m() * (1. - away))
@@ -97,8 +107,16 @@ impl Shell {
                     .help_keys(self.shortcut("sidebar.toggleCompact")),
                 )
         });
-        let media = self.media_buttons(cx);
-        let width = size::control_m() * self.media_count() as f32;
+        let media = if compact {
+            None
+        } else {
+            self.media_buttons(cx)
+        };
+        let width = if compact {
+            px(0.)
+        } else {
+            size::control_m() * self.media_count() as f32
+        };
         let line =
             || {
                 div()
@@ -126,7 +144,7 @@ impl Shell {
                             .child(Private::new())
                     }))
             };
-        if self.places.open.is_some() {
+        if self.places.open.is_some() && !self.panel_beside() {
             return line();
         }
         // What belongs to the canvas goes as a card comes to the front, and
@@ -136,10 +154,7 @@ impl Shell {
         if beside > 0. {
             // An empty canvas says where you are in its middle.
             // The open field is wider, and the name gives way to it.
-            let open = size::field_open().min(well.size.width - space::s32() * 2.);
-            let closed = size::field_closed();
-            let field = closed + (open - closed).max(px(0.)) * self.field_part();
-            let room = (well.size.width - field) / 2. - left - space::s24();
+            let room = field_left - well.left() - left - space::s24();
             let room = room - size::control_m() * away - private;
             // Less than this says nothing.
             let fits = room > size::control_l() * 2.;
@@ -177,21 +192,34 @@ impl Shell {
         let tools = div()
             .absolute()
             .inset_0()
-            .pl(space::s8() + left + size::control_m() * away + private)
+            .pl(space::s8()
+                + left
+                + if compact {
+                    px(0.)
+                } else {
+                    size::control_m() * away + private
+                })
             .pr(space::s8() + right + width)
             .flex()
             .items_center()
             .opacity(shown)
-            .child(
-                tool(
-                    "to-canvas",
-                    Sign::Canvas,
-                    "Back to the canvas",
-                    Command::Escape,
+            .when(away > 0., |el| {
+                el.child(
+                    div()
+                        .opacity(away)
+                        .mr(-size::control_m() * (1. - away))
+                        .child(
+                            tool(
+                                "to-canvas",
+                                Sign::Canvas,
+                                "Back to the canvas",
+                                Command::Escape,
+                            )
+                            .help_keys("Esc"),
+                        ),
                 )
-                .help_keys("Esc"),
-            )
-            .when(page, |el| {
+            })
+            .when(page && !compact, |el| {
                 el.child(
                     tool("back", Sign::Back, "Back", Command::Back)
                         .help_keys(self.shortcut("nav.back"))
@@ -216,25 +244,25 @@ impl Shell {
                 })
             })
             .child(div().flex_1())
-            .when(self.front.beside.is_some(), |el| {
-                el.child(tool("alone", Sign::Split, "Only this page", Command::SideBySide).on(true))
-            })
-            .when(page && !pointing, |el| {
-                el.when(self.flow.recorder.is_none(), |el| {
-                    el.child(flow(
-                        "record-page",
-                        Sign::Record,
-                        "Record a workflow here",
-                        FlowIntent::Record,
+            .when(
+                page && !compact && !pointing && !self.store.link.private,
+                |el| {
+                    el.when(self.flow.recorder.is_none(), |el| {
+                        el.child(flow(
+                            "record-page",
+                            Sign::Video,
+                            "Record a workflow here",
+                            FlowIntent::Record,
+                        ))
+                    })
+                    .child(flow(
+                        "grab-page",
+                        Sign::Camera,
+                        "Capture part of the page",
+                        FlowIntent::Grab,
                     ))
-                })
-                .child(flow(
-                    "grab-page",
-                    Sign::Crop,
-                    "Take a piece of this page",
-                    FlowIntent::Grab,
-                ))
-            })
+                },
+            )
             .children(page.then(|| self.page_menu(cx)));
         head.child(tools)
     }

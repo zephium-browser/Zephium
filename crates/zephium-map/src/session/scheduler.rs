@@ -331,12 +331,7 @@ impl Session {
         if matches!(job.work, Work::Section(..)) {
             self.sections += 1;
         }
-        let effect = if let Work::Anonymous(_, query) = &job.work {
-            Effect::ReadResultsAnonymously {
-                id,
-                query: query.clone(),
-            }
-        } else if matches!(job.work, Work::Render(_)) {
+        let effect = if matches!(job.work, Work::Render(_)) {
             Effect::Render { id, url }
         } else {
             let reserved: u64 = self.reserved.values().copied().map(u64::from).sum();
@@ -347,15 +342,26 @@ impl Session {
                 .saturating_sub(reserved);
             let max_bytes = u64::from(job.work.byte_cap(&self.cfg)).min(remaining) as u32;
             self.reserved.insert(id, max_bytes);
-            Effect::Fetch {
-                id,
-                expect,
-                max_bytes,
-                url,
-                timeout: self
-                    .cfg
-                    .timeout
-                    .min(self.cfg.elapsed.saturating_sub(self.elapsed)),
+            let timeout = self
+                .cfg
+                .timeout
+                .min(self.cfg.elapsed.saturating_sub(self.elapsed));
+            if let Work::Anonymous(_, query) = &job.work {
+                Effect::ReadResultsAnonymously {
+                    id,
+                    query: query.clone(),
+                    url,
+                    max_bytes,
+                    timeout,
+                }
+            } else {
+                Effect::Fetch {
+                    id,
+                    expect,
+                    max_bytes,
+                    url,
+                    timeout,
+                }
             }
         };
         self.pending.insert(id, Pending::Job(job));
@@ -694,7 +700,15 @@ impl Session {
                 }
                 self.strangers_page(&doc, out)?;
             }
-            Work::Render(_) | Work::Robots | Work::Anonymous(..) => {}
+            Work::Anonymous(i, query) => {
+                if r.final_url != job.url {
+                    return Err(Failure::External);
+                }
+                let doc = html(&r, DocLimits::RESULTS)?;
+                let seed = Self::side_seed(self.anonymous_engine(), &doc, &query)?;
+                self.lookup(i, seed, out);
+            }
+            Work::Render(_) | Work::Robots => {}
         }
         Ok(())
     }

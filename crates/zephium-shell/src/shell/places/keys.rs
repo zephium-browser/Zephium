@@ -292,6 +292,15 @@ impl Shell {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
+        if id == "page.escapeReleased" {
+            if let Some(card) = self
+                .front_card()
+                .filter(|id| self.pages.borrow().owns_item(*id, item))
+            {
+                self.page_exit(card, false, window, cx);
+            }
+            return;
+        }
         if cfg!(windows) && id == "work.dictate" {
             if self
                 .front_card()

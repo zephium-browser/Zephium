@@ -15,6 +15,11 @@ fn region(s: &str) -> Option<&str> {
 impl Request {
     /// Set once for the search, so later engine tabs use the same region.
     pub fn system_languages(&mut self) {
+        if self.country.is_empty()
+            && let Some(country) = region(&self.language)
+        {
+            self.country = country.to_ascii_uppercase();
+        }
         if let Some(locale) = sys_locale::get_locale() {
             if self.language.is_empty() {
                 self.language = primary(&locale).to_ascii_lowercase()
@@ -27,13 +32,24 @@ impl Request {
 
     pub(super) fn localize(&self, engine: SearchEngine, url: &mut Url) {
         let lang = primary(&self.language).to_ascii_lowercase();
-        let country = self.country.to_ascii_lowercase();
-        let valid = |s: &str| s.len() == 2 && s.bytes().all(|c| c.is_ascii_alphabetic());
-        if !valid(&lang) {
-            return;
+        let country = if self.country.is_empty() {
+            region(&self.language).unwrap_or_default()
+        } else {
+            &self.country
         }
+        .to_ascii_lowercase();
+        let valid = |s: &str| s.len() == 2 && s.bytes().all(|c| c.is_ascii_alphabetic());
         let mut pairs = url.query_pairs_mut();
         match engine {
+            SearchEngine::Google => {
+                if valid(&lang) {
+                    pairs.append_pair("hl", &lang);
+                }
+                if valid(&country) {
+                    pairs.append_pair("gl", &country);
+                }
+            }
+            _ if !valid(&lang) => {}
             SearchEngine::DuckDuckGo if valid(&country) => {
                 let local = match country.as_str() {
                     "us" | "gb" | "uk" | "au" | "nz" | "ie" | "in" | "za" => "en",
@@ -47,12 +63,6 @@ impl Request {
                 };
                 let country = if country == "gb" { "uk" } else { &country };
                 pairs.append_pair("kl", &format!("{country}-{local}"));
-            }
-            SearchEngine::Google => {
-                pairs.append_pair("hl", &lang);
-                if valid(&country) {
-                    pairs.append_pair("gl", &country);
-                }
             }
             SearchEngine::Bing => {
                 pairs.append_pair("setlang", &lang);

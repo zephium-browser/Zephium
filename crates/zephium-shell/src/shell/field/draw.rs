@@ -7,13 +7,13 @@ use gpui::{
     Window,
 };
 use std::time::{Duration, Instant};
-use zephium_ui::motion::Fade;
+use zephium_ui::movement::Spring;
 use zephium_ui::parts::field::{
-    body, controls, controls_height, tall, Field, Found, Hang, Rest, Writing,
+    body_on, controls, controls_height, opened, tall, Field, Found, Hang, Rest, Writing,
 };
 use zephium_ui::parts::{
     coming, Body, Button, ButtonKind, ButtonSize, Chip, KeyHint, Lead, ListRow, Menu, MenuItem,
-    Opens, Segment, Segmented, Typed as _,
+    Segment, Segmented, Typed as _,
 };
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{motion, radius, size, space, text, ActiveLook as _};
@@ -27,31 +27,23 @@ const HINT: &str = "Search, open or ask";
 const PRIVATE_HINT: &str = "Search or open";
 
 /// A change of size starts where the previous frame left the field.
-#[derive(Default)]
 pub(super) struct Extent {
     value: f32,
-    from: f32,
-    to: f32,
-    fade: Fade,
+    spring: Spring,
 }
-
+impl Default for Extent {
+    fn default() -> Self {
+        Self {
+            value: 0.,
+            spring: Spring::at(0., motion::lead()),
+        }
+    }
+}
 impl Extent {
     fn step(&mut self, to: f32, now: Instant, time: Duration, instant: bool) -> bool {
-        if self.to != to || instant {
-            self.from = self.value;
-            self.to = to;
-            self.fade = if instant {
-                Fade::done()
-            } else {
-                Fade::start(now, time)
-            };
-        }
-        let (part, moving) = self.fade.progress(now);
-        self.value = if moving {
-            self.from + (self.to - self.from) * part
-        } else {
-            self.to
-        };
+        self.spring.aim(to, time, instant);
+        let moving = self.spring.step(now);
+        self.value = self.spring.value();
         moving
     }
 }
@@ -88,7 +80,7 @@ impl Shell {
 
     /// How far the field is open.
     pub(in crate::shell) fn field_part(&self) -> f32 {
-        self.field.opening.value
+        self.field.opening.value / f32::from(size::field_open())
     }
 
     /// Draws the field into the canvas at `well`, with `beside` left free on
@@ -96,7 +88,7 @@ impl Shell {
     pub(in crate::shell) fn render_field(
         &mut self,
         well: Bounds<Pixels>,
-        beside: Pixels,
+        beside: (Pixels, Pixels),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Drawn {
@@ -107,6 +99,17 @@ impl Shell {
         let over_page = self.place != Place::Canvas;
         let opens = self.field.open;
         if opens {
+            let profile = self.store.scope().0.profile;
+            let settings = &self.store.state.settings;
+            if self
+                .field
+                .shortcuts
+                .as_ref()
+                .is_none_or(|(owner, rev, _)| *owner != profile || *rev != settings.revision)
+            {
+                self.field.shortcuts =
+                    Some((profile, settings.revision, settings.value.shortcuts()));
+            }
             self.field.shows = Shows::Words;
         }
         let now = cx.background_executor().now();
@@ -115,11 +118,16 @@ impl Shell {
         } else {
             motion::menu_close()
         };
-        let mut moving = self
-            .field
-            .opening
-            .step(f32::from(opens), now, duration, reduce);
-        let open = self.field.opening.value;
+        let starting = opens && self.field.opening.value == 0.;
+        let mut moving = self.field.opening.step(
+            f32::from(opens) * f32::from(size::field_open()),
+            now,
+            duration,
+            reduce,
+        );
+        // The spring settles within a fraction of a point. Run it in
+        // points so the final step cannot snap several rows into place.
+        let open = self.field_part().clamp(0., 1.);
         if open == 0. && !opens {
             self.field.shows = Shows::Line;
             self.field.rows.clear();
@@ -134,7 +142,7 @@ impl Shell {
         moving |= self
             .field
             .tall
-            .step(high, now, motion::lead(), reduce || open == 0.);
+            .step(high, now, motion::lead(), reduce || starting || open == 0.);
         let (over, gliding) = self.over_side(well.size.width, beside, now);
         moving |= gliding;
         if moving {
@@ -184,14 +192,62 @@ impl Shell {
             field = field.end(end);
         }
         let light = self.page_coming(window, cx);
-        let covers = hang.bounds();
+        let mut covers = hang.bounds();
+        let quick = if open > 0.
+            && !self.field.folded
+            && let Some(Pick::Copy(answer)) = self.field.rows.first().map(|r| &r.pick)
+        {
+            let (card, h) = self.quick_card(answer, covers.size.width, cx);
+            let at = covers.bottom() + space::s12();
+            covers.size.height += space::s12() + h;
+            Some(
+                div()
+                    .absolute()
+                    .left(covers.left())
+                    .top(at)
+                    .w(covers.size.width)
+                    .h(h)
+                    .opacity(open)
+                    .rounded(radius::card())
+                    .bg(cx.look().tone.raised)
+                    .child(card),
+            )
+        } else if open == 0.
+            && !opens
+            && let Some(reply) = self.reply_card(cx)
+        {
+            let at = covers.bottom() + space::s12();
+            let high = self.reply_height();
+            let width = size::field_closed().min(well.size.width - space::s16() * 2.);
+            let left = (covers.center().x - width / 2.)
+                .min(well.right() - width - space::s16())
+                .max(well.left() + space::s16());
+            covers = covers.union(&Bounds::new(
+                gpui::point(left, at),
+                gpui::size(width, high - space::s12()),
+            ));
+            Some(
+                div()
+                    .absolute()
+                    .left(left)
+                    .top(at)
+                    .w(width)
+                    .h(high - space::s12())
+                    .child(reply),
+            )
+        } else {
+            None
+        };
         Drawn {
             outline: div()
                 .absolute()
                 .top_0()
                 .left_0()
                 .size_full()
-                .child(body(hang))
+                .child(body_on(
+                    hang,
+                    self.open_page_id().is_some() && self.top.value() > 0.99,
+                ))
                 .children(light.map(|(part, strong)| coming(hang, part, strong)))
                 .into_any_element(),
             field: div()
@@ -202,6 +258,7 @@ impl Shell {
                 .track_focus(&self.field.within)
                 .capture_key_down(cx.listener(Self::field_key))
                 .child(field)
+                .children(quick)
                 .into_any_element(),
             covers,
         }
@@ -303,21 +360,64 @@ impl Shell {
             return size::field_bar();
         }
         if let Some(Row {
-            pick: Pick::Copy(answer),
+            pick: Pick::Copy(_),
             ..
         }) = self.field.rows.first()
         {
-            let (card, height) = self.quick_card(answer, well.size.width, cx);
-            parts.push(card);
-            return tall(height);
+            return size::field_bar();
         }
         let direct = self.field.rows.len() == 1
             && matches!(self.field.rows[0].pick, Pick::Go(_) | Pick::Site(_));
+        let width = opened(well.size.width, self.tools_room());
+        let stacked = width < size::menu_wide() + space::s32() + space::s16();
         let mut high = px(0.);
         // There is no agent to turn to, and nothing to record.
         if anew && !direct && !self.store.link.private {
-            parts.push(self.controls(well.size.width, cx).into_any_element());
-            high += controls_height();
+            high += controls_height() * if stacked { 2. } else { 1. };
+            if self.agent_first() && !self.field.attached.is_empty() {
+                let n = self.field.attached.len();
+                let summary = if n == 1 {
+                    self.store
+                        .state
+                        .canvas
+                        .row(self.field.attached[0].card)
+                        .map(|c| c.title.as_str())
+                        .filter(|title| !title.is_empty())
+                        .unwrap_or("1 item")
+                        .to_owned()
+                } else {
+                    format!("{n} items")
+                };
+                parts.push(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(space::s8())
+                        .h(size::control_l())
+                        .px(space::s6())
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .step(text::small())
+                                .text_color(cx.look().ink.secondary)
+                                .child(format!("Attached · {summary}")),
+                        )
+                        .child(
+                            Button::icon("detach", Sign::Close, "Remove attachments").on_press(
+                                self.on_shell(cx, |s, w, cx| {
+                                    s.field.attached.clear();
+                                    s.field.focus(w, cx);
+                                    cx.notify()
+                                }),
+                            ),
+                        )
+                        .into_any_element(),
+                );
+                high += size::control_l();
+            }
         }
         if anew && !direct && self.search.read(cx).offline() {
             let look = cx.look();
@@ -340,33 +440,103 @@ impl Shell {
         let fits = (room / ListRow::stacked_height()).floor().max(1.) as usize;
         let rows = self.field.rows.len().min(fits);
         parts.push(self.found(rows, cx).into_any_element());
+        if anew && !direct && !self.store.link.private {
+            parts.push(self.controls(width, stacked, cx).into_any_element());
+        }
         tall(high + ListRow::stacked_height() * rows as f32)
     }
 
     /// Who answers, what a search looks for, what else the words can become,
     /// and sending them.
-    fn controls(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
+    fn controls(&self, width: Pixels, stacked: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let asks = self.agent_first();
         let typed = !self.field.text(cx).trim().is_empty();
         let shell = cx.weak_entity();
         let who = Segmented::new(
             "ask-who",
             "Who answers",
-            vec![
-                Segment::new("Search").sign(Sign::Search),
-                Segment::new("Agent").sign(Sign::Agent),
-            ],
+            if width < size::find() + size::control_m() {
+                vec![
+                    Segment::icon("Search", Sign::Search),
+                    Segment::icon("Agent", Sign::Agent),
+                ]
+            } else {
+                vec![
+                    Segment::new("Search").sign(Sign::Search),
+                    Segment::new("Agent").sign(Sign::Agent),
+                ]
+            },
             usize::from(asks),
         )
         .on_change(move |choice, window, cx| {
             let _ = shell.update(cx, |this, cx| {
                 this.field.suggestions = None;
                 this.field.agent = Some(choice == 1);
+                if choice == 0 {
+                    this.field.attached.clear();
+                }
                 this.field.focus(window, cx);
                 this.suggest(cx);
             });
         });
         let mut left = vec![who.into_any_element()];
+        let menu = |id, sign, label: &'static str, menu| {
+            self.opens(
+                id,
+                move |open, key| {
+                    Button::icon(id, sign, label)
+                        .on(open)
+                        .on_press(move |w, cx| key(w, cx))
+                },
+                Body::Menu(menu),
+            )
+            .anchor(Anchor::TopRight)
+            .into_any_element()
+        };
+        if asks {
+            left.push(menu(
+                "choose-model",
+                Sign::Agent,
+                "Choose model",
+                self.field_models(cx),
+            ));
+            left.push(
+                Button::icon("dictate", Sign::Speak, "Dictate")
+                    .on(self.island.voice.is_some())
+                    .on_press(self.on_shell(cx, |s, w, cx| {
+                        s.field.focus(w, cx);
+                        s.toggle_voice(w, cx)
+                    }))
+                    .into_any_element(),
+            );
+        } else if let Some((_, _, entries)) = &self.field.shortcuts {
+            let items = entries
+                .entries()
+                .iter()
+                .filter(|e| e.enabled)
+                .enumerate()
+                .filter_map(|(i, e)| {
+                    let key = format!("!{}", e.keywords.first()?);
+                    Some(
+                        MenuItem::new(("shortcut", i), e.name.clone())
+                            .keys(key.clone())
+                            .on_press(self.on_shell(cx, move |s, w, cx| {
+                                let words = format!("{key} {}", s.field.text(cx).trim());
+                                s.field.focus(w, cx);
+                                s.write_in_field(&words, w, cx)
+                            })),
+                    )
+                })
+                .collect::<Vec<_>>();
+            if !items.is_empty() {
+                left.push(menu(
+                    "shortcuts",
+                    Sign::Down,
+                    "Search shortcuts",
+                    Menu::new("field-shortcuts", size::menu_wide()).titled("Search with", items),
+                ));
+            }
+        }
         let words = self.field.text(cx);
         if self.maps_enabled()
             && !asks
@@ -385,7 +555,21 @@ impl Shell {
             this.pick(Pick::Note(words), window, cx);
         });
         let record = self.on_shell(cx, |this, window, cx| this.pick(Pick::Record, window, cx));
-        let add = Menu::new("add-menu", size::menu_choices()).group(vec![
+        let mut add = Menu::new("add-menu", size::menu_choices());
+        if asks {
+            let items = self.attachment_items(
+                &self.field.attached,
+                |s, id, w, cx| {
+                    Self::toggle_attachment(id, &mut s.field.attached, &s.store.state.canvas);
+                    s.field.focus(w, cx);
+                },
+                cx,
+            );
+            if !items.is_empty() {
+                add = add.titled("Attach from this workspace", items);
+            }
+        }
+        let add = add.group(vec![
             MenuItem::new("add-note", "A note")
                 .sign(Sign::Note)
                 .on_press(note),
@@ -393,21 +577,97 @@ impl Shell {
                 .sign(Sign::Record)
                 .on_press(record),
         ]);
-        let add = Opens::new(
-            "add-opens",
-            |open, key| {
-                Button::icon("add", Sign::Add, "Add")
-                    .on(open)
-                    .on_press(move |window, cx| key(window, cx))
-            },
-            Body::Menu(add),
-        )
-        .anchor(Anchor::TopRight);
+        let attached = asks && !self.field.attached.is_empty();
+        let add = self
+            .opens(
+                "add-opens",
+                move |open, key| {
+                    Button::icon("add", Sign::Add, if asks { "Attach or add" } else { "Add" })
+                        .on(open || attached)
+                        .on_press(move |window, cx| key(window, cx))
+                },
+                Body::Menu(add),
+            )
+            .anchor(Anchor::TopRight);
         let send = Button::icon("send", Sign::Send, if asks { "Ask" } else { "Search" })
             .kind(ButtonKind::Main)
             .disabled(!typed)
             .on_press(self.on_shell(cx, |this, window, cx| this.accept_field(window, cx)));
-        controls(left, vec![add.into_any_element(), send.into_any_element()])
+        let mut right = vec![add.into_any_element(), send.into_any_element()];
+        if stacked {
+            let tools = left.split_off(1);
+            right.splice(0..0, tools);
+            div()
+                .flex()
+                .flex_none()
+                .flex_col()
+                .child(controls(left, vec![]))
+                .child(controls(vec![], right))
+        } else {
+            controls(left, right)
+        }
+    }
+
+    pub(in crate::shell) fn toggle_attachment(
+        id: crate::model::CardId,
+        attached: &mut Vec<crate::pages::runs::Selection>,
+        canvas: &zephium_host::contract::CanvasView,
+    ) {
+        if let Some(i) = attached.iter().position(|a| a.card == id) {
+            attached.remove(i);
+        } else if let Some(&changed) = canvas.bindings.cards.get(&id) {
+            attached.push(crate::pages::runs::Selection {
+                card: id,
+                changed,
+                quote: None,
+            });
+        }
+    }
+
+    pub(in crate::shell) fn attachment_cards(&self) -> impl Iterator<Item = &crate::model::Card> {
+        self.cards()
+            .iter()
+            .rev()
+            .filter(|c| {
+                matches!(
+                    c.kind,
+                    CardKind::Page(_) | CardKind::Note(_) | CardKind::Image(_) | CardKind::File(_)
+                )
+            })
+            .filter(|c| !self.store.state.canvas.bindings.anonymous.contains(&c.id))
+            .take(24)
+            .map(AsRef::as_ref)
+    }
+
+    pub(in crate::shell) fn attachment_items(
+        &self,
+        attached: &[crate::pages::runs::Selection],
+        toggle: fn(&mut Self, crate::model::CardId, &mut Window, &mut Context<Self>),
+        cx: &Context<Self>,
+    ) -> Vec<MenuItem> {
+        self.attachment_cards()
+            .enumerate()
+            .map(|(i, c)| {
+                let id = c.id;
+                let title = if c.title.is_empty() {
+                    "Untitled".to_string()
+                } else {
+                    c.title.clone()
+                };
+                let item = MenuItem::new(("attach-card", i), title).on_press(self.on_shell(
+                    cx,
+                    move |s, w, cx| {
+                        toggle(s, id, w, cx);
+                        cx.notify();
+                    },
+                ));
+                if attached.iter().any(|a| a.card == id) {
+                    item.ticked()
+                } else {
+                    item
+                }
+            })
+            .collect()
     }
 
     /// What a search drawn on the canvas looks for, each one press away. None

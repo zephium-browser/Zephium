@@ -134,6 +134,7 @@ pub(super) struct Host {
     root: Retained<Frame>,
     ground: RefCell<Option<Over>>,
     previous: Cell<Option<Placement>>,
+    exit: Option<ExitMonitor>,
 }
 
 impl Host {
@@ -161,6 +162,7 @@ impl Host {
         );
         Ok(Self {
             previous: Cell::new(None),
+            exit: None,
             window: window.to_async(cx),
             over: RefCell::default(),
             ground: RefCell::default(),
@@ -551,5 +553,76 @@ impl Host {
             event(NSEventType::LeftMouseDown)?,
             event(NSEventType::LeftMouseUp)?,
         ])
+    }
+}
+
+struct ExitMonitor(Retained<objc2::runtime::AnyObject>);
+impl Drop for ExitMonitor {
+    fn drop(&mut self) {
+        // SAFETY: this token belongs to this main-thread view alone.
+        unsafe { objc2_app_kit::NSEvent::removeMonitor(&self.0) }
+    }
+}
+
+impl Host {
+    pub fn observe_exit(&mut self, send: tokio::sync::mpsc::Sender<bool>) {
+        use objc2_app_kit::{NSEvent, NSEventMask, NSEventPhase, NSEventType};
+        let root = objc2::rc::Weak::from_retained(&self.root);
+        let distance = Cell::new(0.0);
+        let block = block2::RcBlock::new(move |raw: NonNull<NSEvent>| -> *mut NSEvent {
+            // SAFETY: AppKit lends the event to this local main-thread callback.
+            let event = unsafe { raw.as_ref() };
+            let pinch = event.r#type() == NSEventType::Magnify;
+            if !pinch && event.keyCode() != 53 {
+                return raw.as_ptr();
+            }
+            let Some(frame) = root.load() else {
+                return raw.as_ptr();
+            };
+            let Some(window) = frame.window() else {
+                return raw.as_ptr();
+            };
+            if frame.isHiddenOrHasHiddenAncestor()
+                || event.window(frame.mtm()).as_deref() != Some(&*window)
+            {
+                return raw.as_ptr();
+            }
+            if pinch {
+                if event.phase() == NSEventPhase::Began {
+                    distance.set(0.);
+                }
+                let point = frame.convertPoint_fromView(event.locationInWindow(), None);
+                let b = frame.bounds();
+                if point.x < 0.
+                    || point.y < 0.
+                    || point.x >= b.size.width
+                    || point.y >= b.size.height
+                {
+                    return raw.as_ptr();
+                }
+                distance.set(distance.get() + event.magnification());
+                if distance.get() > -0.18 {
+                    return raw.as_ptr();
+                }
+                distance.set(f64::INFINITY);
+            } else if !window
+                .firstResponder()
+                .as_ref()
+                .and_then(|r| r.downcast_ref::<NSView>())
+                .is_some_and(|v| v.isDescendantOf(&frame))
+            {
+                return raw.as_ptr();
+            }
+            let _ = send.try_send(pinch);
+            raw.as_ptr()
+        });
+        // SAFETY: no global input hook. The registration leaves with this surface.
+        self.exit = unsafe {
+            NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+                NSEventMask::KeyUp | NSEventMask::Magnify,
+                &block,
+            )
+        }
+        .map(ExitMonitor);
     }
 }

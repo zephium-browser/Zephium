@@ -59,6 +59,17 @@ impl Shell {
                 pick: Pick::Site(url.into()),
             });
         }
+        if self.field.agent != Some(true)
+            && let Some((title, url)) = zephium_search::known_site(words)
+        {
+            return Some(Row {
+                lead: self.site_lead(url.as_str(), title),
+                name: title.into(),
+                detail: "Open site".into(),
+                tag: None,
+                pick: Pick::Site(url.into()),
+            });
+        }
         zephium_search::instant(words, None).map(|answer| Row::answer(answer.quick(words)))
     }
 
