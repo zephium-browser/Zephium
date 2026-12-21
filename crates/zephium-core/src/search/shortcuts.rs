@@ -179,6 +179,20 @@ impl ShortcutRegistry {
                 return None;
             }
         }
+        let mut missing = defaults.0.into_iter().filter(|e| !ids.contains(&e.id));
+        if entries.len() < MAX_SHORTCUTS
+            && let Some(mut videos) = missing.next()
+            && videos.id == "google-videos"
+            && missing.next().is_none()
+        {
+            videos.keywords.retain(|key| !keywords.contains(key));
+            if !videos.keywords.is_empty() {
+                entries.push(videos);
+                if serde_json::to_vec(&entries).ok()?.len() > MAX_SHORTCUT_SETTINGS_BYTES {
+                    entries.pop();
+                }
+            }
+        }
         Some(Self(entries))
     }
 
@@ -431,6 +445,35 @@ mod tests {
         let mut oversized = custom();
         oversized.search_url = "x".repeat(MAX_SHORTCUT_SETTINGS_BYTES);
         assert!(ShortcutRegistry(vec![oversized]).to_setting().is_none());
+    }
+
+    #[test]
+    fn existing_shortcuts_keep_their_keys_when_video_search_arrives() {
+        let mut entries = ShortcutRegistry::default().0;
+        entries.retain(|e| e.id != "google-videos");
+        entries[0].enabled = false;
+        let mut personal = custom();
+        personal.keywords = vec!["GV".into()];
+        entries.push(personal);
+        let saved = serde_json::to_string(&entries).unwrap();
+        let registry = ShortcutRegistry::from_setting(&saved).unwrap();
+        assert_eq!(registry.parse("gv coast").shortcut, Some("custom:example"));
+        assert_eq!(
+            registry.parse("coast !videos").shortcut,
+            Some("google-videos")
+        );
+        assert!(!registry.entries()[0].enabled);
+
+        let mut updated = registry.0;
+        updated
+            .iter_mut()
+            .find(|e| e.id == "google-videos")
+            .unwrap()
+            .enabled = false;
+        let saved = serde_json::to_string(&updated).unwrap();
+        let registry = ShortcutRegistry::from_setting(&saved).unwrap();
+        assert_eq!(registry.parse("coast !videos").shortcut, None);
+        assert_eq!(registry.to_setting().as_deref(), Some(saved.as_str()));
     }
 
     #[test]
