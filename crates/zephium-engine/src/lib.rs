@@ -2284,11 +2284,16 @@ impl WebviewEngine {
         done: impl FnOnce(bool) + Send + 'static,
     ) {
         let _ = self.run_for_active_item(id, move |host| {
-            host.page_recipe(
+            host.page_hints(
                 id,
                 epoch,
-                crate::platform::page_recipe::PageRecipe::chrome(escape),
-                Box::new(move |result| done(result.as_deref() == Some("1"))),
+                Box::new(move |hints| {
+                    done(if escape {
+                        hints.unused_escape
+                    } else {
+                        hints.video
+                    })
+                }),
             )
         });
     }
@@ -2314,7 +2319,9 @@ impl WebviewEngine {
         epoch: u64,
         done: impl FnOnce(Option<page_reader::PageKind>) + Send + 'static,
     ) {
-        let _ = self.run_for_active_item(id, move |host| host.page_kind(id, epoch, Box::new(done)));
+        let _ = self.run_for_active_item(id, move |host| {
+            host.page_hints(id, epoch, Box::new(move |hints| done(hints.kind)))
+        });
     }
 
     /// The text selected in `tab`'s document at `epoch`, when any.

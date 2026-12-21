@@ -641,15 +641,15 @@ impl Opens {
     }
 }
 
-#[cfg(all(debug_assertions, feature = "check-app"))]
+#[cfg(all(debug_assertions, feature = "check-menus"))]
 struct CheckMenu {
     id: ElementId,
     target: Weak<RefCell<Option<Entity<Flyout>>>>,
 }
-#[cfg(all(debug_assertions, feature = "check-app"))]
+#[cfg(all(debug_assertions, feature = "check-menus"))]
 impl gpui::Global for CheckMenu {}
 
-#[cfg(all(debug_assertions, feature = "check-app"))]
+#[cfg(all(debug_assertions, feature = "check-menus"))]
 impl Opens {
     /// Request a menu just once, when its actual trigger is drawn.
     pub fn open_for_check(
@@ -664,7 +664,7 @@ impl Opens {
         target
     }
 }
-#[cfg(all(debug_assertions, feature = "check-app"))]
+#[cfg(all(debug_assertions, feature = "check-menus"))]
 impl Flyout {
     pub fn shows_menu(&self, nested: bool) -> bool {
         self.open
@@ -682,7 +682,7 @@ impl RenderOnce for Opens {
             window.use_keyed_state((self.id.clone(), "flyout"), cx, |_, cx| Flyout::new(cx));
         let heard = window.use_keyed_state((self.id.clone(), "asked"), cx, |_, _| self.asked);
         let requested = *heard.read(cx) != self.asked;
-        #[cfg(all(debug_assertions, feature = "check-app"))]
+        #[cfg(all(debug_assertions, feature = "check-menus"))]
         let requested = requested
             || cx
                 .try_global::<CheckMenu>()

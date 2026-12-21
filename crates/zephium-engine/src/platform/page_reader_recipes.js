@@ -56,9 +56,18 @@
     return "N";
   }
 
-  // Only a category leaves the document. Never request media, inspect a
-  // field value or copy a structured-data blob into the reader result.
+  // The category can come from metadata. Only an actual video can offer
+  // picture in picture. Keep the two optional flags and category in ten bytes.
   function pageKind() {
+    const elapsed = now() - escapeAt;
+    escapeAt = -Infinity;
+    const escape = !dispatching?.defaultPrevented && elapsed >= 0 && elapsed < 1500;
+    const video = doc.querySelector("video") !== null;
+    return (escape ? "E" : "") + (video ? "V" : "") + category();
+  }
+
+  // Never request media, inspect a field value or copy a structured-data blob.
+  function category() {
     const has = (selector) => !!doc.querySelector(selector);
     if (has('[itemtype$="/Product" i],meta[property="product:price:amount"],meta[property="og:type"][content="product" i]')) return "product";
     let article = false, video = false;
@@ -70,14 +79,14 @@
       if (!child || child.nodeType !== Node.TEXT_NODE) continue;
       const data = child.substringData(0, 4096);
       if (/"@type"\s*:\s*(?:\[\s*)?"Product(?:Group)?"/i.test(data)) return "product";
-      if (/"@type"\s*:\s*"SoftwareSourceCode"/i.test(data)) return "repository";
+      if (/"@type"\s*:\s*"SoftwareSourceCode"/i.test(data)) return "repo";
       if (/"@type"\s*:\s*"EmailMessage"/i.test(data)) return "mail";
       article ||= /"@type"\s*:\s*"(?:NewsArticle|Article|BlogPosting)"/i.test(data);
       video ||= /"@type"\s*:\s*"VideoObject"/i.test(data);
     }
     if (has('[itemtype$="/EmailMessage"],[role="main"] [role="listitem"][data-message-id],[data-thread-id] [data-message-id]')) return "mail";
     if (has('meta[name*="repository" i],a[href$=".git"],[itemtype$="/SoftwareSourceCode"]') ||
-        (has('a[href*="/tree/"]') && has('a[href*="/blob/"]'))) return "repository";
+        (has('a[href*="/tree/"]') && has('a[href*="/blob/"]'))) return "repo";
     if (video || has('meta[property="og:type"][content^="video"],main video:not([muted]),video track[kind="captions"]')) return "video";
     if (article || has('meta[property="og:type"][content="article"],[itemtype$="Article"],article h1')) return "article";
     if (has('form fieldset,[role="form"],main form:not([role="search"]) :is(textarea,select,input[required])') ||
@@ -1111,12 +1120,6 @@
   function recipe(encoded) {
     if (typeof encoded !== "string") return "E";
     if (encoded.startsWith("Q1:workflow:")) return workflowRecipe(parse(encoded.slice(12)));
-    if (encoded === "Q1:escape") {
-      const elapsed = now() - escapeAt;
-      escapeAt = -Infinity;
-      return !dispatching?.defaultPrevented && elapsed >= 0 && elapsed < 1500 ? "1" : "0";
-    }
-    if (encoded === "Q1:video") return doc.querySelector("video") ? "1" : "0";
     if (encoded === "Q1:touched") return wasTouched();
     if (encoded === "Q1:captions") return captions();
     if (encoded === "Q1:kind") return pageKind();
