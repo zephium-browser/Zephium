@@ -235,6 +235,7 @@ small = { size = 12, line = 16, weight = 400 }
 body = { size = 13, line = 18, weight = 400 }
 # Names of things: buttons, rows that are chosen, table heads.
 label = { size = 13, line = 18, weight = 500 }
+navigation = { size = 14, line = 20, weight = 500 }
 # What you type in the field, and prose in an answer.
 reading = { size = 15, line = 22, weight = 400 }
 # Card titles.
@@ -315,9 +316,9 @@ badge_pad = 7
 key = 18
 # A key that is drawn.
 key_sign = 12
-switch_w = 50
-switch_slab = 28
-switch_h = 24
+switch_w = 52
+switch_slab = 29
+switch_h = 22
 # How much wider its piece grows under the finger.
 switch_stretch = 4
 # How far a slab stands in from its groove.
@@ -331,7 +332,10 @@ channel = 6
 slider = 200
 slider_slab_w = 22
 slider_slab_h = 18
-sidebar = 252
+sidebar = 270
+sidebar_row = 34
+# Below this width the three coding agents share a menu.
+island_names = 540
 # The room the window's own buttons take at the top. Its middle lies on
 # the same line as the middle of the closed field.
 sidebar_top = 56
@@ -413,6 +417,8 @@ menu_next = 160
 fresh = 1100
 # How long the pointer rests on a workspace before a quick look at it opens.
 peek = 500
+# Discard a delayed page response after the key has lost its context.
+page_key = 500
 # How fast a thing warms under the pointer, and how slowly it cools again.
 warm = 60
 cool = 180

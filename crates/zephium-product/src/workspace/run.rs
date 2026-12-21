@@ -32,6 +32,8 @@ pub(super) struct State {
     /// Search results to read without opening them: search card, address.
     #[serde(default)]
     fetches: Vec<(CardId, String)>,
+    #[serde(default)]
+    depth: Vec<(CardId, u8)>,
     /// Results already asked for, read or not.
     #[serde(default)]
     tried: Vec<String>,
@@ -67,6 +69,7 @@ pub(super) struct State {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Earlier {
+    thread: Option<ResourceId>,
     cards: Vec<CardId>,
     pub sources: usize,
     /// It was written from the person's own cards.
@@ -79,9 +82,9 @@ const MAX_EARLIER_WORDS: usize = 8 * 1024;
 
 pub(super) const MAX_SOURCES: usize = 32;
 pub(super) const MAX_FETCHES: usize = 12;
-/// Searches a question may take, and each change of direction after it.
-const MAX_SEARCHES: usize = 8;
-const MORE_SEARCHES: usize = 2;
+// Reserve a final writing turn. Usage arrives after each model response.
+const RESEARCH_TIME: Duration = Duration::from_secs(90);
+const RESEARCH_MICROS: u32 = 200_000;
 pub(super) const MAX_EVIDENCE: usize = 96 * 1024;
 /// What one page may keep, so the run can read several.
 const MAX_PAGE_EVIDENCE: usize = 20 * 1024;
@@ -93,10 +96,11 @@ impl State {
             .filter(|a| matches!(a, Activity::Search(_)))
             .count()
     }
-    /// Searches the run has left.
-    pub(super) fn searches_left(&self) -> usize {
-        let made = self.searches();
-        (MAX_SEARCHES + MORE_SEARCHES * self.corrections.len()).saturating_sub(made)
+    fn evidence_room(&self) -> usize {
+        let bytes = self.sources.iter().map(|s| s.text.len()).sum::<usize>();
+        MAX_SOURCES
+            .saturating_sub(self.sources.len())
+            .min(MAX_EVIDENCE.saturating_sub(bytes) / 2048)
     }
     /// The question and the answer as plain lines.
     fn written(&self) -> Result<String> {
@@ -203,6 +207,7 @@ impl State {
                     .named
                     .as_ref()
                     .is_none_or(|name| safe(name, 160) && self.request.words.contains(name))
+                && self.depth.len() <= 64
                 && self.plan.len() <= 64
                 && self.guides.len() <= 8
                 && self.guides.iter().all(|n| safe(n, 128))
@@ -250,6 +255,64 @@ impl State {
 }
 
 impl Request {
+    /// An explicit account reference can narrow a read to a known site.
+    /// Never resolve this from a page title, model argument or custom alias.
+    pub fn account_site(&self) -> Option<&'static str> {
+        if self.workspace || self.beside || !self.workflows.is_empty() {
+            return None;
+        }
+        static SITES: std::sync::LazyLock<zephium_core::search::ShortcutRegistry> =
+            std::sync::LazyLock::new(Default::default);
+        let mut words = self.words.split_whitespace();
+        while let Some(word) = words.next() {
+            if !word.eq_ignore_ascii_case("my") {
+                continue;
+            }
+            let name = words.next()?.trim_end_matches(['?', ',', '!', '.']);
+            if let Some(site) = SITES.entries().iter().find(|s| {
+                s.name.len() >= 3
+                    && (s.name.eq_ignore_ascii_case(name) || s.domain.eq_ignore_ascii_case(name))
+            }) {
+                return Some(site.domain.trim_start_matches("www."));
+            }
+        }
+        None
+    }
+
+    /// Mentioning an account in a draft or a how-to question discloses nothing.
+    pub fn requests_account_read(&self) -> bool {
+        if self.account_site().is_none() {
+            return false;
+        }
+        let lower = self.words.trim().to_ascii_lowercase();
+        let lower = lower.strip_prefix("please ").unwrap_or(&lower);
+        [
+            "check my ",
+            "review my ",
+            "summarize my ",
+            "what should i do ",
+            "what needs my attention ",
+        ]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+            && !lower.contains(['"', '`', '\n'])
+    }
+
+    pub fn account_page(&self, address: &str) -> bool {
+        self.account_site()
+            .is_some_and(|site| Self::matches_site(site, address))
+    }
+
+    pub fn matches_site(site: &str, address: &str) -> bool {
+        url::Url::parse(address).is_ok_and(|url| {
+            url.scheme() == "https"
+                && url.port().is_none()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && evidence::site(&url) == site
+        })
+    }
+
     // Only the person's own imperative can enable offers. The usual effect
     // policy and the document-bound host token still decide each action.
     pub(super) fn asks_to_act(&self) -> bool {
@@ -453,6 +516,16 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             if request.beside && cards.is_empty() {
                 require(matches!(item.kind, CardKind::Page(_)))?;
             }
+            if request.account_site().is_some() && !matches!(item.kind, CardKind::Answer(_)) {
+                let CardKind::Page(page) = item.kind else {
+                    return Err(Error::Invalid);
+                };
+                let View::Page { url, .. } = self.product.read(scope, Query::Page(page)).await?
+                else {
+                    return Err(Error::Missing);
+                };
+                require(request.account_page(&url))?;
+            }
             cards.push(item.id);
         }
         let (mut earlier, mut sources) = (Earlier::default(), vec![]);
@@ -467,7 +540,11 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
         }
         earlier.sources = sources.len();
         let title = truncate(&request.words, 256).0;
-        let origin = cards.first().copied().map_or(Origin::Field, Origin::Card);
+        let origin = if request.account_site().is_some() && earlier.cards.is_empty() {
+            Origin::Field
+        } else {
+            cards.first().copied().map_or(Origin::Field, Origin::Card)
+        };
         let op = self
             .product
             .submit(
@@ -519,11 +596,13 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
                     .selected
                     .iter()
                     .filter(|s| {
-                        (request.beside || s.quote.is_some()) && !earlier.cards.contains(&s.card)
+                        (request.beside || request.account_site().is_some() || s.quote.is_some())
+                            && !earlier.cards.contains(&s.card)
                     })
                     .cloned()
                     .collect(),
                 fetches: vec![],
+                depth: vec![],
                 request,
                 agent,
                 record: vec![Activity::Started(agent)],
@@ -591,6 +670,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             turn: None,
             work: flow::Work::default(),
             queries: vec![],
+            familiar: None,
             began: std::time::Instant::now(),
         }
     }
@@ -626,6 +706,14 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
     }
 
     pub async fn progress(&self, key: Key) -> Result<(Vec<String>, Vec<Activity>)> {
+        let (_, plan, steps) = self.thread_progress(key).await?;
+        Ok((plan, steps))
+    }
+
+    pub async fn thread_progress(
+        &self,
+        key: Key,
+    ) -> Result<(ResourceId, Vec<String>, Vec<Activity>)> {
         let View::Task(task) = self.product.read(key.scope(), Query::Task(key.run)).await? else {
             return Err(Error::Missing);
         };
@@ -635,7 +723,11 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
                 && task.context.workspace == Some(key.workspace),
         )?;
         let saved = self.load(key).await?;
-        Ok((saved.plan, saved.record))
+        Ok((
+            saved.earlier.thread.unwrap_or(key.run),
+            saved.plan,
+            saved.record,
+        ))
     }
 
     /// Takes an earlier answer along: what it says, then the public pages it
@@ -649,6 +741,9 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
     ) -> Result<()> {
         let item = card(&self.product, scope, s.card).await?;
         let state = self.answered(scope, s.card).await?;
+        earlier
+            .thread
+            .get_or_insert(state.earlier.thread.unwrap_or(state.key.run));
         earlier.cards.push(s.card);
         earlier.private |= state.private_outline
             || state.request.workspace
@@ -849,10 +944,15 @@ pub struct Run<H> {
     work: flow::Work,
     /// What was searched for, which also says what matters on a page.
     queries: Vec<String>,
+    familiar: Option<Vec<String>>,
     began: std::time::Instant,
 }
 
 impl<H: Host + Checkpoints + 'static> Run<H> {
+    /// Follow-ups share a canvas thread, but never an action grant or checkpoint.
+    pub fn thread(&self) -> ResourceId {
+        self.state.earlier.thread.unwrap_or(self.key().run)
+    }
     pub fn key(&self) -> Key {
         self.state.key
     }
@@ -1107,7 +1207,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 
     async fn outline(&mut self, canvas: &Canvas) -> Result<Value> {
         let pages = self.host.visible_pages(self.key());
-        let share = self.state.request.workspace || (!self.state.request.beside && pages.is_some());
+        let share = self.state.request.workspace;
+        let personal_allowed = pages.is_some()
+            && !self.state.request.beside
+            && self.state.request.account_site().is_none();
         let pages = pages.unwrap_or_default();
         let selected = |c: &Card| self.state.request.selected.iter().find(|s| s.card == c.id);
         let mut cards = Vec::new();
@@ -1194,6 +1297,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
         }
         let mut outline = json!({"cards":cards,"workflows":workflows});
+        if let Some(site) = self.state.request.account_site() {
+            outline["account_site"] = json!(site);
+        }
         if self.state.can_name(canvas) {
             outline["unnamed"] = json!(true);
         }
@@ -1231,6 +1337,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     && !name.is_empty()
                     && self.state.named.as_ref() != Some(name);
             outline["knowledge"] = json!(knowledge);
+        } else if personal_allowed {
+            personal = self.product.scoped_skills(self.key().scope()).await?;
+            self.state.private_outline |= !personal.is_empty();
         }
         let mut skills = skills::index(&personal);
         if let Some(list) = skills.as_array_mut() {
@@ -1262,9 +1371,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         {
             return Err(Error::Capacity);
         }
-        Ok(calls + 1 >= LIMITS.operations
+        Ok(self.began.elapsed() >= RESEARCH_TIME
+            || cost >= RESEARCH_MICROS.min(LIMITS.cost_micro_usd * 4 / 5)
+            || calls + 1 >= LIMITS.operations
             || tokens >= LIMITS.model_tokens * 4 / 5
-            || cost >= LIMITS.cost_micro_usd * 4 / 5
             || self.state.record.len() >= 200)
     }
 }
@@ -1275,5 +1385,7 @@ mod tools;
 
 #[cfg(test)]
 mod flow_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod replay;
 #[cfg(test)]
 mod tests;

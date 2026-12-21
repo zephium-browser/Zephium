@@ -822,6 +822,23 @@ impl Shell {
         } else {
             title.child(label).into_any_element()
         });
+        if t.run.is_none() && t.state == p::TaskState::Ready && editor.is_none() {
+            let name = t.title.clone();
+            let workspace = t.workspace;
+            row = row.child(
+                Button::icon(key("assign"), Sign::Agent, "Give to agent")
+                    .help_keys("A")
+                    .kind(ButtonKind::Bare)
+                    .size(ButtonSize::Small)
+                    .on_press(act(cx, move |s, w, cx| {
+                        s.place_intent(
+                            crate::shell::places::PlaceIntent::Start(id, name.clone(), workspace),
+                            w,
+                            cx,
+                        )
+                    })),
+            );
+        }
         if let Some((run, state)) = t.run.filter(|_| !done) {
             let name = match state {
                 p::TaskState::Done => "Ready to look at",
@@ -979,11 +996,12 @@ impl Shell {
     }
 }
 
-pub(super) const STATES: [(p::TaskState, &str); 4] = [
-    (p::TaskState::Ready, "Open"),
-    (p::TaskState::Running, "Active"),
+pub(super) const STATES: [(p::TaskState, &str); 5] = [
+    (p::TaskState::Ready, "To do"),
+    (p::TaskState::Running, "In progress"),
     (p::TaskState::Waiting, "Blocked"),
     (p::TaskState::Done, "Done"),
+    (p::TaskState::Cancelled, "Won’t do"),
 ];
 pub(super) fn column_for(state: p::TaskState) -> usize {
     STATES
@@ -1003,7 +1021,7 @@ impl Shell {
             .pt(space::s16())
             .gap(space::s12())
             .overflow_x_scroll();
-        let col = ((width - space::s12() * 3.) / 4.).max(size::menu_choices() - space::s32());
+        let col = ((width - space::s12() * 4.) / 5.).max(size::menu_choices() - space::s32());
         for (i, (state, name)) in STATES.into_iter().enumerate() {
             let Some(scroll) = plan.lanes[i].clone() else {
                 continue;

@@ -123,10 +123,7 @@ impl Shell {
     }
     pub fn workflows(&self) -> Option<crate::pages::workflows::Workflows> {
         let (scope, _) = self.store.scope();
-        let card = self
-            .place
-            .card()
-            .filter(|id| self.pages.borrow().exists(*id));
+        let card = self.open_page_id();
         self.pages.borrow().workflows(scope, card)
     }
 
@@ -555,6 +552,26 @@ impl Shell {
             self.canvas_changed(&old.canvas, window, cx);
         }
         let runs = apply(&self.models.runs, &frame.runs, cx);
+        if attention && old.attention.outcomes != frame.attention.outcomes
+            || runs
+                && (old.runs.entries.len() != frame.runs.entries.len()
+                    || frame.runs.entries.iter().any(|(id, r)| {
+                        old.runs
+                            .entries
+                            .get(id)
+                            .is_none_or(|before| before.thread != r.thread || before.live != r.live)
+                    }))
+        {
+            self.refresh_runs(cx);
+            if let Some(active) = self.search.read(cx).spine.active {
+                self.focus_run(Some(active), cx);
+            }
+        } else if runs {
+            self.search.update(cx, |layer, cx| {
+                layer.spine.runs = Some(frame.runs.clone());
+                cx.notify();
+            });
+        }
         if places
             || attention
             || old.canvas.scope != frame.canvas.scope
@@ -663,7 +680,7 @@ impl Shell {
         if let Some(id) = reveal
             && let Some(card) = self.card(id)
         {
-            let (rect, of_run) = (card.bounds.rect(), self.is_run_card(card));
+            let (rect, of_run) = (self.canvas_rect(card, cx), self.is_run_card(card));
             if of_run {
                 self.follow_card(rect, cx);
             } else {
@@ -695,6 +712,7 @@ impl Shell {
         &mut self,
         search: CardId,
         keep: bool,
+        full: bool,
         done: Option<Done>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -704,8 +722,12 @@ impl Shell {
             && self.current_search(search)
         {
             self.link_search(cx);
-            if !keep {
-                self.open_card(id, window, cx)
+            if !keep && self.place == Place::Canvas && !self.field.open {
+                if full {
+                    self.open_card(id, window, cx)
+                } else {
+                    self.activate_page(id, window, cx)
+                }
             }
         }
     }
@@ -732,7 +754,11 @@ impl Shell {
             if child.0 == 0 || (adopted && self.pages.borrow().foreground(id)) {
                 self.open_card(id, window, cx)
             }
+        } else if matches!(origin, Origin::Search(_)) {
+            self.open_card(id, window, cx);
         } else if origin == Origin::Field {
+            self.fold_map(cx);
+            self.focus_run(Some(id), cx);
             self.show_page(id, window, cx)
         } else if self.place == Place::Canvas {
             self.bring_into_view(id, cx);

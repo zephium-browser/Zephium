@@ -61,6 +61,9 @@ pub struct DecisionView {
 }
 #[derive(Clone)]
 pub struct RunView {
+    /// Group these turns together on the canvas. Address controls by key.
+    pub thread: ResourceId,
+    found: Option<usize>,
     pub key: Key,
     pub words: String,
     pub state: TaskState,
@@ -158,6 +161,7 @@ impl Book {
         self.insert(row, false)
     }
     fn insert(&self, mut row: RunView, only_new: bool) {
+        row.status = row.progress_line();
         if !row.live {
             row.cached_bytes = row.payload_bytes();
         }
@@ -367,6 +371,7 @@ impl Book {
         let mut row = previous
             .take()
             .unwrap_or_else(|| RunView::new(session.key, words));
+        row.thread = session.thread;
         row.state = TaskState::Running;
         row.live = true;
         let driver = Driver {
@@ -562,12 +567,71 @@ impl RunView {
         }
         bytes
     }
+    fn progress_line(&self) -> String {
+        if self.error.is_some() {
+            return "Couldn’t finish".into();
+        }
+        if !self.live {
+            return match self.state {
+                TaskState::Done => "Finished",
+                TaskState::Cancelled => "Stopped",
+                _ => "Paused",
+            }
+            .into();
+        }
+        if self.permission.is_some() {
+            return "Waiting for your decision".into();
+        }
+        if self.needs_page.is_some() {
+            return "Waiting for the page to open".into();
+        }
+        if !self.streaming.is_empty() {
+            return "Writing the answer".into();
+        }
+        let reading = self
+            .results
+            .values()
+            .flatten()
+            .filter(|r| r.1 == Fate::Reading)
+            .count();
+        if reading > 0 {
+            return if reading == 1 {
+                "Reading a page".into()
+            } else {
+                format!("Reading {reading} pages")
+            };
+        }
+        use Activity::*;
+        if let (Some(n), Some(Search(_))) = (self.found, self.activity.last()) {
+            return if n == 1 {
+                "Found one result".into()
+            } else {
+                format!("Found {n} results")
+            };
+        }
+        match self.activity.last() {
+            None | Some(Started(_)) => "Considering your request",
+            Some(Search(_)) => "Searching the web",
+            Some(Opened(_)) => "Opening a page",
+            Some(Reading) => "Reading the results",
+            Some(Read(..) | Considering) => "Reviewing the sources",
+            Some(Answer(_) | Part(_) | Writing) => "Writing the answer",
+            Some(Model(_)) if self.answer.is_some() => "Working on the answer",
+            Some(Model(_)) if !self.read.is_empty() => "Reviewing the sources",
+            Some(Model(_)) => "Working on your request",
+            Some(Finished) => "Saving the answer",
+            Some(step) => step.words(),
+        }
+        .into()
+    }
     pub fn pages_read(&self) -> usize {
         self.read.len()
     }
     fn new(key: Key, words: String) -> Self {
         Self {
             key,
+            thread: key.run,
+            found: None,
             words,
             state: TaskState::Running,
             live: false,
@@ -595,8 +659,10 @@ impl RunView {
         let View::Task(task) = runs.product.read(key.scope(), Query::Task(key.run)).await? else {
             return Err(Error::Missing);
         };
-        let (plan, history) = runs.progress(key).await?;
+        runs.check(key)?;
+        let (thread, plan, history) = runs.at_rest().thread_progress(key).await?;
         let mut row = Self::new(key, task.title);
+        row.thread = thread;
         row.plan = plan;
         row.serves = runs.serves(key).await?.into_iter().collect();
         row.state = if task.state.closed() {
@@ -653,7 +719,7 @@ impl RunView {
     }
     fn fold(&mut self, update: Update) {
         match update {
-            Update::Responding => self.status = "Working".into(),
+            Update::Responding => {}
             Update::Show(id) => self.show = Some(id),
             Update::NeedsPage(card, needs) => {
                 self.waiting.retain(|c| *c != card);
@@ -669,7 +735,7 @@ impl RunView {
             }
             Update::Found(id, n) => {
                 if self.reading == Some(id) {
-                    self.status = format!("Found {n} results")
+                    self.found = Some(n)
                 }
             }
             Update::Agent(Event::Finding(card, url, title, words)) => {
@@ -677,7 +743,6 @@ impl RunView {
             }
             Update::Agent(Event::Text(text)) => {
                 self.streaming = text.into();
-                self.status = "Writing the answer".into();
             }
             Update::Agent(Event::Plan(plan)) => {
                 self.plan = plan;
@@ -708,9 +773,7 @@ impl RunView {
                     return;
                 }
                 self.activity.push(step);
-                if !matches!(step, Model(_)) {
-                    self.status = step.words().into()
-                }
+                self.found = None;
                 match step {
                     Opened(c) | Search(c) => self.reading = Some(c),
                     Read(..) | Used(..) | Refused | Declining => self.reading = None,
@@ -735,11 +798,6 @@ impl RunView {
                     hit.1 = fate
                 } else if list.len() < 64 {
                     list.push((url, fate))
-                }
-                let reading = list.iter().filter(|r| r.1 == Fate::Reading).count();
-                if reading > 0 {
-                    let read = list.iter().filter(|r| r.1 == Fate::Read).count();
-                    self.status = format!("Reading {reading} pages, {read} read");
                 }
             }
             Update::Workflow(_) => {

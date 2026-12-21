@@ -10,8 +10,13 @@ use zephium_ui::tokens::{radius, size, space, text};
 impl AnswerLayer {
     /// The answer with the pages that stand open for it.
     pub(super) fn whole(&self) -> Option<Rect> {
-        let cards = self.question.iter().flat_map(|q| &q.pages);
-        let cards = cards.filter_map(|p| self.cards.get(&p.0).copied());
+        let pages = self
+            .question
+            .iter()
+            .flat_map(|q| q.pages.iter().map(|p| &p.0));
+        let cards = pages
+            .chain(self.page_turns.keys())
+            .filter_map(|id| self.cards.get(id).copied());
         cards.chain(self.paper()).reduce(crate::model::union)
     }
 

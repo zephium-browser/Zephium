@@ -12,7 +12,7 @@ use zephium_host::contract::Ask as Wish;
 use zephium_host::history::HistoryAsk;
 use zephium_ui::parts::place::{Empty, GroupHead, PlaceHead, PlaceRow};
 use zephium_ui::parts::{
-    Ask, Body, Button, ButtonKind, ButtonSize, Menu, MenuButton, MenuItem, Opens, Tone,
+    Ask, Body, Button, ButtonKind, ButtonSize, Menu, MenuButton, MenuItem, Tone,
 };
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, ActiveLook as _};
@@ -143,7 +143,7 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn history_rows(&self) -> Vec<usize> {
+    pub(in crate::shell) fn history_rows(&self) -> Vec<usize> {
         let lines = self.history_lines();
         let visits = lines.iter().enumerate();
         visits
@@ -259,7 +259,7 @@ impl Shell {
                 item("clear-month", "The last 4 weeks", Clear::FourWeeks),
             ])
             .group(vec![item("clear-all", "All history…", Clear::All).danger()]);
-        Opens::new(
+        self.opens(
             "clear-history",
             |open, press| {
                 MenuButton::new("clear-button", "Clear")
