@@ -82,9 +82,9 @@ const MAX_EARLIER_WORDS: usize = 8 * 1024;
 
 pub(super) const MAX_SOURCES: usize = 32;
 pub(super) const MAX_FETCHES: usize = 12;
-/// Searches a question may take, and each change of direction after it.
-const MAX_SEARCHES: usize = 8;
-const MORE_SEARCHES: usize = 2;
+// Reserve a final writing turn. Usage arrives after each model response.
+const RESEARCH_TIME: Duration = Duration::from_secs(90);
+const RESEARCH_MICROS: u32 = 200_000;
 pub(super) const MAX_EVIDENCE: usize = 96 * 1024;
 /// What one page may keep, so the run can read several.
 const MAX_PAGE_EVIDENCE: usize = 20 * 1024;
@@ -96,10 +96,11 @@ impl State {
             .filter(|a| matches!(a, Activity::Search(_)))
             .count()
     }
-    /// Searches the run has left.
-    pub(super) fn searches_left(&self) -> usize {
-        let made = self.searches();
-        (MAX_SEARCHES + MORE_SEARCHES * self.corrections.len()).saturating_sub(made)
+    fn evidence_room(&self) -> usize {
+        let bytes = self.sources.iter().map(|s| s.text.len()).sum::<usize>();
+        MAX_SOURCES
+            .saturating_sub(self.sources.len())
+            .min(MAX_EVIDENCE.saturating_sub(bytes) / 2048)
     }
     /// The question and the answer as plain lines.
     fn written(&self) -> Result<String> {
@@ -206,7 +207,7 @@ impl State {
                     .named
                     .as_ref()
                     .is_none_or(|name| safe(name, 160) && self.request.words.contains(name))
-                && self.depth.len() <= MAX_SEARCHES + 16 * MORE_SEARCHES
+                && self.depth.len() <= 64
                 && self.plan.len() <= 64
                 && self.guides.len() <= 8
                 && self.guides.iter().all(|n| safe(n, 128))
@@ -1370,9 +1371,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         {
             return Err(Error::Capacity);
         }
-        Ok(calls + 1 >= LIMITS.operations
+        Ok(self.began.elapsed() >= RESEARCH_TIME
+            || cost >= RESEARCH_MICROS.min(LIMITS.cost_micro_usd * 4 / 5)
+            || calls + 1 >= LIMITS.operations
             || tokens >= LIMITS.model_tokens * 4 / 5
-            || cost >= LIMITS.cost_micro_usd * 4 / 5
             || self.state.record.len() >= 200)
     }
 }

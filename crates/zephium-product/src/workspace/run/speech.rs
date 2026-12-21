@@ -27,7 +27,14 @@ pub(super) fn citations(words: &str, sources: &[Source], request: &str) -> (Stri
                 if !ids.contains(&id) {
                     ids.push(id);
                 }
-                out.push_str(&format!("[{id}]"));
+                // A link and its footnote can resolve to the same page.
+                let marker = format!("[{id}]");
+                if !out
+                    .trim_end_matches([' ', '.', ',', '!', '?'])
+                    .ends_with(&marker)
+                {
+                    out.push_str(&marker);
+                }
             }
             tail = rest;
         } else {

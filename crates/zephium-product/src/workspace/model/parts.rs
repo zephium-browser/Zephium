@@ -18,6 +18,12 @@ pub(super) fn tools() -> Vec<WorkModelTool> {
     let amount = object(json!({"value":formula,"unit":string}), "value unit");
     let mut tools = vec![];
     let mut add = |name: &str, description: &str, mut props: Value, required: &str| {
+        if matches!(
+            name,
+            "time" | "calculation" | "conversion" | "message_draft" | "day_plan"
+        ) {
+            props["complete"] = json!({"type":"boolean","description":"Set true when this result alone answers the request. Use alone to finish without repeating it."});
+        }
         props["id"] = json!({"type":"integer","minimum":1,"maximum":99,"description":"Optional small block ID"});
         tools.push(WorkModelTool {
             name: format!("show_{name}"),
@@ -46,12 +52,12 @@ pub(super) fn tools() -> Vec<WorkModelTool> {
         "body source",
     );
     let event = object(
-        json!({"start":string,"end":string,"title":string,"source":source}),
-        "start end title source",
+        json!({"start":string,"minutes":{"type":"integer","minimum":1,"maximum":1439,"description":"Full uninterrupted duration in minutes, e.g. two hours = 120."},"title":{"type":"string","description":"One activity as named, no added numbers. Combine adjacent time for the same task."},"source":source}),
+        "start minutes title source",
     );
     add(
         "day_plan",
-        "Schedule one continuous HH:MM interval per task on YYYY-MM-DD. Respect stated durations and avoid overlaps.",
+        "Schedule ONE interval for each named activity on YYYY-MM-DD. A duration is elapsed time, never a count of tasks. Use HH:MM start and the full duration in minutes. Preserve original titles without numbering.",
         json!({"date":string,"events":array(&event)}),
         "date events",
     );
@@ -85,7 +91,7 @@ pub(super) fn tools() -> Vec<WorkModelTool> {
     );
     add(
         "chart",
-        "Chart two or more values. Put the unit only on the axis. Give each point a label {text, source} and value. For local inputs use source 0 and bare numbers. For measurements from pages use show_measurements instead.",
+        "Chart numbers the person supplied or calculated formulas. Use source 0 for local inputs. Use show_measurements for data from pages.",
         json!({"title":string,"unit":string,"points":array(&point)}),
         "unit points",
     );
@@ -113,7 +119,7 @@ pub(super) fn tools() -> Vec<WorkModelTool> {
     );
     add(
         "image",
-        "Show the picture from a page marked picture.",
+        "Show a relevant page picture. Prefer sources marked picture. If the picture fails, choose another source for the same subject.",
         json!({"source":integer,"alt":string}),
         "source alt",
     );
@@ -130,7 +136,7 @@ pub(super) fn tools() -> Vec<WorkModelTool> {
     let edge = object(json!({"from":string,"to":string,"label":string}), "from to");
     add(
         "diagram",
-        "Explain a relationship between named nodes.",
+        "Draw a requested network or process. Skip for ordinary comparisons.",
         json!({"title":string,"nodes":array(&node),"edges":array(&edge)}),
         "title nodes edges",
     );
@@ -167,4 +173,30 @@ pub(super) fn shifted(args: &Value, minutes: &Value) -> Option<String> {
         .checked_add(jiff::SignedDuration::from_secs(seconds))
         .ok()?;
     Some(next.datetime().to_string())
+}
+
+/// Store the end time calculated from each task's requested duration.
+/// Older turns already supplied both endpoints.
+pub(super) fn intervals(args: &mut Value) -> std::result::Result<(), String> {
+    use jiff::civil::Time;
+    let invalid = "Give each activity its HH:MM start and duration within one day.";
+    for event in args["events"].as_array_mut().ok_or(invalid)? {
+        let Some(duration) = event.as_object_mut().and_then(|o| o.remove("minutes")) else {
+            continue;
+        };
+        let minutes = duration
+            .as_i64()
+            .filter(|n| (1..1440).contains(n))
+            .ok_or(invalid)?;
+        let start = Time::strptime("%H:%M", event["start"].as_str().ok_or(invalid)?)
+            .map_err(|_| invalid)?;
+        let end = start
+            .checked_add(jiff::Span::new().minutes(minutes))
+            .map_err(|_| invalid)?;
+        if event.get("end").is_some() || start >= end {
+            return Err(invalid.into());
+        }
+        event["end"] = json!(end.strftime("%H:%M").to_string());
+    }
+    Ok(())
 }
