@@ -81,6 +81,7 @@ impl<H: Capture> Check<'_, H> {
                 .await?
         );
         self.pause(200).await;
+        self.picture("places-tasks-panel", None).await?;
         let board = self
             .update(|s, _, _| s.places.control.take())?
             .context("missing board button")?;
@@ -140,7 +141,7 @@ impl<H: Capture> Check<'_, H> {
         self.place_control(Panel::Tasks).await?;
         ensure!(
             self.wait("two on board", |s| s.places.board_counts()
-                == Some([1, 1, 0, 0]))
+                == Some([1, 1, 0, 0, 0]))
                 .await?
         );
         for (i, title) in [
@@ -165,9 +166,15 @@ impl<H: Capture> Check<'_, H> {
             );
         }
         for (title, state, counts) in [
-            ("Choose cover photograph", TaskState::Running, [6, 2, 0, 0]),
-            ("Confirm print run", TaskState::Waiting, [5, 2, 1, 0]),
-            ("Book the studio", TaskState::Waiting, [4, 2, 2, 0]),
+            (
+                "Choose cover photograph",
+                TaskState::Running,
+                [6, 2, 0, 0, 0],
+            ),
+            ("Confirm print run", TaskState::Waiting, [5, 2, 1, 0, 0]),
+            ("Book the studio", TaskState::Waiting, [4, 2, 2, 0, 0]),
+            ("Check tide tables", TaskState::Done, [3, 2, 2, 1, 0]),
+            ("Write captions", TaskState::Cancelled, [2, 2, 2, 1, 1]),
         ] {
             let id = self
                 .update(|s, _, _| {
@@ -189,6 +196,13 @@ impl<H: Capture> Check<'_, H> {
             );
         }
         self.picture("places-eight", None).await?;
+        self.update(|s, _, cx| {
+            if s.tasks_beside() {
+                s.split_tasks(cx)
+            }
+        })?;
+        self.pause(450).await;
+        self.picture("places-board-wide", None).await?;
         self.update(|s, _, cx| s.record_time(true, cx))?;
         ensure!(
             self.wait("recording enabled", Shell::recording_time)
@@ -224,6 +238,17 @@ impl<H: Capture> Check<'_, H> {
         );
         self.picture("places-bookmarks", None).await?;
         self.key("escape")?;
-        Ok(())
+        for (panel, name) in [
+            (Panel::History, "places-history"),
+            (Panel::Needs, "places-notifications"),
+            (Panel::Agent, "places-agent"),
+            (Panel::Brief, "places-coding-task"),
+        ] {
+            self.update(move |s, _, cx| s.show_panel(Some(panel), cx))?;
+            self.pause(450).await;
+            self.picture(name, None).await?;
+        }
+        self.update(|s, _, cx| s.show_panel(None, cx))?;
+        self.frame().await
     }
 }

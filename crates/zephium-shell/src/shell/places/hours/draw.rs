@@ -8,7 +8,7 @@ use zephium_core::preferences::{Preference as P, PreferenceValue as V};
 use zephium_ui::{
     parts::{
         inline, place, Body, Button, ButtonKind, ButtonSize, Lead, Menu, MenuButton, MenuItem,
-        Opens, Segment, Segmented, Switch, Typed as _,
+        Switch, Typed as _,
     },
     sign::Sign,
     tokens::{line, radius, size, space, text, ActiveLook as _},
@@ -30,6 +30,89 @@ fn stack() -> gpui::Div {
     div().flex().flex_col().gap(space::s12()).min_w_0()
 }
 impl Shell {
+    fn minute_dial(&self, running: Option<i64>, cx: &Context<Self>) -> AnyElement {
+        let look = cx.look();
+        let hours = &self.places.hours;
+        let minutes = hours
+            .custom
+            .as_ref()
+            .and_then(|(input, _)| input.read(cx).value().trim().parse::<u16>().ok())
+            .or(hours.minutes)
+            .unwrap_or(25)
+            .clamp(MIN_FOCUS_MINUTES, MAX_FOCUS_MINUTES);
+        let value = running.unwrap_or(i64::from(minutes));
+        let side = size::control_l() * 3.;
+        let radius = side / 2. - space::s6();
+        let dots = (0..60).map(|i| {
+            let angle = std::f32::consts::TAU * i as f32 / 60.;
+            let dot = if i % 5 == 0 { space::s4() } else { space::s2() };
+            let center = (side - dot) / 2.;
+            div()
+                .absolute()
+                .left(center + radius * angle.sin())
+                .top(center - radius * angle.cos())
+                .size(dot)
+                .rounded_full()
+                .bg(if i < value {
+                    look.ink.primary
+                } else {
+                    look.guide
+                })
+        });
+        let dial = div()
+            .relative()
+            .flex_none()
+            .size(side)
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(look.fill.quiet_hover)
+            .children(dots);
+        let dial = if running.is_some() {
+            dial.child(div().step(text::title()).child(value.to_string()))
+        } else {
+            dial.child(
+                Button::new("focus-length", value.to_string())
+                    .kind(ButtonKind::Bare)
+                    .on_press(act(cx, |s, w, cx| s.set_minutes(None, w, cx))),
+            )
+        };
+        let dial = dial.child(
+            div()
+                .step(text::caption())
+                .text_color(look.ink.secondary)
+                .child("min"),
+        );
+        let adjust = |id: &'static str, sign, label: &'static str, n: u16| {
+            Button::icon(id, sign, label)
+                .disabled(n == minutes)
+                .on_press(act(cx, move |s, w, cx| s.set_minutes(Some(n), w, cx)))
+        };
+        row()
+            .w_full()
+            .justify_center()
+            .children(running.is_none().then(|| {
+                adjust(
+                    "less-focus",
+                    Sign::Minus,
+                    "Five minutes less",
+                    minutes.saturating_sub(5).max(MIN_FOCUS_MINUTES),
+                )
+            }))
+            .child(dial)
+            .children(running.is_none().then(|| {
+                adjust(
+                    "more-focus",
+                    Sign::Add,
+                    "Five minutes more",
+                    (minutes + 5).min(MAX_FOCUS_MINUTES),
+                )
+            }))
+            .into_any_element()
+    }
+
     pub(in crate::shell::places) fn render_hours(
         &mut self,
         width: Pixels,
@@ -76,7 +159,7 @@ impl Shell {
             .child(place::title().flex_1().child("Time"))
             .child(place::period("time-period", week, change))
             .child(
-                Opens::new(
+                self.opens(
                     "time-options",
                     |open, press| {
                         Button::icon("time-more", Sign::More, "Time records")
@@ -216,44 +299,30 @@ impl Shell {
             let options = &h.data.options;
             let mut focus = stack().child(div().step(text::label()).child("Focus"));
             if let Some(line) = self.focus_status() {
-                focus = focus.child(div().child(line)).child(
-                    row()
-                        .flex_wrap()
-                        .child(
-                            Button::new(
-                                "pause-round",
-                                if self.focus_paused() {
-                                    "Resume"
-                                } else {
-                                    "Pause"
-                                },
+                focus = focus
+                    .child(self.minute_dial(Some(self.focus_minutes_left()), cx))
+                    .child(div().child(line))
+                    .child(
+                        row()
+                            .flex_wrap()
+                            .child(
+                                Button::new(
+                                    "pause-round",
+                                    if self.focus_paused() {
+                                        "Resume"
+                                    } else {
+                                        "Pause"
+                                    },
+                                )
+                                .on_press(act(cx, |s, _, cx| s.toggle_focus(cx))),
                             )
-                            .on_press(act(cx, |s, _, cx| s.toggle_focus(cx))),
-                        )
-                        .child(
-                            Button::new("stop", "End focus")
-                                .on_press(act(cx, |s, _, cx| s.end_focus(cx))),
-                        ),
-                );
+                            .child(
+                                Button::new("stop", "End focus")
+                                    .on_press(act(cx, |s, _, cx| s.end_focus(cx))),
+                            ),
+                    );
             } else {
-                let chosen = match (h.custom.is_some(), h.minutes) {
-                    (true, _) => 3,
-                    (_, Some(15)) => 0,
-                    (_, Some(45)) => 2,
-                    _ => 1,
-                };
-                let weak = cx.weak_entity();
-                let lengths = Segmented::new(
-                    "focus-length",
-                    "Minutes",
-                    ["15", "25", "45", "Other"].map(Segment::new).to_vec(),
-                    chosen,
-                )
-                .on_change(move |i, w, cx| {
-                    let _ = weak.update(cx, |s, cx| {
-                        s.set_minutes([15, 25, 45].get(i).copied(), w, cx)
-                    });
-                });
+                let lengths = self.minute_dial(None, cx);
                 let name = &self.store.state.canvas.workspace.name;
                 focus =
                     focus
@@ -264,7 +333,7 @@ impl Shell {
                                 name.clone()
                             },
                         ))
-                        .child(row().child(lengths))
+                        .child(lengths)
                         .children(h.custom.as_ref().map(|(input, _)| {
                             inline::line(input, "Focus minutes", FontWeight::NORMAL)
                         }))
@@ -324,7 +393,7 @@ impl Shell {
                     .justify_between()
                     .child("Daily goal")
                     .child(
-                        Opens::new(
+                        self.opens(
                             "goals",
                             move |open, press| {
                                 MenuButton::new("goal", progress)

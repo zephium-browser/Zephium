@@ -4,6 +4,8 @@ pub(super) use owner::recover;
 pub(crate) use owner::Book;
 pub use owner::{Fate, RunAsk, RunView, RunsView};
 mod browser;
+#[cfg(test)]
+mod network;
 mod pages;
 pub(super) use browser::Reader;
 pub use pages::public_page;
@@ -99,6 +101,7 @@ pub enum Update {
 #[derive(Clone)]
 pub struct Adjustments(mpsc::Sender<(u16, i64, oneshot::Sender<Result<()>>)>);
 pub struct Session {
+    thread: ResourceId,
     pub key: Key,
     pub control: Control,
     pub events: mpsc::Receiver<Update>,
@@ -274,13 +277,72 @@ impl Runs {
             web: pages::Web::by(self.search.routes.clone(), held),
         }))
     }
+    async fn select_account(&self, request: &mut Request, base: p::Revision) -> Result<()> {
+        if !request.selected.is_empty() || !request.requests_account_read() {
+            return Ok(());
+        }
+        let candidates = {
+            let state = self.visible.0.lock().map_err(|_| Error::Stale)?;
+            if !state.active || state.window.scope != Some(self.scope) {
+                return Err(Error::Stale);
+            }
+            state
+                .shown
+                .iter()
+                .filter(|(id, page)| !page.anonymous && state.window.pages.contains(id))
+                .filter_map(|(id, page)| Some((*id, *state.window.cards.get(id)?, *page)))
+                .take(9)
+                .collect::<Vec<_>>()
+        };
+        if candidates.len() > 8 {
+            return Ok(());
+        }
+        let mut found = None;
+        for (card, changed, page) in candidates {
+            if changed > base {
+                continue;
+            }
+            let View::Card(Some(item)) = self.product.read(self.scope, Query::Card(card)).await?
+            else {
+                continue;
+            };
+            if item.changed != changed || item.kind != p::CardKind::Page(page.item) {
+                continue;
+            }
+            let View::Page { url, .. } = self
+                .product
+                .read(self.scope, Query::Page(page.item))
+                .await?
+            else {
+                continue;
+            };
+            if request.account_page(&url)
+                && self.allowed_site(&url)
+                && !super::sensitive_page(&url)
+                && self.visible.page(self.scope, card, Some(changed)) == Some(page)
+            {
+                if found.is_some() {
+                    return Ok(());
+                }
+                found = Some(Selection {
+                    card,
+                    changed,
+                    quote: None,
+                });
+            }
+        }
+        request.selected.extend(found);
+        Ok(())
+    }
+
     async fn start_request(
         &self,
-        request: Request,
+        mut request: Request,
         base: p::Revision,
     ) -> std::result::Result<Session, StartError> {
         self.allowed()?;
         self.current()?;
+        self.select_account(&mut request, base).await?;
         let selected = self.pin(&request)?;
         let mut stop = self.jobs.stopping.subscribe();
         let model = tokio::select! {
@@ -428,7 +490,7 @@ impl Runs {
         let question = input
             .as_ref()
             .ok()
-            .filter(|(r, _)| r.beside)
+            .filter(|(r, _)| r.beside || r.account_site().is_some())
             .map(|(r, _)| r.words.clone());
         let service = self.service(question, tx.clone(), selected, deeper, held.clone());
         // Reserve a worker before creating durable state. The capacity
@@ -460,6 +522,7 @@ impl Runs {
             };
             let (adjustments, mut changes) = mpsc::channel(8);
             let session = Session {
+                thread: run.thread(),
                 key: run.key(),
                 control: run.control(),
                 events,

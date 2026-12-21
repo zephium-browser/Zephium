@@ -5,7 +5,7 @@ use gpui::{
     div, AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
     StatefulInteractiveElement as _, Styled,
 };
-use zephium_ui::parts::place::{Empty, PlaceHead};
+use zephium_ui::parts::place::Empty;
 use zephium_ui::parts::{Ask, Button, ButtonKind, Tone};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::space;
@@ -412,7 +412,7 @@ impl Shell {
                 1 => "One task is running. You’ll see any requests here.".to_owned(),
                 n => format!("{n} tasks are running. You’ll see any requests here."),
             };
-            let mut empty = Empty::new("Nothing needs you", about);
+            let mut empty = Empty::new("No notifications", about);
             if running > 0 {
                 empty = empty.action(
                     Button::new("see-tasks", "View tasks").on_press(act(cx, |this, _, cx| {
@@ -452,13 +452,6 @@ impl Shell {
         }
         self.place_frame("needs-place", cx)
             .gap(space::s16())
-            .child(
-                div()
-                    .flex_none()
-                    .w(wide)
-                    .mx_auto()
-                    .child(PlaceHead::new("Needs you")),
-            )
             .child(
                 div()
                     .id("needs-list")

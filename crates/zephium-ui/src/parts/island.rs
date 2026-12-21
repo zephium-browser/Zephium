@@ -25,7 +25,7 @@ pub struct Island {
 impl Island {
     /// How high its tools are, and the room on each side of what it holds.
     pub fn foot() -> Pixels {
-        size::control_m() + space::s6() * 2.
+        size::control_l() + space::s6() * 2.
     }
     pub fn pad() -> Pixels {
         space::s6()

@@ -304,6 +304,7 @@ async fn runs_are_independent_and_a_quote_never_grants_a_page() {
         selected
             .execute(Tool::WebSearch {
                 query: "Only this".into(),
+                pages: None,
                 step: None,
             })
             .await,

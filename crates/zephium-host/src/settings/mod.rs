@@ -50,7 +50,8 @@ impl Settings {
                     values.insert(key, PreferenceValue::Switch(false));
                 }
                 AgentRules | AnswerModel | Thinking | FirstStart | Startup | StartupPages
-                | Home | NewPage | Archive | Models | SidebarRows | Retention | Minutes | Goal => {}
+                | Home | NewPage | Archive | Models | Toolbar | SidebarRows | Retention
+                | Minutes | Goal => {}
             }
         }
         Self {
