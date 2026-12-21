@@ -66,25 +66,6 @@ pub struct Placement {
 }
 
 impl Placement {
-    fn during_drag(mut self, previous: Option<Self>) -> Self {
-        if let Some(now) = previous
-            && now.scale == self.scale
-            && self.laid.is_none()
-            && now.laid.is_none()
-        {
-            // The caller's clip can span both panes. Constrain hit testing
-            // and painting to the new pane before keeping the old viewport.
-            if let Some(clip) = self.visible() {
-                self.clip = clip
-            } else {
-                self.clip.width = 0.;
-            }
-            self.bounds.width = now.bounds.width;
-            self.bounds.height = now.bounds.height;
-        }
-        self
-    }
-
     pub fn viewport(self) -> Result<Rect> {
         let b = self.bounds;
         let c = self.clip;
@@ -183,8 +164,6 @@ pub struct Surface {
     item: ItemId,
     native: platform::Host,
     placement: Option<Placement>,
-    #[cfg(target_os = "macos")]
-    input: Option<gpui::Task<()>>,
     active: Option<Rect>,
     shown: bool,
     /// A page that came to rest and waits for its picture before it is laid
@@ -206,11 +185,6 @@ impl Surface {
     /// The layout the page has now, if it is on screen.
     fn laid(&self) -> Option<Placement> {
         self.placement.filter(|_| self.active.is_some())
-    }
-
-    /// A divider moves the origin and clip while the web view keeps its viewport.
-    pub fn moving_frame(&self, next: Placement) -> Placement {
-        next.during_drag(self.laid())
     }
 
     /// On its way a page keeps the layout it has. It only grows at its foot,
@@ -280,19 +254,6 @@ impl Surface {
         self.focus(window, cx);
     }
 
-    pub fn check_chrome(&self, epoch: u64, escape: bool, done: impl FnOnce(bool) + Send + 'static) {
-        self.engine.page_chrome(self.item, epoch, escape, done);
-    }
-
-    #[cfg(target_os = "macos")]
-    pub fn keep_input(&mut self, task: gpui::Task<()>) {
-        self.input = Some(task);
-    }
-    #[cfg(target_os = "macos")]
-    pub fn observe_exit(&mut self, send: tokio::sync::mpsc::Sender<bool>) {
-        self.native.observe_exit(send);
-    }
-
     /// The keyboard is in this page.
     pub fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
         self.native.has_keyboard(window, cx)
@@ -350,8 +311,6 @@ impl PageSurface for Surface {
             item,
             native,
             placement: None,
-            #[cfg(target_os = "macos")]
-            input: None,
             active: None,
             shown: false,
             #[cfg(target_os = "macos")]
@@ -499,44 +458,6 @@ impl Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn dragging_a_divider_moves_and_clips_until_release() -> Result<()> {
-        let initial = Placement {
-            bounds: Rect::new(200., 0., 620., 500.),
-            clip: Rect::new(0., 0., 900., 500.),
-            scale: 1.,
-            order: 1,
-            radius: 0.,
-            round: Round::All,
-            under: None,
-            laid: None,
-        };
-        let mut last = initial;
-        for x in [220., 240., 210., 180., 260.] {
-            let target = Placement {
-                bounds: Rect::new(x, 0., 820. - x, 500.),
-                ..initial
-            };
-            last = target.during_drag(Some(last));
-            assert_eq!(last.viewport()?, initial.viewport()?);
-            assert_eq!(
-                last.visible(),
-                Some(Rect::new(x, 0., (820. - x).min(620.), 500.))
-            );
-            assert!(!last.contains(821., 200., &[]));
-        }
-        assert_eq!(
-            Placement {
-                bounds: Rect::new(260., 0., 560., 500.),
-                ..initial
-            }
-            .viewport()?
-            .width,
-            560.
-        );
-        Ok(())
-    }
-
     #[test]
     fn clipping_a_scaled_card_does_not_reflow_the_document() -> Result<()> {
         let p = Placement {

@@ -2,37 +2,50 @@
 use super::*;
 
 impl Shell {
-    pub(super) fn earlier_turns(&mut self, key: runs::Key, parent: CardId, cx: &mut Context<Self>) {
+    pub(super) fn earlier_turns(
+        &mut self,
+        key: runs::Key,
+        mut origin: p::Origin,
+        cx: &mut Context<Self>,
+    ) {
         let state = self.store.state.clone();
         let cards = &state.canvas.run_cards;
-        let Some(current) = state.runs.entries.get(&key.run) else {
-            return;
-        };
-        let Some(thread) = self.search.read(cx).spine.run(parent) else {
-            return;
-        };
-        let Some(end) = thread.requests.iter().position(|id| *id == parent) else {
-            return;
-        };
         let mut older = vec![];
-        for &id in thread.requests[..end].iter().rev().take(answer::HISTORY) {
-            let Some(p::CardKind::AgentSession(run)) = cards.get(&id).map(|c| &c.kind) else {
-                continue;
+        while older.len() < answer::HISTORY {
+            let p::Origin::Card(id) = origin else { break };
+            let Some(card) = cards
+                .get(&id)
+                .filter(|c| matches!(c.kind, p::CardKind::Answer(_)))
+            else {
+                break;
             };
-            let previous = runs::Key { run: *run, ..key };
-            let Some(row) = state.runs.entries.get(run) else {
-                if self.connected.agent.requested.insert(*run) {
+            let p::Origin::Agent(session) = card.origin else {
+                break;
+            };
+            let Some(parent) = cards.get(&session) else {
+                break;
+            };
+            let p::CardKind::AgentSession(run) = parent.kind else {
+                break;
+            };
+            let previous = runs::Key { run, ..key };
+            if previous == key || older.iter().any(|(c, _)| *c == id) {
+                break;
+            }
+            let Some(doc) = state
+                .runs
+                .entries
+                .get(&run)
+                .filter(|r| r.key == previous && r.answer == Some(id))
+                .and_then(|r| r.document.as_ref())
+            else {
+                if self.connected.agent.requested.insert(run) {
                     self.enqueue(m::Ask::Run(RunAsk::Inspect(previous)));
                 }
                 break;
             };
-            if row.key == previous
-                && row.thread == current.thread
-                && let (Some(card), Some(doc)) = (row.answer, row.document.as_ref())
-                && cards.contains_key(&card)
-            {
-                older.push((card, doc));
-            }
+            older.push((id, doc));
+            origin = parent.origin;
         }
         let kept = self.answer_layer.read(cx).history.len();
         if older.len() <= kept {
@@ -101,7 +114,7 @@ impl Shell {
                         .unwrap_or_else(|| s.summary())
                         .into(),
                     url: s.page.as_ref().map(|(u, _)| u.clone().into()),
-                    picture: card.filter(|_| live).and_then(|id| media.preview(id)),
+                    picture: card.filter(|_| live).and_then(|id| media.picture(id)),
                     live,
                 }
             })
@@ -146,7 +159,7 @@ impl Shell {
                     {
                         *picture = sources
                             .get(usize::from(*source).checked_sub(1)?)
-                            .and_then(|s| self.board.borrow().media.preview(s.card?));
+                            .and_then(|s| self.board.borrow().media.picture(s.card?));
                     }
                     Some(block)
                 })

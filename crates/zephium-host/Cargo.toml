@@ -81,7 +81,6 @@ objc2-foundation = "0.3"
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
 
 [dev-dependencies]
-zephium-product = { workspace = true, features = ["test-support"] }
 zephium-store = { workspace = true, features = ["migration-check"] }
 zephium-blocker-service = { workspace = true, features = ["test-official-store"] }
 rusqlite.workspace = true

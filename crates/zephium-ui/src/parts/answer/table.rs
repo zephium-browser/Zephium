@@ -151,7 +151,7 @@ impl RenderOnce for Grid {
             .pb(s.of(space::s8()))
             .children(self.heads.iter().enumerate().map(|(i, name)| {
                 let ink = if i == 0 {
-                    look.ink.secondary
+                    look.ink.tertiary
                 } else {
                     look.ink.primary
                 };
@@ -169,9 +169,9 @@ impl RenderOnce for Grid {
                         }))
                     })
                     .when(self.pick == Some(i), |el| {
-                        el.child(words("Best fit", text::caption(), 1, look.ink.secondary, s))
+                        el.child(words("Best fit", text::caption(), 1, look.ink.tertiary, s))
                     })
-                    .child(words(name.clone(), text::title(), 3, ink, s))
+                    .child(words(name.clone(), text::label(), 3, ink, s))
             }));
         let trace = &self.trace;
         let hair = rule(&look);
@@ -200,12 +200,12 @@ impl RenderOnce for Grid {
                         .when(tall, |el| el.pt(s.at(10.)))
                         .child(words(
                             name,
-                            if sum { text::label() } else { text::body() },
+                            if sum { text::label() } else { text::small() },
                             3,
                             if sum {
                                 look.ink.primary
                             } else {
-                                look.ink.secondary
+                                look.ink.tertiary
                             },
                             s,
                         )),
@@ -225,7 +225,7 @@ impl RenderOnce for Grid {
                         } else {
                             look.ink.secondary
                         };
-                        let step = text::body();
+                        let step = text::small();
                         match cell.figure {
                             Some(at) => with_figure(cell.words, at, step, ink, &look, s),
                             None => words(cell.words, step, 5, ink, s),

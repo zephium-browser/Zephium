@@ -38,7 +38,7 @@ WITH finished AS (
 SELECT t.id,t.title,t.state,t.context,t.run,t.review,
        CASE WHEN length(CAST(u.body AS BLOB))<=?2 THEN u.body END,w.id,
        CASE WHEN w.day IS NOT NULL AND w.name='' THEN 'Today' ELSE w.name END,
-       s.id,s.name,t.finished,t.summary,t.picture,t.sequence,u.labels,u.heading,u.someday,coalesce(u.task_context ->> '$.declined',0)
+       s.id,s.name,t.finished,t.summary,t.picture,t.sequence,u.labels,u.heading,u.someday
 FROM rows t
 LEFT JOIN user_resources u ON t.run=0 AND u.id=t.id
 LEFT JOIN live_workspaces w ON w.id=t.context ->> '$.workspace'

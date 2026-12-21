@@ -130,7 +130,6 @@ impl Canvas {
         }
         self.images.sync(requests, visible_count, cx);
         let mut pages = std::mem::take(&mut self.placements);
-        pages.clear();
         let mut prepared = std::mem::take(&mut self.prepared);
         prepared.reserve(visible.len());
         for &id in visible {
@@ -257,6 +256,7 @@ impl Canvas {
                 prepared[page.order].guard = Some(guard);
             }
         }
+        pages.clear();
         self.placements = pages;
         prepared
     }
