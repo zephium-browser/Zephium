@@ -3,14 +3,14 @@
 <template id="weather">
   <div id="wob_loc">Londres</div>
   <div id="wob_wc">
-    <span id="wob_tm">−2</span><span id="wob_ttm" style="display:none">28</span>
-    <span class="wob-unit"><span class="wob_t">°C</span><span class="wob_t" hidden>°F</span></span>
+    <span id="wob_tm" style="display:none">28</span><span id="wob_ttm">−2</span>
+    <span class="wob-unit"><span class="wob_t" hidden>°F</span><span class="wob_t">°C</span></span>
     <div id="wob_dts">Lundi, 09:00</div><span id="wob_dc">Nuageux</span>
     <div id="wob_gs"><span aria-label="10:00 : −1°C"></span><span aria-label="11:00 : 1°C"></span></div>
     <div id="wob_dp"><div class="wob_df">
       <div aria-label="Mardi"></div><img alt="Dégagé">
-      <div class="gNCp2e"><span class="wob_t">14°</span><span class="wob_t">57°</span></div>
-      <div class="QrNVmd"><span class="wob_t">4°</span><span class="wob_t">39°</span></div>
+      <div class="gNCp2e"><span class="wob_t" hidden>57°</span><span class="wob_t">14°</span></div>
+      <div class="QrNVmd"><span class="wob_t" hidden>39°</span><span class="wob_t">4°</span></div>
     </div></div>
   </div>
 </template>
@@ -96,10 +96,17 @@
   <div class="related-question-pair" data-q="Où est le sentier ?"></div>
   <div id="tads"><div class="related-question-pair" data-q="Sponsored?"></div></div>
 </template>
-<template id="consent">
+<template id="consent"><form hidden action="https://consent.google.com/save"></form>
   <div role="dialog" aria-modal="true"><h1>Avant de continuer</h1>
     <form action="https://consent.google.com/save" method="post"><button>Tout refuser</button><button>Tout accepter</button></form>
   </div>
+</template>
+<template id="consent-dialog">
+  <div id="xe7COe" role="dialog" aria-modal="true">
+    <h1>Avant d’accéder à Google</h1>
+    <button id="W0wltc">Tout refuser</button><button id="L2AGLb">Tout accepter</button>
+  </div>
+  <div class="tyYmIf"><span class="vUGUtc">1 + 1 =</span><span id="cwos">2</span></div>
 </template>
 <template id="video-card">
   <div class="Ww4FFb vt6azd">

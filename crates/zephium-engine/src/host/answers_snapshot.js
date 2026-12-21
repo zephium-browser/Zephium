@@ -1,7 +1,7 @@
 const jsonText = JSON.stringify;
 const noPrototype = Object.setPrototypeOf;
 function answerSnapshot(find) {
-  const hidden = '[hidden],[inert],[aria-hidden="true"],[style*="display:none" i],[style*="display: none" i],script,style,svg,template,noscript,#tads,#tadsb,[data-text-ad],[data-ad-client],.uEierd,.commercial-unit-desktop-top,a[rel~="sponsored"],[data-type="ad"],[aria-label="Sponsored"],[aria-label="AI Overview"],[data-attrid="wa:/description"]';
+  const hidden = hiddenText + ',#tads,#tadsb,[data-text-ad],[data-ad-client],.uEierd,.commercial-unit-desktop-top,a[rel~="sponsored"],[data-type="ad"],[aria-label="Sponsored"],[aria-label="AI Overview"],[data-attrid="wa:/description"]';
   const visible = (el) => el && !within(el, hidden);
   const field = (el, size = 160) => {
     if (!visible(el)) return;
