@@ -602,10 +602,10 @@ impl Shell {
                     details.push(many(n.notes, "note", "notes"));
                 }
                 let mut help = String::new();
-                if n.reopen_for_changes
-                    || view.profiles.value.selected != view.profiles.value.current
-                {
-                    help.push_str("Reopen Zephium to see your imported profile. ");
+                if n.reopen_for_changes {
+                    help.push_str("Reopen Zephium to refresh your profiles and settings. ");
+                } else if view.profiles.value.selected != view.profiles.value.current {
+                    help.push_str("In Settings, choose Profiles to open your imported profile. ");
                 }
                 if n.extensions_to_reinstall > 0 {
                     help.push_str(&format!(

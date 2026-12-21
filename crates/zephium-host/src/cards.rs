@@ -736,6 +736,11 @@ impl Profile {
         migration && drained && engine_stopped && product && stopped
     }
     #[cfg(test)]
+    pub(crate) async fn fixture_with_layout(dir: ProfileDirectory) -> Result<Self> {
+        Self::prepare_inner(dir, None, None, Some(oneshot::channel().0)).await
+    }
+
+    #[cfg(test)]
     pub(crate) fn fixture_store(&self) -> Arc<SqliteStore> {
         self.store.clone()
     }

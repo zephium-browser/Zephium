@@ -646,3 +646,83 @@ async fn late_import_keeps_the_open_work_and_explicit_settings() {
     assert_eq!(next.profiles.latest().value.profiles.len(), 3);
     assert!(next.close().await);
 }
+
+#[tokio::test]
+async fn saved_window_reopens_the_original_profile_and_imported_zoom_stays_separate() {
+    use crate::{
+        cards::SavedWindow,
+        contract::{Ask, Outcome},
+    };
+    let (parent, _keep) = ProfileDirectory::throwaway().unwrap();
+    let source = parent.path.join("legacy");
+    let imported = zephium_store::legacy_fixture::create(&source).unwrap();
+    let (destination, temp) = ProfileDirectory::throwaway().unwrap();
+    let root = destination.path.clone();
+    let mut first = Profile::prepare(destination).await.unwrap();
+    let original = first.id();
+    let migration = new(
+        root,
+        Some(source),
+        first.fixture_store(),
+        &first.profiles,
+        &first.settings,
+    );
+    let idle = std::mem::replace(&mut first.migration, migration);
+    assert!(idle.drain().await);
+    let (mut link, writer) = Window::connect(&first).await.unwrap();
+    for request in [
+        Ask::Set(SettingChange::Set(
+            Preference::Zoom,
+            PreferenceValue::Number(150),
+        )),
+        Ask::Bring(MigrationAsk::Bring),
+    ] {
+        assert!(matches!(
+            link.ask(request).settled.await.unwrap(),
+            Outcome::Done(_)
+        ));
+        link.advance();
+    }
+    let frame = link.current();
+    assert_eq!(frame.profiles.value.selected, imported);
+    assert_eq!(frame.profiles.value.current, original);
+    let saved = SavedWindow {
+        slot: link.slot(),
+        scope: frame.canvas.scope,
+        camera: frame.canvas.workspace.camera,
+        front: None,
+        screen: String::new(),
+        frame: [0., 0., 900., 540.],
+        maximized: false,
+    };
+    assert!(first.save_windows(vec![saved]).await.unwrap());
+    drop(link);
+    assert!(writer.finish().await && first.close().await);
+
+    let mut reopened = Profile::fixture_with_layout(ProfileDirectory::temporary(&temp).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(reopened.id(), original);
+    assert_eq!(reopened.profiles.latest().value.selected, imported);
+    let mut windows = reopened.take_windows();
+    assert_eq!(windows.len(), 1);
+    let saved = windows.pop().unwrap();
+    let (here, writer) = Window::restore(
+        &reopened,
+        Some(saved.slot),
+        Some(saved.scope),
+        Some(saved.camera),
+    )
+    .await
+    .unwrap();
+    assert_eq!(here.current().canvas.scope.profile, original);
+    assert_eq!(here.current().settings.value.zoom(), 150);
+    let other = reopened.named(imported).await.unwrap();
+    let (there, second) = Window::connect(&other).await.unwrap();
+    assert_eq!(there.current().canvas.scope.profile, imported);
+    assert_eq!(there.current().settings.value.zoom(), 125);
+    drop(there);
+    assert!(second.finish().await && other.close().await);
+    drop(here);
+    assert!(writer.finish().await && reopened.close().await);
+}
