@@ -160,6 +160,49 @@ async fn camera_replays_keep_publishing_after_a_page_action() {
         run.rewrite().await.unwrap();
         assert_eq!(run.answer().written_for()[&2], 1600);
         assert_eq!(script.calls(), if check { 11 } else { 9 });
+        if check {
+            let answer = run.answer_card().unwrap().0;
+            let canvas = product.snapshot(scope).await.unwrap().canvas.unwrap();
+            let changed = canvas
+                .cards
+                .iter()
+                .find(|c| c.id == answer)
+                .unwrap()
+                .changed;
+            let mut next = service
+                .start(
+                    scope,
+                    Request {
+                        words: "How much is the A7 III body?".into(),
+                        selected: vec![Selection {
+                            card: answer,
+                            changed,
+                            quote: None,
+                        }],
+                        beside: false,
+                        workspace: false,
+                        workflows: vec![],
+                    },
+                )
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while next.status_now() != p::TaskState::Done {
+                    next.advance(&lead)
+                        .await
+                        .unwrap_or_else(|e| panic!("follow-up call {}: {e:?}", script.calls()));
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(next.thread(), run.thread());
+            let doc = service
+                .document(scope, next.answer_card().unwrap().0)
+                .await
+                .unwrap();
+            assert_eq!(doc.sources[0].card, answer);
+            assert!(doc.sources[2].text.contains("1499 USD"));
+        }
     }
     drop(link);
     assert!(writer.finish().await);
