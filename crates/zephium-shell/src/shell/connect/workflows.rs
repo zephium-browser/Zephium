@@ -319,33 +319,6 @@ impl Shell {
         }
     }
 
-    fn page_tool_unavailable(&mut self, cx: &mut Context<Self>) {
-        use zephium_core::preferences::Preference;
-        let message = if self.store.link.private {
-            "Open the page in a regular window to use page tools."
-        } else if self.store.link.temporary {
-            "Recording and page capture are unavailable in temporary windows."
-        } else if !self.store.state.settings.value.enabled(Preference::Work) {
-            "Turn on Work in Settings to use page tools."
-        } else if let Some(id) = self
-            .open_page_id()
-            .filter(|id| self.store.state.canvas.app(*id).is_some())
-        {
-            self.notice("Open this app as a workspace tab to use page tools.", cx);
-            self.notices.app_tab = Some((id, self.front.tools.epoch));
-            return;
-        } else if self
-            .open_page_id()
-            .and_then(|id| self.page_state(id))
-            .is_none_or(|p| p.loading)
-        {
-            "Wait for the page to finish loading, then try again."
-        } else {
-            "Page tools couldn’t connect. Reload the page and try again."
-        };
-        self.notice(message, cx)
-    }
-
     fn record_work(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.connected.workflow.busy() || self.connected.agent.live {
             return;
@@ -354,7 +327,7 @@ impl Shell {
             return self.notice("Open a page and choose Record", cx);
         }
         let Some(host) = self.workflows() else {
-            return self.page_tool_unavailable(cx);
+            return self.notice("Recording needs an ordinary page", cx);
         };
         let morning = self.connected.workflow.morning.take() == self.open_page_id();
         self.connected.workflow.action = Some(cx.spawn_in(w, async move |this, cx| {
@@ -478,7 +451,7 @@ impl Shell {
             return;
         };
         let Some(host) = self.workflows() else {
-            return self.page_tool_unavailable(cx);
+            return self.notice("Grab needs an ordinary page", cx);
         };
         let name = self.card(card).map_or_else(
             || "Piece".into(),

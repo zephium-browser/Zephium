@@ -40,27 +40,7 @@ use super::menu::Subject;
 use super::places::Panel;
 use super::{Chrome, Place, Shell};
 use crate::model::{self as m, CardId, CardKind, ResourceId, WorkspaceId};
-use crate::pages::runs;
 use zephium_host::contract::WorkspaceRow;
-
-pub(super) fn agent_state(row: &runs::RunView) -> RunState {
-    use zephium_core::product::TaskState;
-    if row.error.is_some() {
-        RunState::Failed
-    } else if row.live
-        && (row.state == TaskState::NeedsYou
-            || row.permission.is_some()
-            || row.needs_page.is_some())
-    {
-        RunState::Waiting
-    } else if row.live {
-        RunState::Working(Turning::Going)
-    } else if row.state == TaskState::Done {
-        RunState::Done
-    } else {
-        RunState::Stopped
-    }
-}
 
 pub(super) use names::{chosen, NO_TITLE};
 use peek::quick_look;
@@ -81,13 +61,11 @@ pub struct SideState {
     pub(super) was_narrow: bool,
     selection: Selection,
     laid_out: bool,
-    pub(super) resize: Option<Pixels>,
-    pub(super) pending_width: Option<Pixels>,
+    resize: Option<Pixels>,
     pub(super) floating: bool,
     drag: Option<drag::Drag>,
     targets: zephium_ui::parts::sidebar::DropAreas,
     outline: Outline,
-    expanded_run: Option<RowKey>,
     swipe: Swipe,
     swipe_frame: bool,
 
@@ -134,12 +112,10 @@ impl SideState {
             laid_out: false,
             was_narrow: false,
             resize: None,
-            pending_width: None,
             floating: false,
             drag: None,
             targets: Default::default(),
             outline: Outline::load(choices),
-            expanded_run: None,
             swipe: Swipe::default(),
             swipe_frame: false,
 
@@ -176,7 +152,6 @@ impl Shell {
     }
     pub(super) fn restore_scroll(&mut self) {
         self.side.cursor = None;
-        self.side.expanded_run = None;
         self.side.revealed.set(None);
         self.side.previewing = None;
         self.side.list.set_offset(point(
@@ -220,7 +195,7 @@ impl Shell {
                                 .borrow_mut()
                                 .get(&app.id)
                                 .map(|(_, icon)| icon.clone())
-                                .unwrap_or(AppIcon::Sign(Sign::Page))
+                                .unwrap_or_else(|| AppIcon::Letter(app.title.clone().into()))
                         },
                         |picture| self.app_icon(app.id, picture),
                     ),
@@ -267,7 +242,7 @@ impl Shell {
         let lead = if day.is_some() {
             Lead::Sign(Sign::Today)
         } else {
-            self.workspace_lead(workspace)
+            self.workspace_lead(workspace, &name)
         };
         let mut row = SidebarRow::new(workspace_key(workspace.id), name, lead);
         row.moves = day.is_none();
@@ -297,160 +272,16 @@ impl Shell {
                 row.moves = true;
                 if let CardKind::AgentSession(run) = card.kind {
                     row.kind = "agent";
-                    if let Some(view) = self.store.state.runs.entries.get(&run)
-                        && view.key.scope() == canvas.scope
-                    {
-                        row.lead = Lead::Run(agent_state(view));
-                    }
+                    let state = self
+                        .running
+                        .as_ref()
+                        .filter(|_| self.connected.agent.key.is_some_and(|k| k.run == run))
+                        .map_or(RunState::Done, |r| run_state(&r.view.now));
+                    row.lead = Lead::Run(state);
                 }
                 Some(row)
             })
             .collect()
-    }
-
-    fn tab_tree(&self, workspace: &mut SidebarRow, cx: &gpui::App) {
-        let spine = &self.search.read(cx).spine;
-        let rows = &mut workspace.inside;
-        // Reviewing an answer clears its attention flag. Keep the current
-        // run and its pages reachable until the person leaves it.
-        if let Some(active) = spine.active
-            && let Some(chapter) = spine.rows.iter().find(|r| {
-                r.is_agent() && (r.run.requests.contains(&active) || r.run.pages.contains(&active))
-            })
-        {
-            let target = chapter.target(None);
-            if !rows.iter().any(|r| r.key == card_key(target))
-                && let Some(mut head) = self.outline_rows(&[target]).pop()
-            {
-                head.moves = false;
-                rows.insert(0, head);
-                workspace
-                    .arrow
-                    .get_or_insert(!self.folded(self.store.state.canvas.workspace.id));
-            }
-        }
-        if rows.is_empty() {
-            return;
-        }
-        let first = self.place.card().map(card_key);
-        let second = self
-            .front
-            .beside
-            .as_ref()
-            .filter(|_| !self.tiled())
-            .map(|b| card_key(b.card));
-        if let (Some(a), Some(b)) = (first, second)
-            && a != b
-            && rows.iter().any(|r| r.key == a)
-            && let Some(i) = rows.iter().position(|r| r.key == b)
-        {
-            let mut mate = rows.remove(i);
-            mate.joined = true;
-            if let Some(row) = rows.iter_mut().find(|r| r.key == a) {
-                row.inside.push(mate);
-            }
-        }
-        // A search or a reviewed run needn't itself be a kept tab. Give
-        // its visible children the very same heading as the canvas shelf.
-        let pool: HashMap<_, _> = rows.iter().enumerate().map(|(i, r)| (r.key, i)).collect();
-        let mut parents = HashMap::new();
-        let mut headings = HashMap::new();
-        let mut sessions = HashMap::new();
-        for chapter in &spine.rows {
-            let run = &chapter.run;
-            let key = card_key(chapter.target(None));
-            if Some(key) == second && !pool.contains_key(&key) {
-                continue;
-            }
-            let mut shown = false;
-            for child in run.pages.iter().chain(&run.requests).copied().map(card_key) {
-                if pool.contains_key(&child) {
-                    shown = true;
-                    if child != key {
-                        parents.insert(child, key);
-                    }
-                }
-            }
-            if !shown {
-                continue;
-            }
-            if chapter.is_agent() {
-                sessions.insert(key, run);
-            }
-            if let Some(&i) = pool.get(&key) {
-                rows[i].name = chapter.name.clone();
-            } else {
-                let mut head = SidebarRow::new(key, chapter.name.clone(), Lead::Sign(chapter.sign));
-                if chapter.is_agent() {
-                    head.kind = "agent";
-                    if let Some(row) = self.outline_rows(&[chapter.target(None)]).pop() {
-                        head.lead = row.lead;
-                    }
-                }
-                headings.insert(key, head);
-            }
-        }
-        let mut groups = indexmap::IndexMap::new();
-        for row in rows.drain(..) {
-            let key = parents.get(&row.key).copied().unwrap_or(row.key);
-            let group = groups
-                .entry(key)
-                .or_insert_with(|| (headings.remove(&key), Vec::new()));
-            if key == row.key {
-                group.0 = Some(row);
-            } else {
-                group.1.push(row);
-            }
-        }
-        for (head, mut children) in groups.into_values() {
-            if let Some(mut head) = head {
-                if let Some(run) = sessions.get(&head.key) {
-                    // Follow-ups share one destination. Only materialize the
-                    // run's other pages while its disclosure is open.
-                    children.retain(|row| row.kind != "agent");
-                    let pages = || {
-                        run.pages
-                            .iter()
-                            .copied()
-                            .filter(|id| Some(card_key(*id)) != second)
-                    };
-                    let count = pages().count();
-                    if count > 0 {
-                        let open = self.side.expanded_run == Some(head.key);
-                        head.arrow = Some(open);
-                        head.end = Some(if count == 1 {
-                            "1 page".into()
-                        } else {
-                            format!("{count} pages").into()
-                        });
-                        if open {
-                            let missing: Vec<_> = pages()
-                                .filter(|id| !pool.contains_key(&card_key(*id)))
-                                .collect();
-                            for mut page in self.outline_rows(&missing) {
-                                // Visiting a page still goes through open_card,
-                                // including the host hand-off for anonymous pages.
-                                page.moves = false;
-                                if let RowKey::Item(OutlineKey::Record(id)) = page.key {
-                                    page.selected = self.place == Place::Canvas
-                                        && self.side.selection.ids.contains(&id);
-                                    page.chosen = self.front_card() == Some(id.into());
-                                }
-                                children.push(page);
-                            }
-                        } else {
-                            head.chosen |= children.iter().any(|r| r.chosen);
-                            head.selected |= children.iter().any(|r| r.selected);
-                            children.clear();
-                        }
-                    }
-                }
-                head.inside.extend(children);
-                rows.push(head);
-            } else {
-                rows.extend(children);
-            }
-        }
     }
 
     pub(super) fn card_row(&self, card: &m::Card) -> SidebarRow {
@@ -530,7 +361,6 @@ impl Shell {
                         child.chosen = self.front_card() == Some(id.into());
                     }
                 }
-                self.tab_tree(&mut row, cx);
             }
             row
         });
@@ -567,12 +397,7 @@ impl Shell {
                     Panel::Time => Some(FootPlace::Time),
                     Panel::Knows => Some(FootPlace::System),
                     // From the person's menu, and nowhere else in the sidebar.
-                    Panel::Agent
-                    | Panel::Brief
-                    | Panel::Settings
-                    | Panel::History
-                    | Panel::Bookmarks
-                    | Panel::Downloads => None,
+                    Panel::Settings | Panel::History | Panel::Bookmarks | Panel::Downloads => None,
                 }),
                 person,
                 face,
@@ -703,11 +528,9 @@ impl Shell {
                 .children(marks)
                 .into_any_element()
         });
-        let agents = self.working_agents(&model, cx);
         let sidebar = Sidebar::new(model, self.sidebar_actions(cx))
             .width(width, self.side_icons_only())
             .slide(self.swipe_offset(), self.neighbour(), self.reduce())
-            .agents(agents)
             .over_foot(download)
             .editor(editor)
             .space_editor(space_editor)
@@ -743,116 +566,6 @@ impl Shell {
         .children(pinned)
         .children(lifted)
         .into_any_element()
-    }
-
-    /// The host cache is ordered by last update, including replays of old turns.
-    /// Card IDs keep the visible threads still while their status changes.
-    pub(super) fn workspace_agents(&self) -> Vec<(CardId, Arc<runs::RunView>)> {
-        let state = &self.store.state;
-        let mut rows = Vec::new();
-        if !self.store.link.private && !state.runs.entries.is_empty() {
-            for card in state.canvas.run_cards.values() {
-                if let CardKind::AgentSession(run) = card.kind
-                    && let Some(view) = state.runs.entries.get(&run)
-                    && view.key.scope() == state.canvas.scope
-                {
-                    rows.push((card.id, view.clone()));
-                }
-            }
-            rows.sort_unstable_by_key(|(id, _)| std::cmp::Reverse(*id));
-        }
-        rows
-    }
-
-    fn working_agents(&self, model: &SidebarModel, cx: &Context<Self>) -> Option<AnyElement> {
-        use gpui::StatefulInteractiveElement as _;
-        use zephium_ui::parts::{ListRow, RunMark, TabRow, Typed as _};
-        use zephium_ui::tokens::{space, text, ActiveLook as _};
-        let mut agents = self.workspace_agents();
-        if agents.is_empty() {
-            return None;
-        }
-        agents.sort_by_key(|(_, r)| match agent_state(r) {
-            RunState::Waiting => 0,
-            RunState::Working(_) => 1,
-            _ => 2,
-        });
-        let mut threads = std::collections::HashSet::new();
-        let visible: std::collections::HashSet<_> = model.keys().into_iter().collect();
-        for (id, row) in &agents {
-            if visible.contains(&card_key(*id)) {
-                threads.insert(row.thread);
-            }
-        }
-        agents.retain(|(_, row)| threads.insert(row.thread) && (row.live || row.error.is_some()));
-        if agents.is_empty() {
-            return None;
-        }
-        let compact = self.side_icons_only();
-        let title = (!compact).then(|| {
-            div()
-                .px(space::s12())
-                .py(space::s4())
-                .step(text::caption())
-                .text_color(cx.look().ink.secondary)
-                .child(format!("Agents · {}", agents.len()))
-        });
-        let active = self
-            .search
-            .read(cx)
-            .spine
-            .active
-            .filter(|_| self.place == Place::Canvas && self.places.open.is_none());
-        let rows = agents.into_iter().map(|(card, row)| {
-            let state = agent_state(&row);
-            let name = row
-                .words
-                .split_whitespace()
-                .take(8)
-                .collect::<Vec<_>>()
-                .join(" ");
-            let status = super::connect::agent::doing(&row);
-            let id = SharedString::from(format!("agent-{card}"));
-            let press = self.on_shell(cx, move |s, w, cx| s.visit_run(card, w, cx));
-            if compact {
-                TabRow::new(id, format!("{name} · {status}"))
-                    .lead(Lead::Run(state))
-                    .chosen(active == Some(card))
-                    .icons_only(true)
-                    .on_press(press)
-                    .into_any_element()
-            } else {
-                ListRow::new(id, name)
-                    .stacked()
-                    .lead(RunMark::new(state))
-                    .chosen(active == Some(card))
-                    .detail(status)
-                    .on_press(press)
-                    .into_any_element()
-            }
-        });
-        let high = if compact {
-            size::sidebar_row()
-        } else {
-            ListRow::stacked_height()
-        };
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .children(title)
-                .child(
-                    div()
-                        .id("live-agents")
-                        .flex()
-                        .flex_col()
-                        .max_h(high * 3.)
-                        .overflow_y_scroll()
-                        .children(rows),
-                )
-                .into_any_element(),
-        )
     }
 
     fn sidebar_actions(&self, cx: &mut Context<Self>) -> SidebarActions {
@@ -978,18 +691,13 @@ impl Shell {
                         cx.notify();
                     });
                     self.side.focus.focus(window, cx);
-                } else if self.store.state.canvas.row(id).is_some_and(|c| {
-                    matches!(c.kind, CardKind::AgentSession(_) | CardKind::Search(_))
-                }) {
-                    self.visit_run(id, window, cx);
+                } else if self.run_cards().contains_key(&id) {
+                    self.go_back(window, cx);
+                    self.face_answer(cx);
                 } else if clicks >= 2 || self.place != Place::Canvas {
                     self.open_card(id, window, cx);
                 } else {
-                    if self.search.read(cx).spine.hidden.contains(&id) {
-                        self.visit_run(id, window, cx);
-                    } else {
-                        self.go_to(id, cx);
-                    }
+                    self.go_to(id, cx);
                     self.side.focus.focus(window, cx);
                 }
             }
@@ -1051,7 +759,7 @@ impl Shell {
                             bounds.center().x,
                             bounds.top()
                                 + self.side.list.offset().y
-                                + size::sidebar_row() * (at + 1) as f32,
+                                + size::row() * (at + 1) as f32,
                         ),
                         window,
                         cx,
@@ -1063,18 +771,13 @@ impl Shell {
                     && model.row(key).is_some_and(|r| r.arrow == Some(true))
                 {
                     self.fold_row(key, cx);
-                } else if let Some(key @ RowKey::Item(_)) = self.side.cursor {
-                    self.side.cursor = model
-                        .rows
-                        .iter()
-                        .flat_map(|row| &row.inside)
-                        .find(|row| row.inside.iter().any(|child| child.key == key))
-                        .map(|row| row.key)
-                        .or_else(|| self.workspace().map(workspace_key));
+                }
+                if matches!(self.side.cursor, Some(RowKey::Item(_))) {
+                    self.side.cursor = self.workspace().map(workspace_key);
                 }
             }
             "right" => {
-                if let Some(key) = self.side.cursor {
+                if let Some(key @ RowKey::Workspace(_)) = self.side.cursor {
                     if model.row(key).is_some_and(|r| r.arrow == Some(false)) {
                         self.fold_row(key, cx);
                     } else if let Some(first) = model.row(key).and_then(|r| r.inside.first()) {
@@ -1137,9 +840,7 @@ impl Shell {
         match key {
             RowKey::Workspace(w) => self.remove_workspace(w.into(), window, cx),
             RowKey::Item(OutlineKey::Slot(_)) => {}
-            RowKey::Item(OutlineKey::Record(id))
-                if self.card(id.into()).is_none()
-                    || !self.store.state.canvas.outline.contains(&id.into()) => {}
+            RowKey::Item(OutlineKey::Record(id)) if self.card(id.into()).is_none() => {}
             RowKey::Item(OutlineKey::Record(id)) => {
                 let id = CardId::from(id);
                 self.side.dropped = true;
@@ -1203,6 +904,18 @@ fn unchoose(row: &mut SidebarRow) {
     row.chosen = false;
     row.selected = false;
     row.inside.iter_mut().for_each(unchoose);
+}
+
+pub(super) fn run_state(now: &super::answer::Now) -> RunState {
+    use super::answer::Now;
+    match now {
+        Now::Starting => RunState::Starting,
+        Now::Working(_) | Now::Stopping => RunState::Working(Turning::Going),
+        Now::Stopped(_) => RunState::Stopped,
+        Now::Failed { .. } => RunState::Failed,
+        Now::NotSetUp | Now::NeedsPage(_) => RunState::Waiting,
+        Now::Done(_) => RunState::Done,
+    }
 }
 
 /// "17 Dec" from a day written `YYYY-MM-DD`.

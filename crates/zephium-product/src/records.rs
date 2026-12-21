@@ -786,21 +786,6 @@ impl ProductService {
         .await
     }
 
-    pub(crate) async fn scoped_skills(&self, scope: Scope) -> Result<Vec<Skill>, Error> {
-        self.on_worker(move |w| {
-            if scope.profile != w.records.profile {
-                return Err(Error::Invalid);
-            }
-            Ok(w.records
-                .skills
-                .iter()
-                .filter(|s| s.applies.includes(scope))
-                .cloned()
-                .collect())
-        })
-        .await
-    }
-
     pub async fn library(&self, scope: Scope, query: String) -> Result<Library, Error> {
         self.on_worker(move |w| w.library(scope, &query)).await
     }

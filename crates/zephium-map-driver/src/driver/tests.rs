@@ -27,8 +27,6 @@ enum Plan {
 
 #[derive(Default)]
 struct Seen {
-    browsed: Vec<Url>,
-    anonymous: Vec<Url>,
     active: BTreeMap<String, usize>,
     max_active: usize,
     max_host: usize,
@@ -105,7 +103,6 @@ impl Drop for Active {
 impl ResultsSource for Fake {
     fn load(&self, url: Url) -> Reading<Result<ResultsPage, Failure>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        self.seen().browsed.push(url.clone());
         let plan = self.results.clone();
         let wait = self.results_wait.clone();
         Box::pin(async move {
@@ -130,19 +127,6 @@ impl ResultsSource for Fake {
 struct Reader(Arc<Fake>);
 
 impl Fetcher for Reader {
-    fn fetch_results(&self, request: FetchRequest) -> Reading<Result<FetchResult, Failure>> {
-        self.0.seen().anonymous.push(request.url.clone());
-        let host = request.url.host_str().unwrap_or_default();
-        if !self
-            .0
-            .pages
-            .contains_key(&format!("{host}{}", request.url.path()))
-        {
-            return Box::pin(async { Err(Failure::Unavailable) });
-        }
-        self.fetch(request)
-    }
-
     fn fetch(&self, request: FetchRequest) -> Reading<Result<FetchResult, Failure>> {
         let fake = Arc::clone(&self.0);
         fake.calls.fetch_add(1, Ordering::SeqCst);
@@ -400,58 +384,6 @@ async fn a_place_streams_first_layer_then_places_then_one_end() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn only_the_missing_side_uses_the_permitted_public_results_page() {
-    for (rules, allowed) in [
-        ("User-agent: *\nDisallow: /*?\nAllow: /?*", true),
-        ("User-agent: *\nDisallow: /?q=other", false),
-    ] {
-        let fake = Arc::new(
-            acme(Fake::new(html(RESULT)))
-                .site("other.com", &[("/", html(NAV))])
-                .site(
-                    "duckduckgo.com",
-                    &[
-                        ("/robots.txt", Plan::Page("text/plain", rules.into())),
-                        ("/", html("<main><article><h2><a href='/l/?uddg=https%3A%2F%2Fother.com%2F'>Other works</a></h2></article></main>")),
-                    ],
-                ),
-        );
-        let mut query = request("Acme vs other");
-        query.engine = SearchEngine::default();
-        let (_driver, mut rx) = start(&fake, query);
-        let changes = rest(&mut rx).await;
-        checked(&changes, 0);
-        let seen = fake.seen();
-        assert_eq!(seen.browsed.len(), 1);
-        assert!(SearchEngine::Google.shows_results_for(&seen.browsed[0], "Acme vs other"));
-        assert!(!seen
-            .fetches
-            .iter()
-            .any(|page| page.starts_with("www.google.com/")));
-        assert!(matches!(
-            last_for(&changes, 0),
-            Some(Change::Place { complete: true, .. })
-        ));
-        if allowed {
-            assert_eq!(seen.anonymous.len(), 1);
-            assert!(SearchEngine::DuckDuckGo.shows_results_for(&seen.anonymous[0], "other"));
-            assert!(changes
-                .iter()
-                .any(|change| matches!(change, Change::Compare { .. })));
-        } else {
-            assert!(seen.anonymous.is_empty());
-            assert!(matches!(
-                last_for(&changes, 1),
-                Some(Change::PlaceFailed {
-                    failure: WireFailure::Blocked,
-                    ..
-                })
-            ));
-        }
-    }
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_comparison_side_without_a_site_ends_failed() {
     let fake = Arc::new(acme(Fake::new(html(RESULT))));
     let (driver, mut rx) = start(&fake, request("acme vs other"));
@@ -547,7 +479,6 @@ async fn the_driver_refuses_reads_over_the_ceilings() {
                 max_bytes: 1,
                 timeout: Duration::from_secs(1),
             },
-            false,
         );
     }
     assert_eq!(run.hosts.len(), MAX_CONCURRENT);

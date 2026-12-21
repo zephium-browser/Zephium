@@ -6,7 +6,7 @@ use super::*;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, point, px, AnyElement, Div, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Render, Role, StatefulInteractiveElement, Styled, Window,
+    Render, Styled, Window,
 };
 use url::Url;
 use zephium_canvas::model::{search as map, Camera};
@@ -18,7 +18,7 @@ use zephium_ui::parts::found::{
     Series, Shelf, Source, Still, View, ViewKind,
 };
 use zephium_ui::parts::Handler;
-use zephium_ui::tokens::{motion, radius, size, space, text, ActiveLook, Look};
+use zephium_ui::tokens::{motion, ActiveLook, Look};
 
 /// How much of what is not pointed at is left.
 const BACK: f32 = 0.42;
@@ -30,7 +30,7 @@ pub(super) struct Sight {
     camera: Camera,
     view: Rect,
     pub(super) seen: Rect,
-    pub(super) scale: Scale,
+    scale: Scale,
     pub look: Look,
 }
 
@@ -46,7 +46,7 @@ impl Sight {
 }
 
 /// An element in a place of its own on the map.
-pub(super) fn placed(el: Div, r: Rect) -> Div {
+fn placed(el: Div, r: Rect) -> Div {
     el.absolute()
         .left(px(r.origin.x))
         .top(px(r.origin.y))
@@ -64,58 +64,6 @@ pub(super) fn clock(seconds: u32) -> String {
 }
 
 impl SearchLayer {
-    pub(super) fn search_actions_height(&self) -> f32 {
-        if self.wall().is_some() {
-            return 0.;
-        }
-        f32::from(size::control_m() + space::s8())
-    }
-
-    fn search_actions(&self, scale: Scale, cx: &Context<Self>) -> Div {
-        let look = cx.look();
-        let button = |id: &'static str, words: &'static str, action: panels::Act| {
-            let press = panels::act(action, cx);
-            let hover = look.fill.slip;
-            div()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(words)
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .h(scale.of(size::control_m()))
-                .px(scale.of(space::s8()))
-                .rounded(scale.of(radius::row()))
-                .bg(look.fill.quiet)
-                .hover(move |el| el.bg(hover))
-                .child(zephium_ui::parts::found::say(
-                    words,
-                    text::label(),
-                    1,
-                    look.ink.primary,
-                    scale,
-                ))
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, w, cx| {
-                    cx.stop_propagation();
-                    press(w, cx)
-                })
-        };
-        div()
-            .flex()
-            .flex_none()
-            .gap(scale.of(space::s6()))
-            .pb(scale.of(space::s8()))
-            .child(button(
-                "open-results",
-                "Open search page",
-                Self::open_engine,
-            ))
-            .when(self.can_deepen(), |el| {
-                el.child(button("deeper-search", "Look deeper", Self::deepen))
-            })
-    }
-
     /// The mark of the site at `url`, once it is there, as it can be seen on
     /// this ground.
     pub(super) fn site_icon(
@@ -227,20 +175,9 @@ impl SearchLayer {
             icon: e
                 .url
                 .as_ref()
+                .filter(|_| e.source.is_some())
                 .and_then(|u| self.site_icon(u, e.icon.as_ref(), dark)),
-            name: e
-                .source
-                .as_deref()
-                .filter(|name| !name.is_empty())
-                .or_else(|| {
-                    e.url
-                        .as_ref()?
-                        .host_str()
-                        .map(|host| host.trim_start_matches("www."))
-                })
-                .unwrap_or_default()
-                .to_owned()
-                .into(),
+            name: e.source.clone().unwrap_or_default().into(),
             end,
         }
     }
@@ -256,15 +193,6 @@ impl SearchLayer {
         if self.reads.ready(&icon.url).is_some() {
             self.reads.show(&icon.url);
         }
-    }
-
-    // A card can navigate away after it was kept. Only show the original page.
-    fn kept_preview(&self, entry: &Entry) -> Option<Arc<RenderImage>> {
-        let (id, _) = *self.pulled.get(&key(&entry.id))?;
-        let board = self.spine.board.upgrade()?;
-        let board = board.borrow();
-        (board.faces.get(&id)?.url.as_deref()? == entry.url.as_ref()?.as_str())
-            .then(|| board.media.preview(id))?
     }
 
     /// One thing found, in the shape its topic asks for.
@@ -290,14 +218,6 @@ impl SearchLayer {
         };
         let picture = if reads::shows_picture(topic) {
             match self.still(key(&e.id), e.waiting, wide, &sight.look, cx) {
-                Still::None if topic == Topic::Views => {
-                    self.kept_preview(e)
-                        .map_or(Still::None, |image| Still::Ready {
-                            image,
-                            ground: None,
-                            seen: 1.,
-                        })
-                }
                 Still::None if topic == Topic::Videos => Still::Coming,
                 still => still,
             }
@@ -457,13 +377,10 @@ impl SearchLayer {
             | Topic::Companies
             | Topic::Related
             | Topic::Other => View {
-                kind: if topic == Topic::Views
-                    && first
-                    && (picture.is_none() || self.entry_seen(e) != Seen::None)
-                {
-                    ViewKind::Lead
-                } else if topic == Topic::Videos {
+                kind: if topic == Topic::Videos {
                     ViewKind::Video
+                } else if first && topic == Topic::Views {
+                    ViewKind::Lead
                 } else {
                     ViewKind::Row
                 },
@@ -498,9 +415,6 @@ impl SearchLayer {
             };
             return Some((
                 Past {
-                    sign: zephium_ui::sign::Sign::Search,
-                    pages: vec![],
-                    gap: Default::default(),
                     name: name.clone().into(),
                     detail: detail.into(),
                     picture: Still::None,
@@ -523,9 +437,6 @@ impl SearchLayer {
         };
         Some((
             Past {
-                sign: zephium_ui::sign::Sign::Search,
-                pages: vec![],
-                gap: Default::default(),
                 name: past.name.clone(),
                 detail: detail.into(),
                 picture: past.face.and_then(|f| self.reads.face(f)).cloned().map_or(
@@ -556,7 +467,7 @@ impl SearchLayer {
             let Some(head) = self.head(arm).map(|r| self.world(r)) else {
                 continue;
             };
-            if self.laid.arms[arm].slots.is_empty() || self.laid.arms[arm].open {
+            if self.laid.arms[arm].slots.is_empty() {
                 continue;
             }
             if sight.seen.overlaps(head) {
@@ -566,8 +477,6 @@ impl SearchLayer {
                     && self.now.as_ref().is_some_and(|n| n.story.about.model)
                 {
                     "Reviews"
-                } else if topic == Topic::Views {
-                    "Sources"
                 } else {
                     topic.name()
                 };
@@ -584,14 +493,7 @@ impl SearchLayer {
             out.push(
                 placed(div(), sight.at(rect))
                     .opacity(t)
-                    .flex()
-                    .flex_col()
-                    .when(self.search_actions_height() > 0., |el| {
-                        el.child(self.search_actions(scale, cx))
-                    })
-                    .when(rect.size.y > self.search_actions_height(), |el| {
-                        el.child(self.needs(scale, cx))
-                    })
+                    .child(self.needs(scale, cx))
                     .into_any_element(),
             );
         }
@@ -616,7 +518,7 @@ impl SearchLayer {
                     let Some(now) = &self.now else { continue };
                     let label = zephium_ui::parts::found::say(
                         now.search.query.clone(),
-                        self.laid.query_step.unwrap_or_else(text::title),
+                        zephium_ui::tokens::text::title(),
                         3,
                         look.ink.primary,
                         scale,
@@ -647,10 +549,7 @@ impl SearchLayer {
                     else {
                         continue;
                     };
-                    let name = match &card.value {
-                        Some(value) => format!("{} · {value}", card.name),
-                        None => card.name.to_string(),
-                    };
+                    let name = card.name.to_string();
                     (card.into_any_element(), name)
                 }
                 Spot::Part(i) => {
@@ -680,7 +579,7 @@ impl SearchLayer {
                 Spot::More(arm) => {
                     let laid = &self.laid.arms[arm];
                     let words = if laid.open {
-                        format!("{} · Fewer", laid.topic.name())
+                        "Fewer".to_owned()
                     } else if laid.slots.is_empty()
                         && matches!(laid.topic, Topic::Pictures | Topic::Videos)
                     {
@@ -773,18 +672,12 @@ impl SearchLayer {
 
 impl Render for SearchLayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.focus.is_focused(window) {
-            self.spine.cursor = None;
-            if self.cursor.take().is_some() {
-                self.look = None;
-            }
+        if !self.focus.is_focused(window) && self.cursor.take().is_some() {
+            self.look = None;
         }
         let root = div()
             .id(("map", cx.entity_id().as_u64()))
-            // The map spans the viewport, including the live page. Only
-            // actual targets may take focus on a press. Keep a keyboard
-            // destination for F6 without a viewport-sized focus hitbox.
-            .child(div().absolute().size_0().track_focus(&self.focus))
+            .track_focus(&self.focus)
             .on_scroll(cx.listener(|this, _, _, _| this.pin()))
             .on_key_down(cx.listener(|this, e, window, cx| {
                 if this.focus.is_focused(window) {
@@ -805,7 +698,7 @@ impl Render for SearchLayer {
                 }
             }));
         let (camera, view) = *self.frame.read(cx);
-        if view.size.x < 1. {
+        if self.now.is_none() || view.size.x < 1. {
             return root;
         }
         let look = cx.look();
@@ -816,10 +709,6 @@ impl Render for SearchLayer {
             scale: Scale(camera.zoom()),
             look,
         };
-        let root = root.children(self.timeline(&sight, cx));
-        if self.now.is_none() {
-            return root;
-        }
         let canvas = self.canvas.read(cx);
         if let Some(id) = self.card()
             && self.unseen()
