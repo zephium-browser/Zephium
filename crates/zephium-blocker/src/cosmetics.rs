@@ -131,7 +131,7 @@ struct StyleInput {
 static LIVE_POLICY: Mutex<Weak<CosmeticPolicy>> = Mutex::new(Weak::new());
 
 #[cfg(not(test))]
-fn set_live_policy(policy: &Arc<CosmeticPolicy>) {
+pub(crate) fn set_live_policy(policy: &Arc<CosmeticPolicy>) {
     *LIVE_POLICY.lock().unwrap_or_else(|p| p.into_inner()) = Arc::downgrade(policy);
 }
 
@@ -151,7 +151,7 @@ thread_local! {
 }
 
 #[cfg(test)]
-fn set_live_policy(policy: &Arc<CosmeticPolicy>) {
+pub(crate) fn set_live_policy(policy: &Arc<CosmeticPolicy>) {
     LIVE_POLICY.with(|live| *live.borrow_mut() = Arc::downgrade(policy));
 }
 
@@ -167,7 +167,10 @@ pub(crate) fn live_policy() -> Option<Arc<CosmeticPolicy>> {
     LIVE_POLICY.with(|live| live.borrow().upgrade())
 }
 
-fn reuse_live_policy(bytes: &[u8]) -> Option<Arc<CosmeticPolicy>> {
+pub(crate) fn reuse_live_policy(bytes: &[u8]) -> Option<Arc<CosmeticPolicy>> {
+    if bytes.is_empty() || bytes.len() > MAX_POLICY_BYTES {
+        return None;
+    }
     let policy = live_policy()?;
     // The digest of exactly these bytes, computed here: never a
     // caller-supplied digest or a profile identity.
@@ -311,8 +314,6 @@ impl CosmeticPolicy {
             .ok_or(CosmeticError::EncodingReleased)
     }
 
-    /// Drops the canonical encoding, which only a cache write reads. The
-    /// policy is still found again by those exact bytes.
     fn styles(&self) -> Result<&Styles, CosmeticError> {
         self.styles
             .get_or_init(|| {
@@ -332,6 +333,7 @@ impl CosmeticPolicy {
         self.styles().map(|_| ())
     }
 
+    /// Only a cache write needs the canonical encoding.
     pub(crate) fn release_encoding(&self) {
         *self.encoded.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
@@ -348,12 +350,16 @@ impl CosmeticPolicy {
         if let Some(policy) = reuse_live_policy(&bytes) {
             return Ok(policy);
         }
-        let data: Data =
-            serde_json::from_slice(&bytes).map_err(|_| CosmeticError::InvalidPolicy)?;
-        if !crate::cache::canonical_json(&bytes, &data) {
+        let data = Self::parse(&bytes)?;
+        Self::from_data(data, Some(bytes))
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Data, CosmeticError> {
+        let data: Data = serde_json::from_slice(bytes).map_err(|_| CosmeticError::InvalidPolicy)?;
+        if !crate::cache::canonical_json(bytes, &data) {
             return Err(CosmeticError::InvalidPolicy);
         }
-        Self::from_data(data, Some(bytes))
+        Ok(data)
     }
 
     /// Returns static filtering admission counts.
@@ -376,10 +382,7 @@ impl CosmeticPolicy {
             .map_or((0, 0), |program| (program.hosts, program.calls))
     }
 
-    /// `data` validated and ready for scriptlets at once. `verified` is the
-    /// exact encoding a cache load already checked; such a policy defers
-    /// building its [`Styles`], a compiled one builds them here.
-    fn from_data(data: Data, verified: Option<Cow<'_, [u8]>>) -> Result<Arc<Self>, CosmeticError> {
+    fn check_structure(data: &Data) -> Result<(), CosmeticError> {
         if data.version != DATA_VERSION
             || data.scriptlets.len() > data.report.scriptlet_rules
             || data.report.unknown_scriptlet_rules > data.report.scriptlet_rules
@@ -402,6 +405,10 @@ impl CosmeticPolicy {
         if crate::scriptlets::keep_edited_markers(&mut guarded) != 0 || guarded != data.scriptlets {
             return Err(CosmeticError::InvalidPolicy);
         }
+        Ok(())
+    }
+
+    fn validate_styles(data: &Data) -> Result<Vec<usize>, CosmeticError> {
         let mut generic = Vec::new();
         let mut predicates = 0usize;
         for (index, rule) in data.rules.iter().enumerate() {
@@ -445,8 +452,13 @@ impl CosmeticPolicy {
                 return Err(CosmeticError::InvalidPolicy);
             }
         }
-        // Rebuilt from the rules on every decode: the program is executable, so
-        // a persisted copy is never trusted.
+        Ok(generic)
+    }
+
+    fn from_data(data: Data, verified: Option<Cow<'_, [u8]>>) -> Result<Arc<Self>, CosmeticError> {
+        Self::check_structure(&data)?;
+        let generic = Self::validate_styles(&data)?;
+        // Rebuild executable code from checked rules on every decode.
         let scriptlets = crate::scriptlets::build(&data.scriptlets)?;
         let compiled = verified.is_none();
         let encoded = match verified {
@@ -456,10 +468,31 @@ impl CosmeticPolicy {
         if encoded.len() > MAX_POLICY_BYTES {
             return Err(CosmeticError::ResourceLimit);
         }
-        let policy = Arc::new(Self {
+        let policy = Self::finish(
+            data,
+            generic,
+            scriptlets,
+            Sha256::digest(&encoded),
+            Some(encoded),
+        );
+        if compiled {
+            policy.styles()?;
+        }
+        set_live_policy(&policy);
+        Ok(policy)
+    }
+
+    fn finish(
+        data: Data,
+        generic: Vec<usize>,
+        scriptlets: Option<crate::scriptlets::Program>,
+        fingerprint: [u8; 32],
+        encoded: Option<Vec<u8>>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
             report: data.report,
-            fingerprint: Sha256::digest(&encoded),
-            encoded: Mutex::new(Some(encoded)),
+            fingerprint,
+            encoded: Mutex::new(encoded),
             styles: OnceLock::new(),
             style_input: Mutex::new(Some(StyleInput {
                 rules: data.rules,
@@ -467,12 +500,7 @@ impl CosmeticPolicy {
                 generic,
             })),
             scriptlets,
-        });
-        if compiled {
-            policy.styles()?;
-        }
-        set_live_policy(&policy);
-        Ok(policy)
+        })
     }
 }
 
@@ -724,6 +752,27 @@ pub(crate) struct PreparedCosmetics {
 }
 
 impl PreparedCosmetics {
+    /// Finish the temporary scriptlet engine before allocating either network
+    /// matcher. Borrow the record for its fingerprint without retaining an
+    /// encoding that only a cache writer would need.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn runtime_decoder(
+        bytes: &[u8],
+    ) -> Result<impl FnOnce() -> Option<Self> + '_, CosmeticError> {
+        if bytes.len() > MAX_POLICY_BYTES {
+            return Err(CosmeticError::ResourceLimit);
+        }
+        let mut data = CosmeticPolicy::parse(bytes)?;
+        CosmeticPolicy::check_structure(&data)?;
+        let program = crate::scriptlets::build(&std::mem::take(&mut data.scriptlets))?;
+        Ok(move || {
+            let generic = CosmeticPolicy::validate_styles(&data).ok()?;
+            let policy =
+                CosmeticPolicy::finish(data, generic, program, Sha256::digest(bytes), None);
+            Self::new(policy, crate::CompileTarget::Runtime).ok()
+        })
+    }
+
     pub(crate) fn new(
         policy: Arc<CosmeticPolicy>,
         target: crate::CompileTarget,

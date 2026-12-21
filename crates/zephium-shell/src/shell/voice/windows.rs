@@ -15,6 +15,8 @@ pub(in crate::shell) struct Keys {
     pub(in crate::shell) injected: Option<Rc<std::cell::Cell<[u32; 3]>>>,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) finishes: usize,
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) background_script: bool,
 }
 
 impl Keys {
@@ -52,6 +54,11 @@ impl Keys {
     }
 
     pub(super) fn active_since(&self, at: Instant) -> bool {
+        // Only the quit check's scripted listener starts without foreground.
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if self.background_script {
+            return true;
+        }
         cfg!(test) || self.window.as_ref().is_some_and(|w| w.active_since(at))
     }
 

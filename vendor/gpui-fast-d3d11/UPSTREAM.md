@@ -1,4 +1,30 @@
 # Vendored gpui-fast-d3d11 provenance
 
 crates.io `gpui-fast-d3d11` 0.1.23, patched together with `vendor/gpui-fast`.
-See `../gpui-fast/UPSTREAM.md` for the purpose and the full patch.
+See `../gpui-fast/UPSTREAM.md` for the page composition and canvas patches.
+
+## Text rendering
+
+The renderer keeps its font settings with its global buffers. Direct draws,
+scroll tiles and rounded clips use those settings even when a second renderer
+on the same device uses a different gamma, contrast or subpixel order.
+
+## Windows graphics memory
+
+- `directx_atlas.rs` keeps the original packing and backs packed rows in
+  powers of two starting at 256. Growth copies the existing rows on the GPU.
+- `directx_renderer.rs`, `fast/occlusion.rs`, `fast/partial.rs` and
+  `fast/popup_surface.rs` create depth views on the first opaque rectangle.
+  Keep the depth predicate in sync with `is_opaque_rectangle` in the shader.
+- `fast/composition.rs` merges the two root layers while all portals are
+  hidden, drops stale partial redraw canvases and lends a detached chain
+  to the next split frame for up to 750 ms. A returning portal stays hidden
+  until the overlay is presented, including after device recovery. A failed
+  allocation on a healthy device requests one more presentation. Recheck
+  rapid page changes with a menu open, resize and device recovery when updating.
+- `fast/layers/tile_cache.rs` releases the texture pool with the last aged-out
+  layer. When the whole window stops using tiles, the cache shares the
+  detached chain's one-shot expiry, even if no more frames arrive.
+- `directx_devices.rs` handles an absent optional debug layer separately
+  from unexpected DXGI errors. The layer pixel tests import their shared
+  fixtures from the sibling `gpui-fast` fork.

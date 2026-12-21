@@ -1,0 +1,185 @@
+//! Leave work in flight. The harness reads the last edit after the process ends.
+use super::*;
+use tokio::sync::oneshot::error::TryRecvError;
+use zephium_core::downloads::DownloadState;
+use zephium_host::contract::Outcome;
+
+fn canvas_only(s: &Shell) -> bool {
+    s.place == Place::Canvas
+        && s.cards().is_empty()
+        && !s.field.open
+        && s.places.open.is_none()
+        && s.asking.is_empty()
+        && s.store.state.runs.active.is_empty()
+        && s.downloads.is_empty()
+        && s.island.voice.is_none()
+}
+
+fn receiving(s: &Shell) -> bool {
+    s.store.link.latest().downloads.value.rows.iter().any(|d| {
+        d.filename == "journal.txt"
+            && d.state == DownloadState::Receiving
+            && d.received.parse::<u64>().is_ok_and(|bytes| {
+                bytes > 0
+                    && d.total
+                        .as_deref()
+                        .is_none_or(|n| n.parse::<u64>().is_ok_and(|total| bytes < total))
+            })
+    })
+}
+
+fn loaded(s: &Shell, id: CardId, url: &str, title: &str) -> bool {
+    s.pages.borrow().exists(id)
+        && s.page_state(id)
+            .is_some_and(|p| p.url == url && p.title == title && !p.gone && !p.failed && !p.loading)
+}
+
+fn queue_note(s: &Shell) -> bool {
+    let mut note = s.store.link.ask(m::Ask::Note {
+        note: None,
+        text: "Last coastal walk".into(),
+    });
+    // Admission can refuse immediately. Never wait for the writer.
+    matches!(
+        note.settled.try_recv(),
+        Err(TryRecvError::Empty) | Ok(Outcome::Done(_))
+    )
+}
+
+impl<H: Capture> Check<'_, H> {
+    async fn local_page(&mut self, url: &str, title: &str) -> Result<CardId> {
+        let id = self.enter(url).await?;
+        ensure!(
+            self.wait("local page loaded", |s| loaded(s, id, url, title))
+                .await?
+        );
+        Ok(id)
+    }
+
+    async fn save_journal(&mut self, page: CardId) -> Result<()> {
+        let question = |s: &Shell| {
+            s.asking.iter().find(|q| q.card == page
+                && matches!(&q.question, Question::Download { name, .. } if name == "journal.txt"))
+                .map(|q| q.id)
+        };
+        let prompt = |s: &Shell| {
+            let entries = &s.store.link.current().prompts.entries;
+            crate::pages::check::prompt_name(entries.iter().find(|p| p.card == page))
+        };
+        let ready = self
+            .wait("download permission", |s| question(s).is_some())
+            .await?;
+        self.update(|s, _, cx| {
+            let Some(id) = question(s).filter(|_| ready) else {
+                println!("FAIL journal prompt - {}", prompt(s));
+                anyhow::bail!("missing journal question");
+            };
+            s.answer_at(page, id, Answer::Save, cx);
+            Ok::<_, anyhow::Error>(())
+        })??;
+        if !self.wait("journal receiving", receiving).await? {
+            let pending = self.shell.read_with(self.cx, |s, _| prompt(s))?;
+            println!("FAIL journal after download permission - pending prompt {pending}");
+            anyhow::bail!("journal did not start");
+        }
+        Ok(())
+    }
+
+    pub(super) async fn quit_with(&mut self, port: u16) -> Result<()> {
+        let kind = std::env::var("ZEPHIUM_QUIT_WITH").unwrap_or_else(|_| "nothing".into());
+        let kind = kind.as_str();
+        if kind == "reopen" {
+            // Read the restored workspace before changing it. Never queue another note.
+            record("window ready", true);
+            let read = self.update(|s, _, _| {
+                s.cards()
+                    .iter()
+                    .find(|c| matches!(c.kind, CardKind::Note(_)))
+                    .map(|c| s.store.link.content(c.id))
+            })?;
+            let restored = if let Some(read) = read {
+                matches!(
+                    tokio::time::timeout(Duration::from_secs(5), read).await,
+                    Ok(Ok(zephium_host::contract::Content::Note(text))) if text.as_ref() == "Last coastal walk"
+                )
+            } else {
+                false
+            };
+            ensure!(record("note restored", restored));
+            self.local_page(&format!("{}window", self.url), "Walking map")
+                .await?;
+            return Ok(());
+        }
+        ensure!(matches!(
+            kind,
+            "nothing" | "page" | "download" | "agent" | "recording" | "all"
+        ));
+        let wants = |what| kind == what || kind == "all";
+        self.fresh().await?;
+        let agent = if wants("agent") {
+            ensure!(self.wait("run host ready", |s| s.runs().is_some()).await?);
+            Some(self.pending_agent(port, false).await?)
+        } else {
+            None
+        };
+        let first = format!("{}workflow", self.url);
+        let second = format!("{}link", self.url);
+        let pages = if wants("page") || wants("download") {
+            let journal = self.local_page(&first, "Field notes").await?;
+            if wants("download") {
+                self.save_journal(journal).await?;
+            }
+            if wants("page") {
+                Some((journal, self.local_page(&second, "Coastal journal").await?))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let voice = if wants("recording") {
+            Some(self.listen_until_quit().await?)
+        } else {
+            None
+        };
+
+        // Check everything again together, without yielding between the proofs
+        // and the last write. In particular, starting a page can change focus.
+        self.update(|s, _, _| -> Result<()> {
+            if kind == "nothing" {
+                ensure!(record("open nothing", canvas_only(s)));
+            }
+            if let Some((a, b)) = pages {
+                ensure!(record(
+                    "open page",
+                    a != b
+                        && loaded(s, a, &first, "Field notes")
+                        && loaded(s, b, &second, "Coastal journal")
+                        && s.place == Place::Open(b)
+                        && s.pages.borrow().presented(b)
+                ));
+            }
+            if wants("download") {
+                ensure!(record("open download", receiving(s)));
+            }
+            if let Some(script) = agent {
+                let a = &s.connected.agent;
+                let latest = s.store.link.latest();
+                ensure!(record(
+                    "open agent",
+                    script.calls() == 6
+                        && a.live
+                        && a.key.is_some_and(|key| latest.runs.active.contains(&key))
+                ));
+            }
+            if let Some(script) = voice {
+                ensure!(record("open recording", script.listening(s)));
+            }
+            if kind == "all" {
+                record("open all", true);
+            }
+            ensure!(record("note queued", queue_note(s)));
+            Ok(())
+        })?
+    }
+}

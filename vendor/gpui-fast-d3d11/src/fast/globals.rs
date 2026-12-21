@@ -101,16 +101,6 @@ mod tests {
             })
     }
 
-    fn params(width: f32, height: f32) -> GlobalParams {
-        let viewport = windows::Win32::Graphics::Direct3D11::D3D11_VIEWPORT {
-            Width: width,
-            Height: height,
-            MaxDepth: 1.,
-            ..Default::default()
-        };
-        crate::fast::frame::scene_globals(&viewport, false)
-    }
-
     /// The viewport size the global params buffer holds.
     fn read_viewport(
         device: &ID3D11Device,
@@ -148,7 +138,8 @@ mod tests {
             eprintln!("no Direct3D device; skipped");
             return Ok(());
         };
-        let globals = DirectXGlobalElements::new(&device)?;
+        let globals = DirectXGlobalElements::new(&device, Default::default())?;
+        let params = |width, height| globals.scene_globals([width, height], 0., false);
         for _ in 0..2 {
             write_globals(&globals, &context, &[params(545., 274.)])?;
             assert_eq!(read_viewport(&device, &context, &globals)?, [545., 274.]);

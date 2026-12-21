@@ -249,11 +249,11 @@ impl<H: Capture> Check<'_, H> {
         self.update(|s, _, _| s.connected.agent.script = Some(script.clone()))
     }
 
-    pub(super) async fn agent(&mut self, port: u16, today: WorkspaceId) -> Result<()> {
-        self.fresh().await?;
+    /// The sixth scripted call stays pending until the run is paused.
+    pub(super) async fn pending_agent(&mut self, port: u16, journey: bool) -> Result<Scripted> {
         let words = "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?";
         let agent = |p: &Pick| matches!(p, Pick::Agent(_));
-        if std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_none() {
+        if journey && std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_none() {
             self.submit(words, agent)?;
             ensure!(
                 self.wait("not set up", |s| matches!(
@@ -287,7 +287,7 @@ impl<H: Capture> Check<'_, H> {
                 self.history().await?;
                 anyhow::bail!("no permission asked");
             }
-            if calls == 2 {
+            if journey && calls == 2 {
                 self.picture("12-permission", None).await?;
                 // The run goes on while the person looks somewhere else.
                 self.update(|s, _, cx| {
@@ -303,6 +303,12 @@ impl<H: Capture> Check<'_, H> {
                 && s.flow.stop.is_none())
                 .await?
         );
+        Ok(script)
+    }
+
+    pub(super) async fn agent(&mut self, port: u16, today: WorkspaceId) -> Result<()> {
+        self.fresh().await?;
+        let script = self.pending_agent(port, true).await?;
         self.working_island().await?;
         self.agent_on_today(today, &script).await?;
         self.run_button(RunIntent::Continue)?;

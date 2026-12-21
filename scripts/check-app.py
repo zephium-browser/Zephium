@@ -1,5 +1,6 @@
 """Supervise just this throwaway shell. No desktop automation or screen capture."""
 import ctypes
+from contextlib import contextmanager
 import datetime
 import http.server
 import os
@@ -13,6 +14,7 @@ import time
 # Other scripts run this file by its path, without its folder to import from.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_windows
+import check_quit
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = b"""<!doctype html><meta charset=utf-8><title>Field notes</title>
@@ -128,6 +130,8 @@ class Site(http.server.BaseHTTPRequestHandler):
             policy += "; connect-src 'self'"
         if self.path == "/services":
             policy += "; media-src data:"
+        if self.path == "/workflow" and getattr(self.server, "slow_journal", False):
+            policy += "; frame-src 'self'"
         self.send_header("Content-Security-Policy", policy)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -200,6 +204,15 @@ class Site(http.server.BaseHTTPRequestHandler):
             <h1 id="walks" style="position:absolute;left:40px;top:80px;margin:0;
             width:360px;height:60px;font-size:32px">Coastal walks</h1></main>
             <a style="top:260px" href="/journal.txt" download>Save journal</a>"""
+            if getattr(self.server, "slow_journal", False):
+                # Let the page finish loading before the attachment asks to be saved.
+                data += b"""<script>
+                onload = () => setTimeout(() => {
+                    const file = document.createElement('iframe');
+                    file.src = '/journal.txt';
+                    document.body.append(file);
+                }, 350);
+                </script>"""
         elif self.path == "/services":
             data = SITE.split(b"<a ")[0] + b"""
             <button id="listen" style="top:230px" onclick="sample.play().catch(e => document.title = e.name)">Play recording</button>
@@ -212,13 +225,22 @@ class Site(http.server.BaseHTTPRequestHandler):
                                b"background:%s;color:white'>Mile %d</p>"
                                % ((b"#174c42", b"#2c6a5d")[n % 2], n) for n in range(1, 41)))
         elif self.path == "/journal.txt":
-            data = b"Coastal walks"
+            slow = getattr(self.server, "slow_journal", False)
+            data = b"Coastal walks\n" * 2048 if slow else b"Coastal walks"
+            chunks = 600 if slow else 1
             self.send_response(200)
             self.send_header("Content-Disposition", 'attachment; filename="journal.txt"')
             self.send_header("Content-Type", "application/octet-stream")
-            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Length", str(len(data) * chunks))
             self.end_headers()
-            self.wfile.write(data)
+            try:
+                for _ in range(chunks):
+                    self.wfile.write(data)
+                    if slow:
+                        time.sleep(0.1)
+            except ConnectionError:
+                if not slow:
+                    raise
             return
         elif self.path == "/":
             data = SITE
@@ -388,6 +410,9 @@ def report(out, log, status, samples, windows, *, camera=True):
         for scene in ("listening", "words", "device", "settings", "asked"):
             if not (out / f"voice-{scene}-light.png").is_file():
                 failures.append(f"missing voice {scene}")
+    quitting = os.getenv("ZEPHIUM_CHECK_ONLY") == "quit"
+    if quitting:
+        required_steps = check_quit.required(os.getenv("ZEPHIUM_QUIT_WITH", "nothing"))
     for required in required_steps:
         if required not in passes and required not in failures:
             failures.append(f"missing {required}")
@@ -395,11 +420,19 @@ def report(out, log, status, samples, windows, *, camera=True):
         walked, broken = check_windows.verdict(windows)
         passes += walked
         failures += broken
-    full = not (talk or voice or watch or morning or press or only in ("browse", "workflow", "agent", "pages", "places", "services"))
+    full = not (talk or voice or watch or morning or press or quitting
+                or only in ("browse", "workflow", "agent", "pages", "places", "services"))
     if (full and not {5, 60} <= set(samples)) or ((full or only == "browse") and elapsed == "missing"):
         failures.append("missing measurements")
     if errors:
         failures.append(f"{len(errors)} diagnostics ({', '.join(sorted(set(errors)))})")
+    if quitting:
+        lines = ["# " + ("Failed" if failures else "Passed")]
+        lines.extend("- " + name for name in failures)
+        lines.extend("- Passed " + name for name in passes)
+        (out / "result.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        print(out / "result.md")
+        return int(bool(failures))
     pictures = sorted(out.glob("*.png"))
     if camera and not pictures:
         failures.append("no pictures")
@@ -460,7 +493,7 @@ def main():
     out = Path(os.getenv("ZEPHIUM_CHECK_ROOT", base)).resolve() / datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     out.mkdir(mode=0o700, parents=True)
     binary = ROOT / "target/app" / ("zephium-shell.exe" if os.name == "nt" else "zephium-shell")
-    if os.getenv("ZEPHIUM_CHECK_SAVE_SEARCHES") == "1":
+    if os.getenv("ZEPHIUM_CHECK_SAVE_SEARCHES") == "1" and os.getenv("ZEPHIUM_CHECK_ONLY") != "quit":
         cases = ROOT / "crates/zephium-search/tests/fixtures/journeys.tsv"
         rows = cases.read_text(encoding="utf-8").splitlines()[27:]
         os.environ["ZEPHIUM_CHECK_SEARCHES"] = "|".join(row.split("\t")[0] for row in rows)
@@ -495,15 +528,18 @@ def wait(app, deadline, sample, scenes):
     return app.poll() is not None
 
 
-def run(binary, out, sample=None, windows=False, *, camera=True):
-    samples = {}
-    scenes = threading.Event()
+@contextmanager
+def environment(out, *, camera=True, quit_kind=None):
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as site, \
             http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as other:
         site.agent_tick = out / "agent-tick"
-        threading.Thread(target=other.serve_forever, daemon=True).start()
-        threading.Thread(target=site.serve_forever, daemon=True).start()
+        site.slow_journal = quit_kind in ("download", "all")
         env = dict(os.environ, GPUI_A11Y_ACTIVE="1", ZEPHIUM_CHECK_OTHER_PORT=str(other.server_port), ZEPHIUM_CHECK_PORT=str(site.server_port), ZEPHIUM_CHECK_OUT=str(out))
+        if quit_kind:
+            for name in ("ZEPHIUM_MODEL_ORIGIN", "ZEPHIUM_CHECK_PART", "ZEPHIUM_CHECK_SEARCHES",
+                         "ZEPHIUM_CHECK_LIVE_ONLY", "ZEPHIUM_CHECK_SAVE_SEARCHES", "ZEPHIUM_CHECK_PROXIES"):
+                env.pop(name, None)
+            env.update(ZEPHIUM_CHECK_ONLY="quit", ZEPHIUM_QUIT_WITH=quit_kind)
         env.pop("ZEPHIUM_CHECK_NO_CAMERA", None)
         if not camera:
             env["ZEPHIUM_CHECK_NO_CAMERA"] = "1"
@@ -515,6 +551,28 @@ def run(binary, out, sample=None, windows=False, *, camera=True):
             env["ZEPHIUM_SEARCH_ORIGIN"] = f"http://127.0.0.1:{site.server_port}"
         else:
             env["ZEPHIUM_SEARCH_ORIGIN"] = local[0]
+        for server in (other, site):
+            threading.Thread(target=server.serve_forever, args=(0.05 if quit_kind else 0.5,), daemon=True).start()
+        try:
+            yield env
+        finally:
+            site.shutdown()
+            other.shutdown()
+
+
+def run(binary, out, sample=None, windows=False, *, camera=True):
+    if os.getenv("ZEPHIUM_CHECK_ONLY") == "quit":
+        kind = os.getenv("ZEPHIUM_QUIT_WITH", "nothing")
+        if kind not in check_quit.KINDS:
+            raise SystemExit("Unknown ZEPHIUM_QUIT_WITH, choose " + ", ".join(check_quit.KINDS))
+        result = check_quit.run(binary, kind, 40, environment)
+        print("".join(line for line in result.log.splitlines(keepends=True)
+                      if not check_quit.TIMING.fullmatch(line.rstrip())), end="")
+        print(result.summary(), flush=True)
+        return report(out, result.log, result.status, {}, None)
+    samples = {}
+    scenes = threading.Event()
+    with environment(out, camera=camera) as env:
         started = time.monotonic()
         # A busy machine is slow but keeps reporting; only silence means a hang.
         heard = [started]
@@ -533,6 +591,8 @@ def run(binary, out, sample=None, windows=False, *, camera=True):
                             print("SEEN panic at", fell[1], flush=True)
                         if timing := search_time(line):
                             print(timing, flush=True)
+                        if check_quit.TIMING.fullmatch(line.rstrip()):
+                            print(line.rstrip(), flush=True)
                         if line.startswith("SEEN "):
                             print(line.rstrip()[:600], flush=True)
                         if sample and scenes.is_set() and line.startswith(("MEASURE ", "PASS ", "FAIL ")):
@@ -570,8 +630,6 @@ def run(binary, out, sample=None, windows=False, *, camera=True):
                     app.kill()
                 app.wait()
                 reader.join(timeout=3)
-                site.shutdown()
-                other.shutdown()
     if os.getenv("ZEPHIUM_CHECK_SAVE_SEARCHES") == "1":
         missing = [n for n in range(1, 15) if not (out / f"real-{n}-results.json").is_file()]
         failed = [line.strip() for line in log if re.fullmatch(r"FAIL [a-zA-Z0-9 -]{1,80}\n", line)]
