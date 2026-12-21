@@ -2,9 +2,9 @@
   import { installCloseService } from "$shared/lib/close";
   import "$styles/global.css";
   import { onMount, untrack } from "svelte";
-  import { WebExtensionAccessPrompt, WebExtensionReview } from "$features/webext";
+  import { loadWebExtensionAccessPrompt, loadWebExtensionReview } from "$features/webext";
   import { webext } from "$domain/webext";
-  import { PagePermissionPrompt } from "$features/permissions";
+  import { loadPagePermissionPrompt } from "$features/permissions";
   import { updateNotices } from "$features/updates";
   import * as sidebar from "$session/sidebar-mode.svelte";
   import { Dividers } from "$features/split";
@@ -28,7 +28,6 @@
   import * as tools from "$session/tools.svelte";
   import { preferences } from "$domain/preferences";
   import { keymap } from "$domain/keymap";
-  import { browserImport, nativeImportAdapter } from "$domain/browser-import";
   import { findInPage } from "$features/address";
   import { acceleratorFrom } from "$shared/lib/accelerator";
   import { applyLanguage } from "$shared/lib/locale.svelte";
@@ -173,9 +172,6 @@
     const sidebarReady = sidebar.init();
     const uiEventsReady = ui.init();
     void keymap.init();
-    // An embedder (a test) may have provided its own port already.
-    const ownsImport = !browserImport.available();
-    if (ownsImport) browserImport.provide(nativeImportAdapter());
     void operations.init();
     void blocker.init();
     if (!IS_MAC) void layout.init();
@@ -239,7 +235,6 @@
       ui.dispose();
       keymap.dispose();
       findInPage.dispose();
-      if (ownsImport) browserImport.provide(null);
       if (!IS_MAC) layout.dispose();
       document.removeEventListener("keydown", handleKeydown);
     };
@@ -253,13 +248,25 @@
   {/if}
 </div>
 {#if webext.review() !== null}
-  <WebExtensionReview review={webext.review()!} />
+  {#await loadWebExtensionReview() then { default: WebExtensionReview }}
+    {#if webext.review() !== null}
+      <WebExtensionReview review={webext.review()!} />
+    {/if}
+  {/await}
 {:else if webext.accessRequest() !== null}
-  {#key webext.accessRequest()!.request}
-    <WebExtensionAccessPrompt request={webext.accessRequest()!} />
-  {/key}
+  {#await loadWebExtensionAccessPrompt() then { default: WebExtensionAccessPrompt }}
+    {#if webext.accessRequest() !== null}
+      {#key webext.accessRequest()!.request}
+        <WebExtensionAccessPrompt request={webext.accessRequest()!} />
+      {/key}
+    {/if}
+  {/await}
 {:else if pagePermissionSheet !== null}
-  {#key `${pagePermissionSheet.profile_id}:${pagePermissionSheet.item_id}:${pagePermissionSheet.request_id}`}
-    <PagePermissionPrompt prompt={pagePermissionSheet} />
-  {/key}
+  {#await loadPagePermissionPrompt() then { default: PagePermissionPrompt }}
+    {#if pagePermissionSheet !== null}
+      {#key `${pagePermissionSheet.profile_id}:${pagePermissionSheet.item_id}:${pagePermissionSheet.request_id}`}
+        <PagePermissionPrompt prompt={pagePermissionSheet} />
+      {/key}
+    {/if}
+  {/await}
 {/if}
