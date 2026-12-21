@@ -146,6 +146,12 @@ impl Start {
     }
 }
 
+enum ImportStatus {
+    Bring(&'static str),
+    Progress(f32, bool),
+    Done(String),
+}
+
 fn many(n: usize, one: &str, more: &str) -> String {
     let digits = n.to_string();
     let mut grouped = String::new();
@@ -553,45 +559,71 @@ impl Shell {
                 .color(cx.look().status.good.text)
                 .into_any_element()
         };
+        let (about, next) = Self::import_status(
+            &view.bringing,
+            view.profiles.value.selected,
+            view.profiles.value.current,
+        )?;
         let mut under = None;
-        let (about, end) = match view.bringing.as_ref() {
+        let end = match next {
+            ImportStatus::Bring(name) => vec![ask("bring-before", name, MigrationAsk::Bring)],
+            ImportStatus::Progress(progress, can_cancel) => {
+                under = Some(Progress::new(progress).into_any_element());
+                if can_cancel {
+                    vec![ask("stop-before", "Stop", MigrationAsk::Cancel)]
+                } else {
+                    Vec::new()
+                }
+            }
+            ImportStatus::Done(help) => {
+                under = Some(
+                    div()
+                        .step(text::body())
+                        .text_color(cx.look().ink.secondary)
+                        .child(help)
+                        .into_any_element(),
+                );
+                vec![tick()]
+            }
+        };
+        let start = self.everyday.start.as_ref();
+        let mine = start.and_then(|s| s.greeting.mark());
+        Some(self.source_row(999, ("Zephium 1.0", mine), about, end, under, cx))
+    }
+
+    fn import_status(
+        state: &MigrationState,
+        selected: zephium_core::ids::ProfileId,
+        current: zephium_core::ids::ProfileId,
+    ) -> Option<(String, ImportStatus)> {
+        Some(match state {
             MigrationState::Absent => return None,
             MigrationState::Available | MigrationState::NotNow => (
                 "Spaces, pages, notes, bookmarks, history and settings".to_owned(),
-                vec![ask("bring-before", "Bring", MigrationAsk::Bring)],
+                ImportStatus::Bring("Bring"),
             ),
             MigrationState::Interrupted => (
                 "The copy stopped. Your Zephium 1.0 data is intact.".to_owned(),
-                vec![ask("bring-before", "Try again", MigrationAsk::Bring)],
+                ImportStatus::Bring("Try again"),
             ),
-            MigrationState::Open { message, action } => (
-                (*message).to_owned(),
-                vec![ask("bring-before", action, MigrationAsk::Bring)],
-            ),
-            MigrationState::Failed { message, action } => (
-                (*message).to_owned(),
-                vec![ask("bring-before", action, MigrationAsk::Bring)],
-            ),
+            MigrationState::Open { message, action }
+            | MigrationState::Failed { message, action } => {
+                ((*message).to_owned(), ImportStatus::Bring(action))
+            }
             MigrationState::Bringing {
                 can_cancel,
                 part,
                 completed,
                 total,
-            } => {
-                let total = total.filter(|t| *t > 0);
-                under = Some(match total {
-                    Some(total) => {
-                        Progress::new(*completed as f32 / total as f32).into_any_element()
-                    }
-                    None => Progress::new(0.).into_any_element(),
-                });
-                let end = if *can_cancel {
-                    vec![ask("stop-before", "Stop", MigrationAsk::Cancel)]
-                } else {
-                    Vec::new()
-                };
-                (part.label().to_owned(), end)
-            }
+            } => (
+                part.label().to_owned(),
+                ImportStatus::Progress(
+                    total
+                        .filter(|t| *t > 0)
+                        .map_or(0., |t| *completed as f32 / t as f32),
+                    *can_cancel,
+                ),
+            ),
             MigrationState::Done(n) => {
                 let mut details = vec![
                     many(n.pages, "page", "pages"),
@@ -604,7 +636,7 @@ impl Shell {
                 let mut help = String::new();
                 if n.reopen_for_changes {
                     help.push_str("Reopen Zephium to refresh your profiles and settings. ");
-                } else if view.profiles.value.selected != view.profiles.value.current {
+                } else if selected != current {
                     help.push_str("In Settings, choose Profiles to open your imported profile. ");
                 }
                 if n.extensions_to_reinstall > 0 {
@@ -614,19 +646,9 @@ impl Shell {
                     ));
                 }
                 help.push_str("Passwords and passkeys stay with the system.");
-                under = Some(
-                    div()
-                        .step(text::body())
-                        .text_color(cx.look().ink.secondary)
-                        .child(help)
-                        .into_any_element(),
-                );
-                (details.join(" · "), vec![tick()])
+                (details.join(" · "), ImportStatus::Done(help))
             }
-        };
-        let start = self.everyday.start.as_ref();
-        let mine = start.and_then(|s| s.greeting.mark());
-        Some(self.source_row(999, ("Zephium 1.0", mine), about, end, under, cx))
+        })
     }
 
     fn bring_step(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1320,4 +1342,39 @@ fn first_start_navigation_stays_in_the_window_and_waits_for_the_copy() -> anyhow
         assert_eq!(press(Step::Bring, MigrationState::Available, false)?, None);
         Ok(())
     })
+}
+
+#[test]
+fn first_start_guidance_distinguishes_retry_from_a_completed_copy() {
+    use zephium_core::ids::ProfileId;
+    use zephium_host::migration::Migration;
+    let current = ProfileId::generate();
+    let other = ProfileId::generate();
+    let (about, next) = Shell::import_status(&MigrationState::Interrupted, other, current).unwrap();
+    assert!(matches!(next, ImportStatus::Bring("Try again")));
+    assert!(about.contains("intact"));
+    let help = |selected, reopen_for_changes, extensions_to_reinstall| {
+        let state = MigrationState::Done(Migration {
+            reopen_for_changes,
+            extensions_to_reinstall,
+            ..Default::default()
+        });
+        let (_, ImportStatus::Done(help)) =
+            Shell::import_status(&state, selected, current).unwrap()
+        else {
+            panic!("a completed copy must not offer another import");
+        };
+        help
+    };
+    let here = help(current, false, 0);
+    assert!(
+        !here.contains("Reopen")
+            && !here.contains("choose Profiles")
+            && !here.contains("Reinstall")
+    );
+    assert!(help(other, false, 0).contains("choose Profiles"));
+    assert!(help(current, false, 1).contains("Reinstall 1 extension"));
+    let stale = help(other, true, 2);
+    assert!(stale.contains("Reopen") && !stale.contains("choose Profiles"));
+    assert!(stale.contains("Reinstall 2 extensions"));
 }

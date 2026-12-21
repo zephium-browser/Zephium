@@ -204,6 +204,9 @@ impl<'a> Copy<'a> {
                 }
             }
         }
+        if self.total.is_some_and(|total| total != self.bytes) {
+            return Err("The previous profile changed during the copy.");
+        }
         Ok(())
     }
 
@@ -258,9 +261,6 @@ pub(super) fn build(
             _ => "Open Zephium 1.0 once and close it so the copy can be checked.",
         })?;
         transfer.scan(source, &copy)?;
-        if transfer.bytes != scan.bytes {
-            return Err("The previous profile changed during the copy.");
-        }
         extension_counts(source, progress)?
     };
     progress.show(MigrationPart::ReadProfiles, 0, None)?;
@@ -535,4 +535,35 @@ fn legacy_snapshot_rejects_multiple_links_to_the_same_file() {
     fs::hard_link(&original, &alias).unwrap();
     assert!(open(&alias).is_err());
     assert_eq!(fs::read(&original).unwrap(), b"unchanged");
+}
+
+#[cfg(test)]
+#[test]
+fn the_locked_snapshot_refuses_a_source_that_grew_or_shrank_after_preflight() {
+    let (dir, _keep) = ProfileDirectory::throwaway().unwrap();
+    let source = dir.path.join("legacy");
+    fs::create_dir(&source).unwrap();
+    File::create_new(source.join(".store-lock")).unwrap();
+    let progress = Progress {
+        admission: Arc::new(Admission::default()),
+        publish: watch::channel(Arc::new(MigrationState::Available)).0,
+        last: Mutex::new(Instant::now()),
+    };
+    progress.admission.phase.store(COPYING, Ordering::Release);
+    let meta = source.join("meta.sqlite");
+    for changed in [b"new".as_slice(), b"longer than before"] {
+        let copy = dir.path.join(changed.len().to_string());
+        fs::create_dir(&copy).unwrap();
+        fs::write(&meta, b"before").unwrap();
+        let mut scan = Copy::new(&progress, None);
+        scan.scan(&source, &copy).unwrap();
+
+        fs::write(&meta, changed).unwrap();
+        let _lock = zephium_store::lock_legacy_store(&source).unwrap();
+        assert_eq!(
+            Copy::new(&progress, Some(scan.bytes)).scan(&source, &copy),
+            Err("The previous profile changed during the copy.")
+        );
+        assert_eq!(fs::read(&meta).unwrap(), changed);
+    }
 }
