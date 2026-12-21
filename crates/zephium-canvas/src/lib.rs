@@ -131,14 +131,10 @@ pub trait Cards: 'static {
     fn page(&self, _card: &CardFrame) -> Option<Rect> {
         None
     }
-    /// Whether Space can open this card for a quick look.
-    fn can_look(&self, _card: Id) -> bool {
-        false
-    }
     /// Whether the page on this card has the pointer for itself. Otherwise the
     /// canvas has it there as everywhere.
     fn in_use(&self, _card: Id) -> bool {
-        false
+        true
     }
     /// The person pressed the canvas itself.
     fn pressed(&mut self) {}
@@ -179,10 +175,6 @@ pub enum Intent {
     },
     /// Asked to open a card: a double click, or Enter on the focused one.
     Open(Id),
-    /// A clean click, with no drag or selection modifier.
-    Activate(Id),
-    /// Toggle a full-size look without handing keys to the document.
-    Look(Id),
     /// Escape: back out of whatever is open.
     Back,
     /// A travel finished, inside `entered` or back on the canvas.

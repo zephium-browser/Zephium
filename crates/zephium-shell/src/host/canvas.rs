@@ -19,7 +19,6 @@ impl Shell {
                 && Arc::ptr_eq(&o.pins, &view.pins)
                 && Arc::ptr_eq(&o.pieces, &view.pieces)
                 && Arc::ptr_eq(&o.groups, &view.groups)
-                && Arc::ptr_eq(&o.searches, &view.searches)
                 && Arc::ptr_eq(&o.run_cards, &view.run_cards)
         }) {
             return;
@@ -137,19 +136,6 @@ impl Shell {
             }
         }
         drop(board);
-        self.refresh_runs(cx);
-        let active = self.search.read(cx).spine.active;
-        if (active.is_some() || self.search.read(cx).spine.folded) && !switched {
-            self.focus_run(active, cx);
-        } else if switched {
-            self.search.update(cx, |l, _| {
-                l.spine.active = None;
-                l.spine.folded = false;
-                l.spine.positions.clear();
-                l.spine.paper = None;
-                l.spine.hidden.clear()
-            });
-        }
         self.refresh_calendar_cards();
         self.recent
             .retain(|id| view.bindings.cards.contains_key(id));
@@ -174,7 +160,7 @@ impl Shell {
         cx.notify();
     }
 
-    pub(in crate::shell) fn ask_visible(&mut self) {
+    pub(super) fn ask_visible(&mut self) {
         let v = &self.store.state.canvas;
         // The current map and its visible history are painted outside the
         // canvas card list. Run boards have no ordinary placement there.
@@ -198,10 +184,7 @@ impl Shell {
                 )
             })
         });
-        let mut ids = self
-            .map_detail()
-            .into_iter()
-            .chain(maps)
+        let mut ids = maps
             .chain(boards)
             .chain(shown)
             .take(128)

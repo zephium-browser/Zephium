@@ -273,7 +273,7 @@ impl Shell {
                 return None;
             }
         }
-        let tools = has_tools.then(|| self.tools_row(most, cx));
+        let tools = has_tools.then(|| self.tools_row(cx));
         let island = &mut self.island;
         let (over_w, over_h) = island.laid.get();
         let tools_w = if has_tools { island.tools.get() } else { 0. };
@@ -715,7 +715,7 @@ impl Shell {
             .into_any_element()
     }
 
-    fn tools_row(&self, room: Pixels, cx: &mut Context<Self>) -> AnyElement {
+    fn tools_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let wide = self.island.tools.clone();
         div()
             .relative()
@@ -723,17 +723,15 @@ impl Shell {
             .flex_none()
             .items_center()
             .gap(space::s2())
-            .child(self.pointer(cx))
+            .children(self.pointers(cx))
             .child(apart(cx))
             .child(self.adds(cx))
             .child(
-                Button::icon("island-voice", Sign::Speak, "Voice")
-                    .size(ButtonSize::Large)
+                Button::icon("island-voice", Sign::Speak, "Talk or dictate")
+                    .when_some(self.keys_of("work.dictate"), |b, k| b.help_keys(k))
                     .on_press(self.on_shell(cx, |s, w, cx| s.toggle_voice(w, cx))),
             )
-            .when(!self.store.link.private, |el| {
-                el.child(self.coding_tools(room < size::island_names(), cx))
-            })
+            .when(!self.store.link.private, |el| el.child(self.asks(cx)))
             .child(apart(cx))
             .child(self.nearness(cx))
             .child(noted(move |size| {

@@ -4,7 +4,10 @@ use super::*;
 use crate::{
     model as m,
     pages::runs,
-    shell::answer::{self, AnswerIntent, Now},
+    shell::{
+        answer::{self, AnswerIntent, Now},
+        head,
+    },
 };
 use gpui::{
     div, point, AppContext as _, Bounds, Entity, InteractiveElement, KeyDownEvent, Pixels,
@@ -446,11 +449,11 @@ impl Shell {
             .collect()
     }
 
-    pub(in crate::shell) fn turn_body(
+    fn turn_body(
         &self,
         row: &runs::RunView,
         latest: Option<CardId>,
-        page: Option<CardId>,
+        page: CardId,
         wide: Pixels,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -483,8 +486,7 @@ impl Shell {
         {
             body = body.child(div().step(text::reading()).child(row.streaming.to_string()));
         }
-        if page.is_some()
-            && !row.live
+        if !row.live
             && row.state == zephium_core::product::TaskState::Waiting
             && row.error.is_none()
         {
@@ -495,7 +497,7 @@ impl Shell {
                     .child("Stopped"),
             );
         }
-        if page.is_some() && row.error.is_some() {
+        if row.error.is_some() {
             body = body.child(
                 div()
                     .step(text::small())
@@ -507,13 +509,13 @@ impl Shell {
 
     fn talk_links<'a>(
         &self,
-        page: Option<CardId>,
+        page: CardId,
         view: &answer::AnswerView,
         passage: impl Fn(usize) -> Option<&'a str>,
         cx: &Context<Self>,
     ) -> Vec<Vec<AnyElement>> {
         let look = cx.look();
-        let address = page.and_then(|id| self.page_address(id));
+        let address = self.page_address(page);
         let mut marks = Vec::with_capacity(view.blocks.len());
         for block in &view.blocks {
             let mut links = vec![];
@@ -538,7 +540,7 @@ impl Shell {
                 let hover = quote.clone();
                 let current = same_page(address.as_deref(), url);
                 let click = self.on_shell(cx, move |s, w, cx| {
-                    if page.is_some() && page == card {
+                    if Some(page) == card {
                         if !current {
                             return s.notice("This passage belongs to the previous page.", cx);
                         }
@@ -557,7 +559,7 @@ impl Shell {
                     }
                 });
                 let over = self.on_shell(cx, move |s, _, cx| {
-                    if current && card == page {
+                    if current && card == Some(page) {
                         s.ask_page(
                             PageAsk::Passage {
                                 quote: hover.to_string(),
@@ -597,7 +599,7 @@ impl Shell {
 
     fn talk_answer<'a>(
         &self,
-        page: Option<CardId>,
+        page: CardId,
         view: &answer::AnswerView,
         passage: impl Fn(usize) -> Option<&'a str>,
         actions: Actions,
@@ -606,11 +608,7 @@ impl Shell {
     ) -> AnyElement {
         let card = view.card;
         let mut body = div().flex().flex_col().gap(space::s12()).flex_none();
-        let source = view
-            .sources
-            .iter()
-            .rev()
-            .find(|s| page.is_some() && s.card == page);
+        let source = view.sources.iter().rev().find(|s| s.card == Some(page));
         body = body.child(div().step(text::title()).child(view.asked.clone()));
         let marks = self.talk_links(page, view, passage, cx);
         let parts = self
@@ -692,7 +690,7 @@ impl Shell {
         let t = self.front.talk.as_ref()?;
         let page = self.open_page_id()?;
         let width = Self::task_width().min(area.width);
-        let top = gpui::px(0.);
+        let top = head::bar();
         let at = Bounds::new(
             point(area.width - width, top),
             gpui::size(width, area.height - top),
@@ -723,6 +721,10 @@ impl Shell {
                     .truncate()
                     .step(text::title())
                     .child(title),
+            )
+            .child(
+                Button::icon("end-talk", Sign::Close, "Close page questions")
+                    .on_press(self.on_shell(cx, |s, w, cx| s.toggle_talk(w, cx))),
             );
         let mut body = div().flex().flex_col().gap(space::s16()).py(space::s16());
         let turns = self.turns(page);
@@ -765,7 +767,7 @@ impl Shell {
         #[cfg(debug_assertions)]
         if let Some((view, quote)) = &t.sample {
             body = body.child(self.talk_answer(
-                Some(page),
+                page,
                 view,
                 |_| Some(quote),
                 Actions::Latest,
@@ -825,7 +827,7 @@ impl Shell {
                         .id(gpui::SharedString::from(format!("talk-turn-{}", key.run)))
                         .role(gpui::Role::Article)
                         .flex_none()
-                        .child(self.turn_body(row, latest, Some(page), wide, cx)),
+                        .child(self.turn_body(row, latest, page, wide, cx)),
                 );
             }
         }
@@ -925,6 +927,7 @@ impl Shell {
             .w(width)
             .occlude()
             .rounded(radius::well())
+            .bg(look.tone.well)
             .p(pad)
             .flex()
             .flex_col()

@@ -29,7 +29,11 @@ impl Shell {
         if !matches!(self.card(id)?.kind, CardKind::Page(_)) {
             return None;
         }
-        let mut at = self.well_at(self.sidebar.target());
+        let mut at = ground::well_with_width(
+            window.viewport_size(),
+            self.sidebar.target(),
+            self.side_width(),
+        );
         if self.front.beside.is_some() {
             at.size.width = self.first_settled(at.size.width);
         }
@@ -55,10 +59,8 @@ impl Shell {
         let resized = std::mem::replace(&mut self.size, size) != size;
         // A narrow window gives the canvas the room; the sidebar comes back
         // when the window widens, unless the person moved it themselves.
-        let narrow = vw < NARROW
-            || vw - f32::from(self.right_width())
-                < f32::from(self.side_width() + size::find() * 1.5);
-        if self.side.resize.is_none() && narrow != self.narrow {
+        let narrow = vw < NARROW;
+        if narrow != self.narrow {
             self.narrow = narrow;
             if narrow && self.sidebar.target() > 0.5 {
                 self.sidebar.set(0., self.reduce());
@@ -75,47 +77,28 @@ impl Shell {
             let search = self.search.clone();
             cx.defer(move |cx| search.update(cx, |l, cx| l.set_room(one_column, room, cx)));
         }
-        let held = self.side.resize.is_some()
-            || self.front.beside.as_ref().is_some_and(|b| b.held.is_some());
-        if std::mem::replace(&mut self.pages.borrow_mut().divider_held, held) && !held {
-            let canvas = self.canvas.clone();
-            cx.defer(move |cx| cx.notify(canvas.entity_id()));
-        }
         let well = self.well();
         let (cw, ch) = (f32::from(well.size.width), f32::from(well.size.height));
-        // The page header is part of the native frame. Clip the canvas at
-        // its foot without changing the coordinate system of its live views.
-        let inset = if self.open_page_id().is_some() && self.top.value() > 0.99 {
-            head::bar()
-        } else {
-            px(0.)
-        };
-        let mut paper = well;
-        paper.origin.y += inset;
-        paper.size.height -= inset;
         if let Some(material) = &mut self.material {
-            material.frame(paper, look.tone.material);
+            material.frame(well, look.tone.material);
         }
-        let viewport_changed = {
+        {
             let mut b = self.board.borrow_mut();
-            let settled = self.well_at(self.sidebar.target());
-            let width = f32::from(settled.size.width).max(320.);
+            let settled = ground::well_with_width(whole, self.sidebar.target(), self.side_width());
+            b.doc_width = f32::from(settled.size.width).max(320.);
             b.center = well.center();
-            std::mem::replace(&mut b.doc_width, width) != width
-        };
-        // Docking changes the viewport just like a window resize. Do not
-        // start a second camera animation to chase an already settled layout.
-        self.keep_day(resized || viewport_changed, cx);
+        }
+        self.keep_day(resized, cx);
         let bar = f32::from(head::bar());
         self.follow_sides(window, cx);
         if self.move_sides(cx.background_executor().now()) {
             window.request_animation_frame();
         }
         self.follow_page(cx);
-        let drawn = self.render_field(well, self.tools_room(), window, cx);
+        let drawn = self.render_field(well, self.beside(), window, cx);
         self.keep_clear(cx);
         let mut overlays = Vec::new();
-        let head = self.render_head(well, drawn.covers.left(), cx);
+        let head = self.render_head(well, cx);
         let caption = (self.chrome == Chrome::Windows).then(|| captions(window, cx));
         let switcher = self.render_switcher(well.size.width, window, cx);
         let placed = self.places.open.is_some() && !self.panel_beside();
@@ -236,15 +219,14 @@ impl Shell {
                 overlays.push(b);
                 el
             });
-        let right = self.render_right(window, cx);
-        let panel = if placed {
-            self.render_panel(cw, ch, window, cx).map(|(el, b)| {
-                overlays.push(b);
-                el
-            })
-        } else {
-            None
-        };
+        let talk = self.render_talk(well.size, cx).map(|(el, b)| {
+            overlays.push(b);
+            el
+        });
+        let panel = self.render_panel(cw, ch, window, cx).map(|(el, b)| {
+            overlays.push(b);
+            el
+        });
         let account = self.account_sheet(cx);
         if account.is_some() || self.carrying_page() {
             overlays.push(gpui::Bounds::new(Default::default(), well.size))
@@ -280,11 +262,10 @@ impl Shell {
         };
         let empty = (1. - self.dock.value()).clamp(0., 1.);
         let today = self.is_today();
-        let private = self.store.link.private;
+        let private = today && self.store.link.private;
         let beside = self.beside_card(cx);
-        let day = (beside > 0.).then(|| self.day_sheet(window, cx)).flatten();
         let offers = (empty > 0.01
-            && day.is_none()
+            && (!today || private)
             && self.place == Place::Canvas
             && !self.search.read(cx).is_shown())
         .then(|| {
@@ -297,7 +278,7 @@ impl Shell {
             }
         });
         let content = place()
-            .id("content").on_pinch(cx.listener(Self::pinch_page))
+            .id("content")
             .drag_over::<zephium_ui::parts::sidebar::Carry>({
                 let ink = look.ink.secondary;
                 let active = self.place == Place::Canvas && !placed;
@@ -328,8 +309,6 @@ impl Shell {
                 let at = window.mouse_position();
                 this.drop_files(paths.paths().to_vec(), at, window, cx);
             }))
-            .child(div().absolute().left_0().right_0().top(inset).bottom_0().overflow_hidden()
-                .child(div().absolute().left_0().right_0().top(-inset).h(well.size.height)
             .children(self.beside_ground(cx))
             .child(if matches!(self.place, Place::Open(id) if self.store.state.canvas.app(id).is_some()) {
                 div().size_full().rounded(tokens::radius::well()).bg(look.tone.well)
@@ -357,9 +336,8 @@ impl Shell {
                             && !this.account_open()
                             && this.place == Place::Canvas
                             && this.dock.target() < 0.5
-                            && !this.field.open && !this.store.link.private
-                            && if this.shows_day() {
-                                this.walk_day(&e.keystroke.key, window, cx)
+                            && if this.is_today() {
+                                this.shows_day() && this.walk_day(&e.keystroke.key, window, cx)
                             } else {
                                 this.walk_offers(&e.keystroke.key, window, cx)
                             }
@@ -395,7 +373,7 @@ impl Shell {
                     .when(beside > 0., |el| {
                         let mut layers = div().absolute().inset_0().opacity(beside);
                         let fill = || gpui::StyleRefinement::default().absolute().size_full();
-                        if let Some(day) = day {
+                        if let Some(day) = self.day_sheet(window, cx) {
                             layers = layers.child(day.cached(fill()));
                         }
                         if self.search.read(cx).is_shown() {
@@ -407,7 +385,7 @@ impl Shell {
                         if !self.flow_layer.read(cx).is_empty() {
                             layers = layers.child(self.flow_layer.clone().cached(fill()));
                         }
-                        if !self.answer_in_field() && !self.answer_layer.read(cx).is_empty() && self.shows_answer(cx) {
+                        if !self.answer_layer.read(cx).is_empty() {
                             layers = layers.child(self.answer_layer.clone().cached(fill()));
                         }
                         el.child(layers)
@@ -420,8 +398,8 @@ impl Shell {
                     )
                     .into_any_element()
             })
-            ))
             .children(offers)
+            .children(talk)
             .children(panel)
             .children(stopped)
             .child(head);
@@ -439,13 +417,12 @@ impl Shell {
             .children(account);
 
         // A real window has its own corners.
-        let mut parts = vec![ground::material(whole, paper, px(0.), &look).into_any_element()];
+        let mut parts = vec![ground::material(whole, well, px(0.), &look).into_any_element()];
         parts.push(content.into_any_element());
-        parts.push(ground::corners(paper, &look).into_any_element());
+        parts.push(ground::corners(well, &look).into_any_element());
         parts.push(drawn.outline.into_any_element());
         parts.push(drawn.field.into_any_element());
         parts.push(head::rim(self.chrome).into_any_element());
-        parts.push(right);
         parts.extend(caption);
         parts.push(over.into_any_element());
         parts

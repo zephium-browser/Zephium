@@ -16,7 +16,7 @@ use gpui::{Anchor, AnyElement, ClipboardItem, Context, IntoElement, ParentElemen
 use zephium_core::zoom;
 pub(super) use zephium_host::page_tools::{PageAsk, PageState as Tools};
 use zephium_ui::movement::between;
-use zephium_ui::parts::{Body, Button, ButtonSize, Menu, MenuItem, Typed as _};
+use zephium_ui::parts::{Body, Button, ButtonSize, Menu, MenuItem, Opens, Typed as _};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{motion, size, space, text, ActiveLook as _};
 
@@ -30,13 +30,10 @@ const LATE: f32 = 9.;
 
 #[derive(Default)]
 pub(super) struct Front {
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub check_menu: usize,
     pub(super) card: Option<CardId>,
     follows: Option<Task<()>>,
-    exit: Option<Task<()>>,
-    video: Option<Task<()>>,
-    video_epoch: Option<u64>,
-    menu_open: bool,
-    pinch: f32,
     pub tools: Arc<Tools>,
     coming: Coming,
     find: Option<find::Find>,
@@ -94,69 +91,6 @@ impl Coming {
 }
 
 impl Shell {
-    pub(crate) fn page_exit(
-        &mut self,
-        id: CardId,
-        pinch: bool,
-        w: &mut gpui::Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.open_page_id() != Some(id)
-            || !matches!(self.place, super::Place::Open(_))
-            || !matches!(self.screen, screen::Screen::Free)
-            || self.places.open.is_some()
-            || self.front.menu_open
-            || self.front.talk.is_some()
-            || self.hiding.is_some()
-        {
-            return;
-        }
-        if pinch {
-            return self.go_back(w, cx);
-        }
-        let epoch = self.front.tools.epoch;
-        let Some(answer) = self.pages.borrow().check_chrome(id, epoch, true) else {
-            return;
-        };
-        let at = Instant::now();
-        self.front.exit = Some(cx.spawn_in(w, async move |owner, cx| {
-            if answer.await == Ok(true) && at.elapsed() < motion::page_key() {
-                let _ = owner.update_in(cx, |s, w, cx| {
-                    if s.open_page_id() == Some(id)
-                        && s.front.tools.epoch == epoch
-                        && s.front.tools.presented
-                        && s.pages.borrow().has_keyboard(id, w, cx)
-                        && matches!(s.screen, screen::Screen::Free)
-                        && s.places.open.is_none()
-                        && s.front.talk.is_none()
-                        && !s.front.menu_open
-                    {
-                        s.escape(w, cx);
-                    }
-                });
-            }
-        }));
-    }
-
-    pub(super) fn pinch_page(
-        &mut self,
-        e: &gpui::PinchEvent,
-        w: &mut gpui::Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(id) = self.open_page_id() else {
-            return;
-        };
-        if matches!(e.phase, gpui::TouchPhase::Started) {
-            self.front.pinch = 0.;
-        }
-        self.front.pinch += e.delta;
-        if self.front.pinch < -0.18 {
-            self.front.pinch = 0.;
-            self.page_exit(id, true, w, cx)
-        }
-    }
-
     /// Follows what is done with the page in front, for as long as it is.
     pub(super) fn follow_page(&mut self, cx: &mut Context<Self>) {
         let id = self.open_page_id();
@@ -358,7 +292,7 @@ impl Shell {
             && self
                 .open_page_id()
                 .is_some_and(|id| self.store.link.sign_in_site(id).is_some());
-        let mut read = vec![
+        let read = vec![
             MenuItem::new("page-talk", "Ask about this page")
                 .sign(Sign::Agent)
                 .keys(if cfg!(target_os = "macos") {
@@ -395,16 +329,11 @@ impl Shell {
                     this.choose_password(id, window, cx);
                 }
             })),
+            item("page-pip", "Picture in picture", Sign::Pip, "")
+                .on_press(ask(|| PageAsk::PictureInPicture)),
             self.beside_item(cx).keys(self.shortcut("split.choose")),
         ];
-        if self.front.video_epoch == Some(self.front.tools.epoch) {
-            read.push(
-                item("page-pip", "Picture in picture", Sign::Pip, "")
-                    .on_press(ask(|| PageAsk::PictureInPicture)),
-            );
-        }
-        read.extend(self.site_actions(cx));
-        let mut keep = vec![
+        let keep = vec![
             item("page-link", "Copy link", Sign::Link, "page.copyLink")
                 .on_press(self.on_shell(cx, |this, _, cx| this.copy_link(cx))),
             item(
@@ -419,57 +348,6 @@ impl Shell {
             item("page-print", "Print…", Sign::Print, "page.print")
                 .on_press(ask(|| PageAsk::Print)),
         ];
-        if self.compact_head() {
-            use super::{flow::FlowIntent, Command};
-            let info = self.open_page_id().and_then(|id| self.page_state(id));
-            let command = |id: &'static str, name: &'static str, sign, action| {
-                MenuItem::new(id, name)
-                    .sign(sign)
-                    .on_press(self.on_shell(cx, move |s, w, cx| s.command(action, w, cx)))
-            };
-            keep.extend([
-                command("page-back", "Back", Sign::Back, Command::Back)
-                    .disabled(self.open_page_id().is_none_or(|id| {
-                        !self.can_travel(id, false, info.is_some_and(|p| p.back))
-                    })),
-                command("page-forward", "Forward", Sign::Forward, Command::Forward).disabled(
-                    self.open_page_id().is_none_or(|id| {
-                        !self.can_travel(id, true, info.is_some_and(|p| p.forward))
-                    }),
-                ),
-                if info.is_some_and(|p| p.loading) {
-                    command(
-                        "page-stop",
-                        "Stop loading",
-                        Sign::Close,
-                        Command::StopLoading,
-                    )
-                } else {
-                    command("page-reload", "Reload", Sign::Reload, Command::Reload)
-                },
-                command(
-                    "page-sidebar",
-                    "Toggle sidebar",
-                    Sign::Sidebar,
-                    Command::Sidebar,
-                ),
-            ]);
-            if !self.store.link.private {
-                read.extend([
-                    MenuItem::new("page-record", "Record a workflow")
-                        .sign(Sign::Video)
-                        .disabled(self.flow.recorder.is_some())
-                        .on_press(
-                            self.on_shell(cx, |s, _, cx| s.flow_intent(FlowIntent::Record, cx)),
-                        ),
-                    MenuItem::new("page-grab", "Capture part of the page")
-                        .sign(Sign::Camera)
-                        .on_press(
-                            self.on_shell(cx, |s, _, cx| s.flow_intent(FlowIntent::Grab, cx)),
-                        ),
-                ]);
-            }
-        }
         let under = vec![
             item("page-inspect", "Inspector", Sign::Code, "page.devtools").on_press(self.on_shell(
                 cx,
@@ -493,35 +371,23 @@ impl Shell {
             item("page-source", "View source", Sign::Code, "page.viewSource")
                 .on_press(self.on_shell(cx, |this, _, cx| this.read_source(cx))),
         ];
-        let menu = Menu::new("page-menu", size::find())
-            .titled("Page", keep)
-            .titled("Tools", read)
-            .titled("Developer", under);
-        let owner = cx.weak_entity();
-        let was = self.front.menu_open;
-        self.opens(
+        let menu = Menu::new("page-menu", size::menu_wide())
+            .group(read)
+            .group(keep)
+            .group(under);
+        let more = Opens::new(
             "page-more-opens",
-            move |open, key| {
-                let button = Button::icon("page-more", Sign::More, "Page actions")
+            |open, key| {
+                Button::icon("page-more", Sign::More, "Page actions")
                     .on(open)
-                    .on_press(move |window, cx| key(window, cx));
-                gpui::div().child(button).children((was != open).then(|| {
-                    gpui::canvas(
-                        |_, _, _| (),
-                        move |_, _, w, cx| {
-                            w.defer(cx, move |_, cx| {
-                                let _ = owner.update(cx, |s, cx| s.page_menu_changed(open, cx));
-                            })
-                        },
-                    )
-                    .absolute()
-                    .size_0()
-                }))
+                    .on_press(move |window, cx| key(window, cx))
             },
             Body::Menu(menu),
         )
-        .anchor(Anchor::TopRight)
-        .into_any_element()
+        .anchor(Anchor::TopRight);
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        let more = more.asked(self.front.check_menu);
+        more.into_any_element()
     }
 
     /// Other pages here that could stand beside this one, last used first.
