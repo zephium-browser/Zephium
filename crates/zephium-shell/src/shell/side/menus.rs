@@ -157,7 +157,18 @@ impl Shell {
                 Some(menu.group(first).group(vec![remove]))
             }
             RowKey::Item(OutlineKey::Slot(_)) => None,
-            RowKey::Item(OutlineKey::Record(id)) => self.card_menu(id.into(), menu, cx),
+            RowKey::Item(OutlineKey::Record(id)) => {
+                let id = id.into();
+                if self.store.state.canvas.outline.contains(&id) {
+                    self.card_menu(id, menu, cx)
+                } else {
+                    Some(menu.group(vec![self
+                            .item("show-run", "Show on canvas", cx, move |s, w, cx| {
+                                s.visit_run(id, w, cx)
+                            })
+                            .sign(Sign::Canvas)]))
+                }
+            }
         }
     }
 

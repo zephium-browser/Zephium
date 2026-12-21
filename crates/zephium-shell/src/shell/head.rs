@@ -74,17 +74,11 @@ impl Shell {
         }
     }
 
-    /// What the field leaves free on each side while it is closed. The same
-    /// in every place, so it never changes its width between them.
-    pub(super) fn beside(&self) -> Pixels {
-        let (left, right) = self.tools_room();
-        left.max(right)
-    }
-
     /// The line itself, in the canvas's own coordinates.
     pub(super) fn render_head(
         &mut self,
         well: Bounds<Pixels>,
+        field_left: Pixels,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let away = self.away();
@@ -160,10 +154,7 @@ impl Shell {
         if beside > 0. {
             // An empty canvas says where you are in its middle.
             // The open field is wider, and the name gives way to it.
-            let open = size::field_open().min(well.size.width - space::s32() * 2.);
-            let closed = size::field_closed();
-            let field = closed + (open - closed).max(px(0.)) * self.field_part();
-            let room = (well.size.width - field) / 2. - left - space::s24();
+            let room = field_left - well.left() - left - space::s24();
             let room = room - size::control_m() * away - private;
             // Less than this says nothing.
             let fits = room > size::control_l() * 2.;

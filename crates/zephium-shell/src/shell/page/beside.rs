@@ -137,16 +137,12 @@ impl Shell {
     pub(in crate::shell) fn over_side(
         &mut self,
         wide: Pixels,
-        free: Pixels,
+        ends: (Pixels, Pixels),
         now: std::time::Instant,
     ) -> (Option<(Pixels, Pixels)>, bool) {
         if self.tiled() {
             let room = self.front_room(wide.into(), self.well().size.height.into());
-            let width = field::closed(wide, free);
-            let ends = self.tools_room();
-            let left =
-                (room.center().x - width / 2.).clamp(ends.0, (wide - ends.1 - width).max(ends.0));
-            return (Some((left, left + width)), false);
+            return (Some(field::closed(wide, ends, room.center().x)), false);
         }
         let aim = self.field_side() * SIDE;
         let reduce = self.reduce();
@@ -155,31 +151,20 @@ impl Shell {
             spring.aim(aim, motion::open(), reduce);
         }
         let moving = spring.step(now);
-        let way = spring.value() / SIDE;
-        let ends = self.tools_room();
+        let way = (spring.value() / SIDE).clamp(-1., 1.);
         if way == 0. {
             return (None, moving);
         }
-        let whole = field::closed(wide, free);
-        let middle = ((wide - whole) / 2., (wide + whole) / 2.);
+        let middle = field::closed(wide, ends, wide / 2.);
         let first = self.first_settled(wide);
-        let (from, to) = if way < 0. {
-            (ends.0, first)
+        let center = if way < 0. {
+            first / 2.
         } else {
-            (first + gap(), wide - ends.1)
+            (first + gap() + wide) / 2.
         };
-        // Never so short that the site can't be read.
-        let width = whole;
-        let side = if way < 0. {
-            let left = (first - width) / 2.;
-            left.max(from)
-        } else {
-            let left = first + gap() + (wide - first - gap() - width) / 2.;
-            left.min(to - width)
-        };
-        let side = side.round();
+        let side = field::closed(wide, ends, center);
         let mix = |a: Pixels, b: Pixels| a + (b - a) * way.abs();
-        let over = (mix(middle.0, side), mix(middle.1, side + width));
+        let over = (mix(middle.0, side.0), mix(middle.1, side.1));
         (Some(over), moving)
     }
 

@@ -274,6 +274,9 @@ impl Shell {
                 return;
             }
             if let Outcome::Done(done) = result {
+                if done.run.is_some() {
+                    self.workspace_accepted(serial, w, cx);
+                }
                 if self.connected.agent.page.is_none() && done.run.is_some() {
                     self.fold_map(cx);
                     let card = done.run.and_then(|key| {
@@ -305,6 +308,15 @@ impl Shell {
             agent.load = None;
             if !matches!(result, Outcome::Done(_)) {
                 self.notice("Could not read the answer", cx)
+            } else if let Some(key) = agent.key
+                && self.search.read(cx).spine.active.is_some_and(|id| {
+                    self.run_cards()
+                        .get(&id)
+                        .is_some_and(|card| card.kind == p::CardKind::AgentSession(key.run))
+                })
+            {
+                self.restore_agent(w, cx);
+                self.face_answer(cx);
             }
         }
     }
@@ -419,7 +431,12 @@ impl Shell {
         }
     }
 
-    fn select_agent(&mut self, id: p::ResourceId, w: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn select_agent(
+        &mut self,
+        id: p::ResourceId,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let scope = self.store.state.canvas.scope;
         let Some(workspace) = scope.workspace else {
             return;
@@ -625,8 +642,14 @@ impl Shell {
                 );
             }
         }
-        // A page thread has its own reading surface, even while closed.
-        if self.connected.agent.page.is_some() {
+        // A page thread stays in its margin unless explicitly visited on the canvas.
+        if self.connected.agent.page.is_some()
+            && !self.search.read(cx).spine.active.is_some_and(|id| {
+                cards
+                    .get(&id)
+                    .is_some_and(|c| c.kind == p::CardKind::AgentSession(key.run))
+            })
+        {
             let agent = &self.connected.agent;
             if agent.done
                 && self.awaiting_voice_answer(agent.serial)

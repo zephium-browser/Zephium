@@ -269,6 +269,14 @@ impl Shell {
         rows
     }
 
+    fn focus_composer(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.places.open == Some(crate::shell::places::Panel::Agent) && !self.field.open {
+            self.focus_line(w, cx);
+        } else {
+            self.field.focus(w, cx);
+        }
+    }
+
     pub(in crate::shell) fn field_models(&self, cx: &Context<Self>) -> Menu {
         let (options, chosen) = self.model_options();
         let items = options
@@ -278,7 +286,7 @@ impl Shell {
                 let item =
                     MenuItem::new(("field-model", i), label).on_press(act(cx, move |s, w, cx| {
                         s.set(P::AnswerModel, value.clone(), cx);
-                        s.field.focus(w, cx);
+                        s.focus_composer(w, cx);
                     }));
                 if i == chosen {
                     item.ticked()
@@ -291,7 +299,7 @@ impl Shell {
             .titled("Model for new runs", items)
             .group(vec![
                 MenuItem::new("load-models", "Refresh models").on_press(act(cx, |s, w, cx| {
-                    s.field.focus(w, cx);
+                    s.focus_composer(w, cx);
                     s.read_account(Request::Models, cx);
                 })),
                 MenuItem::new("manage-models", "Manage models")

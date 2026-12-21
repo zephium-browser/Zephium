@@ -641,12 +641,55 @@ impl Opens {
     }
 }
 
+#[cfg(all(debug_assertions, feature = "check-app"))]
+struct CheckMenu {
+    id: ElementId,
+    target: Weak<RefCell<Option<Entity<Flyout>>>>,
+}
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl gpui::Global for CheckMenu {}
+
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl Opens {
+    /// Request a menu just once, when its actual trigger is drawn.
+    pub fn open_for_check(
+        id: impl Into<ElementId>,
+        cx: &mut App,
+    ) -> Rc<RefCell<Option<Entity<Flyout>>>> {
+        let target = Rc::default();
+        cx.set_global(CheckMenu {
+            id: id.into(),
+            target: Rc::downgrade(&target),
+        });
+        target
+    }
+}
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl Flyout {
+    pub fn shows_menu(&self, nested: bool) -> bool {
+        self.open
+            && if nested {
+                self.beside.is_some() && !self.submenu.get().is_empty()
+            } else {
+                !self.out.get().is_empty()
+            }
+    }
+}
+
 impl RenderOnce for Opens {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let flyout =
             window.use_keyed_state((self.id.clone(), "flyout"), cx, |_, cx| Flyout::new(cx));
         let heard = window.use_keyed_state((self.id.clone(), "asked"), cx, |_, _| self.asked);
-        if *heard.read(cx) != self.asked {
+        let requested = *heard.read(cx) != self.asked;
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        let requested = requested
+            || cx
+                .try_global::<CheckMenu>()
+                .filter(|check| check.id == self.id)
+                .and_then(|check| check.target.upgrade())
+                .is_some_and(|target| target.replace(Some(flyout.clone())).is_none());
+        if requested {
             heard.update(cx, |heard, _| *heard = self.asked);
             flyout.update(cx, |flyout, cx| {
                 if !flyout.open {

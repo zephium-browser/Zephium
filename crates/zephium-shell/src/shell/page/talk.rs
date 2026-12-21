@@ -483,7 +483,8 @@ impl Shell {
         {
             body = body.child(div().step(text::reading()).child(row.streaming.to_string()));
         }
-        if !row.live
+        if page.is_some()
+            && !row.live
             && row.state == zephium_core::product::TaskState::Waiting
             && row.error.is_none()
         {
@@ -494,7 +495,7 @@ impl Shell {
                     .child("Stopped"),
             );
         }
-        if row.error.is_some() {
+        if page.is_some() && row.error.is_some() {
             body = body.child(
                 div()
                     .step(text::small())

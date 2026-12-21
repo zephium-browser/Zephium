@@ -138,6 +138,10 @@ impl Shell {
                                 }),
                             ),
                         )
+                        .children((self.places.open == Some(Panel::Agent)).then(|| {
+                            zephium_ui::parts::Avatar::new("Zephium")
+                                .face(zephium_ui::parts::Face::Agent)
+                        }))
                         .child(
                             div()
                                 .step(text::caption())
@@ -274,7 +278,7 @@ impl Shell {
         if !self.store.link.private {
             rail = rail.child(
                 Button::icon("lead-agent", Sign::Agent, "Ask Zephium")
-                    .kind(zephium_ui::parts::ButtonKind::Usual)
+                    .kind(zephium_ui::parts::ButtonKind::Main)
                     .on_press(self.on_shell(cx, |s, _, cx| s.show_panel(Some(Panel::Agent), cx))),
             );
         }

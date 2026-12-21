@@ -50,6 +50,7 @@ async fn load<T, F: Future<Output = Result<T, crate::model::Error>>>(
     }
 }
 
+mod agent;
 mod bookmarks;
 pub(super) mod books;
 mod downloads;
@@ -240,6 +241,7 @@ struct Position {
 #[derive(Default)]
 pub struct PlacesState {
     pub(super) coder: usize,
+    conversation: Option<agent::Draft>,
     brief_kind: usize,
     saving_brief: bool,
     #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -288,6 +290,7 @@ impl PlacesState {
                 self.books = Default::default();
                 self.hours = Default::default();
             }
+            self.conversation = None;
             self.positions.clear();
             self.trail.clear();
             self.scope = Some(scope);
@@ -429,6 +432,11 @@ impl Shell {
             || self.places.editing.take().is_some()
         {
             self.focus_place(window, cx);
+        } else if let Some(input) = self.agent_input()
+            && !input.read(cx).value().is_empty()
+            && input.focus_handle(cx).is_focused(window)
+        {
+            self.focus_place(window, cx);
         } else if let Some((line, _)) = &self.places.line
             && !line.read(cx).value().is_empty()
         {
@@ -498,7 +506,12 @@ impl Shell {
 
     /// Writes on the open place's line, as from the keyboard.
     pub fn write_in_place(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(line) = self.places.line.as_ref().map(|l| l.0.clone()) {
+        if let Some(input) = self.agent_input() {
+            input.update(cx, |input, cx| {
+                input.focus(window, cx);
+                input.set_value(words.to_owned(), window, cx);
+            });
+        } else if let Some(line) = self.places.line.as_ref().map(|l| l.0.clone()) {
             line.update(cx, |line, cx| {
                 line.focus(window, cx);
                 line.set_value(words.to_owned(), window, cx);
@@ -594,6 +607,12 @@ impl Shell {
             }
         }
         runs
+    }
+
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(super) fn focus_for_picture(&mut self, cx: &mut Context<Self>) {
+        self.places.scroll.scroll_to_bottom();
+        cx.notify();
     }
 
     #[cfg(feature = "check-app")]
@@ -803,7 +822,9 @@ impl Shell {
     }
 
     fn focus_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(line) = self.places.line.as_ref().map(|l| l.0.clone()) {
+        if let Some(input) = self.agent_input() {
+            input.update(cx, |input, cx| input.focus(window, cx));
+        } else if let Some(line) = self.places.line.as_ref().map(|l| l.0.clone()) {
             line.update(cx, |line, cx| line.focus(window, cx));
             self.places.cursor = None;
             cx.notify();
@@ -917,6 +938,11 @@ impl Shell {
     pub(super) fn place_editor(&self, w: &Window, cx: &gpui::App) -> Option<super::voice::Editor> {
         use super::voice::Editor;
         use gpui::Focusable as _;
+        if let Some(input) = self.agent_input()
+            && input.focus_handle(cx).is_focused(w)
+        {
+            return Some(Editor::Area(input));
+        }
         let line = self.places.line.as_ref().map(|l| &l.0);
         let editing = self.places.editing.as_ref().map(|l| &l.1);
         for input in line.into_iter().chain(editing) {
@@ -1028,126 +1054,6 @@ impl Shell {
                     .disabled(self.places.saving_brief || line.read(cx).value().trim().is_empty())
                     .on_press(act(cx, |s, w, cx| s.save_brief(false, w, cx))),
             )
-            .into_any_element()
-    }
-
-    fn send_workspace(&mut self, _: bool, w: &mut Window, cx: &mut Context<Self>) {
-        let Some((line, _)) = &self.places.line else {
-            return;
-        };
-        let words = line.read(cx).value().trim().to_owned();
-        if words.is_empty() || self.places.open != Some(Panel::Agent) {
-            return;
-        }
-        if self.connected.agent.live
-            || self.connected.agent.start.is_some()
-            || self.connected.workflow.busy()
-        {
-            return self.notice("Finish the current run first", cx);
-        }
-        self.start_agent(words, None, w, cx);
-        if self.connected.agent.start.is_some() {
-            self.clear_line(w, cx);
-            self.focus_line(w, cx);
-        }
-    }
-
-    fn render_agent_panel(
-        &mut self,
-        wide: gpui::Pixels,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        use gpui::StatefulInteractiveElement as _;
-        use zephium_ui::{
-            parts::{place::Compose, Button, Typed as _},
-            tokens::text,
-        };
-        let line = self.line("Ask Zephium", Self::send_workspace, w, cx);
-        let busy = self.connected.agent.live || self.connected.agent.start.is_some();
-        let look = cx.look();
-        let mut feed = div()
-            .id("workspace-conversation")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.places.scroll)
-            .flex()
-            .flex_col()
-            .gap(space::s24());
-        let runs = self.store.state.runs.clone();
-        let recent: Vec<_> = runs
-            .entries
-            .values()
-            .rev()
-            .filter(|r| {
-                Some(r.key.workspace) == self.workspace() && self.thread_page(r.key.run).is_none()
-            })
-            .take(6)
-            .collect();
-        if recent.is_empty() && !busy {
-            feed = feed.child(
-                div()
-                    .step(text::title())
-                    .child("What would you like to work on?"),
-            );
-        }
-        let last = recent.first().and_then(|r| r.answer);
-        for row in recent.into_iter().rev() {
-            let run = row.key.run;
-            let turn = self.turn_body(row, last, None, wide, cx);
-            feed = feed.child(
-                div()
-                    .id(SharedString::from(format!("workspace-turn-{run}")))
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap(space::s8())
-                    .child(turn)
-                    .child(
-                        Button::new(
-                            "run-on-canvas",
-                            if row.live {
-                                crate::shell::connect::agent::doing(row)
-                            } else {
-                                "View in workspace".into()
-                            },
-                        )
-                        .sign(Sign::Canvas)
-                        .on_press(act(cx, move |s, w, cx| {
-                            s.show_panel(None, cx);
-                            s.go_back(w, cx);
-                            s.view_agent(run, w, cx);
-                            s.face_answer(cx)
-                        })),
-                    ),
-            );
-        }
-        if self.connected.agent.start.is_some() {
-            feed = feed.child(div().step(text::body()).child("Starting…"));
-        }
-        if self.places.scroll.max_offset().y + self.places.scroll.offset().y <= space::s2() {
-            self.places.scroll.scroll_to_bottom();
-        }
-        self.place_frame("agent-panel", cx)
-            .px(space::s24())
-            .pb(space::s16())
-            .gap(space::s12())
-            .child(
-                div()
-                    .step(text::title())
-                    .truncate()
-                    .child(self.workspace_name()),
-            )
-            .child(feed)
-            .child(
-                Compose::new(&line, "Ask Zephium").sign(Sign::Agent).end(
-                    Button::icon("ask-workspace", Sign::Send, "Send")
-                        .disabled(busy || line.read(cx).value().trim().is_empty())
-                        .on_press(act(cx, |s, w, cx| s.send_workspace(false, w, cx))),
-                ),
-            )
-            .text_color(look.ink.primary)
             .into_any_element()
     }
 }

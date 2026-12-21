@@ -266,7 +266,11 @@ impl Shell {
         const ABOVE: f32 = 0.4;
         // A longer one still grows, so it begins near the top at once.
         const MOST: f32 = 72.;
-        let Some(answer) = self.answer_bounds(cx) else {
+        // A running or interrupted turn may still have only its question.
+        if !self.shows_answer(cx) {
+            return;
+        }
+        let Some(answer) = self.answer_layer.read(cx).paper() else {
             return;
         };
         self.followed = None;

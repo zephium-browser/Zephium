@@ -143,7 +143,7 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn history_rows(&self) -> Vec<usize> {
+    pub(in crate::shell) fn history_rows(&self) -> Vec<usize> {
         let lines = self.history_lines();
         let visits = lines.iter().enumerate();
         visits

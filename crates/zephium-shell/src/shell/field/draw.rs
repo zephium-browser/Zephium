@@ -9,7 +9,7 @@ use gpui::{
 use std::time::{Duration, Instant};
 use zephium_ui::movement::Spring;
 use zephium_ui::parts::field::{
-    body_on, controls, controls_height, tall, Field, Found, Hang, Rest, Writing,
+    body_on, controls, controls_height, opened, tall, Field, Found, Hang, Rest, Writing,
 };
 use zephium_ui::parts::{
     coming, Body, Button, ButtonKind, ButtonSize, Chip, KeyHint, Lead, ListRow, Menu, MenuItem,
@@ -88,7 +88,7 @@ impl Shell {
     pub(in crate::shell) fn render_field(
         &mut self,
         well: Bounds<Pixels>,
-        beside: Pixels,
+        beside: (Pixels, Pixels),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Drawn {
@@ -345,10 +345,12 @@ impl Shell {
         }
         let direct = self.field.rows.len() == 1
             && matches!(self.field.rows[0].pick, Pick::Go(_) | Pick::Site(_));
+        let width = opened(well.size.width, self.tools_room());
+        let stacked = width < size::menu_wide() + space::s32() + space::s16();
         let mut high = px(0.);
         // There is no agent to turn to, and nothing to record.
         if anew && !direct && !self.store.link.private {
-            high += controls_height();
+            high += controls_height() * if stacked { 2. } else { 1. };
             if self.agent_first() && !self.field.attached.is_empty() {
                 let n = self.field.attached.len();
                 let summary = if n == 1 {
@@ -413,24 +415,31 @@ impl Shell {
         let rows = self.field.rows.len().min(fits);
         parts.push(self.found(rows, cx).into_any_element());
         if anew && !direct && !self.store.link.private {
-            parts.push(self.controls(well.size.width, cx).into_any_element());
+            parts.push(self.controls(width, stacked, cx).into_any_element());
         }
         tall(high + ListRow::stacked_height() * rows as f32)
     }
 
     /// Who answers, what a search looks for, what else the words can become,
     /// and sending them.
-    fn controls(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
+    fn controls(&self, width: Pixels, stacked: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let asks = self.agent_first();
         let typed = !self.field.text(cx).trim().is_empty();
         let shell = cx.weak_entity();
         let who = Segmented::new(
             "ask-who",
             "Who answers",
-            vec![
-                Segment::new("Search").sign(Sign::Search),
-                Segment::new("Agent").sign(Sign::Agent),
-            ],
+            if width < size::find() + size::control_m() {
+                vec![
+                    Segment::icon("Search", Sign::Search),
+                    Segment::icon("Agent", Sign::Agent),
+                ]
+            } else {
+                vec![
+                    Segment::new("Search").sign(Sign::Search),
+                    Segment::new("Agent").sign(Sign::Agent),
+                ]
+            },
             usize::from(asks),
         )
         .on_change(move |choice, window, cx| {
@@ -505,7 +514,7 @@ impl Shell {
         let words = self.field.text(cx);
         if self.maps_enabled()
             && !asks
-            && width >= size::field_open() + space::s32()
+            && width >= size::field_open()
             && matches!(
                 self.field.rows.first().map(|r| &r.pick),
                 Some(Pick::Search { .. })
@@ -522,54 +531,14 @@ impl Shell {
         let record = self.on_shell(cx, |this, window, cx| this.pick(Pick::Record, window, cx));
         let mut add = Menu::new("add-menu", size::menu_choices());
         if asks {
-            let items = self
-                .cards()
-                .iter()
-                .rev()
-                .filter(|c| {
-                    matches!(
-                        c.kind,
-                        CardKind::Page(_)
-                            | CardKind::Note(_)
-                            | CardKind::Image(_)
-                            | CardKind::File(_)
-                    )
-                })
-                .filter(|c| !self.store.state.canvas.bindings.anonymous.contains(&c.id))
-                .take(24)
-                .enumerate()
-                .map(|(i, c)| {
-                    let id = c.id;
-                    let title = if c.title.is_empty() {
-                        "Untitled".to_string()
-                    } else {
-                        c.title.clone()
-                    };
-                    let item = MenuItem::new(("attach-card", i), title).on_press(self.on_shell(
-                        cx,
-                        move |s, w, cx| {
-                            if let Some(i) = s.field.attached.iter().position(|a| a.card == id) {
-                                s.field.attached.remove(i);
-                            } else if let Some(&changed) =
-                                s.store.state.canvas.bindings.cards.get(&id)
-                            {
-                                s.field.attached.push(crate::pages::runs::Selection {
-                                    card: id,
-                                    changed,
-                                    quote: None,
-                                });
-                            }
-                            s.field.focus(w, cx);
-                            cx.notify();
-                        },
-                    ));
-                    if self.field.attached.iter().any(|a| a.card == id) {
-                        item.ticked()
-                    } else {
-                        item
-                    }
-                })
-                .collect::<Vec<_>>();
+            let items = self.attachment_items(
+                &self.field.attached,
+                |s, id, w, cx| {
+                    Self::toggle_attachment(id, &mut s.field.attached, &s.store.state.canvas);
+                    s.field.focus(w, cx);
+                },
+                cx,
+            );
             if !items.is_empty() {
                 add = add.titled("Attach from this workspace", items);
             }
@@ -597,7 +566,81 @@ impl Shell {
             .kind(ButtonKind::Main)
             .disabled(!typed)
             .on_press(self.on_shell(cx, |this, window, cx| this.accept_field(window, cx)));
-        controls(left, vec![add.into_any_element(), send.into_any_element()])
+        let mut right = vec![add.into_any_element(), send.into_any_element()];
+        if stacked {
+            let tools = left.split_off(1);
+            right.splice(0..0, tools);
+            div()
+                .flex()
+                .flex_none()
+                .flex_col()
+                .child(controls(left, vec![]))
+                .child(controls(vec![], right))
+        } else {
+            controls(left, right)
+        }
+    }
+
+    pub(in crate::shell) fn toggle_attachment(
+        id: crate::model::CardId,
+        attached: &mut Vec<crate::pages::runs::Selection>,
+        canvas: &zephium_host::contract::CanvasView,
+    ) {
+        if let Some(i) = attached.iter().position(|a| a.card == id) {
+            attached.remove(i);
+        } else if let Some(&changed) = canvas.bindings.cards.get(&id) {
+            attached.push(crate::pages::runs::Selection {
+                card: id,
+                changed,
+                quote: None,
+            });
+        }
+    }
+
+    pub(in crate::shell) fn attachment_cards(&self) -> impl Iterator<Item = &crate::model::Card> {
+        self.cards()
+            .iter()
+            .rev()
+            .filter(|c| {
+                matches!(
+                    c.kind,
+                    CardKind::Page(_) | CardKind::Note(_) | CardKind::Image(_) | CardKind::File(_)
+                )
+            })
+            .filter(|c| !self.store.state.canvas.bindings.anonymous.contains(&c.id))
+            .take(24)
+            .map(AsRef::as_ref)
+    }
+
+    pub(in crate::shell) fn attachment_items(
+        &self,
+        attached: &[crate::pages::runs::Selection],
+        toggle: fn(&mut Self, crate::model::CardId, &mut Window, &mut Context<Self>),
+        cx: &Context<Self>,
+    ) -> Vec<MenuItem> {
+        self.attachment_cards()
+            .enumerate()
+            .map(|(i, c)| {
+                let id = c.id;
+                let title = if c.title.is_empty() {
+                    "Untitled".to_string()
+                } else {
+                    c.title.clone()
+                };
+                let item = MenuItem::new(("attach-card", i), title).on_press(self.on_shell(
+                    cx,
+                    move |s, w, cx| {
+                        toggle(s, id, w, cx);
+                        cx.notify();
+                    },
+                ));
+                if attached.iter().any(|a| a.card == id) {
+                    item.ticked()
+                } else {
+                    item
+                }
+            })
+            .collect()
     }
 
     /// What a search drawn on the canvas looks for, each one press away. None
