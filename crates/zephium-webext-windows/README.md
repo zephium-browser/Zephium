@@ -87,6 +87,9 @@ WebView2. Package records include version, manifest version and SHA-256.
 - `run-access-transition.ps1` replaces a keyed test extension from a different,
   narrowed directory without removing its native ID. It asserts local storage
   survival, the native manifest change, and allowed/denied content injection.
+  The popup uses native `tabs.sendMessage` to address two hidden loopback
+  documents and verifies the path and visibility of each reply. This checks
+  live controllers only. The lab does not suspend them.
 - `run-management-resources.ps1` compares 1/3/5 cumulative store extensions with
   persistent per-extension pages and one shared page parked on `about:blank`.
   Each fresh profile idles for 120 seconds; use `-Counts 1 -Modes shared` for one
