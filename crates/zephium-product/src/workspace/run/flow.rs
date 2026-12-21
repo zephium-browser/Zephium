@@ -60,6 +60,7 @@ pub(super) struct Turn {
     waiting: Vec<(usize, Block)>,
     alone: Option<Tool>,
     received: usize,
+    searches: usize,
     next_text: Option<Instant>,
     last: bool,
 }
@@ -358,7 +359,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     pub(super) async fn begin(&mut self, mut s: Selection) -> Result<BoxFuture<'static, Landed>> {
         let key = self.key();
         let item = card(&self.product, key.scope(), s.card).await?;
-        let mode = if self.public_card(s.card) {
+        let mode = if let Some(site) = self.state.request.account_site() {
+            require(self.chosen(s.card) && matches!(item.kind, CardKind::Page(_)))?;
+            ReadMode::Account(site)
+        } else if self.public_card(s.card) {
             ReadMode::Public
         } else {
             ReadMode::Workspace
@@ -493,21 +497,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
                 if search && mode == ReadMode::Public {
                     self.work.since = None;
-                    // A guide often calls for a comparison across several sites.
-                    let count = if self
+                    let count = self
                         .state
-                        .guides
+                        .depth
                         .iter()
-                        .any(|g| matches!(g.as_str(), "Shop" | "Trip" | "Compare and choose"))
-                    {
-                        if self.state.searches() > 1 {
-                            4
-                        } else {
-                            8
-                        }
-                    } else {
-                        5
-                    };
+                        .find(|(id, _)| *id == s.card)
+                        .map_or(5, |(_, n)| usize::from((*n).clamp(1, 8)));
                     self.choose(s.card, count).await?;
                 }
                 Ok(())
@@ -685,11 +680,30 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let terms = Terms::new(
             std::iter::once(words.as_str()).chain(self.queries.iter().map(String::as_str)),
         );
-        let next = evidence::choose(&evidence::hits(&list.text), &terms, &[], &taken, room);
+        let hits = evidence::hits(&list.text);
+        if room == 0 || hits.is_empty() {
+            return Ok(());
+        }
+        if self.familiar.is_none() && self.host.uses_memory() {
+            self.familiar = Some(
+                tokio::time::timeout(
+                    Duration::from_millis(100),
+                    self.host.familiar_sites(self.key()),
+                )
+                .await
+                .unwrap_or_default(),
+            );
+        }
+        let familiar = self
+            .familiar
+            .as_deref()
+            .filter(|_| self.host.uses_memory())
+            .unwrap_or_default();
+        let next = evidence::choose(&hits, &terms, familiar, &taken, room);
         let mut watched = opened.len();
         for url in next {
             let url = String::from(url);
-            if watched < MAX_WATCHED && most > 1 && watched < self.state.searches() {
+            if watched < MAX_WATCHED && watched < self.state.searches() {
                 let tool = Tool::WebFetch {
                     url: url.clone(),
                     parent: Some(search),
@@ -718,7 +732,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             .count();
         let near_limit = match self.budget() {
             Ok(near_limit) => near_limit,
-            Err(_) if self.has_answer() => return self.complete().await,
+            Err(_) if self.has_answer() && !self.state.chat.conclude => {
+                return self.complete().await
+            }
             Err(e) => return Err(e),
         };
         let limit = if self.state.acts() { 10 } else { 4 };
@@ -739,7 +755,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     instruction.into(),
                 )]));
         }
-        let review = if pages > 0
+        let review = if pages >= 2
+            && !self.has_answer()
             && !self.state.acts()
             && !near_limit
             && !self.state.earlier.private
@@ -750,8 +767,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         {
             Some(model::review::Review {
                 prepare: !last && pages >= 6,
-                shopping: self.state.guides.iter().any(|g| g == "Shop"),
-                trip: self.state.guides.iter().any(|g| g == "Trip"),
                 question: self.state.words(),
                 pages: self
                     .state
@@ -772,7 +787,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             pages,
             self.host.reads_results(),
             self.state.chat.unnamed,
-            last || review.as_ref().is_some_and(|r| r.prepare),
+            last,
             &self.state.request,
         );
         let host = self.host.clone();
@@ -796,6 +811,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             waiting: vec![],
             alone: None,
             received: 0,
+            searches: 0,
             next_text: None,
             last,
         });
@@ -806,10 +822,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let Some(mut turn) = self.turn.take() else {
             return Ok(());
         };
-        if turn.model.preparing {
-            if call.name == "prepare_answer" {
-                self.observations(&call.arguments, true).await?;
-            }
+        if turn.model.preparing && call.name == "prepare_answer" {
+            self.observations(&call.arguments, true).await?;
             self.turn = Some(turn);
             return Ok(());
         }
@@ -846,6 +860,21 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 .find(|n| !self.answer().blocks().iter().any(|b| b.id == *n))
                 .unwrap_or(100);
             call.arguments["id"] = json!(id);
+        }
+        if call.name == "show_measurements" && model::valid_reply(&call.arguments) {
+            self.observations(&json!({"chart":call.arguments}), true)
+                .await?;
+            if !self
+                .answer()
+                .blocks()
+                .iter()
+                .any(|b| matches!(b.part, Part::Chart { .. }))
+            {
+                reply.refuse("Copy at least two measured labels and numbers verbatim from their source pages.");
+            }
+            turn.replies.push(reply);
+            self.turn = Some(turn);
+            return Ok(());
         }
         if matches!(call.name.as_str(), "show_products" | "show_stays")
             && model::valid_reply(&call.arguments)
@@ -884,6 +913,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 {
                     reply.error = false;
                     turn.waiting.push((turn.replies.len(), block));
+                }
+            }
+            Ok(t @ Tool::WebSearch { .. }) => {
+                if turn.searches < 3 && self.pages() < MAX_PAGES {
+                    turn.searches += 1;
+                    self.carry(t, &mut reply).await?;
+                } else {
+                    reply.refuse("Use the results already requested before searching further.");
                 }
             }
             Ok(t) => self.carry(t, &mut reply).await?,
@@ -951,9 +988,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     r.body["result"] = json!(truncate(&s, 400).0);
                 }
                 if inspect {
-                    let library = if self.state.request.workspace
-                        || self.host.visible_pages(self.key()).is_some()
-                    {
+                    let library = if name == "recall" && self.state.request.workspace {
                         Some(
                             self.product
                                 .library(
@@ -965,16 +1000,20 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     } else {
                         None
                     };
+                    let personal = if name == "skill"
+                        && self.state.private_outline
+                        && self.state.request.account_site().is_none()
+                    {
+                        self.product.scoped_skills(self.key().scope()).await?
+                    } else {
+                        vec![]
+                    };
                     let body = if name == "skill" {
-                        let personal = library
-                            .as_ref()
-                            .map(|l| l.skills.as_slice())
-                            .unwrap_or_default();
                         self.state
                             .guides
                             .last()
                             .filter(|n| self.host.uses_skill(n))
-                            .and_then(|n| skills::guide(personal, n))
+                            .and_then(|n| skills::guide(&personal, n))
                     } else {
                         library
                             .as_ref()
@@ -1054,9 +1093,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     self.state.chat.conclude = true;
                     return Ok(());
                 }
-                if self.has_answer() {
-                    return self.complete().await;
-                }
                 return Err(e);
             }
         };
@@ -1100,6 +1136,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if !checked && !text.trim().is_empty() {
             self.speak(text).await?;
         }
+        let single = ended
+            .assistant
+            .iter()
+            .filter(|p| matches!(p, WorkModelPart::ToolCall(_)))
+            .count()
+            == 1;
         let mut seen = std::collections::HashSet::new();
         let parts: Vec<_> = ended
             .assistant
@@ -1127,7 +1169,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 .push(WorkModelMessage::Assistant(parts));
         }
         if let Some(tool) = turn.alone {
-            if turn.received == 1 && turn.replies.len() == 1 && !ended.cut && self.budget().is_ok()
+            if single
+                && turn.received == 1
+                && turn.replies.len() == 1
+                && !ended.cut
+                && self.budget().is_ok()
             {
                 self.state.chat.pending = turn.replies.clone();
                 self.carry(tool, &mut turn.replies[0]).await?;
@@ -1142,7 +1188,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if self.state.status != TaskState::Running {
             return Ok(());
         }
-        if ended.cut && !turn.last {
+        if ended.cut {
+            if turn.last {
+                return Err(Error::Capacity);
+            }
             self.state.chat.conclude = true;
             return Ok(());
         }

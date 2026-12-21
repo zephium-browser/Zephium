@@ -29,7 +29,7 @@ pub(super) fn tools() -> Vec<WorkModelTool> {
     add("calculation","Calculate from this question or an earlier answer. A price for a group is a total. Use group size as a multiplier only for an explicitly per-unit price. Include the output unit and a short label when known. Use the original figures in an expression such as (80 + 80 * 15%) / 4.",json!({"label":string,"formula":formula,"unit":string}),"formula");
     add(
         "time",
-        "Convert local YYYY-MM-DDTHH:MM between IANA time zones. For a follow-up use ONE call with the original at and shift_minutes. Show only the new instant.",
+        "Show the current clock with at='now', from='UTC' and to=IANA zone. Or convert local YYYY-MM-DDTHH:MM between IANA zones. For a follow-up use ONE call with the original at and shift_minutes. Show only the new instant.",
         json!({"at":string,"from":string,"to":string,"source":source,"shift_minutes":{"type":"integer","description":"Elapsed minutes after the original time, negative for earlier"}}),
         "at from to",
     );
@@ -51,7 +51,7 @@ pub(super) fn tools() -> Vec<WorkModelTool> {
     );
     add(
         "day_plan",
-        "Schedule non-overlapping HH:MM intervals for YYYY-MM-DD.",
+        "Schedule one continuous HH:MM interval per task on YYYY-MM-DD. Respect stated durations and avoid overlaps.",
         json!({"date":string,"events":array(&event)}),
         "date events",
     );
@@ -85,12 +85,12 @@ pub(super) fn tools() -> Vec<WorkModelTool> {
     );
     add(
         "chart",
-        "Chart two or more values. Put the unit only on the axis. Give each point a label {text, source} and value. For local inputs use source 0 and bare numbers. For page inputs use formulas quoting pages.",
+        "Chart two or more values. Put the unit only on the axis. Give each point a label {text, source} and value. For local inputs use source 0 and bare numbers. For measurements from pages use show_measurements instead.",
         json!({"title":string,"unit":string,"points":array(&point)}),
         "unit points",
     );
     let cell = json!({"anyOf":[string,object(json!({"observed":fact}),"observed"),object(json!({"calculated":formula,"unit":string}),"calculated unit")]});
-    add("table","Calculate or compare values. Use plain strings for headings, least or most to rank the last row.",json!({"title":string,"rows":array(&array(&cell)),"columns":array(&string),"pick":{"type":"string","enum":["least","most"]}}),"columns rows");
+    add("table","Only for calculations or exact quotes. Use strings for headings and {observed:{text,source}} for each verbatim page value. Put interpretation in the answer.",json!({"title":string,"rows":array(&array(&cell)),"columns":array(&string),"pick":{"type":"string","enum":["least","most"]}}),"columns rows");
     let bounds = object(json!({"min":number,"max":number}), "min max");
     add(
         "control",

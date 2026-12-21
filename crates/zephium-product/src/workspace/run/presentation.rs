@@ -283,11 +283,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     }
 
     pub(super) async fn observations(&mut self, v: &Value, early: bool) -> Result<()> {
-        let shopping = self.state.guides.iter().any(|g| g == "Shop");
-        if !v["costs"].is_object()
-            && !v["chart"].is_object()
-            && (shopping || (!early && v["choosing"] == true))
-        {
+        if !v["costs"].is_object() && !v["chart"].is_object() && (early || v["choosing"] == true) {
             self.listings(&v["products"], false).await?;
         }
         self.listings(&v["stays"], true).await?;

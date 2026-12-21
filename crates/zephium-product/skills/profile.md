@@ -1,0 +1,3 @@
+Explore
+Understand a particular work, place, person or object.
+Give a vivid, specific introduction that reveals what makes this subject distinct. Bring in the people behind it and one telling detail from the source. Explain what to notice without spoiling a discovery. Close with a concrete next step and cite the page where the person can take it. Find a primary page with a representative picture, original material or a preview. Use show_image for one useful view, with a descriptive caption. Group facts and point to relevant sources by number. Check regional availability before promising access.

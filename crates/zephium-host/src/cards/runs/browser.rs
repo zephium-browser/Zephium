@@ -121,12 +121,12 @@ impl Host {
         // Pages the run opened are brought into view one after another.
         let _turn = match mode {
             ReadMode::Public => Some(self.web.turn().await),
-            ReadMode::Workspace => None,
+            ReadMode::Workspace | ReadMode::Account(_) => None,
         };
         self.web.held.until_answered(s.card).await;
         self.web.held.read(s.card);
         let visible = &self.runs.visible;
-        let revision = (mode == ReadMode::Workspace).then_some(s.changed);
+        let revision = (mode != ReadMode::Public).then_some(s.changed);
         let current = || visible.page(key.scope(), s.card, revision);
         let mut started = Instant::now();
         let mut asked = None::<Instant>;
@@ -219,6 +219,26 @@ impl Host {
                 pages::Banner::None | pages::Banner::Refused => {}
             }
         }
+        if matches!(mode, ReadMode::Account(_)) {
+            let question = self.question.as_deref().ok_or(Error::Stale)?;
+            let read = self.runs.observe(page).await?;
+            if !valid() {
+                return Err(Error::Stale);
+            }
+            let passages: Vec<_> = read
+                .passages
+                .into_iter()
+                .map(|p| w::Passage {
+                    heading: matches!(p.role, PageRole::Heading(_)),
+                    text: p.text,
+                })
+                .collect();
+            return reading(w::page_passages(
+                &passages,
+                question,
+                MAX_CONTEXT_ITEM_BYTES.min(8192),
+            ));
+        }
         let armed = self.runs.untouched(page).await;
         let read = self.runs.observe(page).await?;
         let mut passages = Vec::new();
@@ -262,7 +282,7 @@ impl Host {
                 }
                 item.changed
             }
-            ReadMode::Workspace => s.changed,
+            ReadMode::Workspace | ReadMode::Account(_) => s.changed,
         };
         let mut text = String::new();
         let mut offers = vec![];
@@ -612,6 +632,53 @@ impl w::Host for Host {
         (visible.window.scope == Some(key.scope()))
             .then(|| visible.shown.keys().copied().take(8).collect())
     }
+    async fn familiar_sites(&self, key: Key) -> Vec<String> {
+        use zephium_core::{ports::store::Store, preferences::Preference};
+        let allowed = || {
+            self.runs.check(key).is_ok()
+                && matches!(self.runs.partition, Partition::Persistent(_))
+                && self.uses_memory()
+                && self
+                    .runs
+                    .jobs
+                    .settings
+                    .borrow()
+                    .value
+                    .enabled(Preference::History)
+        };
+        if !allowed() {
+            return vec![];
+        }
+        let store = self.runs.store.clone();
+        let mut sites = tokio::task::spawn_blocking(move || {
+            let visits = store.history_page(key.profile, "", None, None, 128);
+            let mut once = HashSet::new();
+            let mut frequent = Vec::new();
+            for visit in visits {
+                let Ok(url) = url::Url::parse(&visit.url) else {
+                    continue;
+                };
+                let Some(host) = url.domain().filter(|_| url.scheme() == "https") else {
+                    continue;
+                };
+                let site = host.trim_start_matches("www.").to_owned();
+                if !once.insert(site.clone()) && !frequent.contains(&site) {
+                    frequent.push(site);
+                    if frequent.len() == 16 {
+                        break;
+                    }
+                }
+            }
+            frequent
+        })
+        .await
+        .unwrap_or_default();
+        if !allowed() {
+            return vec![];
+        }
+        sites.retain(|host| self.runs.allowed_site(&format!("https://{host}/")));
+        sites
+    }
     fn responding(&self) {
         let _ = self.events.try_send(Update::Responding);
     }
@@ -666,6 +733,15 @@ impl w::Host for Host {
                 let View::Page { url, .. } = get(Query::Page(page)).await? else {
                     return Err(Error::Missing);
                 };
+                if let ReadMode::Account(site) = mode
+                    && (!Request::matches_site(site, &url)
+                        || self
+                            .selected
+                            .get(&s.card)
+                            .is_none_or(|p| p.item != page || p.anonymous))
+                {
+                    return Err(Error::Stale);
+                }
                 let card = s.card;
                 let read = self.page(key, mode, s, url);
                 // A page the run opened is not waited for once it has died.
