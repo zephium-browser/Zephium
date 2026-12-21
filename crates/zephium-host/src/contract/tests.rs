@@ -923,6 +923,29 @@ async fn today_follows_a_result_into_another_space_and_remembers_leaving_and_qui
 }
 
 #[tokio::test]
+async fn first_window_restores_its_last_view_then_follows_camera_edits() {
+    let (temp, profile, link, writer) = open().await;
+    let scope = link.current().canvas.scope;
+    assert!(writer.finish().await && profile.close().await);
+    let profile = Profile::prepare(ProfileDirectory::temporary(&temp).unwrap())
+        .await
+        .unwrap();
+    let saved = Camera {
+        x: 728,
+        y: 254,
+        zoom_milli: 605,
+    };
+    let (mut link, writer) = Window::restore(&profile, Some(0), Some(scope), Some(saved))
+        .await
+        .unwrap();
+    assert_eq!(link.current().canvas.workspace.camera, saved);
+    let moved = Camera { x: -180, ..saved };
+    done(&mut link, Ask::Edit(Intent::Camera(moved))).await;
+    assert_eq!(link.current().canvas.workspace.camera, moved);
+    assert!(writer.finish().await && profile.close().await);
+}
+
+#[tokio::test]
 async fn windows_share_cards_and_keep_separate_drafts_even_when_the_queue_is_full() {
     let (temp, profile, mut a, wa) = open().await;
     let (mut b, wb) = Window::connect(&profile).await.unwrap();

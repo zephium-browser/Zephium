@@ -87,6 +87,7 @@ pub struct SideState {
     drag: Option<drag::Drag>,
     targets: zephium_ui::parts::sidebar::DropAreas,
     outline: Outline,
+    expanded_run: Option<RowKey>,
     swipe: Swipe,
     swipe_frame: bool,
 
@@ -138,6 +139,7 @@ impl SideState {
             drag: None,
             targets: Default::default(),
             outline: Outline::load(choices),
+            expanded_run: None,
             swipe: Swipe::default(),
             swipe_frame: false,
 
@@ -174,6 +176,7 @@ impl Shell {
     }
     pub(super) fn restore_scroll(&mut self) {
         self.side.cursor = None;
+        self.side.expanded_run = None;
         self.side.revealed.set(None);
         self.side.previewing = None;
         self.side.list.set_offset(point(
@@ -217,7 +220,7 @@ impl Shell {
                                 .borrow_mut()
                                 .get(&app.id)
                                 .map(|(_, icon)| icon.clone())
-                                .unwrap_or_else(|| AppIcon::Letter(app.title.clone().into()))
+                                .unwrap_or(AppIcon::Sign(Sign::Page))
                         },
                         |picture| self.app_icon(app.id, picture),
                     ),
@@ -264,7 +267,7 @@ impl Shell {
         let lead = if day.is_some() {
             Lead::Sign(Sign::Today)
         } else {
-            self.workspace_lead(workspace, &name)
+            self.workspace_lead(workspace)
         };
         let mut row = SidebarRow::new(workspace_key(workspace.id), name, lead);
         row.moves = day.is_none();
@@ -305,7 +308,27 @@ impl Shell {
             .collect()
     }
 
-    fn tab_tree(&self, rows: &mut Vec<SidebarRow>, cx: &gpui::App) {
+    fn tab_tree(&self, workspace: &mut SidebarRow, cx: &gpui::App) {
+        let spine = &self.search.read(cx).spine;
+        let rows = &mut workspace.inside;
+        // Reviewing an answer clears its attention flag. Keep the current
+        // run and its pages reachable until the person leaves it.
+        if let Some(active) = spine.active
+            && let Some(chapter) = spine.rows.iter().find(|r| {
+                r.is_agent() && (r.run.requests.contains(&active) || r.run.pages.contains(&active))
+            })
+        {
+            let target = chapter.target(None);
+            if !rows.iter().any(|r| r.key == card_key(target))
+                && let Some(mut head) = self.outline_rows(&[target]).pop()
+            {
+                head.moves = false;
+                rows.insert(0, head);
+                workspace
+                    .arrow
+                    .get_or_insert(!self.folded(self.store.state.canvas.workspace.id));
+            }
+        }
         if rows.is_empty() {
             return;
         }
@@ -329,10 +352,10 @@ impl Shell {
         }
         // A search or a reviewed run needn't itself be a kept tab. Give
         // its visible children the very same heading as the canvas shelf.
-        let spine = &self.search.read(cx).spine;
         let pool: HashMap<_, _> = rows.iter().enumerate().map(|(i, r)| (r.key, i)).collect();
         let mut parents = HashMap::new();
         let mut headings = HashMap::new();
+        let mut sessions = HashMap::new();
         for chapter in &spine.rows {
             let run = &chapter.run;
             let key = card_key(chapter.target(None));
@@ -351,13 +374,20 @@ impl Shell {
             if !shown {
                 continue;
             }
+            if chapter.is_agent() {
+                sessions.insert(key, run);
+            }
             if let Some(&i) = pool.get(&key) {
                 rows[i].name = chapter.name.clone();
             } else {
-                headings.insert(
-                    key,
-                    SidebarRow::new(key, chapter.name.clone(), Lead::Sign(chapter.sign)),
-                );
+                let mut head = SidebarRow::new(key, chapter.name.clone(), Lead::Sign(chapter.sign));
+                if chapter.is_agent() {
+                    head.kind = "agent";
+                    if let Some(row) = self.outline_rows(&[chapter.target(None)]).pop() {
+                        head.lead = row.lead;
+                    }
+                }
+                headings.insert(key, head);
             }
         }
         let mut groups = indexmap::IndexMap::new();
@@ -372,8 +402,49 @@ impl Shell {
                 group.1.push(row);
             }
         }
-        for (head, children) in groups.into_values() {
+        for (head, mut children) in groups.into_values() {
             if let Some(mut head) = head {
+                if let Some(run) = sessions.get(&head.key) {
+                    // Follow-ups share one destination. Only materialize the
+                    // run's other pages while its disclosure is open.
+                    children.retain(|row| row.kind != "agent");
+                    let pages = || {
+                        run.pages
+                            .iter()
+                            .copied()
+                            .filter(|id| Some(card_key(*id)) != second)
+                    };
+                    let count = pages().count();
+                    if count > 0 {
+                        let open = self.side.expanded_run == Some(head.key);
+                        head.arrow = Some(open);
+                        head.end = Some(if count == 1 {
+                            "1 page".into()
+                        } else {
+                            format!("{count} pages").into()
+                        });
+                        if open {
+                            let missing: Vec<_> = pages()
+                                .filter(|id| !pool.contains_key(&card_key(*id)))
+                                .collect();
+                            for mut page in self.outline_rows(&missing) {
+                                // Visiting a page still goes through open_card,
+                                // including the host hand-off for anonymous pages.
+                                page.moves = false;
+                                if let RowKey::Item(OutlineKey::Record(id)) = page.key {
+                                    page.selected = self.place == Place::Canvas
+                                        && self.side.selection.ids.contains(&id);
+                                    page.chosen = self.front_card() == Some(id.into());
+                                }
+                                children.push(page);
+                            }
+                        } else {
+                            head.chosen |= children.iter().any(|r| r.chosen);
+                            head.selected |= children.iter().any(|r| r.selected);
+                            children.clear();
+                        }
+                    }
+                }
                 head.inside.extend(children);
                 rows.push(head);
             } else {
@@ -459,7 +530,7 @@ impl Shell {
                         child.chosen = self.front_card() == Some(id.into());
                     }
                 }
-                self.tab_tree(&mut row.inside, cx);
+                self.tab_tree(&mut row, cx);
             }
             row
         });
@@ -632,10 +703,11 @@ impl Shell {
                 .children(marks)
                 .into_any_element()
         });
+        let agents = self.working_agents(&model, cx);
         let sidebar = Sidebar::new(model, self.sidebar_actions(cx))
             .width(width, self.side_icons_only())
             .slide(self.swipe_offset(), self.neighbour(), self.reduce())
-            .agents(self.working_agents(cx))
+            .agents(agents)
             .over_foot(download)
             .editor(editor)
             .space_editor(space_editor)
@@ -692,7 +764,7 @@ impl Shell {
         rows
     }
 
-    fn working_agents(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    fn working_agents(&self, model: &SidebarModel, cx: &Context<Self>) -> Option<AnyElement> {
         use gpui::StatefulInteractiveElement as _;
         use zephium_ui::parts::{ListRow, RunMark, TabRow, Typed as _};
         use zephium_ui::tokens::{space, text, ActiveLook as _};
@@ -706,7 +778,16 @@ impl Shell {
             _ => 2,
         });
         let mut threads = std::collections::HashSet::new();
-        agents.retain(|(_, row)| threads.insert(row.thread));
+        let visible: std::collections::HashSet<_> = model.keys().into_iter().collect();
+        for (id, row) in &agents {
+            if visible.contains(&card_key(*id)) {
+                threads.insert(row.thread);
+            }
+        }
+        agents.retain(|(_, row)| threads.insert(row.thread) && (row.live || row.error.is_some()));
+        if agents.is_empty() {
+            return None;
+        }
         let compact = self.side_icons_only();
         let title = (!compact).then(|| {
             div()
@@ -751,7 +832,7 @@ impl Shell {
             }
         });
         let high = if compact {
-            size::row()
+            size::sidebar_row()
         } else {
             ListRow::stacked_height()
         };
@@ -970,7 +1051,7 @@ impl Shell {
                             bounds.center().x,
                             bounds.top()
                                 + self.side.list.offset().y
-                                + size::row() * (at + 1) as f32,
+                                + size::sidebar_row() * (at + 1) as f32,
                         ),
                         window,
                         cx,
@@ -982,13 +1063,18 @@ impl Shell {
                     && model.row(key).is_some_and(|r| r.arrow == Some(true))
                 {
                     self.fold_row(key, cx);
-                }
-                if matches!(self.side.cursor, Some(RowKey::Item(_))) {
-                    self.side.cursor = self.workspace().map(workspace_key);
+                } else if let Some(key @ RowKey::Item(_)) = self.side.cursor {
+                    self.side.cursor = model
+                        .rows
+                        .iter()
+                        .flat_map(|row| &row.inside)
+                        .find(|row| row.inside.iter().any(|child| child.key == key))
+                        .map(|row| row.key)
+                        .or_else(|| self.workspace().map(workspace_key));
                 }
             }
             "right" => {
-                if let Some(key @ RowKey::Workspace(_)) = self.side.cursor {
+                if let Some(key) = self.side.cursor {
                     if model.row(key).is_some_and(|r| r.arrow == Some(false)) {
                         self.fold_row(key, cx);
                     } else if let Some(first) = model.row(key).and_then(|r| r.inside.first()) {

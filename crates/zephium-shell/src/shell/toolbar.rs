@@ -10,7 +10,7 @@ use gpui::{
 use zephium_core::preferences::{Preference as P, PreferenceValue as V};
 use zephium_host::contract::SettingChange;
 use zephium_ui::{
-    parts::{Body, Button, Menu, MenuItem, Typed as _},
+    parts::{Body, Button, ButtonKind, ButtonSize, Menu, MenuItem, Typed as _},
     sign::Sign,
     tokens::{line, size, space, text, ActiveLook as _},
 };
@@ -79,7 +79,7 @@ impl Shell {
         if self.panel_beside() || (self.places.open.is_none() && self.front.talk.is_some()) {
             Self::task_width().min((px(self.size.0) - size::find()).max(size::menu_wide()))
         } else {
-            size::control_m() + space::s8() * 2.
+            size::control_l() + space::s8() * 2.
         }
     }
 
@@ -107,7 +107,7 @@ impl Shell {
             } else {
                 let title = match self.places.open {
                     Some(Panel::Needs) => "Notifications",
-                    Some(Panel::Agent) => "Zephium",
+                    Some(Panel::Agent) => "Workspace agent",
                     Some(Panel::Brief) => "Coding task",
                     _ => "Workspace",
                 };
@@ -138,14 +138,10 @@ impl Shell {
                                 }),
                             ),
                         )
-                        .children((self.places.open == Some(Panel::Agent)).then(|| {
-                            zephium_ui::parts::Avatar::new("Zephium")
-                                .face(zephium_ui::parts::Face::Agent)
-                        }))
                         .child(
                             div()
-                                .step(text::caption())
-                                .text_color(look.ink.secondary)
+                                .step(text::navigation())
+                                .text_color(look.ink.primary)
                                 .child(title),
                         ),
                 )
@@ -159,6 +155,7 @@ impl Shell {
                 )
                 .into_any_element();
         }
+        let workspace = self.place == Place::Canvas && self.places.open.is_none();
         let mut rail = base
             .id("toolbar")
             .role(Role::Navigation)
@@ -170,7 +167,13 @@ impl Shell {
             .gap(space::s8())
             .child(
                 Button::icon("workspace", Sign::Canvas, "Workspace")
-                    .on(self.place == Place::Canvas && self.places.open.is_none())
+                    .size(ButtonSize::Large)
+                    .kind(if workspace {
+                        ButtonKind::Main
+                    } else {
+                        ButtonKind::Bare
+                    })
+                    .on(workspace)
                     .on_press(self.on_shell(cx, |s, w, cx| {
                         s.show_panel(None, cx);
                         if s.places.open.is_none() {
@@ -180,12 +183,7 @@ impl Shell {
                         }
                     })),
             )
-            .child(
-                div()
-                    .w(size::icon_m())
-                    .h(line::edge())
-                    .bg(look.fill.quiet_hover),
-            );
+            .child(div().w(size::control_s()).h(line::edge()).bg(look.guide));
         let pins = self.pins();
         let mut tools = div()
             .id("pinned-tools")
@@ -205,7 +203,7 @@ impl Shell {
                 continue;
             }
             let item = MenuItem::new(("tool", i), name).sign(sign);
-            let button = Button::icon(("pinned", i), sign, name);
+            let button = Button::icon(("pinned", i), sign, name).size(ButtonSize::Large);
             let item = if tool == Tool::Closed {
                 if pinned {
                     tools = tools.child(
@@ -266,6 +264,7 @@ impl Shell {
                     "more-open",
                     |open, press| {
                         Button::icon("more-tools-button", Sign::More, "More tools")
+                            .size(ButtonSize::Large)
                             .on(open)
                             .on_press(move |w, cx| press(w, cx))
                     },
@@ -278,7 +277,8 @@ impl Shell {
         if !self.store.link.private {
             rail = rail.child(
                 Button::icon("lead-agent", Sign::Agent, "Ask Zephium")
-                    .kind(zephium_ui::parts::ButtonKind::Main)
+                    .size(ButtonSize::Large)
+                    .kind(ButtonKind::Usual)
                     .on_press(self.on_shell(cx, |s, _, cx| s.show_panel(Some(Panel::Agent), cx))),
             );
         }

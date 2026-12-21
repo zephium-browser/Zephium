@@ -1255,6 +1255,53 @@ fn an_address_keeps_the_exact_view_under_it() -> anyhow::Result<()> {
 }
 
 #[test]
+fn the_space_menu_reserves_the_area_above_its_button_for_native_pages() -> anyhow::Result<()> {
+    use gpui::{MouseButton, MouseDownEvent, PlatformInput};
+    use zephium_ui::{
+        parts::flyouts,
+        tokens::{size, space},
+    };
+    run(|b| {
+        for _ in 0..5 {
+            b.cx.advance_clock(zephium_ui::motion::FADE);
+            draw(b)?;
+        }
+        let list = b.read(|s| s.side.list.bounds());
+        let position = gpui::point(
+            list.left() + space::s8() * 3.,
+            list.bottom() + space::s4() + size::sidebar_row() / 2.,
+        );
+        let before = flyouts();
+        b.cx.update_window(b.window, |_, w, cx| {
+            w.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    position,
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                cx,
+            );
+        })?;
+        for _ in 0..3 {
+            b.cx.advance_clock(zephium_ui::motion::FADE);
+            draw(b)?;
+        }
+        assert!(b.update(|_, w, _| w.context_stack().iter().any(|c| c.contains("Flyout")))?);
+        let after = flyouts();
+        assert!(
+            after.iter().any(|at| !before.contains(at)
+                && at.bottom() <= position.y
+                && at.left() <= position.x
+                && at.right() > position.x
+                && at.size.height > size::sidebar_row()),
+            "{position:?} {after:?}"
+        );
+        Ok(())
+    })
+}
+
+#[test]
 fn sidebar_swipe_cost() -> anyhow::Result<()> {
     run(|b| {
         notes(b, 1)?;
@@ -1292,7 +1339,7 @@ fn sidebar_swipe_cost() -> anyhow::Result<()> {
             draw(b)?;
         }
         let mut times = vec![];
-        let row = zephium_ui::tokens::size::row();
+        let row = zephium_ui::tokens::size::sidebar_row();
         let delta = zephium_ui::tokens::size::sidebar() / 36.;
         for i in 0..120 {
             let start = std::time::Instant::now();
@@ -1343,7 +1390,7 @@ fn dragging_a_row_can_be_cancelled_or_undone() -> anyhow::Result<()> {
         }
         let order = b.read(|s| s.store.state.canvas.outline.to_vec());
         let list = b.read(|s| s.side.list.bounds());
-        let row = zephium_ui::tokens::size::row();
+        let row = zephium_ui::tokens::size::sidebar_row();
         let start = gpui::point(list.center().x, list.top() + row * 1.5);
         let end = gpui::point(start.x, start.y + row * 2.);
         let dispatch = |b: &mut Bench, event| {

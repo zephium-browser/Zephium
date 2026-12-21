@@ -235,6 +235,7 @@ small = { size = 12, line = 16, weight = 400 }
 body = { size = 13, line = 18, weight = 400 }
 # Names of things: buttons, rows that are chosen, table heads.
 label = { size = 13, line = 18, weight = 500 }
+navigation = { size = 14, line = 20, weight = 500 }
 # What you type in the field, and prose in an answer.
 reading = { size = 15, line = 22, weight = 400 }
 # Card titles.
@@ -331,7 +332,10 @@ channel = 6
 slider = 200
 slider_slab_w = 22
 slider_slab_h = 18
-sidebar = 252
+sidebar = 270
+sidebar_row = 34
+# Below this width the three coding agents share a menu.
+island_names = 540
 # The room the window's own buttons take at the top. Its middle lies on
 # the same line as the middle of the closed field.
 sidebar_top = 56

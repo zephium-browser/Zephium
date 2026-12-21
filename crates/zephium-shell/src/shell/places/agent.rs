@@ -7,8 +7,10 @@ use zephium_ui::{
     parts::{
         field::controls,
         inline::{self, InputEvent, TextareaState},
-        Body, Button, ButtonKind, ButtonSize, Menu, RunMark, Typed as _,
+        Avatar, Body, Button, ButtonKind, ButtonSize, Face, ListRow, Menu, MenuButton, RunMark,
+        Typed as _,
     },
+    sign::Glyph,
     tokens::{line, text},
 };
 
@@ -20,7 +22,7 @@ pub(super) struct Draft {
 }
 
 impl Shell {
-    pub(super) fn agent_input(&self) -> Option<Entity<TextareaState>> {
+    pub(in crate::shell) fn agent_input(&self) -> Option<Entity<TextareaState>> {
         let places = &self.places;
         (places.open == Some(Panel::Agent) && places.scope == Some(self.store.scope().0))
             .then(|| places.conversation.as_ref().map(|d| d.input.clone()))
@@ -78,6 +80,22 @@ impl Shell {
             draft
                 .input
                 .update(cx, |input, cx| input.set_value("", w, cx));
+            cx.notify();
+        }
+    }
+
+    fn attach_to_draft(
+        &mut self,
+        id: crate::model::CardId,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.places.scope == Some(self.store.scope().0)
+            && let Some(draft) = &mut self.places.conversation
+        {
+            draft.submitted = None;
+            Self::toggle_attachment(id, &mut draft.attached, &self.store.state.canvas);
+            self.focus_line(w, cx);
             cx.notify();
         }
     }
@@ -143,23 +161,14 @@ impl Shell {
                 format!("{} items attached", attached.len())
             }
         });
-        let items = self.attachment_items(
-            attached,
-            |s, id, w, cx| {
-                if let Some(draft) = &mut s.places.conversation {
-                    draft.submitted = None;
-                    Self::toggle_attachment(id, &mut draft.attached, &s.store.state.canvas);
-                    s.focus_line(w, cx);
-                }
-            },
-            cx,
-        );
+        let items = self.attachment_items(attached, Self::attach_to_draft, cx);
         let model = self
             .opens(
                 "workspace-model",
                 |open, key| {
-                    Button::icon("model", Sign::Agent, "Choose model")
-                        .on(open)
+                    MenuButton::new("model", "Model")
+                        .kind(ButtonKind::Bare)
+                        .open(open)
                         .on_press(move |w, cx| key(w, cx))
                 },
                 Body::Menu(self.field_models(cx)),
@@ -190,11 +199,16 @@ impl Shell {
                 .anchor(Anchor::BottomRight);
             right.push(add.into_any_element());
         }
+        let ready = !busy && !input.read(cx).value().trim().is_empty();
         right.push(
-            Button::new("ask-workspace", "Send to canvas")
-                .sign(Sign::Send)
-                .kind(ButtonKind::Main)
-                .disabled(busy || input.read(cx).value().trim().is_empty())
+            Button::icon("ask-workspace", Sign::Send, "Send to Zephium")
+                .size(ButtonSize::Large)
+                .kind(if ready {
+                    ButtonKind::Main
+                } else {
+                    ButtonKind::Usual
+                })
+                .disabled(!ready)
                 .on_press(act(cx, |s, w, cx| s.send_workspace(w, cx)))
                 .into_any_element(),
         );
@@ -210,7 +224,7 @@ impl Shell {
             .flex_col()
             .gap(space::s8())
             .px(space::s12())
-            .pt(space::s12())
+            .pt(space::s16())
             .bg(look.tone.raised)
             .lit(radius::card(), edge)
             .children(summary.map(|summary| {
@@ -240,10 +254,13 @@ impl Shell {
                     )
             }))
             .child(inline::composer(&input, "Ask Zephium"))
-            .child(controls(
-                vec![model.into_any_element(), dictate.into_any_element()],
-                right,
-            ))
+            .child(
+                controls(
+                    vec![model.into_any_element(), dictate.into_any_element()],
+                    right,
+                )
+                .h(size::control_l()),
+            )
             .into_any_element()
     }
 
@@ -290,29 +307,65 @@ impl Shell {
             .as_ref()
             .filter(|run| Some(run.view.id) == submitted);
         if recent.is_empty() && pending.is_none() {
-            let hint = if self.cards().is_empty() {
-                "Start with a question. Your work opens on the canvas."
+            let mut cards = self.attachment_cards().take(3).peekable();
+            let mut choices = div().flex().flex_none().flex_col().gap(space::s4());
+            let heading = if cards.peek().is_some() {
+                for (i, card) in cards.enumerate() {
+                    let row = self.card_row(card);
+                    let id = card.id;
+                    let chosen = self
+                        .places
+                        .conversation
+                        .as_ref()
+                        .is_some_and(|d| d.attached.iter().any(|a| a.card == id));
+                    choices = choices.child(
+                        ListRow::new(("workspace-source", i), row.name)
+                            .lead(row.lead.draw(look.ink.primary, &look))
+                            .end(Glyph::new(if chosen { Sign::Tick } else { Sign::Add }))
+                            .chosen(chosen)
+                            .on_press(act(cx, move |s, w, cx| s.attach_to_draft(id, w, cx))),
+                    );
+                }
+                "Attach from this workspace"
             } else {
-                "Attach a page or note, or start with a question. Your work opens on the canvas."
+                let drafting = self
+                    .agent_input()
+                    .is_some_and(|input| !input.read(cx).value().is_empty());
+                for (i, (sign, prompt)) in [
+                    (Sign::Search, "Compare two options"),
+                    (Sign::Note, "Draft a project plan"),
+                    (Sign::Today, "Plan my day"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    choices = choices.child(
+                        ListRow::new(("workspace-starter", i), prompt)
+                            .disabled(drafting)
+                            .lead(Glyph::new(sign))
+                            .on_press(act(cx, move |s, w, cx| {
+                                if s.agent_input()
+                                    .is_some_and(|input| input.read(cx).value().is_empty())
+                                {
+                                    s.write_in_place(&format!("{prompt} "), w, cx);
+                                } else {
+                                    s.focus_line(w, cx);
+                                }
+                            })),
+                    );
+                }
+                "Start a draft"
             };
             feed = feed.child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(space::s8())
-                    .pt(space::s24())
-                    .child(
-                        div()
-                            .step(text::title())
-                            .child("What would you like to work on?"),
-                    )
-                    .child(
-                        div()
-                            .step(text::body())
-                            .text_color(look.ink.secondary)
-                            .child(hint),
-                    ),
+                    .child(div().step(text::navigation()).child(heading))
+                    .child(choices),
             );
+        } else if !recent.is_empty() {
+            feed = feed.child(div().step(text::navigation()).child("Recent work"));
         }
         let last = recent.first().and_then(|(_, r)| r.answer);
         for (card, row) in recent.into_iter().rev() {
@@ -411,9 +464,31 @@ impl Shell {
             .gap(space::s12())
             .child(
                 div()
-                    .step(text::title())
-                    .truncate()
-                    .child(self.workspace_name()),
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(space::s12())
+                    .py(space::s12())
+                    .child(
+                        Avatar::new("Zephium")
+                            .face(Face::Agent)
+                            .size(size::table_row()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().step(text::heading()).child("Zephium"))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .step(text::body())
+                                    .text_color(look.ink.secondary)
+                                    .child(self.workspace_name()),
+                            ),
+                    ),
             )
             .child(feed)
             .children((!at_end).then(|| {

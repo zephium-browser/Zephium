@@ -62,13 +62,28 @@ impl<H: Capture> Check<'_, H> {
         self.update(|_, w, _| w.context_stack().iter().any(|c| c.contains("Flyout")))
     }
 
+    // A previous menu can finish fading during the click, leaving the
+    // total unchanged. Look for a new painted rectangle in this viewport.
+    fn menu_panels(&mut self) -> Result<Vec<gpui::Bounds<Pixels>>> {
+        self.update(|_, w, _| {
+            let viewport = gpui::Bounds::new(gpui::Point::default(), w.viewport_size());
+            flyouts()
+                .into_iter()
+                .filter(|b| !b.intersect(&viewport).is_empty())
+                .collect()
+        })
+    }
+
     async fn open_photo(&mut self, at: gpui::Point<Pixels>, name: &str, width: &str) -> Result<()> {
-        let before = self.update(|_, _, _| flyouts().len())?;
+        let before = self.menu_panels()?;
         self.click(at).await?;
         self.picture(&format!("frame-{name}-{width}"), None).await?;
-        let panels = self.update(|_, _, _| flyouts().len())?;
+        let panels = self.menu_panels()?;
         let focused = self.focused_flyout()?;
-        record(&format!("{name} menu {width}"), focused && panels > before);
+        record(
+            &format!("{name} menu {width}"),
+            focused && panels.iter().any(|b| !before.contains(b)),
+        );
         if !focused {
             return Ok(());
         }
@@ -84,7 +99,8 @@ impl<H: Capture> Check<'_, H> {
                 self.picture(&format!("frame-{name}-{width}"), None).await?;
                 record(
                     &format!("{name} menu {width}"),
-                    self.focused_flyout()? && self.update(|_, _, _| flyouts().len() > panels)?,
+                    self.focused_flyout()?
+                        && self.menu_panels()?.iter().any(|b| !panels.contains(b)),
                 );
                 self.key("left")?;
                 self.pause(180).await;
@@ -182,6 +198,35 @@ impl<H: Capture> Check<'_, H> {
         let old = self.update(|_, w, _| w.viewport_size())?;
         for (width, x, y) in WIDTHS {
             self.resize_frame(size(px(x), px(y))).await?;
+            self.show_sidebar().await?;
+            let run = self.update(|s, w, cx| {
+                let model = s.sidebar_model(w, cx);
+                let key = model
+                    .rows
+                    .iter()
+                    .flat_map(|row| &row.inside)
+                    .find(|row| row.kind == "agent" && row.arrow == Some(false))?
+                    .key;
+                s.fold_row(key, cx);
+                Some(key)
+            })?;
+            let expanded = self.update(|s, w, cx| {
+                let model = s.sidebar_model(w, cx);
+                run.and_then(|key| model.row(key)).is_some_and(|row| {
+                    row.arrow == Some(true)
+                        && row.inside.len() >= 2
+                        && row.inside.iter().all(|page| page.kind == "page")
+                })
+            })?;
+            record(&format!("run opens its pages {width}"), expanded);
+            self.picture(&format!("frame-run-pages-{width}"), None)
+                .await?;
+            self.update(|s, _, cx| {
+                if let Some(run) = run {
+                    s.fold_row(run, cx);
+                }
+                s.side.floating = false;
+            })?;
             self.update(|s, _, cx| s.show_panel(Some(Panel::Agent), cx))?;
             self.picture(&format!("frame-answer-{width}"), None).await?;
             self.update(|s, w, cx| {
@@ -242,7 +287,7 @@ impl<H: Capture> Check<'_, H> {
                 );
                 let space = point(
                     list.left() + space::s8() * 3.,
-                    list.bottom() + space::s4() + size::row() / 2.,
+                    list.bottom() + space::s4() + size::sidebar_row() / 2.,
                 );
                 (profile, space)
             })?;
@@ -265,11 +310,12 @@ impl<H: Capture> Check<'_, H> {
             self.close_sidebar_menu()?;
             self.pause(180).await;
             self.menu_photo("more-open", "tools", width).await?;
-            // Notices temporarily cover the canvas tools.
+            // Take the resting view after transient feedback has gone.
             if self
                 .within_seconds("canvas tools clear", 9, |s| s.notices.quiet())
                 .await?
             {
+                self.picture(&format!("frame-canvas-{width}"), None).await?;
                 self.menu_photo("island-adds", "add", width).await?;
                 self.menu_photo("zoom-opens", "zoom", width).await?;
             }
@@ -324,6 +370,21 @@ impl<H: Capture> Check<'_, H> {
                         if self.update(|s, _, _| s.attachment_cards().next().is_some())? {
                             self.menu_photo("workspace-add", "agent-attachments", width)
                                 .await?;
+                        }
+                        if self.update(|s, _, cx| {
+                            s.agent_input()
+                                .is_some_and(|input| input.read(cx).value().is_empty())
+                        })? {
+                            self.update(|s, w, cx| {
+                                s.write_in_place(
+                                    "Which of these walks can I reach by train?",
+                                    w,
+                                    cx,
+                                )
+                            })?;
+                            self.picture(&format!("frame-agent-draft-{width}"), None)
+                                .await?;
+                            self.update(|s, w, cx| s.write_in_place("", w, cx))?;
                         }
                         self.field_photos("beside", width).await?;
                     }
