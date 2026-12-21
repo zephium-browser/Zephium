@@ -227,11 +227,12 @@ impl ResultsSource for Snapshot {
 
 #[tokio::test]
 async fn answer_only_pages_finish_and_consent_never_becomes_an_answer() {
-    for lang in [EN, FR] {
+    for (lang, language, query) in [(EN, "en-GB", "weather"), (FR, "fr-FR", "météo à Lyon")] {
         let pages = fixtures(lang);
         let weather = &pages["weather"];
         assert!(!inspect_results(&page(weather), Google, "example").pending);
-        let request = Request::new("weather", Mode::Everything);
+        let mut request = Request::new(query, Mode::Everything);
+        request.language = language.into();
         let subject = HiddenPage {
             engine: Google,
             reader: &Snapshot(weather.clone()),
