@@ -138,7 +138,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         } else {
             self.log(read);
         }
-        if beside && !self.state.request.asks_to_act() {
+        if matches!(mode, ReadMode::Account(_)) || beside && !self.state.request.asks_to_act() {
             self.actions.clear();
             return Ok(());
         }
@@ -490,6 +490,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         {
             return Err(why("Wait for the current reads to finish".into()));
         }
+        if self.state.request.account_site().is_some() {
+            require(matches!(
+                tool,
+                Tool::Skill { .. } | Tool::Publish { .. } | Tool::Finish {}
+            ))?;
+        }
         if self.state.request.beside {
             match &tool {
                 Tool::Use { .. } if !self.state.request.asks_to_act() => {
@@ -661,7 +667,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     ));
                 }
             }
-            Tool::WebSearch { query, step } => {
+            Tool::WebSearch { query, step, pages } => {
                 if self
                     .queries
                     .iter()
@@ -688,6 +694,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.queries.push(query.trim().to_owned());
                 let item = self.open(Open::Search(query), None).await?;
                 let item = self.lay_out(item).await;
+                self.state
+                    .depth
+                    .push((item.id, pages.unwrap_or(5).clamp(1, 8)));
                 self.log(Activity::Search(item.id));
                 let label = step.filter(|s| safe(s, 80)).unwrap_or_else(|| {
                     truncate(self.queries.last().map_or("", String::as_str), 80).0

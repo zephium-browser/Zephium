@@ -1132,26 +1132,5 @@ fn failure(error: runs::Error) -> Now {
 
 /// What a run is at, in a few words: what goes on, not what was logged last.
 pub(in crate::shell) fn doing(row: &runs::RunView) -> gpui::SharedString {
-    let results = row.results.values().flatten();
-    match results.filter(|r| r.1 == answer::Fate::Reading).count() {
-        0 => {}
-        1 => return "Reading a page".into(),
-        n => return format!("Reading {n} pages").into(),
-    }
-    let written = row.answer.is_some();
-    match row.activity.last() {
-        None | Some(Activity::Started(_)) => "Making a plan".into(),
-        Some(Activity::Search(_)) => "Looking for pages".into(),
-        Some(Activity::Opened(_) | Activity::Read(..) | Activity::Reading) => {
-            "Reading what it found".into()
-        }
-        Some(Activity::Answer(_) | Activity::Part(_) | Activity::Writing) => {
-            "Writing the answer".into()
-        }
-        Some(Activity::Model(_)) if written => "Writing the answer".into(),
-        Some(Activity::Model(_)) if row.pages.is_empty() => "Making a plan".into(),
-        Some(Activity::Model(_)) => "Comparing what the pages say".into(),
-        _ if row.status.is_empty() => "Working on it".into(),
-        _ => row.status.clone().into(),
-    }
+    row.status.clone().into()
 }

@@ -644,7 +644,8 @@ impl Answer {
                 && let Some(at) = self.blocks.iter().position(|b| {
                     matches!(
                         b.part,
-                        Part::Product { .. }
+                        Part::Image { .. }
+                            | Part::Product { .. }
                             | Part::Stay { .. }
                             | Part::DayPlan { .. }
                             | Part::Chart { .. }

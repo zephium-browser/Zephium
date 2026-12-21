@@ -202,6 +202,8 @@ pub enum Job {
 pub enum ReadMode {
     /// An agent-created page or search. Anonymous, with public navigation policy.
     Public,
+    /// Read only the pinned document on this explicitly requested site.
+    Account(&'static str),
     /// Revalidate the caller's current disclosure and document before reading.
     Workspace,
 }
@@ -225,6 +227,10 @@ pub trait Host: Send + Sync {
     /// A bound window can share names without granting access to contents.
     fn visible_pages(&self, _key: Key) -> Option<Vec<CardId>> {
         None
+    }
+    /// Local ranking only. Never include these sites in a model request.
+    fn familiar_sites(&self, _key: Key) -> impl Future<Output = Vec<String>> + Send {
+        async { Vec::new() }
     }
     fn responding(&self) {}
     fn uses_memory(&self) -> bool {

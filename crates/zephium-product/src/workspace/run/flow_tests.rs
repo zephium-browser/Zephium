@@ -395,6 +395,12 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
         )
         .await
         .unwrap();
+    assert_eq!(further.thread(), run.thread());
+    assert_ne!(further.key(), run.key());
+    assert_eq!(
+        service.thread_progress(further.key()).await.unwrap().0,
+        run.thread()
+    );
     let before = &further.state.sources;
     assert!(matches!(before[0].kind, CardKind::Answer(_)));
     assert!(before[0].text.contains("Recommended: Kettle 3"));
@@ -1228,5 +1234,65 @@ async fn a_missing_baseline_leaves_both_measured_readings_in_the_review() {
         "{:?}",
         take_why()
     );
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn account_request_cannot_be_redirected_to_search_or_a_lookalike() {
+    let (_directory, service, mut run, _, _) = run(vec![]).await;
+    run.state.request.words = "Check my GitHub".into();
+    assert!(run.state.request.requests_account_read());
+    run.state.request.words = "How do I rename my GitHub account?".into();
+    assert!(!run.state.request.requests_account_read());
+    let request = &run.state.request;
+    assert!(request.account_page("https://github.com/dashboard"));
+    for address in [
+        "https://github.com.example.org",
+        "https://github.com@example.org",
+        "http://github.com",
+        "https://github.com:8080/",
+    ] {
+        assert!(!request.account_page(address));
+    }
+    assert!(matches!(
+        run.execute(Tool::WebSearch {
+            query: "dashboard".into(),
+            step: None,
+            pages: None
+        })
+        .await,
+        Err(Error::Invalid)
+    ));
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_second_disconnection_keeps_the_fragment_without_claiming_completion() {
+    let (_dir, service, mut run, lead, _) = run(vec![
+        (
+            0,
+            vec![
+                ("say", json!("An unfinished sentence about")),
+                ("disconnect", Value::Null),
+            ],
+        ),
+        (
+            0,
+            vec![("say", json!("the evidence")), ("disconnect", Value::Null)],
+        ),
+    ])
+    .await;
+    while run.status_now() == TaskState::Running {
+        if tokio::time::timeout(Duration::from_secs(3), run.advance(&lead))
+            .await
+            .unwrap()
+            .is_err()
+        {
+            break;
+        }
+    }
+    let saved = service.load(run.key()).await.unwrap();
+    assert!(!saved.answer.blocks().is_empty());
+    assert_eq!(saved.status, TaskState::Waiting);
     service.product.close().await.unwrap();
 }

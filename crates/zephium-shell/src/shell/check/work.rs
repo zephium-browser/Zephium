@@ -506,6 +506,7 @@ impl<H: Capture> Check<'_, H> {
                 page = true;
             } else if finished && !read {
                 println!("STEP {n} read {}", started.elapsed().as_millis());
+                self.picture(&name(3, "sources"), None).await?;
                 read = true;
             } else if done {
                 println!("STEP {n} answer {}", started.elapsed().as_millis());
