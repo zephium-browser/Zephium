@@ -161,6 +161,25 @@ impl PopupWindow {
         true
     }
 
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(super) fn check_escape(&self) -> Option<()> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_ESCAPE};
+        // Send only to this popover's focused controller, never system-wide.
+        unsafe {
+            let target = GetFocus();
+            if GetForegroundWindow() != self.0 || !IsChild(self.0, target).as_bool() {
+                return None;
+            }
+            PostMessageW(
+                Some(target),
+                WM_KEYDOWN,
+                WPARAM(VK_ESCAPE.0 as usize),
+                LPARAM(0x00010001),
+            )
+            .ok()
+        }
+    }
+
     pub(super) fn owner_active(&self) -> bool {
         // A slow-loading hidden popup must not activate after the user left.
         unsafe {

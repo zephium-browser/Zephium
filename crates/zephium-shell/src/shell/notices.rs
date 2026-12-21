@@ -38,6 +38,10 @@ impl Shell {
         self.say_once(message.into(), Sign::Wrong, cx);
     }
 
+    pub(super) fn confirmed(&mut self, message: &'static str, cx: &mut Context<Self>) {
+        self.say_once(message.into(), Sign::Tick, cx)
+    }
+
     pub(super) fn say_once(
         &mut self,
         message: gpui::SharedString,

@@ -15,7 +15,10 @@ pub(super) struct Recovery {
     rescan: HashSet<ProfileId>,
     retiring: HashSet<ProfileId>,
     private_profiles: HashSet<ProfileId>,
-    volatile: HashMap<DownloadId, (ProfileId, DownloadRecord)>,
+    shutdown_started: Option<Instant>,
+    // Private stages, plus only the durable transfers settling at Windows
+    // quit. Never scan an entire download history in the shutdown budget.
+    receipts: HashMap<DownloadId, (ProfileId, DownloadRecord)>,
     pub errors: HashMap<ProfileId, DownloadError>,
 }
 
@@ -23,22 +26,62 @@ impl Recovery {
     fn remember_private(&mut self, profile: ProfileId, record: &DownloadRecord) {
         self.private_profiles.insert(profile);
         self.initialized.insert(profile);
+        self.remember_stage(profile, record);
+    }
+
+    pub(super) fn has_receipts(&self) -> bool {
+        !self.receipts.is_empty()
+    }
+
+    #[cfg(windows)]
+    fn shutdown_profiles(&mut self, work: usize, active: bool) -> HashSet<ProfileId> {
+        if self.shutdown_started.is_some() || work != 0 || active {
+            return HashSet::new();
+        }
+        self.shutdown_started = Some(Instant::now());
+        self.receipts.values().map(|(owner, _)| *owner).collect()
+    }
+
+    fn retiring_at_shutdown(&self, profile: ProfileId) -> bool {
+        self.shutdown_started.is_some()
+            && self.retiring.contains(&profile)
+            && (cfg!(windows) || self.private_profiles.contains(&profile))
+    }
+
+    pub(super) fn failure_reason(&self) -> &'static str {
+        let cause = self
+            .receipts
+            .values()
+            .find_map(|(profile, _)| self.errors.get(profile));
+        match cause {
+            Some(DownloadError::FileBusy) => "staging busy or not empty",
+            Some(DownloadError::Permission) => "staging permission denied",
+            Some(DownloadError::ChangedFile | DownloadError::Invalid) => "staging identity",
+            Some(DownloadError::Storage) => "staging acknowledgement",
+            Some(DownloadError::Unavailable) => "staging worker unavailable",
+            Some(_) => "staging removal",
+            None => "staging receipt outstanding",
+        }
+    }
+
+    pub(super) fn remember_stage(&mut self, profile: ProfileId, record: &DownloadRecord) {
         if record.staging.is_some() && record.staging_identity.is_some() {
-            self.volatile.insert(record.id, (profile, record.clone()));
-        } else if let Some((_, receipt)) = self.volatile.get_mut(&record.id) {
+            self.receipts.insert(record.id, (profile, record.clone()));
+        } else if let Some((_, receipt)) = self.receipts.get_mut(&record.id) {
             // Publication clears the UI record's staging fields, never the
             // independent ownership receipt before a cleanup acknowledgement.
             receipt.state = record.state;
             receipt.writer_released = record.writer_released;
         }
     }
-    fn private_page(&self, profile: ProfileId) -> Vec<DownloadRecord> {
+    fn receipt_page(&self, profile: ProfileId) -> Vec<DownloadRecord> {
         let mut records: Vec<_> = self
-            .volatile
+            .receipts
             .values()
             .filter(|(owner, record)| {
                 *owner == profile
                     && record.state.terminal()
+                    && (!cfg!(windows) || self.shutdown_started.is_none() || record.writer_released)
                     && self.after.is_none_or(|after| record.id > after)
             })
             .map(|(_, record)| record.clone())
@@ -47,17 +90,21 @@ impl Recovery {
         records.truncate(RECOVERY_PAGE as usize);
         records
     }
-    fn release_private(
+    fn matches_receipt(&self, profile: ProfileId, id: DownloadId, expected: &FileIdentity) -> bool {
+        self.receipts.get(&id).is_some_and(|(owner, record)| {
+            *owner == profile && record.staging_identity.as_ref() == Some(expected)
+        })
+    }
+
+    fn release_receipt(
         &mut self,
         profile: ProfileId,
         id: DownloadId,
         expected: &FileIdentity,
     ) -> bool {
-        let matches = self.volatile.get(&id).is_some_and(|(owner, record)| {
-            *owner == profile && record.staging_identity.as_ref() == Some(expected)
-        });
+        let matches = self.matches_receipt(profile, id, expected);
         if matches {
-            self.volatile.remove(&id);
+            self.receipts.remove(&id);
         }
         matches
     }
@@ -67,14 +114,14 @@ impl Downloads {
     fn can_recover(&self, profile: ProfileId) -> bool {
         let state = self.recovery.borrow();
         if self.stopping.get() {
-            return state.private_profiles.contains(&profile) && state.retiring.contains(&profile);
+            return state.retiring_at_shutdown(profile);
         }
         !self.retired.borrow().contains(&profile) || state.retiring.contains(&profile)
     }
 
     pub(super) fn private_cleanup_capacity(&self, partition: Partition) -> bool {
         !matches!(partition, Partition::Ephemeral(_))
-            || self.recovery.borrow().volatile.len()
+            || self.recovery.borrow().receipts.len()
                 + self
                     .active
                     .borrow()
@@ -92,13 +139,17 @@ impl Downloads {
     }
 
     pub(super) fn begin_shutdown_recovery(self: &Rc<Self>) {
-        let profiles: Vec<_> = self
+        #[cfg(windows)]
+        let profiles = self
             .recovery
-            .borrow()
-            .private_profiles
-            .iter()
-            .copied()
-            .collect();
+            .borrow_mut()
+            .shutdown_profiles(self.work.get(), !self.active.borrow().is_empty());
+        #[cfg(target_os = "macos")]
+        let profiles = {
+            let mut state = self.recovery.borrow_mut();
+            state.shutdown_started = Some(Instant::now());
+            state.private_profiles.clone()
+        };
         for profile in profiles {
             self.begin_retirement_recovery(profile);
         }
@@ -118,24 +169,18 @@ impl Downloads {
         if let Some(profile) = profile {
             state.active == Some(profile) || state.queued.contains(&profile)
         } else {
-            state
-                .active
-                .is_some_and(|profile| state.private_profiles.contains(&profile))
-                || state
-                    .queue
-                    .iter()
-                    .any(|profile| state.private_profiles.contains(profile))
+            state.active.is_some() || !state.queue.is_empty()
         }
     }
 
     pub(super) fn finish_retirement_recovery(&self, profile: Option<ProfileId>) -> bool {
         let mut state = self.recovery.borrow_mut();
         let Some(profile) = profile else {
-            return state.volatile.is_empty();
+            return !state.has_receipts();
         };
         state.retiring.remove(&profile);
         let clean = !state.errors.contains_key(&profile)
-            && !state.volatile.values().any(|(owner, _)| *owner == profile);
+            && !state.receipts.values().any(|(owner, _)| *owner == profile);
         if clean {
             state.initialized.remove(&profile);
             state.private_profiles.remove(&profile);
@@ -147,8 +192,9 @@ impl Downloads {
         DownloadCleanup {
             running: self.recovery_busy(Some(profile)),
             error: self.recovery.borrow().errors.get(&profile).copied().or(self
-                .persistence_failed
+                .failure
                 .get()
+                .is_some()
                 .then_some(DownloadError::Storage)),
         }
     }
@@ -227,9 +273,7 @@ impl Downloads {
             let mut profile = None;
             while let Some(candidate) = state.queue.pop_front() {
                 state.queued.remove(&candidate);
-                if (!self.stopping.get()
-                    || (state.private_profiles.contains(&candidate)
-                        && state.retiring.contains(&candidate)))
+                if (!self.stopping.get() || state.retiring_at_shutdown(candidate))
                     && (!self.retired.borrow().contains(&candidate)
                         || state.retiring.contains(&candidate))
                 {
@@ -250,9 +294,15 @@ impl Downloads {
         }
     }
 
-    fn read_recovery_page(&self, profile: ProfileId) {
+    fn read_recovery_page(self: &Rc<Self>, profile: ProfileId) {
+        #[cfg(windows)]
+        if self.stopping.get() {
+            let records = self.recovery.borrow().receipt_page(profile);
+            self.recovery_page(profile, DownloadStoreReply::Page(records));
+            return;
+        }
         if self.recovery.borrow().private_profiles.contains(&profile) {
-            let records = self.recovery.borrow().private_page(profile);
+            let records = self.recovery.borrow().receipt_page(profile);
             self.work.set(self.work.get() + 1);
             let _ = self.sender.send(Message::RecoveryPage(
                 profile,
@@ -296,7 +346,7 @@ impl Downloads {
                 self.ensure_recovery(Partition::Persistent(profile));
             }
         } else {
-            self.persistence_failed.set(true);
+            self.record_failure("recovery profile list");
         }
     }
 
@@ -322,13 +372,23 @@ impl Downloads {
         }
         self.work.set(self.work.get() + 1);
         let sender = self.sender.clone();
+        #[cfg(windows)]
+        let retry_until = self
+            .recovery
+            .borrow()
+            .shutdown_started
+            .map(|start| start + Duration::from_millis(300));
         if std::thread::Builder::new()
             .name("zephium-download-recovery".into())
             .spawn(move || {
                 let mut cleaned = Vec::new();
                 let mut failure = None;
                 for record in records {
-                    match super::super::download_files::recover_staging(&record) {
+                    #[cfg(windows)]
+                    let result = recover_windows_stage(&record, retry_until);
+                    #[cfg(target_os = "macos")]
+                    let result = super::super::download_files::recover_staging(&record);
+                    match result {
                         Ok(()) => {
                             if let Some(identity) = record.staging_identity {
                                 cleaned.push((record.id, identity));
@@ -376,8 +436,8 @@ impl Downloads {
             if self.recovery.borrow().private_profiles.contains(&profile) {
                 let matches = self
                     .recovery
-                    .borrow_mut()
-                    .release_private(profile, id, &expected);
+                    .borrow()
+                    .matches_receipt(profile, id, &expected);
                 let reply = if matches {
                     DownloadStoreReply::Saved
                 } else {
@@ -417,6 +477,10 @@ impl Downloads {
         reply: DownloadStoreReply,
     ) {
         if matches!(reply, DownloadStoreReply::Saved) {
+            // A durable stage still belongs to us until ClearStaging commits.
+            self.recovery
+                .borrow_mut()
+                .release_receipt(profile, id, &expected);
             for (_, record) in self
                 .recent
                 .borrow_mut()
@@ -464,14 +528,115 @@ impl Downloads {
     }
 }
 
+// A scanner may still have the payload open after the writer exits. Share
+// one short retry budget across all profiles, rechecking ownership on each try.
+#[cfg(windows)]
+fn recover_windows_stage(
+    record: &DownloadRecord,
+    retry_until: Option<Instant>,
+) -> Result<(), DownloadError> {
+    use super::super::download_files::recover_staging;
+
+    let mut result = recover_staging(record);
+    if let Some(deadline) = retry_until {
+        for delay in [20, 50, 100, 130] {
+            if !matches!(
+                result,
+                Err(DownloadError::FileBusy | DownloadError::Permission)
+            ) {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(delay).min(remaining));
+            result = recover_staging(record);
+        }
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     #[test]
-    fn private_publication_retains_cleanup_until_exact_profile_receipt_is_acknowledged() {
+    fn quit_waits_for_both_the_writer_and_the_directory_lease_before_recovery() {
+        let root = tempfile::tempdir().unwrap();
         let profile = ProfileId::from(1);
-        let mut state = Recovery::default();
-        let mut record = DownloadRecord {
+        for runtime_first in [false, true] {
+            let mut recovery = Recovery::default();
+            let mut record = receiving_record();
+            let output = root.path().join("journal.txt");
+            let destination = Destination::prepare(record.id, output.clone(), None).unwrap();
+            let stage = destination.staging_path.clone();
+            let identity = destination.staging_identity.clone();
+            let writer = std::fs::File::create(destination.payload()).unwrap();
+            record.staging = Some(stage.clone());
+            record.staging_identity = Some(identity.clone());
+            recovery.remember_private(profile, &record);
+
+            // A terminal callback can precede both the cleanup worker and
+            // the runtime's last close. A late completion must not publish.
+            record.state =
+                native_terminal_transition(DownloadState::Cancelling, true, runtime_first).unwrap();
+            assert_eq!(record.state, DownloadState::Cancelled);
+            record.writer_released = true;
+            recovery.remember_private(profile, &record);
+            assert!(recovery.shutdown_profiles(2, false).is_empty());
+            if runtime_first {
+                drop(writer);
+                assert!(recovery.shutdown_profiles(1, false).is_empty());
+                drop(destination);
+            } else {
+                drop(destination);
+                assert!(stage.exists());
+                assert!(recovery.shutdown_profiles(1, false).is_empty());
+                drop(writer);
+            }
+            assert!(recovery.shutdown_profiles(0, true).is_empty());
+            assert_eq!(
+                recovery.shutdown_profiles(0, false),
+                HashSet::from([profile])
+            );
+            let page = recovery.receipt_page(profile);
+            assert_eq!(page.len(), 1);
+            recover_windows_stage(&page[0], None).unwrap();
+            assert!(!stage.exists() && !output.exists());
+            assert!(recovery.release_receipt(profile, record.id, &identity));
+            assert!(!recovery.has_receipts());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn quit_never_clears_an_unconfirmed_writer_or_another_profiles_receipt() {
+        let profile = ProfileId::from(1);
+        let mut recovery = Recovery::default();
+        let mut interrupted = receiving_record();
+        interrupted.state = DownloadState::Interrupted;
+        recovery.remember_stage(profile, &interrupted);
+        let mut cancelled = receiving_record();
+        cancelled.state = DownloadState::Cancelled;
+        cancelled.writer_released = true;
+        recovery.remember_stage(profile, &cancelled);
+        assert_eq!(
+            recovery.shutdown_profiles(0, false),
+            HashSet::from([profile])
+        );
+        let page = recovery.receipt_page(profile);
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].id, cancelled.id);
+        let identity = cancelled.staging_identity.as_ref().unwrap();
+        assert!(!recovery.release_receipt(ProfileId::from(2), cancelled.id, identity));
+        assert!(recovery.release_receipt(profile, cancelled.id, identity));
+        assert!(recovery.has_receipts());
+        assert!(recovery.receipt_page(profile).is_empty());
+    }
+
+    fn receiving_record() -> DownloadRecord {
+        DownloadRecord {
             id: DownloadId::generate(),
             session: DownloadId::generate(),
             revision: 1,
@@ -496,11 +661,18 @@ mod tests {
             writer: None,
             writer_released: false,
             insecure: false,
-        };
+        }
+    }
+
+    #[test]
+    fn private_publication_retains_cleanup_until_exact_profile_receipt_is_acknowledged() {
+        let profile = ProfileId::from(1);
+        let mut state = Recovery::default();
+        let mut record = receiving_record();
         let identity = record.staging_identity.clone().unwrap();
         state.remember_private(profile, &record);
         assert!(
-            state.private_page(profile).is_empty(),
+            state.receipt_page(profile).is_empty(),
             "a live writer cannot be recovered"
         );
         record.state = DownloadState::Completed;
@@ -508,19 +680,19 @@ mod tests {
         record.staging = None;
         record.staging_identity = None;
         state.remember_private(profile, &record);
-        let page = state.private_page(profile);
+        let page = state.receipt_page(profile);
         assert_eq!(page.len(), 1);
         assert!(
             page[0].staging.is_some(),
             "publication does not abandon cleanup"
         );
         assert!(page[0].writer_released);
-        assert!(state.private_page(ProfileId::from(2)).is_empty());
-        assert!(!state.release_private(ProfileId::from(2), record.id, &identity));
+        assert!(state.receipt_page(ProfileId::from(2)).is_empty());
+        assert!(!state.release_receipt(ProfileId::from(2), record.id, &identity));
         let mut wrong = identity.clone();
         wrong.file_high ^= 1;
-        assert!(!state.release_private(profile, record.id, &wrong));
-        assert!(state.release_private(profile, record.id, &identity));
-        assert!(state.volatile.is_empty());
+        assert!(!state.release_receipt(profile, record.id, &wrong));
+        assert!(state.release_receipt(profile, record.id, &identity));
+        assert!(state.receipts.is_empty());
     }
 }

@@ -2,13 +2,48 @@ use super::semantic_screenshot::{BoundedCaptureStream, SharedCaptureStream};
 use crate::platform::preview_image;
 use std::{
     cell::{Cell, RefCell},
+    os::windows::io::AsRawHandle,
     rc::Rc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    thread::JoinHandle,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Controller, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
 };
 use windows::Win32::System::Com::IStream;
 use wry::WebViewExtWindows;
+
+use windows::Win32::{
+    Foundation::HANDLE,
+    System::Threading::{SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL},
+};
+
+// Only the STA changes priority. A completion arriving after quit can
+// neither start another thumbnail nor lower a thread we just promoted.
+#[derive(Default)]
+struct Previews {
+    stopped: Arc<AtomicBool>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+thread_local! {
+    static PREVIEWS: RefCell<Previews> = RefCell::default();
+}
+
+pub(crate) fn stop_previews() {
+    PREVIEWS.with_borrow_mut(|previews| {
+        previews.stopped.store(true, Ordering::Release);
+        for worker in previews.workers.drain(..) {
+            // SAFETY: the join handle owns this exact thread until dropped.
+            let _ = unsafe {
+                SetThreadPriority(HANDLE(worker.as_raw_handle()), THREAD_PRIORITY_NORMAL)
+            };
+        }
+    });
+}
 
 type Completion = Box<dyn FnOnce(Option<Vec<u8>>) + Send>;
 type LocalCompletion = Box<dyn FnOnce(Option<Vec<u8>>)>;
@@ -165,6 +200,10 @@ fn background(
 }
 
 pub(crate) fn capture(view: &wry::WebView, screen: bool, done: Completion) {
+    if PREVIEWS.with_borrow(|previews| previews.stopped.load(Ordering::Acquire)) {
+        done(None);
+        return;
+    }
     let mut bounds = windows::Win32::Foundation::RECT::default();
     let valid = unsafe { view.controller().Bounds(&mut bounds) }.is_ok();
     let dimensions = (
@@ -196,7 +235,8 @@ pub(crate) fn capture(view: &wry::WebView, screen: bool, done: Completion) {
         let Some((done, shared, _stream)) = callback.borrow_mut().take() else {
             return Ok(());
         };
-        if result.is_err() || shared.failure.get().is_some() {
+        let stopped = PREVIEWS.with_borrow(|previews| previews.stopped.clone());
+        if result.is_err() || shared.failure.get().is_some() || stopped.load(Ordering::Acquire) {
             done(None);
             return Ok(());
         }
@@ -205,20 +245,13 @@ pub(crate) fn capture(view: &wry::WebView, screen: bool, done: Completion) {
             done(Some(bytes));
             return Ok(());
         }
-        let completion = std::sync::Arc::new(std::sync::Mutex::new(Some(done)));
+        let completion = Arc::new(std::sync::Mutex::new(Some(done)));
         let worker_completion = completion.clone();
-        if std::thread::Builder::new()
+        if let Ok(worker) = std::thread::Builder::new()
             .name("tab-preview".into())
             .spawn(move || {
-                unsafe {
-                    windows::Win32::System::Threading::SetThreadPriority(
-                        windows::Win32::System::Threading::GetCurrentThread(),
-                        windows::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL,
-                    )
-                    .ok();
-                }
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    preview_image::thumbnail(bytes)
+                    preview_image::thumbnail(bytes, || stopped.load(Ordering::Acquire))
                 }))
                 .ok()
                 .flatten();
@@ -230,9 +263,16 @@ pub(crate) fn capture(view: &wry::WebView, screen: bool, done: Completion) {
                     done(result);
                 }
             })
-            .is_err()
-            && let Some(done) = completion.lock().unwrap_or_else(|e| e.into_inner()).take()
         {
+            PREVIEWS.with_borrow_mut(|previews| {
+                previews.workers.retain(|worker| !worker.is_finished());
+                // SAFETY: the new thread's handle stays owned by the STA.
+                let _ = unsafe {
+                    SetThreadPriority(HANDLE(worker.as_raw_handle()), THREAD_PRIORITY_BELOW_NORMAL)
+                };
+                previews.workers.push(worker);
+            });
+        } else if let Some(done) = completion.lock().unwrap_or_else(|e| e.into_inner()).take() {
             done(None);
         }
         Ok(())

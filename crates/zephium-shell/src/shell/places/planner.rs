@@ -1515,7 +1515,7 @@ impl Shell {
             move |s, done, _, cx| {
                 if s.store.scope().0 == scope && done.is_some() {
                     s.places.planner.key = None;
-                    s.notice("Task added", cx);
+                    s.confirmed("Task added", cx);
                 }
             },
         );

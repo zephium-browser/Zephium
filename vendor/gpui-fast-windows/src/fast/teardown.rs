@@ -93,12 +93,17 @@ pub(crate) fn draw(window: &WindowsWindow, scene: &Scene) {
     }
     #[cfg(test)]
     super::native_tests::about_to_draw(window);
-    window
-        .state
-        .renderer
-        .borrow_mut()
-        .draw(scene, window.state.background_appearance.get())
-        .log_err();
+    {
+        let mut renderer = window.state.renderer.borrow_mut();
+        gpui_renderer_d3d11::fast::composition::prepare_window_tiles(
+            &mut renderer,
+            scene,
+            &window.executor,
+        );
+        renderer
+            .draw(scene, window.state.background_appearance.get())
+            .log_err();
+    }
     crate::fast::frame_schedule::schedule_frame(window);
 }
 
