@@ -249,6 +249,9 @@ jobs:
           tool: cargo-nextest@0.9.137
           fallback: none
       - run: cargo fmt --all -- --check
+      - name: Test the app check harness on ${{ matrix.host }}
+        if: ${{ !cancelled() && github.base_ref == 'next' }}
+        run: $PYTHON -m unittest discover -s scripts -p 'test_check_*.py'
       - run: scripts/lint-ui.sh
         if: ${{ !cancelled() }}
       - run: cargo run --locked -p xtask -- bundle-cli
