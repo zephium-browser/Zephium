@@ -215,19 +215,6 @@ impl MainThread {
                 out.push(PageEvent::ExtensionClosed(*id))
             }
             ExtensionActionsInvalidated { .. } | WebExtensionSettled { .. } => {
-                #[cfg(windows)]
-                if let WebExtensionSettled {
-                    install, result, ..
-                } = event
-                {
-                    self.options.remove(install);
-                    if self.options.len() < MAX_EXTENSION_INSTALLS_PER_PROFILE
-                        && let Ok(loaded) = result
-                        && let Some(url) = &loaded.options
-                    {
-                        self.options.insert(*install, url.clone());
-                    }
-                }
                 if self.core.active_for_extensions()
                     && let Some((item, _, generation)) = self.extensions.target
                 {
@@ -389,10 +376,7 @@ impl MainThread {
     ) -> bool {
         self.guest == Some(h.item)
             && self.core.active_for_extensions()
-            && self.options.get(&install).is_some_and(|url| {
-                zephium_core::navigation::extension_document_id(url) == Some(id)
-                    && self.core.open_options(h.item, url, bounds)
-            })
+            && self.core.open_options(h.item, install, id, bounds)
     }
 }
 
