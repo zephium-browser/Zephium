@@ -721,6 +721,13 @@ async fn saved_window_reopens_the_original_profile_and_imported_zoom_stays_separ
     let (there, second) = Window::connect(&other).await.unwrap();
     assert_eq!(there.current().canvas.scope.profile, imported);
     assert_eq!(there.current().settings.value.zoom(), 125);
+    let store = reopened.fixture_store();
+    assert_eq!(
+        store.app_setting("profile.original"),
+        Some(original.to_string())
+    );
+    assert_eq!(store.app_setting("zoom.default").as_deref(), Some("150"));
+    drop(store);
     drop(there);
     assert!(second.finish().await && other.close().await);
     drop(here);

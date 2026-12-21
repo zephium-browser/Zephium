@@ -502,16 +502,22 @@ impl Profile {
                     ));
                 }
                 let key = "profile.original";
-                if store.app_setting(key).is_none()
-                    && (!store.set_app_setting(key.into(), partition.profile().to_string())
-                        || !store.flush())
-                {
-                    return Err("Couldn’t save settings.");
-                }
-                let prefix = if store.app_setting(key) == Some(partition.profile().to_string()) {
-                    String::new()
-                } else {
-                    format!("{}.", partition.profile())
+                let id = partition.profile().to_string();
+                let prefix = match store.app_setting_readback(key) {
+                    AppSettingReadback::Value(original) if original == id => String::new(),
+                    AppSettingReadback::Value(_) => format!("{id}."),
+                    AppSettingReadback::Missing if !shared_store => {
+                        if !store.set_app_setting(key.into(), id.clone())
+                            || !store.flush()
+                            || store.app_setting_readback(key) != AppSettingReadback::Value(id)
+                        {
+                            return Err("Couldn’t save settings.");
+                        }
+                        String::new()
+                    }
+                    AppSettingReadback::Missing | AppSettingReadback::Unavailable => {
+                        return Err("Couldn’t read settings.")
+                    }
                 };
                 crate::settings::load_scoped(
                     store.clone(),
