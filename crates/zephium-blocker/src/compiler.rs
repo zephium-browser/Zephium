@@ -372,6 +372,7 @@ impl Compiler {
         let mut physical_lines = 0usize;
         let mut prepared = Vec::with_capacity(sources.len());
         for source in sources {
+            check_cancelled()?;
             prepared.push(prepare_source(
                 target,
                 source,
@@ -385,6 +386,7 @@ impl Compiler {
             return Err(CompileError::NoUsableRules);
         }
 
+        check_cancelled()?;
         let cosmetic_policy = crate::CosmeticPolicy::compile_with_trust(
             prepared
                 .iter()
@@ -402,6 +404,7 @@ impl Compiler {
                     .map_err(CompileError::Cosmetics)?,
             )
         };
+        check_cancelled()?;
         let mut digest = digest_policy(&prepared);
         if let Some(cosmetics) = &cosmetics {
             use zephium_core::blocker::DocumentStyleProvider;
@@ -539,6 +542,9 @@ fn prepare_source(
     let mut conditions = crate::conditions::ListConditions::default();
 
     for (line_index, raw_line) in source.contents.split('\n').enumerate() {
+        if line_index.is_multiple_of(1024) {
+            check_cancelled()?;
+        }
         *physical_line_total = physical_line_total
             .checked_add(1)
             .ok_or(CompileError::RuleCountOverflow)?;
@@ -1225,13 +1231,16 @@ fn compile_runtime(
 ) -> Result<(Engine, usize, RuntimeCoverage), CompileError> {
     let mut filters = FilterSet::new(false);
     for source in prepared {
+        check_cancelled()?;
         let mut rules = std::mem::take(&mut source.rules);
         if badware_apart && source.id.as_str() == NAVIGATION_CHECKED_SOURCE {
             rules = without_blocking_rules(&rules, source.format)?;
         }
         filters.add_filter_list(rules, parse_options(source.format));
     }
+    check_cancelled()?;
     let engine = Engine::new_with_filter_set(filters);
+    check_cancelled()?;
     // Apart, the badware matcher holds blocks this one may lack.
     let (blocking_entries, coverage) =
         prepare_and_validate_runtime_engine(&engine, limits, !badware_apart)?;
@@ -1796,9 +1805,19 @@ fn increment<K: Ord>(counts: &mut BTreeMap<K, usize>, key: K) {
     *count = count.saturating_add(1);
 }
 
+fn check_cancelled() -> Result<(), CompileError> {
+    if crate::priority::preparation_cancelled() {
+        return Err(CompileError::Cancelled);
+    }
+    Ok(())
+}
+
 /// Compilation failed before a complete generation could be published.
 #[derive(Debug, Error)]
 pub enum CompileError {
+    /// Shutdown interrupted the preparation of a replacement catalog.
+    #[error("list preparation cancelled")]
+    Cancelled,
     /// Static cosmetics could not be admitted within their syntax/resource bounds.
     #[error("static cosmetic policy failed: {0}")]
     Cosmetics(crate::CosmeticError),

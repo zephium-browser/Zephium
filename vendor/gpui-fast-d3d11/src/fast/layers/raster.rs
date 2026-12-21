@@ -65,7 +65,7 @@ pub(crate) fn rasterize(
     }
     let result = frame
         .layers
-        .prepare(target.device, &scene.layers, &planned)
+        .prepare(target.device, target.globals, &scene.layers, &planned)
         .and_then(|()| {
             unbind_textures(target, frame);
             planned.iter().try_for_each(|&(index, tile)| {

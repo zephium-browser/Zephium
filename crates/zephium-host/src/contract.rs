@@ -520,7 +520,12 @@ impl Window {
         &self.issued
     }
     pub fn advance(&mut self) -> Arc<Frame> {
-        self.issued = self.queue.frame(&self.feeds);
+        self.advance_with(|| {})
+    }
+    /// Poll the window's reply receivers under the same lock as publication.
+    /// Only drain ready replies here. Run their callbacks after this returns.
+    pub fn advance_with(&mut self, poll: impl FnOnce()) -> Arc<Frame> {
+        self.issued = self.queue.frame_with(&self.feeds, poll);
         self.issued.clone()
     }
     /// The latest values, which this window has not been given yet.

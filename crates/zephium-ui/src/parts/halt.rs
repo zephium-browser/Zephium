@@ -20,6 +20,7 @@ pub struct Halt {
     address: Option<SharedString>,
     action: Option<AnyElement>,
     aside: Vec<AnyElement>,
+    note: Option<SharedString>,
 }
 
 impl Halt {
@@ -38,6 +39,7 @@ impl Halt {
             address: None,
             action: None,
             aside: Vec::new(),
+            note: None,
         }
     }
     pub fn tone(mut self, tone: Tone) -> Self {
@@ -51,6 +53,10 @@ impl Halt {
     }
     pub fn action(mut self, action: impl IntoElement) -> Self {
         self.action = Some(action.into_any_element());
+        self
+    }
+    pub fn note(mut self, note: impl Into<SharedString>) -> Self {
+        self.note = Some(note.into());
         self
     }
     /// A quieter way on.
@@ -119,5 +125,13 @@ impl RenderOnce for Halt {
                     .children(self.action)
                     .children(self.aside),
             )
+            .children(self.note.map(|note| {
+                div()
+                    .max_w_full()
+                    .pt(space::s12())
+                    .step(text::small())
+                    .text_color(look.ink.secondary)
+                    .child(note)
+            }))
     }
 }

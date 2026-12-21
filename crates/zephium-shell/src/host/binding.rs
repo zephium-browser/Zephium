@@ -435,19 +435,19 @@ impl Shell {
 
     fn apply_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.models.scheduled = false;
-        // Only consume replies already published before taking this frame.
-        let mut ready = Vec::new();
-        self.waiting_edits.get_mut().retain_mut(|e| {
-            let outcome = match e.asked.settled.try_recv() {
-                Ok(outcome) => outcome,
-                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => return true,
-                Err(_) => Outcome::Failed(m::Error::Unavailable),
-            };
-            ready.push((e.asked.ticket, outcome, e.quiet, e.resume.take()));
-            false
-        });
         let old = self.store.state.clone();
-        let frame = self.store.link.advance();
+        let mut ready = Vec::new();
+        let frame = self.store.link.advance_with(|| {
+            self.waiting_edits.get_mut().retain_mut(|e| {
+                let outcome = match e.asked.settled.try_recv() {
+                    Ok(outcome) => outcome,
+                    Err(tokio::sync::oneshot::error::TryRecvError::Empty) => return true,
+                    Err(_) => Outcome::Failed(m::Error::Unavailable),
+                };
+                ready.push((e.asked.ticket, outcome, e.quiet, e.resume.take()));
+                false
+            });
+        });
         self.browser_changed(&frame, window, cx);
         let places = apply(&self.models.places, &frame.places, cx);
         let canvas = apply(&self.models.canvas, &frame.canvas, cx);

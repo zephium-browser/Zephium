@@ -14,9 +14,11 @@ mod cards;
 mod connect;
 mod day;
 pub mod downloads;
+mod extension_page;
 mod field;
 pub mod flow;
 mod head;
+mod hiding;
 mod icons;
 pub mod island;
 mod menu;
@@ -28,6 +30,7 @@ mod paint;
 pub mod places;
 mod private;
 pub mod search;
+mod services;
 mod side;
 mod sight;
 mod status;
@@ -397,6 +400,9 @@ pub struct Shell {
     updates: Option<Task<()>>,
     read_limit: std::sync::Arc<tokio::sync::Semaphore>,
     store: Product,
+    hiding: Option<hiding::Picking>,
+    services: services::Services,
+    guest: Option<extension_page::Guest>,
     pages: Rc<RefCell<Surfaces>>,
     board: Rc<RefCell<Board>>,
     canvas: Entity<Canvas>,
@@ -673,6 +679,9 @@ impl Shell {
         }));
         let empty = store.state.canvas.cards.is_empty();
         let mut shell = Self {
+            hiding: None,
+            services: Default::default(),
+            guest: None,
             connected: Default::default(),
             waiting_edits: Default::default(),
             models: binding::Models::new(&store.state, cx),
@@ -750,6 +759,14 @@ impl Shell {
         shell.frame_cards(window, cx);
         shell.listen(window, cx);
         shell.connect(window, cx);
+        if !shell.store.link.private && shell.pages.borrow().main.is_some() {
+            shell.browse(
+                zephium_host::contract::Ask::Extension(
+                    zephium_host::extensions::ExtensionAsk::List,
+                ),
+                cx,
+            );
+        }
         for app in &shell.store.state.places.apps {
             if let Some(site) = media::site(&app.url)
                 && let Some(mark) = media::bundled_mark(&site)
@@ -800,10 +817,7 @@ impl Shell {
     }
 
     pub fn interrupted(&mut self, cx: &mut Context<Self>) {
-        self.notice(
-            "Zephium closed before it could confirm that all changes were saved",
-            cx,
-        );
+        self.notice("Zephium didn’t finish closing.", cx);
     }
 
     /// The search drawn on the canvas, to be filled as results arrive.
@@ -1606,6 +1620,25 @@ impl Shell {
     /// Receives what pages report.
     pub fn page_event(&mut self, event: PageEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            PageEvent::ExtensionAccess(r) => self.extension_access(*r, window, cx),
+            PageEvent::ExtensionOpen {
+                request,
+                opener,
+                nav,
+                address,
+                active,
+            } => self.extension_open((request, opener, nav), address, active, window, cx),
+            PageEvent::ExtensionPage(request) => {
+                self.open_guest(extension_page::Source::Request(request), window, cx)
+            }
+            PageEvent::ExtensionClosed(item) => {
+                if self.guest.as_ref().is_some_and(|g| g.handle.item == item) {
+                    self.close_guest(window, cx)
+                }
+            }
+            PageEvent::ExtensionFailed => {
+                self.notice("Couldn’t open that extension. Try again.", cx)
+            }
             PageEvent::AskAbout { id } => {
                 if self.open_page_id() == Some(id) {
                     self.open_talk(window, cx);
@@ -1812,6 +1845,14 @@ impl Shell {
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.guest.is_some() {
+            self.close_guest(window, cx);
+            return;
+        }
+        if self.hiding.is_some() {
+            self.end_hiding(false, cx);
+            return;
+        }
         if self.cancel_account(window, cx) || self.close_watch(window, cx) {
             return;
         }

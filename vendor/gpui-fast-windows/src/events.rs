@@ -1556,7 +1556,7 @@ impl WindowsWindowInner {
             |(at, source)| (Some(at), source),
         );
         request_frame(RequestFrameOptions {
-            require_presentation: false,
+            require_presentation: self.state.retry_presentation.take(),
             force_render,
             signal_at,
             signal_source,

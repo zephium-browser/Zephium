@@ -179,8 +179,20 @@ impl Shell {
             }
         }
         let mut stopped: Vec<_> = Vec::new();
+        let mut replaced = Vec::new();
         for (id, room) in sides.iter().copied().filter(|_| settled) {
-            stopped.extend(self.render_stopped(id, room, cx));
+            if let Some(screen) = self.render_stopped(id, room, cx) {
+                stopped.push(screen);
+                replaced.push(id);
+            }
+        }
+        {
+            let mut board = self.board.borrow_mut();
+            if board.stopped != replaced {
+                board.stopped = replaced;
+                let canvas = self.canvas.clone();
+                cx.defer(move |cx| canvas.update(cx, |_, cx| cx.notify()));
+            }
         }
         if settled {
             let room = self.front_room(cw, ch);
@@ -200,10 +212,13 @@ impl Shell {
                 el
             })
             .collect();
-        let said = self.render_said_over(cw, ch, cx).map(|(el, b)| {
-            overlays.push(b);
-            el
-        });
+        let said = self
+            .hiding_bar(cw, ch, cx)
+            .or_else(|| self.render_said_over(cw, ch, cx))
+            .map(|(el, b)| {
+                overlays.push(b);
+                el
+            });
         let talk = self.render_talk(well.size, cx).map(|(el, b)| {
             overlays.push(b);
             el
@@ -433,49 +448,53 @@ impl Render for Shell {
         #[cfg(any(test, feature = "measure"))]
         crate::shell::bench::SHELL.with(|n| n.set(n.get() + 1));
         self.account_time(window);
-        let parts = match self.follow_screen(window, cx) {
-            Some(id) => self.render_screen(id, window, cx),
-            None => {
-                let style = gpui::StyleRefinement::default().absolute().size_full();
-                let mut parts = vec![
-                    self.window_layer
-                        .clone()
-                        .cached(style.clone())
+        let parts = if let Some(parts) = self.render_guest(window, cx) {
+            parts
+        } else {
+            match self.follow_screen(window, cx) {
+                Some(id) => self.render_screen(id, window, cx),
+                None => {
+                    let style = gpui::StyleRefinement::default().absolute().size_full();
+                    let mut parts = vec![
+                        self.window_layer
+                            .clone()
+                            .cached(style.clone())
+                            .into_any_element(),
+                        self.side.layer.clone().cached(style).into_any_element(),
+                    ];
+                    parts.extend(
+                        self.render_menu(window, cx)
+                            .map(IntoElement::into_any_element),
+                    );
+                    let start = self.render_start(window, cx);
+                    let watch = self.render_watch(window.viewport_size().width, cx);
+                    let starting = start.is_some() || watch.is_some();
+                    parts.extend(start.map(IntoElement::into_any_element));
+                    parts.extend(watch);
+                    let owner = cx.weak_entity();
+                    // Native pages must yield to the sidebar, menus and other overlays,
+                    // even when the canvas was reused for this frame.
+                    parts.push(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, _, _, cx| {
+                                let _ = owner.read_with(cx, |s, _| {
+                                    let mut overlays = s.page_overlays.clone();
+                                    if starting {
+                                        overlays.push(bounds);
+                                    }
+                                    overlays.extend(zephium_ui::parts::flyouts());
+                                    s.pages.borrow_mut().overlays(&overlays);
+                                });
+                            },
+                        )
+                        .absolute()
+                        .inset_0()
+                        .size_full()
                         .into_any_element(),
-                    self.side.layer.clone().cached(style).into_any_element(),
-                ];
-                parts.extend(
-                    self.render_menu(window, cx)
-                        .map(IntoElement::into_any_element),
-                );
-                let start = self.render_start(window, cx);
-                let watch = self.render_watch(window.viewport_size().width, cx);
-                let starting = start.is_some() || watch.is_some();
-                parts.extend(start.map(IntoElement::into_any_element));
-                parts.extend(watch);
-                let owner = cx.weak_entity();
-                // Native pages must yield to the sidebar, menus and other overlays,
-                // even when the canvas was reused for this frame.
-                parts.push(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds, _, _, cx| {
-                            let _ = owner.read_with(cx, |s, _| {
-                                let mut overlays = s.page_overlays.clone();
-                                if starting {
-                                    overlays.push(bounds);
-                                }
-                                overlays.extend(zephium_ui::parts::flyouts());
-                                s.pages.borrow_mut().overlays(&overlays);
-                            });
-                        },
-                    )
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .into_any_element(),
-                );
-                parts
+                    );
+                    parts
+                }
             }
         };
         let shell = div()
