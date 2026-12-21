@@ -34,7 +34,8 @@
     <a href="README.de.md">Deutsch</a> ·
     <a href="README.pl.md">Polski</a> ·
     <a href="README.ru.md">Русский</a> ·
-    <a href="README.id.md">Bahasa Indonesia</a>
+    <a href="README.id.md">Bahasa Indonesia</a> ·
+    <a href="README.it.md">Italiano</a>
   </sub>
 </details>
 
@@ -135,7 +136,7 @@ Work 内置 25 项技能，包括旅行规划、调研、对比与选择、规�
 
 | 平台 | 架构 | 安装包 | 系统要求 |
 | -------- | ------------ | --------- | -------- |
-| macOS | Apple Silicon | [`Zephium-macOS-arm64.dmg`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-macOS-arm64.dmg) | macOS Sonoma 14 或更高版本 |
+| macOS | Apple Silicon | [`Zephium-macOS-arm64.dmg`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-macOS-arm64.dmg) | macOS Sonoma 14 或更高版本，Safari 26 或更高版本 |
 | Windows | x64 | [`Zephium-Windows-x64-setup.exe`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-Windows-x64-setup.exe) | Windows 10 或 11 |
 
 Windows 版本尚未进行代码签名，因此 SmartScreen 可能会显示“Windows 已保护你的电脑”。请选择 **更多信息**，然后点击 **仍要运行**。签名工作正在进行中。

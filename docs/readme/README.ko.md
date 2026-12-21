@@ -34,7 +34,8 @@
     <a href="README.de.md">Deutsch</a> ·
     <a href="README.pl.md">Polski</a> ·
     <a href="README.ru.md">Русский</a> ·
-    <a href="README.id.md">Bahasa Indonesia</a>
+    <a href="README.id.md">Bahasa Indonesia</a> ·
+    <a href="README.it.md">Italiano</a>
   </sub>
 </details>
 
@@ -135,7 +136,7 @@ Chrome 웹 스토어에서 곧바로 확장 프로그램을 설치할 수 있습
 
 | 플랫폼 | 아키텍처 | 설치 파일 | 요구 사항 |
 | -------- | ------------ | --------- | -------- |
-| macOS | Apple Silicon | [`Zephium-macOS-arm64.dmg`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-macOS-arm64.dmg) | macOS Sonoma 14 이상 |
+| macOS | Apple Silicon | [`Zephium-macOS-arm64.dmg`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-macOS-arm64.dmg) | macOS Sonoma 14 이상, Safari 26 이상 |
 | Windows | x64 | [`Zephium-Windows-x64-setup.exe`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-Windows-x64-setup.exe) | Windows 10 또는 11 |
 
 Windows 빌드는 아직 코드 서명이 되어 있지 않아 SmartScreen에서 "Windows의 PC 보호"라는 메시지가 표시될 수 있습니다. **추가 정보**를 선택한 다음 **실행**을 누르세요. 서명은 준비 중입니다.

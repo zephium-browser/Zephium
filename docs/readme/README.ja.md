@@ -34,7 +34,8 @@
     <a href="README.de.md">Deutsch</a> ·
     <a href="README.pl.md">Polski</a> ·
     <a href="README.ru.md">Русский</a> ·
-    <a href="README.id.md">Bahasa Indonesia</a>
+    <a href="README.id.md">Bahasa Indonesia</a> ·
+    <a href="README.it.md">Italiano</a>
   </sub>
 </details>
 
@@ -135,7 +136,7 @@ Chrome ウェブストアから、そのまま拡張機能をインストール�
 
 | プラットフォーム | アーキテクチャ | インストーラー | 動作環境 |
 | -------- | ------------ | --------- | -------- |
-| macOS | Apple Silicon | [`Zephium-macOS-arm64.dmg`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-macOS-arm64.dmg) | macOS Sonoma 14 以降 |
+| macOS | Apple Silicon | [`Zephium-macOS-arm64.dmg`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-macOS-arm64.dmg) | macOS Sonoma 14 以降、Safari 26 以降 |
 | Windows | x64 | [`Zephium-Windows-x64-setup.exe`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-Windows-x64-setup.exe) | Windows 10 または 11 |
 
 Windows 版にはまだコード署名がないため、SmartScreen に「Windows によって PC が保護されました」と表示されることがあります。その場合は **詳細情報** を選び、**実行** をクリックしてください。署名は準備中です。

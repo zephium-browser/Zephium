@@ -34,7 +34,8 @@
     <a href="README.fr.md">Français</a> ·
     <a href="README.de.md">Deutsch</a> ·
     <a href="README.ru.md">Русский</a> ·
-    <a href="README.id.md">Bahasa Indonesia</a>
+    <a href="README.id.md">Bahasa Indonesia</a> ·
+    <a href="README.it.md">Italiano</a>
   </sub>
 </details>
 
@@ -187,7 +188,7 @@ Edge.
 
 | Platforma | Architektura | Instalator | Wymagania |
 | --------- | ------------ | ---------- | --------- |
-| macOS | Apple Silicon | [`Zephium-macOS-arm64.dmg`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-macOS-arm64.dmg) | macOS Sonoma 14 lub nowszy |
+| macOS | Apple Silicon | [`Zephium-macOS-arm64.dmg`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-macOS-arm64.dmg) | macOS Sonoma 14 lub nowszy, Safari 26 lub nowszy |
 | Windows | x64 | [`Zephium-Windows-x64-setup.exe`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-Windows-x64-setup.exe) | Windows 10 lub 11 |
 
 Wersje dla Windows nie są jeszcze podpisane cyfrowo, więc SmartScreen może

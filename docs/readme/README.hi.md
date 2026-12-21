@@ -34,7 +34,8 @@
     <a href="README.de.md">Deutsch</a> ·
     <a href="README.pl.md">Polski</a> ·
     <a href="README.ru.md">Русский</a> ·
-    <a href="README.id.md">Bahasa Indonesia</a>
+    <a href="README.id.md">Bahasa Indonesia</a> ·
+    <a href="README.it.md">Italiano</a>
   </sub>
 </details>
 
@@ -135,7 +136,7 @@ Work में 25 स्किल मिलती हैं, जिनमें 
 
 | प्लैटफ़ॉर्म | आर्किटेक्चर | इंस्टॉलर | ज़रूरत |
 | -------- | ------------ | --------- | -------- |
-| macOS | Apple Silicon | [`Zephium-macOS-arm64.dmg`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-macOS-arm64.dmg) | macOS Sonoma 14 या उसके बाद का |
+| macOS | Apple Silicon | [`Zephium-macOS-arm64.dmg`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-macOS-arm64.dmg) | macOS Sonoma 14 या उसके बाद का, Safari 26 या उसके बाद का |
 | Windows | x64 | [`Zephium-Windows-x64-setup.exe`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-Windows-x64-setup.exe) | Windows 10 या 11 |
 
 Windows बिल्ड पर अभी कोड-साइनिंग नहीं हुई है, इसलिए SmartScreen "Windows protected your PC" दिखा सकता है। **More info** चुनें, फिर **Run anyway**। साइनिंग का काम जारी है।

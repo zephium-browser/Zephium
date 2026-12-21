@@ -34,7 +34,8 @@
     <a href="README.fr.md">Français</a> ·
     <a href="README.de.md">Deutsch</a> ·
     <a href="README.pl.md">Polski</a> ·
-    <a href="README.ru.md">Русский</a>
+    <a href="README.ru.md">Русский</a> ·
+    <a href="README.it.md">Italiano</a>
   </sub>
 </details>
 
@@ -187,7 +188,7 @@ Edge.
 
 | Platform | Arsitektur | Installer | Persyaratan |
 | -------- | ---------- | --------- | ----------- |
-| macOS | Apple Silicon | [`Zephium-macOS-arm64.dmg`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-macOS-arm64.dmg) | macOS Sonoma 14 atau lebih baru |
+| macOS | Apple Silicon | [`Zephium-macOS-arm64.dmg`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-macOS-arm64.dmg) | macOS Sonoma 14 atau lebih baru, Safari 26 atau lebih baru |
 | Windows | x64 | [`Zephium-Windows-x64-setup.exe`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-Windows-x64-setup.exe) | Windows 10 atau 11 |
 
 Build Windows belum ditandatangani kode, sehingga SmartScreen mungkin menampilkan
