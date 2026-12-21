@@ -162,8 +162,8 @@ function results(engine, tileLimit) {
   );
   if (wall && !within(wall, '[hidden],[aria-hidden="true"]'))
     return "0<main><p>captcha</p></main>";
+  const consent = "0<main><p>Before you continue</p></main>";
   if (engine === "google") {
-    const consent = "0<main><p>Before you continue</p></main>";
     const dialog = find('#xe7COe[role="dialog"][aria-modal="true"]');
     if (dialog && !within(dialog, hiddenText) &&
         select(dialog, "button#W0wltc") && select(dialog, "button#L2AGLb"))
@@ -175,9 +175,14 @@ function results(engine, tileLimit) {
       if (!within(form, hiddenText)) return consent;
     }
   }
-  const modal = find('dialog[open],[role="dialog"][aria-modal="true"]');
-  if (modal && !within(modal, hiddenText)) {
+  const modals = apply(all, doc, ['dialog[open],[role="dialog"][aria-modal="true"]']);
+  for (let i = 0; i < 8; i++) {
+    const modal = apply(item, modals, [i]);
+    if (!modal) break;
+    if (within(modal, hiddenText)) continue;
     const message = words(modal, 2048);
+    if (engine === "google" && apply(test, /before you continue|avant de continuer|avant d['’]accéder à|tout accepter|accept all/i, [message]))
+      return consent;
     if (apply(test, /sign in to continue|log in to continue/i, [message]))
       return "0<main><h1>Sign in</h1></main>";
     if (

@@ -42,16 +42,15 @@ function answerSnapshot(find) {
     const primary = select(weather, "#wob_tm");
     const alternate = select(weather, "#wob_ttm");
     const active = visible(primary) ? primary : alternate;
-    const units = list(weather, ".wob-unit .wob_t", 4, (el) => {
-      const label = field(el, 8);
-      if (label === "°C" || label === "°F") return { label };
-    });
-    if (visible(active) && !(visible(primary) && visible(alternate)) && units.length === 1) {
-      const unit = units[0].label;
-      const temperature = (el) => {
-        const nodes = apply(many, el, [".wob_t"]);
-        return field(apply(item, nodes, [active === primary ? 0 : 1]), 12);
-      };
+    const index = active === primary ? 0 : 1;
+    const selected = (root, selector, size) => {
+      if (!root) return;
+      const nodes = apply(many, root, [selector]);
+      if (apply(item, nodes, [2]) || visible(apply(item, nodes, [1 - index]))) return;
+      return field(apply(item, nodes, [index]), size);
+    };
+    const unit = selected(weather, ".wob-unit .wob_t", 8);
+    if (visible(active) && !(visible(primary) && visible(alternate)) && (unit === "°C" || unit === "°F")) {
       add({
         kind: "weather", unit, temperature: field(active, 12),
         place: field(find("#wob_loc")), at: read(weather, "#wob_dts"),
@@ -63,12 +62,12 @@ function answerSnapshot(find) {
             return { at: parts[1], temperature: parts[2] };
         }),
         days: list(weather, "#wob_dp .wob_df", 10, (day) => {
-          const high = select(day, ".gNCp2e,.wob_max");
-          const low = select(day, ".QrNVmd,.wob_min");
+          const high = selected(select(day, ".gNCp2e,.wob_max"), ".wob_t", 12);
+          const low = selected(select(day, ".QrNVmd,.wob_min"), ".wob_t", 12);
           if (low && high) return {
             name: prop(select(day, "[aria-label]"), "aria-label", 64),
             condition: prop(select(day, "img"), "alt", 128),
-            high: temperature(high), low: temperature(low),
+            high, low,
           };
         }),
       });
@@ -102,15 +101,18 @@ function answerSnapshot(find) {
   const quantity = find("#search .vk_c_dct");
   const unit = find("#NotFQb,#search [data-attrid=unit_converter]") || (quantity && within(quantity, ".vk_c"));
   if (visible(unit)) {
-    const pair = list(unit, ".vk_c_dct,.rpnBye,[data-attrid=quantity]", 2, (node) => ({
-      amount: read(node, ".dDoNo,[data-attrid=amount]", 64) || prop(select(node, "input[value]"), "value", 64),
-      unit: read(node, "option:checked,[data-attrid=unit]", 96),
-    }));
-    if (pair.length === 2) add({
-      kind: "units",
-      from: pair[0].amount, from_unit: pair[0].unit,
-      to: pair[1].amount, to_unit: pair[1].unit,
-    });
+    const nodes = apply(many, unit, [".vk_c_dct,.rpnBye,[data-attrid=quantity]"]);
+    const from = apply(item, nodes, [0]);
+    const to = apply(item, nodes, [1]);
+    if (visible(from) && visible(to) && !apply(item, nodes, [2])) {
+      const amount = (node) => read(node, ".dDoNo,[data-attrid=amount]", 64) || prop(select(node, "input[value]"), "value", 64);
+      const label = (node) => read(node, "option:checked,[data-attrid=unit]", 96);
+      add({
+        kind: "units",
+        from: amount(from), from_unit: label(from),
+        to: amount(to), to_unit: label(to),
+      });
+    }
   }
   const dictionary = find('[data-dobid="hdw"]');
   if (visible(dictionary)) {
