@@ -7,7 +7,6 @@ exclude = [
     "vendor/gpui-fast-apple",
     "vendor/gpui-fast-d3d11",
     "vendor/gpui-fast-windows",
-    "vendor/tauri-plugin-updater",
     "vendor/wry",
 ]
 
