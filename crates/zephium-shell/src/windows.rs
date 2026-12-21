@@ -404,6 +404,16 @@ impl Desktop {
     }
 
     async fn request(&self, request: Request, saved: Option<SavedWindow>, cx: &mut AsyncApp) {
+        // Quit cancels this task. Keep an already acknowledged launch in
+        // the desktop before the first await so the quit drain can take it.
+        #[cfg(windows)]
+        let request = match request {
+            Request::Show(targets) => {
+                self.0.borrow_mut().pending.extend(targets);
+                Request::Show(Vec::new())
+            }
+            other => other,
+        };
         // An immediate reopen must not race the previous writer's slot or
         // the named profile's registration and product lock.
         let retiring = self
@@ -522,6 +532,9 @@ impl Desktop {
                 link.handle.update(cx, |_, window, cx| {
                     cx.activate(true);
                     window.activate_window();
+                    #[cfg(windows)]
+                    self.deliver_pending(cx);
+                    #[cfg(not(windows))]
                     let _ = link.app.update(cx, |app, cx| {
                         app.shell.update(cx, |shell, cx| {
                             for target in targets {
@@ -820,6 +833,24 @@ impl Desktop {
                 return;
             }
             links.extend(s.windows.iter().filter(|v| v.profile == id));
+        } else if let Event::Page(e) = &event
+            && let Some(profile) = Host::extension_profile(e)
+        {
+            let mut matching = s
+                .windows
+                .iter()
+                .rev()
+                .filter(|w| !w.private && w.profile == profile);
+            if matches!(e, EngineEvent::WebExtensionSettled { .. }) {
+                links.extend(matching);
+            } else {
+                links.extend(
+                    matching
+                        .clone()
+                        .find(|w| w.host.borrow().core.active_for_extensions())
+                        .or_else(|| matching.next()),
+                );
+            }
         } else if let Some(item) = item {
             if let Some(w) = s.windows.iter().find(|w| w.host.borrow().owns_item(item)) {
                 links.push(w);
@@ -972,7 +1003,7 @@ impl Desktop {
         } else {
             Vec::new()
         };
-        let drain = link.finish(writer);
+        let drain = link.finish(writer, || {});
         let closing = Closing::new(async move {
             let mut clean = drain.await;
             for profile in private.into_iter().chain(named) {
@@ -1031,6 +1062,12 @@ impl Desktop {
         let watch = progress.clone();
         std::thread::spawn(move || {
             watch.wait_for_timeout(deadline);
+            #[cfg(windows)]
+            zephium_host::diagnostics::shutdown_timing(
+                &watch,
+                false,
+                flags().any(|a| a == "--check-app"),
+            );
             match watch.steps() {
                 Some((step, Some(first))) => eprintln!(
                     "Browser shutdown timed out during {} (first failure in {})",
@@ -1061,13 +1098,34 @@ impl Desktop {
         for p in &session.profiles {
             p.core.begin_shutdown();
         }
+        #[cfg(windows)]
+        zephium_host::cards::stop_previews();
         let mut saved = Vec::new();
+        #[cfg(windows)]
+        let remaining = Rc::new(std::cell::Cell::new(session.windows.len()));
         for link in session.windows.drain(..) {
             let (writer, row) = link.save(cx);
             if let Some(row) = row {
                 saved.push(row)
             }
-            session.retiring.push(Closing::new(link.finish(writer)));
+            // Writers can already be draining while other pages answer.
+            // Attribute only the tail after the last close to the writers.
+            #[cfg(windows)]
+            let closed = {
+                let remaining = remaining.clone();
+                let progress = progress.clone();
+                move || {
+                    remaining.set(remaining.get() - 1);
+                    if remaining.get() == 0 {
+                        progress.enter(ShutdownStep::Writers);
+                    }
+                }
+            };
+            #[cfg(not(windows))]
+            let closed = || {};
+            session
+                .retiring
+                .push(Closing::new(link.finish(writer, closed)));
         }
         // A quit during startup must keep the windows still waiting their turn.
         for row in session.restoring.drain(..) {
@@ -1121,7 +1179,7 @@ impl Link {
             })
             .unwrap_or_default()
     }
-    fn finish(self, writer: Option<Writer>) -> impl Future<Output = bool> {
+    fn finish(self, writer: Option<Writer>, closed: impl FnOnce()) -> impl Future<Output = bool> {
         let reads = self.host.borrow_mut().final_positions();
         let limit = tokio::time::Instant::now() + Duration::from_secs(1);
         async move {
@@ -1132,6 +1190,7 @@ impl Link {
             })
             .await;
             self.host.borrow_mut().close_all();
+            closed();
             match writer {
                 Some(w) => w.finish().await,
                 None => false,
@@ -1156,11 +1215,12 @@ impl OpenProfile {
                 .await,
             ShutdownOutcome::Clean
         ));
-        progress.enter(ShutdownStep::Store);
         if clean && let Some(marker) = self.marker {
-            clean = marker.finish().await;
+            progress.enter(ShutdownStep::Marker);
+            clean = progress.check(marker.finish().await);
         }
         if let Some(temp) = self.temp {
+            progress.enter(ShutdownStep::Temporary);
             clean &= matches!(
                 tokio::task::spawn_blocking(move || temp.close()).await,
                 Ok(Ok(()))
@@ -1184,6 +1244,7 @@ impl Session {
             .during_shutdown(async move {
                 let mut clean = self.clean;
                 if !pending.is_empty() {
+                    drain.enter(ShutdownStep::Pending);
                     match Product::connect(self.profiles[0].core.profile()).await {
                         Ok((product, writer)) => {
                             for target in pending {
@@ -1198,10 +1259,15 @@ impl Session {
                 }
                 drain.check(clean);
                 drain.enter(ShutdownStep::Pages);
+                #[cfg(windows)]
+                {
+                    clean &= drain.check(Closing::drain_all(self.retiring).await);
+                }
+                #[cfg(not(windows))]
                 for closing in self.retiring {
                     clean &= drain.check(closing.wait().await);
                 }
-                drain.enter(ShutdownStep::Windows);
+                drain.enter(ShutdownStep::Record);
                 clean &= drain.check(record.await.unwrap_or(false));
                 while let Some(mut profile) = self.profiles.pop() {
                     if !clean {
@@ -1212,12 +1278,15 @@ impl Session {
                 clean
             })
             .await;
+        progress.enter(ShutdownStep::Updates);
         if let Some(updates) = self.updates
             && !updates.finish(clean, progress.deadline(deadline)).await
         {
             eprintln!("Update installation failed");
         }
+        #[cfg(not(windows))]
         let _ = tokio::task::spawn_blocking(move || zephium_host::diagnostics::finish(clean)).await;
+        progress.enter(ShutdownStep::Temporary);
         let clean = if let Some(dir) = self.temp
             && !matches!(
                 tokio::task::spawn_blocking(move || dir.close()).await,
@@ -1233,11 +1302,33 @@ impl Session {
         } else {
             clean
         };
+        // Both exit paths need the STA and the Windows thread pool here.
+        // Never short-circuit release when a previous drain failed.
+        #[cfg(windows)]
+        let clean = {
+            progress.enter(ShutdownStep::Release);
+            progress.check(zephium_host::cards::release_main_thread_host()) && clean
+        };
+        #[cfg(windows)]
+        if zephium_host::diagnostics::log_dir().is_some() {
+            progress.enter(ShutdownStep::Diagnostics);
+            let timing = progress.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                zephium_host::diagnostics::finish(clean);
+                zephium_host::diagnostics::shutdown_timing(&timing, clean, false);
+            })
+            .await;
+        }
         // Keep ownership through the final profile writes. On failure the
         // process exits with the listener still bound.
         if clean && let Some(listener) = self.listener {
+            progress.enter(ShutdownStep::Listener);
             listener.abort();
             let _ = listener.await;
+        }
+        #[cfg(windows)]
+        if flags().any(|a| a == "--check-app") {
+            zephium_host::diagnostics::shutdown_timing(&progress, clean, true);
         }
         if !clean {
             report_incomplete(&progress);
@@ -1271,6 +1362,16 @@ impl Closing {
     }
     async fn wait(&self) -> bool {
         self.0.clone().await
+    }
+    // Poll each window as soon as its own position reads settle. Retiring
+    // profiles carry their own ordering barriers. Never abandon a writer
+    // because another window failed.
+    #[cfg(windows)]
+    async fn drain_all(windows: Vec<Self>) -> bool {
+        futures_util::future::join_all(windows.into_iter().map(|closing| closing.0))
+            .await
+            .into_iter()
+            .all(|clean| clean)
     }
     async fn exit(self) {
         if !self.wait().await {
@@ -1308,6 +1409,26 @@ fn disconnected_monitor_and_smaller_work_area_keep_the_titlebar_reachable() {
         fit([600., 500., 1800., 880.], area, true),
         [-1024., 32., 1024., 720.]
     );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn quit_polls_independent_writers_and_drains_even_after_failure() {
+    let (release, waiting) = tokio::sync::oneshot::channel();
+    let (finished, receipt) = tokio::sync::oneshot::channel();
+    let windows = vec![
+        Closing::new(async { false }),
+        Closing::new(async move {
+            waiting.await.unwrap();
+            finished.send(()).is_ok()
+        }),
+        Closing::new(async move { release.send(()).is_ok() }),
+    ];
+    let clean = tokio::time::timeout(Duration::from_secs(1), Closing::drain_all(windows))
+        .await
+        .unwrap();
+    assert!(!clean);
+    receipt.await.unwrap();
 }
 
 #[cfg(windows)]

@@ -64,6 +64,124 @@ query.argtypes = (HANDLE, DWORD, HANDLE, DWORD, c.POINTER(DWORD))
 query.restype = c.c_long
 
 
+GPU_COUNTERS = {"gpu_shared": "Shared Usage", "gpu_dedicated": "Dedicated Usage",
+                "gpu_total_committed": "Total Committed"}
+PDH_MORE_DATA = 0x800007D2
+PDH_FMT_LARGE_NOSCALE = 0x400 | 0x1000
+
+
+class CounterInfo(c.Structure):
+    # Prefix of PDH_COUNTER_INFO_W, followed by the path elements and strings.
+    _fields_ = [("header", DWORD * 6), ("user", SIZE), ("query_user", SIZE),
+                ("path", c.c_wchar_p)]
+
+
+class CounterValue(c.Structure):
+    _fields_ = [("status", DWORD), ("value", c.c_int64)]
+
+
+def pdh_api():
+    pdh = c.WinDLL("pdh")
+    path, length, out = c.c_wchar_p, c.POINTER(DWORD), c.POINTER(HANDLE)
+    for name, args in {
+        "PdhOpenQueryW": (path, SIZE, out),
+        "PdhCloseQuery": (HANDLE,),
+        "PdhAddEnglishCounterW": (HANDLE, path, SIZE, out),
+        "PdhRemoveCounter": (HANDLE,),
+        "PdhGetCounterInfoW": (HANDLE, c.c_int, length, HANDLE),
+        "PdhExpandWildCardPathW": (path, path, path, length, DWORD),
+        "PdhCollectQueryData": (HANDLE,),
+        "PdhGetFormattedCounterValue": (HANDLE, DWORD, length, c.POINTER(CounterValue)),
+    }.items():
+        fn = getattr(pdh, name)
+        fn.argtypes, fn.restype = args, DWORD
+    return pdh
+
+
+def gpu_instances(pdh, handle, roles):
+    # Localize the wildcard before expanding it. Remove it before collection
+    # so PDH samples only exact instances belonging to this process tree.
+    probe, size = HANDLE(), DWORD()
+    if pdh.PdhAddEnglishCounterW(handle, r"\GPU Process Memory(*)\Shared Usage", 0,
+                                 c.byref(probe)):
+        return None
+    if pdh.PdhGetCounterInfoW(probe, False, c.byref(size), None) != PDH_MORE_DATA:
+        return None
+    if not c.sizeof(CounterInfo) <= size.value <= 65536:
+        return None
+    info = c.create_string_buffer(size.value)
+    if pdh.PdhGetCounterInfoW(probe, False, c.byref(size), info) or pdh.PdhRemoveCounter(probe):
+        return None
+    path = CounterInfo.from_buffer(info).path
+    if not path:
+        return None
+    for _ in range(3):  # The instance list can change between calls.
+        size = DWORD()
+        if pdh.PdhExpandWildCardPathW(None, path, None, c.byref(size), 0) != PDH_MORE_DATA:
+            return None
+        if not 0 < size.value <= 2**20:
+            return None
+        paths = c.create_unicode_buffer(size.value)
+        status = pdh.PdhExpandWildCardPathW(None, path, paths, c.byref(size), 0)
+        if status == PDH_MORE_DATA:
+            continue
+        if status:
+            return None
+        instances = {}
+        for item in paths[:].split("\0"):
+            match = re.search(r"\((pid_([0-9]{1,10})_[^()\\]+)\)\\", item, re.I)
+            if match and (pid := int(match[2])) in roles:
+                instances[match[1]] = pid
+        return instances
+    return None
+
+
+def graphics_memory(groups, roles):
+    # Absolute byte gauges need one collection. Sum every adapter for a PID.
+    for group in groups.values():
+        group.update(dict.fromkeys(GPU_COUNTERS))
+    handle = HANDLE()
+    try:
+        pdh = pdh_api()
+        if pdh.PdhOpenQueryW(None, 0, c.byref(handle)):
+            return
+    except (OSError, AttributeError):
+        return
+    try:
+        instances = gpu_instances(pdh, handle, roles)
+        if not instances:
+            return
+        counters = []
+        for instance, pid in instances.items():
+            role = roles[pid]
+            targets = (role,) if role == "shell" else (role, "web view")
+            for key, name in GPU_COUNTERS.items():
+                counter = HANDLE()
+                path = rf"\GPU Process Memory({instance})\{name}"
+                if pdh.PdhAddEnglishCounterW(handle, path, 0, c.byref(counter)):
+                    counter = None
+                counters.append((targets, key, counter))
+        if pdh.PdhCollectQueryData(handle):
+            return
+        totals = defaultdict(int)
+        invalid = set()
+        for targets, key, counter in counters:
+            reading = CounterValue()
+            valid = (counter and not pdh.PdhGetFormattedCounterValue(
+                counter, PDH_FMT_LARGE_NOSCALE, None, c.byref(reading))
+                and reading.status in (0, 1) and reading.value >= 0)
+            for target in targets:
+                if valid:
+                    totals[target, key] += reading.value
+                else:
+                    invalid.add((target, key))
+        for (target, key), value in totals.items():
+            if (target, key) not in invalid:
+                groups[target][key] = value
+    finally:
+        pdh.PdhCloseQuery(handle)
+
+
 def children():
     handle = snapshot(2, 0)  # TH32CS_SNAPPROCESS
     if handle == HANDLE(-1).value:
@@ -127,7 +245,8 @@ def kind(handle):
 
 
 def empty():
-    return dict(processes=0, private_working_set=0, private_bytes=0, working_set=0)
+    return dict(processes=0, private_working_set=0, private_bytes=0, working_set=0,
+                **dict.fromkeys(GPU_COUNTERS, 0))
 
 
 def add(group, private, commit, working):
@@ -190,6 +309,7 @@ class Tree:
     def sample(self):
         self.refresh()
         groups = {"shell": empty(), "web view": empty()}
+        sampled = {self.root: "shell"}
         for pid, handle in self.handles.items():
             if pid == self.root:
                 if lifetime(handle)[1]:
@@ -206,7 +326,8 @@ class Tree:
                 raise
             add(groups["web view"], *values)
             add(groups.setdefault(self.roles[pid], empty()), *values)
-        return groups
+            sampled[pid] = self.roles[pid]
+        return groups, sampled
 
 
 def settled(tree):
@@ -214,7 +335,7 @@ def settled(tree):
     start = time.monotonic()
     while True:
         now = time.monotonic()
-        groups = tree.sample()
+        groups, sampled = tree.sample()
         commit = sum(groups[name]["private_bytes"] for name in ("shell", "web view"))
         history.append((now, commit))
         # Include the sample just before the boundary to cover a full five seconds.
@@ -223,6 +344,7 @@ def settled(tree):
         values = [value for _, value in history]
         stable = now - history[0][0] >= 5 and 100 * (max(values) - min(values)) < min(values)
         if stable or now - start >= 60:
+            graphics_memory(groups, sampled)
             return dict(groups=groups, seconds=now - start, limit_hit=not stable)
         due = min(now + 0.5, start + 60)
         time.sleep(max(0, due - time.monotonic()))
@@ -305,7 +427,9 @@ def measure(binary, folder, url):
                 if states[name]["limit_hit"]:
                     print(f"  {name} hit the 60 s settling limit", flush=True)
             time.sleep(60)
-            states[STATES[-1]] = dict(groups=tree.sample())
+            groups, sampled = tree.sample()
+            graphics_memory(groups, sampled)
+            states[STATES[-1]] = dict(groups=groups)
         finally:
             alive = quit_app(app, tree)
         if app.returncode:
@@ -321,7 +445,8 @@ def report(runs, labels):
     for state in STATES:
         print(f"\n{state}")
         print(f"{'Group':15} {'Run':4} {'Processes':>18} {'Private WS':>24} "
-              f"{'Private bytes':>24} {'Working set':>24}")
+              f"{'Private bytes':>24} {'Working set':>24} {'GPU shared':>24} "
+              f"{'GPU dedicated':>24} {'GPU total committed':>24}")
         for kind_name in KINDS:
             rows = {}
             for label in labels:
@@ -338,19 +463,19 @@ def report(runs, labels):
                     values = [row[key] for row in group]
                     if None in values:
                         centers[key].append(None)
-                        cells.append("unavailable")
+                        cells.append("n/a")
                     else:
                         center = median(values) / scale
                         centers[key].append(center)
                         cells.append(f"{center:.1f} [{min(values)/scale:.1f}, {max(values)/scale:.1f}]")
                 print_row(kind_name, label, cells)
             if len(labels) == 2:
-                print_row("", "B-A", ["unavailable" if None in pair else f"{pair[1]-pair[0]:+.1f}"
+                print_row("", "B-A", ["n/a" if None in pair else f"{pair[1]-pair[0]:+.1f}"
                                       for pair in centers.values()])
 
 
 def print_row(name, label, cells):
-    print(f"{name:15} {label:4} {cells[0]:>18} {cells[1]:>24} {cells[2]:>24} {cells[3]:>24}")
+    print(f"{name:15} {label:4} {cells[0]:>18}" + "".join(f" {cell:>24}" for cell in cells[1:]))
 
 
 def main():

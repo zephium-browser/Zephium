@@ -194,7 +194,16 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn unsay(&mut self, cx: &mut Context<Self>) {
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) fn check_undo(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(("Undo", run)) = self.everyday.said.as_ref().and_then(|s| s.action.clone()) else {
+            return false;
+        };
+        run(self, w, cx);
+        true
+    }
+
+    pub(in crate::shell) fn unsay(&mut self, cx: &mut Context<Self>) {
         self.settle_cleared(cx);
         self.everyday.said = None;
         cx.notify();

@@ -25,7 +25,9 @@ pub use platform::trace_press;
 #[cfg(feature = "reveal")]
 pub use reveal::{Presented, Reveal};
 #[cfg(all(debug_assertions, feature = "check-app"))]
-pub use zephium_engine::{page_reader::PageReadFailure, workflow::check_fixture};
+pub use zephium_engine::{
+    check_extension_profile, page_reader::PageReadFailure, workflow::check_fixture,
+};
 
 gpui::actions!(pages, [FocusAddress, TogglePanel]);
 
@@ -437,7 +439,6 @@ impl Surface {
         self.native.press(x, y)
     }
 
-    #[cfg(windows)]
     pub fn native_keyboard(&self) -> bool {
         self.native.native_keyboard()
     }

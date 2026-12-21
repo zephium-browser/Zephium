@@ -17,11 +17,15 @@ pub(crate) fn draw_composed(window: &WindowsWindow, scene: ComposedScene<'_>) {
     #[cfg(test)]
     super::native_tests::about_to_draw(window);
     let background_appearance = window.state.background_appearance.get();
-    gpui_renderer_d3d11::fast::composition::draw_composed(
+    let retry = gpui_renderer_d3d11::fast::composition::draw_composed(
         &mut window.state.renderer.borrow_mut(),
         scene,
         background_appearance,
+        &window.executor,
     );
+    // The usual post-draw wake alone can skip a clean scene. Replay it once
+    // without forcing a view rebuild or marking a lost device drawable.
+    window.state.retry_presentation.set(retry);
 }
 
 /// Forwarded to by `WindowsWindow::enable_window_composition`.
@@ -48,5 +52,6 @@ pub(crate) fn set_composition_order(
     gpui_renderer_d3d11::fast::composition::set_composition_order(
         &mut window.state.renderer.borrow_mut(),
         surfaces,
+        &window.executor,
     )
 }

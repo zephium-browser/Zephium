@@ -24,6 +24,7 @@ pub use headless::D3D11HeadlessRenderer;
 
 /// Text rendering preferences used by the D3D11 glyph shaders.
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Default))]
 pub struct FontRenderingParams {
     pub gamma_ratios: [f32; 4],
     pub grayscale_enhanced_contrast: f32,
