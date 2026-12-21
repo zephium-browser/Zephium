@@ -342,7 +342,15 @@ fn dispose(file: &File) -> Result<(), DownloadError> {
             std::mem::size_of_val(&value) as u32,
         )
     }
-    .map_err(win)
+    .map_err(|error| {
+        // A payload marked for deletion can still have an open reader.
+        // Retry only the known payload and directory, never other contents.
+        if error.code() == windows::Win32::Foundation::ERROR_DIR_NOT_EMPTY.to_hresult() {
+            DownloadError::FileBusy
+        } else {
+            win(error)
+        }
+    })
 }
 fn cleanup_payload(path: &Path) -> Result<(), DownloadError> {
     let file = match OpenOptions::new()

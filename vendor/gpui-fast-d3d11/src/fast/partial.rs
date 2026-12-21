@@ -1181,12 +1181,6 @@ struct RendererDrawer<'a> {
     window: Option<Option<ID3D11RenderTargetView>>,
 }
 
-impl RendererDrawer<'_> {
-    fn depth_scale(&self) -> f32 {
-        gpui::quad_depth_scale(self.scene.quads.len())
-    }
-}
-
 impl Drawer for RendererDrawer<'_> {
     fn clear(&self) -> [f32; 4] {
         self.clear
@@ -1208,7 +1202,7 @@ impl Drawer for RendererDrawer<'_> {
             .context("resources missing")?;
         let window = std::mem::replace(&mut resources.render_target_view, target.clone());
         self.window.get_or_insert(window);
-        self.renderer.pre_draw(&self.clear, self.depth_scale())
+        self.renderer.pre_draw(&self.clear, self.scene)
     }
 
     fn upload(&mut self) -> Result<()> {

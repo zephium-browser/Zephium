@@ -583,7 +583,7 @@ impl Shell {
     }
 
     /// Goes to a page that is open in another workspace.
-    fn open_away(
+    pub(super) fn open_away(
         &mut self,
         workspace: WorkspaceId,
         card: CardId,
@@ -666,7 +666,7 @@ impl Shell {
         }
         if let Pick::Copy(answer) = &pick {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(answer.copy.clone()));
-            self.notice("Result copied", cx);
+            self.confirmed("Result copied", cx);
             return;
         }
         if let (Pick::Search { words, .. }, Target::New, true) =
@@ -765,7 +765,7 @@ impl Shell {
                     move |s, done, w, cx| {
                         if done.is_some() && s.store.scope().0 == scope {
                             s.sent_field(at, &typed, w, cx);
-                            s.notice("Task added", cx);
+                            s.confirmed("Task added", cx);
                         }
                     },
                 );
@@ -958,7 +958,7 @@ impl Shell {
                         Some(Box::new(move |s, done, w, cx| {
                             if done.is_some() {
                                 s.accepted_creation(place, &words, w, cx);
-                                s.notice("Opened in the background", cx);
+                                s.confirmed("Opened in the background", cx);
                             }
                         })),
                     );

@@ -31,6 +31,14 @@ mod haptics;
 mod history_list;
 mod host;
 pub use host::panels;
+#[cfg(windows)]
+pub use host::release_main_thread_host;
+/// Stop the preview worker on the STA before hiding the windows.
+#[cfg(windows)]
+pub fn stop_previews() {
+    #[cfg(feature = "agentic-browser")]
+    platform::windows::tab_preview::stop_previews();
+}
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use host::{stage_screen_bounds, ResultsFrame, ResultsRegion};
 #[cfg(target_os = "windows")]
@@ -1568,6 +1576,41 @@ pub fn configure_capture_menu(label: Option<String>) {
     *CAPTURE_MENU_LABEL.write().unwrap() = label;
 }
 
+#[cfg(all(debug_assertions, feature = "check-app"))]
+static CHECK_EXTENSIONS: std::sync::OnceLock<Option<ProfileId>> = std::sync::OnceLock::new();
+
+/// Called once by the services check before the engine prepares its first store.
+#[cfg(all(debug_assertions, feature = "check-app"))]
+pub fn check_extension_profile(profile: ProfileId) -> bool {
+    CHECK_EXTENSIONS.set(Some(profile)).is_ok()
+}
+
+/// The registry and the native controller must agree about the same store.
+pub fn store_allows_extensions(partition: Partition) -> bool {
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    if let Partition::Ephemeral(id) = partition {
+        return CHECK_EXTENSIONS.get() == Some(&Some(id));
+    }
+    !matches!(partition, Partition::Ephemeral(_))
+}
+
+#[test]
+fn private_stores_never_share_the_extension_runtime() {
+    let private = Partition::Ephemeral(ProfileId::generate());
+    assert!(store_allows_extensions(Partition::Persistent(
+        ProfileId::generate()
+    )));
+    assert!(!store_allows_extensions(private));
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    {
+        let nominated = ProfileId::generate();
+        assert!(check_extension_profile(nominated));
+        assert!(store_allows_extensions(Partition::Ephemeral(nominated)));
+        assert!(!check_extension_profile(private.profile()));
+        assert!(!store_allows_extensions(private));
+    }
+}
+
 pub struct WebviewEngine {
     dispatch: MainThreadDispatch,
     sink: EngineEventIngressSink,
@@ -1894,6 +1937,9 @@ pub fn install(
     sink: impl Fn(EngineEvent) + Send + Sync + 'static,
     fatal_security_failure: impl Fn(&'static str) + Send + Sync + 'static,
 ) -> Result<WebviewEngine, String> {
+    // No store can gain extensions once native setup has started.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    CHECK_EXTENSIONS.get_or_init(|| None);
     let retirement = Arc::new(Mutex::new(RetirementGate::default()));
     let event_delivery = Arc::new(EventDeliveryGate::default());
     let fatal_security_failure: Arc<dyn Fn(&'static str) + Send + Sync> =
@@ -2610,6 +2656,49 @@ impl WebviewEngine {
             return NativeDispatch::Rejected;
         }
         self.run_for_active_item(id, move |host| host.surface_scale(id, scale))
+    }
+
+    /// Add one document rule to the local check profile before its next load.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub fn check_block_loopback(&self, tab: ItemId, address: &str) -> NativeDispatch {
+        let Ok(url) = url::Url::parse(address) else {
+            return NativeDispatch::Rejected;
+        };
+        if url.scheme() != "http" || url.host_str() != Some("127.0.0.1") {
+            return NativeDispatch::Rejected;
+        }
+        self.run_for_active_item(tab, move |host| host.check_block_loopback(tab, url.into()))
+    }
+
+    /// Send Escape to the owned popup, or query whether it is still shown.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub fn check_popup_escape(
+        &self,
+        runtime: zephium_core::extensions::ExtensionRuntimeInstance,
+        tab: ItemId,
+        press: bool,
+        done: impl FnOnce(Option<bool>) + Send + 'static,
+    ) {
+        self.answer_on_host(
+            done,
+            |done| done(None),
+            move |host, done| done(host.check_popup_escape(runtime, tab, press)),
+        );
+    }
+
+    /// The check reads back the transient extension view separately from the page.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub fn capture_check_popup(
+        &self,
+        runtime: zephium_core::extensions::ExtensionRuntimeInstance,
+        tab: ItemId,
+        done: TabPreviewCompletion,
+    ) {
+        self.answer_on_host(
+            done,
+            |done| done(None),
+            move |host, done| host.check_popup(runtime, tab, done),
+        );
     }
 
     /// Only the app check needs pixels in place of a live native view.
@@ -4485,13 +4574,20 @@ impl Engine for WebviewEngine {
     }
 }
 
+/// Windows shutdown milestones from the worker. Only the event and handle
+/// waits share the process deadline. Cleanup and download receipts are app work.
+pub enum ShutdownMilestone {
+    Processes,
+    Handles,
+    Exited { clean: bool },
+    Cleaned { clean: bool },
+}
+
 impl WebviewEngine {
-    /// Report only the Windows process-group proof wait, excluding dispatch,
-    /// controller teardown, private storage cleanup and download completion.
     pub fn shutdown_with_process_wait(
         &self,
         done: Box<dyn FnOnce(bool) + Send>,
-        waiting: impl Fn(bool) + Send + 'static,
+        waiting: impl Fn(ShutdownMilestone) + Send + 'static,
     ) {
         #[cfg(feature = "agentic-browser")]
         self.agent_context_port.seal();

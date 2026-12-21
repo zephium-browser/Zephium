@@ -3,6 +3,7 @@
 //! Select `GPUI_NATIVE_CASE=paint_race`, `input_restore`, or `recovery`, and
 //! `GPUI_NATIVE_DCOMP=1` or `0`. Recovery additionally requires explicit reset opt-in.
 
+use gpui::private::serde_json;
 use gpui::{
     App, AppContext, Application, AsyncApp, Bounds, Context, InteractiveElement, IntoElement,
     ParentElement, QuitMode, Render, Styled, Task, Window, WindowBounds, WindowHandle,

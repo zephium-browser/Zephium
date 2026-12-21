@@ -175,7 +175,9 @@ pub fn narrow_hosts(manifest: &mut Value, sites: &[String]) -> Result<(), String
     Ok(())
 }
 
-fn intersections(pattern: &str, sites: &[String]) -> Vec<String> {
+/// Restrict one declared pattern to canonical sites selected by the user.
+/// Both native runtimes must preserve the manifest's scheme, host and path.
+pub fn intersections(pattern: &str, sites: &[String]) -> Vec<String> {
     let expanded = if pattern == "<all_urls>" {
         "*://*/*"
     } else {

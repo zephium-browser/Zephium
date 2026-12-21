@@ -82,6 +82,7 @@ pub(crate) struct WindowsWindowState {
     /// and when a forced render was requested while another draw was in
     /// progress and had to be deferred.
     pub(crate) force_render_pending: Cell<bool>,
+    pub(crate) retry_presentation: Cell<bool>,
 
     pub(crate) click_state: ClickState,
     pub(crate) current_cursor: Cell<Option<HCURSOR>>,
@@ -201,6 +202,7 @@ impl WindowsWindowState {
             fast_teardown: crate::fast::teardown::Teardown::default(),
             renderer: RefCell::new(renderer),
             force_render_pending: Cell::new(false),
+            retry_presentation: Cell::new(false),
             click_state,
             current_cursor: Cell::new(current_cursor),
             cursor_visible,
@@ -765,9 +767,14 @@ impl PlatformWindow for WindowsWindow {
         let scale_factor = self.scale_factor();
         let point = unsafe {
             let mut point: POINT = std::mem::zeroed();
-            GetCursorPos(&mut point)
-                .context("unable to get cursor position")
-                .log_err();
+            if let Err(error) = GetCursorPos(&mut point) {
+                // The input desktop may be unavailable, for example while
+                // locked. Screen (0, 0) is not a new mouse position.
+                if error.code() != windows::Win32::Foundation::E_ACCESSDENIED {
+                    log::error!("unable to get cursor position: {error}");
+                }
+                return self.state.mouse_position.get();
+            }
             crate::fast::teardown::to_client(
                 &self.inner.state.fast_teardown,
                 self.inner.hwnd,

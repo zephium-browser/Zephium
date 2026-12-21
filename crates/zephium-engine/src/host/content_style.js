@@ -381,13 +381,13 @@
     if (!matches(expectedToken, expectedUrl) || !/^[0-9a-f]{16}$/.test(session) || !document.documentElement || !kit) return false;
     stopPicker();
     try {
-      const bar = [["span", "Click to hide"], ["span", "·"], ["kbd", "↑"], ["kbd", "↓"], ["span", "wider or narrower"], ["span", "·"], ["kbd", "esc"], ["span", "done"]];
-      const ui = kit.session(bar, kit.describe, false);
+      // The shell owns the instructions, confirmation and cancellation.
+      const ui = kit.session(null, kit.describe, false);
       if (!ui) return false;
       const cover = ui.cover;
       picker = { ui, cover, session, selected: null, selectedElement: null, previousFocus: document.activeElement, choose: null, key: null };
       cover.tabIndex = -1;
-      cover.setAttribute("aria-label", "Hide elements. Click an element to hide it; press Escape when done.");
+      cover.setAttribute("aria-label", "Choose an item to hide. Press Escape to cancel.");
       apply(focus, cover, [{ preventScroll: true }]);
       ui.show();
       const current = picker;

@@ -1,5 +1,6 @@
 //! One profile's native pages. Only the GPUI attachment stays in the window.
 mod events;
+mod extensions;
 mod position;
 use super::{Ask, CanvasView, Intent, Queue, Window};
 use crate::cards::{CardPages, Search};
@@ -60,6 +61,17 @@ impl From<Vec<u8>> for PictureBytes {
 /// What pages report.
 #[derive(Clone, Debug)]
 pub enum PageEvent {
+    ExtensionAccess(Box<zephium_core::ports::engine::WebExtensionAccessRequest>),
+    ExtensionFailed,
+    ExtensionOpen {
+        request: zephium_core::extensions::ExtensionBrowserRequestId,
+        opener: CardId,
+        nav: NavigationPresentationId,
+        address: Arc<str>,
+        active: bool,
+    },
+    ExtensionPage(zephium_core::extensions::ExtensionBrowserRequestId),
+    ExtensionClosed(ItemId),
     AskAbout {
         id: CardId,
     },
@@ -104,6 +116,7 @@ pub struct PageState {
     pub back: bool,
     pub forward: bool,
     pub failed: bool,
+    pub can_continue: bool,
     /// Why it could not be shown, when the page's engine said so.
     pub failure: Option<NavigationFailureReason>,
     /// The address that could not be shown, when it isn't the page's own.
@@ -116,6 +129,25 @@ pub struct PageState {
     /// Two requests can come from the same page between window frames.
     pub screen_request: u64,
     pub navigation: Option<NavigationPresentationId>,
+}
+impl PageState {
+    /// An exception always names the very address the lists refused.
+    pub fn list_stop(&self) -> Option<&str> {
+        if !self.can_continue
+            || self.loading
+            || self.gone
+            || !self.failed
+            || !matches!(self.failure, Some(NavigationFailureReason::Blocked(_)))
+        {
+            return None;
+        }
+        let address = self.refused.as_deref()?;
+        let url = url::Url::parse(address).ok()?;
+        (matches!(url.scheme(), "http" | "https")
+            && url.has_host()
+            && zephium_core::navigation::is_allowed(&url))
+        .then_some(address)
+    }
 }
 #[derive(Clone, Default)]
 pub struct PagesView {
@@ -182,7 +214,15 @@ fn one_native_app_per_profile_until_the_view_retires() {
     assert!(AppLease::acquire(&views, id).is_some());
 }
 
+#[derive(Default)]
+struct Playback {
+    title: String,
+    playing: bool,
+    capture: zephium_core::ports::engine::MediaCaptureState,
+}
+
 pub struct Page {
+    playback: Playback,
     app: Option<AppLease>,
     scope: zephium_core::product::Scope,
     state: Arc<PageState>,
@@ -207,6 +247,32 @@ pub struct Page {
 }
 
 impl Page {
+    pub fn playback(&self) -> Option<(&str, bool)> {
+        let title = &self.playback.title;
+        (!title.is_empty() || self.state.audible).then(|| {
+            (
+                if !self.state.title.is_empty() {
+                    self.state.title.as_str()
+                } else if !title.is_empty() {
+                    title.as_str()
+                } else {
+                    "Media"
+                },
+                self.playback.playing || self.state.audible,
+            )
+        })
+    }
+
+    pub fn state_navigation(&self) -> Option<NavigationPresentationId> {
+        self.state.navigation
+    }
+    pub fn devices(&self) -> zephium_core::ports::engine::MediaCaptureState {
+        self.playback.capture
+    }
+    pub fn location(&self) -> (zephium_core::product::Scope, Option<super::ResourceId>) {
+        (self.scope, self.app.as_ref().map(|lease| lease.1))
+    }
+
     #[cfg(all(windows, debug_assertions))]
     pub fn presentation_status(&self) -> String {
         format!(
@@ -250,6 +316,10 @@ struct PendingChild {
 pub struct MainThread {
     pub engine: Arc<WebviewEngine>,
     pub core: CardPages,
+    extensions: extensions::Actions,
+    guest: Option<ItemId>,
+    #[cfg(windows)]
+    options: HashMap<zephium_core::ids::ExtensionInstallId, Box<url::Url>>,
     search: Search,
     app_views: AppViews,
     pub covered: bool,
@@ -284,6 +354,10 @@ impl MainThread {
         pictures: async_channel::Sender<PageEvent>,
     ) -> Self {
         Self {
+            extensions: Default::default(),
+            guest: None,
+            #[cfg(windows)]
+            options: Default::default(),
             engine: core.engine(),
             core,
             search,
@@ -316,6 +390,9 @@ impl MainThread {
         if active {
             self.queue.locate(self.scope(), true);
         }
+        if active && !self.core.active_for_extensions() {
+            self.reset_extension_focus();
+        }
         self.core.active(active || self.held);
     }
 
@@ -333,7 +410,9 @@ impl MainThread {
         self.pages.contains_key(&id)
     }
     pub fn owns_item(&self, item: ItemId) -> bool {
-        self.items.contains_key(&item) || self.children.values().any(|c| c.item == item)
+        self.guest == Some(item)
+            || self.items.contains_key(&item)
+            || self.children.values().any(|c| c.item == item)
     }
     pub fn transfer(&mut self, id: CardId, to: &mut Self) -> bool {
         let Some((item, stage)) =
@@ -413,6 +492,13 @@ impl MainThread {
     pub fn holds(&self, id: CardId, stage: WindowId) -> bool {
         self.pages.get(&id).is_some_and(|p| p.stage == stage)
     }
+    pub fn media_pages(&self) -> impl Iterator<Item = (CardId, &Page)> {
+        self.pages
+            .iter()
+            .filter(|(_, p)| p.playback.capture.is_capturing() || p.playback().is_some())
+            .map(|(&id, p)| (id, p))
+    }
+
     pub fn shown_pages(&self) -> impl Iterator<Item = (CardId, &Page)> {
         self.pages
             .iter()
@@ -687,6 +773,7 @@ impl MainThread {
         self.pages.insert(
             id,
             Page {
+                playback: Default::default(),
                 app,
                 item,
                 stage,
@@ -745,6 +832,7 @@ impl MainThread {
         self.pages.insert(
             id,
             Page {
+                playback: Default::default(),
                 app: None,
                 item,
                 stage,
@@ -785,6 +873,21 @@ impl MainThread {
 
     pub fn exists(&self, id: CardId) -> bool {
         self.resident(id).is_some()
+    }
+
+    pub fn continue_blocked(&mut self, id: CardId, stopped: &Arc<PageState>) -> bool {
+        let Some(p) = self.resident(id) else {
+            return false;
+        };
+        let Some(url) = stopped.list_stop() else {
+            return false;
+        };
+        if !Arc::ptr_eq(&p.state, stopped) || self.core.anonymous(id) {
+            return false;
+        }
+        self.engine.allow_blocked_navigation(p.item, url.to_owned())
+            == zephium_core::ports::engine::NativeDispatch::Scheduled
+            && self.navigate(id, url)
     }
 
     pub fn navigate(&mut self, id: CardId, url: &str) -> bool {
@@ -1329,6 +1432,7 @@ fn moving_a_live_document_keeps_its_item_and_navigation_but_retires_its_stage() 
     let mut a = HashMap::from([(
         id,
         Page {
+            playback: Default::default(),
             app: None,
             scope,
             item,
@@ -1362,4 +1466,29 @@ fn moving_a_live_document_keeps_its_item_and_navigation_but_retires_its_stage() 
     assert_eq!(b[&id].presented, Some(nav));
     assert!(Arc::ptr_eq(&state, &b[&id].state));
     assert!(Page::transfer(&mut a, &mut b, id, scope, || true).is_none());
+}
+
+#[test]
+fn list_exception_requires_the_exact_refusal_and_a_web_target() {
+    use zephium_core::ports::engine::NavigationBlockReason;
+    let mut page = PageState {
+        failed: true,
+        url: "https://first.example/".into(),
+        failure: Some(NavigationFailureReason::Blocked(
+            NavigationBlockReason::FilterLists,
+        )),
+        ..Default::default()
+    };
+    assert_eq!(page.list_stop(), None);
+    page.refused = Some("file:///example".into());
+    assert_eq!(page.list_stop(), None);
+    page.refused = Some("https://redirect.example/".into());
+    assert_eq!(page.list_stop(), None);
+    page.can_continue = true;
+    assert_eq!(page.list_stop(), page.refused.as_deref());
+    page.loading = true;
+    assert_eq!(page.list_stop(), None);
+    page.loading = false;
+    page.failure = Some(NavigationFailureReason::Insecure);
+    assert_eq!(page.list_stop(), None);
 }

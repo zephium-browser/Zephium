@@ -369,7 +369,7 @@ impl Shell {
 
     // Extensions --------------------------------------------------------------
 
-    fn extend(&mut self, ask: ExtensionAsk, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn extend(&mut self, ask: ExtensionAsk, cx: &mut Context<Self>) {
         self.everyday.settings.owned.busy = true;
         self.browse_then(
             Ask::Extension(ask),
@@ -482,7 +482,32 @@ impl Shell {
             None => format!("Version {}", one.version),
         };
         let shell = cx.weak_entity();
+        let pinned = one.pinned;
         let mut control = div().flex().items_center().gap(space::s8());
+        if one.enabled {
+            control = control
+                .child(
+                    Button::icon(
+                        ("extension-pin", n),
+                        Sign::Pin,
+                        if pinned {
+                            "Unpin from the address"
+                        } else {
+                            "Pin beside the address"
+                        },
+                    )
+                    .on(pinned)
+                    .size(ButtonSize::Small)
+                    .on_press(act(cx, move |this, _, cx| {
+                        this.extend(ExtensionAsk::Pin(id, !pinned), cx)
+                    })),
+                )
+                .children(one.has_options.then(|| {
+                    Button::new(("extension-options", n), "Options")
+                        .size(ButtonSize::Small)
+                        .on_press(act(cx, move |this, w, cx| this.open_options(id, w, cx)))
+                }));
+        }
         if one.update_available {
             control = control.child(
                 Button::new(("extension-update", n), "Update")
@@ -512,13 +537,57 @@ impl Shell {
                     },
                 ),
             );
-        (
-            format!("extension {}", one.name),
-            SettingRow::new(("extension", n), one.name.clone())
+        (format!("extension {}", one.name), {
+            let mut row = SettingRow::new(("extension", n), one.name.clone())
                 .about(about)
-                .control(control)
-                .into_any_element(),
-        )
+                .control(control);
+            if !one.hosts.is_empty() {
+                let mut choices = div().flex().flex_wrap().gap(space::s4());
+                for (i, (label, value)) in [
+                    #[cfg(target_os = "macos")]
+                    ("On click", SiteAccess::Click),
+                    ("All requested sites", SiteAccess::All),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    choices = choices.child(
+                        Button::new(("extension-sites", n * 2 + i), label)
+                            .size(ButtonSize::Small)
+                            .on(one.access == value)
+                            .on_press(act(cx, move |this, _, cx| {
+                                this.extend(ExtensionAsk::Access(id, value.clone()), cx)
+                            })),
+                    );
+                }
+                if let SiteAccess::Sites { sites } = &one.access {
+                    for (i, site) in sites.iter().enumerate() {
+                        let mut left = sites.clone();
+                        left.remove(i);
+                        choices = choices.child(
+                            Button::new(
+                                ("extension-site-remove", n * 128 + i),
+                                format!("Remove {site}"),
+                            )
+                            .size(ButtonSize::Small)
+                            .on_press(act(cx, move |this, _, cx| {
+                                this.extend(
+                                    ExtensionAsk::Access(
+                                        id,
+                                        SiteAccess::Sites {
+                                            sites: left.clone(),
+                                        },
+                                    ),
+                                    cx,
+                                )
+                            })),
+                        );
+                    }
+                }
+                row = row.under(choices);
+            }
+            row.into_any_element()
+        })
     }
 
     pub(super) fn extension_rows(

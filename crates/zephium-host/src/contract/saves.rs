@@ -209,7 +209,11 @@ impl Queue {
         }
     }
     pub fn frame(&self, feeds: &Feeds) -> Arc<Frame> {
+        self.frame_with(feeds, || {})
+    }
+    pub fn frame_with(&self, feeds: &Feeds, poll: impl FnOnce()) -> Arc<Frame> {
         let q = self.lock();
+        poll();
         Arc::new(Frame {
             window: self.id,
             settings: feeds.settings.borrow().clone(),
@@ -407,7 +411,18 @@ impl Queue {
         self.update(&q);
     }
     pub fn complete(&self, cmd: Command, outcome: Outcome) {
+        self.complete_with(cmd, outcome, || None);
+    }
+    pub fn complete_with(
+        &self,
+        cmd: Command,
+        outcome: Outcome,
+        publish: impl FnOnce() -> Option<Revision>,
+    ) {
         let mut q = self.lock();
+        if let Some(revision) = publish() {
+            q.revision = revision;
+        }
         q.writing = None;
         q.failures = 0;
         if let Outcome::Done(done) = &outcome {

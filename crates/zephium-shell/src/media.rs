@@ -371,6 +371,18 @@ fn pixels(bytes: &[u8], side: u32) -> Option<RgbaImage> {
 }
 
 /// Wraps straight RGBA pixels for painting.
+pub(crate) fn extension_mark(
+    icon: &zephium_core::extensions::ExtensionActionIcon,
+) -> Option<Arc<RenderImage>> {
+    use zephium_core::extensions::{EXTENSION_ACTION_ICON_HEIGHT, EXTENSION_ACTION_ICON_WIDTH};
+    let data = RgbaImage::from_raw(
+        EXTENSION_ACTION_ICON_WIDTH as u32,
+        EXTENSION_ACTION_ICON_HEIGHT as u32,
+        icon.rgba().to_vec(),
+    )?;
+    Some(Arc::new(render(data)))
+}
+
 pub fn render(mut rgba: RgbaImage) -> RenderImage {
     for pixel in rgba.pixels_mut() {
         pixel.0.swap(0, 2);
