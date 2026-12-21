@@ -127,9 +127,10 @@ along.
   many tabs open.
 - A native ad and tracker blocker, on by default, built on Brave's
   [adblock-rust](https://github.com/brave/adblock-rust) with EasyList,
-  EasyPrivacy and uBlock Origin's filters. Requests are stopped before a page
-  can make them, and you can
-  hide anything else on a page with a click.
+  EasyPrivacy and uBlock Origin's filters. Matching requests are stopped
+  before the page receives them. On Windows, service- and shared-worker
+  requests are not intercepted yet, and a request the blocker cannot decide
+  on is let through. You can also hide anything else on a page with a click.
 
 ### Designed to live in
 
@@ -190,13 +191,15 @@ Edge.
 - **Zephium AI keeps no content.** Requests pass through to the model that
   answers them. We count usage for your plan, never store prompts, answers or
   pages, and never see your card.
-- **Private windows keep nothing** once they close.
+- **Private windows leave no history or session behind** when they close. On
+  Windows, WebView2 may still leave data on disk until cleanup or a restart;
+  see the [security model](docs/security-model.md).
 
 ## Download
 
 | Platform | Architecture | Installer | Requires |
 | -------- | ------------ | --------- | -------- |
-| macOS | Apple Silicon | [`Zephium-macOS-arm64.dmg`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-macOS-arm64.dmg) | macOS Sonoma 14 or later |
+| macOS | Apple Silicon | [`Zephium-macOS-arm64.dmg`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-macOS-arm64.dmg) | macOS Sonoma 14 or later, with Safari 26 or later |
 | Windows | x64 | [`Zephium-Windows-x64-setup.exe`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-Windows-x64-setup.exe) | Windows 10 or 11 |
 
 Windows builds are not code-signed yet, so SmartScreen may show "Windows
