@@ -15,6 +15,38 @@ async fn ask(owner: &MigrationOwner, ask: MigrationAsk) -> Result<u64> {
 }
 
 #[tokio::test]
+async fn recovery_refuses_a_journal_that_names_an_existing_profile() {
+    let (source, _keep) = ProfileDirectory::throwaway().unwrap();
+    let (destination, _dest) = ProfileDirectory::throwaway().unwrap();
+    let root = destination.path.clone();
+    let profile = Profile::prepare(destination).await.unwrap();
+    let current = profile.id();
+    let ready = root.join(".carry-stage/ready");
+    fs::create_dir_all(ready.join("product/media")).unwrap();
+    let pending = ready.join("partial");
+    fs::write(&pending, b"unfinished").unwrap();
+    let store = profile.fixture_store();
+    let journal = serde_json::json!([{"id": current, "files": [null, null, null]}]).to_string();
+    assert!(store.set_app_setting("migration.moving".into(), journal.clone()));
+    assert!(store.flush());
+    let owner = new(
+        root,
+        Some(source.path.clone()),
+        store.clone(),
+        &profile.profiles,
+        &profile.settings,
+    );
+    assert_eq!(ask(&owner, MigrationAsk::Check).await, Err(FAILED));
+    assert_eq!(store.app_setting("migration.moving"), Some(journal));
+    assert_eq!(store.app_setting(IMPORT_REPORT), None);
+    assert_eq!(fs::read(pending).unwrap(), b"unfinished");
+    assert_eq!(profile.profiles.latest().value.selected, current);
+    assert!(owner.drain().await);
+    drop(store);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
 async fn locked_interrupted_then_reopened() {
     let (source, _keep) = ProfileDirectory::throwaway().unwrap();
     let (destination, _dest) = ProfileDirectory::throwaway().unwrap();
@@ -287,6 +319,24 @@ async fn interrupted_105_copy_resumes_without_transferring_private_state_or_code
         )
     };
     let owner = migration();
+    let other = zephium_store::lock_import_destination(&root).unwrap();
+    assert_eq!(
+        ask(&owner, MigrationAsk::Check).await,
+        Err("Another window is bringing over profiles.")
+    );
+    assert!(matches!(
+        &*owner.latest(),
+        MigrationState::Failed {
+            action: "Try again",
+            ..
+        }
+    ));
+    assert_eq!(
+        fs::read(stage.join("copy/meta.sqlite")).unwrap(),
+        b"unfinished"
+    );
+    assert_eq!(profile.fixture_store().app_setting(IMPORT_REPORT), None);
+    drop(other);
     ask(&owner, MigrationAsk::Check).await.unwrap();
     assert!(matches!(&*owner.latest(), MigrationState::Interrupted));
     assert!(!stage.exists());
@@ -391,6 +441,18 @@ async fn late_import_keeps_the_open_work_and_explicit_settings() {
         StoreShutdownOutcome::Clean
     );
     drop(old);
+    let registries = source.path.join("webext/profiles");
+    fs::create_dir_all(&registries).unwrap();
+    let registry = |id| registries.join(format!("{id}.json"));
+    let extension = serde_json::json!({"id": "abcdefghijklmnopabcdefghijklmnop"});
+    let limit = zephium_core::extensions::MAX_EXTENSION_INSTALLS_PER_PROFILE;
+    let too_many = serde_json::json!({"extensions": vec![extension.clone(); limit + 1]});
+    fs::write(registry(ids[0]), too_many.to_string()).unwrap();
+    let valid = serde_json::json!({"extensions": [extension]}).to_string();
+    let linked = source.path.join("unrelated.json");
+    fs::write(&linked, &valid).unwrap();
+    fs::hard_link(&linked, registry(ids[1])).unwrap();
+    fs::write(registry(ProfileId::generate()), &valid).unwrap();
     let first = Profile::prepare(destination).await.unwrap();
     let original = first.id();
     let (mut link, writer) = Window::connect(&first).await.unwrap();
@@ -433,6 +495,11 @@ async fn late_import_keeps_the_open_work_and_explicit_settings() {
     assert!(!root.join(format!("profile-{}.sqlite", ids[0])).exists());
     fs::remove_file(collision).unwrap();
     ask(&owner, MigrationAsk::Bring).await.unwrap();
+    assert!(matches!(&*owner.latest(), MigrationState::Done(m) if m.extensions_to_reinstall == 0));
+    assert_eq!(fs::read_to_string(&linked).unwrap(), valid);
+    for id in ids {
+        assert!(!root.join(format!("webext/profiles/{id}.json")).exists());
+    }
     assert_eq!(first.profiles.latest().value.profiles.len(), 3);
     assert_eq!(first.profiles.latest().value.selected, original);
     assert_eq!(store.app_setting("zoom.default").as_deref(), Some("100"));

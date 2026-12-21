@@ -1255,3 +1255,69 @@ impl Shell {
         }
     }
 }
+
+#[test]
+fn first_start_navigation_stays_in_the_window_and_waits_for_the_copy() -> anyhow::Result<()> {
+    use gpui::{point, MouseDownEvent, MouseUpEvent, PlatformInput};
+    use zephium_host::migration::MigrationPart;
+
+    crate::shell::bench::run(|b| {
+        let mut press = |step, state, next: bool| -> anyhow::Result<Option<Step>> {
+            b.update(|s, _, cx| {
+                let mut view = s.store.link.latest();
+                Arc::make_mut(&mut view).bringing = Arc::new(state);
+                s.everyday.view = Some(view);
+                s.everyday.start = Some(Start::new(step, false));
+                cx.notify();
+            })?;
+            b.cx.update_window(b.window, |_, w, cx| {
+                w.draw(cx).clear(cx);
+                let window = w.viewport_size();
+                let left = (window.width - column()) / 2.;
+                let inset = left + space::s24();
+                let position = point(
+                    if next { window.width - inset } else { inset },
+                    window.height - foot() + space::s16() + size::control_l() / 2.,
+                );
+                w.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        position,
+                        click_count: 1,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                w.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        position,
+                        click_count: 1,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            })?;
+            Ok(b.read(|s| s.everyday.start.as_ref().map(Start::step)))
+        };
+        let copying = MigrationState::Bringing {
+            part: MigrationPart::CopyBytes,
+            completed: 1,
+            total: Some(2),
+            can_cancel: true,
+        };
+        assert_eq!(
+            press(Step::Bring, copying.clone(), false)?,
+            Some(Step::Bring)
+        );
+        assert_eq!(press(Step::Bring, copying, true)?, Some(Step::Bring));
+        assert_eq!(
+            press(Step::Bring, MigrationState::Interrupted, true)?,
+            Some(Step::Apps)
+        );
+        assert_eq!(
+            press(Step::Apps, MigrationState::Done(Default::default()), false)?,
+            Some(Step::Bring)
+        );
+        assert_eq!(press(Step::Bring, MigrationState::Available, false)?, None);
+        Ok(())
+    })
+}
