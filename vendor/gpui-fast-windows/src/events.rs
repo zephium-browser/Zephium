@@ -123,13 +123,13 @@ impl WindowsWindowInner {
             WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
                 crate::fast::pointer_exit::handle_mouse_leave(self, handle, msg)
             }
-            WM_NCMOUSEMOVE => self.handle_nc_mouse_move_msg(handle, wparam, lparam),
-            WM_NCLBUTTONDBLCLK if wparam.0 == HTCAPTION as usize => None,
-            // Treat double click as a second single click, since we track the double clicks ourselves.
-            // If you don't interact with any elements, this will fall through to the windows default
-            // behavior of toggling whether the window is maximized.
-            WM_NCLBUTTONDBLCLK | WM_NCLBUTTONDOWN => {
-                self.handle_nc_mouse_down_msg(handle, MouseButton::Left, wparam, lparam)
+            WM_NCMOUSEMOVE | WM_NCLBUTTONDBLCLK | WM_NCLBUTTONDOWN => {
+                crate::fast::caption_buttons::route(
+                    msg,
+                    wparam,
+                    || self.handle_nc_mouse_move_msg(handle, lparam),
+                    || self.handle_nc_mouse_down_msg(handle, MouseButton::Left, wparam, lparam),
+                )
             }
             WM_NCRBUTTONDOWN => {
                 self.handle_nc_mouse_down_msg(handle, MouseButton::Right, wparam, lparam)
@@ -138,7 +138,7 @@ impl WindowsWindowInner {
                 self.handle_nc_mouse_down_msg(handle, MouseButton::Middle, wparam, lparam)
             }
             WM_CANCELMODE | WM_CAPTURECHANGED if self.hide_title_bar => {
-                let capture = (msg == WM_CAPTURECHANGED).then_some(HWND(lparam.0 as _));
+                let capture = crate::fast::caption_buttons::capture_after(msg, lparam);
                 self.cancel_caption_press(handle, capture);
                 None
             }
@@ -1174,12 +1174,7 @@ impl WindowsWindowInner {
         })
     }
 
-    fn handle_nc_mouse_move_msg(
-        &self,
-        handle: HWND,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> Option<isize> {
+    fn handle_nc_mouse_move_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
         self.start_tracking_mouse(handle, TME_LEAVE | TME_NONCLIENT);
         self.restore_cursor_after_hide();
 
@@ -1199,7 +1194,7 @@ impl WindowsWindowInner {
         let handled = !func(input).propagate;
         self.state.callbacks.input.set(Some(func));
 
-        (handled && wparam.0 != HTMAXBUTTON as usize).then_some(0)
+        handled.then_some(0)
     }
 
     fn handle_nc_mouse_down_msg(
@@ -1247,9 +1242,13 @@ impl WindowsWindowInner {
     }
 
     fn cancel_caption_press(self: &Rc<Self>, handle: HWND, capture: Option<HWND>) {
-        if !crate::fast::caption_buttons::cancel(&self.state.nc_button_pressed, handle, capture)
-            || self.clear_caption_press()
-        {
+        if !crate::fast::caption_buttons::exit_needs_retry(
+            &self.state.nc_button_pressed,
+            handle,
+            capture,
+            &self.state.callbacks,
+            || (self.state.mouse_position.get(), current_modifiers()),
+        ) {
             return;
         }
         let this = Rc::downgrade(self);
@@ -1259,23 +1258,12 @@ impl WindowsWindowInner {
                     && this.state.nc_button_pressed.get().is_none()
                     && unsafe { GetCapture() } != handle
                 {
-                    this.clear_caption_press();
+                    crate::fast::caption_buttons::dispatch_exit(&this.state.callbacks, || {
+                        (this.state.mouse_position.get(), current_modifiers())
+                    });
                 }
             })
             .detach();
-    }
-
-    fn clear_caption_press(&self) -> bool {
-        let Some(mut func) = self.state.callbacks.input.take() else {
-            return false;
-        };
-        func(PlatformInput::MouseExited(MouseExitEvent {
-            position: self.state.mouse_position.get(),
-            pressed_button: None,
-            modifiers: current_modifiers(),
-        }));
-        self.state.callbacks.input.set(Some(func));
-        true
     }
 
     fn handle_nc_mouse_up_msg(
@@ -1318,30 +1306,27 @@ impl WindowsWindowInner {
         } else {
             Some(wparam.0 as isize)
         };
-        let action = crate::fast::caption_buttons::finish(&self.state.nc_button_pressed, hit);
+        let button = crate::fast::caption_buttons::finish(&self.state.nc_button_pressed, hit);
         if self.hide_title_bar {
             if unsafe { GetCapture() } != handle {
                 return Some(0);
             }
             crate::fast::pointer_exit::release_capture();
         }
-        match action {
-            Some(HTMINBUTTON) if self.is_minimizable => {
-                unsafe { ShowWindowAsync(handle, SW_MINIMIZE).ok().log_err() };
-            }
-            Some(HTMAXBUTTON) if self.is_resizable => {
-                let show = if self.state.is_maximized() {
-                    SW_NORMAL
-                } else {
-                    SW_MAXIMIZE
-                };
+        match crate::fast::caption_buttons::release_action(
+            button,
+            self.is_minimizable,
+            self.is_resizable,
+            || self.state.is_maximized(),
+        ) {
+            Some(crate::fast::caption_buttons::Action::Show(show)) => {
                 unsafe { ShowWindowAsync(handle, show).ok().log_err() };
             }
-            Some(HTCLOSE) => unsafe {
+            Some(crate::fast::caption_buttons::Action::Close) => unsafe {
                 PostMessageW(Some(handle), WM_CLOSE, WPARAM::default(), LPARAM::default())
                     .log_err();
             },
-            _ => {}
+            None => {}
         }
         Some(0)
     }

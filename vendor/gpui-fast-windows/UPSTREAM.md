@@ -27,7 +27,8 @@ up only when the window was dragged or resized.
   callback also cancels the press. Clear the pressed style when dispatch
   resumes unless a new press owns capture. Only a confirmed release over
   the same button can act.
-  Hit-test, capture and release tests are in `src/fast/caption_buttons.rs`.
+  `src/fast/caption_buttons.rs` tests message routing, hit testing,
+  capture loss and the window command chosen on release.
 - `src/fast/composition.rs` and `src/fast/teardown.rs` pass the foreground
   executor for the D3D11 overlay and tile cache's shared delayed release.
   `src/events.rs` consumes the single presentation retry after an overlay
