@@ -109,7 +109,8 @@ impl Group {
 struct Clash {
     command: &'static str,
     keys: String,
-    with: SharedString,
+    owner: &'static str,
+    with: &'static str,
 }
 
 #[derive(Default)]
@@ -133,6 +134,7 @@ pub(in crate::shell) struct Place {
     /// The command that gets the next keys pressed.
     listens: Option<(&'static str, gpui::Subscription)>,
     clash: Option<Clash>,
+    key_save: Option<zephium_core::ids::ResourceId>,
     /// Why the last keys pressed can't be used.
     refused: Option<(&'static str, &'static str)>,
     /// Addresses being typed, kept until Return.
@@ -161,6 +163,7 @@ impl Place {
         self.transfer = None;
         self.listens = None;
         self.clash = None;
+        self.key_save = None;
         self.refused = None;
         self.typed.clear();
         self.editing = None;
@@ -246,6 +249,7 @@ impl Shell {
 
     pub(super) fn settings_escape(&mut self, cx: &mut Context<Self>) -> bool {
         let place = &mut self.everyday.settings;
+        place.key_save = None;
         let left = place.refused.take().is_some()
             || place.clash.take().is_some()
             || place.listens.take().is_some()
@@ -1030,7 +1034,7 @@ impl Shell {
             }
             "backspace" | "delete" if bare => {
                 self.everyday.settings.listens = None;
-                self.bind(command, None, false, cx);
+                self.bind(command, None, None, cx);
             }
             _ => {
                 let Some(keys) = pressed(k) else {
@@ -1059,43 +1063,68 @@ impl Shell {
             ));
             return;
         }
-        let Some(view) = &self.everyday.view else {
-            return;
-        };
-        let keymap = view.settings.value.keymap.clone();
-        let other = keymap
+        self.bind(command, Some(keys), None, cx);
+    }
+
+    fn key_clash(&self, command: &'static str, keys: &str) -> Option<Clash> {
+        use zephium_core::commands;
+        let map = &self.everyday.view.as_ref()?.settings.value.keymap;
+        let other = map.iter().find(|e| {
+            e.customizable && e.id != command && e.accelerator.as_deref() == Some(keys)
+        })?;
+        let owner = commands::get(&other.id)?;
+        let action = commands::runs_as(owner.id);
+        let with = KNOWN
             .iter()
-            .find(|e| e.accelerator.as_deref() == Some(&keys) && e.id != command);
-        // A command that does nothing here gives its keys up unasked.
-        let clash = other.and_then(|e| KNOWN.iter().find(|k| k.id == e.id));
-        match clash {
-            Some(with) => {
-                self.everyday.settings.clash = Some(Clash {
-                    command,
-                    keys,
-                    with: with.name.into(),
-                });
-            }
-            None => self.bind(command, Some(keys), other.is_some(), cx),
-        }
+            .find(|k| k.id == action)
+            .map_or(owner.title, |k| k.name);
+        Some(Clash {
+            command,
+            keys: keys.into(),
+            owner: owner.id,
+            with,
+        })
     }
 
     fn bind(
         &mut self,
         command: &'static str,
         keys: Option<String>,
-        replace: bool,
+        replace: Option<&'static str>,
         cx: &mut Context<Self>,
     ) {
+        self.settings_escape(cx);
+        if replace.is_none()
+            && let Some(clash) = keys.as_deref().and_then(|k| self.key_clash(command, k))
+        {
+            self.everyday.settings.clash = Some(clash);
+            cx.notify();
+            return;
+        }
+        let ticket = zephium_core::ids::ResourceId::generate();
+        self.everyday.settings.key_save = Some(ticket);
+        let profile = self.store.scope().0.profile;
         self.browse_then(
             Ask::Set(SettingChange::Bind {
                 command: command.into(),
-                accelerator: keys,
+                accelerator: keys.clone(),
                 replace,
             }),
             move |this, done, _| {
+                if this.everyday.settings.key_save != Some(ticket)
+                    || this.store.scope().0.profile != profile
+                {
+                    return;
+                }
+                this.everyday.settings.key_save = None;
                 if let Err(words) = done {
-                    this.everyday.settings.refused = Some((command, words));
+                    if let Some(clash) = keys.as_deref().and_then(|k| this.key_clash(command, k))
+                        && Some(clash.owner) != replace
+                    {
+                        this.everyday.settings.clash = Some(clash);
+                    } else {
+                        this.everyday.settings.refused = Some((command, words));
+                    }
                 }
             },
             cx,
@@ -1135,16 +1164,18 @@ impl Shell {
                 .items_center()
                 .gap(space::s4())
                 .when(customized && clash.is_none() && !listening, |el| {
+                    let default = entry.and_then(|e| e.default_accelerator.clone());
                     el.child(
                         Button::icon(("reset-keys", n), Sign::Reload, "Use the usual keys")
                             .size(ButtonSize::Small)
                             .on_press(act(cx, move |this, _, cx| {
-                                this.browse(Ask::Set(SettingChange::ResetKey(id.into())), cx)
+                                this.bind(id, default.clone(), None, cx)
                             })),
                     )
                 })
                 .when_some(clash, |el, clash| {
                     let keys = clash.keys.clone();
+                    let owner = clash.owner;
                     el.child(
                         Button::new(("keep-keys", n), "Leave it")
                             .kind(ButtonKind::Bare)
@@ -1157,8 +1188,7 @@ impl Shell {
                         Button::new(("take-keys", n), "Use it here")
                             .size(ButtonSize::Small)
                             .on_press(act(cx, move |this, _, cx| {
-                                this.settings_escape(cx);
-                                this.bind(id, Some(keys.clone()), true, cx);
+                                this.bind(id, Some(keys.clone()), Some(owner), cx);
                             })),
                     )
                 })
@@ -1166,7 +1196,7 @@ impl Shell {
             let mut row = SettingRow::new(("command", n), known.name).control(control);
             if let Some(clash) = clash {
                 row = row.about(format!(
-                    "{} is “{}” now, which would have no keys.",
+                    "{} is assigned to “{}”.",
                     shown(&clash.keys),
                     clash.with
                 ));
@@ -1205,6 +1235,7 @@ impl Shell {
                         w,
                         "Remove all your custom keyboard shortcuts?".into(),
                         |this, cx| {
+                            this.settings_escape(cx);
                             this.browse(Ask::Set(SettingChange::ResetKeys), cx);
                         },
                         cx,
@@ -1676,4 +1707,62 @@ impl Shell {
             self.listen_for_keys(known.id, window, cx);
         }
     }
+}
+
+#[test]
+fn replacing_an_alternate_rechecks_who_has_the_keys() -> anyhow::Result<()> {
+    crate::shell::bench::run(|b| {
+        let (alternate, action) = if cfg!(target_os = "macos") {
+            ("tab.next.alt", "Next page")
+        } else {
+            ("nav.reload.alt", "Reload")
+        };
+        b.update(|s, _, cx| s.show_settings(Group::Keys, cx))?;
+        b.settle(|_| true, |s| s.everyday.view.is_some())?;
+        let keys = b.update(|s, _, cx| {
+            let map = s.store.link.latest();
+            let keys = map
+                .settings
+                .value
+                .keymap
+                .iter()
+                .find(|e| e.id == alternate)
+                .unwrap()
+                .accelerator
+                .clone()
+                .unwrap();
+            s.use_keys("tab.new", keys.clone(), cx);
+            let clash = s.everyday.settings.clash.as_ref().unwrap();
+            assert_eq!(clash.owner, alternate);
+            assert_eq!(clash.with, action);
+            s.browse(
+                Ask::Set(SettingChange::Bind {
+                    command: "find.show".into(),
+                    accelerator: Some(keys.clone()),
+                    replace: Some(alternate),
+                }),
+                cx,
+            );
+            keys
+        })?;
+        b.settle(
+            |_| true,
+            |s| {
+                s.key_clash("tab.new", &keys)
+                    .is_some_and(|c| c.owner == "find.show")
+            },
+        )?;
+        b.update(|s, _, cx| {
+            s.bind("tab.new", Some(keys.clone()), Some(alternate), cx);
+        })?;
+        b.settle(|_| true, |s| s.everyday.settings.key_save.is_none())?;
+        b.read(|s| {
+            let draft = s.everyday.settings.clash.as_ref().unwrap();
+            assert_eq!(draft.owner, "find.show");
+            assert_eq!(draft.command, "tab.new");
+            assert_eq!(draft.keys, keys);
+            assert_eq!(s.key_clash("tab.new", &keys).unwrap().owner, "find.show");
+        });
+        Ok(())
+    })
 }
