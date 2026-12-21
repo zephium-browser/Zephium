@@ -109,7 +109,7 @@ impl AnswerLayer {
                 .flex()
                 .items_center()
                 .cursor_text()
-                .text_color(look.ink.tertiary)
+                .text_color(look.ink.secondary)
                 .text_size(s.step(step).size)
                 .line_height(s.step(step).line)
                 .on_mouse_down(
