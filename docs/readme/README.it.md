@@ -132,9 +132,12 @@ Work** lo porta sulla tela, insieme alla pagina.
   memoria resta bassa anche con molte schede aperte.
 - Un blocco nativo di annunci e tracker, attivo per impostazione predefinita,
   costruito sull'[adblock-rust](https://github.com/brave/adblock-rust) di Brave
-  con EasyList, EasyPrivacy e i filtri di uBlock Origin. Le richieste vengono
-  fermate prima che una pagina possa farle, e puoi
-  nascondere qualsiasi altra cosa su una pagina con un clic.
+  con EasyList, EasyPrivacy e i filtri di uBlock Origin. Le richieste che
+  corrispondono ai filtri vengono fermate prima che la pagina le riceva. Su
+  Windows, le richieste di service worker e shared worker non vengono ancora
+  intercettate, e una richiesta su cui il blocco non riesce a decidere viene
+  lasciata passare. Puoi anche nascondere qualsiasi altra cosa su una pagina
+  con un clic.
 
 ### Progettato per viverci
 
@@ -200,13 +203,15 @@ Edge.
 - **Zephium AI non conserva contenuti.** Le richieste passano al modello che
   risponde. Contiamo l'utilizzo per il tuo piano, non conserviamo mai prompt,
   risposte o pagine, e non vediamo mai la tua carta.
-- **Le finestre private non conservano nulla** una volta chiuse.
+- **Le finestre private non lasciano cronologia né sessione** una volta
+  chiuse. Su Windows, WebView2 può comunque lasciare dati su disco fino alla
+  pulizia o a un riavvio; vedi il [modello di sicurezza](../security-model.md).
 
 ## Scarica
 
 | Piattaforma | Architettura | Installer | Richiede |
 | ----------- | ------------ | --------- | -------- |
-| macOS | Apple Silicon | [`Zephium-macOS-arm64.dmg`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-macOS-arm64.dmg) | macOS Sonoma 14 o successivo |
+| macOS | Apple Silicon | [`Zephium-macOS-arm64.dmg`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-macOS-arm64.dmg) | macOS Sonoma 14 o successivo, con Safari 26 o successivo |
 | Windows | x64 | [`Zephium-Windows-x64-setup.exe`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-Windows-x64-setup.exe) | Windows 10 o 11 |
 
 Le build per Windows non sono ancora firmate, quindi SmartScreen potrebbe
