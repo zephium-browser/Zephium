@@ -208,7 +208,7 @@ class NativePackagingTests(unittest.TestCase):
 
         def native_tar(tool, *args):
             self.assertEqual(tool, '/usr/bin/tar')
-            subprocess.run(['tar', *args], check=True, timeout=30)
+            subprocess.run(['tar', *args], cwd=bundle.ROOT, check=True, timeout=30)
 
         with tempfile.TemporaryDirectory() as work, patch.object(bundle, 'run', native_tar):
             root = Path(work)
@@ -226,6 +226,12 @@ class NativePackagingTests(unittest.TestCase):
             with tarfile.open(output) as payload:
                 shell = payload.extractfile('Zephium.app/Contents/MacOS/zephium-shell')
                 self.assertEqual(shell.read(), b'local fixture')
+            caller = Path.cwd()
+            try:
+                os.chdir(root)
+                self.assertEqual(bundle.unsigned_archive(app.relative_to(root)), output)
+            finally:
+                os.chdir(caller)
             self.assertEqual(shipping.read_bytes(), b'release fixture')
 
             previous = output.read_bytes()

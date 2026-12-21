@@ -59,6 +59,32 @@ async fn verifies_both_platforms_through_the_preinstall_read() {
     }
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn retained_windows_update_reopens_against_the_fresh_feed() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("pending-update");
+    let mut manifest = feed();
+    manifest["version"] = json!("v1.2.4");
+    let signed = fixture();
+    let pending = stage(&manifest, WINDOWS, &signed).unwrap();
+    pending.retain(path.clone()).await.unwrap();
+
+    let bytes = serde_json::to_vec(&manifest).unwrap();
+    let fresh = candidate(&bytes, WINDOWS).unwrap().unwrap();
+    assert_eq!(retained_version(&path).unwrap(), fresh.version.to_string());
+    let payload = recovery::load_matching(&path, &fresh.manifest)
+        .unwrap()
+        .unwrap();
+    let mut reopened = fixture();
+    reopened["payload"] = Value::String(String::from_utf8(payload).unwrap());
+    let update = stage(&fresh.manifest, WINDOWS, &reopened).unwrap();
+    assert_eq!(
+        update.verified_bytes().await.unwrap(),
+        signed["payload"].as_str().unwrap().as_bytes()
+    );
+}
+
 #[test]
 fn rejects_mismatched_signed_identity_and_untrusted_bytes() {
     let signed = fixture();

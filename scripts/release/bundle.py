@@ -104,6 +104,7 @@ def update_archive(app, output):
 
 
 def unsigned_archive(app):
+    app = app.absolute()
     destination = app.parent.parent / "unsigned"
     destination.mkdir(exist_ok=True)
     output = destination / "Zephium.app.tar.gz"
