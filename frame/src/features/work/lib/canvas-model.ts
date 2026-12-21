@@ -426,10 +426,44 @@ export function validScene(items: readonly CanvasItem[], links: readonly CanvasL
   );
 }
 
+function jsonEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!jsonEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const leftKeys = Object.keys(left);
+  let leftDefined = 0;
+  for (const key of leftKeys) {
+    const value = left[key];
+    if (value === undefined) continue;
+    leftDefined += 1;
+    if (!Object.hasOwn(right, key) || !jsonEqual(value, right[key])) return false;
+  }
+  let rightDefined = 0;
+  for (const key of Object.keys(right)) {
+    if (right[key] !== undefined) rightDefined += 1;
+  }
+  return leftDefined === rightDefined;
+}
+
 /** Absolute canvas position of a node, resolving one level of area parenting. */
-export function absolutePosition(node: WorkNode, nodes: readonly WorkNode[]): CanvasPosition {
+export function absolutePosition(
+  node: WorkNode,
+  nodes: readonly WorkNode[] | ReadonlyMap<string, WorkNode>,
+): CanvasPosition {
   if (!node.parentId) return { ...node.position };
-  const parent = nodes.find((candidate) => candidate.id === node.parentId);
+  const parent =
+    nodes instanceof Map
+      ? nodes.get(node.parentId)
+      : (nodes as readonly WorkNode[]).find((candidate) => candidate.id === node.parentId);
   return parent
     ? { x: node.position.x + parent.position.x, y: node.position.y + parent.position.y }
     : { ...node.position };
@@ -447,9 +481,13 @@ export function reconcileNodes(
   before: Readonly<Record<string, CanvasPosition>> = positions,
 ): WorkNode[] {
   const existing = new Map(previous.map((node) => [node.id, node]));
+  const areaCounts = new Map<string, number>();
+  for (const item of items) {
+    if (item.area) areaCounts.set(item.area, (areaCounts.get(item.area) ?? 0) + 1);
+  }
   const areaNodes: Node<AreaData, "area">[] = areas.map((area, index) => {
     const id = areaNodeId(area.id);
-    const count = items.filter((item) => item.area === area.id).length;
+    const count = areaCounts.get(area.id) ?? 0;
     const node = existing.get(id);
     if (node && isAreaNode(node)) {
       return node.data.title === area.title && node.data.count === count
@@ -478,7 +516,7 @@ export function reconcileNodes(
   const areaById = new Map(areaNodes.map((node) => [node.id, node]));
   const occupied = items.flatMap((item) => {
     const node = existing.get(item.id);
-    return node ? [absolutePosition(node, previous)] : [];
+    return node ? [absolutePosition(node, existing)] : [];
   });
   function nextPosition(index: number): CanvasPosition {
     let position: CanvasPosition;
@@ -515,24 +553,24 @@ export function reconcileNodes(
         node.data.subject === item.subject &&
         node.data.decision === item.decision &&
         node.data.active === item.active &&
-        JSON.stringify(node.data.sources) === JSON.stringify(item.sources) &&
-        JSON.stringify(node.data.unread) === JSON.stringify(item.unread) &&
-        JSON.stringify(node.data.frames) === JSON.stringify(item.frames) &&
+        jsonEqual(node.data.sources, item.sources) &&
+        jsonEqual(node.data.unread, item.unread) &&
+        jsonEqual(node.data.frames, item.frames) &&
         node.data.media?.asset.digest === item.media?.asset.digest &&
         node.data.image?.digest === item.image?.digest &&
-        JSON.stringify(node.data.agent) === JSON.stringify(item.agent) &&
-        JSON.stringify(node.data.page) === JSON.stringify(item.page) &&
-        JSON.stringify(node.data.part) === JSON.stringify(item.part) &&
-        JSON.stringify(node.data.input) === JSON.stringify(item.input) &&
-        JSON.stringify(node.data.turns) === JSON.stringify(item.turns) &&
-        JSON.stringify(node.data.remember) === JSON.stringify(item.remember) &&
+        jsonEqual(node.data.agent, item.agent) &&
+        jsonEqual(node.data.page, item.page) &&
+        jsonEqual(node.data.part, item.part) &&
+        jsonEqual(node.data.input, item.input) &&
+        jsonEqual(node.data.turns, item.turns) &&
+        jsonEqual(node.data.remember, item.remember) &&
         node.data.expanded === item.expanded &&
         node.data.when === item.when &&
-        JSON.stringify(node.data.object) === JSON.stringify(item.object) &&
-        JSON.stringify(node.data.facts) === JSON.stringify(item.facts) &&
-        JSON.stringify(node.data.block) === JSON.stringify(item.block) &&
-        JSON.stringify(node.data.trail) === JSON.stringify(item.trail) &&
-        JSON.stringify(node.data.size) === JSON.stringify(item.size);
+        jsonEqual(node.data.object, item.object) &&
+        jsonEqual(node.data.facts, item.facts) &&
+        jsonEqual(node.data.block, item.block) &&
+        jsonEqual(node.data.trail, item.trail) &&
+        jsonEqual(node.data.size, item.size);
       // The agent follows its work; a card follows its lane when the lane moves it.
       const target = positions[item.id];
       const followed =
@@ -574,7 +612,7 @@ export function reconcileNodes(
           ariaLabel: `${item.title}. ${item.status}`,
           ...(relocated ? { position: { ...kept! } } : {}),
         };
-      const absolute = absolutePosition(node, previous);
+      const absolute = absolutePosition(node, existing);
       return {
         ...node,
         ...size,
