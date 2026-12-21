@@ -153,6 +153,8 @@ pub struct DecisionRequest {
     model: &'static str,
     questions: BTreeMap<String, Question>,
     #[serde(skip)]
+    state_bytes: usize,
+    #[serde(skip)]
     digest: [u8; 32],
 }
 
@@ -182,6 +184,7 @@ impl DecisionRequest {
             state,
             model: JEV_MODEL,
             questions,
+            state_bytes,
             digest: [0; 32],
         };
         let encoded = request.encode()?;
@@ -219,8 +222,7 @@ impl DecisionRequest {
     }
 
     pub fn state_bytes(&self) -> usize {
-        // Construction has already serialized this immutable JSON value.
-        encoded_len(&self.state).unwrap_or(MAX_STATE_BYTES)
+        self.state_bytes
     }
 
     /// Exact per-question schema for OpenAI structured-output emulation.
@@ -259,7 +261,7 @@ impl DecisionRequest {
 
     fn validate_answers(
         &self,
-        answers: BTreeMap<String, Value>,
+        mut answers: BTreeMap<String, Value>,
         usage: DecisionUsage,
     ) -> Result<DecisionResponse, ContractError> {
         if answers.keys().any(|key| !self.questions.contains_key(key)) {
@@ -272,7 +274,7 @@ impl DecisionRequest {
                 .iter()
                 .map(|(key, question)| {
                     let answer = answers
-                        .get(key)
+                        .remove(key)
                         .ok_or(ContractError::MissingAnswer)
                         .and_then(|value| validate_answer(question, value))
                         .map(|mut answer| {
@@ -300,10 +302,23 @@ impl DecisionRequest {
     }
 }
 
+struct CountWriter(usize);
+
+impl std::io::Write for CountWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn encoded_len(value: &impl Serialize) -> Result<usize, ContractError> {
-    serde_json::to_vec(value)
-        .map(|bytes| bytes.len())
-        .map_err(|_| ContractError::Wire)
+    let mut writer = CountWriter(0);
+    serde_json::to_writer(&mut writer, value).map_err(|_| ContractError::Wire)?;
+    Ok(writer.0)
 }
 
 impl fmt::Debug for DecisionRequest {
@@ -391,9 +406,9 @@ fn distribution<'a>(
         && (probabilities.values().sum::<f64>() - 1.0).abs() <= PROBABILITY_SUM_TOLERANCE
 }
 
-fn validate_answer(question: &Question, value: &Value) -> Result<Answer, ContractError> {
+fn validate_answer(question: &Question, value: Value) -> Result<Answer, ContractError> {
     let answer: AnswerValue =
-        serde_json::from_value(value.clone()).map_err(|_| ContractError::Answer)?;
+        serde_json::from_value(value).map_err(|_| ContractError::Answer)?;
     let valid = match (question, &answer) {
         (Question::Noul { .. }, AnswerValue::Noul { noul }) => probability(*noul),
         (

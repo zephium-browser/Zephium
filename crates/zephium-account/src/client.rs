@@ -238,12 +238,32 @@ impl Client {
 
     /// The server's export, checked to be the document it promises.
     pub async fn export(&self, token: &AccountToken) -> Result<Value, AccountError> {
+        struct BoundedCounter {
+            count: usize,
+            limit: usize,
+        }
+        impl std::io::Write for BoundedCounter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.count = self.count.saturating_add(buf.len());
+                if self.count > self.limit {
+                    return Err(std::io::Error::other("limit exceeded"));
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
         let export: Value = self
             .json(Method::GET, "/v1/account/export", Some(token), None)
             .await?;
+        let mut counter = BoundedCounter {
+            count: 0,
+            limit: MAX_EXPORT_BYTES,
+        };
         let ok = export.get("schemaVersion").and_then(Value::as_u64) == Some(1)
             && export.get("account").is_some_and(Value::is_object)
-            && serde_json::to_vec(&export).is_ok_and(|bytes| bytes.len() <= MAX_EXPORT_BYTES);
+            && serde_json::to_writer(&mut counter, &export).is_ok();
         ok.then_some(export).ok_or(AccountError::Protocol)
     }
 

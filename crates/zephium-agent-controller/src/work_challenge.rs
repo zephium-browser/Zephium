@@ -62,8 +62,7 @@ const RECAPTCHA_CHECKBOX_MIN_WIDTH: u32 = 290;
 /// Longest node text matched against the phrases.
 const MAX_PHRASE_TEXT: usize = 96;
 
-fn starts_with_any(text: &str, phrases: &[&str]) -> bool {
-    let lower = text.trim().to_lowercase();
+fn starts_with_any(lower: &str, phrases: &[&str]) -> bool {
     phrases.iter().any(|phrase| lower.starts_with(phrase))
 }
 
@@ -113,9 +112,9 @@ pub(super) fn known_check(observation: &SemanticObservation) -> Option<KnownChec
                     && lower == "client challenge";
             browser_verification |= lower.starts_with("verifying your browser")
                 || lower.contains(" is verifying your browser");
-            if starts_with_any(text, &PERSON_PHRASES) {
+            if starts_with_any(&lower, &PERSON_PHRASES) {
                 person = true;
-            } else if starts_with_any(text, &AUTOMATIC_PHRASES) {
+            } else if starts_with_any(&lower, &AUTOMATIC_PHRASES) {
                 automatic = true;
             }
         }

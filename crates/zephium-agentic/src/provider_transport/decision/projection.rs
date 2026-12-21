@@ -1073,9 +1073,12 @@ fn navigation_control(frame: &SemanticSnapshot, node: &SemanticNode) -> bool {
                             | "confirm"
                     )
                 })
-                || ["sign in", "sign up", "log in"]
-                    .iter()
-                    .any(|phrase| name.as_str().to_lowercase().contains(phrase))
+                || {
+                    let lower = name.as_str().to_lowercase();
+                    ["sign in", "sign up", "log in"]
+                        .iter()
+                        .any(|phrase| lower.contains(phrase))
+                }
         })
 }
 

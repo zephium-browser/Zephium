@@ -12,10 +12,17 @@ pub use query::{read_query, QueryKind, QueryRead, SectionRole};
 pub use results::{read_results, FirstLayer, ResultsRead, Wall};
 
 pub(crate) fn flatten(text: &str) -> String {
-    text.split(|c: char| c.is_whitespace() || c.is_control())
+    let mut out = String::with_capacity(text.len());
+    for word in text
+        .split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
+    {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
 }
 
 pub mod compare;

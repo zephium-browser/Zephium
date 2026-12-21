@@ -11,6 +11,7 @@ const LOSS: u8 = 8;
 const JSON: u8 = 16;
 const HIDDEN_BY_LIFT: u8 = 32;
 const ATTACHED: u8 = 64;
+#[cfg(test)]
 const ATTRIBUTE_NAMES: &[&str] = &[
     "href",
     "src",
@@ -42,6 +43,40 @@ const ATTRIBUTE_NAMES: &[&str] = &[
     "lang",
     "download",
 ];
+fn attribute_key(name: &str) -> Option<u8> {
+    match name {
+        "href" => Some(0),
+        "src" => Some(1),
+        "role" => Some(2),
+        "aria-level" => Some(3),
+        "aria-hidden" => Some(4),
+        "aria-label" => Some(5),
+        "hidden" => Some(6),
+        "id" => Some(7),
+        "type" => Some(8),
+        "rel" => Some(9),
+        "name" => Some(10),
+        "property" => Some(11),
+        "content" => Some(12),
+        "charset" => Some(13),
+        "http-equiv" => Some(14),
+        "title" => Some(15),
+        "alt" => Some(16),
+        "itemprop" => Some(17),
+        "itemtype" => Some(18),
+        "datetime" => Some(19),
+        "class" => Some(20),
+        "data-layout" => Some(21),
+        "data-type" => Some(22),
+        "data-testid" => Some(23),
+        "aria-labelledby" => Some(24),
+        "aria-controls" => Some(25),
+        "hreflang" => Some(26),
+        "lang" => Some(27),
+        "download" => Some(28),
+        _ => None,
+    }
+}
 const ATTRIBUTES_PER_ELEMENT_BUDGET: usize = 4;
 
 #[derive(Default)]
@@ -165,13 +200,17 @@ impl<'a> NodeRef<'a> {
         })
     }
     fn attribute(self, key: &str) -> Option<&'a Attr> {
+        let key = attribute_key(key)?;
+        self.attribute_by_key(key)
+    }
+    fn attribute_by_key(self, key: u8) -> Option<&'a Attr> {
         if self.is_text() {
             return None;
         }
         let mut i = self.record().data;
         while i != 0 {
             let attr = &self.arena.attributes[(i - 1) as usize];
-            if ATTRIBUTE_NAMES[attr.key as usize] == key {
+            if attr.key == key {
                 return Some(attr);
             }
             i = attr.next;
@@ -256,7 +295,7 @@ impl Arena {
                 continue;
             }
             let name = attr.name.local.as_ref();
-            let Some(key) = ATTRIBUTE_NAMES.iter().position(|&k| k == name) else {
+            let Some(key) = attribute_key(name) else {
                 continue;
             };
             if name == "src"
@@ -268,7 +307,7 @@ impl Arena {
             {
                 continue;
             }
-            if self.node(id).has_attr(name) {
+            if self.node(id).attribute_by_key(key).is_some() {
                 continue;
             }
             if self.attributes.len()
