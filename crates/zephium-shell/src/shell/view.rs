@@ -280,10 +280,11 @@ impl Shell {
         };
         let empty = (1. - self.dock.value()).clamp(0., 1.);
         let today = self.is_today();
-        let private = today && self.store.link.private;
+        let private = self.store.link.private;
         let beside = self.beside_card(cx);
+        let day = (beside > 0.).then(|| self.day_sheet(window, cx)).flatten();
         let offers = (empty > 0.01
-            && (!today || private)
+            && day.is_none()
             && self.place == Place::Canvas
             && !self.search.read(cx).is_shown())
         .then(|| {
@@ -356,8 +357,9 @@ impl Shell {
                             && !this.account_open()
                             && this.place == Place::Canvas
                             && this.dock.target() < 0.5
-                            && if this.is_today() {
-                                this.shows_day() && this.walk_day(&e.keystroke.key, window, cx)
+                            && !this.field.open && !this.store.link.private
+                            && if this.shows_day() {
+                                this.walk_day(&e.keystroke.key, window, cx)
                             } else {
                                 this.walk_offers(&e.keystroke.key, window, cx)
                             }
@@ -393,7 +395,7 @@ impl Shell {
                     .when(beside > 0., |el| {
                         let mut layers = div().absolute().inset_0().opacity(beside);
                         let fill = || gpui::StyleRefinement::default().absolute().size_full();
-                        if let Some(day) = self.day_sheet(window, cx) {
+                        if let Some(day) = day {
                             layers = layers.child(day.cached(fill()));
                         }
                         if self.search.read(cx).is_shown() {
@@ -405,7 +407,7 @@ impl Shell {
                         if !self.flow_layer.read(cx).is_empty() {
                             layers = layers.child(self.flow_layer.clone().cached(fill()));
                         }
-                        if !self.answer_layer.read(cx).is_empty() && self.shows_answer(cx) {
+                        if !self.answer_in_field() && !self.answer_layer.read(cx).is_empty() && self.shows_answer(cx) {
                             layers = layers.child(self.answer_layer.clone().cached(fill()));
                         }
                         el.child(layers)

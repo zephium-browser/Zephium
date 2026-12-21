@@ -66,6 +66,43 @@ NAME = b"""<!doctype html><title>Account name</title>
 <button style="position:absolute;top:200px;left:40px;width:210px;height:40px">Next</button></form>"""
 
 
+def camera_page(compact):
+    body = ("A7C II | price: 2199 USD | resolution: 33 MP" if compact
+            else "A7 III | price: 1499 USD | resolution: 24 MP")
+    name = body.split(" |")[0]
+    # Preserve the cited paragraph and the live comparison control.
+    details = (f'<p>product: {body} | body only</p><label>'
+               '<input type="checkbox" aria-label="Compare body">Compare body</label>')
+    # The voice journey scrolls away from a citation at the very top.
+    if os.getenv("ZEPHIUM_CHECK_ONLY") in ("talk", "voice"):
+        style = "background:#174c42;color:white;padding:48px;min-height:250vh;font:20px system-ui"
+        return f'<title>{name} body</title><main style="{style}">{details}</main>'.encode()
+    paper = "#e9e4dc" if compact else "#dce5e7"
+    top = "#b4b1a9" if compact else "#303739"
+    return f"""<!doctype html><meta charset="utf-8"><title>{name} body</title>
+    <style>
+    body{{margin:0;background:{paper};color:#20292b;font:clamp(16px,2vw,24px)/1.5 system-ui}}
+    main{{box-sizing:border-box;min-height:100vh;padding:7vw;display:flex;
+         flex-direction:column;justify-content:center;align-items:center;text-align:center}}
+    h1{{margin:0;font:600 clamp(38px,7vw,100px)/1.1 system-ui;letter-spacing:-.05em}}
+    svg{{width:min(78vw,74vh);margin:2vh 0}}
+    label{{background:#20292b;color:white;padding:.65em 1.3em;border-radius:2em}}
+    input{{accent-color:#174c42;margin-right:.6em}}
+    </style><main><h1>{name}</h1>
+    <svg viewBox="0 0 480 260" aria-hidden="true">
+      <ellipse cx="240" cy="239" rx="196" ry="10" fill="#222" opacity=".12"/>
+      <rect x="70" y="23" width="56" height="22" rx="6" fill="#172022"/>
+      <rect x="49" y="38" width="382" height="192" rx="16" fill="#262b2c"/>
+      <path d="M50 82V52Q50 38 66 38H413Q430 38 430 52V82Z" fill="{top}"/>
+      <rect x="51" y="67" width="88" height="161" rx="16" fill="#151a1b"/>
+      <circle cx="266" cy="136" r="103" fill="#121617" stroke="#626868" stroke-width="4"/>
+      <circle cx="266" cy="136" r="85" fill="#272f31" stroke="#565d5f" stroke-width="2"/>
+      <circle cx="266" cy="136" r="70" fill="#111819" stroke="#899895" stroke-width="5"/>
+      <rect x="224" y="108" width="84" height="56" fill="#537b78" stroke="#222" stroke-width="6"/>
+      <path d="M228 112H303L228 159Z" fill="#85a6a2"/>
+    </svg>{details}</main>""".encode()
+
+
 def recording():
     """One quiet second, as a page carries it inside itself."""
     import base64
@@ -142,16 +179,7 @@ class Site(http.server.BaseHTTPRequestHandler):
             data = SITE.split(b"<a ")[0].replace(b"Field notes", title.encode()).replace(
                 b"Along the coast", title.encode())
         elif self.path in ("/a7c-ii", "/a7-iii") and "Cookie" not in self.headers:
-            body = ("A7C II | price: 2199 USD | resolution: 33 MP" if self.path == "/a7c-ii"
-                    else "A7 III | price: 1499 USD | resolution: 24 MP")
-            name = body.split(" |")[0]
-            # Live captures verify the same green as Field notes. Leave enough
-            # room to move away from the cited passage before clicking it.
-            style = ""
-            if os.getenv("ZEPHIUM_CHECK_ONLY") in ("talk", "voice"):
-                style = ' style="background:#174c42;color:white;padding:48px;min-height:250vh;font:20px system-ui"'
-            data = (f'<title>{name} body</title><main{style}><p>product: {body} | body only</p><label>'
-                    '<input type="checkbox" aria-label="Compare body">Compare body</label></main>').encode()
+            data = camera_page(self.path == "/a7c-ii")
             if self.path == "/a7-iii" and hasattr(self.server, "agent_tick"):
                 data += b"""<script>
                 let ticks = 0;

@@ -98,6 +98,8 @@ impl SearchLayer {
             (_, "enter") if self.marked.len() > 1 && !self.comparing => self.compare(true, cx),
             (_, "enter") => self.activate(at, true, cx),
             (_, "space") => self.peek(at, cx),
+            (_, "o") => self.open_engine(cx),
+            (_, "d") if self.can_deepen() => self.deepen(cx),
             (_, "k") => self.choose(at, true, None, cx),
             (_, "c") => self.mark(at, cx),
             (_, "escape") => {

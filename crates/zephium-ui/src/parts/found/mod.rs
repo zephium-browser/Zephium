@@ -136,6 +136,11 @@ impl Source {
     }
 
     fn draw(self, look: &Look, scale: Scale) -> Div {
+        self.byline(look, scale, text::small(), MARK)
+    }
+
+    fn byline(self, look: &Look, scale: Scale, step: Step, side: f32) -> Div {
+        let initial = self.name.chars().find(|c| c.is_alphanumeric());
         let words = match (self.name.is_empty(), self.end.is_empty()) {
             (false, false) => format!("{}  ·  {}", self.name, self.end).into(),
             (true, _) => self.end,
@@ -147,15 +152,42 @@ impl Source {
             .items_center()
             .min_w_0()
             .overflow_hidden()
-            .h(scale.of(text::small().line))
+            .h(scale.of(step.line).max(scale.at(side)))
             .gap(scale.of(space::s6()))
-            .children(self.icon.map(|icon| mark(icon, scale)))
-            .child(say(words, text::small(), 1, look.ink.tertiary, scale).flex_1())
+            .children(match (self.icon, initial) {
+                (Some(icon), _) => {
+                    Some(mark(icon, Scale(scale.0 * side / MARK)).into_any_element())
+                }
+                (None, Some(letter)) => Some(
+                    div()
+                        .flex_none()
+                        .size(scale.at(side))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(scale.of(radius::mark() * 0.6))
+                        .bg(look.fill.slip)
+                        .child(say(
+                            letter.to_ascii_uppercase().to_string(),
+                            if side > MARK {
+                                text::title()
+                            } else {
+                                text::caption()
+                            },
+                            1,
+                            look.ink.primary,
+                            scale,
+                        ))
+                        .into_any_element(),
+                ),
+                _ => None,
+            })
+            .child(say(words, step, 1, look.ink.secondary, scale).flex_1())
     }
 }
 
 /// The side of a site's mark here.
-const MARK: f32 = 13.;
+const MARK: f32 = 16.;
 
 fn mark(icon: Arc<RenderImage>, scale: Scale) -> impl IntoElement {
     gpui::img(icon)
@@ -170,7 +202,7 @@ pub fn heading(name: &'static str, count: Option<usize>, look: &Look, scale: Sca
         .flex()
         .items_center()
         .gap(scale.of(space::s6()))
-        .child(say(name, text::label(), 1, look.ink.secondary, scale))
+        .child(say(name, text::title(), 1, look.ink.primary, scale))
         .children(
             count.map(|n| say(n.to_string(), text::label(), 1, look.ink.tertiary, scale).figures()),
         )

@@ -13,10 +13,10 @@ use gpui::{
 use std::{cell::RefCell, rc::Weak};
 use zephium_host::contract::CanvasRun;
 use zephium_ui::parts::found::{Past, Shelf, Still};
-use zephium_ui::tokens::line;
+use zephium_ui::tokens::{line, space};
 
 pub(super) const STEP: f32 = 340.;
-pub(super) const REACH: f32 = 126.;
+pub(in crate::shell) const REACH: f32 = 126.;
 const WIDTH: f32 = 312.;
 const HIGH: f32 = 84.;
 
@@ -55,6 +55,10 @@ impl Spine {
     }
     fn desk(index: usize) -> Point {
         Point::new(index as f32 * STEP, 0.)
+    }
+    pub(in crate::shell) fn active_card(&self) -> Option<Rect> {
+        let origin = self.origin(self.active?)?;
+        Some(Rect::new(origin.x, -REACH, WIDTH, HIGH))
     }
     pub(in crate::shell) fn next(&self) -> Point {
         Self::desk(self.rows.len())
@@ -116,7 +120,10 @@ impl SearchLayer {
         for i in start..end.min(self.spine.rows.len()) {
             let row = &self.spine.rows[i];
             let at = Rect::new(i as f32 * STEP, -REACH, WIDTH, HIGH);
-            if !sight.seen.overlaps(at) {
+            if !sight
+                .seen
+                .overlaps(Rect::new(at.origin.x, -REACH, STEP, REACH))
+            {
                 continue;
             }
             let run = &row.run;
@@ -141,7 +148,7 @@ impl SearchLayer {
                 .pages
                 .iter()
                 .rev()
-                .filter_map(|id| board.media.picture(*id));
+                .filter_map(|id| board.media.preview(*id));
             let picture = cover.or_else(|| photos.next()).map_or(Still::None, image);
             let live = row
                 .agent
@@ -155,7 +162,7 @@ impl SearchLayer {
                     |r| crate::shell::connect::agent::doing(r),
                 ),
                 picture,
-                pages: photos.take(2).map(image).collect(),
+                pages: photos.take(1).map(image).collect(),
                 gap: row.gap.clone(),
                 scale: s,
                 shelf: Shelf {
@@ -165,15 +172,49 @@ impl SearchLayer {
                 },
             };
             let at = sight.at(at);
-            if i > 0 {
+            // Run a continuous rail below the cards. The current stop
+            // points down to the work, even when there is only one run.
+            let ink = if current {
+                sight.look.link
+            } else {
+                sight.look.ink.secondary
+            };
+            let y = gpui::px(at.end().y) + s.of(space::s16());
+            let x = gpui::px(at.origin.x) + s.of(space::s8()) + s.at(26.);
+            let dot = s.of(if current { space::s12() } else { space::s6() });
+            out.push(
+                div()
+                    .absolute()
+                    .left(gpui::px(at.origin.x))
+                    .top(y)
+                    .w(s.at(if i + 1 == self.spine.rows.len() {
+                        WIDTH
+                    } else {
+                        STEP
+                    }))
+                    .h(line::edge())
+                    .bg(sight.look.ink.tertiary)
+                    .into_any_element(),
+            );
+            out.push(
+                div()
+                    .absolute()
+                    .left(x - dot / 2.)
+                    .top(y - dot / 2.)
+                    .size(dot)
+                    .rounded_full()
+                    .bg(ink)
+                    .into_any_element(),
+            );
+            if current {
                 out.push(
                     div()
                         .absolute()
-                        .left(gpui::px(at.origin.x) - s.at(STEP - WIDTH))
-                        .top(gpui::px(at.center().y))
-                        .w(s.at(STEP - WIDTH))
-                        .h(line::edge())
-                        .bg(sight.look.link)
+                        .left(x)
+                        .top(gpui::px(at.end().y))
+                        .w(line::edge())
+                        .h(s.at(REACH - HIGH))
+                        .bg(ink)
                         .into_any_element(),
                 );
             }
@@ -181,7 +222,7 @@ impl SearchLayer {
                 placed(div(), at)
                     .id(("canvas-run", canvas_id(id) as u64))
                     .role(Role::Button)
-                    .aria_label(row.name.clone())
+                    .aria_label(format!("{}, {}", row.gap, row.name))
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -206,23 +247,30 @@ impl Shell {
             .chain(canvas.run_cards.values())
             .map(|c| (c.id, c))
             .collect();
-        let mut previous = None;
+        let zone = jiff::tz::TimeZone::system();
+        let today = jiff::Timestamp::now().to_zoned(zone.clone()).date();
         let rows = canvas
             .timeline(&self.store.state.runs)
             .into_iter()
-            .filter_map(|run| {
+            .enumerate()
+            .filter_map(|(index, run)| {
                 let card = cards.get(run.requests.last().unwrap_or(&run.root))?;
-                let gap = previous
-                    .replace(run.started_ms)
-                    .map_or_else(String::new, |last| {
-                        let minutes = run.started_ms.saturating_sub(last) / 60000;
-                        match minutes {
-                            0 => String::new(),
-                            1..60 => format!("+{minutes} min"),
-                            60..1440 => format!("+{} h", minutes / 60),
-                            _ => format!("+{} d", minutes / 1440),
-                        }
-                    });
+                let order = index + 1;
+                let gap = i64::try_from(run.started_ms)
+                    .ok()
+                    .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+                    .map(|t| t.to_zoned(zone.clone()))
+                    .map_or_else(
+                        || format!("{order:02}"),
+                        |local| {
+                            let stamp = if local.date() == today {
+                                "%H:%M"
+                            } else {
+                                "%d %b  %H:%M"
+                            };
+                            format!("{order:02}   ·   {}", local.strftime(stamp))
+                        },
+                    );
                 let agent = match card.kind {
                     CardKind::AgentSession(id) => Some(id),
                     _ => None,
@@ -249,39 +297,32 @@ impl Shell {
                         .join(" ")
                         .into()
                 };
-                let detail = subject
-                    .and_then(|s| s.hits().first())
-                    .map(|hit| {
-                        let item = &hit.first.item;
-                        item.text.as_deref().unwrap_or(&item.title)
-                    })
-                    .or_else(|| {
-                        self.store
-                            .state
-                            .attention
-                            .outcomes
-                            .get(&agent?)
-                            .map(|o| o.line.as_str())
-                    })
-                    .or_else(|| {
-                        self.store
-                            .state
-                            .runs
-                            .entries
-                            .get(&agent?)
-                            .map(|a| a.status.as_str())
-                    })
-                    .or_else(|| {
-                        run.pages
-                            .last()
-                            .and_then(|id| cards.get(id))
-                            .map(|c| c.title.as_str())
-                    })
-                    .unwrap_or_default()
-                    .chars()
-                    .take(140)
-                    .collect::<String>()
-                    .into();
+                let count = |n, word| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+                let detail = if let Some(subject) = subject {
+                    count(subject.hits().len(), "result")
+                } else if let Some(id) = agent {
+                    if let Some(row) = self.store.state.runs.entries.get(&id)
+                        && !row.live
+                        && !row.status.is_empty()
+                        && !self.store.state.attention.outcomes.contains_key(&id)
+                    {
+                        row.status.chars().take(100).collect()
+                    } else {
+                        let turns = count(run.requests.len(), "turn");
+                        if run.pages.is_empty() {
+                            turns
+                        } else {
+                            format!("{turns} · {}", count(run.pages.len(), "page"))
+                        }
+                    }
+                } else {
+                    self.board
+                        .borrow()
+                        .faces
+                        .get(&card.id)
+                        .and_then(|face| face.site.clone())
+                        .unwrap_or_else(|| count(run.pages.len(), "page"))
+                };
                 Some(Chapter {
                     agent,
                     sign: match card.kind {
@@ -291,7 +332,7 @@ impl Shell {
                     },
                     run,
                     name,
-                    detail,
+                    detail: detail.into(),
                     gap: gap.into(),
                 })
             })
@@ -391,20 +432,17 @@ impl Shell {
 
     pub(in crate::shell) fn fold_agent(&mut self, cx: &mut Context<Self>) -> bool {
         let spine = &self.search.read(cx).spine;
-        let Some(id) = spine
-            .active
+        let Some(card) = spine
+            .active_card()
             .filter(|_| spine.paper.is_some() && self.shows_answer(cx))
         else {
-            return false;
-        };
-        let Some(origin) = spine.origin(id) else {
             return false;
         };
         self.connected.agent.preview = None;
         self.canvas.update(cx, |c, _| c.touch());
         self.search.update(cx, |l, _| l.spine.folded = true);
         self.focus_run(None, cx);
-        self.look_at(Rect::new(origin.x, -REACH, WIDTH, HIGH), cx);
+        self.look_at(card, cx);
         true
     }
 
@@ -414,6 +452,12 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.answer_in_field()
+            && self.search.read(cx).spine.active == Some(id)
+            && let Some(serial) = self.connected.agent.preview
+        {
+            return self.open_reply(serial, false, w, cx);
+        }
         let Some(card) = self.store.state.canvas.row(id) else {
             return;
         };

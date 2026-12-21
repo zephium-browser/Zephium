@@ -967,9 +967,9 @@ impl Shell {
     }
     /// Tells the search where the cards pulled out of it are now.
     fn link_search(&mut self, cx: &mut Context<Self>) {
-        let rects: HashMap<u64, Rect> = self
+        let rects = self
             .kept()
-            .filter_map(|(key, card)| Some((key, self.card(card)?.bounds.rect())))
+            .filter_map(|(key, card)| Some((key, (card, self.card(card)?.bounds.rect()))))
             .collect();
         self.search.update(cx, |l, cx| l.set_pulled(rects, cx));
     }
@@ -1779,6 +1779,9 @@ impl Shell {
                                 &this.visible,
                                 cx,
                             );
+                            if this.search.read(cx).spine.run(id).is_some() {
+                                this.search.update(cx, |_, cx| cx.notify());
+                            }
                         }
                         cx.notify();
                     });

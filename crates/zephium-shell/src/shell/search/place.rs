@@ -111,6 +111,7 @@ pub(super) struct Laid {
     pub spots: Arc<[(Spot, u64)]>,
     names: HashMap<(Target, usize), u64>,
     pub arms: Vec<LaidArm>,
+    pub query_step: Option<zephium_ui::tokens::Step>,
     glide: Option<Glide>,
 }
 
@@ -134,7 +135,10 @@ pub(super) fn year(when: &str) -> SharedString {
 
 fn height(topic: Topic, first: bool, bare: bool, e: &Entry, width: f32, cx: &App) -> f32 {
     match topic {
-        // The text and the preview use the same fixed row.
+        Topic::Views if first && bare => {
+            View::told(&e.title, e.text.as_deref().unwrap_or_default(), width, cx)
+        }
+        Topic::Views if first => View::height(ViewKind::Lead, &e.title, width, cx),
         Topic::Views => View::height(ViewKind::Row, &e.title, width, cx),
         Topic::Discussions => Remark::height(e.text.as_deref().unwrap_or(&e.title), width, cx),
         Topic::News | Topic::Filings => {
@@ -253,6 +257,7 @@ impl SearchLayer {
             n.answer.is_none()
                 && !n.subject.as_ref().is_some_and(|s| s.entity().is_some())
                 && about.facts.is_empty()
+                && about.pictures.is_empty()
                 && about.text.is_none()
                 && n.subject.as_ref().is_some_and(|s| {
                     !s.hits().is_empty()
@@ -623,13 +628,27 @@ impl SearchLayer {
             _ => Still::Coming,
         };
         let idle: Handler = std::rc::Rc::new(|_, _| ());
+        self.laid.query_step = None;
         let subject = if self.query_only() {
-            let step = zephium_ui::tokens::text::title();
             let width = if compact {
                 search::QUESTION
             } else {
                 search::SUBJECT
             };
+            use zephium_ui::tokens::text;
+            let step = if zephium_ui::parts::found::lines(
+                &now.search.query,
+                text::heading(),
+                width,
+                2,
+                cx,
+            ) == 1
+            {
+                text::heading()
+            } else {
+                text::title()
+            };
+            self.laid.query_step = Some(step);
             let lines = zephium_ui::parts::found::lines(&now.search.query, step, width, 3, cx);
             f32::from(step.line) * lines as f32
         } else {
@@ -671,7 +690,7 @@ impl SearchLayer {
             compact,
             centered,
             local: now.story.about.parts.len(),
-            needs,
+            needs: needs + self.search_actions_height(),
             parts: self.parts().count(),
             part: PartRow::HEIGHT,
             arms: plans,

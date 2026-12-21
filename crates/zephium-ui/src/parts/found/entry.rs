@@ -86,16 +86,17 @@ pub struct View {
 
 impl View {
     const PICTURE: f32 = 182.;
-    const SMALL: (f32, f32) = (92., 68.);
+    const SEAL: f32 = 24.;
+    const SMALL: (f32, f32) = (104., 80.);
     const WORDS: usize = 4;
 
     /// With a picture, or the room kept for one.
     pub fn height(kind: ViewKind, title: &str, width: f32, cx: &App) -> f32 {
         match kind {
             ViewKind::Lead => {
-                let width = width - 16.;
-                let title = high(text::label(), lines(title, text::label(), width, 2, cx));
-                Self::PICTURE + 10. + title + 4. + high(text::small(), 1)
+                let width = width - 24.;
+                let title = high(text::title(), lines(title, text::title(), width, 2, cx));
+                Self::PICTURE + 10. + title + 4. + high(text::body(), 1) + 24.
             }
             ViewKind::Row | ViewKind::Video => Self::SMALL.1 + 16.,
         }
@@ -103,21 +104,22 @@ impl View {
 
     /// A row that is only words.
     pub fn bare(title: &str, words: bool, width: f32, cx: &App) -> f32 {
-        let width = width - 16.;
+        let width = width - 24.;
         let said = if words {
-            high(text::small(), 2) + 2.
+            high(text::body(), 1) + 4.
         } else {
             0.
         };
-        high(text::label(), lines(title, text::label(), width, 2, cx))
+        high(text::title(), lines(title, text::title(), width, 2, cx))
             + said
-            + 2.
-            + high(text::small(), 1)
+            + 4.
+            + 24.
+            + high(text::body(), 1)
     }
 
     /// A lead that is only words, as high as they are.
     pub fn told(title: &str, words: &str, width: f32, cx: &App) -> f32 {
-        let width = width - 16.;
+        let width = width - 24.;
         let said = if words.is_empty() {
             0.
         } else {
@@ -126,8 +128,8 @@ impl View {
                 lines(words, text::reading(), width, Self::WORDS, cx),
             ) + 8.
         };
-        let title = high(text::title(), lines(title, text::title(), width, 3, cx));
-        title + said + 10. + high(text::small(), 1)
+        let title = high(text::heading(), lines(title, text::heading(), width, 3, cx));
+        (title + said + 12. + Self::SEAL + 24.).max(Self::SMALL.1 + 16.)
     }
 }
 
@@ -145,35 +147,45 @@ impl RenderOnce for View {
         let title =
             |step: Step, n: usize, name: SharedString| say(name, step, n, look.ink.primary, s);
         let inside = match self.kind {
+            ViewKind::Lead if bare => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .py(s.of(space::s12()))
+                .child(self.source.byline(&look, s, text::label(), Self::SEAL))
+                .child(
+                    div()
+                        .pt(s.of(space::s12()))
+                        .child(title(text::heading(), 3, self.title)),
+                )
+                .when(!self.words.is_empty(), |el| {
+                    el.child(div().pt(s.of(space::s8())).child(say(
+                        self.words,
+                        text::reading(),
+                        Self::WORDS,
+                        look.ink.secondary,
+                        s,
+                    )))
+                }),
             ViewKind::Lead => div()
                 .size_full()
                 .flex()
                 .flex_col()
-                .when(!bare, |el| {
-                    el.child(
-                        div()
-                            .flex_none()
-                            .h(s.at(Self::PICTURE))
-                            .mb(s.at(10.))
-                            .child(pane(self.picture, radius::row())),
-                    )
-                    .child(title(text::label(), 2, self.title.clone()))
-                })
-                .when(bare, |el| {
-                    // The words take the picture's room.
-                    el.child(title(text::title(), 3, self.title.clone()))
-                        .when(!self.words.is_empty(), |el| {
-                            el.child(div().pt(s.at(8.)).child(say(
-                                self.words,
-                                text::reading(),
-                                Self::WORDS,
-                                look.ink.secondary,
-                                s,
-                            )))
-                        })
-                        .pb(s.at(6.))
-                })
-                .child(div().pt(s.at(4.)).child(self.source.draw(&look, s))),
+                .py(s.of(space::s12()))
+                .child(
+                    div()
+                        .flex_none()
+                        .h(s.at(Self::PICTURE))
+                        .mb(s.at(10.))
+                        .child(pane(self.picture, radius::row())),
+                )
+                .child(title(text::title(), 2, self.title))
+                .child(div().pt(s.at(4.)).child(self.source.byline(
+                    &look,
+                    s,
+                    text::body(),
+                    super::MARK,
+                ))),
             ViewKind::Row | ViewKind::Video => div()
                 .size_full()
                 .flex()
@@ -203,11 +215,11 @@ impl RenderOnce for View {
                         .flex()
                         .flex_col()
                         .gap(s.of(space::s2()))
-                        .child(title(text::label(), 2, self.title))
+                        .child(title(text::title(), 2, self.title))
                         .when(bare && !self.words.is_empty(), |el| {
-                            el.child(say(self.words, text::small(), 1, look.ink.secondary, s))
+                            el.child(say(self.words, text::body(), 1, look.ink.secondary, s))
                         })
-                        .child(self.source.draw(&look, s)),
+                        .child(self.source.byline(&look, s, text::body(), super::MARK)),
                 ),
         };
         let corner = s.of(radius::row());
@@ -215,7 +227,7 @@ impl RenderOnce for View {
             .bg(look.tone.raised)
             .rounded(corner)
             .lit(corner, look.edge(Relief::Raised, Reach::Panel))
-            .child(inside.px(s.of(space::s8())).overflow_hidden())
+            .child(inside.px(s.of(space::s12())).overflow_hidden())
             .when(marked, |el| el.child(tick(&look, s)))
     }
 }
@@ -558,10 +570,23 @@ impl RenderOnce for Past {
                     .flex_1()
                     .min_w_0()
                     .when(!self.gap.is_empty(), |el| {
-                        el.child(say(self.gap, text::small(), 1, look.ink.tertiary, s))
+                        el.child(
+                            say(
+                                self.gap,
+                                text::label(),
+                                1,
+                                if self.shelf.marked {
+                                    look.link
+                                } else {
+                                    look.ink.secondary
+                                },
+                                s,
+                            )
+                            .figures(),
+                        )
                     })
-                    .child(say(self.name, text::label(), 1, look.ink.primary, s))
-                    .child(say(self.detail, text::small(), 1, look.ink.tertiary, s)),
+                    .child(say(self.name, text::title(), 1, look.ink.primary, s))
+                    .child(say(self.detail, text::body(), 1, look.ink.secondary, s)),
             )
             .children(self.pages.into_iter().map(|still| {
                 div().flex_none().w(s.at(40.)).h(s.at(48.)).child(Pane {
@@ -570,7 +595,6 @@ impl RenderOnce for Past {
                     scale: s,
                 })
             }))
-            .when(self.shelf.marked, |el| el.bg(look.fill.slip))
             .lit(corner, look.edge(Relief::Raised, Reach::Panel).gain(gain))
             .when(self.shelf.focused, |el| el.child(focus_ring(corner, &look)))
     }

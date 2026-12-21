@@ -235,7 +235,7 @@ impl AnswerLayer {
         };
         if let Some(url) = source.url.clone() {
             let look = self.look_of(&url, cx);
-            if !look.is_none() {
+            if !look.is_none() && !(matches!(look, Still::Coming) && source.picture.is_some()) {
                 return look;
             }
         }

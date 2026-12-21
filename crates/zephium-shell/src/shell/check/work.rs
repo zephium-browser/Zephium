@@ -347,12 +347,25 @@ impl<H: Capture> Check<'_, H> {
             })
             .await?
         );
+        ensure!(record(
+            "field owns the finished reply",
+            self.until(4, |s, cx| s.answer_in_field()
+                && !s.canvas.read(cx).travelling())
+                .await
+        ));
         self.picture("13-field-answer", None).await?;
         self.update(|s, w, cx| {
             let serial = s.connected.agent.preview.context("missing field answer")?;
             s.open_reply(serial, false, w, cx);
             Ok::<_, anyhow::Error>(())
         })??;
+        ensure!(record(
+            "run owns the open document",
+            self.until(4, |s, cx| !s.answer_in_field()
+                && s.shows_answer(cx)
+                && s.answer_layer.read(cx).doc.is_some())
+                .await
+        ));
         self.picture("13-agent", None).await?;
         self.update(|s, _, cx| {
             let paper = s.answer_bounds(cx).context("missing sheet")?;
@@ -363,7 +376,22 @@ impl<H: Capture> Check<'_, H> {
             Ok::<_, anyhow::Error>(())
         })??;
         self.picture("13-agent-pages", None).await?;
+        self.update(|s, _, cx| {
+            let at = s
+                .search
+                .read(cx)
+                .spine
+                .positions
+                .values()
+                .min_by(|a, b| a.origin.y.total_cmp(&b.origin.y))
+                .copied()
+                .context("missing source page")?;
+            s.look_at(at, cx);
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.picture("13-agent-page-near", None).await?;
         self.update(|s, _, cx| s.face_answer(cx))?;
+        ensure!(self.until(4, |s, cx| !s.canvas.read(cx).travelling()).await);
         self.check_answer()?;
         self.agent_frame().await?;
         let (runs, key, id) = self
@@ -571,6 +599,14 @@ impl<H: Capture> Check<'_, H> {
                 anyhow::bail!("run ended");
             }
             self.pause(80).await;
+        }
+        if self.update(|s, _, _| s.answer_in_field())? {
+            self.picture(&name(4, "field-reply"), None).await?;
+            self.update(|s, w, cx| {
+                if let Some(serial) = s.connected.agent.preview {
+                    s.open_reply(serial, false, w, cx);
+                }
+            })?;
         }
         // The view glides to the finished answer.
         self.pause(900).await;
@@ -1116,6 +1152,18 @@ impl<H: Capture> Check<'_, H> {
                 })
             })?
         ));
-        self.picture("21-map", None).await
+        self.picture("21-map", None).await?;
+        let camera = self.update(|s, _, cx| {
+            let layer = s.search.read(cx);
+            let spine = layer.spine.bounds().context("missing timeline")?;
+            ensure!(layer.spine.rows.len() >= 2);
+            let camera = s.canvas.read(cx).camera();
+            s.look_at(spine, cx);
+            Ok::<_, anyhow::Error>(camera)
+        })??;
+        self.picture("21-timeline", None).await?;
+        self.update(|s, _, cx| s.canvas.update(cx, |c, cx| c.glide(camera, cx)))?;
+        ensure!(self.until(4, |s, cx| !s.canvas.read(cx).travelling()).await);
+        Ok(())
     }
 }

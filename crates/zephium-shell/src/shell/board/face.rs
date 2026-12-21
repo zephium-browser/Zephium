@@ -267,7 +267,7 @@ fn name(
         }
     }
     x += side + space::s8() * plan.near.max(0.7);
-    let size = plan.text(text::small());
+    let size = plan.text(text::label());
     let mut right = plan.card.right() - ends;
     if stopped {
         let words = "Stopped";
@@ -278,7 +278,7 @@ fn name(
             at: (right, middle),
             size,
             weight: FontWeight::NORMAL,
-            ink: look.ink.tertiary.opacity(seen),
+            ink: look.ink.secondary.opacity(seen),
             room,
         }
         .paint(window, cx);
@@ -465,9 +465,35 @@ pub(super) fn paint_card(
                     round_off(plan.pane, corner, look.tone.raised, window);
                 }
             } else {
-                match board.media.picture(id) {
+                let preview = if plan.open > 0. {
+                    board.media.picture(id)
+                } else {
+                    board.media.preview(id)
+                };
+                match preview {
                     Some(shown) => paint::cover(window, plan.pane, Corners::all(corner), shown),
-                    None => plate(plan.pane, corner, icon, plan.near, &look, window, cx),
+                    None => {
+                        plate(plan.pane, corner, icon, plan.near, &look, window, cx);
+                        if let Some(site) = &face.site
+                            && plan.pane.size.height > size::control_l() * 3.
+                            && plan.pane.size.width > size::control_l() * 4.
+                        {
+                            let middle = plan.pane.center();
+                            let step = text::title();
+                            let size = plan.text(step);
+                            let room = plan.pane.size.width - space::s24() * 2.;
+                            let wide = (size * site.chars().count() as f32 * 0.54).min(room);
+                            Words {
+                                words: site.clone().into(),
+                                at: (middle.x - wide / 2., middle.y + space::s32()),
+                                size,
+                                weight: FontWeight(step.weight),
+                                ink: look.ink.secondary,
+                                room: (room + wide) / 2.,
+                            }
+                            .paint(window, cx);
+                        }
+                    }
                 }
             }
             let lies = card::pane_edge(&look).gain(1. - plan.open);

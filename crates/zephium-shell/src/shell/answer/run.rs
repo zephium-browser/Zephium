@@ -358,6 +358,13 @@ impl Shell {
         if !self.shows_answer(cx) {
             return;
         }
+        let spine = &self.search.read(cx).spine;
+        if self.answer_in_field()
+            && let Some(card) = spine.active_card()
+        {
+            self.followed = None;
+            return self.look_at(card, cx);
+        }
         // The latest turn can still be just a question, even after earlier answers.
         let Some(mut answer) = self.answer_layer.read(cx).latest(cx) else {
             return;
@@ -371,6 +378,9 @@ impl Shell {
             (room.x - answer.size.x).max(0.) / 2.,
             match (room.y - answer.size.y).max(0.) * ABOVE {
                 above if answer.size.x <= sheet::FACT => above,
+                _ if spine.paper == Some(answer.origin) => {
+                    crate::shell::search::timeline::REACH.min(room.y * ABOVE)
+                }
                 above => above.min(MOST),
             },
         );

@@ -318,7 +318,7 @@ pub struct SearchLayer {
     slow: Option<Task<()>>,
     icons: super::icons::Icons,
     /// What was kept from this search as cards, and where those are.
-    pulled: HashMap<u64, Rect>,
+    pulled: HashMap<u64, (CardId, Rect)>,
 }
 
 /// What stands for a result on the map, and for its card beside the map.
@@ -908,7 +908,7 @@ impl SearchLayer {
     }
 
     /// The cards kept from this search, and where they are now.
-    pub fn set_pulled(&mut self, pulled: HashMap<u64, Rect>, cx: &mut Context<Self>) {
+    pub fn set_pulled(&mut self, pulled: HashMap<u64, (CardId, Rect)>, cx: &mut Context<Self>) {
         if pulled != self.pulled {
             self.pulled = pulled;
             cx.notify();

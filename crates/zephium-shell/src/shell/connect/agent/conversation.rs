@@ -101,7 +101,7 @@ impl Shell {
                         .unwrap_or_else(|| s.summary())
                         .into(),
                     url: s.page.as_ref().map(|(u, _)| u.clone().into()),
-                    picture: card.filter(|_| live).and_then(|id| media.picture(id)),
+                    picture: card.filter(|_| live).and_then(|id| media.preview(id)),
                     live,
                 }
             })
@@ -146,7 +146,7 @@ impl Shell {
                     {
                         *picture = sources
                             .get(usize::from(*source).checked_sub(1)?)
-                            .and_then(|s| self.board.borrow().media.picture(s.card?));
+                            .and_then(|s| self.board.borrow().media.preview(s.card?));
                     }
                     Some(block)
                 })

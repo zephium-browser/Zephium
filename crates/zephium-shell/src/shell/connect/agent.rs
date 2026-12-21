@@ -769,7 +769,7 @@ impl Shell {
                             host.as_deref()
                                 .and_then(|h| media.site_icon(h).or_else(|| board.icons.bundled(h)))
                         }),
-                    picture: live.and_then(|card| media.picture(card)),
+                    picture: live.and_then(|card| media.preview(card)),
                     fate: answer::Fate::Read,
                     open: Some(live.map_or_else(
                         || AnswerIntent::OpenRead(*id, url.clone()),

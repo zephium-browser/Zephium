@@ -22,6 +22,12 @@ impl Shell {
         .then_some(run)
     }
 
+    /// Keep a finished reply in one place until its run is opened.
+    pub(in crate::shell) fn answer_in_field(&self) -> bool {
+        self.field_reply()
+            .is_some_and(|run| matches!(run.view.now, Now::Done(_)))
+    }
+
     pub(in crate::shell) fn reply_height(&self) -> Pixels {
         let Some(run) = self.field_reply() else {
             return px(0.);
@@ -34,12 +40,17 @@ impl Shell {
         } else {
             1.
         };
-        space::s12() * 3. + text::body().line * lines + space::s8() + size::control_s()
+        space::s12() * 3. + text::reading().line * lines + space::s8() + size::control_s()
     }
 
     pub(in crate::shell) fn dismiss_reply(&mut self, cx: &mut Context<Self>) -> bool {
         if self.field_reply().is_none() {
             return false;
+        }
+        // Closing the short answer leaves the run folded. Never pull a
+        // person who has moved elsewhere on the canvas back to its card.
+        if self.answer_in_field() && !self.canvas.read(cx).touched() && self.fold_agent(cx) {
+            return true;
         }
         self.connected.agent.preview = None;
         cx.notify();
@@ -71,7 +82,7 @@ impl Shell {
         let Some(id) = self.session_card(key.run) else {
             return;
         };
-        self.dismiss_reply(cx);
+        self.connected.agent.preview = None;
         self.fold_map(cx);
         self.focus_run(Some(id), cx);
         self.focus_canvas(w, cx);
@@ -164,7 +175,7 @@ impl Shell {
                 .child(
                     div()
                         .px(space::s4())
-                        .step(text::body())
+                        .step(text::reading())
                         .lines(
                             if done || matches!(run.view.now, Now::Failed { .. } | Now::Stopped(_))
                             {
