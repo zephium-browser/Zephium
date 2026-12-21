@@ -154,11 +154,17 @@ mod tests {
             None,
             Some(WindowControlArea::Max),
         ] {
+            cx.update_window(handle, |_, window, _| {
+                if window.is_fullscreen() != expected.is_none() {
+                    window.toggle_fullscreen();
+                }
+            })
+            .unwrap();
+            cx.run_until_parked();
             let at = cx
                 .update_window(handle, |_, window, cx| {
-                    if window.is_fullscreen() != expected.is_none() {
-                        window.toggle_fullscreen();
-                    }
+                    assert_eq!(window.is_fullscreen(), expected.is_none());
+                    window.refresh();
                     window.draw(cx).clear(cx);
                     point(
                         window.viewport_size().width - size::caption_button() * 1.5,
