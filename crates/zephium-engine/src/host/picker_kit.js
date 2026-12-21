@@ -112,13 +112,17 @@ const pickerKit = (() => {
     const sheet = new CSSStyleSheet();
     apply(replace, sheet, [reduced ? STYLE + ".box{transition:none}.bar{animation:none}" : STYLE]);
     shadow.adoptedStyleSheets = [sheet];
-    const box = make("div", "box"), chip = make("div", "chip"), hint = make("div", "bar");
-    // Built from nodes: pages enforcing Trusted Types reject innerHTML.
-    bar.forEach(([tag, text], index) => {
-      const part = make(tag, tag === "span" && index > 0 ? "muted" : "", hint);
-      part.textContent = text;
-    });
-    shadow.append(box, chip, hint);
+    const box = make("div", "box"), chip = make("div", "chip");
+    shadow.append(box, chip);
+    if (bar) {
+      const hint = make("div", "bar");
+      // Built from nodes: pages enforcing Trusted Types reject innerHTML.
+      bar.forEach(([tag, text], index) => {
+        const part = make(tag, tag === "span" && index > 0 ? "muted" : "", hint);
+        part.textContent = text;
+      });
+      shadow.append(hint);
+    }
     document.documentElement.append(cover);
     const abort = new AbortController();
     const ui = { cover, signal: abort.signal, hovered: null, trail: [], frame: 0, point: null, moved: null };

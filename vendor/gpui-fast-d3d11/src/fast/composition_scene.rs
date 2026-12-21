@@ -3,6 +3,19 @@
 
 use gpui::{ComposedSceneLayer, Scene};
 
+/// When there is no intervening native content the two planes may draw
+/// together. Borrow the original only if nothing moved or left for a popup.
+pub(super) fn covers_in_order(layers: &[ComposedSceneLayer], len: usize) -> bool {
+    let mut end = 0;
+    for range in layers.iter().flat_map(|layer| &layer.ranges) {
+        if range.start != end || range.end < range.start {
+            return false;
+        }
+        end = range.end;
+    }
+    end == len
+}
+
 /// `present` supplies the current frame's scene after `Frame::finish`.
 /// Only the layer covering its full stream may borrow it; other layers must
 /// have empty range lists and still replay and draw to clear their surfaces.
@@ -32,6 +45,30 @@ mod tests {
         Bounds, ComposedSceneLayer, CompositionSurfaceId, ContentMask, Quad, ScaledPixels, Scene,
         point, size,
     };
+    #[test]
+    fn merging_preserves_overlay_order_and_excludes_popup_ranges() {
+        let layer = |ranges| ComposedSceneLayer {
+            surface: CompositionSurfaceId::default(),
+            ranges,
+        };
+        assert!(super::covers_in_order(
+            &[layer(vec![0..3, 3..4]), layer(vec![4..6])],
+            6
+        ));
+        assert!(!super::covers_in_order(
+            &[layer(vec![0..2, 4..6]), layer(vec![2..4])],
+            6
+        ));
+        assert!(!super::covers_in_order(
+            &[layer(vec![0..2]), layer(vec![4..6])],
+            6
+        ));
+        assert!(!super::covers_in_order(
+            &[layer(vec![0..4]), layer(vec![])],
+            6
+        ));
+    }
+
     #[test]
     fn partial_or_split_layers_require_replay_even_when_primitives_match() {
         let mut scene = Scene::default();

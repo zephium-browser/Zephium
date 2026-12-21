@@ -3,7 +3,7 @@
 use super::*;
 use crate::owner::{Owner, Result, STALE};
 use std::sync::{Arc, OnceLock, Weak};
-use zephium_core::ports::engine::{Engine, NativeDispatch};
+use zephium_core::ports::engine::{Engine, NativeDispatch, Partition};
 use zephium_engine::WebviewEngine;
 use zephium_webext::{limits, package, permissions};
 
@@ -24,11 +24,13 @@ pub enum ExtensionAsk {
 }
 pub use super::Access as SiteAccess;
 pub struct Extension {
+    pub id: String,
     pub install: ExtensionInstallId,
     pub name: String,
     pub version: String,
     pub enabled: bool,
     pub pinned: bool,
+    pub has_options: bool,
     pub access: SiteAccess,
     pub hosts: Vec<String>,
     pub permissions: Vec<String>,
@@ -110,16 +112,22 @@ fn registry(ext: &WebExtensions, id: ProfileId) -> Result<(Registry, String)> {
 }
 pub(crate) fn new(
     root: &Path,
-    profile: ProfileId,
+    partition: Partition,
     engine: Arc<OnceLock<Weak<WebviewEngine>>>,
-    private: bool,
 ) -> ExtensionOwner {
     use ExtensionAsk::*;
+    let profile = partition.profile();
     let ext = WebExtensions::new(root);
     let mut pending: Option<Pending> = None;
     Owner::new(Extensions::default(), move |ask, _| {
-        if private {
-            return Err("Extensions are unavailable in private pages.");
+        if matches!(ask, List) && engine.get().and_then(Weak::upgrade).is_none() {
+            return Ok(Extensions::default());
+        }
+        if !zephium_engine::store_allows_extensions(partition) {
+            return match ask {
+                List => Ok(Extensions::default()),
+                _ => Err("Extensions are unavailable in private pages."),
+            };
         }
         let (mut current, baseline) = registry(&ext, profile)?;
         if pending.as_ref().is_some_and(|p| p.baseline != baseline) {
@@ -287,6 +295,11 @@ pub(crate) fn new(
             .into_iter()
             .map(|e| {
                 Ok(Extension {
+                    has_options: e.has_options.unwrap_or_else(|| {
+                        Manifest::load(&ext.packages(&e.id).join(&e.package))
+                            .is_ok_and(|manifest| manifest.options_page().is_some())
+                    }),
+                    id: e.id,
                     install: ExtensionInstallId::parse(&e.install).ok_or(READ)?,
                     name: e.name,
                     version: e.version,
@@ -307,10 +320,30 @@ pub(crate) fn new(
         })
     })
 }
-fn requested(hosts: &[String], site: &str) -> bool {
-    hosts
-        .iter()
-        .any(|h| h == "<all_urls>" || h == "*://*/*" || h == &format!("*://*.{site}/*"))
+pub fn requested(hosts: &[String], site: &str) -> bool {
+    if !zephium_core::browsing_data::is_site_name(site) {
+        return false;
+    }
+    hosts.iter().any(|pattern| {
+        if pattern == "<all_urls>" {
+            return true;
+        }
+        let Some((scheme, rest)) = pattern.split_once("://") else {
+            return false;
+        };
+        let Some((host, _)) = rest.split_once('/') else {
+            return false;
+        };
+        matches!(scheme, "*" | "http" | "https")
+            && (host == "*"
+                || host == site
+                || host.strip_prefix("*.").is_some_and(|suffix| {
+                    site == suffix
+                        || site
+                            .strip_suffix(suffix)
+                            .is_some_and(|prefix| prefix.ends_with('.'))
+                }))
+    })
 }
 fn offered(
     ext: &WebExtensions,
@@ -476,6 +509,7 @@ fn stage(
         access,
         sideloaded: expected.is_none(),
         pinned: old.is_some_and(|e| e.pinned),
+        has_options: Some(manifest.options_page().is_some()),
     };
     Ok(Pending {
         view,
@@ -484,6 +518,28 @@ fn stage(
         entry,
         original,
     })
+}
+
+#[tokio::test]
+async fn private_windows_never_get_the_services_extension_runtime() {
+    use ExtensionAsk::{List, ReviewFile};
+    let root = tempfile::tempdir().unwrap();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../zephium-webext-windows/fixtures/popup");
+    let owner = new(
+        root.path(),
+        Partition::Ephemeral(ProfileId::generate()),
+        Arc::default(),
+    );
+    owner.ask(List).unwrap().await.unwrap().unwrap();
+    assert!(owner.latest().value.installed.is_empty());
+    assert_eq!(
+        owner.ask(ReviewFile(fixture)).unwrap().await.unwrap(),
+        Err("Extensions are unavailable in private pages.")
+    );
+    assert!(owner.latest().value.review.is_none());
+    assert!(root.path().read_dir().unwrap().next().is_none());
+    assert!(owner.drain().await);
 }
 
 #[cfg(test)]
@@ -497,7 +553,7 @@ async fn confirmation_requires_the_reviewed_ticket_and_unchanged_files() {
     )
     .unwrap();
     let profile = ProfileId::generate();
-    let owner = new(root.path(), profile, Arc::default(), false);
+    let owner = new(root.path(), Partition::Persistent(profile), Arc::default());
     owner
         .ask(ExtensionAsk::ReviewFile(source.path().to_owned()))
         .unwrap()
@@ -531,4 +587,26 @@ async fn confirmation_requires_the_reviewed_ticket_and_unchanged_files() {
     );
     assert!(!ext.registry_path(profile).exists());
     assert!(owner.drain().await);
+}
+
+#[test]
+fn site_grants_do_not_widen_a_declared_scheme_host_or_path() {
+    let hosts = ["https://*.example.org/one/*".to_owned()];
+    assert!(requested(&hosts, "blog.example.org"));
+    for site in [
+        "anotherexample.org",
+        "org",
+        "example.org.test",
+        "*.example.org",
+    ] {
+        assert!(!requested(&hosts, site))
+    }
+    assert!(!requested(
+        &["*://example.org/*".into()],
+        "blog.example.org"
+    ));
+    assert_eq!(
+        zephium_webext::windows::intersections(&hosts[0], &["blog.example.org".into()]),
+        ["https://*.blog.example.org/one/*"]
+    );
 }

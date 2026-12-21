@@ -82,6 +82,8 @@ struct Entry {
     /// Its button sits in the address field rather than in the tray.
     #[serde(default)]
     pinned: bool,
+    #[serde(default)]
+    has_options: Option<bool>,
 }
 
 impl WebExtensions {
@@ -475,10 +477,23 @@ fn granted_sites(entry: &Entry) -> Vec<String> {
     match &entry.access {
         Access::All => entry.hosts.clone(),
         Access::Click => Vec::new(),
-        Access::Sites { sites } => sites
-            .iter()
-            .flat_map(|site| [format!("*://{site}/*"), format!("*://*.{site}/*")])
-            .collect(),
+        Access::Sites { sites } => {
+            if sites.len() > 128
+                || !sites
+                    .iter()
+                    .all(|s| zephium_core::browsing_data::is_site_name(s))
+            {
+                return Vec::new();
+            }
+            let mut patterns: Vec<_> = entry
+                .hosts
+                .iter()
+                .flat_map(|pattern| zephium_webext::windows::intersections(pattern, sites))
+                .collect();
+            patterns.sort_unstable();
+            patterns.dedup();
+            patterns
+        }
     }
 }
 fn record_removal(

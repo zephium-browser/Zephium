@@ -25,7 +25,7 @@ use windows::Win32::Graphics::{
     Dxgi::Common::DXGI_SAMPLE_DESC,
 };
 
-use crate::directx_renderer::{GlobalParams, RENDER_TARGET_FORMAT};
+use crate::directx_renderer::{DirectXGlobalElements, GlobalParams, RENDER_TARGET_FORMAT};
 
 /// How much tile texture memory a window keeps, by default (spec §5.6).
 pub(crate) const DEFAULT_BUDGET_BYTES: u64 = 64 * 1024 * 1024;
@@ -118,12 +118,19 @@ impl TileCache {
             .is_some_and(|tile| tile.valid)
     }
 
-    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.tiles.is_empty()
             && self.layers.is_empty()
             && self.pool.is_empty()
             && self.globals.is_empty()
+            && self.sampler.is_none()
+    }
+
+    /// Once the whole window stops using scroll layers, there may never be
+    /// another draw to age these textures out. Move the pool with its tiles
+    /// so a quick return can still reuse the current generation.
+    pub(crate) fn take_unused(&mut self, layers: &SceneLayers) -> Option<Self> {
+        (layers.frames.is_empty() && !self.is_empty()).then(|| std::mem::take(self))
     }
 
     /// Starts a frame that composites the tiles `composited` of the layers in
@@ -245,6 +252,13 @@ impl TileCache {
                 self.pool.push(texture);
             }
         }
+        // After the last tiled layer ages out, prepare no longer runs to
+        // reuse the pool or evict it. Rounded clips have no tiles of their own.
+        if self.tiles.is_empty() {
+            self.pool.clear();
+            self.globals.clear();
+            self.sampler = None;
+        }
     }
 
     /// Releases tiles, least recently used first, until the tiles and the
@@ -304,6 +318,7 @@ impl TileCache {
     pub(crate) fn prepare(
         &mut self,
         device: &ID3D11Device,
+        globals: &DirectXGlobalElements,
         layers: &SceneLayers,
         planned: &[(usize, TileCoord)],
     ) -> Result<()> {
@@ -333,7 +348,7 @@ impl TileCache {
         for &(index, _) in planned {
             let tile_size = layers.frames[index].tile_size;
             if let Entry::Vacant(entry) = self.globals.entry(tile_size) {
-                entry.insert(create_globals(device, tile_size, tile_size)?);
+                entry.insert(create_globals(device, globals, tile_size, tile_size)?);
             }
         }
         Ok(())
@@ -345,31 +360,14 @@ impl TileCache {
     }
 }
 
-/// The frame's global parameters for a target of `width` × `height`: the
-/// gamma and contrast `DirectXRenderer::pre_draw` writes, with that viewport.
-pub(crate) fn global_params(width: u32, height: u32) -> GlobalParams {
-    let font_info = crate::fast::frame::font_params();
-    GlobalParams {
-        gamma_ratios: font_info.gamma_ratios,
-        viewport_size: [width as f32, height as f32],
-        grayscale_enhanced_contrast: font_info.grayscale_enhanced_contrast,
-        subpixel_enhanced_contrast: font_info.subpixel_enhanced_contrast,
-        is_bgr: font_info.is_bgr as u32,
-        // Tiles are drawn without a depth buffer or the opaque pre-pass:
-        // their quad pass draws opaque rectangles too.
-        depth_scale: 0.0,
-        _pad: [1, 0],
-    }
-}
-
-/// An immutable constant buffer holding [`global_params`] for a target of
-/// `width` × `height`.
+/// Tiles have no depth pre-pass, so their quad pass draws opaque rectangles too.
 pub(crate) fn create_globals(
     device: &ID3D11Device,
+    globals: &DirectXGlobalElements,
     width: u32,
     height: u32,
 ) -> Result<Option<ID3D11Buffer>> {
-    let params = global_params(width, height);
+    let params = globals.scene_globals([width as f32, height as f32], 0., true);
     let desc = D3D11_BUFFER_DESC {
         ByteWidth: size_of::<GlobalParams>() as u32,
         Usage: D3D11_USAGE_IMMUTABLE,

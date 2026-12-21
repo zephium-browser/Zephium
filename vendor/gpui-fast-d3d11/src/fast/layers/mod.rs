@@ -17,6 +17,7 @@ use crate::D3D11Renderer as DirectXRenderer;
 /// device, changes: releases every tile, whose pixels or device no longer
 /// fit it.
 pub(crate) fn release_tiles(renderer: &mut DirectXRenderer) {
+    super::composition::discard_idle_tiles(renderer);
     renderer.fast_frame.layers.clear();
 }
 

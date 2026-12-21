@@ -1062,6 +1062,8 @@ impl EngineHost {
             (builder, expected_directory, context_is_new)
         };
         #[cfg(target_os = "windows")]
+        let in_private = !crate::store_allows_extensions(partition);
+        #[cfg(target_os = "windows")]
         let mut extension_startup = None;
         #[cfg(target_os = "windows")]
         let mut environment_bootstrap = None;
@@ -1085,7 +1087,7 @@ impl EngineHost {
                     return None;
                 }
             };
-            if !matches!(partition, Partition::Ephemeral(_)) {
+            if !in_private {
                 match self.ensure_windows_profile_environment_at_path(
                     profile,
                     std::time::Instant::now() + std::time::Duration::from_secs(5),
@@ -1213,7 +1215,11 @@ impl EngineHost {
                                 return None;
                             }
                         };
-                    self.scriptlets.attach_private(profile, &configuration);
+                    if crate::store_allows_extensions(partition) {
+                        self.webext.attach_check(profile, &store, &configuration)?;
+                    } else {
+                        self.scriptlets.attach_private(profile, &configuration);
+                    }
                     self.refresh_profile_scriptlets(profile);
                     use wry::WebViewBuilderExtMacos;
                     (
@@ -2043,6 +2049,10 @@ impl EngineHost {
                     builder
                 }
             }
+            // The check uses WebView2's extension-capable controller in the
+            // run's disposable user-data folder. InPrivate cannot load it.
+            #[cfg(target_os = "windows")]
+            Partition::Ephemeral(_) if !in_private => builder,
             Partition::Ephemeral(_) => builder.with_incognito(true),
         };
 
@@ -2505,7 +2515,7 @@ impl EngineHost {
         let mut security_policy = match crate::platform::imp::configure(
             &view,
             12.0,
-            matches!(partition, Partition::Ephemeral(_)),
+            in_private,
             &expected_user_data_folder,
         ) {
             Ok(policy) => policy,

@@ -302,6 +302,27 @@ pub(crate) fn capture_piece(
     snapshot(&page, &configuration, done, |cg| encode_image(cg, None));
 }
 
+#[cfg(all(debug_assertions, feature = "check-app"))]
+pub(crate) fn capture_popup(page: &objc2_web_kit::WKWebView, done: crate::TabPreviewCompletion) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return done(None);
+    };
+    let bounds = page.bounds();
+    let Some(window) = page.window() else {
+        return done(None);
+    };
+    let scale = window.backingScaleFactor();
+    if !(1.0..=4_000_000.).contains(&(bounds.size.width * bounds.size.height * scale * scale)) {
+        return done(None);
+    }
+    let configuration = unsafe { WKSnapshotConfiguration::new(mtm) };
+    unsafe {
+        configuration.setRect(bounds);
+        configuration.setAfterScreenUpdates(false);
+    }
+    snapshot(page, &configuration, done, |cg| encode_image(cg, None));
+}
+
 fn snapshot<T: Send + 'static>(
     page: &objc2_web_kit::WKWebView,
     configuration: &WKSnapshotConfiguration,

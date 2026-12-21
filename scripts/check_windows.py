@@ -19,6 +19,8 @@ import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
+import check_quit
+
 # The names the proxies lead to the check's own pages. Every other name is
 # written down and refused, so nothing of the check reaches a real site.
 OWN = re.compile(r"[a-z]+\.check\.test")
@@ -479,7 +481,7 @@ def start(binary, part, env, limit, requests, world):
                     world.release.set()
                 if line == "QUITTING" and not quit_at:
                     quit_at.append(time.monotonic())
-                if line.startswith(("PASS ", "FAIL ", "SEEN ")):
+                if line.startswith(("PASS ", "FAIL ", "SEEN ")) or check_quit.TIMING.fullmatch(line):
                     print(line, flush=True)
                 elif line == "view-create: provisional first-load navigation failed before commit":
                     print("SEEN view retired before first commit", flush=True)

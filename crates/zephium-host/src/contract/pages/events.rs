@@ -16,6 +16,9 @@ impl MainThread {
             }
             return out;
         }
+        if self.extension_event(&event, &mut out) {
+            return out;
+        }
         if let Some(id) = self.core.observe(&event) {
             self.forget(id);
             self.publish();
@@ -26,6 +29,9 @@ impl MainThread {
             UrlChanged { id, url } => {
                 if let Some(page) = self.page_of(id) {
                     if let Some(p) = self.pages.get_mut(&page) {
+                        if url == "about:blank" && p.state.list_stop().is_some() {
+                            return out;
+                        }
                         if (p.url == url || url == "about:blank") && self.core.anonymous(page) {
                             return out;
                         }
@@ -38,9 +44,11 @@ impl MainThread {
                         && p.state.url != url
                     {
                         p.presented = None;
+                        p.playback = Default::default();
                         let state = Arc::make_mut(&mut p.state);
                         state.url = url;
                         state.failed = false;
+                        state.can_continue = false;
                         state.failure = None;
                         state.refused = None;
                         if std::mem::take(&mut state.fills_screen) {
@@ -88,6 +96,7 @@ impl MainThread {
                     let state = Arc::make_mut(&mut p.state);
                     if state.navigation.is_some_and(|was| was != navigation) {
                         state.fills_screen = false;
+                        p.playback = Default::default();
                     }
                     state.navigation = Some(navigation);
                 }
@@ -97,10 +106,14 @@ impl MainThread {
                     && let Some(p) = self.pages.get_mut(&page)
                 {
                     let state = Arc::make_mut(&mut p.state);
+                    if loading && state.navigation.is_none() && state.list_stop().is_some() {
+                        return out;
+                    }
                     state.loading = loading;
                     if loading {
                         // The address is tried again.
                         state.failed = false;
+                        state.can_continue = false;
                         state.failure = None;
                         state.refused = None;
                     }
@@ -137,11 +150,53 @@ impl MainThread {
                     out.push(PageEvent::Passwords { id });
                 }
             }
+            MediaCaptureChanged {
+                id,
+                navigation,
+                state,
+            } => {
+                if let Some(p) = self.page_of(id).and_then(|c| self.pages.get_mut(&c))
+                    && p.state.navigation == Some(navigation)
+                    && p.playback.capture != state
+                {
+                    p.playback.capture = state;
+                    self.refresh = true;
+                }
+            }
+            MediaChanged { id, media } => {
+                if let Some(p) = self.page_of(id).and_then(|c| self.pages.get_mut(&c)) {
+                    let mut title = String::new();
+                    let mut playing = false;
+                    if let Some(m) = media.filter(|m| {
+                        !m.ended && (m.playing || !p.playback.title.is_empty() || p.state.audible)
+                    }) {
+                        playing = m.playing;
+                        let name = if m.title.trim().is_empty() {
+                            &p.state.title
+                        } else {
+                            &m.title
+                        };
+                        title = zephium_core::item::sanitize_page_title(name);
+                        if title.is_empty() {
+                            title = "Media".into();
+                        }
+                    }
+                    if title != p.playback.title || playing != p.playback.playing {
+                        p.playback.title = title;
+                        p.playback.playing = playing;
+                        self.refresh = true;
+                    }
+                }
+            }
             AudioChanged { id, audible, .. } => {
                 if let Some(p) = self.page_of(id).and_then(|id| self.pages.get_mut(&id)) {
                     if let Some(app) = &p.app {
                         app.sound(audible);
                     }
+                    if audible && !p.state.audible {
+                        let _ = self.engine.watch_media(p.item);
+                    }
+                    self.refresh |= p.state.audible != audible;
                     Arc::make_mut(&mut p.state).audible = audible;
                 }
             }
@@ -266,6 +321,14 @@ impl MainThread {
             }
             | NavigationFailed { id, .. }
             | NavigationFailureReported { id, .. } => {
+                let can_continue = matches!(
+                    &event,
+                    NavigationBlocked {
+                        can_continue: true,
+                        ..
+                    }
+                );
+                let refused = matches!(&event, NativeNavigationRefused { .. });
                 let (why, at) = match event {
                     NavigationFailureReported { reason, url, .. } => (Some(reason), url),
                     FocusBlocked { url, .. } => (None, Some(url)),
@@ -282,8 +345,12 @@ impl MainThread {
                     if std::mem::take(&mut state.fills_screen) {
                         let _ = self.engine.exit_fullscreen(id);
                     }
-                    state.failure = why.or(state.failure);
-                    state.refused = at.or(state.refused.take());
+                    // A second refusal must never inherit an earlier exception.
+                    if why.is_some() || at.is_some() || refused {
+                        state.can_continue = can_continue;
+                        state.failure = why;
+                        state.refused = at;
+                    }
                     state.loading = false;
                 }
             }
@@ -340,7 +407,10 @@ impl MainThread {
     pub fn event_item(event: &EngineEvent) -> Option<ItemId> {
         use EngineEvent::*;
         match event {
-            UrlChanged { id, .. }
+            ExtensionPageClosed { id, .. }
+            | ExtensionPageChanged { id, .. }
+            | ExtensionActionsSnapshotSettled { tab: id, .. }
+            | UrlChanged { id, .. }
             | TitleChanged { id, .. }
             | PresentationPending { id, .. }
             | PresentationReady { id, .. }

@@ -134,6 +134,8 @@ pub struct Board {
     pub reveals: HashMap<CardId, Fade>,
     pub loading: HashSet<CardId>,
     pub crashed: HashSet<CardId>,
+    /// A stop screen replaces the native view until Back or a retry.
+    pub stopped: Vec<CardId>,
     pub notes: HashMap<CardId, AnyView>,
     /// The card that opens or closes, and the most its page is high on that
     /// way, as a part of its width.
@@ -199,6 +201,7 @@ impl Board {
             reveals: HashMap::new(),
             loading: HashSet::new(),
             crashed: HashSet::new(),
+            stopped: Vec::new(),
             notes: HashMap::new(),
             highest: None,
             reduce_motion: false,
@@ -423,6 +426,7 @@ impl Cards for Painter {
         }
         let needed = board
             .needed
+            .filter(|id| !board.stopped.contains(id))
             .filter(|id| !manipulating || pages.at_hand(*id));
         let spare = |p: &PagePlacement| Some(CardId::from(p.id)) != needed;
         chosen.sort_by(|a, b| {
@@ -467,7 +471,7 @@ impl Cards for Painter {
         }
         chosen.retain(|p| {
             let id = CardId::from(p.id);
-            if wanted.contains(&id) {
+            if board.stopped.contains(&id) || wanted.contains(&id) {
                 return false;
             }
             let rests = !p.moving && comes != Some(p.id);
