@@ -85,8 +85,8 @@ pub(super) struct Tick {
 pub(super) struct Planner {
     calendar: Option<calendar::Calendar>,
     board_scroll: gpui::ScrollHandle,
-    lanes: [Option<ListState>; 5],
-    columns: [Vec<usize>; 5],
+    lanes: [Option<ListState>; 4],
+    columns: [Vec<usize>; 4],
     // The calendar and the list have different Return actions.
     other_line: Option<super::Line>,
     before_command: Option<super::Line>,
@@ -986,7 +986,7 @@ impl Shell {
         if !self.tasks_beside()
             || self.place != crate::shell::Place::Canvas
             || !plan.rows().iter().any(|r| r.id == id)
-            || w.mouse_position().x >= self.well().right()
+            || w.mouse_position().x >= self.well().right() - Self::task_width()
         {
             return;
         }
@@ -1211,7 +1211,7 @@ impl Shell {
             let next = if key == "left" {
                 i.saturating_sub(1)
             } else {
-                (i + 1).min(draw::STATES.len() - 1)
+                (i + 1).min(3)
             };
             if i != next {
                 self.commit_plan(
@@ -1529,7 +1529,7 @@ impl super::PlacesState {
         (self.planner.list == List::Today && rows.len() >= 2).then(|| [rows[0].id, rows[1].id])
     }
     #[cfg(all(debug_assertions, feature = "check-app"))]
-    pub(in crate::shell) fn board_counts(&self) -> Option<[usize; 5]> {
+    pub(in crate::shell) fn board_counts(&self) -> Option<[usize; 4]> {
         (self.board_ready() && self.planner.loading.is_none())
             .then(|| self.planner.columns.each_ref().map(Vec::len))
     }

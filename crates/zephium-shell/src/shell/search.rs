@@ -16,7 +16,6 @@ mod needs;
 mod panels;
 mod place;
 pub(super) mod reads;
-pub(super) mod timeline;
 mod wires;
 
 pub use ink::Picture;
@@ -143,7 +142,6 @@ pub struct Chosen {
     /// The result it is, when what is kept is its picture.
     pub picture: Option<String>,
     pub keep: bool,
-    pub full: bool,
     pub drop_at: Option<Point>,
 }
 
@@ -169,7 +167,7 @@ impl EventEmitter<LaidOut> for SearchLayer {}
 /// Start another search from this map.
 pub struct Again(pub Search, pub zephium_search::Depth);
 
-pub struct OpenEngine(pub Option<url::Url>, pub SharedString);
+pub struct OpenEngine(pub url::Url);
 impl EventEmitter<OpenEngine> for SearchLayer {}
 
 impl EventEmitter<Chosen> for SearchLayer {}
@@ -189,20 +187,11 @@ enum State {
     Failed(Error),
 }
 
-// Answers have the subject slot from the first measurement. Rich engine
-// facts and descriptions already arrive through Story::about.
-fn answer_for(search: &Search) -> Option<zephium_search::Quick> {
-    (search.mode == Mode::Everything)
-        .then(|| zephium_search::instant(&search.query, None))?
-        .map(|a| a.quick(&search.query))
-}
-
 /// The search in front.
 struct Now {
     /// Folds back onto its run instead of joining the field search history.
     run_search: bool,
     search: Search,
-    answer: Option<zephium_search::Quick>,
     state: State,
     /// Where its subject stands on the canvas.
     origin: Point,
@@ -279,7 +268,6 @@ pub struct SearchLayer {
     #[cfg(feature = "check-app")]
     pub(super) finished_map: Option<Instant>,
     pub(super) offers_deeper: bool,
-    pub(super) spine: timeline::Spine,
     frame: Entity<(Camera, Rect)>,
     canvas: Entity<Canvas>,
     _keys: Subscription,
@@ -318,7 +306,7 @@ pub struct SearchLayer {
     slow: Option<Task<()>>,
     icons: super::icons::Icons,
     /// What was kept from this search as cards, and where those are.
-    pulled: HashMap<u64, (CardId, Rect)>,
+    pulled: HashMap<u64, Rect>,
 }
 
 /// What stands for a result on the map, and for its card beside the map.
@@ -333,7 +321,6 @@ impl SearchLayer {
     pub fn new(canvas: Entity<Canvas>, cx: &mut Context<Self>) -> Self {
         let keys = Self::listen(cx);
         Self {
-            spine: Default::default(),
             frame: canvas.read(cx).projection.frame.clone(),
             canvas,
             #[cfg(feature = "check-app")]
@@ -430,7 +417,6 @@ impl SearchLayer {
         }
         self.now = Some(Now {
             run_search: false,
-            answer: answer_for(&search),
             search,
             state: State::Looking,
             origin,
@@ -463,15 +449,16 @@ impl SearchLayer {
     }
 
     /// Folds the current search to a card on the trail, if it found anything.
-    pub(super) fn fold_now(&mut self, cx: &mut Context<Self>) {
+    fn fold_now(&mut self, cx: &mut Context<Self>) {
         self.rest();
-        self.slow = None;
         self.budget = None;
         self.wanted.clear();
         self.pulled.clear();
         self.laid = Default::default();
-        let face = self.cover().or_else(|| {
-            self.now.as_ref().and_then(|now| {
+        let face = self
+            .now
+            .as_ref()
+            .and_then(|now| {
                 let about = &now.story.about;
                 let mark = about
                     .icon
@@ -483,7 +470,7 @@ impl SearchLayer {
                         .bundled(about.url.as_ref()?.host_str()?.trim_start_matches("www."))
                 })
             })
-        });
+            .or_else(|| self.subject_picture());
         self.reads.leave(self.card(), cx);
         self.reads.clear(face.as_ref(), cx);
         let Some(now) = self.now.take() else { return };
@@ -515,6 +502,12 @@ impl SearchLayer {
         let over = self.trail.len().saturating_sub(PAST_KEPT);
         for old in self.trail.drain(..over) {
             if let Some(face) = old.face {
+                self.reads.drop_face(face, cx);
+            }
+        }
+        let hidden = self.trail.len().saturating_sub(PAST_SHOWN);
+        for old in &mut self.trail[..hidden] {
+            if let Some(face) = old.face.take() {
                 self.reads.drop_face(face, cx);
             }
         }
@@ -553,13 +546,12 @@ impl SearchLayer {
         }
     }
 
-    pub(super) fn open(&mut self, past: Folded, origin: Point, cx: &mut Context<Self>) {
+    fn open(&mut self, past: Folded, origin: Point, cx: &mut Context<Self>) {
         if let Some(face) = past.face {
             self.reads.drop_face(face, cx);
         }
         self.now = Some(Now {
             run_search: false,
-            answer: answer_for(&past.search),
             search: past.search,
             state: State::Done,
             origin,
@@ -585,20 +577,16 @@ impl SearchLayer {
         let Some(at) = self.trail.len().checked_sub(i + 1) else {
             return;
         };
-        let origin = self.trail[at]
-            .card
-            .and_then(|id| self.spine.origin(id))
-            .or_else(|| self.next_origin())
-            .unwrap_or_default();
+        let Some(origin) = self.now.as_ref().map(|n| n.origin) else {
+            return;
+        };
         let past = self.trail.remove(at);
         let card = past.card;
         self.fold_now(cx);
         self.listed = false;
         self.open(past, origin, cx);
         cx.emit(Reopened(card));
-        if self.spine.rows.is_empty()
-            && let Some(bounds) = self.first_view()
-        {
+        if let Some(bounds) = self.first_view() {
             cx.emit(Reveal(bounds));
         }
     }
@@ -641,9 +629,6 @@ impl SearchLayer {
             .is_some_and(|old| Arc::ptr_eq(old, &subject))
         {
             return;
-        }
-        if let Some(origin) = card.and_then(|id| self.spine.origin(id)) {
-            now.origin = origin;
         }
         now.card = card;
         now.places = places;
@@ -730,14 +715,6 @@ impl SearchLayer {
         }
     }
 
-    pub(super) fn resume_reads(&mut self, cx: &mut Context<Self>) {
-        if let Some(now) = &mut self.now {
-            now.pinned = false;
-            now.remeasure = false;
-            cx.notify();
-        }
-    }
-
     pub(super) fn revisit(&mut self, cx: &mut Context<Self>) {
         if let Some(now) = &mut self.now
             && now.subject.as_ref().is_some_and(|s| s.engine().is_some())
@@ -767,7 +744,7 @@ impl SearchLayer {
             let mut story = Story::with_pending(subject, &now.details, self.reads.pages.keys());
             if subject.engine().is_none() {
                 story.follow(&now.story);
-            } else if !self.laid.arms.is_empty() {
+            } else if now.media_pending {
                 // Append the second tab after the branches already on screen.
                 story.branches.sort_by_key(|branch| {
                     self.laid
@@ -830,7 +807,6 @@ impl SearchLayer {
 
     /// Nothing is pointed at, marked or looked at.
     fn rest(&mut self) {
-        self.spine.cursor = None;
         self.over = None;
         self.cursor = None;
         self.path = None;
@@ -842,18 +818,12 @@ impl SearchLayer {
     }
 
     pub fn is_shown(&self) -> bool {
-        self.now.is_some() || !self.spine.rows.is_empty()
+        self.now.is_some()
     }
 
     pub(super) fn engine_page(&self) -> Option<url::Url> {
         let subject = self.subject()?;
         subject.request().engine_page(subject.engine()?)
-    }
-
-    fn open_engine(&mut self, cx: &mut Context<Self>) {
-        if let Some(search) = self.asked() {
-            cx.emit(OpenEngine(self.engine_page(), search.query.clone()));
-        }
     }
 
     fn can_deepen(&self) -> bool {
@@ -908,7 +878,7 @@ impl SearchLayer {
     }
 
     /// The cards kept from this search, and where they are now.
-    pub fn set_pulled(&mut self, pulled: HashMap<u64, (CardId, Rect)>, cx: &mut Context<Self>) {
+    pub fn set_pulled(&mut self, pulled: HashMap<u64, Rect>, cx: &mut Context<Self>) {
         if pulled != self.pulled {
             self.pulled = pulled;
             cx.notify();

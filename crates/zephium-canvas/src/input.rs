@@ -13,7 +13,6 @@ pub(super) struct Gesture {
     button: MouseButton,
     /// The pointer has gone far enough for a drag.
     moved: bool,
-    activate: Option<Id>,
     pub kind: Kind,
 }
 
@@ -138,28 +137,13 @@ impl Canvas {
         if self.opened.is_some() {
             return;
         }
-        let start = logical(e.position);
-        let point = self.camera.world(start, self.viewport);
-        let hit = self.scene.cards.hit(point);
-        // A native press may also bubble through the canvas. Never steal
-        // focus or detach its page between mouse-down and mouse-up.
-        if e.button == MouseButton::Left
-            && !self.moves_by_hand()
-            && hit.is_some_and(|id| {
-                self.placements.iter().any(|p| {
-                    p.id == id
-                        && self.cards.in_use(id)
-                        && p.clip.overlaps(Rect::between(start, start))
-                })
-            })
-        {
-            return;
-        }
         self.cancel();
         self.cards.pressed();
         self.focus.focus(window, cx);
         self.travel = None;
         self.touched = true;
+        let start = logical(e.position);
+        let point = self.camera.world(start, self.viewport);
         let kind = if e.button == MouseButton::Middle || self.moves_by_hand() {
             Kind::Pan(self.camera)
         } else if let Some(id) = self.scene.cards.hit(point) {
@@ -191,11 +175,6 @@ impl Canvas {
             start,
             at: start,
             moved: false,
-            activate: hit.filter(|_| {
-                matches!(kind, Kind::Move(_))
-                    && e.modifiers == gpui::Modifiers::default()
-                    && self.selection.ids.len() == 1
-            }),
             kind,
             button: e.button,
         });
@@ -292,11 +271,6 @@ impl Canvas {
 
     fn finish(&mut self, cx: &mut Context<Self>) {
         if let Some(g) = &self.gesture {
-            if !g.moved
-                && let Some(id) = g.activate
-            {
-                cx.emit(Intent::Activate(id));
-            }
             let changed = |&(id, r): &(Id, Rect)| {
                 self.scene
                     .cards
@@ -358,15 +332,7 @@ impl Canvas {
         let key = e.keystroke.key.as_str();
         let mods = e.keystroke.modifiers;
         let focus = self.selection.focus;
-        if key == "space"
-            && !e.is_held
-            && mods == gpui::Modifiers::default()
-            && let Some(id) = self.entered().or_else(|| self.over.map(|o| o.0)).or(focus)
-            && self.gesture.is_none()
-            && self.cards.can_look(id)
-        {
-            cx.emit(Intent::Look(id));
-        } else if key == "escape" {
+        if key == "escape" {
             self.cancel();
             cx.emit(Intent::Back);
         } else if self.opened.is_some() || self.gesture.is_some() {
