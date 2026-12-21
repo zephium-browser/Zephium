@@ -477,6 +477,40 @@ mod tests {
     }
 
     #[test]
+    fn video_search_is_added_only_when_the_saved_shortcuts_still_fit() {
+        let mut entries = ShortcutRegistry::default().0;
+        entries[0].enabled = false;
+        let defaults = entries.len();
+        entries.extend((0..16).map(|i| SearchShortcut {
+            id: format!("custom:site{i}"),
+            keywords: vec![format!("site{i}")],
+            ..custom()
+        }));
+        let mut padding = MAX_SHORTCUT_SETTINGS_BYTES - serde_json::to_vec(&entries).unwrap().len();
+        for entry in &mut entries[defaults..] {
+            let bytes = padding.min(1800);
+            entry.home_url.push_str(&"x".repeat(bytes));
+            padding -= bytes;
+        }
+
+        entries.retain(|entry| entry.id != "google-videos");
+        assert!(entries.len() < MAX_SHORTCUTS);
+        let saved = serde_json::to_string(&entries).unwrap();
+        let upgraded = ShortcutRegistry::from_setting(&saved).unwrap();
+        assert!(upgraded.get("google-videos").is_some());
+        assert_eq!(
+            upgraded.to_setting().unwrap().len(),
+            MAX_SHORTCUT_SETTINGS_BYTES
+        );
+
+        entries.last_mut().unwrap().home_url.push('x');
+        let saved = serde_json::to_string(&entries).unwrap();
+        let preserved = ShortcutRegistry::from_setting(&saved).unwrap();
+        assert_eq!(preserved.entries(), entries);
+        assert_eq!(preserved.to_setting().as_deref(), Some(saved.as_str()));
+    }
+
+    #[test]
     fn a_list_saved_with_a_retired_default_loads_without_it() {
         let mut entries = ShortcutRegistry::default().0;
         entries[1].enabled = false;
