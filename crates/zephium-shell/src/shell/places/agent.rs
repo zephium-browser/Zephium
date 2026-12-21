@@ -7,7 +7,7 @@ use zephium_ui::{
     parts::{
         field::controls,
         inline::{self, InputEvent, TextareaState},
-        Body, Button, ButtonKind, ButtonSize, Menu, Opens, RunMark, Typed as _,
+        Body, Button, ButtonKind, ButtonSize, Menu, RunMark, Typed as _,
     },
     tokens::{line, text},
 };
@@ -154,16 +154,17 @@ impl Shell {
             },
             cx,
         );
-        let model = Opens::new(
-            "workspace-model",
-            |open, key| {
-                Button::icon("model", Sign::Agent, "Choose model")
-                    .on(open)
-                    .on_press(move |w, cx| key(w, cx))
-            },
-            Body::Menu(self.field_models(cx)),
-        )
-        .anchor(Anchor::BottomLeft);
+        let model = self
+            .opens(
+                "workspace-model",
+                |open, key| {
+                    Button::icon("model", Sign::Agent, "Choose model")
+                        .on(open)
+                        .on_press(move |w, cx| key(w, cx))
+                },
+                Body::Menu(self.field_models(cx)),
+            )
+            .anchor(Anchor::BottomLeft);
         let dictate = Button::icon("workspace-dictate", Sign::Speak, "Dictate")
             .on(self.island.voice.is_some())
             .on_press(act(cx, |s, w, cx| {
@@ -173,19 +174,20 @@ impl Shell {
         let mut right = Vec::new();
         if !items.is_empty() {
             let has = summary.is_some();
-            let add = Opens::new(
-                "workspace-add",
-                move |open, key| {
-                    Button::icon("attach", Sign::Add, "Attach from workspace")
-                        .on(open || has)
-                        .on_press(move |w, cx| key(w, cx))
-                },
-                Body::Menu(
-                    Menu::new("agent-attachments", size::menu_choices())
-                        .titled("Attach from this workspace", items),
-                ),
-            )
-            .anchor(Anchor::BottomRight);
+            let add = self
+                .opens(
+                    "workspace-add",
+                    move |open, key| {
+                        Button::icon("attach", Sign::Add, "Attach from workspace")
+                            .on(open || has)
+                            .on_press(move |w, cx| key(w, cx))
+                    },
+                    Body::Menu(
+                        Menu::new("agent-attachments", size::menu_choices())
+                            .titled("Attach from this workspace", items),
+                    ),
+                )
+                .anchor(Anchor::BottomRight);
             right.push(add.into_any_element());
         }
         right.push(

@@ -10,7 +10,7 @@ use gpui::{
 use zephium_core::preferences::{Preference as P, PreferenceValue as V};
 use zephium_host::contract::SettingChange;
 use zephium_ui::{
-    parts::{Body, Button, Menu, MenuItem, Opens, Typed as _},
+    parts::{Body, Button, Menu, MenuItem, Typed as _},
     sign::Sign,
     tokens::{line, size, space, text, ActiveLook as _},
 };
@@ -209,7 +209,7 @@ impl Shell {
             let item = if tool == Tool::Closed {
                 if pinned {
                     tools = tools.child(
-                        Opens::new(
+                        self.opens(
                             "closed-open",
                             move |open, press| button.on(open).on_press(move |w, cx| press(w, cx)),
                             Body::Menu(self.recently_closed(cx)),
@@ -262,7 +262,7 @@ impl Shell {
                         ),
                 ]);
             tools = tools.child(
-                Opens::new(
+                self.opens(
                     "more-open",
                     |open, press| {
                         Button::icon("more-tools-button", Sign::More, "More tools")

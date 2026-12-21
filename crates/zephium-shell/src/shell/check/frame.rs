@@ -1,8 +1,11 @@
 //! Exercise the real menus and panels at both ends of the window layout.
 use super::*;
-use gpui::{px, size, ElementId, Entity, Pixels, Size};
+use gpui::{point, px, size, ElementId, Pixels, Size};
 use places::{Panel, SettingsGroup};
-use zephium_ui::parts::{Flyout, Opens};
+use zephium_ui::{
+    parts::flyouts,
+    tokens::{size, space},
+};
 
 const WIDTHS: [(&str, f32, f32); 2] = [("wide", 1280., 820.), ("narrow", 760., 560.)];
 
@@ -19,29 +22,58 @@ impl<H: Capture> Check<'_, H> {
         Ok(())
     }
 
+    pub(super) async fn menu_button(
+        &mut self,
+        id: impl Into<ElementId>,
+    ) -> Result<Option<gpui::Point<Pixels>>> {
+        self.update(|s, w, cx| {
+            s.menu_target = Some((id.into(), Target::default()));
+            w.refresh();
+            cx.notify();
+        })?;
+        self.within_seconds("menu button painted", 2, |s| {
+            s.menu_target
+                .as_ref()
+                .is_some_and(|(_, at)| at.get().is_some())
+        })
+        .await?;
+        self.update(|s, w, _| {
+            let at = s.menu_target.take()?.1.get()?;
+            gpui::Bounds::new(gpui::Point::default(), w.viewport_size())
+                .contains(&at)
+                .then_some(at)
+        })
+    }
+
     async fn menu_photo(
         &mut self,
         id: impl Into<ElementId>,
         name: &str,
         width: &str,
     ) -> Result<()> {
-        let target = self.update(|s, w, cx| {
-            let target = Opens::open_for_check(id, cx);
-            gpui::App::notify(cx, s.side.layer.entity_id());
-            w.refresh();
-            cx.notify();
-            target
-        })?;
-        self.pause(300).await;
-        let found = target.borrow().clone();
-        drop(target);
-        let Some(flyout) = found else {
+        let Some(at) = self.menu_button(id).await? else {
             record(&format!("{name} trigger {width}"), false);
             return Ok(());
         };
-        self.popup_photo(&flyout, name, width, false).await?;
+        self.open_photo(at, name, width).await
+    }
+
+    pub(super) fn focused_flyout(&mut self) -> Result<bool> {
+        self.update(|_, w, _| w.context_stack().iter().any(|c| c.contains("Flyout")))
+    }
+
+    async fn open_photo(&mut self, at: gpui::Point<Pixels>, name: &str, width: &str) -> Result<()> {
+        let before = self.update(|_, _, _| flyouts().len())?;
+        self.click(at).await?;
+        self.picture(&format!("frame-{name}-{width}"), None).await?;
+        let panels = self.update(|_, _, _| flyouts().len())?;
+        let focused = self.focused_flyout()?;
+        record(&format!("{name} menu {width}"), focused && panels > before);
+        if !focused {
+            return Ok(());
+        }
         if name == "tools" {
-            // Recently closed and Customize toolbar. Exercise keyboard placement, too.
+            // Recently closed and Customize toolbar each add a second painted panel.
             for (name, keys) in [
                 ("closed", &["home", "down", "down", "right"][..]),
                 ("pins", &["end", "right"][..]),
@@ -49,33 +81,18 @@ impl<H: Capture> Check<'_, H> {
                 for key in keys {
                     self.key(key)?;
                 }
-                self.popup_photo(&flyout, name, width, true).await?;
+                self.picture(&format!("frame-{name}-{width}"), None).await?;
+                record(
+                    &format!("{name} menu {width}"),
+                    self.focused_flyout()? && self.update(|_, _, _| flyouts().len() > panels)?,
+                );
                 self.key("left")?;
                 self.pause(180).await;
             }
         }
-        self.update(|_, w, cx| {
-            flyout.update(cx, |menu, cx| {
-                menu.close(w, cx);
-                cx.notify();
-            })
-        })?;
+        self.key("escape")?;
         self.pause(180).await;
-        Ok(())
-    }
-
-    async fn popup_photo(
-        &mut self,
-        flyout: &Entity<Flyout>,
-        name: &str,
-        width: &str,
-        nested: bool,
-    ) -> Result<()> {
-        self.picture(&format!("frame-{name}-{width}"), None).await?;
-        record(
-            &format!("{name} menu {width}"),
-            self.update(|_, _, cx| flyout.read(cx).shows_menu(nested))?,
-        );
+        record(&format!("{name} closed {width}"), !self.focused_flyout()?);
         Ok(())
     }
 
@@ -175,6 +192,22 @@ impl<H: Capture> Check<'_, H> {
         self.resize_frame(old).await
     }
 
+    async fn show_sidebar(&mut self) -> Result<()> {
+        // Escape can dismiss the floating sidebar along with its menu.
+        if self.update(|s, _, cx| {
+            if s.sidebar.target() != 0. || s.side.floating {
+                return false;
+            }
+            s.side.floating = true;
+            gpui::App::notify(cx, s.side.layer.entity_id());
+            cx.notify();
+            true
+        })? {
+            self.pause(180).await;
+        }
+        Ok(())
+    }
+
     fn close_sidebar_menu(&mut self) -> Result<()> {
         self.update(|s, w, cx| {
             if let Some(menu) = &s.menu {
@@ -198,12 +231,25 @@ impl<H: Capture> Check<'_, H> {
         })?;
         for (width, x, y) in WIDTHS {
             self.resize_frame(size(px(x), px(y))).await?;
-            self.update(|s, _, cx| {
-                s.side.floating = s.sidebar.target() == 0.;
-                cx.notify();
+            self.show_sidebar().await?;
+            // The profile sits just below the window controls. The space name
+            // follows the scrolling list, above the variable-height app grid.
+            let (profile, space) = self.update(|s, _, _| {
+                let list = s.side.list.bounds();
+                let profile = point(
+                    list.center().x,
+                    size::sidebar_top() + space::s8() + size::control_l() / 2.,
+                );
+                let space = point(
+                    list.left() + space::s8() * 3.,
+                    list.bottom() + space::s4() + size::row() / 2.,
+                );
+                (profile, space)
             })?;
-            self.menu_photo("person-opens", "profile", width).await?;
-            self.menu_photo("space-opens", "space", width).await?;
+            self.open_photo(profile, "profile", width).await?;
+            self.show_sidebar().await?;
+            self.open_photo(space, "space", width).await?;
+            self.show_sidebar().await?;
             self.update(|s, w, cx| {
                 if let Some(id) = s.workspace() {
                     s.open_menu(
@@ -217,9 +263,16 @@ impl<H: Capture> Check<'_, H> {
             self.picture(&format!("frame-workspace-{width}"), None)
                 .await?;
             self.close_sidebar_menu()?;
+            self.pause(180).await;
             self.menu_photo("more-open", "tools", width).await?;
-            self.menu_photo("island-adds", "add", width).await?;
-            self.menu_photo("zoom-opens", "zoom", width).await?;
+            // Notices temporarily cover the canvas tools.
+            if self
+                .within_seconds("canvas tools clear", 9, |s| s.notices.quiet())
+                .await?
+            {
+                self.menu_photo("island-adds", "add", width).await?;
+                self.menu_photo("zoom-opens", "zoom", width).await?;
+            }
             self.field_photos("field", width).await?;
             for (panel, name) in [
                 (Panel::Tasks, "tasks"),

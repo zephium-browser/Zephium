@@ -1184,7 +1184,14 @@ fn a_page_citation_tracks_the_end_of_the_last_line() -> anyhow::Result<()> {
             Ok(b.read(|s| {
                 let t = s.front.talk.as_ref().unwrap();
                 let at = t.citation.get().unwrap();
-                assert!(s.well().contains(&at) && at.y < t.keep.get().unwrap().y);
+                let keep = t.keep.get().unwrap();
+                let top = size::rim() + size::field_bar();
+                let panel = gpui::Bounds::new(
+                    gpui::point(gpui::px(s.size.0) - s.right_width(), top),
+                    gpui::size(s.right_width(), gpui::px(s.size.1) - top - size::rim()),
+                );
+                assert!(panel.contains(&at) && panel.contains(&keep) && at.y < keep.y);
+                assert!(!s.well().contains(&at));
                 at
             }))
         };

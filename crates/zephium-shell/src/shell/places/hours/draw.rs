@@ -8,7 +8,7 @@ use zephium_core::preferences::{Preference as P, PreferenceValue as V};
 use zephium_ui::{
     parts::{
         inline, place, Body, Button, ButtonKind, ButtonSize, Lead, Menu, MenuButton, MenuItem,
-        Opens, Switch, Typed as _,
+        Switch, Typed as _,
     },
     sign::Sign,
     tokens::{line, radius, size, space, text, ActiveLook as _},
@@ -159,7 +159,7 @@ impl Shell {
             .child(place::title().flex_1().child("Time"))
             .child(place::period("time-period", week, change))
             .child(
-                Opens::new(
+                self.opens(
                     "time-options",
                     |open, press| {
                         Button::icon("time-more", Sign::More, "Time records")
@@ -393,7 +393,7 @@ impl Shell {
                     .justify_between()
                     .child("Daily goal")
                     .child(
-                        Opens::new(
+                        self.opens(
                             "goals",
                             move |open, press| {
                                 MenuButton::new("goal", progress)

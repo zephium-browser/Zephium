@@ -13,7 +13,7 @@ use zephium_ui::parts::field::{
 };
 use zephium_ui::parts::{
     coming, Body, Button, ButtonKind, ButtonSize, Chip, KeyHint, Lead, ListRow, Menu, MenuItem,
-    Opens, Segment, Segmented, Typed as _,
+    Segment, Segmented, Typed as _,
 };
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{motion, radius, size, space, text, ActiveLook as _};
@@ -455,7 +455,7 @@ impl Shell {
         });
         let mut left = vec![who.into_any_element()];
         let menu = |id, sign, label: &'static str, menu| {
-            Opens::new(
+            self.opens(
                 id,
                 move |open, key| {
                     Button::icon(id, sign, label)
@@ -552,16 +552,17 @@ impl Shell {
                 .on_press(record),
         ]);
         let attached = asks && !self.field.attached.is_empty();
-        let add = Opens::new(
-            "add-opens",
-            move |open, key| {
-                Button::icon("add", Sign::Add, if asks { "Attach or add" } else { "Add" })
-                    .on(open || attached)
-                    .on_press(move |window, cx| key(window, cx))
-            },
-            Body::Menu(add),
-        )
-        .anchor(Anchor::TopRight);
+        let add = self
+            .opens(
+                "add-opens",
+                move |open, key| {
+                    Button::icon("add", Sign::Add, if asks { "Attach or add" } else { "Add" })
+                        .on(open || attached)
+                        .on_press(move |window, cx| key(window, cx))
+                },
+                Body::Menu(add),
+            )
+            .anchor(Anchor::TopRight);
         let send = Button::icon("send", Sign::Send, if asks { "Ask" } else { "Search" })
             .kind(ButtonKind::Main)
             .disabled(!typed)

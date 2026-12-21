@@ -19,7 +19,6 @@ measure = ["dep:mach2", "dep:rusqlite", "gpui/profiler", "gpui/test-support", "g
 check-app = [
     "dep:serde", "dep:serde_json",
     "zephium-page-surface/check-app",
-    "zephium-ui/check-menus",
     "zephium-host/watch-check",
     "zephium-search/check-pages",
     "gpui/test-support", "gpui_platform/test-support",

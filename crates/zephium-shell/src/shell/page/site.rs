@@ -8,7 +8,7 @@ use gpui::{
 use zephium_core::permissions::{PageOrigin, RememberedPagePermission};
 use zephium_host::contract::Ask;
 use zephium_host::sites::SiteAsk;
-use zephium_ui::parts::{Body, Button, ButtonKind, ButtonSize, Chip, Opens, Switch, Typed as _};
+use zephium_ui::parts::{Body, Button, ButtonKind, ButtonSize, Chip, Switch, Typed as _};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
@@ -56,7 +56,7 @@ impl Shell {
         let (panel, high) = self.site_panel(url, cx);
         let at = origin(url);
         let shell = cx.weak_entity();
-        Opens::new(
+        self.opens(
             ("site-opens", crate::shell::canvas_id(id) as u64),
             move |open, key| {
                 // Its owner is asked once each time this place opens.
