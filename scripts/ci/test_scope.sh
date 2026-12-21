@@ -33,3 +33,7 @@ expect true true true scripts/release/check_tag_ref.sh scripts/release/test_tag_
 # Markdown under a crate is a build input too.
 expect true false false crates/zephium-ui/assets/icons/LICENSE-hugeicons.md
 expect true false true scripts/perf-report.py
+
+for file in check_quit check_windows quit_windows test_check_app test_check_windows; do
+  expect true true true "scripts/${file}.py"
+done

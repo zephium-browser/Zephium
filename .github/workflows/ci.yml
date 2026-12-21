@@ -40,7 +40,7 @@ jobs:
       - name: Test native gate failures
         run: python3 -m unittest discover -s scripts/ci -p 'test_*.py'
       - name: Test the app check harness
-        run: python3 -m unittest discover -s scripts -p 'test_check_app.py'
+        run: python3 -m unittest discover -s scripts -p 'test_check_*.py'
       - name: Test release policy
         run: python3 -m unittest discover -s scripts/release -p 'test_*.py' -v
       - name: actionlint
