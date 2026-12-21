@@ -32,7 +32,7 @@ impl Shell {
         if self.side_icons_only() {
             return size::control_l() + space::s12() * 2.;
         }
-        if let Some(width) = self.side.resize {
+        if let Some(width) = self.side.resize.or(self.side.pending_width) {
             return width;
         }
         match self.store.state.settings.value.values.get(&P::Width) {
@@ -71,19 +71,38 @@ impl Shell {
             .bg(look.tone.overlay)
             .shadow(look.shadow(Depth::Overlay))
             .on_mouse_move(cx.listener(|_, _, _, cx| cx.stop_propagation()))
-            .on_hover(cx.listener(|s, over, _, cx| {
-                if !over && s.side.floating && s.side.renaming.is_none() && s.side.drag.is_none() {
+            .on_hover(cx.listener(|s, over, w, cx| {
+                // A menu can cover the sidebar button that just opened it.
+                if !over
+                    && s.side.floating
+                    && s.side.renaming.is_none()
+                    && s.side.drag.is_none()
+                    && !(s.side.focus.contains_focused(w, cx)
+                        && w.context_stack().iter().any(|c| c.contains("Flyout")))
+                {
                     s.side.floating = false;
                     cx.notify();
                 }
             }))
     }
 
-    pub(super) fn set_width(&self, width: Pixels) {
-        self.enqueue(m::Ask::Set(SettingChange::Set(
+    pub(super) fn set_width(&mut self, width: Pixels) {
+        let width = width.round();
+        self.side.pending_width = Some(width);
+        let asked = self.store.link.ask(m::Ask::Set(SettingChange::Set(
             P::Width,
-            V::Number(f32::from(width).round() as u16),
+            V::Number(f32::from(width) as u16),
         )));
+        self.track(
+            asked,
+            false,
+            Some(Box::new(move |s, _, _, cx| {
+                if s.side.pending_width == Some(width) {
+                    s.side.pending_width = None;
+                    cx.notify();
+                }
+            })),
+        );
     }
 
     pub(super) fn grip(&self, cx: &Context<Self>) -> impl IntoElement {

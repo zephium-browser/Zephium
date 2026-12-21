@@ -22,11 +22,11 @@ const STEP: f32 = 0.05;
 pub(in crate::shell) struct Beside {
     pub card: CardId,
     /// How much of the width the first page has.
-    pub(super) part: f32,
+    pub(in crate::shell) part: f32,
     pub(super) layout: Option<zephium_core::split::Pane>,
     /// The person is in the second one.
     pub there: bool,
-    held: Option<usize>,
+    pub(in crate::shell) held: Option<usize>,
 }
 
 pub(super) fn gap() -> Pixels {
@@ -137,19 +137,12 @@ impl Shell {
     pub(in crate::shell) fn over_side(
         &mut self,
         wide: Pixels,
-        free: Pixels,
+        ends: (Pixels, Pixels),
         now: std::time::Instant,
     ) -> (Option<(Pixels, Pixels)>, bool) {
         if self.tiled() {
             let room = self.front_room(wide.into(), self.well().size.height.into());
-            let width = field::closed(wide, free)
-                .min(room.size.width)
-                .max(field::closed(wide, free) / 2.)
-                .min(free);
-            let ends = self.tools_room();
-            let left =
-                (room.center().x - width / 2.).clamp(ends.0, (wide - ends.1 - width).max(ends.0));
-            return (Some((left, left + width)), false);
+            return (Some(field::closed(wide, ends, room.center().x)), false);
         }
         let aim = self.field_side() * SIDE;
         let reduce = self.reduce();
@@ -158,31 +151,20 @@ impl Shell {
             spring.aim(aim, motion::open(), reduce);
         }
         let moving = spring.step(now);
-        let way = spring.value() / SIDE;
-        let ends = self.tools_room();
+        let way = (spring.value() / SIDE).clamp(-1., 1.);
         if way == 0. {
             return (None, moving);
         }
-        let whole = field::closed(wide, free);
-        let middle = ((wide - whole) / 2., (wide + whole) / 2.);
+        let middle = field::closed(wide, ends, wide / 2.);
         let first = self.first_settled(wide);
-        let (from, to) = if way < 0. {
-            (ends.0, first)
+        let center = if way < 0. {
+            first / 2.
         } else {
-            (first + gap(), wide - ends.1)
+            (first + gap() + wide) / 2.
         };
-        // Never so short that the site can't be read.
-        let width = whole.min((to - from).max(size::field_closed() / 2.));
-        let side = if way < 0. {
-            let left = (first - width) / 2.;
-            left.max(from)
-        } else {
-            let left = first + gap() + (wide - first - gap() - width) / 2.;
-            left.min(to - width)
-        };
-        let side = side.round();
+        let side = field::closed(wide, ends, center);
         let mix = |a: Pixels, b: Pixels| a + (b - a) * way.abs();
-        let over = (mix(middle.0, side), mix(middle.1, side + width));
+        let over = (mix(middle.0, side.0), mix(middle.1, side.1));
         (Some(over), moving)
     }
 
@@ -198,25 +180,14 @@ impl Shell {
     // Keep the composer and the thread attached to the original page.
     pub(super) fn comparison_page(&self, wide: Pixels) -> Option<CardId> {
         let id = self.front.talk.as_ref()?.compare?;
-        (self.card(id).is_some()
-            && self.place.card() != Some(id)
-            && wide >= Self::task_width() + size::find())
-        .then_some(id)
+        (self.card(id).is_some() && self.place.card() != Some(id) && wide >= size::find())
+            .then_some(id)
     }
 
     /// How wide the canvas is, which the first page fills.
     pub(in crate::shell) fn first_width(&self, wide: Pixels) -> Pixels {
-        if (self.panel_beside() || self.front.talk.is_some())
-            && matches!(self.place, Place::Open(_))
-            && self.front.sides.card.is_none()
-            && wide >= Self::task_width() + size::find()
-        {
-            let room = wide - Self::task_width();
-            return if self.comparison_page(wide).is_some() {
-                ((room - gap()) / 2.).round()
-            } else {
-                room
-            };
+        if self.comparison_page(wide).is_some() && self.front.sides.card.is_none() {
+            return ((wide - gap()) / 2.).round();
         }
         let way = self.front.sides.way();
         (wide + (self.first_settled(wide) - wide) * way).round()
@@ -244,10 +215,7 @@ impl Shell {
             let at = first + gap();
             sides.push((
                 second,
-                Bounds::new(
-                    point(at, top),
-                    gpui::size(wide - Self::task_width() - at, high),
-                ),
+                Bounds::new(point(at, top), gpui::size(wide - at, high)),
             ));
         } else if let Some(second) = self.front.sides.card.filter(|_| first < wide) {
             let room = (wide - gap() - self.first_settled(wide)).max(px(1.));

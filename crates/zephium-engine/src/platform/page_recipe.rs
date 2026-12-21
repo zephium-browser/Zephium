@@ -358,7 +358,6 @@ impl PageRecipe {
         }
         let text = std::str::from_utf8(bytes).ok()?;
         match self.kind {
-            Kind::Category if text == "N" => Some(String::new()),
             Kind::Category => crate::page_reader::PageKind::parse(text).map(|_| text.to_owned()),
             Kind::Captions if text == "N" => Some(String::new()),
             Kind::Captions => text
@@ -670,6 +669,25 @@ mod tests {
         assert!(PageRecipe::outline()
             .decode(&vec![b'{'; MAX_OUTLINE_WIRE_BYTES + 1])
             .is_none());
+    }
+
+    #[test]
+    fn page_metadata_cannot_stand_in_for_a_player_or_an_unused_key() {
+        use crate::page_reader::PageKind;
+
+        let recipe = PageRecipe::category();
+        let hints = |bytes: &[u8]| recipe.decode(bytes).as_deref().and_then(PageKind::parse);
+        let metadata = hints(b"video").expect("video metadata");
+        assert_eq!(metadata.kind, Some(PageKind::Video));
+        assert!(!metadata.video && !metadata.unused_escape);
+        let article = hints(b"Varticle").expect("embedded video");
+        assert_eq!(article.kind, Some(PageKind::Article));
+        assert!(article.video && !article.unused_escape);
+        let plain = hints(b"EN").expect("uncategorized page");
+        assert!(plain.unused_escape && !plain.video && plain.kind.is_none());
+        for invalid in ["E", "EV", "EEarticle", "VEN", "EVunknown", "EVrepository"] {
+            assert!(hints(invalid.as_bytes()).is_none());
+        }
     }
 
     #[test]
