@@ -17,13 +17,16 @@ pub(super) struct Artifact {
     signature: Signature,
 }
 
+pub(super) fn signature(encoded: &str) -> Result<Signature, String> {
+    Signature::decode(&decode(encoded)?).map_err(|_| "invalid update signature".into())
+}
+
 impl Artifact {
-    fn new(file: File, key: &str, signature: &str) -> Result<Self, String> {
+    fn new(file: File, key: &str, signature: Signature) -> Result<Self, String> {
         let mut artifact = Self {
             file,
             key: PublicKey::decode(&decode(key)?).map_err(|_| "invalid update verification key")?,
-            signature: Signature::decode(&decode(signature)?)
-                .map_err(|_| "invalid update signature")?,
+            signature,
         };
         let size = artifact.file_size()?;
         artifact
@@ -35,15 +38,17 @@ impl Artifact {
     }
 
     #[cfg(any(target_os = "windows", test))]
-    pub(super) fn from_bytes(bytes: &[u8], key: &str, signature: &str) -> Result<Self, String> {
+    pub(super) fn from_bytes(
+        bytes: &[u8],
+        key: &str,
+        signature: Signature,
+    ) -> Result<Self, String> {
         use std::io::Write;
         if bytes.is_empty() || bytes.len() as u64 > MAX_BYTES {
             return Err("update file has an invalid size".into());
         }
         let key =
             PublicKey::decode(&decode(key)?).map_err(|_| "invalid update verification key")?;
-        let signature =
-            Signature::decode(&decode(signature)?).map_err(|_| "invalid update signature")?;
         key.verify(bytes, &signature, true)
             .map_err(|_| "update signature verification failed")?;
         let mut file = tempfile::tempfile().map_err(|_| "update staging is unavailable")?;
@@ -171,7 +176,7 @@ fn decode(value: &str) -> Result<String, String> {
 pub(super) async fn download(
     url: &reqwest::Url,
     key: String,
-    signature: String,
+    signature: Signature,
 ) -> Result<Artifact, String> {
     // GitHub assets redirect to its CDN. HTTPS-only also applies to redirects;
     // the embedded key, not the CDN hostname, authenticates the payload.
@@ -216,7 +221,7 @@ pub(super) async fn download(
         .await
         .map_err(|_| "update staging flush failed")?;
     let file = file.into_std().await;
-    tokio::task::spawn_blocking(move || Artifact::new(file, &key, &signature))
+    tokio::task::spawn_blocking(move || Artifact::new(file, &key, signature))
         .await
         .map_err(|_| "update verification did not complete")?
 }
@@ -243,7 +248,7 @@ mod tests {
         let mut file = tempfile::tempfile().unwrap();
         file.write_all(b"test").unwrap();
         let encode = |value: &str| base64::engine::general_purpose::STANDARD.encode(value);
-        Artifact::new(file, &encode(KEY), &encode(SIGNATURE)).unwrap()
+        Artifact::new(file, &encode(KEY), signature(&encode(SIGNATURE)).unwrap()).unwrap()
     }
 
     #[test]
@@ -316,8 +321,18 @@ mod tests {
     #[test]
     fn recovered_payload_must_still_match_the_embedded_key_and_signature() {
         let encode = |value: &str| base64::engine::general_purpose::STANDARD.encode(value);
-        assert!(Artifact::from_bytes(b"test", &encode(KEY), &encode(SIGNATURE)).is_ok());
-        assert!(Artifact::from_bytes(b"evil", &encode(KEY), &encode(SIGNATURE)).is_err());
+        assert!(Artifact::from_bytes(
+            b"test",
+            &encode(KEY),
+            signature(&encode(SIGNATURE)).unwrap()
+        )
+        .is_ok());
+        assert!(Artifact::from_bytes(
+            b"evil",
+            &encode(KEY),
+            signature(&encode(SIGNATURE)).unwrap()
+        )
+        .is_err());
     }
 
     #[test]
