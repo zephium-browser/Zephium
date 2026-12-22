@@ -54,6 +54,10 @@ impl Hours {
     pub(super) fn show_report(&mut self, on: bool) {
         self.report = on;
     }
+    /// The card shows the circle, which was asked for.
+    pub(super) fn dial_out(&self) -> bool {
+        self.dial == Some(true)
+    }
     pub(super) fn fold_dial(&mut self) {
         self.dial = None;
     }
@@ -251,6 +255,8 @@ impl Shell {
     fn begin_round(&mut self, cx: &mut Context<Self>) {
         let minutes = self.places.hours.minutes.unwrap_or(25);
         let task = self.focus_on().0;
+        // What is left says the line from here on.
+        self.places.hours.dial = None;
         self.start_focus(minutes, task, cx)
     }
     fn choose_hour(&mut self, i: Option<u32>, cx: &mut Context<Self>) {
@@ -534,6 +540,10 @@ impl Shell {
         self.time_policy().0
     }
 
+    pub(in crate::shell) fn focus_length(&self) -> u16 {
+        self.places.hours.minutes.unwrap_or(25)
+    }
+
     pub(in crate::shell) fn recorded_today(&self) -> bool {
         let h = &self.places.hours;
         h.previous == 0
@@ -553,6 +563,10 @@ impl Shell {
     pub(in crate::shell) fn unfold_focus(&mut self, sites: bool, cx: &mut Context<Self>) {
         self.places.hours.dial = Some(true);
         self.places.hours.sites = sites;
+        cx.notify();
+    }
+    pub(in crate::shell) fn fold_focus(&mut self, cx: &mut Context<Self>) {
+        self.places.hours.dial = None;
         cx.notify();
     }
     pub(in crate::shell) fn end_rounds(&mut self, cx: &mut Context<Self>) {

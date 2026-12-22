@@ -49,6 +49,7 @@ async fn load<T, F: Future<Output = Result<T, crate::model::Error>>>(
     }
 }
 
+pub(super) mod bell;
 mod bookmarks;
 pub(super) mod books;
 mod downloads;
@@ -256,6 +257,13 @@ pub struct PlacesState {
     /// middle, so the tool leaves it out there.
     pub(in crate::shell) listed: bool,
     ticks: Vec<planner::Tick>,
+    /// Tasks whose hour came and that nobody has dealt with.
+    due: Vec<zephium_core::product::Due>,
+    rung: zephium_core::product::Revision,
+    lines: bell::Lines,
+    /// The bell shows what is watched.
+    watching: bool,
+    watching_high: std::rc::Rc<std::cell::Cell<gpui::Pixels>>,
     pub(super) open: Option<Panel>,
     pub(super) today: Option<Date>,
     pub(super) tasks: TasksView,
@@ -290,6 +298,7 @@ impl PlacesState {
             if self.scope.is_some_and(|old| old.profile != scope.profile) {
                 self.books = Default::default();
                 self.hours = Default::default();
+                self.due.clear();
             }
             self.positions.clear();
             self.trail.clear();
@@ -336,6 +345,7 @@ impl PlacesState {
         let position = saved.unwrap_or_default();
         self.planner = position.planner.map(|p| *p).unwrap_or_default();
         self.arriving = panel.is_some();
+        self.lines = Default::default();
         self.whole = false;
         self.open = panel;
         self.editing = None;
@@ -507,11 +517,6 @@ impl Shell {
         }
     }
 
-    /// How many things wait for the person, for the sidebar.
-    pub(super) fn waiting(&self) -> usize {
-        self.needs().len() + self.findings().len()
-    }
-
     /// Work that ended and has not been looked at, the newest first.
     pub(super) fn finished(&self) -> Vec<TaskRow> {
         let tasks = self.places.tasks.tasks.iter();
@@ -668,7 +673,10 @@ impl Shell {
         let Some(panel) = self.places.open else {
             return false;
         };
-        let tool = matches!(panel, Panel::Tasks | Panel::Notes | Panel::Time);
+        let tool = matches!(
+            panel,
+            Panel::Needs | Panel::Tasks | Panel::Notes | Panel::Time
+        );
         let taken = size::tool() + self.side_width() * self.sidebar.target();
         !self.places.whole
             && tool
@@ -732,7 +740,7 @@ impl Shell {
             _ if self.store.link.private && panel != Panel::Downloads => {
                 self.render_not_here(panel, wide, cx)
             }
-            Panel::Needs => self.render_needs(wide, window, cx),
+            Panel::Needs => self.render_bell(width, side, window, cx),
             Panel::Tasks => self.render_tasks(width, side, window, cx),
             Panel::Notes => self.render_books(width, side, window, cx),
             Panel::Time => self.render_hours(width, side, window, cx),

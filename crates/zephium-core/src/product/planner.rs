@@ -119,6 +119,27 @@ pub enum PlannerEdit {
     Undo,
 }
 
+/// What the clock has to say about tasks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reminders {
+    /// What has just come, to be said once in one window.
+    pub say: Option<String>,
+    /// What came since yesterday and is not dealt with, the newest first.
+    pub due: Vec<Due>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Due {
+    pub task: ResourceId,
+    pub title: String,
+    /// None where it belongs to no space of its own.
+    pub space: Option<SpaceId>,
+    pub date: Date,
+    pub time: String,
+    /// Moving its hour moves the reminder, and nothing but this once.
+    pub moves: bool,
+}
+
 /// Calendar sources supply local times. Only task entries can be moved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Agenda {

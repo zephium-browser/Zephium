@@ -143,13 +143,16 @@ impl Shell {
     /// The downloads, newest first.
     pub fn set_downloads(&mut self, list: Vec<Downloading>, cx: &mut Context<Self>) {
         let before = std::mem::replace(&mut self.downloads, list);
-        let ended = before.iter().filter(|r| r.got.comes()).find_map(|r| {
-            self.downloads
-                .iter()
-                .find(|d| d.id == r.id && d.just_ended(r))
+        let ended = before.iter().filter(|r| r.got.comes()).filter_map(|r| {
+            let mut now = self.downloads.iter();
+            now.find(|d| d.id == r.id && d.just_ended(r))
                 .map(|d| d.id.clone())
         });
-        self.downloads_moved(ended, cx);
+        let ended: Vec<_> = ended.collect();
+        for id in &ended {
+            self.came_in(id.clone(), cx);
+        }
+        self.downloads_moved(ended.into_iter().next(), cx);
     }
     pub fn show_downloads(&mut self, open: bool, cx: &mut Context<Self>) {
         self.downloads_place.open = open;
@@ -178,6 +181,13 @@ impl Shell {
     }
 
     pub(super) fn download_intent(&mut self, i: DownloadIntent, cx: &mut Context<Self>) {
+        if let DownloadIntent::Show(id)
+        | DownloadIntent::Open(id)
+        | DownloadIntent::Restart(id)
+        | DownloadIntent::Dismiss(id) = &i
+        {
+            self.got_seen(id, cx);
+        }
         if let DownloadIntent::Dismiss(id) = &i {
             self.downloads.retain(|d| &d.id != id);
             cx.notify();

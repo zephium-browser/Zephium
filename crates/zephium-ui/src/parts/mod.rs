@@ -31,6 +31,7 @@ pub mod sidebar;
 mod slide;
 mod slip;
 mod statement;
+mod tell;
 mod text_field;
 mod todo;
 
@@ -58,6 +59,7 @@ pub use setting::{KeyPlate, SettingRow};
 pub use slide::{Slider, Switch};
 pub use slip::{Ground, Place, Slip};
 pub use statement::Statement;
+pub use tell::TellRow;
 pub use text_field::{SearchField, TextField};
 pub use todo::{Stand, StandButton, StandMark, Weight};
 

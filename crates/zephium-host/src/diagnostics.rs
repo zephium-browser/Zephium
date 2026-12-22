@@ -20,6 +20,8 @@ enum Event<'a> {
     Unsaved,
     Panic,
     Timing(&'a str),
+    /// What was missing on a page of results.
+    Misread(&'static str),
 }
 
 fn record(dir: &Path, event: Event<'_>) -> std::io::Result<()> {
@@ -30,6 +32,7 @@ fn record(dir: &Path, event: Event<'_>) -> std::io::Result<()> {
         .as_secs();
     let line = match event {
         Event::Timing(timing) => format!("{now} {timing}\n"),
+        Event::Misread(what) => format!("{now} {what}\n"),
         _ => format!("{now} {event:?}\n"),
     };
     if matches!(event, Event::Interrupted) && !dir.join(CRASH_REPORT).exists() {
@@ -59,10 +62,24 @@ fn valid(log: &[u8]) -> bool {
                     && (matches!(
                         event,
                         "Started" | "Interrupted" | "CleanQuit" | "Unsaved" | "Panic"
-                    ) || valid_timing(event))
+                    ) || misreading(event)
+                        || valid_timing(event))
             })
         })
     })
+}
+
+fn misreading(what: &str) -> bool {
+    zephium_search::Broken::ALL
+        .iter()
+        .any(|b| b.label() == what)
+}
+
+/// The person got the engine's own page, and this is why.
+pub(crate) fn misread(what: &'static str) {
+    if let Some(dir) = log_dir().filter(|_| misreading(what)) {
+        let _ = record(dir, Event::Misread(what));
+    }
 }
 
 fn valid_timing(line: &str) -> bool {
@@ -167,6 +184,10 @@ fn diagnostics_reject_free_text_and_rotate() {
     assert_eq!(counts(tmp.path()), Some((0, 1, 0, 0)));
     for p in [&file, &tmp.path().join(CRASH_REPORT)] {
         assert!(valid(&std::fs::read(p).unwrap()));
+    }
+    for broken in zephium_search::Broken::ALL {
+        record(tmp.path(), Event::Misread(broken.label())).unwrap();
+        assert!(valid(&std::fs::read(&file).unwrap()));
     }
     std::fs::File::create(&file)
         .unwrap()

@@ -366,6 +366,12 @@ PARTS = {
         "profile made", "profile of its own", "one window for it", "window is private",
         "its windows closed", "profile removed",
     ),
+    "map": (
+        "search map", "searches come back",
+    ),
+    "live": (
+        "live search 1",
+    ),
     "passwords": (),
 }
 WINDOWS_VOICE = (
@@ -475,7 +481,9 @@ def report(out, log, status, samples, windows, *, camera=True):
         name, _, theme = picture.stem.rpartition("-")
         with picture.open("rb") as stream:
             header = stream.read(24)
-        if (header[:8] != b"\x89PNG\r\n\x1a\n" or int.from_bytes(header[16:20], "big") != 1500
+        # A live search is kept as sharp as it was.
+        wide = int.from_bytes(header[16:20], "big")
+        if (header[:8] != b"\x89PNG\r\n\x1a\n" or (wide < 1500 if only == "live" else wide != 1500)
                 or not int.from_bytes(header[20:24], "big")):
             failures.append(f"invalid picture {picture.stem}")
             continue
@@ -584,8 +592,8 @@ def environment(out, *, camera=True, quit_kind=None):
             env["ZEPHIUM_SEARCH_ORIGIN"] = f"http://127.0.0.1:{site.server_port}"
         else:
             env["ZEPHIUM_SEARCH_ORIGIN"] = local[0]
-        # Errands on the real web go the way an ordinary window goes.
-        if "ZEPHIUM_CHECK_ERRANDS" in env:
+        # What asks the real web goes the way an ordinary window goes.
+        if "ZEPHIUM_CHECK_ERRANDS" in env or env.get("ZEPHIUM_CHECK_ONLY") == "live":
             env.pop("ZEPHIUM_SEARCH_ORIGIN")
         for server in (other, site):
             threading.Thread(target=server.serve_forever, args=(0.05 if quit_kind else 0.5,), daemon=True).start()

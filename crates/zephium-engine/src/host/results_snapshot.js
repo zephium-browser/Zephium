@@ -326,11 +326,15 @@ function results(engine, tileLimit) {
   // getters) must not abort the document snapshot.
   // An opaque link has no origin for an icon lookup. Keep only the
   // renderer's already decoded square pixels, never start an image load.
-  let raster;
+  let raster, undrawn = 0;
   function siteMark(img) {
     if (!img || within(img, unseen)) return "";
     try {
-      if (!apply(complete, img, [])) return "";
+      if (!apply(complete, img, [])) {
+        // One that lies in the page itself is there in a moment.
+        if (apply(test, near, [attribute(img, "src")])) undrawn++;
+        return "";
+      }
       const w = apply(naturalWidth, img, []);
       const h = apply(get(HTMLImageElement.prototype, "naturalHeight"), img, []);
       if (w !== h || w < 12 || w > 128) return "";
@@ -348,24 +352,31 @@ function results(engine, tileLimit) {
       return "";
     }
   }
-  // Pictures further down are told apart by a name in a list of the page.
+  // Pictures further down are told apart by a name in the lists of the page.
   let later;
   function listed(id) {
     if (later === undefined) {
-      later = null;
+      later = [];
       const scripts = apply(all, doc, ["script:not([src])"]);
       let end = 0;
       while (apply(item, scripts, [end]) && end < 2000) end++;
-      // The list stands near the end of the page.
-      for (let i = end - 1; !later && i >= 0; i--) {
+      // They stand near the end of the page, one with what is close and one
+      // with what is far down.
+      for (let i = end - 1; later.length < 2 && i >= 0; i--) {
         const script = apply(item, scripts, [i]);
         const text = apply(first, script, []);
-        const own = text && apply(test, /google\.ldi=(\{[^{}]*\})/, [apply(substring, text, [0, 400000])]);
-        try { if (own) later = apply(parseJson, null, [own[1]]); } catch {}
+        const all = text ? apply(substring, text, [0, 400000]) : "";
+        for (const list of [/google\.ldi=(\{[^{}]*\})/, /google\.ldilf=(\{[^{}]*\})/]) {
+          const own = all && apply(test, list, [all]);
+          try { if (own) later[later.length] = apply(parseJson, null, [own[1]]); } catch {}
+        }
       }
     }
-    const url = later && id && apply(owns, later, [id]) ? later[id] : "";
-    return typeof url === "string" ? url : "";
+    for (let i = 0; id && i < later.length; i++) {
+      const url = later[i] && apply(owns, later[i], [id]) ? later[i][id] : "";
+      if (url && typeof url === "string") return url;
+    }
+    return "";
   }
   const far = /^(?:https:)?\/\/(?!.*\/faviconV2\?)/, near = /^data:image\/(?:jpeg|png|webp);base64,/;
   // The picture a row shows of its page, never the mark of the site.
@@ -376,11 +387,12 @@ function results(engine, tileLimit) {
       if (!img) break;
       if (within(img, ".XNo5Ab,.eqA2re,.notranslate," + unseen) ||
           apply(test, /(?:^|[\s;])(?:width|height):\s*[1-4]?\dpx/, [attribute(img, "style")])) continue;
-      const shown = apply(currentSrc, img, []) || attribute(img, "src");
-      const told = [shown, attribute(img, "data-src"), listed(attribute(img, "id"))];
-      for (let j = 0; j < 3; j++)
+      // What is drawn lags behind what the page just gave it.
+      const told = [attribute(img, "src"), apply(currentSrc, img, []), attribute(img, "data-src"),
+        listed(attribute(img, "id"))];
+      for (let j = 0; j < 4; j++)
         if (told[j].length <= 2048 && apply(test, far, [told[j]])) return told[j];
-      for (let j = 0; j < 3; j++)
+      for (let j = 0; j < 4; j++)
         if (told[j].length <= 24576 && apply(test, near, [told[j]])) return told[j];
       return "";
     }
@@ -408,16 +420,19 @@ function results(engine, tileLimit) {
       lines(parts(i ? card : link, 2048), (text) => {
         const own = !named && apply(cut, text, [0, 300]) === title;
         if (own) named = true;
-        else if (text !== clock && beside.length + text.length < 300) beside += (beside && " · ") + text;
+        else if (text !== clock && apply(test, /[\p{L}\p{N}]/u, [text]) && beside.length + text.length < 300) beside += (beside && " · ") + text;
       });
     }
     // Below the passage: how people rate it, what it costs, who answered.
-    const extra = page ? joined(parts(select(card, '[data-sncf="2"]'), 600, null, unseen), 300) : "";
+    // What it cost before is there twice, once for a reader's voice.
+    const before = unseen + ",:has(>.V8fWH+[aria-hidden=true])";
+    const extra = page ? joined(parts(select(card, '[data-sncf="2"]'), 600, null, before), 300) : "";
     // The link to read on belongs to the page, not to its words.
     const more = hiddenText + ",a[aria-describedby]";
     const said = select(card, ".VwiC3b,.IsZvec,.ITZIwc,.aCOpRe,.st") || select(card, '[data-sncf="1"]');
     let passage = said && !omit(said) ? joined(parts(said, 1024, null, more), 1024) : "";
-    if (!passage && page) lines(parts(card, 4096, link, more), (text) => {
+    // Names of links beside each other are no passage.
+    if (!passage && page) lines(parts(card, 4096, link, more + ",a[href]"), (text) => {
       if (text.length >= 40 && text.length > passage.length && text.length <= 1024 &&
           apply(test, /\S \S+ \S+ \S/, [text])) passage = text;
     });
@@ -687,6 +702,7 @@ function results(engine, tileLimit) {
   } catch { continue; }
   if (!images && !videos && kept < (engine === "google" ? 1 : 2) && find('[aria-busy="true"],main [role="progressbar"]'))
     pending++;
+  let told = "";
   if (!kept) {
     const challenge = find(
       'form#captcha-form,#challenge-form,.cf-turnstile,#anomaly-modal,iframe[src*="/recaptcha/"],iframe[src*="hcaptcha.com"]',
@@ -698,7 +714,8 @@ function results(engine, tileLimit) {
     const heading = words(find("main h1,h1"), 128);
     if (apply(test, /^(sign in|log in|login)( to continue)?$/i, [heading]))
       html += "<h1>" + escape(heading) + "</h1>";
-    html += "<p>" + escape(words(status, 2048)) + "</p>";
+    told = words(status, 2048);
+    html += "<p>" + escape(told) + "</p>";
     html += "<p>" + escape(words(find("title"), 300)) + "</p>";
   }
   const offset = engine === "duckduckgo" && find('form input[name="s"]');
@@ -713,7 +730,15 @@ function results(engine, tileLimit) {
     try { answers = answerSnapshot(find); } catch {}
   }
   if (answers) pending = 0;
-  if (engine === "google" && !images && !videos && !kept && !pending && !answers &&
-      apply(ready, doc, []) === "complete") return "0<!--settled-->" + html + "</main>";
+  if (engine === "google" && !images && !videos) {
+    const state = apply(ready, doc, []);
+    // Pictures and prices come after their rows, and so do the hours of the
+    // weather. A first visit gets a page with nothing on it,
+    // which then loads the real one.
+    if (kept || answers) {
+      if (state === "loading" || undrawn || apply(test, /"hourly":\[\]/, [answers])) return "0<!--filling-->" + html + "</main>" + answers;
+    } else if (state === "loading" || !told) pending = 1;
+    else if (!pending && state === "complete") return "0<!--settled-->" + html + "</main>";
+  }
   return (pending ? "0<!--loading-->" : "0") + html + "</main>" + answers;
 }

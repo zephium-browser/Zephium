@@ -8,6 +8,7 @@ pub mod media;
 pub mod model;
 pub mod motion;
 pub mod pages;
+mod person;
 mod shell;
 pub mod system;
 #[cfg(all(debug_assertions, feature = "check-app"))]

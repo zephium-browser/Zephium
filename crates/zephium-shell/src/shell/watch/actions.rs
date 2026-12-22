@@ -73,7 +73,7 @@ impl Shell {
         self.change_watch(WatchAsk::UndoSeen(row.key, id.to_owned()));
     }
 
-    pub(super) fn change_watch(&mut self, ask: WatchAsk) {
+    pub(in crate::shell) fn change_watch(&mut self, ask: WatchAsk) {
         self.connected.watch.removing = None;
         let made = matches!(ask, WatchAsk::MakeTask(..));
         self.then(m::Ask::Watch(ask), move |s, done, _, cx| {

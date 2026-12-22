@@ -8,7 +8,7 @@ use zephium_canvas::model::search::{
     self as model, Breadth, Cards, Group, Line, SheetPlace, SheetPlan,
 };
 use zephium_ui::movement::arrival;
-use zephium_ui::parts::found::{width, Mark, Scale, Shelf};
+use zephium_ui::parts::found::{width, Course, Mark, PageCard, Scale, Shelf, Span};
 use zephium_ui::tokens::{motion, text, ActiveLook};
 
 /// How wide the page last opened from a search is beside its list, in a
@@ -341,6 +341,18 @@ impl SearchLayer {
         } else {
             side
         };
+        if let Some(weather) = &sheet.weather {
+            plan.course = self.course(one).map_or(0., |_| Course::HEIGHT);
+            plan.days = Group {
+                rows: vec![Span::HEIGHT; weather.days.len()],
+            };
+            if let Some(head) = self.head(still, one).filter(|_| !beside) {
+                let marks = self.marks(one).into_iter();
+                plan.marks = marks.map(|mark| mark.width(cx)).collect();
+                plan.level = head.level() - Mark::HEIGHT / 2. - 4.;
+                plan.named = head.answered(cx).max(width(&sheet.name, text::title(), cx));
+            }
+        }
         plan.facts = self.facts(one).map_or(0., |f| f.height(known, cx));
         plan.words = self.told(one).map_or(0., |words| words.height(told, cx));
         plan.shots = self.laid.order.iter().map(|(_, shape)| *shape).collect();
@@ -356,15 +368,22 @@ impl SearchLayer {
         if sheet.thing && !beside {
             let own = self.own_way(sheet, still, one);
             let first = sheet.first_pages().saturating_sub(sheet.apart());
-            let (_, wide) = self.breadth.cards(first);
-            let card = |(i, page): (usize, &zephium_search::Page)| {
-                if self.tells(sheet, i) {
-                    self.teller(page, None, still, one).height(list, cx)
-                } else {
-                    self.page_card(page, None, still, one).height(wide, cx)
-                }
+            let (across, wide) = self.breadth.cards(first);
+            // The way to its own page and the one that tells what it is stand
+            // over the cards.
+            let over = usize::from(own.is_some()) + usize::from(sheet.tells);
+            let (over, cards) = shown.split_at(over.min(shown.len()));
+            let tells = |(i, page): (usize, &zephium_search::Page)| match self.tells(sheet, i) {
+                true => self.teller(page, None, still, one).height(list, cx),
+                false => 0.,
             };
-            plan.pages = shown.iter().enumerate().map(card).collect();
+            plan.pages = over.iter().enumerate().map(tells).collect();
+            let card = |page| self.page_card(page, None, still, one);
+            for row in cards.chunks(across) {
+                let row: Vec<PageCard> = row.iter().map(card).collect();
+                let high = PageCard::row(&row, wide, cx);
+                plan.pages.extend(row.iter().map(|_| high));
+            }
             plan.cards = Some(Cards {
                 first,
                 own: own.map_or(0., |way| way.width(cx)),
@@ -711,6 +730,11 @@ impl SearchLayer {
             }
             for (i, (jump, r)) in sheet.jumps.iter().zip(&place.jumps).enumerate() {
                 out.push((Spot::Jump(i), salted("jump", &jump.id), here(r)));
+            }
+            // One whose hours are not known has nothing more to show.
+            let days = place.days.1.iter().enumerate();
+            for (i, r) in days.filter(|(i, _)| self.has_course(*i)) {
+                out.push((Spot::Day(i), salted("day", &i.to_string()), here(r)));
             }
             for (g, ((kind, _), (_, rows))) in self.laid.sides.iter().zip(&place.side).enumerate() {
                 for (i, r) in rows.iter().enumerate() {

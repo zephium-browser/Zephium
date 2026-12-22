@@ -8,7 +8,7 @@ use gpui::{
     Role, SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 
-use super::{lines, say, site_mark, width, Scale, Whose};
+use super::{fit, lines, say, site_mark, width, Scale, Whose};
 use crate::parts::answer::Trace;
 use crate::parts::{Tooltip, Typed as _};
 use crate::tokens::{line, radius, text, ActiveLook, Look};
@@ -50,18 +50,34 @@ pub struct Facts {
 
 impl Facts {
     const HEIGHT: f32 = 36.;
-    /// The least and the most a name has in a row.
+    /// The least and the most a name has in a row, with the air after it.
     const LABEL: (f32, f32) = (116., 176.);
+    const AIR: f32 = 12.;
     /// A few names or a school with its city need a second line.
     pub const LINES: usize = 2;
     const SIGN: f32 = 14.;
     const NEAR: f32 = 6.;
 
+    /// A value that is too long for its lines ends at a whole word.
+    #[must_use]
+    pub fn fitted(mut self, wide: f32, cx: &App) -> Self {
+        if self.rows {
+            let label = self.label(cx);
+            for fact in &mut self.facts {
+                let mark = fact.page.as_ref().map_or(0., |_| Self::SIGN + Self::NEAR);
+                let wide = wide - label - mark;
+                let short = fit(&fact.value, text::label(), wide, self.lines, cx);
+                fact.value = whole_names(&fact.value, &short).map_or(short, Into::into);
+            }
+        }
+        self
+    }
+
     fn label(&self, cx: &App) -> f32 {
         let names = self
             .facts
             .iter()
-            .map(|f| width(&f.name, text::body(), cx) + 12.);
+            .map(|f| width(&f.name, text::body(), cx) + Self::AIR);
         names
             .fold(Self::LABEL.0, f32::max)
             .min(Self::LABEL.1)
@@ -76,11 +92,35 @@ impl Facts {
         let high = |fact: &Fact| {
             let mark = fact.page.as_ref().map_or(0., |_| Self::SIGN + Self::NEAR);
             let wide = wide - label - mark;
-            let more = lines(&fact.value, text::label(), wide, self.lines, cx) - 1;
+            let value = lines(&fact.value, text::label(), wide, self.lines, cx);
+            let name = label - Self::AIR;
+            let name = lines(&fact.name, text::body(), name, Self::LINES, cx);
+            let more = value.max(name) - 1;
             f32::from(text::reading().line) + more as f32 * f32::from(text::label().line)
         };
         self.facts.iter().map(high).sum()
     }
+}
+
+/// Of a few names one that was cut in its middle is left out, so long as two
+/// are left.
+fn whole_names(all: &str, short: &str) -> Option<String> {
+    let kept = short.strip_suffix('…')?;
+    let rest = all.strip_prefix(kept)?;
+    let last = kept.rfind(", ")?;
+    let names = kept[..last].matches(", ").count() + 1;
+    (names > 1 && !rest.starts_with(',')).then(|| format!("{}…", &kept[..last]))
+}
+
+#[test]
+fn a_name_is_not_cut_in_its_middle() {
+    let all = "Ana Example, Bo Example, Cleo Maria Example, Dan Example";
+    let short = |short: &str| whole_names(all, short);
+    let two = Some("Ana Example, Bo Example…".to_owned());
+    assert_eq!(short("Ana Example, Bo Example, Cleo…"), two);
+    assert_eq!(short("Ana Example, Bo Example…"), None);
+    assert_eq!(short("Ana Example, Bo…"), None);
+    assert_eq!(short(all), None);
 }
 
 /// A value with the mark of its page after it. In rows the marks stand under
@@ -174,9 +214,10 @@ impl RenderOnce for Facts {
                     .flex()
                     .py(air)
                     .child(
-                        say(fact.name, text::body(), 1, look.ink.tertiary, s)
+                        say(fact.name, text::body(), Self::LINES, look.ink.tertiary, s)
                             .flex_none()
-                            .w(s.at(label)),
+                            .w(s.at(label - Self::AIR))
+                            .mr(s.at(Self::AIR)),
                     )
                     .child(div().flex_1().min_w_0().flex().child(sourced(
                         value,

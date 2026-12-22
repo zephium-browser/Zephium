@@ -208,14 +208,30 @@ pub fn title(raw: &str, site: &str) -> String {
         title = rest.to_owned();
     }
     if clipped(&title) {
-        format!(
-            "{}…",
-            title.trim_end_matches(['…', '.', ' ', ',', ':', '-', '|'])
-        )
+        let cut = title.trim_end_matches(['…', '.', ' ']);
+        let mut whole = cut.trim_end_matches([' ', ',', ':', '-', '|', '&']);
+        // In the middle of a list it ends with the last one that is whole.
+        if whole == cut
+            && whole.matches(", ").count() > 1
+            && let Some((list, _)) = whole.rsplit_once(", ")
+        {
+            whole = list;
+        }
+        // Nor does it end inside brackets.
+        if let Some((before, _)) = whole
+            .rsplit_once(" (")
+            .filter(|(_, rest)| !rest.contains(')'))
+        {
+            whole = before;
+        }
+        format!("{whole}…")
     } else {
-        title
-            .trim_matches(|c: char| c.is_whitespace() || matches!(c, '|' | '•'))
-            .to_owned()
+        let title = title.trim_matches(|c: char| c.is_whitespace() || matches!(c, '|' | '•'));
+        // A bar would begin the next line.
+        match title.split_once(" | ") {
+            Some((name, rest)) if !name.contains(": ") => format!("{name}: {rest}"),
+            _ => title.to_owned(),
+        }
     }
 }
 
@@ -269,6 +285,15 @@ pub fn passage(raw: &str) -> Option<String> {
     // Many ends and little between them are the cells of a table as well.
     let ends = text.matches(". ").count();
     let cells = ends >= 4 && all < 5 * ends;
+    // So is the same amount again and again.
+    static MONEY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"[$€£]\s?[0-9][0-9.,]*|[0-9][0-9.,]*\s?[$€£]").expect("a pattern")
+    });
+    let mut amounts: Vec<&str> = MONEY.find_iter(text).map(|m| m.as_str()).collect();
+    let count = amounts.len();
+    amounts.sort_unstable();
+    amounts.dedup();
+    let cells = cells || amounts.len() < count;
     (all >= 5 && read * 2 >= all && !cells && !TABLE.is_match(text)).then(|| {
         // It may break off without saying so.
         if clipped(text) || text.ends_with([',', ';', ':']) {
@@ -410,6 +435,16 @@ fn a_title_does_not_repeat_its_site() {
             "17 × 23 = ? Solve in SECONDS!",
         ),
         ("X", "X", "X"),
+        (
+            "Inception : Leonardo DiCaprio, Ken Watanabe, Elliot ...",
+            "Amazon",
+            "Inception : Leonardo DiCaprio, Ken Watanabe…",
+        ),
+        (
+            "All You SHOULD Know Before Going (2026 ...",
+            "Tripadvisor",
+            "All You SHOULD Know Before Going…",
+        ),
     ] {
         assert_eq!(title(raw, by), want);
     }
@@ -535,6 +570,8 @@ fn codes_and_figures_are_not_a_passage() {
     let cells =
         "for 36 months at a rate of 8.16%. Price to buy. Fixed rate. Rate. Interest in all.";
     assert!(passage(cells).is_none());
+    let twice = "It is $5/month. With the larger plan you pay $5/month for as long as you stay.";
+    assert!(passage(twice).is_none());
     assert_eq!(
         passage("The film follows a teacher from a small town,").as_deref(),
         Some("The film follows a teacher from a small town…")

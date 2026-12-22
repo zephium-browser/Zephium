@@ -290,6 +290,39 @@ pub(super) fn ordinary(shots: &mut Shots) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The weather with another day chosen, an hour pointed at, and a page beside.
+pub(super) fn weather(shots: &mut Shots) -> anyhow::Result<()> {
+    still(shots)?;
+    let only = std::env::var("ZEPHIUM_ASKED").unwrap_or_default();
+    let name = if only.is_empty() { "en-weather" } else { &only };
+    let card = ask(shots.bench, name, None)?;
+    shots.take("now")?;
+    let hour = shots.bench.update(|s, _, cx| {
+        let at = s.search.read(cx).an_hour()?;
+        let canvas = s.canvas.read(cx);
+        let at = canvas.camera().screen(at, canvas.viewport());
+        Some(gpui::point(gpui::px(at.x), gpui::px(at.y)))
+    })?;
+    if let Some(hour) = hour {
+        shots.point(hour)?;
+        shots.take("hour")?;
+        shots.point(gpui::Point::default())?;
+    }
+    shots.bench.update(|s, _, cx| {
+        s.search.update(cx, |layer, cx| layer.choose_day(4, cx));
+    })?;
+    shots.take("day")?;
+    let page = shots
+        .bench
+        .update(|s, _, cx| s.search.read(cx).first_page())?;
+    if let Some((title, url)) = page {
+        open(shots.bench, card, &title, &url, "e0502")?;
+        shots.bench.update(|s, _, cx| s.show_search(cx))?;
+        shots.take("beside")?;
+    }
+    Ok(())
+}
+
 /// What an open source says of a thing, from its saved answer.
 fn told(name: &str) -> anyhow::Result<zephium_search::Known> {
     use zephium_search::{Clip, Figure, Jump, Known, Page, Picture};
@@ -336,7 +369,9 @@ fn told(name: &str) -> anyhow::Result<zephium_search::Known> {
             text: None,
             when: text(&v["when"]),
             price: None,
+            offers: None,
             picture: None,
+            good: zephium_search::Good::default(),
         })
     };
     let figure = |f: &serde_json::Value| {

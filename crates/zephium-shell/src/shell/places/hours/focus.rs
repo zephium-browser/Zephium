@@ -62,6 +62,15 @@ impl Shell {
         let whole = !self.panel_beside();
         let open = self.places.hours.dial.unwrap_or(whole);
         let line = self.focus_line_of(open, whole, cx);
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        let line = {
+            let target = if open {
+                Default::default()
+            } else {
+                self.places.control.clone()
+            };
+            crate::shell::check::locate(line, target)
+        };
         let high = self.places.hours.high.clone();
         let measured = high.clone();
         let body = open.then(|| {
@@ -255,6 +264,8 @@ impl Shell {
                 });
             })
         };
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        let dial = crate::shell::check::locate(dial, self.places.control.clone());
         let does = if running.is_some() {
             let paused = self.focus_paused();
             let (sign, name) = if paused {

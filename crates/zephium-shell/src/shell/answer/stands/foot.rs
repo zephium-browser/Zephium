@@ -67,6 +67,7 @@ impl AnswerLayer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Leaf { key, mut card, go } = leaf;
+        card.wide = wide;
         let at = key as usize;
         let cite = match go {
             Go::Page(n) => Some(n),
@@ -218,8 +219,11 @@ impl AnswerLayer {
                 icon: self.tuned(&source.icon, &on.sight.look),
                 name,
             },
+            note: SharedString::default(),
             words: words.unwrap_or_default(),
             price: SharedString::default(),
+            wide: 0.,
+            high: None,
             shelf: Shelf::default(),
             scale: on.sight.scale,
         };

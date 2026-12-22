@@ -1955,12 +1955,19 @@ fn planner_upgrades_65_and_rolls_back_whole_selections() {
     drop(store);
     let mut store = ProductStore::open(dir.path(), s.profile, None).unwrap();
     assert_eq!(planner::detail(&store.db, s.space, a.id).unwrap(), a);
-    assert_eq!(planner::reminders(&store.db, day(), 509).unwrap(), None);
-    assert_eq!(
-        planner::reminders(&store.db, day(), 520).unwrap(),
-        Some(a.title.clone())
-    );
-    assert_eq!(planner::reminders(&store.db, day(), 540).unwrap(), None);
+    let ring = |store: &ProductStore, minute, heard| {
+        let now = planner::reminders(&store.db, day(), minute, heard).unwrap();
+        let due: Vec<_> = now.due.iter().map(|d| (d.task, d.time.clone())).collect();
+        (now.say, due)
+    };
+    let half_past = vec![(a.id, "08:30".to_owned())];
+    assert_eq!(ring(&store, 509, None), (None, vec![]));
+    let said = Some(a.title.clone());
+    assert_eq!(ring(&store, 520, None), (said, half_past.clone()));
+    // Said once, and kept until the person deals with it.
+    assert_eq!(ring(&store, 540, None), (None, half_past));
+    assert_eq!(ring(&store, 541, Some(a.id)), (None, vec![]));
+    assert_eq!(ring(&store, 542, None), (None, vec![]));
     let b = personal(ResourceId::generate());
     let change = |store: &mut ProductStore, action| {
         store.edit(

@@ -70,11 +70,15 @@ impl SearchLayer {
         }
     }
 
-    fn shelf(&self, spot: Spot) -> Shelf {
+    pub(super) fn shelf(&self, spot: Spot) -> Shelf {
         let main = self.laid.main.map(|(_, id)| id);
         let page = |i: usize| Some(key(&self.sheet()?.pages.get(i)?.id));
         Shelf {
-            open: main.is_some() && matches!(spot, Spot::Page(i) if page(i) == main),
+            open: match spot {
+                Spot::Page(i) => main.is_some() && page(i) == main,
+                Spot::Day(day) => self.now.as_ref().is_some_and(|now| now.day == day),
+                _ => false,
+            },
             over: self.over == Some(spot),
             focused: self.cursor == Some(spot),
         }
@@ -92,8 +96,11 @@ impl SearchLayer {
         }
     }
 
-    /// What is drawn at `spot`, and what it is called.
-    fn face(&self, spot: Spot, sight: &Sight) -> Option<(AnyElement, SharedString)> {
+    /// What is drawn at `spot` in a place this large, and what it is called.
+    fn face(&self, spot: Spot, room: Point, sight: &Sight) -> Option<(AnyElement, SharedString)> {
+        let wide = room.x;
+        // The ground of a row reaches past its words.
+        let words = wide - 2. * zephium_canvas::model::search::PAD;
         let shelf = self.shelf(spot);
         let scale = sight.scale;
         let dark = sight.look.is_dark();
@@ -139,11 +146,14 @@ impl SearchLayer {
                         let told = self.teller(page, icon, shelf, scale);
                         return Some((told.into_any_element(), name));
                     }
-                    let card = self.page_card(page, icon, shelf, scale);
+                    let mut card = self.page_card(page, icon, shelf, scale);
+                    card.wide = wide;
+                    card.high = Some(room.y);
                     return Some((card.into_any_element(), name));
                 }
                 let picture = self.picture(page.picture.as_ref());
-                let row = self.page_row(i, page, icon, picture, shelf, scale);
+                let mut row = self.page_row(i, page, icon, picture, shelf, scale);
+                row.wide = words;
                 let name = row.title.clone();
                 (row.into_any_element(), name)
             }
@@ -166,23 +176,31 @@ impl SearchLayer {
             }
             Spot::Side(g, i) => match self.laid.sides.get(g)?.0 {
                 Beside::Voices => {
-                    let row = Self::voice_row(sheet.voices.get(i)?, shelf, scale);
+                    let mut row = Self::voice_row(sheet.voices.get(i)?, shelf, scale);
+                    row.wide = words;
                     let name = row.title.clone();
                     (row.into_any_element(), name)
                 }
                 Beside::Clips => {
                     let clip = sheet.clips.get(i)?;
                     let picture = self.picture(clip.picture.as_ref());
-                    let row = Self::clip_row(clip, picture, shelf, scale);
+                    let mut row = Self::clip_row(clip, picture, shelf, scale);
+                    row.wide = words;
                     let name = row.title.clone();
                     (row.into_any_element(), name)
                 }
                 kind => {
-                    let row = Self::short(sheet, kind, i, shelf, scale)?;
+                    let mut row = Self::short(sheet, kind, i, shelf, scale)?;
+                    row.wide = words;
                     let name = row.words.clone();
                     (row.into_any_element(), name)
                 }
             },
+            Spot::Day(i) => {
+                let span = self.span(i, shelf, scale)?;
+                let name = self.span_name(i)?;
+                (span.into_any_element(), name)
+            }
             Spot::Name | Spot::Foot(_) | Spot::Past(_) => return None,
         })
     }
@@ -195,6 +213,7 @@ impl SearchLayer {
         if let Some((corner, place)) = &self.laid.open {
             let facts = self
                 .facts(sight.scale)
+                .map(|facts| facts.fitted(place.facts.size.x, cx))
                 .map(|facts| (place.facts, facts.into_any_element()));
             let names = self.laid.sides.iter().zip(&place.side);
             let names = names.map(|((kind, _), (at, _))| {
@@ -208,7 +227,24 @@ impl SearchLayer {
             });
             let told = self.told(sight.scale);
             let told = told.map(|told| (place.words, told.into_any_element()));
-            let all = facts.into_iter().chain(told).chain(names).chain(marks);
+            let course = self.course(sight.scale).map(|mut course| {
+                course.wide = place.course.size.x;
+                (place.course, course.into_any_element())
+            });
+            let days = (!place.days.1.is_empty()).then(|| {
+                let days = format!("Next {} days", place.days.1.len());
+                let el = heading(days, &look, sight.scale);
+                (place.days.0, el.into_any_element())
+            });
+            let known = place.days.1.iter().enumerate();
+            let known = known.filter(|(i, _)| !self.has_course(*i));
+            let known = known.filter_map(|(i, at)| {
+                let row = self.span(i, Shelf::default(), sight.scale)?;
+                Some((*at, row.into_any_element()))
+            });
+            let days = days.into_iter().chain(known);
+            let more = told.into_iter().chain(course).chain(days);
+            let all = facts.into_iter().chain(more).chain(names).chain(marks);
             for (at, el) in all {
                 let at = self.world(at.translated(*corner));
                 if sight.seen.overlaps(at) {
@@ -223,7 +259,7 @@ impl SearchLayer {
             if !sight.seen.overlaps(rect.expand(Point::new(48., 0.))) {
                 continue;
             }
-            let Some((face, name)) = self.face(spot, sight) else {
+            let Some((face, name)) = self.face(spot, to.size, sight) else {
                 continue;
             };
             let seen = match spot {

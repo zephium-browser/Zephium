@@ -1068,6 +1068,15 @@ impl<H: Capture> Check<'_, H> {
             self.wait("leave search", |s| s.workspace() == Some(away))
                 .await?
         );
+        // It may end while nobody looks, or only once they are back.
+        let ended = self.update(|s, _, _| {
+            let rows = s.store.link.feeds().searches.borrow();
+            let here = |r: &&zephium_host::cards::SearchProgress| r.scope.workspace == Some(source);
+            rows.iter()
+                .rfind(here)
+                .is_some_and(|r| matches!(r.state, zephium_host::cards::SearchState::Finished(_)))
+        })?;
+        println!("SEEN search ended while away {ended}");
         self.update(|s, w, cx| s.switch_workspace(source, w, cx))?;
         ensure!(
             self.wait("search map", |s| s.cards().iter().any(|c| s
@@ -1078,8 +1087,8 @@ impl<H: Capture> Check<'_, H> {
                     .is_some())))
                 .await?
         );
-        ensure!(
-            self.until(8, |s, cx| {
+        let in_sight = self
+            .until(8, |s, cx| {
                 let layer = s.search.read(cx);
                 let canvas = s.canvas.read(cx);
                 layer.card().is_some()
@@ -1090,8 +1099,26 @@ impl<H: Capture> Check<'_, H> {
                         .open_bounds()
                         .is_some_and(|r| crate::shell::camera::shows(canvas.camera(), r, s.area()))
             })
-            .await
-        );
+            .await;
+        if !in_sight {
+            let why = self.update(|s, _, cx| {
+                let (layer, canvas) = (s.search.read(cx), s.canvas.read(cx));
+                format!(
+                    "open {} unseen {} travelling {} touched {} at {:?} in {:?}",
+                    layer.card().is_some(),
+                    layer.unseen(),
+                    canvas.travelling(),
+                    canvas.touched(),
+                    layer
+                        .open_bounds()
+                        .map(|r| canvas.camera().project(r, s.area().view)),
+                    s.area().free
+                )
+            })?;
+            self.picture("21-map-back", None).await?;
+            anyhow::bail!("the search is not in sight: {why}");
+        }
+        ensure!(record("searches come back", in_sight));
         ensure!(record(
             "search stays on the canvas and out of the sidebar",
             self.update(|s, w, cx| {

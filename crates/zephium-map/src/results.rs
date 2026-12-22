@@ -720,6 +720,17 @@ impl<'a> Page<'a> {
             })
     }
 
+    /// The names of links that stand beside each other are no passage.
+    fn says_more_than_links(&self, at: usize, text: &str) -> bool {
+        let mut rest = text.to_owned();
+        for node in &self.nodes[at + 1..self.context[at].end] {
+            if node.role == Role::Link && !node.text.is_empty() {
+                rest = rest.replacen(&flatten(&node.text), "", 1);
+            }
+        }
+        rest.chars().filter(|c| !c.is_whitespace()).count() >= MIN_SNIPPET_CHARS / 2
+    }
+
     fn snippet(&self, title: &Title, scope: Option<usize>, end: usize) -> Option<(usize, String)> {
         let start = scope.unwrap_or(title.at);
         let end = scope
@@ -752,6 +763,7 @@ impl<'a> Page<'a> {
                 .join(" ");
             if text.chars().count() >= MIN_SNIPPET_CHARS
                 && !address_like(&text)
+                && self.says_more_than_links(i, &text)
                 && best
                     .as_ref()
                     .is_none_or(|(_, s): &(usize, String)| text.len() >= s.len())

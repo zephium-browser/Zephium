@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use super::sheet::{width, Shelf};
-use super::{high, lifted, lines, say, site_mark, Pane, Scale, Still};
+use super::{fit, fit_told, high, lifted, lines, say, site_mark, Pane, Scale, Still};
 use crate::material::focus_ring;
 use crate::parts::Typed as _;
 use crate::tokens::{radius, space, text, ActiveLook};
@@ -22,8 +22,10 @@ pub struct Whose {
     pub icon: Option<Arc<RenderImage>>,
 }
 
-const MARK: f32 = 24.;
-const AIR: f32 = 10.;
+/// The mark of a site beside its name. Those that come with a page of results
+/// are drawn for a line of text, and larger they are soft.
+const SIGN: f32 = 14.;
+const NEAR: f32 = 6.;
 
 /// One figure that says how good, how much or how new, and who says so.
 #[derive(Clone, IntoElement)]
@@ -38,20 +40,13 @@ pub struct Mark {
 impl Mark {
     pub const HEIGHT: f32 = 36.;
 
-    fn lead(&self) -> f32 {
-        if self.whose.icon.is_some() {
-            MARK + AIR
-        } else {
-            0.
-        }
-    }
-
     pub fn width(&self, cx: &App) -> f32 {
         // Its digits are all as wide as the widest.
         let figures = |c: char| if c.is_ascii_digit() { '0' } else { c };
         let value = self.value.chars().map(figures).collect::<String>();
         let value = width(&value, text::title(), cx) + 2.;
-        value.max(width(&self.note, text::small(), cx)) + self.lead() + 1.
+        let lead = self.whose.icon.as_ref().map_or(0., |_| SIGN + NEAR);
+        value.max(width(&self.note, text::small(), cx) + lead) + 1.
     }
 }
 
@@ -59,96 +54,137 @@ impl RenderOnce for Mark {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let s = self.scale;
+        let mark = self
+            .whose
+            .icon
+            .is_some()
+            .then(|| site_mark(self.whose.icon.clone(), &self.whose.name, SIGN, &look, s));
         div()
             .size_full()
             .flex()
-            .items_center()
-            .gap(s.at(AIR))
-            .when(self.whose.icon.is_some(), |el| {
-                let mark = site_mark(self.whose.icon.clone(), &self.whose.name, MARK, &look, s);
-                el.child(mark)
-            })
+            .flex_col()
+            .justify_center()
+            .child(say(self.value, text::title(), 1, look.ink.primary, s).figures())
             .child(
                 div()
-                    .min_w_0()
                     .flex()
-                    .flex_col()
-                    .child(say(self.value, text::title(), 1, look.ink.primary, s).figures())
+                    .items_center()
+                    .gap(s.at(NEAR))
+                    .children(mark)
                     .child(say(self.note, text::small(), 1, look.ink.tertiary, s)),
             )
     }
 }
 
-/// A page as a thing one can take: what it looks like or what it says, where
-/// it is, and its title.
+fn high_of_line() -> f32 {
+    high(text::body(), 1)
+}
+
+/// A page as a thing one can take: whose it is, what it is good for, and what
+/// it looks like. Everything it says stands in one column that begins the same
+/// in every card, with a picture beside it or not.
 #[derive(Clone, IntoElement)]
 pub struct PageCard {
-    /// Empty where it says no more than the name of the thing: then the site
-    /// is what tells it apart.
+    /// What it is good for, or simply what it is called.
     pub title: SharedString,
+    /// One more short thing under that.
+    pub note: SharedString,
     pub whose: Whose,
     /// What it says of itself.
     pub words: SharedString,
     pub price: SharedString,
     pub picture: Still,
+    /// How wide it stands there, so that its words can end where they should.
+    pub wide: f32,
+    /// How high its row is. It says as much as fits there.
+    pub high: Option<f32>,
     pub shelf: Shelf,
     pub scale: Scale,
 }
 
 impl PageCard {
     const IN: f32 = 12.;
-    const SIGN: f32 = 14.;
-    /// The side of its picture. Those that come with a page of results are
-    /// not made for more.
+    /// The side of its picture, as high as a card without words. Those that
+    /// come with a page of results are not made for more.
     const SEEN: f32 = 56.;
+    const TITLE: usize = 2;
+    /// Under its site, under its title, and over what it says of itself.
+    const AIR: [f32; 3] = [4., 2., 6.];
 
-    /// How many lines its title may take.
-    fn titled(&self) -> usize {
-        match self.words.is_empty() {
+    /// How many lines of words there may be beside a picture or without one,
+    /// and in the height of its row.
+    fn told(&self, wide: f32, cx: &App) -> usize {
+        let most = match self.picture.is_none() {
             true => 3,
-            false => 2,
-        }
+            false => 4,
+        };
+        let Some(high) = self.high else {
+            return most;
+        };
+        let left = high - 2. * Self::IN - self.named(wide, cx) - Self::AIR[2];
+        most.min(((left + 0.5) / high_of_line()).max(0.) as usize)
     }
 
-    /// How many lines of words there may be.
-    fn told(&self) -> usize {
-        match (self.words.is_empty(), self.title.is_empty()) {
-            (true, _) => 0,
-            (_, true) => 4,
-            (_, false) => 3,
-        }
-    }
-
-    /// How high what stands beside its picture is, and what is under both.
-    fn blocks(&self, wide: f32, cx: &App) -> (f32, f32) {
-        let inner = wide - 2. * Self::IN;
+    /// How wide its words are in a card this wide.
+    fn inner(&self, wide: f32) -> f32 {
         let aside = match self.picture.is_none() {
             true => 0.,
             false => Self::SEEN + Self::IN,
         };
-        let told = |wide| lines(&self.words, text::body(), wide, self.told(), cx);
-        if self.title.is_empty() {
-            let mut top = high(text::label(), 1);
-            if self.told() > 0 {
-                top += 4. + high(text::body(), told(inner - aside));
-            }
-            return (top, 0.);
+        (wide - 2. * Self::IN - aside).max(0.)
+    }
+
+    /// What it says, as far as there is room for it.
+    fn fitted(&self, wide: f32, cx: &App) -> (SharedString, SharedString) {
+        let inner = self.inner(wide);
+        (
+            fit(&self.title, text::label(), inner, Self::TITLE, cx),
+            fit_told(&self.words, text::body(), inner, self.told(wide, cx), cx),
+        )
+    }
+
+    /// How high its site, its title and its note are together.
+    fn named(&self, wide: f32, cx: &App) -> f32 {
+        let inner = self.inner(wide);
+        let [title_air, note_air, _] = Self::AIR;
+        let title = fit(&self.title, text::label(), inner, Self::TITLE, cx);
+        let mut all = high(text::small(), 1);
+        if !title.is_empty() {
+            let count = lines(&title, text::label(), inner, Self::TITLE, cx);
+            all += title_air + high(text::label(), count);
         }
-        let title = lines(&self.title, text::label(), inner - aside, self.titled(), cx);
-        let top = high(text::small(), 1) + 4. + high(text::label(), title);
-        match self.told() {
-            0 => (top, 0.),
-            _ => (top, 8. + high(text::body(), told(inner))),
+        if !self.note.is_empty() {
+            all += note_air + high(text::small(), 1);
         }
+        all
     }
 
     /// In a row where it is this wide.
     pub fn height(&self, wide: f32, cx: &App) -> f32 {
-        let (mut top, under) = self.blocks(wide, cx);
-        if !self.picture.is_none() {
-            top = top.max(Self::SEEN);
+        self.with(self.told(wide, cx), wide, cx)
+    }
+
+    fn with(&self, most: usize, wide: f32, cx: &App) -> f32 {
+        let inner = self.inner(wide);
+        let words = fit_told(&self.words, text::body(), inner, most, cx);
+        let mut all = self.named(wide, cx);
+        if !words.is_empty() {
+            let count = lines(&words, text::body(), inner, most, cx);
+            all += Self::AIR[2] + high(text::body(), count);
         }
-        2. * Self::IN + top + under
+        if !self.picture.is_none() {
+            all = all.max(Self::SEEN);
+        }
+        2. * Self::IN + all
+    }
+
+    /// How high a row of them is. One with little to say does not stand empty
+    /// beside one with much: that one says less.
+    pub fn row(cards: &[Self], wide: f32, cx: &App) -> f32 {
+        let all = cards.iter().map(|card| card.height(wide, cx));
+        let least = all.clone().fold(f32::MAX, f32::min) + 2. * high_of_line();
+        let short = cards.iter().map(|card| card.with(2, wide, cx));
+        all.fold(0., f32::max).min(short.fold(least, f32::max))
     }
 }
 
@@ -156,13 +192,8 @@ impl RenderOnce for PageCard {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let s = self.scale;
-        let (told, titled) = (self.told(), self.titled());
-        let bare = self.title.is_empty();
-        let (step, ink) = match bare {
-            true => (text::label(), look.ink.primary),
-            false => (text::small(), look.ink.secondary),
-        };
-        let named = say(self.whose.name.clone(), step, 1, ink, s);
+        let (title, words) = self.fitted(self.wide, cx);
+        let told = self.told(self.wide, cx);
         let corner = s.of(radius::card());
         let pictured = !self.picture.is_none();
         let ground = if self.shelf.open || self.shelf.over {
@@ -170,44 +201,32 @@ impl RenderOnce for PageCard {
         } else {
             look.tone.raised
         };
-        let mark = site_mark(self.whose.icon, &self.whose.name, Self::SIGN, &look, s);
-        let price = (!self.price.is_empty()).then(|| {
-            say(self.price, text::label(), 1, look.ink.primary, s)
-                .flex_none()
-                .figures()
-        });
+        let [title_air, note_air, words_air] = Self::AIR.map(|air| s.at(air));
         let site = div()
             .flex()
             .items_center()
-            .gap(s.of(space::s6()))
-            .child(mark)
-            .child(named.flex_1())
-            .children(price);
-        let words = (told > 0).then(|| say(self.words, text::body(), told, look.ink.secondary, s));
-        let (beside, under) = match bare {
-            true => (words, None),
-            false => (None, words),
-        };
-        let title = (!bare)
-            .then(|| say(self.title, text::label(), titled, look.ink.primary, s).mt(s.at(4.)));
-        let top = div()
-            .flex()
-            .gap(s.at(Self::IN))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(site)
-                    .children(title)
-                    .children(beside.map(|words| words.mt(s.at(4.)))),
-            )
-            .when(pictured, |el| {
-                let seen = Pane {
-                    still: self.picture,
-                    corner: radius::row(),
-                    scale: s,
-                };
-                el.child(div().flex_none().size(s.at(Self::SEEN)).child(seen))
+            .gap(s.at(NEAR))
+            .child(site_mark(self.whose.icon, &self.whose.name, SIGN, &look, s))
+            .child(say(self.whose.name, text::small(), 1, look.ink.secondary, s).flex_1())
+            .when(!self.price.is_empty(), |el| {
+                let price = say(self.price, text::label(), 1, look.ink.primary, s);
+                el.child(price.flex_none().figures())
+            });
+        let column = div()
+            .flex_1()
+            .min_w_0()
+            .child(site)
+            .when(!title.is_empty(), |el| {
+                let title = say(title, text::label(), Self::TITLE, look.ink.primary, s);
+                el.child(title.mt(title_air))
+            })
+            .when(!self.note.is_empty(), |el| {
+                let note = say(self.note, text::small(), 1, look.ink.tertiary, s);
+                el.child(note.mt(note_air))
+            })
+            .when(!words.is_empty(), |el| {
+                let words = say(words, text::body(), told, look.ink.secondary, s);
+                el.child(words.mt(words_air))
             });
         lifted(corner, &look)
             .relative()
@@ -215,8 +234,18 @@ impl RenderOnce for PageCard {
             .overflow_hidden()
             .bg(ground)
             .p(s.at(Self::IN))
-            .child(top)
-            .children(under.map(|words| words.mt(s.at(8.))))
+            .flex()
+            .items_start()
+            .gap(s.at(Self::IN))
+            .child(column)
+            .when(pictured, |el| {
+                let seen = Pane {
+                    still: self.picture,
+                    corner: radius::row(),
+                    scale: s,
+                };
+                el.child(div().flex_none().size(s.at(Self::SEEN)).child(seen))
+            })
             .when(self.shelf.focused, |el| el.child(focus_ring(corner, &look)))
     }
 }
@@ -238,10 +267,9 @@ pub struct Way {
 impl Way {
     pub const HEIGHT: f32 = 28.;
     const IN: f32 = 12.;
-    const SIGN: f32 = 14.;
 
     pub fn width(&self, cx: &App) -> f32 {
-        let lead = self.icon.as_ref().map_or(0., |_| Self::SIGN + 6.);
+        let lead = self.icon.as_ref().map_or(0., |_| SIGN + NEAR);
         let note = match self.note.is_empty() {
             true => 0.,
             false => width(&self.note, text::label(), cx) + 6.,
@@ -277,7 +305,7 @@ impl RenderOnce for Way {
             .gap(s.of(space::s6()))
             .children(
                 self.icon
-                    .map(|icon| gpui::img(icon).flex_none().size(s.at(Self::SIGN))),
+                    .map(|icon| gpui::img(icon).flex_none().size(s.at(SIGN))),
             )
             .child(say(self.name, text::label(), 1, ink, s))
             .when(!self.note.is_empty(), |el| {

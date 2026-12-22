@@ -451,7 +451,7 @@ impl PlaceRow {
 
 /// A part of a row with buttons of its own: a press on them is not one on the
 /// row.
-fn apart(el: Div) -> Div {
+pub(super) fn apart(el: Div) -> Div {
     el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 

@@ -93,6 +93,31 @@ fn engine_sitelinks_appear_as_native_links() {
 }
 
 #[test]
+fn the_names_of_links_are_no_passage() {
+    let row = |passage: &str| {
+        let links: String = [
+            "Opening hours of the garden",
+            "Tickets",
+            "Plan of the paths",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, name)| format!("<a href='https://garden.example/{i}'>{name}</a>"))
+        .collect();
+        let html = format!(
+            "<main><article><h2><a href='https://garden.example/'>The garden</a></h2>\
+             <p>{passage}</p>{links}</article></main>"
+        );
+        layer(SearchEngine::Google, &html).organic[0]
+            .snippet
+            .clone()
+    };
+    assert_eq!(row(""), None);
+    let said = "A garden with nine rooms, open all year.";
+    assert_eq!(row(said).as_deref(), Some(said));
+}
+
+#[test]
 fn recorded_engines_agree_on_destination_ids_and_ranks() {
     for (engine, html) in [
         (
