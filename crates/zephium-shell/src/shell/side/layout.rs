@@ -14,7 +14,13 @@ impl Render for SideLayer {
             return div().into_any_element();
         };
         self.0
-            .update(cx, |s, cx| s.render_sidebar(well, window, cx))
+            .update(cx, |s, cx| {
+                #[cfg(all(windows, feature = "measure-overlay"))]
+                if let Some(card) = crate::shell::measure::overlay::fixture(s, window, cx) {
+                    return card;
+                }
+                s.render_sidebar(well, window, cx)
+            })
             .unwrap_or_else(|_| div().into_any_element())
     }
 }
@@ -47,7 +53,11 @@ impl Shell {
         }
     }
 
-    pub(super) fn edge_sensor(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::shell) fn edge_sensor(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         div()
             .id("side-edge")
             .child(zephium_ui::parts::covers("sidebar-edge", window, cx))
@@ -72,7 +82,7 @@ impl Shell {
     }
 
     #[cfg(windows)]
-    pub(super) fn side_slide(
+    pub(in crate::shell) fn side_slide(
         &mut self,
         open: bool,
         width: Pixels,

@@ -5,6 +5,52 @@ import struct
 import time
 
 
+def page_pixels(bitmap, width, height, trip, index, *, released=None):
+    """Sample our top-down BGRA capture against the three fills in page.html."""
+    header = bitmap.read(54)
+    if (len(header) != 54 or header[:2] != b"BM" or not 0 < width <= 1152
+            or not 0 < height <= 2160 or struct.unpack_from("<IIiiHHI", header, 10)
+            != (54, 40, width, -height, 1, 32, 0)):
+        raise ValueError("Invalid capture bitmap")
+    state = trip[index]["state"]
+    scale = state["scale"]
+
+    def pixel(dip):
+        return round(dip * scale) - 2  # crop() skips two client pixels
+
+    x, y, w, h = state["bounds"]
+    left, top = max(0, pixel(x)), max(0, pixel(y))
+    right, bottom = min(width, pixel(x + w)), min(height, pixel(y + h))
+    cx, cy, cw, ch, radius = released or state["card"]
+    # Readback can land on an adjacent presentation. Check the common
+    # interior and exterior, leaving the moving edge and its shadow alone.
+    edges = ([cx + cw] if released else
+             [t["state"]["edge_dip"] for t in trip[max(0, index - 1):index + 2]])
+    foot = pixel(cy + ch)
+    straight = min(bottom, pixel(cy + ch - radius))
+    colors = ((68, 54, 25), (102, 178, 211), (171, 183, 119))
+
+    def fraction(x0, y0, x1, y1):
+        total = matches = 0
+        for row in range(y0, y1, 7):
+            bitmap.seek(54 + row * width * 4)
+            data = bitmap.read(width * 4)
+            if len(data) != width * 4:
+                raise ValueError("Short capture")
+            for col in range(x0, x1, 7):
+                b, g, r = data[col * 4:col * 4 + 3]
+                total += 1
+                matches += any(abs(b - blue) <= 14 and abs(g - green) <= 14
+                               and abs(r - red) <= 14 for blue, green, red in colors)
+        return matches / total if total else None
+
+    beside = fraction(max(left, pixel(max(edges) + radius)), top + 4, right - 4, straight)
+    below = fraction(left + 4, foot + 4, min(right, left + round(cw * scale)), bottom - 4)
+    inside = fraction(max(left, pixel(cx)) + 4, max(top, pixel(cy + radius)) + 4,
+                      min(right, pixel(min(edges))) - 4, straight)
+    return dict(beside=beside, below=below, inside=inside)
+
+
 def capture(hwnd, pid, path):
     user, gdi = c.windll.user32, c.windll.gdi32
 

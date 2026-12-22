@@ -12,6 +12,12 @@ pub struct EdgeSlide {
 }
 
 impl EdgeSlide {
+    /// Left edge for a card whose resting position is inset from the window.
+    /// Pass the full distance (width plus inset) to `from_left`.
+    pub fn left(&self, inset: Pixels) -> Pixels {
+        self.offset + inset
+    }
+
     /// Drive just the enclosing cached view. A closing card stays mounted
     /// until the supplied spring has come to rest, including on reversal.
     pub fn from_left(

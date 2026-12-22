@@ -32,8 +32,10 @@ windows-numerics = "0.2"
 windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_DirectComposition",
+    "Win32_Graphics_Direct2D",
     "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Dwm",
     "Win32_UI_Controls",
@@ -64,5 +66,10 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["WKWebV
 
 [target.'cfg(windows)'.dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
-windows = { version = "0.61", features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }
+windows = { version = "0.61", features = [
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
 wry.workspace = true

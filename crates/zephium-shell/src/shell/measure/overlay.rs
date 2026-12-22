@@ -1,10 +1,113 @@
-//! Drive the hidden sidebar's edge hitbox. No writes to hover state,
-//! redraw requests, or replacement of a live page for a picture.
+//! Drive the real edge sensor, focus handoff and spring with a content-sized
+//! test card. All pointer changes go through normal window dispatch.
 use super::*;
 use anyhow::ensure;
+use gpui::{
+    div, AnyElement, HoverListenerMode, InteractiveElement, IntoElement, ParentElement, Pixels,
+    StatefulInteractiveElement, Styled,
+};
 use gpui::{FrameEvent, FrameTimingCollector, MouseMoveEvent, PlatformInput};
 use serde_json::json;
+use std::cell::Cell;
 use std::time::{SystemTime, UNIX_EPOCH};
+use zephium_page_surface::MaterialCard;
+use zephium_ui::tokens::{radius, space, Depth};
+
+struct Fixture {
+    window: gpui::WindowId,
+    card: MaterialCard,
+    expanded: bool,
+    failed: Cell<bool>,
+    moves: Cell<u64>,
+}
+
+impl gpui::Global for Fixture {}
+
+const ROWS: [&str; 10] = [
+    "Window material",
+    "Live page",
+    "Pointer",
+    "Keyboard",
+    "Frame timing",
+    "Display scale",
+    "Page frames",
+    "Presentation",
+    "Capture",
+    "Return to page",
+];
+
+fn row_count(expanded: bool) -> usize {
+    if expanded {
+        ROWS.len()
+    } else {
+        ROWS.len() / 2
+    }
+}
+
+fn dimensions(expanded: bool) -> (gpui::Bounds<Pixels>, Pixels) {
+    let count = row_count(expanded);
+    let height = space::s16() * 2. + size::row() * count as f32;
+    let inset = space::s8();
+    (
+        gpui::Bounds::new(point(inset, inset), gpui::size(size::sidebar(), height)),
+        radius::window() + space::s2(),
+    )
+}
+
+pub(in crate::shell) fn fixture(
+    s: &mut Shell,
+    w: &mut Window,
+    cx: &mut Context<Shell>,
+) -> Option<AnyElement> {
+    let probe = cx.try_global::<Fixture>()?;
+    if probe.window != w.window_handle().window_id() {
+        return None;
+    }
+    let expanded = probe.expanded;
+    let (mut bounds, radius) = dimensions(expanded);
+    let Some(slide) = s.side_slide(s.side.floating, bounds.right(), w, cx) else {
+        let probe = cx.global::<Fixture>();
+        if probe.card.hide().is_err() {
+            probe.failed.set(true);
+        }
+        return Some(s.edge_sensor(w, cx));
+    };
+    bounds.origin.x = slide.left(bounds.left());
+    let look = zephium_ui::tokens::ActiveLook::look(&**cx);
+    let mut shadows = look.shadow(Depth::Overlay);
+    for shadow in &mut shadows {
+        shadow.color.a *= s.side.slide.value().clamp(0., 1.);
+    }
+    let probe = cx.global::<Fixture>();
+    let Ok(card) = probe.card.show(w, bounds, radius, shadows) else {
+        probe.failed.set(true);
+        return Some(div().into_any_element());
+    };
+    let rows = ROWS.into_iter().take(row_count(expanded));
+    let content = div()
+        .id("material-card-content")
+        .size_full()
+        .flex()
+        .flex_col()
+        .p(space::s16())
+        .text_color(look.ink.primary)
+        .text_size(text::body().size)
+        .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+        .on_mouse_move(|_, _, cx| {
+            if let Some(probe) = cx.try_global::<Fixture>() {
+                probe.moves.set(probe.moves.get().wrapping_add(1));
+                cx.stop_propagation();
+            }
+        })
+        .on_hover(cx.listener(|s, over, _, cx| {
+            if !over && s.side.floating {
+                s.side.floating = false;
+                cx.notify();
+            }
+        }))
+        .children(rows.map(|label| div().h(size::row()).flex().items_center().child(label)));
+    Some(card.child(content).into_any_element())
+}
 
 // Only fixed protocol words cross stdout, never the underlying error or URL.
 fn rejected(reason: &'static str) -> anyhow::Error {
@@ -48,11 +151,12 @@ fn move_pointer(
 ) -> Result<&'static str> {
     cx.update(|w, cx| {
         let moves = |cx: &gpui::App| {
-            shell.read_with(cx, |s, _| {
+            shell.read_with(cx, |s, cx| {
                 let pages = s.pages.borrow();
                 Some((
                     pages.measured_surface(id)?.1.overlay_moves()?,
                     s.side.floating,
+                    cx.global::<Fixture>().moves.get(),
                 ))
             })
         };
@@ -66,9 +170,10 @@ fn move_pointer(
             cx,
         );
         Ok(match (before, moves(cx)?) {
-            (Some((a, _)), Some((b, _))) if b == a.wrapping_add(1) => "page",
-            (Some((a, _)), Some((b, _))) if a != b => "duplicate",
-            (Some((_, was)), Some((_, now))) if was != now || !result.propagate => "gpui",
+            (Some((a, _, m)), Some((b, _, n))) if b == a.wrapping_add(1) && m == n => "page",
+            (Some((a, _, m)), Some((b, _, n))) if a == b && n == m.wrapping_add(1) => "card",
+            (Some((a, _, m)), Some((b, _, n))) if a != b || m != n => "duplicate",
+            (Some((_, was, _)), Some((_, now, _))) if was != now || !result.propagate => "gpui",
             (Some(_), Some(_)) => "unconsumed",
             _ => "missing",
         })
@@ -145,8 +250,12 @@ fn sample(
     } else {
         "placeholder"
     };
+    let probe = cx.global::<Fixture>();
+    let card = probe.card.geometry(w);
     json!({
-        "floating": s.side.floating, "edge_dip": hit_edge(w), "scale": w.scale_factor(),
+        "card": card, "failed": probe.failed.get(), "card_moves": probe.moves.get(),
+        "masked": p.as_ref().is_some_and(|p| p.masked),
+        "floating": s.side.floating, "edge_dip": card.map_or_else(|| hit_edge(w), |b| b[0] + b[2]), "scale": w.scale_factor(),
         "progress": s.side.slide.value(), "moving": s.side.slide.moving(),
         "card_focus": s.side.focus.is_focused(w),
         "presented": pages.presented(id), "live": p.as_ref().is_some_and(|p| p.live),
@@ -242,8 +351,9 @@ pub(super) async fn run(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
             hit_edge(w),
         )
     })?;
-    let (sidebar, floating) =
-        shell.read_with(cx, |s, _| (f32::from(s.side_width()), s.side.floating))?;
+    let floating = shell.read_with(cx, |s, _| s.side.floating)?;
+    let (small, radius) = dimensions(false);
+    let sidebar = f32::from(small.right());
     let right = width.min((bounds.x + bounds.width) as f32);
     let bottom = height.min((bounds.y + bounds.height) as f32);
     if floating {
@@ -252,11 +362,29 @@ pub(super) async fn run(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
     if sensor <= 0. || sensor >= sidebar {
         return Err(rejected("sensor"));
     }
-    if right <= sidebar + 24. || bounds.y <= 0. || bottom <= bounds.y as f32 + 24. {
+    if right <= sidebar + 24.
+        || bounds.y <= 0.
+        || bottom <= f32::from(dimensions(true).0.bottom())
+        || bounds.y as f32 + 24. >= f32::from(small.bottom())
+    {
         return Err(rejected("geometry"));
     }
     let away = (sidebar + right) * 0.5;
-    let y = (bounds.y as f32 + bottom) * 0.5;
+    let y = (bounds.y as f32 + f32::from(small.bottom())) * 0.5;
+    let lower = f32::from(small.bottom() + dimensions(true).0.bottom()) * 0.5;
+    cx.update(|w, cx| -> Result<()> {
+        let card = MaterialCard::new(w, cx).map_err(|_| rejected("backdrop"))?;
+        card.prepare(w, small, radius)
+            .map_err(|_| rejected("mask"))?;
+        cx.set_global(Fixture {
+            window,
+            card,
+            expanded: false,
+            failed: Cell::default(),
+            moves: Cell::default(),
+        });
+        Ok(())
+    })??;
     let _trace = Trace(gpui::set_trace_enabled(true));
     let start = cx.background_executor().now();
     let epoch = ms(SystemTime::now().duration_since(UNIX_EPOCH)?);
@@ -265,9 +393,10 @@ pub(super) async fn run(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
     let mut collector = FrameTimingCollector::new();
     let mut previous = None;
     let mut pending = None;
-    // A baseline on the page, then N full trips. Keep sampling after a
-    // one-frame change too. An idle tick is not a GPUI presentation.
-    for step in 0..=cycles * 2 {
+    // Keep every timed trip free of screen readback, including the first.
+    // The final instrumented trip still records and checks both frame streams.
+    for step in 0..=(cycles + 1) * 2 {
+        let capture = step > cycles * 2;
         let entering = step % 2 == 1;
         let phase = if step == 0 {
             "baseline"
@@ -278,20 +407,53 @@ pub(super) async fn run(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
         };
         let begin = Instant::now();
         let mut rows = Vec::new();
-        let mut shots = [0.12, 0.45, 0.76].into_iter().peekable();
+        let mut resized = false;
+        let mut tall = false;
+        let mut rest = false;
+        let mut settled = None;
+        let mut open_shot = None;
+        let mut shots = [0.18, 0.52, 0.76].into_iter().peekable();
         let mut edge = sensor;
         let mut waiting_for_leave = false;
         loop {
             let elapsed = begin.elapsed();
+            let mut resize_ms = None;
+            if entering
+                && !resized
+                && elapsed >= Duration::from_millis(460)
+                && (!capture
+                    || open_shot
+                        .is_some_and(|at: Instant| at.elapsed() >= Duration::from_millis(100)))
+                && shell.read_with(cx, |s, _| s.side.floating && !s.side.slide.moving())?
+            {
+                resize_ms = Some(at(cx.background_executor().now()));
+                shell.update(cx, |s, cx| {
+                    let fixture = cx.global_mut::<Fixture>();
+                    fixture.expanded = !fixture.expanded;
+                    gpui::App::notify(cx, s.side.layer.entity_id());
+                })?;
+                resized = true;
+                settled = None;
+            }
             let progress = (elapsed.as_secs_f32() / 0.2).min(1.);
             let (target, x, y) = if entering && rows.is_empty() {
                 ("edge", sensor * 0.5, y)
+            } else if entering
+                && tall
+                && (elapsed < Duration::from_millis(380)
+                    || (resized && resize_ms.is_none() && elapsed >= Duration::from_millis(580)))
+            {
+                // Reach into the extra rows, then leave that area before
+                // shrinking. A stale short hit region sends this to the page.
+                ("extra", sidebar * 0.5, lower)
             } else if entering {
                 ("card", (sensor + 70. * progress).min(edge * 0.75), y)
             } else if step != 0 && rows.is_empty() {
                 ("leave", away, y)
             } else if waiting_for_leave {
                 ("hold", away, y)
+            } else if step != 0 && edge == sensor && elapsed >= Duration::from_millis(500) {
+                ("return", sidebar * 0.5, y)
             } else {
                 ("page", away + 10. * progress, y)
             };
@@ -320,6 +482,7 @@ pub(super) async fn run(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
                             .map(|(work, refresh)| ms(work.saturating_sub(refresh)));
                         frames.push(json!({
                             "start_ms": at(d.draw_start), "end_ms": at(p.present_end),
+                            "signal_ms": d.signal_at.map(at), "dirty_ms": d.dirty_at.map(at),
                             "draw_ms": ms(d.draw_duration()), "present_ms": ms(p.present_duration()),
                             "interval_ms": interval, "refresh_ms": d.refresh_interval.map(ms),
                             "work_ms": work.map(ms), "budget_ms": ms(d.budget()), "over_refresh_ms": over,
@@ -334,21 +497,57 @@ pub(super) async fn run(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
                 shell.read_with(cx, |s, cx| sample(s, id, stage, initial.generation, w, cx))
             })??;
             edge = state["edge_dip"].as_f64().unwrap_or_default() as f32;
+            tall = state["card"][3]
+                .as_f64()
+                .is_some_and(|h| h > f64::from(lower))
+                && edge > sidebar * 0.75;
             waiting_for_leave = phase == "out" && state["floating"] == true;
             let position = state["progress"].as_f64().unwrap_or_default();
             let travel = if entering { position } else { 1. - position };
-            if (1..=2).contains(&step)
+            if state["failed"] == true {
+                return Err(rejected("mask"));
+            }
+            if capture
                 && !frames.is_empty()
                 && travel < 0.95
                 && shots.next_if(|&t| travel >= t).is_some()
             {
                 println!("MEASURE shot {phase} {} {}", rows.len(), at(now));
             }
+            // Let DWM display the final frame without another animation
+            // commit. Check both resting heights and the uncovered page.
+            if capture && !rest && travel == 1. && state["moving"] == false {
+                let since = settled.get_or_insert(now);
+                let dwell = if resized { 160 } else { 80 };
+                if now.duration_since(*since) >= Duration::from_millis(dwell) {
+                    if entering && open_shot.is_none() {
+                        println!("MEASURE shot open {} {}", rows.len(), at(now));
+                        open_shot = Some(now);
+                    } else if !entering || resized {
+                        let name = if entering { "rest" } else { "closed" };
+                        println!("MEASURE shot {name} {} {}", rows.len(), at(now));
+                        rest = true;
+                    }
+                }
+            }
             rows.push(json!({
+                "capture_trip": capture, "resize_ms": resize_ms,
                 "cycle": step.div_ceil(2), "phase": phase, "input_ms": dispatched, "sample_ms": at(now),
                 "target": target, "x": x, "y": y, "pointer": pointer, "state": state, "frames": frames,
             }));
-            if begin.elapsed() >= Duration::from_millis(if step == 0 { 360 } else { 650 }) {
+            if begin.elapsed()
+                >= Duration::from_millis(if step == 0 {
+                    360
+                } else if capture && entering {
+                    1050
+                } else if entering {
+                    850
+                } else if capture {
+                    800
+                } else {
+                    650
+                })
+            {
                 break;
             }
             ensure!(rows.len() < 512, "unexpected frame rate");
@@ -359,6 +558,7 @@ pub(super) async fn run(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
     }
     // Leave the fixture alive through its final bounded telemetry batch.
     pause(cx, 650).await;
+    cx.update(|_, cx| drop(cx.remove_global::<Fixture>()))?;
     println!("MEASURE overlay");
     Ok(())
 }

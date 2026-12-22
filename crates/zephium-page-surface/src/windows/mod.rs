@@ -28,8 +28,10 @@ use windows_numerics::Matrix3x2;
 mod accessibility;
 mod drag;
 mod input;
+mod material;
 mod overlay;
 mod pointer;
+pub use material::MaterialCard;
 pub use overlay::EdgeSlide;
 
 pub(super) struct Host {
@@ -80,14 +82,13 @@ struct Binding {
     exited: Option<i64>,
 }
 
-// The page's visual lives on the portal's own device: DirectComposition only
-// parents visuals of one device. Its geometry is committed with GPUI's frame,
-// which moves the page's cutout in the same commit.
+// Keep page geometry on the portal device so GPUI commits both in one frame.
 struct Target {
     parent: IDCompositionVisual,
     device: IDCompositionDevice,
     child: IDCompositionVisual,
     clip: IDCompositionRectangleClip,
+    mask: Option<material::Mask>,
 }
 
 impl Target {
@@ -102,6 +103,12 @@ impl Target {
                 .cast::<IDCompositionVisual>()?;
             let device = IUnknown::from_raw(gpui_windows_core::Interface::into_raw(device))
                 .cast::<IDCompositionDevice>()?;
+            Self::from_portal(parent, device)
+        }
+    }
+
+    fn from_portal(parent: IDCompositionVisual, device: IDCompositionDevice) -> Result<Self> {
+        unsafe {
             let child = device.CreateVisual()?;
             let clip = device.CreateRectangleClip()?;
             child.SetClip(&clip)?;
@@ -111,6 +118,7 @@ impl Target {
                 device,
                 child,
                 clip,
+                mask: None,
             })
         }
     }
@@ -176,7 +184,7 @@ impl Target {
 impl Drop for Target {
     fn drop(&mut self) {
         unsafe {
-            let _ = self.parent.RemoveVisual(&self.child);
+            let _ = self.parent.RemoveVisual(self.root());
             let _ = self.device.Commit();
         }
     }
@@ -465,7 +473,13 @@ impl Page {
                 }
             };
             let rect = bounds(p, dpi);
-            binding.target.try_borrow()?.place(p, dpi, old)?;
+            {
+                let mut target = binding.target.try_borrow_mut()?;
+                target.place(p, dpi, old)?;
+                if self.shown.get() && self.presented.get() {
+                    target.apply_card(material::current(self.hwnd), p, dpi)?;
+                }
+            }
             unsafe {
                 if old.is_none_or(|(q, scale)| scale * q.scale != dpi * p.scale) {
                     binding.controller.SetRasterizationScale(dpi * p.scale)?;
@@ -509,6 +523,15 @@ impl Page {
         }
         self.portal.platform_surface()?.set_visible(visible)?;
         if let Some(binding) = self.binding() {
+            if !visible {
+                binding.target.try_borrow_mut()?.release_card()?;
+            } else if let Some((p, dpi)) = self.geometry.get() {
+                binding.target.try_borrow_mut()?.apply_card(
+                    material::current(self.hwnd),
+                    p,
+                    dpi,
+                )?;
+            }
             binding.accessibility.show(visible);
         }
         // Give the designated page its turn to take focus before the next
@@ -548,11 +571,12 @@ impl Page {
         let Some((p, dpi)) = self.geometry.get() else {
             return false;
         };
-        p.contains(
-            point.x as f64 / dpi,
-            point.y as f64 / dpi,
-            &self.overlays.borrow(),
-        )
+        !material::current(self.hwnd).is_some_and(|shape| shape.contains(point))
+            && p.contains(
+                point.x as f64 / dpi,
+                point.y as f64 / dpi,
+                &self.overlays.borrow(),
+            )
     }
 }
 
@@ -612,9 +636,12 @@ impl Host {
                 if let Some(page) = weak.upgrade()
                     && let Some(binding) = page.binding()
                 {
-                    let target = Target::new(handle)?;
+                    let mut target = Target::new(handle)?;
                     if let Some((p, dpi)) = page.geometry.get() {
                         target.place(p, dpi, None)?;
+                        if page.showing() {
+                            target.apply_card(material::current(page.hwnd), p, dpi)?;
+                        }
                     }
                     unsafe {
                         binding.visual.SetRootVisualTarget(&target.child)?;
@@ -770,6 +797,7 @@ impl Host {
 pub struct OverlayState {
     pub hwnd: isize,
     pub live: bool,
+    pub masked: bool,
     pub generation: u64,
     pub keyboard: &'static str,
     pub bounds: Rect,
@@ -806,6 +834,7 @@ impl Surface {
         Some(OverlayState {
             hwnd: hwnd.0 as isize,
             live,
+            masked: page.binding()?.target.try_borrow().ok()?.masked(),
             generation: page.generation.get(),
             keyboard,
             bounds: placement.bounds,

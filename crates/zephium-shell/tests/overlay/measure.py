@@ -1,8 +1,8 @@
 """Run with a zephium-shell built with --features measure-overlay.
 
 Keep its window in front and unobstructed. Trips go from the page to the
-edge, into the card and straight back onto the page. Only the first trip
-requests captures. Compare later trips for timings free of screen readback. A scale
+edge, into the card and straight back onto the page. An additional final trip takes
+mid-slide and settled captures. The timed trips never request readback. A scale
 override exercises GPUI layout/rasterization and the page controller only.
 """
 import argparse
@@ -19,7 +19,7 @@ import tempfile
 import threading
 import time
 
-from capture import capture
+from capture import capture, page_pixels
 
 HERE = Path(__file__).resolve().parent
 FIELDS = ("sequence", "at_ms", "delta_ms", "hidden", "focus", "moves", "x", "y", "keys", "dpr")
@@ -28,6 +28,8 @@ FAILURES = {
     "sidebar": "Sidebar did not hide",
     "floating": "Card already open before baseline",
     "sensor": "Hidden sidebar edge missing",
+    "backdrop": "Window system backdrop unavailable",
+    "mask": "Could not apply the DirectComposition material mask",
     "controller": "Live composition controller unavailable",
     "foreground": "Measured window did not become foreground",
     "focus": "Page did not acquire keyboard focus",
@@ -150,9 +152,16 @@ def trip_failure(ticks, cycles):
         if not opened["bounds"]:
             return f"{cycle} page bounds missing under the card"
         left, top, width, height = opened["bounds"]
-        if not any(max(sensor, left) <= t["x"] < min(t["state"]["edge_dip"], left + width)
-                   and top <= t["y"] < top + height and t["pointer"] == "gpui"
-                   and t["state"]["floating"] for t in entering[1:]):
+
+        def inside(t, card):
+            if not card:
+                return False
+            x, y, w, h, _ = card
+            return (max(sensor, x, left) <= t["x"] < min(x + w, left + width)
+                    and max(y, top) <= t["y"] < min(y + h, top + height))
+
+        if not any(t["pointer"] == "card" and t["state"]["floating"]
+                   and inside(t, t["state"]["card"]) for t in entering[1:]):
             return f"{cycle} pointer did not enter the card over the page"
         if not leaving:
             return f"{cycle} missing card exit"
@@ -180,9 +189,29 @@ def trip_failure(ticks, cycles):
                      and t["state"]["moving"] and sensor < t["state"]["edge_dip"] < opened["edge_dip"]}
             if len(edges) < 2:
                 return f"{cycle} {trip[0]['phase']} missing intermediate presentations"
+        if not opened["card"] or leaving[-1]["state"]["card"]:
+            return f"{cycle} material opening not restored"
+        rest = [t for t in entering if t["frames"] and not t["state"]["moving"]
+                and t["state"]["progress"] == 1 and t["state"]["card"]]
+        heights = {t["state"]["card"][3] for t in rest}
+        if len(heights) < 2:
+            return f"{cycle} missing presented height change while open"
+        for t in rest:
+            x, y, w, h, radius = t["state"]["card"]
+            if (abs(x - 8) > .51 or abs(y - 8) > .51 or abs(radius - 20) > .51
+                    or min(w, h) <= 2 * radius or y + h >= top + height):
+                return f"{cycle} wrong resting card geometry"
+        if any(not t["state"]["masked"] for t in rest) or leaving[-1]["state"]["masked"]:
+            return f"{cycle} page mask did not follow the card"
+        if not any(t["pointer"] == "card" and t["y"] >= opened["card"][1] + min(heights)
+                   and inside(t, t["state"]["card"]) for t in entering):
+            return f"{cycle} extra rows did not receive input"
+        if not any(t["pointer"] == "page" and not t["state"]["card"] and inside(t, opened["card"])
+                   for t in leaving[1:]):
+            return f"{cycle} former card area did not return to the page"
 
 
-def slide_report(trip, page):
+def slide_report(trip, page, shots):
     # Bound both streams by the same presentations. Exclude the idle interval
     # before the first draw and the dwell after the spring has settled.
     active = [i for i, t in enumerate(trip) if t["state"]["moving"]]
@@ -194,7 +223,19 @@ def slide_report(trip, page):
         return None
     start, end = frames[0]["start_ms"], frames[-1]["end_ms"]
     samples = [s for s in page if start <= s["at_ms"] <= end]
-    intervals = [b["end_ms"] - a["end_ms"] for a, b in zip(frames, frames[1:])]
+    intervals, missed = [], []
+    for a, b in zip(frames, frames[1:]):
+        gap = b["end_ms"] - a["end_ms"]
+        intervals.append(gap)
+        if b["refresh_ms"] and gap > 1.5 * b["refresh_ms"]:
+            missed.append(dict(start_ms=a["end_ms"], end_ms=b["end_ms"],
+                               interval_budget_ms=1.5 * b["refresh_ms"],
+                               signal_ms=b.get("signal_ms"), dirty_ms=b.get("dirty_ms"),
+                               before_draw_ms=b["start_ms"] - a["end_ms"],
+                               draw_ms=b["draw_ms"], present_ms=b["present_ms"],
+                               work_ms=b["work_ms"], work_budget_ms=b["budget_ms"]))
+    overlap = sum(any("file" in shot and shot["start_ms"] < gap["end_ms"]
+                      and shot["end_ms"] > gap["start_ms"] for shot in shots) for gap in missed)
     refresh = next((f["refresh_ms"] for f in frames if f["refresh_ms"]), None)
     page_times = [start, *(s["at_ms"] for s in samples), end]
     page_gaps = [b - a for a, b in zip(page_times, page_times[1:])]
@@ -204,10 +245,33 @@ def slide_report(trip, page):
                 unknown_lateness=sum(f["late"] is None for f in frames),
                 worst_draw_ms=max(f["draw_ms"] for f in frames),
                 worst_interval_ms=max(intervals, default=None),
-                long_intervals=sum(dt > 1.5 * f["refresh_ms"] for dt, f in zip(intervals, frames[1:])
-                                   if f["refresh_ms"]),
+                long_intervals=len(missed), long_intervals_during_readback=overlap, gaps=missed,
+                capture_trip=trip[0]["capture_trip"],
                 long_page_intervals=sum(dt > 1.5 * refresh for dt in page_gaps) if refresh else None,
                 page_frames=len(samples), max_page_ms=max((s["delta_ms"] for s in samples), default=None))
+
+
+def resize_report(trip, page):
+    requests = [t["resize_ms"] for t in trip if t["resize_ms"] is not None]
+    if len(requests) != 1:
+        return None
+    start = requests[0]
+    before = [t["state"]["card"] for t in trip if t["sample_ms"] <= start and t["state"]["card"]]
+    if not before:
+        return None
+    for t in trip:
+        card = t["state"]["card"]
+        if not card or card[3] == before[-1][3] or t["state"]["moving"]:
+            continue
+        frames = [f for f in t["frames"] if f["start_ms"] >= start]
+        if not frames:
+            continue
+        frame = frames[-1]
+        end = frame["end_ms"]
+        samples = [s for s in page if start <= s["at_ms"] <= end]
+        return dict(cycle=t["cycle"], from_dip=before[-1][3], to_dip=card[3],
+                    present_ms=end - start, draw_ms=frame["draw_ms"], late=frame["late"],
+                    page_frames=len(samples), max_page_ms=max((s["delta_ms"] for s in samples), default=None))
 
 
 def focus_issue(ticks, page):
@@ -270,11 +334,19 @@ def summarize(ticks, samples, shots, cycles, scale):
         issues.append("Page bounds changed")
     if issue := focus_issue(ticks, page):
         issues.append(issue)
-    slides = []
+    slides, resizes = [], []
     for cycle in range(1, cycles + 1):
         for phase in ("in", "out"):
             trip = [t for t in ticks if t["cycle"] == cycle and t["phase"] == phase]
-            report = slide_report(trip, page)
+            if phase == "in":
+                resize = resize_report(trip, page)
+                if resize:
+                    resizes.append(resize)
+                    if resize["late"]:
+                        issues.append(f"{cycle} late height change")
+                elif not failure:
+                    issues.append(f"{cycle} missing resize timing")
+            report = slide_report(trip, page, shots)
             if not report and not failure:
                 issues.append(f"{cycle} {phase} missing slide timings")
             if report:
@@ -285,8 +357,12 @@ def summarize(ticks, samples, shots, cycles, scale):
                     issues.append(f"{cycle} {phase} page missed a refresh during motion")
                 if report["late"] or report["long_intervals"]:
                     issues.append(f"{cycle} {phase} missed slide budget")
+                    if report["long_intervals_during_readback"]:
+                        issues.append(f"{cycle} {phase} slow presentation overlapped screen readback")
     if not any(t["pointer"] == "page" for t in ticks) or not page or page[-1]["moves"] == page[0]["moves"]:
         issues.append("No confirmed page pointer movement")
+    if any(t["capture_trip"] != (t["cycle"] == cycles) for t in ticks):
+        issues.append("Unexpected capture trip")
     errors = sorted({s["error"] for s in shots if "error" in s})
     if errors:
         issues.extend(error for error in errors if error not in issues)
@@ -294,7 +370,7 @@ def summarize(ticks, samples, shots, cycles, scale):
         issues.append("Too few capture requests")
     else:
         for phase in ("in", "out"):
-            trip = [t for t in ticks if t["cycle"] == 1 and t["phase"] == phase]
+            trip = [t for t in ticks if t["cycle"] == cycles and t["phase"] == phase]
             if not any(shot["phase"] == phase and 0 <= shot["tick"] < len(trip)
                        and trip[shot["tick"]]["state"]["moving"]
                        and shot["start_ms"] >= trip[0]["input_ms"]
@@ -302,14 +378,82 @@ def summarize(ticks, samples, shots, cycles, scale):
                                for t in trip)
                        for shot in shots):
                 issues.append(f"No mid-slide capture for {phase}")
+        opened = [t for t in ticks if t["cycle"] == cycles and t["phase"] == "in"]
+        closed = [t for t in ticks if t["cycle"] == cycles and t["phase"] == "out"]
+        resize = next((t["resize_ms"] for t in opened if t["resize_ms"] is not None), None)
+
+        def settled(name, trip, start, end, card):
+            for shot in shots:
+                if shot["phase"] != name or "file" not in shot or not 0 <= shot["tick"] < len(trip):
+                    continue
+                tick = trip[shot["tick"]]
+                state = tick["state"]
+                if (not state["moving"] and state["progress"] == (0 if card is None else 1)
+                        and state["card"] == card and state["masked"] == (card is not None)
+                        and start <= tick["sample_ms"] <= shot["start_ms"] <= shot["end_ms"] <= end):
+                    return True
+            return False
+
+        if opened and resize is not None:
+            prior_card = next((t["state"]["card"] for t in reversed(opened)
+                               if t["sample_ms"] <= resize), None)
+            if not prior_card or not settled("open", opened, opened[0]["input_ms"], resize, prior_card):
+                issues.append("No settled capture before resize")
+            if not settled("rest", opened, resize, opened[-1]["sample_ms"], opened[-1]["state"]["card"]):
+                issues.append("No settled capture after resize")
+        if closed and not settled("closed", closed, closed[0]["input_ms"], closed[-1]["sample_ms"], None):
+            issues.append("No settled capture after close")
     edges = sorted({s["edge_dip"] for s in states})
     if len(edges) < 2:
         issues.append("No change in sidebar hit region")
-    return dict(cycles=cycles, slides=slides, ticks=len(ticks), draws=len(frames), observed_edges_dip=edges,
+    timed = [t for t in ticks if not t["capture_trip"]]
+    timed_frames = [f for t in timed for f in t["frames"]]
+    heights = sorted({s["card"][3] for s in states if s["card"]})
+    return dict(cycles=cycles - 1, capture_cycle=cycles, slides=slides, resizes=resizes, ticks=len(ticks),
+                timed_draws=len(timed_frames), timed_late=sum(f["late"] is True for f in timed_frames),
+                card_heights_dip=heights, card_moves=sum(t["pointer"] == "card" for t in ticks),
+                page_moves=sum(t["pointer"] == "page" for t in ticks),
+                draws=len(frames), observed_edges_dip=edges,
                 late=sum(f["late"] is True for f in frames),
                 unknown_lateness=sum(f["late"] is None for f in frames),
                 page_frames=len(page), max_page_ms=max((s["delta_ms"] for s in page), default=None),
                 issues=issues)
+
+
+def check_captures(folder, ticks, shots):
+    # Read the saved DIBs only after the last trip. A healthy controller and
+    # uninterrupted animation callbacks cannot prove a single visible pixel.
+    for shot in shots:
+        if "file" not in shot:
+            continue
+        phase = {"open": "in", "rest": "in", "closed": "out"}.get(shot["phase"], shot["phase"])
+        trip = [t for t in ticks if t["capture_trip"] and t["phase"] == phase]
+        i = shot["tick"]
+        closed = shot["phase"] == "closed"
+        released = None
+        if closed:
+            released = next((t["state"]["card"] for t in reversed(ticks)
+                             if t["capture_trip"] and t["phase"] == "in"), None)
+        if not 0 <= i < len(trip) or not (released if closed else trip[i]["state"]["card"]):
+            shot["error"] = "Missing captured card geometry"
+            continue
+        try:
+            with (folder / shot["file"]).open("rb") as bitmap:
+                shot["pixels"] = page_pixels(bitmap, shot["width"], shot["height"], trip, i,
+                                             released=released)
+        except (OSError, ValueError):
+            shot["error"] = "Cannot read overlay capture"
+            continue
+        pixels = shot["pixels"]
+        if (pixels["beside"] or 0) < .65 or (pixels["below"] or 0) < .65:
+            shot["error"] = f'{shot["file"]} missing visible page outside card'
+        elif closed:
+            if (pixels["inside"] or 0) < .65:
+                shot["error"] = f'{shot["file"]} missing page in former card area'
+        elif shot["phase"] in ("open", "rest") and pixels["inside"] is None:
+            shot["error"] = "Cannot verify resting card interior"
+        elif (pixels["inside"] or 0) > .05:
+            shot["error"] = f'{shot["file"]} page visible through card'
 
 
 def run(args, folder, port, ticks, shots):
@@ -337,12 +481,12 @@ def run(args, folder, port, ticks, shots):
                     _, _, handle, native, effective = line.split()
                     hwnd = int(handle)
                 elif line.startswith("MEASURE tick "):
-                    if len(ticks) >= 41 * 512:
+                    if len(ticks) >= 43 * 512:
                         raise RuntimeError("Too many frame samples")
                     ticks.append(json.loads(line.removeprefix("MEASURE tick ")))
-                elif line.startswith("MEASURE shot ") and hwnd and len(shots) < 6:
+                elif line.startswith("MEASURE shot ") and hwnd and len(shots) < 9:
                     _, _, phase, tick, at = line.split()
-                    if phase not in ("in", "out"):
+                    if phase not in ("in", "out", "open", "rest", "closed"):
                         raise RuntimeError("Invalid capture phase")
                     shot = dict(phase=phase, tick=int(tick), requested_ms=float(at))
                     try:
@@ -390,8 +534,9 @@ def main():
     try:
         with temporary_profile("zephium-overlay-") as folder, fixture() as (port, samples):
             native, effective = run(args, folder, port, ticks, shots)
+        check_captures(args.out, ticks, shots)
         samples.sort(key=lambda s: s["at_ms"])
-        summary = summarize(ticks, samples, shots, args.cycles, effective)
+        summary = summarize(ticks, samples, shots, args.cycles + 1, effective)
         summary.update(native_scale=native, effective_scale=effective)
     except RuntimeError as exc:
         summary = dict(issues=[str(exc)])

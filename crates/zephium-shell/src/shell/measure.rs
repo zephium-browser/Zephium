@@ -6,7 +6,7 @@ use gpui::{point, px, AsyncWindowContext, Keystroke, WeakEntity};
 use std::time::Instant;
 
 #[cfg(all(windows, feature = "measure-overlay"))]
-mod overlay;
+pub(super) mod overlay;
 
 pub async fn run(shell: WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Result<()> {
     let (tx, rx) = async_channel::bounded::<String>(8);
