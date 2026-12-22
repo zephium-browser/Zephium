@@ -5,7 +5,8 @@ pub mod doc;
 pub mod glance;
 pub mod reading;
 
-pub fn shown(raw: &str, limit: usize) -> Option<String> {
+/// Text on one line and within `limit`, without what cannot be seen.
+pub(crate) fn line(raw: &str, limit: usize) -> String {
     let mut out = String::new();
     let mut space = false;
     for ch in raw.chars().filter(|&c| visible_char(c)) {
@@ -21,6 +22,13 @@ pub fn shown(raw: &str, limit: usize) -> Option<String> {
         }
         out.push(ch);
     }
+    out
+}
+
+/// The same for something that is shown as it is. One that looks like an
+/// address is refused, for nobody checked where it leads.
+pub fn shown(raw: &str, limit: usize) -> Option<String> {
+    let out = line(raw, limit);
     let lower = out.to_ascii_lowercase();
     (!out.is_empty()
         && !lower.contains("://")

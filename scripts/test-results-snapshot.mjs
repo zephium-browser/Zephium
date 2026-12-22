@@ -20,6 +20,7 @@ function grid(tab) {
     item(i) { return this[i] ?? null; }
   }
   class Element extends Node {
+    get localName() { return this.img ? 'a' : 'img'; }
     matches() { return false; }
     getAttribute(key) { return this[key] ?? null; }
     closest(selector) { return selector === 'a[href]' ? this.link : null; }
