@@ -351,6 +351,8 @@ def report(out, log, status, samples, windows, *, camera=True):
                           "switcher opened", "switcher arrow", "switcher return", "switcher close",
                           "second reopen", "notes key", "tasks key", "time key", "ask key",
                           "blank note key", "three page previews", "four live pages")
+    if only == "live":
+        required_steps = ("clean quit", "journey complete", "live search 1")
     if only == "map":
         required_steps = ("clean quit", "journey complete", "search map", "searches come back")
     if only == "extensions":
@@ -411,7 +413,7 @@ def report(out, log, status, samples, windows, *, camera=True):
         passes += walked
         failures += broken
     full = not (talk or voice or watch or morning or press or quitting
-                or only in ("browse", "map", "workflow", "agent", "pages", "places", "services", "extensions", "migration"))
+                or only in ("browse", "live", "map", "workflow", "agent", "pages", "places", "services", "extensions", "migration"))
     if (full and not {5, 60} <= set(samples)) or ((full or only == "browse") and elapsed == "missing"):
         failures.append("missing measurements")
     if errors:
@@ -438,7 +440,9 @@ def report(out, log, status, samples, windows, *, camera=True):
         name, _, theme = picture.stem.rpartition("-")
         with picture.open("rb") as stream:
             header = stream.read(24)
-        if (header[:8] != b"\x89PNG\r\n\x1a\n" or int.from_bytes(header[16:20], "big") != 1500
+        # A live search is kept as sharp as it was.
+        wide = int.from_bytes(header[16:20], "big")
+        if (header[:8] != b"\x89PNG\r\n\x1a\n" or (wide < 1500 if only == "live" else wide != 1500)
                 or not int.from_bytes(header[20:24], "big")):
             failures.append(f"invalid picture {picture.stem}")
             continue

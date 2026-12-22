@@ -5,6 +5,7 @@ mod a11y;
 mod everyday_places;
 mod front;
 mod home;
+mod live;
 mod look;
 #[cfg(feature = "measure")]
 mod memory;
@@ -437,7 +438,10 @@ impl<H: Capture> Check<'_, H> {
                     px[3] = 255;
                 }
             }
-            let frame = resize::resize(image, 1500, height * 1500 / width);
+            // A live search is looked at as sharp as it was.
+            let sharp = std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("live");
+            let wide = if sharp { width } else { 1500 };
+            let frame = resize::resize(image, wide, height * wide / width);
             // Kept even when a condition below fails, so it can be looked at.
             frame.save(path)?;
             ensure!(frame.pixels().any(|p| p != frame.get_pixel(0, 0)));
@@ -1188,6 +1192,11 @@ pub async fn run<H: Capture>(
     scene!(start, check.picture("01-start", None))?;
     // Only these searches, read from the selected engine.
     if let Ok(asked) = std::env::var("ZEPHIUM_CHECK_SEARCHES") {
+        if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("live") {
+            check.live(&asked).await?;
+            println!("PASS journey complete");
+            return Ok(());
+        }
         check.searches(&asked).await?;
         println!("PASS journey complete");
         return Ok(());
