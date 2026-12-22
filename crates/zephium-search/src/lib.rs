@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! One search per owner. Poll sources on the host's runtime and drop the
 //! future on cancellation. Only the folded representation is for storage.
+pub mod answers;
 pub mod calculation;
 mod contract;
 mod detail;

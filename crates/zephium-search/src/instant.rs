@@ -165,7 +165,7 @@ fn ambiguous(n: &str) -> bool {
         .is_some_and(|(a, b)| b.len() == 3 && a != "0")
 }
 
-fn sum(s: &str) -> Option<String> {
+pub(super) fn sum(s: &str) -> Option<String> {
     // ISO dates are never a subtraction, even while typing the next word.
     if s.as_bytes().get(4) == Some(&b'-') && s.as_bytes().get(7) == Some(&b'-') {
         return None;
