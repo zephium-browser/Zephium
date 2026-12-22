@@ -233,7 +233,7 @@ pub(crate) fn bookmarks(profile: &Path) -> Result<Vec<ImportNode>, ImportError> 
         if let Some(sealed) = written(&profile.join(sealed)) {
             let open = written(&path).and_then(|open| open.checked_add(TOGETHER));
             if open.is_none_or(|open| sealed > open) {
-                return Err(ImportError::Unreadable);
+                return Err(ImportError::Sealed);
             }
         }
         match std::fs::metadata(&path) {
@@ -374,12 +374,12 @@ mod tests {
         file.set_modified(old).unwrap();
         assert!(matches!(
             super::bookmarks(profile.path()),
-            Err(crate::ImportError::Unreadable)
+            Err(crate::ImportError::Sealed)
         ));
         std::fs::remove_file(&open).unwrap();
         assert!(matches!(
             super::bookmarks(profile.path()),
-            Err(crate::ImportError::Unreadable)
+            Err(crate::ImportError::Sealed)
         ));
     }
 

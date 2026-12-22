@@ -116,7 +116,7 @@ pub(crate) fn chromium(profile: &Path) -> Result<Vec<OpenTab>, ImportError> {
         .first()
         .is_some_and(|(begun, _)| *begun > newest.saturating_add(TOGETHER))
     {
-        return Err(ImportError::Unreadable);
+        return Err(ImportError::Sealed);
     }
     let mut refused = ImportError::Missing;
     for (_, path) in plain {
@@ -642,7 +642,7 @@ mod tests {
         std::fs::write(sealed.join(later), b"SNSS").unwrap();
         assert!(matches!(
             chromium(profile.path()),
-            Err(ImportError::Unreadable)
+            Err(ImportError::Sealed)
         ));
     }
 
