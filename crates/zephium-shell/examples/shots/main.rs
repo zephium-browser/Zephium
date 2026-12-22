@@ -2925,6 +2925,7 @@ fn stop_view(k: u8) -> flow::StopView {
         site: site.into(),
         kind,
         target: target.map(Into::into),
+        always: None,
     }
 }
 

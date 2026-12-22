@@ -2,9 +2,9 @@
 //! before the words about it, and whether it is for them stands beside it.
 
 use gpui::prelude::FluentBuilder as _;
-use zephium_host::cards::runs::{spoken, Item, Known, Shows};
+use zephium_host::cards::runs::{currency, spoken, Item, Known, Shows};
 use zephium_ui::material::{edge_layer, Reach, Relief};
-use zephium_ui::parts::answer::{figure, Facts};
+use zephium_ui::parts::answer::figure;
 use zephium_ui::parts::found::{Mark, Pane, Shelf, Shot, Still, Way, Whose};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{line, radius, size, Depth};
@@ -37,6 +37,13 @@ fn score(words: &str) -> bool {
         (_, Some(part)) => number(part),
         _ => false,
     }
+}
+
+/// What it costs there, where that is all that is said of it.
+fn cost(item: &Item) -> Option<String> {
+    let said = spoken(&item.detail).trim_end_matches('.').to_owned();
+    let priced = said.contains(|c: char| c.is_ascii_digit()) && said.split(' ').any(currency);
+    (priced && said.chars().count() <= 20).then_some(said)
 }
 
 impl AnswerLayer {
@@ -142,14 +149,8 @@ impl AnswerLayer {
             .then(|| self.said_beside(layout, on_right, cx));
         let facts = (!known.is_empty()).then(|| {
             let known: Vec<_> = known.iter().map(|(l, v)| (l, v.words())).collect();
-            let facts = Facts {
-                id: 0,
-                items: self.facts(on.doc, &known, on.sight),
-                width: if under { left } else { right },
-                trace: on.trace.clone(),
-                open: self.follows(cx),
-                scale: s,
-            };
+            let width = if under { left } else { right };
+            let facts = self.facts(on.doc, &known, width, (on.sight, on.trace), cx);
             self.coming("facts", facts, on.sight)
         });
         let ways = (!further.is_empty()).then(|| self.ways(further, on_right, cx));
@@ -235,7 +236,7 @@ impl AnswerLayer {
         let about = about.map(|known| {
             let words = super::super::parts::capital(&spoken(known.words()));
             let words = words.trim_end_matches('.').replace("; ", ", ");
-            look::words(words, text::lead(), 2, ink.secondary, s).max_w(s.at(LINE))
+            (on.trace.words(words, text::lead(), 2, ink.secondary, s)).max_w(s.at(LINE))
         });
         let name = div()
             .flex()
@@ -243,7 +244,7 @@ impl AnswerLayer {
             .flex_1()
             .min_w_0()
             .gap(s.of(space::s4()))
-            .child(look::words(name.to_owned(), step, 2, ink.primary, s))
+            .child(on.trace.words(name.to_owned(), step, 2, ink.primary, s))
             .children(about);
         let head = div()
             .flex()
@@ -273,7 +274,8 @@ impl AnswerLayer {
         let (s, look) = (on.sight.scale, on.sight.look);
         let head = layout.head.clone().unwrap_or_default();
         let wide = self.even(&head, figure(), on.width, cx);
-        let head = look::words(head, figure(), 5, look.ink.primary, s).max_w(s.at(wide));
+        let head = on.trace.words(head, figure(), 5, look.ink.primary, s);
+        let head = head.max_w(s.at(wide));
         let words: Vec<Prose> = layout
             .words
             .iter()
@@ -298,7 +300,7 @@ impl AnswerLayer {
         self.coming("told", said, on.sight)
     }
 
-    fn plate(
+    pub(super) fn plate(
         &mut self,
         n: Cite,
         still: Still,
@@ -420,7 +422,7 @@ impl AnswerLayer {
 
     /// Where to go on with it: where it can be watched, bought or read, each
     /// a place to press and what it says there.
-    fn ways(&mut self, items: &[Item], on: On, cx: &mut Context<Self>) -> Div {
+    pub(super) fn ways(&mut self, items: &[Item], on: On, cx: &mut Context<Self>) -> Div {
         let (s, look) = (on.sight.scale, on.sight.look);
         let ways: Vec<(Way, &Item)> = items
             .iter()
@@ -431,7 +433,7 @@ impl AnswerLayer {
                 let source = on.doc.sources.iter().find(|s| s.site.as_ref() == site);
                 let way = Way {
                     name: item.name.clone().into(),
-                    note: SharedString::default(),
+                    note: cost(item).unwrap_or_default().into(),
                     icon: source.and_then(|source| self.tuned(&source.icon, &look)),
                     main: i == 0,
                     shelf: Shelf {
@@ -451,7 +453,10 @@ impl AnswerLayer {
             .map(|(i, (way, item))| {
                 let site = crate::media::site_name(&item.url).unwrap_or_default();
                 let go = self.lead_to(item.url.clone(), cx);
-                let said = super::super::parts::capital(&spoken(&item.detail));
+                let said = match cost(item) {
+                    Some(_) => String::new(),
+                    None => super::super::parts::capital(&spoken(&item.detail)),
+                };
                 let said = said.trim_end_matches('.').to_owned();
                 let own = way.width(cx).min(on.width);
                 div()

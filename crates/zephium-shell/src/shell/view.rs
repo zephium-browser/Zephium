@@ -569,6 +569,11 @@ impl Render for Shell {
                     w.toggle_fullscreen();
                 }
             }))
+            .on_action(cx.listener(|this, _: &gpui_component::input::Copy, _, cx| {
+                if !this.copy_said(cx) {
+                    cx.propagate()
+                }
+            }))
             .on_action(cx.listener(|this, _: &ShowAll, _, cx| this.zoom_keys(None, cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_keys(Some(true), cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_keys(Some(false), cx)))
@@ -607,6 +612,16 @@ impl Render for Shell {
 }
 
 impl Shell {
+    /// Takes the words along that are marked in an answer.
+    fn copy_said(&mut self, cx: &mut Context<Self>) -> bool {
+        let beside = self.front.talk.as_ref().and_then(|t| t.marks.words());
+        let Some(words) = beside.or_else(|| self.answer_layer.read(cx).marked(cx)) else {
+            return false;
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(words));
+        true
+    }
+
     /// What can be done on the canvas, or with what is chosen on it.
     pub(super) fn canvas_menu(&self, selected: &[CardId], cx: &mut Context<Self>) -> Option<Menu> {
         if self.place != Place::Canvas {
@@ -614,6 +629,12 @@ impl Shell {
         }
         let (first, many) = (selected.first().copied(), selected.len());
         let mut with = Vec::new();
+        if self.answer_layer.read(cx).marked(cx).is_some() {
+            let copy = self.item("copy", "Copy", cx, |this, _, cx| {
+                this.copy_said(cx);
+            });
+            with.push(copy.sign(Sign::Copy).keys(keys("C")));
+        }
         if many == 1
             && let Some(id) = first
         {

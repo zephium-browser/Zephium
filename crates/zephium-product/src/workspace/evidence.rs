@@ -284,7 +284,8 @@ pub(super) fn same_page(a: &Url, b: &Url) -> bool {
 
 /// The results worth reading first: the search's own order, moved by how
 /// much of the question each one speaks to. Films, feeds and files are left
-/// for last, and no site is read more than twice.
+/// for last. One search reads no site more than twice, and all of them none
+/// more than four times: one shop may well sell all there is to choose from.
 pub(super) fn choose(
     hits: &[Hit],
     terms: &Terms,
@@ -365,8 +366,10 @@ pub(super) fn choose(
             break;
         }
         let before = || taken.iter().chain(&out);
+        let of = |u: &&Url| site(u) == site(&hit.url);
         if before().any(|u| same_page(u, &hit.url))
-            || before().filter(|u| site(u) == site(&hit.url)).count() >= 2
+            || out.iter().filter(of).count() >= 2
+            || before().filter(of).count() >= 4
         {
             continue;
         }
@@ -462,7 +465,13 @@ mod tests {
         // A site the question's own experts would believe goes first.
         let known = choose(&hits, &terms, &["example.net".into()], &[], 1);
         assert_eq!(site(&known[0]), "b.example.net");
+        // The next search may read on there, though not without end.
         let more = choose(&hits, &terms, &[], &first, 3);
-        assert_eq!(more.iter().map(site).collect::<Vec<_>>(), ["v.example.org"]);
+        let of = |urls: &[Url]| urls.iter().map(|u| site(u).to_owned()).collect::<Vec<_>>();
+        assert_eq!(of(&more), ["a.example.com", "v.example.org"]);
+        let many: Vec<Url> = (0..4)
+            .map(|i| Url::parse(&format!("https://a.example.com/{i}")).unwrap())
+            .collect();
+        assert!(!of(&choose(&hits, &terms, &[], &many, 9)).contains(&"a.example.com".into()));
     }
 }

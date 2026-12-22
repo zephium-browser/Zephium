@@ -83,6 +83,7 @@ async fn camera_replays_keep_publishing_after_a_page_action() {
         let request = Request {
             words: "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?"
                 .into(),
+            typed: false,
             selected: vec![],
             beside: false,
             workspace: false,
@@ -164,6 +165,7 @@ async fn camera_replays_keep_publishing_after_a_page_action() {
             .unwrap();
         let request = Request {
             words: "The same for body budget $1,600".into(),
+            typed: false,
             selected: vec![Selection {
                 card: first.id,
                 changed: first.changed,
@@ -218,6 +220,7 @@ async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
     ] {
         let request = Request {
             words: question.into(),
+            typed: false,
             beside: page.is_some(),
             selected: page.clone().into_iter().chain(previous.take()).collect(),
             workspace: false,
@@ -278,6 +281,7 @@ async fn page_questions_reopen_on_the_same_card_without_repeating_the_fetch() {
             scope,
             Request {
                 words: "What is included?".into(),
+                typed: false,
                 beside: true,
                 selected: page.into_iter().chain(previous).collect(),
                 workspace: false,
