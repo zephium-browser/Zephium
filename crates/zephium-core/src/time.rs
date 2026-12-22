@@ -313,7 +313,7 @@ pub fn normalize_site(input: &str) -> Option<String> {
         url::Host::Domain(domain) => domain.trim_end_matches('.').to_owned(),
         url::Host::Ipv4(_) | url::Host::Ipv6(_) => return None,
     };
-    let host = host.strip_prefix("www.").unwrap_or(&host).to_owned();
+    let host = host.trim_start_matches("www.").to_owned();
     (!host.is_empty() && host.len() <= MAX_SITE_BYTES && host.contains('.')).then_some(host)
 }
 
@@ -713,6 +713,10 @@ mod tests {
     fn typed_sites_reduce_to_their_host() {
         assert_eq!(
             normalize_site("https://www.YouTube.com/watch?v=1").as_deref(),
+            Some("youtube.com")
+        );
+        assert_eq!(
+            normalize_site("https://www.www.YouTube.com/watch?v=1").as_deref(),
             Some("youtube.com")
         );
         assert_eq!(normalize_site(" x.com ").as_deref(), Some("x.com"));
