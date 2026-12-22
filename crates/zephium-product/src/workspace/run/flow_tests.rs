@@ -358,7 +358,7 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
         let turns = script.1.lock().unwrap();
         assert_eq!(turns[0].cache_key, turns[1].cache_key);
         assert!(
-            matches!(turns[1].messages.last(),Some(WorkModelMessage::ToolResults(r)) if r.len()==1 && r[0].content.contains("<page-data-") && r[0].content.contains("Kettle 2"))
+            matches!(turns[1].messages.iter().rev().nth(1),Some(WorkModelMessage::ToolResults(r)) if r.len()==1 && r[0].content.contains("<page-data-") && r[0].content.contains("Kettle 2"))
         );
     }
     assert_eq!(run.status_now(), TaskState::Done);
