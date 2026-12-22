@@ -1711,13 +1711,8 @@ mod tests {
             b.cx.advance_clock(std::time::Duration::from_secs(1));
             b.settle(
                 |s| s.places.books.error.is_none(),
-                |s| {
-                    s.places
-                        .books
-                        .doc
-                        .as_ref()
-                        .is_some_and(|d| d.input.is_some())
-                },
+                // Beside a page the notes stand first, so none is opened.
+                |s| s.places.books.loaded && !s.places.books.items.is_empty(),
             )?;
             assert_eq!(b.read(|s| s.places.books.items.len()), 1);
             Ok(())

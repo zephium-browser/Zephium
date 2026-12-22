@@ -1634,9 +1634,11 @@ fn closing_a_place_leaves_no_animation_running() -> anyhow::Result<()> {
             s.show_panel(None, cx);
             s.focus_canvas(w, cx);
         })?;
-        for _ in 0..16 {
+        // The page takes its room back on the real clock.
+        for _ in 0..100 {
             b.cx.advance_clock(zephium_ui::motion::FADE);
             draw(b)?;
+            std::thread::sleep(Duration::from_millis(10));
         }
         let frames = bench::SHELL.get();
         for _ in 0..4 {

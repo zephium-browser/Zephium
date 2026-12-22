@@ -267,6 +267,10 @@ fn length(words: &[Word]) -> Option<(usize, u32)> {
         n => n,
     };
     let unit = &words.get(1)?.text;
+    // "by dec 24 45min" says a day and then how long.
+    if !unit.chars().all(char::is_alphabetic) {
+        return None;
+    }
     Some((used + 2, duration(&format!("{many}{unit}"))?))
 }
 
