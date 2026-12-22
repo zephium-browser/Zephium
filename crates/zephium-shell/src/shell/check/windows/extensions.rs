@@ -440,6 +440,7 @@ impl Walk<'_> {
             let address = |(id, _): &(CardId, _)| s.store.address(*id).map(String::from);
             rows.iter().filter_map(address).collect::<Vec<_>>()
         };
+        #[cfg(target_os = "macos")]
         let was = self.at(0).update(|s, _, _| addresses(s, &before))?;
         let pressed = self.popup(0, ONE_TAB, "one-tab").await;
         self.pause(2500).await;
