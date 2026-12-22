@@ -34,7 +34,8 @@ pub(crate) struct TestWindowState {
     renderer: Option<Box<dyn PlatformHeadlessRenderer>>,
     pub(crate) should_close_handler: Option<Box<dyn FnMut() -> bool>>,
     close_callback: Option<Box<dyn FnOnce()>>,
-    hit_test_window_control_callback: Option<Box<dyn FnMut() -> Option<WindowControlArea>>>,
+    hit_test_window_control_callback:
+        Option<Box<dyn FnMut(Option<Point<Pixels>>) -> Option<WindowControlArea>>>,
     attached_native_views: Rc<Cell<usize>>,
     focused_native_view: Option<NativeViewId>,
     hit_test_native_view_callback: Option<Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>>,
@@ -382,6 +383,16 @@ impl TestWindow {
         self.0.lock().request_frame_callback = Some(callback);
     }
 
+    pub(crate) fn hit_test_window_control(
+        &self,
+        position: Option<Point<Pixels>>,
+    ) -> Option<WindowControlArea> {
+        let mut callback = self.0.lock().hit_test_window_control_callback.take()?;
+        let area = callback(position);
+        self.0.lock().hit_test_window_control_callback = Some(callback);
+        area
+    }
+
     pub fn simulate_input(&mut self, event: PlatformInput) -> bool {
         let mut lock = self.0.lock();
         let Some(mut callback) = lock.input_callback.take() else {
@@ -664,7 +675,17 @@ impl PlatformWindow for TestWindow {
         self.0.lock().close_callback = Some(callback);
     }
 
-    fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
+    fn on_hit_test_window_control(
+        &self,
+        mut callback: Box<dyn FnMut() -> Option<WindowControlArea>>,
+    ) {
+        self.on_hit_test_window_control_at(Box::new(move |_| callback()));
+    }
+
+    fn on_hit_test_window_control_at(
+        &self,
+        callback: Box<dyn FnMut(Option<Point<Pixels>>) -> Option<WindowControlArea>>,
+    ) {
         self.0.lock().hit_test_window_control_callback = Some(callback);
     }
 

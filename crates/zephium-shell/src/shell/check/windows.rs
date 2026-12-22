@@ -15,6 +15,44 @@ mod system;
 pub(super) use system::foreground;
 mod two;
 
+#[cfg(windows)]
+impl<H: Capture> Check<'_, H> {
+    pub(super) async fn caption_buttons(&mut self) -> Result<()> {
+        use gpui::{point, px};
+        use zephium_ui::tokens::size;
+
+        let width = self.cx.update(|w, _| w.viewport_size().width)?;
+        let middle = (size::rim() + size::field_bar()) / 2.;
+        let at = |n: f32| point(width - size::caption_button() * n, middle);
+        let handle = self.cx.window_handle();
+        for (name, n, expected) in [
+            ("minimize", 2.5, 8),
+            ("maximize", 1.5, 9),
+            ("close", 0.5, 20),
+        ] {
+            let center = at(n);
+            let hits = [
+                system::caption_hit(handle, center, self.cx)?,
+                system::caption_hit(handle, point(center.x, px(1.)), self.cx)?,
+            ];
+            observed(name, hits == [expected; 2], hits);
+        }
+
+        for (name, position) in [("maximize", at(1.5)), ("close", at(0.5))] {
+            for (state, pressed) in [("hover", false), ("pressed", true)] {
+                self.picture_with(
+                    &format!("caption-{name}-{state}"),
+                    None,
+                    None,
+                    Some(PicturePointer { position, pressed }),
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 struct Opened {
     handle: AnyWindowHandle,

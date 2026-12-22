@@ -34,8 +34,8 @@ use std::{
 };
 
 use crate::{
-    AnyWindowHandle, App, AppContext as _, AsyncApp, DispatchEventResult, PlatformInput,
-    PlatformWindow, Window, WindowControlArea,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, DispatchEventResult, Pixels, PlatformInput,
+    PlatformWindow, Point, Window, WindowControlArea,
 };
 
 thread_local! {
@@ -152,8 +152,8 @@ pub(crate) fn register(
         let this = this.clone();
         move |event| ReentrantWindowCallbacks::input(&this, event)
     }));
-    platform_window.on_hit_test_window_control(Box::new(move || {
-        ReentrantWindowCallbacks::hit_test_window_control(&this)
+    platform_window.on_hit_test_window_control_at(Box::new(move |position| {
+        ReentrantWindowCallbacks::hit_test_window_control(&this, position)
     }));
 }
 
@@ -200,16 +200,29 @@ impl ReentrantWindowCallbacks {
     }
 
     /// The `on_hit_test_window_control` callback.
-    fn hit_test_window_control(this: &Rc<Self>) -> Option<WindowControlArea> {
+    fn hit_test_window_control(
+        this: &Rc<Self>,
+        position: Option<Point<Pixels>>,
+    ) -> Option<WindowControlArea> {
         if !this.app_is_free() {
             return None;
         }
         this.update_window("hit-testing window controls", |window, _| {
+            let platform = &window.platform_window;
+            if position.is_some()
+                && window.rendered_frame.window_control_geometry
+                    != (platform.content_size(), platform.scale_factor())
+            {
+                return None;
+            }
             window
                 .rendered_frame
                 .window_control_hitboxes
                 .iter()
-                .find(|(_, hitbox)| window.mouse_hit_test.ids.contains(&hitbox.id))
+                .find(|(_, hitbox)| match position {
+                    Some(at) => hitbox.bounds.contains(&at) && hitbox.is_hovered_at(at, window),
+                    None => window.mouse_hit_test.ids.contains(&hitbox.id),
+                })
                 .map(|(area, _)| *area)
         })
         .flatten()

@@ -123,12 +123,13 @@ impl WindowsWindowInner {
             WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
                 crate::fast::pointer_exit::handle_mouse_leave(self, handle, msg)
             }
-            WM_NCMOUSEMOVE => self.handle_nc_mouse_move_msg(handle, lparam),
-            // Treat double click as a second single click, since we track the double clicks ourselves.
-            // If you don't interact with any elements, this will fall through to the windows default
-            // behavior of toggling whether the window is maximized.
-            WM_NCLBUTTONDBLCLK | WM_NCLBUTTONDOWN => {
-                self.handle_nc_mouse_down_msg(handle, MouseButton::Left, wparam, lparam)
+            WM_NCMOUSEMOVE | WM_NCLBUTTONDBLCLK | WM_NCLBUTTONDOWN => {
+                crate::fast::caption_buttons::route(
+                    msg,
+                    wparam,
+                    || self.handle_nc_mouse_move_msg(handle, lparam),
+                    || self.handle_nc_mouse_down_msg(handle, MouseButton::Left, wparam, lparam),
+                )
             }
             WM_NCRBUTTONDOWN => {
                 self.handle_nc_mouse_down_msg(handle, MouseButton::Right, wparam, lparam)
@@ -136,14 +137,27 @@ impl WindowsWindowInner {
             WM_NCMBUTTONDOWN => {
                 self.handle_nc_mouse_down_msg(handle, MouseButton::Middle, wparam, lparam)
             }
-            WM_NCLBUTTONUP => {
-                self.handle_nc_mouse_up_msg(handle, MouseButton::Left, wparam, lparam)
+            WM_CANCELMODE | WM_CAPTURECHANGED => {
+                crate::fast::caption_buttons::capture_changed(
+                    msg,
+                    lparam,
+                    self.hide_title_bar,
+                    |capture| self.cancel_caption_press(handle, capture),
+                );
+                None
             }
+            WM_NCLBUTTONUP | WM_LBUTTONUP => route_left_up(
+                msg,
+                self.hide_title_bar,
+                self.state.nc_button_pressed.get(),
+                || self.handle_nc_mouse_up_msg(handle, MouseButton::Left, msg, wparam, lparam),
+                || self.handle_mouse_up_msg(handle, MouseButton::Left, lparam),
+            ),
             WM_NCRBUTTONUP => {
-                self.handle_nc_mouse_up_msg(handle, MouseButton::Right, wparam, lparam)
+                self.handle_nc_mouse_up_msg(handle, MouseButton::Right, msg, wparam, lparam)
             }
             WM_NCMBUTTONUP => {
-                self.handle_nc_mouse_up_msg(handle, MouseButton::Middle, wparam, lparam)
+                self.handle_nc_mouse_up_msg(handle, MouseButton::Middle, msg, wparam, lparam)
             }
             WM_LBUTTONDOWN => self.handle_mouse_down_msg(handle, MouseButton::Left, lparam),
             WM_RBUTTONDOWN => self.handle_mouse_down_msg(handle, MouseButton::Right, lparam),
@@ -151,7 +165,6 @@ impl WindowsWindowInner {
             WM_XBUTTONDOWN => {
                 self.handle_xbutton_msg(handle, wparam, lparam, Self::handle_mouse_down_msg)
             }
-            WM_LBUTTONUP => self.handle_mouse_up_msg(handle, MouseButton::Left, lparam),
             WM_RBUTTONUP => self.handle_mouse_up_msg(handle, MouseButton::Right, lparam),
             WM_MBUTTONUP => self.handle_mouse_up_msg(handle, MouseButton::Middle, lparam),
             WM_XBUTTONUP => {
@@ -425,14 +438,11 @@ impl WindowsWindowInner {
                 .hovered_status_change
                 .set(Some(callback));
         }
-        if let Some(mut func) = self.state.callbacks.input.take() {
-            func(PlatformInput::MouseExited(MouseExitEvent {
-                position: self.state.mouse_position.get(),
-                pressed_button: None,
-                modifiers: current_modifiers(),
-            }));
-            self.state.callbacks.input.set(Some(func));
-        }
+        crate::fast::caption_buttons::dispatch_exit(
+            &self.state.callbacks,
+            self.state.nc_button_pressed.get(),
+            || (self.state.mouse_position.get(), current_modifiers()),
+        );
 
         Some(0)
     }
@@ -1038,32 +1048,33 @@ impl WindowsWindowInner {
             .detach();
     }
 
+    fn window_control_at(&self, position: Point<Pixels>) -> Option<isize> {
+        crate::fast::caption_buttons::hit_test(
+            self.state.callbacks.window_control_at(position)?,
+            self.is_movable,
+            self.is_resizable,
+            self.is_minimizable,
+        )
+    }
+
     fn handle_hit_test_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
         if self.state.is_fullscreen() {
             return None;
         }
 
-        let callback = self.state.callbacks.hit_test_window_control.take();
-        let drag_area = if let Some(mut callback) = callback {
-            let area = callback();
-            self.state
-                .callbacks
-                .hit_test_window_control
-                .set(Some(callback));
-            area.and_then(|area| match area {
-                WindowControlArea::Drag if self.is_movable => Some(HTCAPTION as _),
-                WindowControlArea::Drag => None,
-                WindowControlArea::Close => Some(HTCLOSE as _),
-                WindowControlArea::Max if self.is_resizable => Some(HTMAXBUTTON as _),
-                WindowControlArea::Max if self.is_movable => Some(HTCAPTION as _),
-                WindowControlArea::Max => Some(HTNOWHERE as _),
-                WindowControlArea::Min if self.is_minimizable => Some(HTMINBUTTON as _),
-                WindowControlArea::Min if self.is_movable => Some(HTCAPTION as _),
-                WindowControlArea::Min => Some(HTNOWHERE as _),
-            })
-        } else {
-            None
+        let mut cursor = POINT {
+            x: lparam.signed_loword().into(),
+            y: lparam.signed_hiword().into(),
         };
+        if !unsafe { ScreenToClient(handle, &mut cursor) }.as_bool() {
+            return None;
+        }
+        let position = logical_point(
+            cursor.x as f32,
+            cursor.y as f32,
+            self.state.scale_factor.get(),
+        );
+        let drag_area = self.window_control_at(position);
 
         if !self.hide_title_bar {
             // If the OS draws the title bar, we don't need to handle hit test messages.
@@ -1174,11 +1185,11 @@ impl WindowsWindowInner {
         let handled = !func(input).propagate;
         self.state.callbacks.input.set(Some(func));
 
-        if handled { Some(0) } else { None }
+        handled.then_some(0)
     }
 
     fn handle_nc_mouse_down_msg(
-        &self,
+        self: &Rc<Self>,
         handle: HWND,
         button: MouseButton,
         wparam: WPARAM,
@@ -1207,87 +1218,110 @@ impl WindowsWindowInner {
             if handled {
                 return Some(0);
             }
-        } else {
-        };
-
-        // Since these are handled in handle_nc_mouse_up_msg we must prevent the default window proc
-        if button == MouseButton::Left {
-            match wparam.0 as u32 {
-                HTMINBUTTON => self.state.nc_button_pressed.set(Some(HTMINBUTTON)),
-                HTMAXBUTTON => self.state.nc_button_pressed.set(Some(HTMAXBUTTON)),
-                HTCLOSE => self.state.nc_button_pressed.set(Some(HTCLOSE)),
-                _ => return None,
-            };
-            Some(0)
-        } else {
-            None
         }
+
+        let hit = wparam.0 as u32;
+        if button != MouseButton::Left || !matches!(hit, HTMINBUTTON | HTMAXBUTTON | HTCLOSE) {
+            return None;
+        }
+        self.state.nc_button_pressed.set(Some(hit));
+        if self.hide_title_bar {
+            unsafe { SetCapture(handle) };
+            self.cancel_caption_press(handle, Some(unsafe { GetCapture() }));
+        }
+        Some(0)
+    }
+
+    fn cancel_caption_press(self: &Rc<Self>, handle: HWND, capture: Option<HWND>) {
+        if !crate::fast::caption_buttons::exit_needs_retry(
+            &self.state.nc_button_pressed,
+            handle,
+            capture,
+            &self.state.callbacks,
+            || (self.state.mouse_position.get(), current_modifiers()),
+        ) {
+            return;
+        }
+        let this = Rc::downgrade(self);
+        self.executor
+            .spawn(async move {
+                if let Some(this) = this.upgrade()
+                    && this.state.nc_button_pressed.get().is_none()
+                    && unsafe { GetCapture() } != handle
+                {
+                    crate::fast::caption_buttons::dispatch_exit(
+                        &this.state.callbacks,
+                        None,
+                        || (this.state.mouse_position.get(), current_modifiers()),
+                    );
+                }
+            })
+            .detach();
     }
 
     fn handle_nc_mouse_up_msg(
-        &self,
+        self: &Rc<Self>,
         handle: HWND,
         button: MouseButton,
+        msg: u32,
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<isize> {
-        if let Some(mut func) = self.state.callbacks.input.take() {
-            let scale_factor = self.state.scale_factor.get();
-
-            let mut cursor_point = POINT {
-                x: lparam.signed_loword().into(),
-                y: lparam.signed_hiword().into(),
-            };
-            unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
-            let input = PlatformInput::MouseUp(MouseUpEvent {
+        let mut cursor = POINT {
+            x: lparam.signed_loword().into(),
+            y: lparam.signed_hiword().into(),
+        };
+        let valid = msg == WM_LBUTTONUP || unsafe { ScreenToClient(handle, &mut cursor) }.as_bool();
+        let position = logical_point(
+            cursor.x as f32,
+            cursor.y as f32,
+            self.state.scale_factor.get(),
+        );
+        let tracking = button == MouseButton::Left && self.state.nc_button_pressed.get().is_some();
+        let handled = crate::fast::caption_buttons::dispatch_up(
+            &self.state.callbacks,
+            MouseUpEvent {
                 button,
-                position: logical_point(cursor_point.x as f32, cursor_point.y as f32, scale_factor),
+                position,
                 modifiers: current_modifiers(),
                 click_count: 1,
-            });
-            let handled = !func(input).propagate;
-            self.state.callbacks.input.set(Some(func));
-
-            if handled {
-                return Some(0);
-            }
+            },
+            self.hide_title_bar && tracking,
+            || self.cancel_caption_press(handle, None),
+        );
+        if !tracking {
+            return handled.then_some(0);
+        }
+        let hit = if handled || !valid || self.state.is_fullscreen() {
+            None
+        } else if self.hide_title_bar {
+            self.window_control_at(position)
         } else {
-        }
-
-        let last_pressed = self.state.nc_button_pressed.take();
-        if button == MouseButton::Left
-            && let Some(last_pressed) = last_pressed
-        {
-            let handled = match (wparam.0 as u32, last_pressed) {
-                (HTMINBUTTON, HTMINBUTTON) if self.is_minimizable => {
-                    unsafe { ShowWindowAsync(handle, SW_MINIMIZE).ok().log_err() };
-                    true
-                }
-                (HTMINBUTTON, HTMINBUTTON) => true,
-                (HTMAXBUTTON, HTMAXBUTTON) if self.is_resizable => {
-                    if self.state.is_maximized() {
-                        unsafe { ShowWindowAsync(handle, SW_NORMAL).ok().log_err() };
-                    } else {
-                        unsafe { ShowWindowAsync(handle, SW_MAXIMIZE).ok().log_err() };
-                    }
-                    true
-                }
-                (HTMAXBUTTON, HTMAXBUTTON) => true,
-                (HTCLOSE, HTCLOSE) => {
-                    unsafe {
-                        PostMessageW(Some(handle), WM_CLOSE, WPARAM::default(), LPARAM::default())
-                            .log_err()
-                    };
-                    true
-                }
-                _ => false,
-            };
-            if handled {
+            Some(wparam.0 as isize)
+        };
+        let button = crate::fast::caption_buttons::finish(&self.state.nc_button_pressed, hit);
+        if self.hide_title_bar {
+            if unsafe { GetCapture() } != handle {
                 return Some(0);
             }
+            crate::fast::pointer_exit::release_capture();
         }
-
-        None
+        match crate::fast::caption_buttons::release_action(
+            button,
+            self.is_minimizable,
+            self.is_resizable,
+            || self.state.is_maximized(),
+        ) {
+            Some(crate::fast::caption_buttons::Action::Show(show)) => {
+                unsafe { ShowWindowAsync(handle, show).ok().log_err() };
+            }
+            Some(crate::fast::caption_buttons::Action::Close) => unsafe {
+                PostMessageW(Some(handle), WM_CLOSE, WPARAM::default(), LPARAM::default())
+                    .log_err();
+            },
+            None => {}
+        }
+        Some(0)
     }
 
     fn handle_cursor_changed(&self, lparam: LPARAM) -> Option<isize> {
@@ -1981,6 +2015,20 @@ pub(crate) fn current_capslock() -> Capslock {
     Capslock { on }
 }
 
+fn route_left_up(
+    msg: u32,
+    hide_title_bar: bool,
+    pressed: Option<u32>,
+    caption: impl FnOnce() -> Option<isize>,
+    client: impl FnOnce() -> Option<isize>,
+) -> Option<isize> {
+    if msg == WM_NCLBUTTONUP || hide_title_bar && pressed.is_some() {
+        caption()
+    } else {
+        client()
+    }
+}
+
 fn hidden_titlebar_getobject_result(hide_title_bar: bool, lparam: LPARAM) -> Option<isize> {
     if hide_title_bar && (lparam.0 as i32) == OBJID_TITLEBAR.0 {
         Some(E_NOINTERFACE.0 as isize)
@@ -2015,6 +2063,18 @@ fn notify_frame_changed(handle: HWND) {
 #[cfg(test)]
 mod tests {
     use super::hidden_titlebar_getobject_result;
+
+    #[test]
+    fn client_release_reaches_only_a_held_custom_caption() {
+        use super::{HTCLOSE, WM_LBUTTONUP, WM_NCLBUTTONUP, route_left_up};
+        let route = |msg, hidden, held| route_left_up(msg, hidden, held, || Some(1), || Some(2));
+        let held = Some(HTCLOSE);
+        assert_eq!(route(WM_LBUTTONUP, false, held), Some(2));
+        assert_eq!(route(WM_LBUTTONUP, true, None), Some(2));
+        assert_eq!(route(WM_LBUTTONUP, true, held), Some(1));
+        assert_eq!(route(WM_NCLBUTTONUP, false, None), Some(1));
+    }
+
     #[test]
     fn ctrl_left_alt_can_match_a_shortcut_but_altgr_cannot() {
         use super::{explicit_ctrl_alt, VK_CONTROL, VK_LMENU, VK_MENU, VK_RMENU};

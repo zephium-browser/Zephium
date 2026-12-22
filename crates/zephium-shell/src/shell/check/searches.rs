@@ -7,7 +7,7 @@ impl<H: Capture> Check<'_, H> {
     /// One picture of this moment, in the colours the window has.
     async fn moment(&mut self, name: &str) -> Result<()> {
         let now = self.update(|_, _, cx| cx.look().appearance)?;
-        self.capture(name, now, None, None).await
+        self.capture(name, now, None, None, None).await
     }
 
     pub(super) async fn until(
