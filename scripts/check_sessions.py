@@ -347,7 +347,7 @@ class Lines(Role):
 if __name__ == "__main__" and len(sys.argv) > 1:
     given = sys.argv[2:]
     if "--version" in given:
-        print("2.0.0")
+        print("9.0.0")
     elif sys.argv[1] == "claude":
         at = next((i for i, word in enumerate(given) if word in ("--session-id", "--resume")), None)
         Lines(given[at + 1] if at is not None else "role").run()

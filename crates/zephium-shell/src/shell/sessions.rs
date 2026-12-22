@@ -4,6 +4,7 @@
 mod asks;
 pub(super) mod diff;
 mod field;
+mod files;
 pub(super) mod layer;
 mod live;
 mod menu;
@@ -68,6 +69,7 @@ pub(super) struct Working {
     folder: Option<std::path::PathBuf>,
     /// How the last one of each maker was set, for the next.
     set: Vec<(protocol::Provider, Set)>,
+    names: files::Names,
     earlier: Vec<menu::Earlier>,
     /// One that comes back and is shown once it is there.
     pub(super) shows: Option<zephium_core::product::ResourceId>,

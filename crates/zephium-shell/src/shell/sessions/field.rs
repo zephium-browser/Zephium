@@ -49,7 +49,11 @@ impl Shell {
             window,
             |this, _, event: &InputEvent, w, cx| match event {
                 InputEvent::PressEnter { secondary, .. } => this.say_words(*secondary, w, cx),
-                InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                InputEvent::Change => {
+                    this.look_for_names(cx);
+                    cx.notify();
+                }
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
             },
         );
         self.working.field = Some(Field {
@@ -223,6 +227,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let key = &event.keystroke;
+        if !key.modifiers.modified() && self.names_key(&key.key, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if !self.typed_words(cx).is_empty() || key.modifiers.modified() {
             return;
         }
@@ -488,6 +496,7 @@ impl Shell {
         });
         let waits: Vec<_> = waits.collect();
         let side = size::control_m();
+        let names = self.names_part(cx);
         let quiet = match (new, settings) {
             (Some(new), _) => self.folder_choice(new.clone(), cx).into_any_element(),
             (None, Some(settings)) => self.session_choices(settings, cx).into_any_element(),
@@ -592,6 +601,7 @@ impl Shell {
                 .when(!along.is_empty(), |el| {
                     el.child(div().flex().flex_wrap().gap(space::s4()).children(along))
                 })
+                .children(names)
                 .child(words)
                 .child(foot)
                 .into_any_element(),
