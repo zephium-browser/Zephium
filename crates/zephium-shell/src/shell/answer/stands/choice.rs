@@ -17,8 +17,6 @@ const PLATE: (f32, f32) = (404., 480.);
 const TALL: (f32, f32) = (240., 404.);
 /// From here on what is said of one stands two in a row.
 const PAIR: f32 = 440.;
-/// From this many things said of each on, one reads them across.
-const ACROSS: usize = 3;
 /// A figure with more letters than these is words.
 const FIGURE: usize = 14;
 
@@ -142,7 +140,9 @@ impl AnswerLayer {
         let (sight, s) = (on.sight, on.sight.scale);
         let seen = pick.and_then(|i| ones.get(i));
         let seen = seen.is_some_and(|one| !one.is.picture.is_none());
-        if on.both() && !seen && most >= ACROSS && things.len() <= 4 {
+        // Without a picture of the one to take there is nothing to stand large, and
+        // they are held against each other, line by line.
+        if on.both() && !seen && most > 0 && (2..=4).contains(&things.len()) {
             let against = self.against(things, ones, *pick, *table, on, cx);
             let explains = explains.and_then(|b| {
                 let width = on.width.min(super::super::written::MEASURE);

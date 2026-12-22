@@ -419,7 +419,7 @@ impl Found {
             left(&[&facts, &further, &fact]);
             Stands::Choice {
                 pick: self.pick.filter(|i| agrees(head, &self.things, *i)),
-                things: self.things,
+                things: telling(self.things),
                 drawn: self.drawn,
                 table: self.table,
             }
@@ -577,6 +577,34 @@ fn agrees(head: &str, things: &[Thing], pick: usize) -> bool {
         })
         .peekable();
     whole.peek().is_none() || whole.any(|(i, _)| *i == pick)
+}
+
+/// The things without what is the same of all of them, which helps nobody to
+/// choose. What they cost stays, and so do the last two things said of each.
+fn telling(mut things: Vec<Thing>) -> Vec<Thing> {
+    let said = |place: &Place| match place {
+        Place::Known(known) => Some(spoken(known.words()).to_lowercase()),
+        Place::Said(words) => Some(spoken(words).to_lowercase()),
+        Place::Empty => None,
+    };
+    let labels: Vec<String> = match things.as_slice() {
+        [first, _, ..] => first.places.iter().map(|p| p.0.clone()).collect(),
+        _ => return things,
+    };
+    for label in labels {
+        let of = |t: &Thing| {
+            let place = t.places.iter().find(|p| p.0 == label)?;
+            said(&place.1).filter(|said| amounts(said).is_empty())
+        };
+        let first = of(&things[0]);
+        let same = first.is_some() && things.iter().all(|t| of(t) == first);
+        if same && things.iter().all(|t| t.places.len() > 2) {
+            for thing in &mut things {
+                thing.places.retain(|p| p.0 != label);
+            }
+        }
+    }
+    things
 }
 
 /// The things a table compares, whether they stand below each other or side
@@ -954,6 +982,16 @@ mod tests {
         // Its own page lends it the picture nobody asked for.
         assert!(matches!(&shows[..], [Shows::Any(n)] if n == &[1]));
         assert_eq!((facts.len(), further.len()), (1, 1));
+    }
+
+    #[test]
+    fn what_is_the_same_of_all_things_is_left_out() {
+        let words = "# Take the Pro\n\n| | Price | Zoom | Front |\n|---|---|---|---|\n| **Pro** | €9 | 4x | 18MP |\n| Air | €9 | 2x | 18MP |";
+        let Stands::Choice { things, .. } = laid(words, &[], "€9, 4x, 2x or 18MP?").stands else {
+            panic!("no choice")
+        };
+        let labels: Vec<&str> = things[1].places.iter().map(|p| p.0.as_str()).collect();
+        assert_eq!(labels, ["Price", "Zoom"]);
     }
 
     #[test]
