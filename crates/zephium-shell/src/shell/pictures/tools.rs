@@ -5,7 +5,8 @@ use crate::model::ResourceId;
 use crate::shell::places::planner::TaskMenu;
 use crate::shell::places::Panel;
 use zephium_core::product::{
-    CardKind, Owner, PlannerEdit as Edit, Task, TaskContext, TaskPlan, TaskProject, TaskState,
+    CardKind, Owner, PlannerEdit as Edit, Task, TaskContext, TaskList, TaskPlan, TaskProject,
+    TaskState,
 };
 use zephium_core::tasks::{Date, TaskPriority as Weight, TaskStep};
 
@@ -145,7 +146,13 @@ fn seed(shots: &mut Shots) -> anyhow::Result<()> {
                 project: home,
                 ..task("Find a frame for the hall", None)
             },
-            task("Look at trains to Gdańsk", None),
+            Task {
+                plan: Box::new(TaskPlan {
+                    someday: true,
+                    ..Default::default()
+                }),
+                ..task("Look at trains to Gdańsk", None)
+            },
         ];
         tasks.extend(["Pay the studio rent", "Book the photographer"].map(|t| task(t, day(0))));
         let finished = tasks[10..].iter().map(|t| t.id).collect::<Vec<_>>();
@@ -194,8 +201,12 @@ pub(super) fn tasks(shots: &mut Shots) -> anyhow::Result<()> {
     shots.film("01-comes", 8)?;
     shots.take("02-beside")?;
     shots.bench.update(|s, _, cx| {
-        s.agent_works("Reply to the landlord", TaskState::NeedsYou);
-        s.agent_works("Call Leon", TaskState::Running);
+        s.agent_works(
+            "Reply to the landlord",
+            TaskState::NeedsYou,
+            "Needs your OK to send on Gmail",
+        );
+        s.agent_works("Call Leon", TaskState::Running, "Reading 3 pages");
         cx.notify();
     })?;
     shots.take("03-agent")?;
@@ -208,6 +219,7 @@ pub(super) fn tasks(shots: &mut Shots) -> anyhow::Result<()> {
         ("08-project", TaskMenu::Project),
         ("09-priority", TaskMenu::Priority),
         ("10-more", TaskMenu::Task),
+        ("10-add", TaskMenu::Add),
     ] {
         shots.bench.update(|s, w, cx| {
             if let Some(id) = s.task_named("Choose the headphones") {
@@ -246,9 +258,24 @@ pub(super) fn tasks(shots: &mut Shots) -> anyhow::Result<()> {
         s.places_escape(w, cx);
         s.tasks_on_board(cx);
     })?;
+    shots.rest()?;
+    shots.bench.update(|s, _, cx| {
+        s.agent_works(
+            "Reply to the landlord",
+            TaskState::NeedsYou,
+            "Needs your OK to send on Gmail",
+        );
+        s.agent_works("Call Leon", TaskState::Running, "Reading 3 pages");
+        cx.notify();
+    })?;
     shots.take("18-board")?;
     open(shots, "Prepare the winter catalogue")?;
     shots.take("19-board-open")?;
+    shots.bench.update(|s, w, cx| {
+        s.places_escape(w, cx);
+        s.tasks_in_list(TaskList::Anytime, w, cx);
+    })?;
+    shots.take("20-anytime")?;
     Ok(())
 }
 
@@ -364,6 +391,77 @@ pub(super) fn notebook(shots: &mut Shots) -> anyhow::Result<()> {
     shots.bench.update(|s, _, cx| s.notes_fail(cx))?;
     shots.take("11-failed")?;
     Ok(())
+}
+
+/// Presses each key as a person does, and lets the window follow.
+fn press(shots: &mut Shots, keys: impl Iterator<Item = gpui::Keystroke>) -> anyhow::Result<()> {
+    let bench = &mut *shots.bench;
+    for key in keys {
+        bench.cx.update_window(bench.window, |_, w, cx| {
+            w.draw(cx).clear(cx);
+            w.dispatch_keystroke(key, cx);
+        })?;
+        bench.cx.run_until_parked();
+    }
+    Ok(())
+}
+
+fn keys(key: &'static str, times: usize) -> impl Iterator<Item = gpui::Keystroke> {
+    (0..times).filter_map(move |_| gpui::Keystroke::parse(key).ok())
+}
+
+fn types(shots: &mut Shots, lines: &str) -> anyhow::Result<()> {
+    let keys = lines.chars().map(|c| match c {
+        '\n' => gpui::Keystroke {
+            key: "enter".into(),
+            ..Default::default()
+        },
+        c => gpui::Keystroke {
+            key: c.to_lowercase().to_string(),
+            key_char: Some(c.to_string()),
+            ..Default::default()
+        },
+    });
+    press(shots, keys)
+}
+
+/// A note as it comes into being, key by key.
+pub(super) fn writing(shots: &mut Shots) -> anyhow::Result<()> {
+    field::pages(shots)?;
+    page(shots)?;
+    shots
+        .bench
+        .update(|s, _, cx| s.show_panel(Some(Panel::Notes), cx))?;
+    shots.rest()?;
+    shots.bench.update(|s, w, cx| s.start_note("", w, cx))?;
+    shots.rest()?;
+    types(shots, "# Next edition")?;
+    shots.take("01-title")?;
+    types(shots, "\nThe west room gets the **light**")?;
+    shots.take("02-bold")?;
+    types(
+        shots,
+        " first, so the large prints go there.\n## Before Friday\n",
+    )?;
+    types(
+        shots,
+        "[] Order twelve frames\nSend the sizes to Mara\nAsk about the *warm* paper",
+    )?;
+    shots.take("03-list")?;
+    press(shots, keys("shift-left", 5))?;
+    shots.take("04-marked")?;
+    press(shots, keys("shift-up", 2))?;
+    shots.take("05-lines")?;
+    types(shots, "x")?;
+    press(shots, keys("cmd-z", 1))?;
+    press(shots, keys("end", 1))?;
+    types(
+        shots,
+        "\n\n1. One\nTwo\n\n> Start with the palest ink.\n\n```\nlet ink = 3;",
+    )?;
+    shots.take("06-more")?;
+    shots.bench.update(|s, _, cx| s.split_panel(cx))?;
+    shots.take("07-whole")
 }
 
 pub(super) fn empty_notes(shots: &mut Shots) -> anyhow::Result<()> {

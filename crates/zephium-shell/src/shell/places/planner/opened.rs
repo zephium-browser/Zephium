@@ -2,6 +2,7 @@
 //! and what is known of it.
 use super::super::act;
 use super::*;
+use crate::shell::menu::Subject;
 use gpui::{
     div, prelude::FluentBuilder as _, Animation, AnimationExt as _, AnyElement, InteractiveElement,
     IntoElement, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled,
@@ -10,8 +11,8 @@ use zephium_core::tasks::TaskStep;
 use zephium_ui::{
     material::{Lit as _, Reach, Relief},
     parts::{
-        inline, Button, ButtonKind, ButtonSize, Check, Checked, Chip, StandButton, StandMark,
-        Typed as _, Weight,
+        inline, Button, ButtonKind, ButtonSize, Check, Checked, Chip, RunMark, RunState,
+        StandButton, StandMark, Typed as _, Weight,
     },
     sign::{Glyph, Sign},
     tokens::{motion, radius, size, space, text, ActiveLook as _, Depth},
@@ -753,13 +754,18 @@ impl Shell {
             .iter()
             .find(|r| r.id == e.task.id);
         if let Some((run, state)) = row.and_then(|r| r.run) {
+            let (mark, doing) = self.say_work(run, state);
+            let go = match mark {
+                RunState::Waiting => "Answer",
+                _ => "Show the work",
+            };
             about.push(
                 plate("about-run".into())
-                    .child(draw::run_mark(state))
-                    .child(words(draw::say_run(state).into(), "Show the work".into()))
+                    .child(RunMark::new(mark))
+                    .child(words(doing, go.into()))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.fold_task(cx);
-                        s.place_intent(super::super::PlaceIntent::OpenTask(run), w, cx)
+                        s.open_work(run, w, cx)
                     }))
                     .into_any_element(),
             );
@@ -767,7 +773,8 @@ impl Shell {
         about
     }
 
-    /// What is known of it, each to press and change.
+    /// What is known of it, each to press and change. The rest has one place
+    /// to be added from.
     fn render_facts(&self, e: &Editor, cx: &Context<Self>) -> AnyElement {
         let look = cx.look();
         let today = self.today();
@@ -775,119 +782,78 @@ impl Shell {
         let id = t.id;
         let mut facts = div().flex().flex_wrap().items_center().gap(space::s4());
         let open = |menu: TaskMenu| act(cx, move |s, w, cx| s.task_menu(menu, w, cx));
-        let chip =
-            |menu: TaskMenu, words: String| Chip::new(menu.key(), words).on_press(open(menu));
+        let chip = |menu: TaskMenu, words: String| {
+            Chip::new(menu.key(), words)
+                .flat()
+                .on(self.menu_subject(cx) == Some(Subject::Task(menu)))
+                .on_press(open(menu))
+        };
         let bare = |menu: TaskMenu, sign, name: &'static str| {
             Button::icon(menu.key(), sign, name)
                 .kind(ButtonKind::Bare)
                 .size(ButtonSize::Small)
+                .on(self.menu_subject(cx) == Some(Subject::Task(menu)))
                 .on_press(open(menu))
         };
-        let mut parts: Vec<(TaskMenu, AnyElement)> = Vec::new();
+        let state = StandMark::new(draw::stand(t.state, false));
         let menu = TaskMenu::State(id);
-        let state = draw::stand(t.state, false);
-        parts.push((
+        let mut parts = vec![(
             menu,
-            chip(menu, draw::say_state(t.state).into())
-                .picture(StandMark::new(state).size(size::icon_s() - space::s2()))
-                .into_any_element(),
-        ));
-        let mut rest: Vec<(TaskMenu, AnyElement)> = Vec::new();
-        let menu = TaskMenu::Day(id);
+            Some(
+                chip(menu, draw::say_state(t.state).into())
+                    .picture(state.size(size::icon_s() - space::s2())),
+            ),
+        )];
         let when = match (t.due, &t.due_time) {
             (Some(day), Some(time)) => Some(format!("{} {time}", words::say_day(day, today))),
             (Some(day), None) => Some(words::say_day(day, today)),
             (None, _) if t.plan.someday => Some("Someday".into()),
             (None, _) => None,
         };
-        match when {
-            Some(mut when) => {
-                if let Some(repeat) = &t.repeat {
-                    when = format!("{when}, {}", words::say_repeat(repeat).to_lowercase());
-                }
-                parts.push((
-                    menu,
-                    chip(menu, when).sign(Sign::Calendar).into_any_element(),
-                ))
-            }
-            None => rest.push((
-                menu,
-                bare(menu, Sign::Calendar, "Plan a day").into_any_element(),
-            )),
-        }
+        let when = when.map(|when| match &t.repeat {
+            Some(repeat) => format!("{when}, {}", words::say_repeat(repeat).to_lowercase()),
+            None => when,
+        });
+        let menu = TaskMenu::Day(id);
+        parts.push((menu, when.map(|w| chip(menu, w).sign(Sign::Calendar))));
         let menu = TaskMenu::Deadline(id);
-        match t.deadline {
-            Some(day) => parts.push((
-                menu,
-                chip(menu, format!("By {}", words::say_day(day, today)))
-                    .sign(Sign::Bell)
-                    .into_any_element(),
-            )),
-            None => rest.push((
-                menu,
-                bare(menu, Sign::Bell, "Set a deadline").into_any_element(),
-            )),
-        }
+        let by = t
+            .deadline
+            .map(|d| format!("By {}", words::say_day(d, today)));
+        parts.push((menu, by.map(|by| chip(menu, by).sign(Sign::Bell))));
         let menu = TaskMenu::Length(id);
-        match t.plan.duration {
-            Some(m) => parts.push((
-                menu,
-                chip(menu, menus::say_minutes(m))
-                    .sign(Sign::Clock)
-                    .into_any_element(),
-            )),
-            None => rest.push((
-                menu,
-                bare(menu, Sign::Clock, "Say how long it takes").into_any_element(),
-            )),
-        }
+        let takes = t.plan.duration.map(menus::say_minutes);
+        parts.push((menu, takes.map(|m| chip(menu, m).sign(Sign::Clock))));
         let menu = TaskMenu::Project(id);
-        let project = t
-            .project
-            .and_then(|id| self.places.planner.projects.iter().find(|p| p.id == id));
-        match project {
-            Some(project) => parts.push((
-                menu,
-                chip(menu, project.title.clone())
-                    .sign(Sign::Folder)
-                    .into_any_element(),
-            )),
-            None => rest.push((
-                menu,
-                bare(menu, Sign::Folder, "Put it in a project").into_any_element(),
-            )),
-        }
+        let mut projects = self.places.planner.projects.iter();
+        let project = projects.find(|p| Some(p.id) == t.project);
+        let project = project.map(|p| chip(menu, p.title.clone()).sign(Sign::Folder));
+        parts.push((menu, project));
         let menu = TaskMenu::Priority(id);
         let level = menus::level(t.plan.priority);
-        if level > 0 {
-            parts.push((
-                menu,
-                chip(menu, menus::say_priority(t.plan.priority).into())
-                    .picture(Weight(level))
-                    .into_any_element(),
-            ))
-        } else {
-            rest.push((
-                menu,
-                bare(menu, Sign::Bars, "Set a priority").into_any_element(),
-            ))
-        }
+        let priority = (level > 0).then(|| {
+            chip(menu, menus::say_priority(t.plan.priority).into()).picture(Weight::new(level))
+        });
+        parts.push((menu, priority));
         let menu = TaskMenu::Labels(id);
-        if t.plan.labels.is_empty() {
-            rest.push((
-                menu,
-                bare(menu, Sign::Bookmark, "Add a label").into_any_element(),
-            ))
-        } else {
-            let labels = t.plan.labels.iter().map(|l| format!("#{l}"));
-            parts.push((
-                menu,
-                chip(menu, labels.collect::<Vec<_>>().join(" ")).into_any_element(),
-            ))
+        let labels = t.plan.labels.iter().map(|l| format!("#{l}"));
+        let labels = labels.collect::<Vec<_>>().join(" ");
+        parts.push((menu, (!labels.is_empty()).then(|| chip(menu, labels))));
+        let whole = parts.iter().all(|(_, chip)| chip.is_some());
+        for (menu, chip) in parts {
+            match chip {
+                Some(chip) => facts = facts.child(self.spot(menu.key(), chip.into_any_element())),
+                None => {
+                    // Its menu opens from where it is added.
+                    let mut spots = self.places.planner.spots.borrow_mut();
+                    spots.remove(menu.key());
+                }
+            }
         }
-        parts.extend(rest);
-        for (menu, el) in parts {
-            facts = facts.child(self.spot(menu.key(), el));
+        if !whole {
+            let menu = TaskMenu::Add(id);
+            let add = bare(menu, Sign::Add, "Add a day, a project and more");
+            facts = facts.child(self.spot(menu.key(), add.into_any_element()));
         }
         let menu = TaskMenu::Task(id);
         let row = self.places.planner.rows().iter().find(|r| r.id == id);

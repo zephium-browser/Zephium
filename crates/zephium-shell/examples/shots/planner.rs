@@ -105,6 +105,7 @@ pub(super) fn day(s: &mut Shell, n: u8, today: Date, cx: &mut Context<Shell>) {
                 },
                 labels: vec![],
                 heading: (n == 5).then(|| projects[0].headings[i / 3].clone()),
+                someday: false,
                 state: TaskState::Ready,
                 steps: if i == 2 { (1, 3) } else { (0, 0) },
                 agent: run.is_some(),

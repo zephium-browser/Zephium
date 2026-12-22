@@ -18,7 +18,7 @@ use zephium_ui::{
         place::{self, Empty, GroupHead},
         sidebar::Carry,
         Button, ButtonKind, ButtonSize, ListRow, RunMark, RunState, Segment, Segmented, Stand,
-        StandButton, StandMark, Turning, Typed as _, Weight,
+        StandButton, StandMark, Typed as _, Weight,
     },
     sign::{Glyph, Sign},
     tokens::{motion, radius, size, space, text, ActiveLook as _, Depth},
@@ -27,13 +27,17 @@ use zephium_ui::{
 /// Where things that open a menu stand in the window.
 pub(super) type Spots = Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>;
 
-pub(super) const LISTS: [(List, &str, Sign); 7] = [
+pub(super) type Listed = (List, &'static str, Sign);
+/// What is there to do, before the projects.
+pub(super) const LISTS: [Listed; 3] = [
     (List::Today, "Today", Sign::Today),
     (List::Upcoming, "Upcoming", Sign::Calendar),
     (List::Anytime, "Anytime", Sign::Inbox),
-    (List::Someday, "Someday", Sign::Moon),
+];
+pub(super) const DONE: Listed = (List::Done, "Done", Sign::Tick);
+/// Seldom gone to, so they are kept in the menu of the list.
+pub(super) const RARE: [Listed; 2] = [
     (List::All, "All tasks", Sign::Task),
-    (List::Done, "Done", Sign::Tick),
     (List::Trash, "Removed", Sign::Delete),
 ];
 
@@ -81,28 +85,6 @@ pub(super) fn say_state(state: p::TaskState) -> &'static str {
         Done => "Done",
         Cancelled => "Won’t do",
     }
-}
-
-pub(super) fn say_run(state: p::TaskState) -> &'static str {
-    use p::TaskState::*;
-    match state {
-        Done => "Ready to look at",
-        NeedsYou => "The agent needs you",
-        Cancelled => "The agent stopped",
-        Waiting => "The agent is paused",
-        Inbox | Ready | Running => "The agent is on it",
-    }
-}
-
-pub(super) fn run_mark(state: p::TaskState) -> RunMark {
-    use p::TaskState::*;
-    RunMark::new(match state {
-        Done => RunState::Done,
-        NeedsYou => RunState::Waiting,
-        Cancelled | Waiting => RunState::Stopped,
-        Inbox | Ready => RunState::Starting,
-        Running => RunState::Working(Turning::Going),
-    })
 }
 
 /// "Fri" of the week ahead, "8 Jan" after it.
@@ -249,9 +231,11 @@ impl Shell {
         let on_board = plan.on_board;
         let list = plan.list;
         let two_lines = wide < size::menu_choices() * 3.;
+        let finds = plan.command == Some("/");
         let head = self.list_head(side, folded, cx);
         let about = self.list_about(cx);
-        let compose = (list != List::Trash).then(|| self.render_compose(two_lines, window, cx));
+        let compose =
+            (list != List::Trash || finds).then(|| self.render_compose(two_lines, window, cx));
         let plan = &self.places.planner;
         let open = plan.editor.as_ref();
         let over = open.filter(|_| on_board).map(|e| {
@@ -349,6 +333,8 @@ impl Shell {
             Some(project) => project.title.clone().into(),
             None => LISTS
                 .iter()
+                .chain([&DONE])
+                .chain(&RARE)
                 .find(|(list, ..)| *list == plan.list)
                 .map_or("Project", |(_, name, _)| *name)
                 .into(),
@@ -421,17 +407,15 @@ impl Shell {
                         .on_press(act(cx, |s, w, cx| s.open_calendar(false, w, cx))),
                 )
             })
-            .when(list != List::Trash, |el| {
-                el.child(
-                    self.spot(
-                        TaskMenu::List.key(),
-                        icon("list-more", Sign::More, "More")
-                            .on(self.menu_subject(cx) == Some(Subject::Task(TaskMenu::List)))
-                            .on_press(act(cx, |s, w, cx| s.task_menu(TaskMenu::List, w, cx)))
-                            .into_any_element(),
-                    ),
-                )
-            })
+            .child(
+                self.spot(
+                    TaskMenu::List.key(),
+                    icon("list-more", Sign::More, "More")
+                        .on(self.menu_subject(cx) == Some(Subject::Task(TaskMenu::List)))
+                        .on_press(act(cx, |s, w, cx| s.task_menu(TaskMenu::List, w, cx)))
+                        .into_any_element(),
+                ),
+            )
             .child(
                 place::split_button("split-tasks", side)
                     .help_keys("B")
@@ -467,8 +451,18 @@ impl Shell {
         let (list, offset) = (plan.list, plan.offset);
         let more = plan.page.as_ref().is_some_and(|p| p.more);
         let page = p::TASK_PAGE as u32;
-        let turn = |offset: u32| act(cx, move |s, w, cx| s.show_list(list, offset, w, cx));
-        (offset > 0 || more).then(|| {
+        let turn = |offset: u32| {
+            act(cx, move |s, w, cx| {
+                if s.places.planner.command != Some("/") {
+                    return s.show_list(list, offset, w, cx);
+                }
+                s.places.planner.offset = offset;
+                s.places.planner.key = None;
+                cx.notify();
+            })
+        };
+        let finds = plan.command == Some("/") && !plan.filter.is_empty() && list != List::Trash;
+        (offset > 0 || more || finds).then(|| {
             div()
                 .flex()
                 .flex_none()
@@ -481,6 +475,13 @@ impl Shell {
                 })
                 .when(more, |el| {
                     el.child(bare("next", "More tasks").on_press(turn(offset + page)))
+                })
+                .when(finds, |el| {
+                    el.child(
+                        bare("find-removed", "Look among removed tasks")
+                            .sign(Sign::Delete)
+                            .on_press(act(cx, |s, _, cx| s.find_removed(cx))),
+                    )
                 })
                 .into_any_element()
         })
@@ -511,8 +512,7 @@ impl Shell {
                 "Nothing ahead",
                 "Write a day with a task, like “Friday 15:00”.",
             ),
-            List::Anytime => ("Nothing waits", "Tasks without a day stand here."),
-            List::Someday => ("Nothing put off", "Ideas for later can wait here."),
+            List::Anytime | List::Someday => ("Nothing waits", "Tasks without a day stand here."),
             List::All => ("No tasks yet", "Write the first one above."),
             List::Done => ("Nothing done yet", "What you finish is kept here."),
             List::Trash => (
@@ -557,7 +557,7 @@ impl Shell {
                 let plan = &mut s.places.planner;
                 plan.board = i == 2;
                 if plan.board && matches!(plan.list, List::Done | List::Trash) {
-                    return s.show_list(List::All, 0, w, cx);
+                    return s.show_list(List::Today, 0, w, cx);
                 }
                 s.focus_place(w, cx);
                 cx.notify();
@@ -589,10 +589,7 @@ impl Shell {
                 List::Upcoming => Change::Day(today.add_days(1)),
                 List::Anytime => Change::Schedule(None, None),
                 List::Project(id) => Change::Project(Some(id), None),
-                List::Done => Change::Complete,
-                List::Trash => Change::Remove,
-                List::All => Change::Reopen,
-                List::Someday => Change::Someday,
+                _ => Change::Complete,
             };
             let on = plan.list == list && !plan.runs;
             div()
@@ -644,17 +641,14 @@ impl Shell {
                     .size(ButtonSize::Small)
                     .on_press(act(cx, |s, w, cx| s.run_command("project", w, cx))),
             );
-        let lists = |from: usize, to: usize| {
-            let some = LISTS.iter().enumerate().take(to).skip(from);
-            some.map(|(i, (list, name, sign))| tab(i, *list, name, *sign))
-                .collect::<Vec<_>>()
-        };
         let projects = plan.projects.iter().enumerate();
-        let last = LISTS.len() - 2;
-        nav.children(lists(0, last))
+        let lists = LISTS.iter().enumerate();
+        let lists = lists.map(|(i, (list, name, sign))| tab(i, *list, name, *sign));
+        let (done, name, sign) = DONE;
+        nav.children(lists)
             .child(head)
             .children(projects.map(|(i, project)| {
-                let at = LISTS.len() + i;
+                let at = LISTS.len() + 1 + i;
                 tab(at, List::Project(project.id), &project.title, Sign::Folder)
             }))
             .child(div().h(space::s16()))
@@ -663,7 +657,7 @@ impl Shell {
                     .on_press(act(cx, |s, w, cx| s.show_runs(w, cx)))
                     .lead(Glyph::new(Sign::Agent).color(look.ink.secondary)),
             )
-            .children(lists(last, LISTS.len()))
+            .child(tab(LISTS.len(), done, name, sign))
     }
 
     fn line_at(
@@ -746,7 +740,43 @@ impl Shell {
         (said, late)
     }
 
-    /// What else is known of it: what an agent does, the page, the project.
+    /// What an agent does on it right now, or what it waits for.
+    fn say_doing(&self, t: &p::TaskSummary, mark: bool, cx: &Context<Self>) -> Option<AnyElement> {
+        let look = cx.look();
+        let line = div()
+            .min_w_0()
+            .step(text::small())
+            .figures()
+            .text_color(look.status.wait.text);
+        let Some((run, state)) = t.run.filter(|_| !t.state.closed()) else {
+            let asks = t.state == p::TaskState::NeedsYou;
+            return asks.then(|| line.child(say_state(t.state)).into_any_element());
+        };
+        let (at, words) = self.say_work(run, state);
+        let ink = match at {
+            RunState::Waiting => look.status.wait.text,
+            RunState::Done => look.status.good.text,
+            _ => look.ink.secondary,
+        };
+        let open = act(cx, move |s, w, cx| s.open_work(run, w, cx));
+        let line = line
+            .id(SharedString::from(format!("doing-{}", t.id)))
+            .flex()
+            .items_center()
+            .gap(space::s6())
+            .text_color(ink)
+            .cursor_pointer()
+            .hover(|el| el.text_color(look.ink.primary))
+            .when(mark, |el| el.child(RunMark::new(at).size(size::icon_s())))
+            .child(div().min_w_0().one_line().child(words))
+            .on_click(move |_, w, cx| {
+                cx.stop_propagation();
+                open(w, cx)
+            });
+        Some(line.into_any_element())
+    }
+
+    /// What else is known of it: the page, the project.
     fn say_facts(
         &self,
         t: &p::TaskSummary,
@@ -775,12 +805,11 @@ impl Shell {
             words.push(format!("by {}", say_day(d, today)));
         }
         words.extend(t.labels.iter().take(3).map(|l| format!("#{l}")));
-        let run = t.run.filter(|_| !t.state.closed());
         if two_lines {
             // The rest shows when it is open.
-            words.truncate(match (t.page.is_some() || run.is_some(), short) {
-                (true, _) => 1,
-                (false, true) => 2,
+            words.truncate(match (t.page.is_some(), short) {
+                (true, true) => 0,
+                (true, false) | (false, true) => 1,
                 (false, false) => 3,
             });
         }
@@ -795,40 +824,19 @@ impl Shell {
                 .child(mark)
                 .child(site)
         });
-        let asks = t.state == p::TaskState::NeedsYou && run.is_none();
-        let line = div()
-            .flex()
-            .min_w_0()
-            .items_center()
-            .gap(space::s8())
-            .step(text::small())
-            .figures()
-            .text_color(look.ink.tertiary);
-        (run.is_some() || page.is_some() || asks || !words.is_empty()).then(|| {
-            line.when_some(run, |el, (_, state)| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .text_color(match state {
-                            p::TaskState::Done => look.status.good.text,
-                            p::TaskState::NeedsYou => look.status.wait.text,
-                            _ => look.ink.secondary,
-                        })
-                        .child(say_run(state)),
-                )
-            })
-            .when(asks, |el| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .text_color(look.status.wait.text)
-                        .child(say_state(t.state)),
-                )
-            })
-            .children(page)
-            .when(!words.is_empty(), |el| {
-                el.child(div().min_w_0().one_line().child(words.join("  ·  ")))
-            })
+        (page.is_some() || !words.is_empty()).then(|| {
+            div()
+                .flex()
+                .min_w_0()
+                .items_center()
+                .gap(space::s8())
+                .step(text::small())
+                .figures()
+                .text_color(look.ink.tertiary)
+                .children(page)
+                .when(!words.is_empty(), |el| {
+                    el.child(div().min_w_0().one_line().child(words.join("  ·  ")))
+                })
         })
     }
 
@@ -880,7 +888,11 @@ impl Shell {
                 look.ink.primary
             })
             .child(t.title.clone());
-        let facts = self.say_facts(t, two_lines, false, cx);
+        let doing = self.say_doing(t, false, cx);
+        // Beside a page there is room for one of them.
+        let facts = self
+            .say_facts(t, two_lines, false, cx)
+            .filter(|_| !two_lines || doing.is_none());
         let words = if two_lines {
             div()
                 .flex_1()
@@ -888,6 +900,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .child(title)
+                .children(doing)
                 .children(facts)
         } else {
             div()
@@ -897,6 +910,7 @@ impl Shell {
                 .items_center()
                 .gap(space::s12())
                 .child(title.flex_shrink_0().max_w_full())
+                .children(doing)
                 .children(facts)
         };
         let mark = if list == List::Trash {
@@ -916,14 +930,12 @@ impl Shell {
             .into_any_element()
         };
         let run = t.run.filter(|_| !closed).map(|(run, state)| {
-            let open = act(cx, move |s, w, cx| {
-                s.place_intent(super::super::PlaceIntent::OpenTask(run), w, cx)
-            });
+            let open = act(cx, move |s, w, cx| s.open_work(run, w, cx));
             div()
                 .id(key("run"))
                 .flex_none()
                 .cursor_pointer()
-                .child(run_mark(state))
+                .child(RunMark::new(self.say_work(run, state).0))
                 .on_click(move |_, w, cx| {
                     cx.stop_propagation();
                     open(w, cx)
@@ -937,12 +949,12 @@ impl Shell {
             .step(text::small())
             .figures()
             .text_color(if late {
-                look.status.wait.text
+                look.status.bad.text
             } else {
                 look.ink.tertiary
             })
             .when(!over && menus::level(t.priority) > 0, |el| {
-                el.child(Weight(menus::level(t.priority)))
+                el.child(Weight::new(menus::level(t.priority)).quiet(late))
             })
             .when(!when.is_empty(), |el| el.child(when))
             .when(t.agent && run.is_none() && !closed, |el| {
@@ -1149,7 +1161,12 @@ impl Shell {
         let title = SharedString::from(t.title.clone());
         let mark = stand(t.state, false);
         let (when, late) = self.say_when(t);
-        let foot = !when.is_empty() || menus::level(t.priority) > 0;
+        let closed = t.state.closed();
+        let level = if closed { 0 } else { menus::level(t.priority) };
+        let weight = || Weight::new(level).quiet(late);
+        let facts = self.say_facts(t, true, !when.is_empty(), cx);
+        // One line says it all; an icon never stands on a line of its own.
+        let foot = !when.is_empty() || facts.is_some();
         let on = self.places.cursor == Some(id);
         div()
             .w_full()
@@ -1171,17 +1188,27 @@ impl Shell {
                     .lit(radius::row(), look.edge(Relief::Raised, Reach::Panel))
                     .child(
                         div()
-                            .step(text::label())
-                            .line_clamp(3)
-                            .text_ellipsis()
-                            .text_color(if t.state.closed() {
-                                look.ink.tertiary
-                            } else {
-                                look.ink.primary
-                            })
-                            .child(title.clone()),
+                            .flex()
+                            .gap(space::s8())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .step(text::label())
+                                    .line_clamp(3)
+                                    .text_ellipsis()
+                                    .text_color(if closed {
+                                        look.ink.tertiary
+                                    } else {
+                                        look.ink.primary
+                                    })
+                                    .child(title.clone()),
+                            )
+                            .when(!foot && level > 0, |el| {
+                                el.child(div().pt(space::s4()).child(weight()))
+                            }),
                     )
-                    .children(self.say_facts(t, true, true, cx))
+                    .children(self.say_doing(t, true, cx))
                     .when(foot, |el| {
                         el.child(
                             div()
@@ -1191,14 +1218,15 @@ impl Shell {
                                 .step(text::small())
                                 .figures()
                                 .text_color(if late {
-                                    look.status.wait.text
+                                    look.status.bad.text
                                 } else {
                                     look.ink.tertiary
                                 })
-                                .when(menus::level(t.priority) > 0, |el| {
-                                    el.child(Weight(menus::level(t.priority)))
-                                })
-                                .child(when),
+                                .child(div().flex_1().min_w_0().children(facts))
+                                .when(level > 0, |el| el.child(weight()))
+                                .when(!when.is_empty(), |el| {
+                                    el.child(div().flex_none().child(when))
+                                }),
                         )
                     })
                     .on_click(cx.listener(move |s, _, w, cx| s.unfold(id, false, w, cx)))
@@ -1266,7 +1294,6 @@ impl Shell {
                 (None, _) => match plan.list {
                     List::Today => "Today",
                     List::Upcoming => "Tomorrow",
-                    List::Someday => "Someday",
                     _ => "Any day",
                 }
                 .into(),

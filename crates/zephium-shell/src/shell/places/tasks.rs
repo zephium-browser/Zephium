@@ -14,7 +14,7 @@ use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{space, ActiveLook as _};
 
 use super::words::say_day;
-use super::{act, Panel, PlaceIntent, TaskRow, TaskState};
+use super::{act, PlaceIntent, TaskRow, TaskState};
 use crate::model::ResourceId;
 use crate::shell::Shell;
 
@@ -359,6 +359,17 @@ impl Shell {
             TaskState::Paused | TaskState::Stopped => RunState::Stopped,
         })
         .into_any_element();
+        let detail = match task.state {
+            TaskState::Waiting if task.run => {
+                let asks = zephium_core::product::TaskState::NeedsYou;
+                self.say_work(id, asks).1
+            }
+            TaskState::Running if task.run && task.by.is_none() => {
+                let runs = zephium_core::product::TaskState::Running;
+                self.say_work(id, runs).1
+            }
+            _ => task.detail.clone(),
+        };
         let home = match (&task.by, &task.workspace) {
             (Some(by), _) => Some(by.clone()),
             (None, Some((_, name))) => Some(name.clone()),
@@ -377,7 +388,7 @@ impl Shell {
         let mut spoken = vec![task.title.to_string()];
         spoken.extend(
             [
-                Some(task.detail.to_string()),
+                Some(detail.to_string()),
                 home.as_ref().map(|h| h.to_string()),
                 task.repeat.as_ref().map(|r| r.to_string()),
                 Some(when.clone()),
@@ -398,8 +409,8 @@ impl Shell {
         if !waits {
             row = row.end(when, tone);
         }
-        if !task.detail.is_empty() {
-            row = row.detail(task.detail.clone());
+        if !detail.is_empty() {
+            row = row.detail(detail);
         } else if let Some(repeat) = &task.repeat {
             row = row.detail(repeat.clone());
         }
@@ -474,8 +485,8 @@ impl Shell {
         let Some(task) = self.places_task(id) else {
             return;
         };
-        if task.state == TaskState::Waiting && self.answers_here(id) {
-            return self.show_panel(Some(Panel::Needs), cx);
+        if task.state == TaskState::Waiting {
+            return self.open_work(id, window, cx);
         }
         self.place_intent(PlaceIntent::OpenTask(id), window, cx);
     }

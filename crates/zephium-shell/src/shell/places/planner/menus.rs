@@ -21,6 +21,8 @@ pub(in crate::shell) enum TaskMenu {
     Project(ResourceId),
     Priority(ResourceId),
     Labels(ResourceId),
+    /// What is not said about it yet.
+    Add(ResourceId),
     /// The lists there are.
     Lists,
     /// What can be done with the list itself.
@@ -39,6 +41,7 @@ impl TaskMenu {
             Self::Project(_) => "task-project",
             Self::Priority(_) => "task-priority",
             Self::Labels(_) => "task-labels",
+            Self::Add(_) => "task-add",
             Self::Lists => "task-lists",
             Self::List => "list-more",
         }
@@ -52,6 +55,7 @@ impl TaskMenu {
             | Self::Length(id)
             | Self::Project(id)
             | Self::Priority(id)
+            | Self::Add(id)
             | Self::Labels(id) => Some(id),
             Self::Lists | Self::List => None,
         }
@@ -114,7 +118,9 @@ impl Shell {
         let plan = &mut self.places.planner;
         plan.month = None;
         let spots = plan.spots.borrow();
-        let under = spots.get(menu.key()).filter(|_| {
+        let add = menu.task().map(TaskMenu::Add);
+        let under = spots.get(menu.key());
+        let under = under.or_else(|| spots.get(add?.key())).filter(|_| {
             menu.task().is_none()
                 || plan
                     .editor
@@ -165,7 +171,7 @@ impl Shell {
             time: t.time.clone(),
             deadline: t.deadline,
             repeat: None,
-            someday: plan.list == List::Someday,
+            someday: t.someday,
             project: t.project,
             priority: t.priority,
             labels: t.labels.clone(),
@@ -194,6 +200,7 @@ impl Shell {
             TaskMenu::Project(_) => self.project_menu(id, &t, cx),
             TaskMenu::Priority(_) => self.priority_menu(id, &t, cx),
             TaskMenu::Labels(_) => self.label_menu(id, &t, cx),
+            TaskMenu::Add(_) => self.add_menu(id, &t, cx),
             _ => self.whole_task_menu(id, &t, cx),
         })
     }
@@ -449,7 +456,7 @@ impl Shell {
             let name = say_priority(priority);
             let on = t.priority == priority;
             self.change_item(name, name, id, Change::Priority(priority), on, cx)
-                .lead(Weight(level(priority)))
+                .lead(Weight::new(level(priority)))
                 .keys(key)
         };
         Menu::new("priority-menu", size::menu_choices()).group(
@@ -547,6 +554,41 @@ impl Shell {
             });
         });
         menu.group(vec![new.sign(Sign::Add)])
+    }
+
+    /// What could be said about it, by name, where it says nothing yet.
+    fn add_menu(&self, id: ResourceId, t: &About, cx: &Context<Self>) -> Menu {
+        let opens = |key: &'static str, name: &'static str, sign, menu: Menu| {
+            self.item(key, name, cx, |_, _, _| {})
+                .sign(sign)
+                .opens(menu)
+        };
+        let mut items = Vec::new();
+        if t.due.is_none() && !t.someday {
+            let menu = self.day_menu(id, t, false, cx);
+            items.push(opens("day", "Day", Sign::Calendar, menu));
+        }
+        if t.deadline.is_none() {
+            let menu = self.day_menu(id, t, true, cx);
+            items.push(opens("deadline", "Deadline", Sign::Bell, menu));
+        }
+        if t.minutes.is_none() {
+            let menu = self.length_menu(id, t, cx);
+            items.push(opens("length", "How long it takes", Sign::Clock, menu));
+        }
+        if t.project.is_none() {
+            let menu = self.project_menu(id, t, cx);
+            items.push(opens("project", "Project", Sign::Folder, menu));
+        }
+        if t.priority == Priority::None {
+            let menu = self.priority_menu(id, t, cx);
+            items.push(opens("priority", "Priority", Sign::Bars, menu));
+        }
+        if t.labels.is_empty() {
+            let menu = self.label_menu(id, t, cx);
+            items.push(opens("label", "Label", Sign::Bookmark, menu));
+        }
+        Menu::new("add-menu", size::menu_choices()).group(items)
     }
 
     fn whole_task_menu(&self, id: ResourceId, t: &About, cx: &Context<Self>) -> Menu {
@@ -707,14 +749,7 @@ impl Shell {
                 item
             }
         };
-        let mut lists = draw::LISTS.map(|(list, name, sign)| item(list, name.into(), sign));
-        let (first, last) = lists.split_at_mut(draw::LISTS.len() - 2);
-        let take = |items: &mut [MenuItem]| -> Vec<MenuItem> {
-            items
-                .iter_mut()
-                .map(|i| std::mem::replace(i, MenuItem::new("", "")))
-                .collect()
-        };
+        let lists = draw::LISTS.map(|(list, name, sign)| item(list, name.into(), sign));
         let mut projects: Vec<_> = plan
             .projects
             .iter()
@@ -726,16 +761,16 @@ impl Shell {
             })
             .sign(Sign::Add),
         );
-        let mut last = take(last);
-        last.insert(
-            0,
+        let (done, name, sign) = draw::DONE;
+        let last = vec![
             self.item("agent-work", "Agent’s work", cx, |s, w, cx| {
                 s.show_runs(w, cx)
             })
             .sign(Sign::Agent),
-        );
+            item(done, name.into(), sign),
+        ];
         Menu::new("lists-menu", size::menu_wide())
-            .group(take(first))
+            .group(lists.into())
             .titled("Projects", projects)
             .group(last)
     }
@@ -770,10 +805,24 @@ impl Shell {
             ]);
         }
         menu.group(vec![
-            run("/", "Find in this list", Sign::Search, "/"),
+            run("/", "Find a task", Sign::Search, "/"),
             run("?", "What could I do now?", Sign::Today, "?"),
             run("f", "What fits my free time?", Sign::Clock, "F"),
         ])
         .group(vec![run("undo", "Undo", Sign::Back, undo)])
+        .group(
+            draw::RARE
+                .map(|(list, name, sign)| {
+                    let item = self
+                        .item(name, name, cx, move |s, w, cx| s.show_list(list, 0, w, cx))
+                        .sign(sign);
+                    if self.places.planner.list == list {
+                        item.ticked()
+                    } else {
+                        item
+                    }
+                })
+                .into(),
+        )
     }
 }

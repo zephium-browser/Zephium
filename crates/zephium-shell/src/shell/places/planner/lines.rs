@@ -19,6 +19,7 @@ pub(super) enum Group {
     /// Under a heading of its project, or under none.
     Heading(Option<String>),
     Later,
+    Someday,
     Done,
 }
 
@@ -70,6 +71,7 @@ impl Group {
             List::Upcoming => Self::Day(day(t)?),
             List::All => [Self::Open, Self::Doing, Self::Waiting][column].clone(),
             List::Project(_) => Self::Heading(t.heading.clone()),
+            List::Anytime if t.someday => Self::Someday,
             List::Anytime | List::Someday | List::Done | List::Trash => return None,
         })
     }
@@ -89,7 +91,8 @@ impl Group {
                     .map_or(i32::MAX, |i| i as i32),
             ),
             Self::Later => (6, 0),
-            Self::Done => (7, 0),
+            Self::Someday => (7, 0),
+            Self::Done => (8, 0),
         }
     }
 
@@ -114,6 +117,7 @@ impl Group {
             Self::Heading(Some(h)) => h.clone(),
             Self::Heading(None) => String::new(),
             Self::Later => "Later".into(),
+            Self::Someday => "Someday".into(),
             Self::Done => "Done".into(),
         }
     }
@@ -127,6 +131,7 @@ impl Group {
             Self::Overdue => return None,
             Self::Day(d) => Change::Day(Some(*d)),
             Self::Later => Change::Day(today.add_days(1)),
+            Self::Someday => Change::Someday,
             Self::Done => Change::Complete,
             Self::Heading(h) => {
                 let List::Project(project) = list else {
@@ -136,6 +141,12 @@ impl Group {
             }
         })
     }
+}
+
+/// Whether the board has it: what the list keeps folded for another day stays
+/// away there too.
+pub(super) fn on_board(plan: &Planner, t: &p::TaskSummary, today: Date) -> bool {
+    Group::of(t, plan.list, today) != Some(Group::Later) || plan.turned.contains(&Group::Later)
 }
 
 pub(super) fn sort(
@@ -193,6 +204,7 @@ mod tests {
             duration: None,
             labels: vec![],
             heading: None,
+            someday: false,
             state,
             steps: (0, 0),
             agent: false,

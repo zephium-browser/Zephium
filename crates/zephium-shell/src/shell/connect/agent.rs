@@ -1176,6 +1176,29 @@ fn failure(error: runs::Error) -> Now {
     }
 }
 
+/// What a run waits for the person to allow.
+pub(in crate::shell) fn asks(row: &runs::RunView) -> Option<gpui::SharedString> {
+    use runs::Effect as E;
+    let q = row.permission.as_ref()?;
+    let site = media::site_name(&q.target);
+    let on = site
+        .as_ref()
+        .map(|s| format!(" on {s}"))
+        .unwrap_or_default();
+    Some(match q.effect {
+        E::Send => format!("Needs your OK to send{on}").into(),
+        E::Pay => format!("Needs your OK to pay{on}").into(),
+        E::Publish => format!("Needs your OK to publish{on}").into(),
+        E::Delete => format!("Needs your OK to delete{on}").into(),
+        E::Enter => match site {
+            Some(site) => format!("Needs your OK to open {site} as you").into(),
+            None => "Needs your OK to open a page as you".into(),
+        },
+        E::Local | E::Irreversible if q.preview.is_empty() => "Needs your OK".into(),
+        E::Local | E::Irreversible => format!("Needs your OK: {}", q.preview).into(),
+    })
+}
+
 /// What a run is at, in a few words: what goes on, not what was logged last.
 pub(in crate::shell) fn doing(row: &runs::RunView) -> gpui::SharedString {
     let results = row.results.values().flatten();

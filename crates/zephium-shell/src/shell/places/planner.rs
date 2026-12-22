@@ -121,6 +121,10 @@ pub(super) struct Planner {
     quote: String,
     selection: Option<gpui::Task<()>>,
     pub(super) list: List,
+    /// The list to go back to after looking for a task in all of them.
+    before_search: Option<List>,
+    #[cfg(test)]
+    pub(super) pretends: Vec<(ResourceId, gpui::SharedString)>,
     offset: u32,
     filter: String,
     after: Option<ResourceId>,
@@ -147,7 +151,12 @@ impl Shell {
         rows.find(|t| t.title.starts_with(title)).map(|t| t.id)
     }
     /// An agent works on it, without one.
-    pub(in crate::shell) fn agent_works(&mut self, title: &str, state: p::TaskState) {
+    pub(in crate::shell) fn agent_works(
+        &mut self,
+        title: &str,
+        state: p::TaskState,
+        doing: &'static str,
+    ) {
         let Some(id) = self.task_named(title) else {
             return;
         };
@@ -156,7 +165,11 @@ impl Shell {
         let was = plan.page.clone();
         if let Some(page) = &mut plan.page {
             if let Some(row) = page.rows.iter_mut().find(|t| t.id == id) {
-                row.run = Some((ResourceId::generate(), state));
+                let run = ResourceId::generate();
+                if !doing.is_empty() {
+                    plan.pretends.push((run, doing.into()));
+                }
+                row.run = Some((run, state));
                 row.agent = true;
             }
             lines::sort(&mut page.rows, plan.list, &plan.projects, today);
@@ -166,6 +179,15 @@ impl Shell {
     pub(in crate::shell) fn tasks_on_board(&mut self, cx: &mut Context<Self>) {
         self.places.planner.board = true;
         cx.notify();
+    }
+    pub(in crate::shell) fn tasks_in_list(
+        &mut self,
+        list: List,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.places.planner.board = false;
+        self.show_list(list, 0, w, cx);
     }
     pub(in crate::shell) fn settled_tasks(&self) -> bool {
         !self.places.sending.busy && self.places.sending.waiting.is_empty()
@@ -236,6 +258,21 @@ impl Planner {
     fn rows(&self) -> &[p::TaskSummary] {
         self.page.as_ref().map_or(&[], |p| &p.rows)
     }
+    /// Among tasks without a day those put off have an order of their own, and
+    /// one that is let go on the other side of the line crosses it.
+    fn before_any(&self, id: ResourceId, before: Option<ResourceId>) -> Change {
+        let someday = |id: ResourceId| self.rows().iter().any(|t| t.id == id && t.someday);
+        let ids = self.ids(id);
+        let there = before.map_or(self.rows().iter().any(|t| t.someday), someday);
+        if ids.iter().all(|id| someday(*id) == there) {
+            let list = if there { List::Someday } else { List::Anytime };
+            Change::Before(list, before)
+        } else if there {
+            Change::Someday
+        } else {
+            Change::Schedule(None, None)
+        }
+    }
     fn ids(&self, id: ResourceId) -> Vec<ResourceId> {
         if self.selected.contains(&id) {
             self.selected.clone()
@@ -276,6 +313,9 @@ impl Planner {
         let lines = lines::lay(self, today);
         let mut columns = <[Vec<usize>; 4]>::default();
         for (index, row) in self.rows().iter().enumerate() {
+            if !lines::on_board(self, row, today) {
+                continue;
+            }
             columns[lines::column_for(row)].push(index);
         }
         self.columns = columns;
@@ -342,8 +382,7 @@ impl Planner {
             .collect()
     }
     fn capture(&self, w: Written, today: Date) -> p::Task {
-        let someday =
-            w.later || self.list == List::Someday && w.due.is_none() && w.deadline.is_none();
+        let someday = w.later;
         let fallback = match self.list {
             List::Today => Some(today),
             List::Upcoming => today.add_days(1),
@@ -470,6 +509,12 @@ impl Shell {
             let words = words.trim();
             let plan = &mut self.places.planner;
             if words.len() <= 256 && words != plan.filter {
+                // A name is looked for among all of them, not only here.
+                if words.is_empty() {
+                    plan.list = plan.before_search.take().unwrap_or(plan.list);
+                } else if plan.before_search.is_none() && plan.list != List::Trash {
+                    plan.before_search = Some(std::mem::replace(&mut plan.list, List::All));
+                }
                 plan.filter = words.to_owned();
                 plan.offset = 0;
                 plan.key = None;
@@ -485,7 +530,7 @@ impl Shell {
         }
         self.places.written = None;
         let asks = match key {
-            "/" => "Find a task or a label",
+            "/" => "Find in all tasks",
             "f" => "How many minutes do you have?",
             "heading" => "Name the new heading",
             "notes" => "What is this project about?",
@@ -515,6 +560,7 @@ impl Shell {
             if !std::mem::take(&mut plan.filter).is_empty() {
                 plan.key = None;
             }
+            plan.list = plan.before_search.take().unwrap_or(plan.list);
             return self.finish_command(cx);
         }
         if !plan.paste.is_empty() {
@@ -522,6 +568,20 @@ impl Shell {
             return true;
         }
         false
+    }
+
+    /// The same words among the tasks that were removed.
+    fn find_removed(&mut self, cx: &mut Context<Self>) {
+        let plan = &mut self.places.planner;
+        plan.before_search.get_or_insert(plan.list);
+        plan.list = List::Trash;
+        plan.offset = 0;
+        plan.key = None;
+        plan.page = None;
+        plan.lines.clear();
+        plan.scroll = None;
+        self.places.cursor = None;
+        cx.notify();
     }
 
     fn load_list(&mut self, cx: &mut Context<Self>) {
@@ -621,6 +681,7 @@ impl Shell {
             plan.filter.clear();
         }
         plan.runs = false;
+        plan.before_search = None;
         plan.list = list;
         plan.turned.clear();
         plan.after = None;
@@ -738,6 +799,10 @@ impl Shell {
                 .is_some_and(|(scope, ..)| scope == self.store.scope().0)
             && plan.rows().iter().any(|t| t.id == id)
         {
+            let change = match change {
+                Change::Before(List::Anytime, before) => self.places.planner.before_any(id, before),
+                change => change,
+            };
             self.change_tasks(id, change, cx);
         }
     }
@@ -813,9 +878,14 @@ impl Shell {
                 if text.len() > 256 {
                     return self.notice("Use a shorter search", cx);
                 }
-                self.places.planner.filter = text.to_owned();
-                self.show_list(self.places.planner.list, 0, window, cx);
-                return;
+                // On to what was found, with the words still there to change.
+                if text.is_empty() {
+                    self.cancel_command(cx);
+                } else {
+                    self.places.cursor = self.places.planner.visible().first().copied();
+                }
+                self.focus_place(window, cx);
+                return cx.notify();
             }
             Some("project") if !text.is_empty() => {
                 let id = ResourceId::generate();
@@ -1056,10 +1126,11 @@ impl Shell {
         };
         // Moving the lower row before its neighbour also works for the last
         // pair on a page, without jumping over the unseen remainder.
-        self.commit_plan(
-            Edit::Change(vec![next], Change::Before(plan.list, Some(first))),
-            cx,
-        );
+        let change = match plan.list {
+            List::Anytime => plan.before_any(next, Some(first)),
+            list => Change::Before(list, Some(first)),
+        };
+        self.commit_plan(Edit::Change(vec![next], change), cx);
     }
     fn plan_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self
