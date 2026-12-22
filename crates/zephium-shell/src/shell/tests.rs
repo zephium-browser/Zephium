@@ -325,6 +325,47 @@ fn a_search_is_open_again_after_a_visit_elsewhere() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The engine asks the person something on its own page before it answers.
+#[test]
+fn a_search_goes_on_once_the_engine_was_answered() -> anyhow::Result<()> {
+    let asked = || SearchAsked {
+        depth: zephium_search::Depth::Engine,
+        query: "rust language".into(),
+        mode: search::Mode::Everything,
+    };
+    let results = "https://www.google.com/search?q=rust+language";
+    run(|b| {
+        draw(b)?;
+        b.update(|s, _, cx| {
+            let leave = |s: &mut Shell, waits, cx: &mut Context<Shell>| {
+                s.leave_for_engine(results.parse().unwrap(), waits, cx);
+                assert!(!s.search.read(cx).is_shown());
+            };
+            // Nothing was wanted, or it is still wanted, or they looked for
+            // something else there.
+            for (waits, page) in [
+                (None, results),
+                (
+                    Some(asked()),
+                    "https://consent.google.com/ml?q=rust+language",
+                ),
+                (Some(asked()), "https://www.google.com/search?q=go+language"),
+            ] {
+                leave(s, waits, cx);
+                s.back_from_engine(page, cx);
+                assert!(!s.search.read(cx).is_shown(), "{page}");
+            }
+            leave(s, Some(asked()), cx);
+            s.back_from_engine(results, cx);
+            assert!(s.search.read(cx).is_shown());
+            // Once is enough.
+            leave(s, None, cx);
+            s.back_from_engine(results, cx);
+            assert!(!s.search.read(cx).is_shown());
+        })
+    })
+}
+
 /// A search tells of its card before the workspace does.
 #[test]
 fn a_search_stays_open_until_its_card_is_there() -> anyhow::Result<()> {

@@ -42,6 +42,7 @@ impl<H: Capture> Check<'_, H> {
         Ok(page)
     }
 
+    /// Types `words` as a person does and waits for what comes of them.
     async fn look_up(&mut self, n: usize, words: &str) -> Result<Met> {
         self.host()?.borrow_mut().hold_active();
         self.update(|s, w, cx| {
@@ -52,6 +53,10 @@ impl<H: Capture> Check<'_, H> {
         self.picture(&format!("live-{n:02}-a-field"), None).await?;
         let start = Instant::now();
         self.submit(words, |p| matches!(p, Pick::Search { .. }))?;
+        self.outcome(n, start).await
+    }
+
+    async fn outcome(&mut self, n: usize, start: Instant) -> Result<Met> {
         while start.elapsed() < Duration::from_secs(20) {
             if let Some(first) = self.update(|s, _, cx| s.search.read(cx).first_results)? {
                 let first = first.duration_since(start).as_millis();
@@ -83,23 +88,17 @@ impl<H: Capture> Check<'_, H> {
                 self.pause(PACE).await;
             }
             let mut came = self.look_up(n, words).await?;
-            if came == Met::Consent {
+            // It asks about cookies on a page of its own or over the results,
+            // and only once.
+            if i == 0 && matches!(came, Met::Consent | Met::OwnPage) {
                 self.pause(1500).await;
                 self.picture(&format!("live-{n:02}-b-asked"), None).await?;
-                let refused = reject_all();
-                let done = refused
-                    && self
-                        .until(20, |s, _| {
-                            matches!(s.place, Place::Open(id) if s.page_state(id)
-                                .is_some_and(|p| !p.loading && met(&p.url) == Met::OwnPage))
-                        })
-                        .await;
-                ensure!(record("rejected all", done));
-                self.pause(1500).await;
+                ensure!(reject_all(), "the engine's page is not there");
+                self.pause(6000).await;
                 self.picture(&format!("live-{n:02}-c-page"), None).await?;
+                // The search goes on by itself.
                 self.back().await?;
-                self.pause(PACE).await;
-                came = self.look_up(n, words).await?;
+                came = self.outcome(n, Instant::now()).await?;
             }
             println!("SEEN search {n} {came:?}");
             record(&format!("live search {n}"), came == Met::Results);
@@ -108,6 +107,8 @@ impl<H: Capture> Check<'_, H> {
             match came {
                 Met::Results => {}
                 Met::Challenge => anyhow::bail!("the engine asked whether this is a person"),
+                // The others would come to the same end.
+                _ if i == 0 => anyhow::bail!("the first search was not answered here"),
                 _ => {
                     if self.update(|s, _, _| s.place != Place::Canvas)? {
                         self.back().await?;
@@ -160,7 +161,8 @@ impl<H: Capture> Check<'_, H> {
 }
 
 /// Presses "Reject all" where the engine asks about its own cookies, and
-/// nothing else anywhere else.
+/// nothing else anywhere else. The question has it in the language of the
+/// place it is asked from. False without a page to press it on.
 #[cfg(target_os = "macos")]
 fn reject_all() -> bool {
     use objc2::rc::Retained;
@@ -170,10 +172,15 @@ fn reject_all() -> bool {
     use objc2_web_kit::WKWebView;
 
     const PRESS: &str = r#"(() => {
-        if (location.origin !== "https://consent.google.com") return;
-        const all = [...document.querySelectorAll("button, input[type=submit]")];
+        const asked = location.origin === "https://consent.google.com" ? document
+            : location.origin === "https://www.google.com"
+                ? document.querySelector('#xe7COe[role="dialog"][aria-modal="true"]') : null;
+        if (!asked) return;
+        const all = [...asked.querySelectorAll("button, input[type=submit]")];
         const said = (el) => (el.value || el.textContent || "").trim();
-        all.find((el) => said(el) === "Reject all")?.click();
+        const no = ["Reject all", "Odrzuć wszystko", "Tout refuser", "Alle ablehnen",
+            "Rechazar todo", "Rifiuta tutto"];
+        all.find((el) => no.includes(said(el)))?.click();
     })()"#;
 
     fn asking(view: &NSView) -> Option<Retained<WKWebView>> {
@@ -185,7 +192,11 @@ fn reject_all() -> bool {
                     let url: Option<Retained<objc2_foundation::NSURL>> =
                         unsafe { msg_send![&*page, URL] };
                     let host = url.and_then(|url| url.host()).map(|host| host.to_string());
-                    (host.as_deref() == Some("consent.google.com")).then_some(page)
+                    (matches!(
+                        host.as_deref(),
+                        Some("consent.google.com" | "www.google.com")
+                    ) && !page.isHiddenOrHasHiddenAncestor())
+                    .then_some(page)
                 }
                 Err(inner) => asking(&inner),
             };

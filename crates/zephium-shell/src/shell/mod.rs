@@ -481,6 +481,7 @@ impl EventEmitter<ask::Answered> for Shell {}
 impl EventEmitter<SearchAsked> for Shell {}
 
 /// Someone searched from the field while searches are drawn on the canvas.
+#[derive(Clone)]
 pub struct SearchAsked {
     pub depth: zephium_search::Depth,
     pub query: String,
@@ -1444,6 +1445,8 @@ impl Shell {
             }
             None => {
                 let left = self.place.card();
+                let page = left.and_then(|id| self.page_state(id));
+                let page = page.map(|page| page.url.clone());
                 if let Some(id) = left {
                     self.submit(Intent::SetOpen(id, false), window, cx);
                 }
@@ -1463,6 +1466,9 @@ impl Shell {
                 };
                 if !held {
                     self.focus_canvas(window, cx);
+                }
+                if let Some(page) = page {
+                    self.back_from_engine(&page, cx);
                 }
             }
         }
