@@ -89,7 +89,7 @@ impl Shell {
                 .anchor(gpui::Anchor::TopRight),
             )
             .child(
-                place::split_button("beside-time", self.places.beside)
+                place::split_button("beside-time", self.panel_beside())
                     .on_press(act(cx, |s, _, cx| s.split_panel(cx))),
             );
         let mut content = stack()

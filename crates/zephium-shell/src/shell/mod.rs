@@ -423,6 +423,8 @@ pub struct Shell {
     field_bounds: gpui::Bounds<gpui::Pixels>,
     island_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     sidebar: Spring,
+    /// Room for a tool beside the page.
+    aside: Spring,
     dock: Spring,
     menu: Option<menu::Pointed>,
     /// The window is too narrow for the sidebar beside the canvas.
@@ -691,6 +693,7 @@ impl Shell {
             field,
             side,
             sidebar: Spring::new(if hidden { 0. } else { 1. }),
+            aside: Spring::new(0.),
             dock: Spring::new(if empty { 0. } else { 1. }),
             menu: None,
             narrow: false,

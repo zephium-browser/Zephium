@@ -49,6 +49,7 @@ pub struct Grant {
 }
 
 struct LiveGrant {
+    commands: Arc<tokio::sync::Mutex<()>>,
     grant: Grant,
     cancel: watch::Sender<bool>,
 }
@@ -126,6 +127,7 @@ pub trait Web: Send + Sync {
     fn begin(
         &self,
         key: Key,
+        client: ResourceId,
         by: &str,
         words: &str,
     ) -> Result<mpsc::Receiver<workspace::Command>, Error>;
@@ -150,6 +152,12 @@ pub trait Web: Send + Sync {
         mode: workspace::ReadMode,
     ) -> workspace::Result<workspace::Reading>;
     fn decide(&self, key: Key, effect: workspace::Effect) -> authority::Decision;
+    fn bind_value(
+        &self,
+        key: Key,
+        action: &mut workspace::Action,
+        value: Option<String>,
+    ) -> workspace::Result<()>;
     async fn press(
         &self,
         key: Key,
@@ -161,6 +169,7 @@ pub trait Web: Send + Sync {
     /// The words of an answer on the canvas.
     async fn answer(&self, scope: Scope, card: CardId) -> Result<String, Error>;
     /// The person let this program read a site as them, until they take it back.
+    async fn question(&self, key: Key, words: String) -> workspace::Result<String>;
     fn site_allowed(&self, client: &str, site: &str);
 }
 
@@ -191,6 +200,7 @@ struct Place {
     caller: Caller,
     scope: Scope,
     revoked: watch::Receiver<bool>,
+    commands: Arc<tokio::sync::Mutex<()>>,
 }
 impl Place {
     /// One step on the product's own thread, under the rights as they are now.
@@ -209,6 +219,9 @@ impl Place {
             .on_worker(move |w| {
                 let result = at.execution.step(|caller| {
                     at.control.admitted(caller, at.scope.space, right)?;
+                    if *at.revoked.borrow() {
+                        return Err(Refusal::Scope);
+                    }
                     f(w)
                 });
                 result.map_err(|e| {
@@ -224,6 +237,9 @@ impl Place {
     }
     /// Whether it may still be told what was found meanwhile.
     fn still(&self, right: Right) -> Told<()> {
+        if *self.revoked.borrow() {
+            return Err(Refusal::Scope);
+        }
         self.execution
             .step(|caller| self.control.admitted(caller, self.scope.space, right))
     }
@@ -235,6 +251,7 @@ impl Place {
             .map_err(|_| Refusal::Unavailable)?;
         grants
             .get(&(self.caller.client.clone(), self.scope.space))
+            .filter(|_| !*self.revoked.borrow())
             .map(|g| g.grant.clone())
             .ok_or(Refusal::Scope)
     }
@@ -301,7 +318,14 @@ impl WorkspaceControl {
             return Err(Refusal::Busy);
         }
         let cancel = watch::channel(false).0;
-        grants.insert(key, LiveGrant { grant, cancel });
+        grants.insert(
+            key,
+            LiveGrant {
+                grant,
+                cancel,
+                commands: Default::default(),
+            },
+        );
         self.notify_access();
         Ok(())
     }
@@ -378,12 +402,12 @@ impl WorkspaceControl {
             .as_deref()
             .and_then(SpaceId::parse)
             .ok_or(Refusal::Bound)?;
-        let revoked = {
+        let (revoked, commands) = {
             let grants = self.grants.lock().map_err(|_| Refusal::Unavailable)?;
             let grant = grants
                 .get(&(caller.client.clone(), space))
                 .ok_or(Refusal::Scope)?;
-            grant.cancel.subscribe()
+            (grant.cancel.subscribe(), grant.commands.clone())
         };
         let mut place = Place {
             control: self.clone(),
@@ -395,13 +419,14 @@ impl WorkspaceControl {
             },
             caller,
             revoked,
+            commands,
         };
         let home = self.visits.home(&place.caller.client);
         let front = self
             .web
             .as_ref()
             .and_then(|w| w.front())
-            .filter(|f| f.space == space)
+            .filter(|f| f.space == space && f.profile == self.profile)
             .and_then(|f| f.workspace);
         let session = place.caller.session.as_deref().and_then(ResourceId::parse);
         let wanted = wanted.map(str::to_owned);
@@ -524,16 +549,76 @@ impl ActionHost for WorkspaceControl {
             let make = !action.name().only_reads();
             self.place(&execution, action.workspace(), make).await?
         };
-        match action {
-            Action::Look(p) => self.look(place, p).await,
-            Action::Read(p) => self.read(place, p).await,
-            Action::Search(p) => self.search(place, p).await,
-            Action::Open(p) => self.open(place, p).await,
-            Action::Use(p) => self.press(place, p).await,
-            Action::Put(p) => self.put(place, p).await,
-            Action::Arrange(p) => self.arrange(place, p).await,
-            Action::Task(p) => self.task(place, p).await,
-            Action::Run(p) => self.run(place, p).await,
+        // One list of controls and one search result slot per visitor. Never
+        // let another call replace either underneath a decision.
+        let mut revoked = place.revoked.clone();
+        let _turn = if matches!(action, Action::Look(_)) {
+            None
+        } else {
+            Some(
+                place
+                    .commands
+                    .clone()
+                    .try_lock_owned()
+                    .map_err(|_| Refusal::Busy)?,
+            )
+        };
+        let work = async {
+            match action {
+                Action::Look(p) => self.look(place, p).await,
+                Action::Read(p) => self.read(place, p).await,
+                Action::Search(p) => self.search(place, p).await,
+                Action::Open(p) => self.open(place, p).await,
+                Action::Use(p) => self.press(place, p).await,
+                Action::Put(p) => self.put(place, p).await,
+                Action::Arrange(p) => self.arrange(place, p).await,
+                Action::Task(p) => self.task(place, p).await,
+                Action::Time(_) => self.time(place).await,
+                Action::Ask(p) => self.question(place, p).await,
+                Action::Run(p) => self.run(place, p).await,
+            }
+        };
+        let result = tokio::select! {
+            biased;
+            _ = revoked.wait_for(|cut| *cut) => Err(Refusal::Scope),
+            result = work => result,
+        };
+        if *revoked.borrow() {
+            Err(Refusal::Scope)
+        } else {
+            result
         }
     }
+}
+
+/// The same line on the live card and after reopening its workspace.
+pub fn work_summary(pages: usize, notes: usize, answer: bool, live: bool) -> String {
+    let count = |n: usize, one: &str| {
+        if n == 1 {
+            format!("one {one}")
+        } else {
+            format!("{n} {one}s")
+        }
+    };
+    let mut parts = vec![];
+    if pages > 0 {
+        parts.push(format!("read {}", count(pages, "page")))
+    }
+    if notes > 0 {
+        parts.push(format!("wrote {}", count(notes, "note")))
+    }
+    if answer {
+        parts.push("left an answer".into())
+    }
+    let mut summary = parts.join(", ");
+    if summary.is_empty() {
+        return if live {
+            "Waiting for its next step"
+        } else {
+            "Finished work"
+        }
+        .into();
+    }
+    summary[..1].make_ascii_uppercase();
+    summary
 }

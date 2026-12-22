@@ -81,6 +81,15 @@ pub struct Place {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Ask Zephium’s agent a self-contained question
+    Ask {
+        #[arg(required = true)]
+        words: Vec<String>,
+        #[command(flatten)]
+        place: Place,
+    },
+    /// Time spent in this space today, by workspace
+    Time,
     /// Search the web. Results get ids like 7k2q.3
     Search {
         #[arg(required = true)]
@@ -104,11 +113,14 @@ pub enum Command {
         #[arg(long)]
         from: Option<u32>,
     },
-    /// See what can be pressed on a page you opened, or press it
+    /// List controls on a page you opened, press one or fill a field
     Use {
         id: String,
         /// The number from the list
         press: Option<u16>,
+        /// Fill this field without submitting
+        #[arg(long, requires = "press")]
+        value: Option<String>,
     },
     /// See what is there
     Look {
@@ -119,11 +131,14 @@ pub enum Command {
         #[command(flatten)]
         place: Place,
     },
-    /// Leave a note on the canvas
+    /// Leave a note or cited answer on the canvas
     Put {
-        /// The note, its first line as the title. - reads it from standard input
+        /// Use the first line as the title. Pass - to read from standard input
         #[arg(required = true)]
         text: Vec<String>,
+        /// Write a Markdown answer. Give page ids in citation order, separated by commas
+        #[arg(long, value_delimiter=',', conflicts_with_all=["beside","keep"])]
+        pages: Option<Vec<String>>,
         /// The card it is about
         #[arg(long, value_name = "ID")]
         beside: Option<String>,
@@ -232,7 +247,15 @@ impl Command {
                 json!({"id": id, "find": find, "from": from}),
                 None,
             ),
-            Self::Use { id, press } => (Name::Use, json!({"id": id, "press": press}), None),
+            Self::Ask { words, place } => {
+                (Name::Ask, json!({"question":words.join(" ")}), Some(place))
+            }
+            Self::Time => (Name::Time, json!({}), None),
+            Self::Use { id, press, value } => (
+                Name::Use,
+                json!({"id": id, "press": press,"value":value}),
+                None,
+            ),
             Self::Look { at, from, place } => (
                 Name::Look,
                 json!({"at": word(at), "from": from}),
@@ -241,6 +264,7 @@ impl Command {
             Self::Put {
                 text,
                 beside,
+                pages,
                 keep,
                 place,
             } => {
@@ -249,7 +273,7 @@ impl Command {
                 } else {
                     text.join(" ")
                 };
-                let params = json!({"text": text, "beside": beside, "keep": keep});
+                let params = json!({"text": text, "beside": beside, "keep": keep,"pages":pages});
                 (Name::Put, params, Some(place))
             }
             Self::Arrange { what, place } => {

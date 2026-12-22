@@ -5,7 +5,7 @@
 //! use are refused here, before anything reaches the page.
 
 use crate::actions::{Direction, Verb};
-use crate::effects::{classify, Consequence, SiteEffect};
+use crate::effects::{classify_for, Consequence, SiteEffect};
 use zephium_agentic::{
     ContextNavigationTarget, SemanticActionBatch, SemanticActionBatchId, SemanticActionIntent,
     SemanticActionKind, SemanticActionProposal, SemanticActionText, SemanticEffectClass,
@@ -153,6 +153,17 @@ pub fn plan(
     frame: &SemanticFrameJoin,
     target: Option<SemanticReferenceId>,
     step: &StepRequest,
+) -> Result<PlannedStep, StepFailure> {
+    plan_for(observation, frame, target, step, false)
+}
+
+/// Both kinds of agent use the actual page partition at planning and dispatch.
+pub fn plan_for(
+    observation: &SemanticObservation,
+    frame: &SemanticFrameJoin,
+    target: Option<SemanticReferenceId>,
+    step: &StepRequest,
+    anonymous: bool,
 ) -> Result<PlannedStep, StepFailure> {
     let snapshot = observation
         .frames()
@@ -327,7 +338,14 @@ pub fn plan(
         _ => return Err(StepFailure::Unsuitable),
     };
     let key = (kind == SemanticActionKind::Press).then_some(SemanticPressKey::Enter);
-    let (effect, class) = match classify(kind, key, node, snapshot) {
+    let classified = if kind == SemanticActionKind::Click
+        && crate::consent::banner_choice(node, snapshot) == Some(crate::consent::Choice::Accept)
+    {
+        SiteEffect::Commit(Consequence::Save)
+    } else {
+        classify_for(kind, key, node, snapshot, anonymous)
+    };
+    let (effect, class) = match classified {
         SiteEffect::Unknown => return Err(StepFailure::Unsuitable),
         SiteEffect::Read => (StepEffect::Read, SemanticEffectClass::Read),
         SiteEffect::Draft => (StepEffect::Draft, SemanticEffectClass::LocalWrite),

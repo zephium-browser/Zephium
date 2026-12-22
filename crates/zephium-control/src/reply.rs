@@ -75,15 +75,16 @@ impl Reply {
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
                 .join("  ");
-            let _ = writeln!(out, "{row}");
+            let _ = writeln!(out, "{}{row}", if item.id.is_empty() { "> " } else { "" });
             let text = line(&item.text, 600);
             if !text.is_empty() {
                 let _ = writeln!(out, "    {text}");
             }
         }
         if let Some(text) = &self.text {
-            out.push_str(clean(text).trim_end());
-            out.push('\n');
+            for data in clean(text).lines() {
+                let _ = writeln!(out, "> {data}");
+            }
         }
         if out.len() > most {
             out.truncate(out.floor_char_boundary(most.saturating_sub(4)));

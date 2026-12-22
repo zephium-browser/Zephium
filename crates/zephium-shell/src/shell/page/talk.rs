@@ -741,7 +741,7 @@ impl Shell {
     ) -> Option<(AnyElement, Bounds<Pixels>)> {
         let t = self.front.talk.as_ref()?;
         let page = self.open_page_id()?;
-        let width = Self::task_width().min(area.width);
+        let width = Self::talk_width().min(area.width);
         let top = head::bar();
         let at = Bounds::new(
             point(area.width - width, top),
