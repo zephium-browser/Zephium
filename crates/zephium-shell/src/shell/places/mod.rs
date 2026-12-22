@@ -56,6 +56,7 @@ pub(super) mod everyday;
 mod halt;
 mod history;
 mod hours;
+pub(super) mod keyboard;
 pub(super) mod keys;
 mod lexicon;
 mod needs;

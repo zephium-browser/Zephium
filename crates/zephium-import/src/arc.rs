@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use crate::{child, chromium, Essential, ImportError, ImportNode, Locations, Os, Profile};
+use crate::{child, chromium, Essential, ImportError, ImportNode, Locations, OpenTab, Os, Profile};
 
 /// The profile of a space that names none, and of Arc's first.
 const DEFAULT: &str = "Default";
@@ -93,6 +93,68 @@ pub(crate) fn essentials(
     Ok((sidebar.favorites, sidebar.favorites_partial))
 }
 
+/// The pages below the pinned ones, space by space: what is open today.
+pub(crate) fn today(locations: &Locations, profile: &str) -> Result<Vec<OpenTab>, ImportError> {
+    let root = listed(locations, profile)?;
+    parse_today(&std::fs::read(root.join("StorableSidebar.json"))?, profile)
+}
+
+fn parse_today(bytes: &[u8], profile: &str) -> Result<Vec<OpenTab>, ImportError> {
+    let file: Value = serde_json::from_slice(bytes).map_err(|_| ImportError::Unreadable)?;
+    let container = container(&file)?;
+    let items = items(container);
+    let mut tree = Tree {
+        items: &items,
+        remaining: crate::MAX_NODES,
+        partial: false,
+    };
+    let mut open = Vec::new();
+    for space in entries(container.get("spaces")) {
+        if space.get("profile").and_then(profile_of).unwrap_or(DEFAULT) != profile {
+            continue;
+        }
+        let name = space.get("title").and_then(Value::as_str);
+        let pages: Vec<ImportNode> = marked_ids(space_lists(space), "unpinned")
+            .into_iter()
+            .flat_map(|id| tree.children(id, &mut HashSet::new(), 0))
+            .collect();
+        flatten(pages, &mut |title, url| {
+            open.push(OpenTab {
+                title,
+                url,
+                group: name.map(str::to_owned),
+                ..OpenTab::default()
+            })
+        });
+    }
+    Ok(open)
+}
+
+/// The part of the file that holds the spaces and everything in them.
+fn container(file: &Value) -> Result<&Value, ImportError> {
+    file.get("sidebar")
+        .and_then(|sidebar| sidebar.get("containers"))
+        .and_then(Value::as_array)
+        .and_then(|containers| {
+            containers.iter().find(|container| {
+                container.get("spaces").is_some() && container.get("items").is_some()
+            })
+        })
+        .ok_or(ImportError::Unreadable)
+}
+
+fn items(container: &Value) -> HashMap<&str, &Value> {
+    entries(container.get("items"))
+        .filter_map(|item| Some((item.get("id")?.as_str()?, item)))
+        .collect()
+}
+
+fn space_lists(space: &Value) -> Option<&Value> {
+    space
+        .get("newContainerIDs")
+        .or_else(|| space.get("containerIDs"))
+}
+
 /// What one profile's sidebar keeps: its favorites, and one folder per space
 /// holding the space's pinned tabs.
 #[derive(Debug, PartialEq, Eq)]
@@ -109,19 +171,8 @@ pub(crate) fn parse_sidebar(bytes: &[u8], profile: &str) -> Result<Sidebar, Impo
 
 fn parse_with_budget(bytes: &[u8], profile: &str, budget: usize) -> Result<Sidebar, ImportError> {
     let file: Value = serde_json::from_slice(bytes).map_err(|_| ImportError::Unreadable)?;
-    let container = file
-        .get("sidebar")
-        .and_then(|sidebar| sidebar.get("containers"))
-        .and_then(Value::as_array)
-        .and_then(|containers| {
-            containers.iter().find(|container| {
-                container.get("spaces").is_some() && container.get("items").is_some()
-            })
-        })
-        .ok_or(ImportError::Unreadable)?;
-    let items: HashMap<&str, &Value> = entries(container.get("items"))
-        .filter_map(|item| Some((item.get("id")?.as_str()?, item)))
-        .collect();
+    let container = container(&file)?;
+    let items = items(container);
     let mut tree = Tree {
         items: &items,
         remaining: budget,
@@ -156,12 +207,9 @@ fn parse_with_budget(bytes: &[u8], profile: &str, budget: usize) -> Result<Sideb
         if space.get("profile").and_then(profile_of).unwrap_or(DEFAULT) != profile {
             continue;
         }
-        let ids = space
-            .get("newContainerIDs")
-            .or_else(|| space.get("containerIDs"));
         let reserved = tree.remaining.min(1);
         tree.remaining -= reserved;
-        let pinned: Vec<ImportNode> = marked_ids(ids, "pinned")
+        let pinned: Vec<ImportNode> = marked_ids(space_lists(space), "pinned")
             .into_iter()
             .flat_map(|id| tree.children(id, &mut HashSet::new(), 0))
             .collect();
@@ -331,6 +379,37 @@ impl Tree<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_open_today_is_named_after_its_space() {
+        let file = br#"{"sidebar":{"containers":[{
+            "spaces":[
+              {"id":"s1","title":"Work","newContainerIDs":[{"pinned":{}},"p1",{"unpinned":{}},"u1"]},
+              {"id":"s2","title":"Home","profile":{"custom":{"_0":{"directoryBasename":"Profile 2"}}},
+               "containerIDs":["unpinned","u2"]}],
+            "items":[
+              {"id":"p1","childrenIds":["t1"],"data":{"itemContainer":{}}},
+              {"id":"u1","childrenIds":["t2"],"data":{"itemContainer":{}}},
+              {"id":"u2","childrenIds":["t3"],"data":{"itemContainer":{}}},
+              {"id":"t1","data":{"tab":{"savedURL":"https://kept.example/"}}},
+              {"id":"t2","data":{"tab":{"savedURL":"https://today.example/","savedTitle":"Today"}}},
+              {"id":"t3","data":{"tab":{"savedURL":"https://home.example/"}}}]}]}}"#;
+        let open = |profile| parse_today(file, profile).unwrap();
+        assert_eq!(
+            open(DEFAULT),
+            [OpenTab {
+                title: "Today".into(),
+                url: "https://today.example/".into(),
+                group: Some("Work".into()),
+                ..OpenTab::default()
+            }]
+        );
+        assert_eq!(open("Profile 2")[0].url, "https://home.example/");
+        assert!(matches!(
+            parse_today(b"[]", DEFAULT),
+            Err(ImportError::Unreadable)
+        ));
+    }
 
     #[test]
     fn favorites_are_essentials_and_spaces_become_folders_of_their_pinned_tabs() {

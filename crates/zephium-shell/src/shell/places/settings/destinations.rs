@@ -85,7 +85,7 @@ impl Shell {
         );
         (
             "custom search engine template url address".into(),
-            SettingRow::new("engine-url", "Its address")
+            SettingRow::new("engine-url", "Search address")
                 .about("The address of a search there, with {searchTerms} where the words go.")
                 .under(TextField::new(
                     &address,
@@ -314,7 +314,10 @@ impl Shell {
                         None | Some("") => entries.insert(0, entry),
                         Some(id) => {
                             let Some(slot) = entries.iter_mut().find(|e| e.id == id) else {
-                                this.notice("This one was changed elsewhere. Try again.", cx);
+                                this.notice(
+                                    "This one was changed in another window. Try again.",
+                                    cx,
+                                );
                                 return;
                             };
                             entry.enabled = slot.enabled;
@@ -447,9 +450,9 @@ impl Shell {
             "offer pages you were on history visited".into(),
             self.switch(
                 P::History,
-                "Offer pages you were on",
+                "Suggest from your history",
                 self.is_on(P::History, true),
-                "From your history, which stays on this computer.",
+                "Pages you were on. They stay on this computer.",
                 cx,
             ),
         ));

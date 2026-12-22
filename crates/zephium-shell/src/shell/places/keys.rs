@@ -7,9 +7,10 @@ use gpui::{
     Action, App, Context, Div, Global, InteractiveElement, KeyBinding, KeyBindingContextPredicate,
     NoAction, SharedString, Stateful,
 };
-use zephium_core::accelerator::{Accelerator, Platform};
 use zephium_core::commands;
 
+pub(super) use super::keyboard::shown;
+use super::keyboard::{self, written};
 use super::Panel;
 use crate::shell::{actions::*, page::PageAsk, Shell};
 
@@ -108,131 +109,19 @@ known! {
     }
 }
 
-/// The keys bound now, by command.
+/// The keys bound now, by command: as the person chose them, and as the
+/// keyboard in use writes them.
 #[derive(Default)]
-struct Bound(HashMap<&'static str, String>);
+struct Bound(HashMap<&'static str, (String, String)>);
 impl Global for Bound {}
-
-/// The sign a key writes together with Shift. The system reports that sign
-/// and no Shift; an accelerator names the key and Shift.
-const SHIFTED: [(&str, &str); 21] = [
-    ("1", "!"),
-    ("2", "@"),
-    ("3", "#"),
-    ("4", "$"),
-    ("5", "%"),
-    ("6", "^"),
-    ("7", "&"),
-    ("8", "*"),
-    ("9", "("),
-    ("0", ")"),
-    ("-", "_"),
-    ("=", "+"),
-    ("[", "{"),
-    ("]", "}"),
-    (";", ":"),
-    ("'", "\""),
-    ("/", "?"),
-    ("\\", "|"),
-    ("`", "~"),
-    (",", "<"),
-    (".", ">"),
-];
-
-/// An accelerator as the window's keymap writes it.
-fn written(accelerator: &str) -> Option<String> {
-    let a = Accelerator::parse(accelerator, Platform::CURRENT)?;
-    let text = a.format(Platform::CURRENT);
-    // The key itself may be a plus or a minus sign, so it is cut off first.
-    let key = match text.rsplit_once('+') {
-        Some((_, key)) if !key.is_empty() => key,
-        _ => text.as_str(),
-    };
-    // Windows turns a key and Shift into the sign of the layout by itself.
-    let sign = (cfg!(target_os = "macos") && a.shift)
-        .then(|| SHIFTED.iter().find(|(plain, _)| *plain == key))
-        .flatten();
-    let mut out = String::new();
-    for (held, name) in [
-        (a.ctrl, "ctrl-"),
-        (a.alt, "alt-"),
-        (a.shift && sign.is_none(), "shift-"),
-        (a.meta, "cmd-"),
-    ] {
-        if held {
-            out.push_str(name);
-        }
-    }
-    match sign {
-        Some((_, sign)) => out.push_str(sign),
-        None => out.push_str(&key.to_lowercase()),
-    }
-    Some(out)
-}
-
-/// An accelerator as a person reads it.
-pub(super) fn shown(accelerator: &str) -> SharedString {
-    let Some(a) = Accelerator::parse(accelerator, Platform::CURRENT) else {
-        return accelerator.to_owned().into();
-    };
-    let text = a.format(Platform::CURRENT);
-    if !cfg!(target_os = "macos") {
-        return if let Some(prefix) = text.strip_suffix('+') {
-            format!("{}+", prefix.replace('+', " ")).into()
-        } else {
-            text.replace('+', " ").into()
-        };
-    }
-    let key = if text.ends_with('+') {
-        "+"
-    } else {
-        text.rsplit('+').next().unwrap_or_default()
-    };
-    let key = match key {
-        "Tab" => "⇥",
-        "Enter" => "↩",
-        "Escape" => "⎋",
-        "Backspace" => "⌫",
-        "Delete" => "⌦",
-        "Up" => "↑",
-        "Down" => "↓",
-        "Left" => "←",
-        "Right" => "→",
-        other => other,
-    };
-    let mut out = String::new();
-    for (held, sign) in [(a.ctrl, '⌃'), (a.alt, '⌥'), (a.shift, '⇧'), (a.meta, '⌘')] {
-        if held {
-            out.push(sign);
-        }
-    }
-    out.push_str(key);
-    out.into()
-}
 
 /// What was pressed, as the keymap stores it. None for keys it can't name,
 /// or that would not be heard again under that name.
 pub(super) fn pressed(k: &gpui::Keystroke, cx: &App) -> Option<String> {
-    let mut text = String::new();
-    let mut m = k.modifiers;
-    let mut key = k.key.as_str();
-    if let Some((plain, _)) = SHIFTED.iter().find(|(_, sign)| *sign == key) {
-        (m.shift, key) = (true, plain);
-    }
-    for (held, name) in [
-        (m.platform, "Cmd+"),
-        (m.control, "Ctrl+"),
-        (m.alt, "Alt+"),
-        (m.shift, "Shift+"),
-    ] {
-        if held {
-            text.push_str(name);
-        }
-    }
-    text.push_str(key);
-    let text = Accelerator::parse(&text, Platform::CURRENT)?.format(Platform::CURRENT);
-    let heard = binding(&written(&text)?, Box::new(NoAction), cx)?;
-    (heard.match_keystrokes(std::slice::from_ref(k)) == Some(false)).then_some(text)
+    keyboard::pressed(k, |keys| {
+        binding(keys, Box::new(NoAction), cx)
+            .is_some_and(|b| b.match_keystrokes(std::slice::from_ref(k)) == Some(false))
+    })
 }
 
 /// Keys for the whole window. None when the window can't read them.
@@ -258,18 +147,18 @@ fn rebind(want: impl Iterator<Item = (&'static str, Option<String>)>, cx: &mut A
         let Some(known) = known(id) else {
             continue;
         };
-        let keys = accelerator.as_deref().and_then(written);
-        if bound.get(id) == keys.as_ref() {
+        let keys = accelerator.and_then(|a| Some((written(&a)?, a)));
+        if bound.get(id).map(|(_, keys)| keys) == keys.as_ref().map(|(keys, _)| keys) {
             continue;
         }
-        if let Some(old) = bound.remove(id) {
+        if let Some((_, old)) = bound.remove(id) {
             off.extend(binding(&old, Box::new(NoAction), cx));
         }
-        if let Some(keys) = keys
+        if let Some((keys, chosen)) = keys
             && let Some(binding) = binding(&keys, (known.action)(), cx)
         {
             on.push(binding);
-            bound.insert(id, keys);
+            bound.insert(id, (chosen, keys));
         }
     }
     let changed = !off.is_empty() || !on.is_empty();
@@ -280,14 +169,36 @@ fn rebind(want: impl Iterator<Item = (&'static str, Option<String>)>, cx: &mut A
     changed
 }
 
-/// The keys everyone starts with.
+/// The keys everyone starts with. They move along when another keyboard is
+/// chosen in the system.
 pub(in crate::shell) fn bind_defaults(cx: &mut App) {
+    keyboard::take(cx);
+    cx.on_keyboard_layout_change(|cx| {
+        keyboard::take(cx);
+        follow_layout(cx);
+    })
+    .detach();
     rebind(
         commands::REGISTRY
             .iter()
             .map(|c| (c.id, c.default_accelerator().map(str::to_owned))),
         cx,
     );
+}
+
+fn follow_layout(cx: &mut App) {
+    let bound = cx.default_global::<Bound>().0.iter();
+    let chosen: Vec<_> = bound
+        .map(|(id, (chosen, _))| (*id, Some(chosen.clone())))
+        .collect();
+    let changed = rebind(chosen.into_iter(), cx);
+    #[cfg(target_os = "macos")]
+    if changed {
+        crate::shell::refresh_menus(cx);
+    }
+    if changed {
+        cx.refresh_windows();
+    }
 }
 
 impl Shell {
@@ -480,6 +391,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zephium_core::accelerator::{Accelerator, Platform};
 
     #[test]
     fn a_page_hands_over_the_keys_of_every_listed_command() {
@@ -505,26 +417,6 @@ mod tests {
                         assert_eq!(pressed(&stroke(&written), cx), canonical, "{}", k.id);
                     }
                 }
-            })
-        })
-    }
-
-    // The system reports the sign a key writes with Shift, and no Shift.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_key_with_shift_is_heard_again_and_a_foreign_one_is_refused() -> anyhow::Result<()> {
-        crate::shell::bench::run(|b| {
-            b.update(|_, _, cx| {
-                assert_eq!(
-                    pressed(&stroke("cmd-}"), cx).as_deref(),
-                    Some("Cmd+Shift+]")
-                );
-                assert_eq!(written("Cmd+Shift+]").as_deref(), Some("cmd-}"));
-                assert_eq!(
-                    pressed(&stroke("ctrl-enter"), cx).as_deref(),
-                    Some("Ctrl+Enter")
-                );
-                assert_eq!(pressed(&stroke("ctrl-ф"), cx), None);
             })
         })
     }

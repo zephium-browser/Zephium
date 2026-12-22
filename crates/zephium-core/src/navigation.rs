@@ -148,7 +148,9 @@ fn classify_input(s: &str) -> InputKind {
     search_url(s).map_or(InputKind::Rejected, InputKind::Search)
 }
 
-fn is_loopback(url: &Url) -> bool {
+/// Whether an address can only mean this computer: the one place where plain
+/// http is allowed for a server a person runs.
+pub fn is_loopback(url: &Url) -> bool {
     match url.host() {
         Some(url::Host::Domain(name)) => {
             let name = name.trim_end_matches('.');

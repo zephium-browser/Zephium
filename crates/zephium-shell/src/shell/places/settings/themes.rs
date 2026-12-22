@@ -505,7 +505,7 @@ impl Shell {
             self.choice(
                 P::Sidebar,
                 "Sidebar",
-                "Choose whether to keep the sidebar in view.".into(),
+                "How much of it stays in view.".into(),
                 vec![
                     ("Show".into(), V::Text("default".into())),
                     ("Narrow".into(), V::Text("compact".into())),

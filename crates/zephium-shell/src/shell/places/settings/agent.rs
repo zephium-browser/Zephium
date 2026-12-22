@@ -519,7 +519,7 @@ impl Shell {
         let own = rules.sites.len();
         rows.push(row(
             SITES,
-            SettingRow::new("agent-sites", "Single sites")
+            SettingRow::new("agent-sites", "Settings for one site")
                 .about(match own {
                     0 => "Let it read one site, or keep it out of one.".to_owned(),
                     1 => "One site has a rule of its own.".to_owned(),
@@ -533,8 +533,8 @@ impl Shell {
                 ),
         ));
         let show = self.everyday.settings.agent.history;
-        let mut history = SettingRow::new("rule-history", "Rule history")
-            .about("The last 64 changes in this profile.")
+        let mut history = SettingRow::new("rule-history", "Changes to the agent’s rules")
+            .about("When each rule was changed, the latest first.")
             .control(
                 Button::new(
                     "history-rules",
@@ -558,7 +558,7 @@ impl Shell {
                 let key = match &change.rule {
                     Rule::Site(site) => site,
                     Rule::Action(a) => name(*a),
-                    Rule::OtherSites => "Unlisted sites",
+                    Rule::OtherSites => "Every other site",
                     _ => continue,
                 };
                 let date = jiff::Timestamp::from_second(change.at as i64)

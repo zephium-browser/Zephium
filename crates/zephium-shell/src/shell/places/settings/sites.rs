@@ -139,7 +139,7 @@ impl Shell {
             sites.entry(open.clone()).or_default();
         }
         let line = SettingRow::new("a-site", "Find a site")
-            .about("Or write one that isn’t listed, to give it rules.")
+            .about("Or write one that isn’t listed yet.")
             .control(TextField::new(
                 &find,
                 "Find or add a site",
@@ -180,7 +180,7 @@ impl Shell {
             rows.push(if written.is_empty() {
                 (
                     "sites decided".into(),
-                    SettingRow::new("no-sites", "Every site is treated the same")
+                    SettingRow::new("no-sites", "No site has its own settings")
                         .about(
                             "When one asks for your camera, or you let one show ads, it is \
                              listed here.",
@@ -196,7 +196,7 @@ impl Shell {
         }
         let mut parts = vec![
             Part::new("", top),
-            Part::new("With rules of their own", rows).close(),
+            Part::new("Sites with settings of their own", rows).close(),
         ];
         parts.push(self.cookie_part(&sites, &written, cx));
         parts
@@ -447,12 +447,12 @@ impl Shell {
         let shows = place.cookies && place.stored.is_some();
         let words = "cookies storage site data stored sign out";
         let about = match (&place.stored, shows) {
-            (Some((_, true)), true) => "This system tells of some of them only.",
-            _ => "Remove what one keeps, and it forgets you.",
+            (Some((_, true)), true) => "Some may be missing: the system doesn’t tell of all.",
+            _ => "Remove a site’s cookies, and it forgets you.",
         };
         let mut rows = vec![(
             words.to_owned(),
-            SettingRow::new("cookie-sites", "Every other site that keeps something here")
+            SettingRow::new("cookie-sites", "Other sites with cookies")
                 .about(about)
                 .control(
                     Button::new("cookie-sites-show", if shows { "Hide" } else { "Show" })
@@ -485,10 +485,7 @@ impl Shell {
             rows.push((format!("{words} {}", site.name), row.into_any_element()));
         }
         if count == 0 {
-            rows.push(note(
-                "no-cookies",
-                "No other site keeps anything here.".into(),
-            ));
+            rows.push(note("no-cookies", "No other site has cookies here.".into()));
         } else if count > SHOWN {
             let left = count - SHOWN;
             rows.push(note(
