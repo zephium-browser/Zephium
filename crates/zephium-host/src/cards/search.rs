@@ -22,7 +22,7 @@ use zephium_search::{
 };
 
 /// How long rows that are there wait for what belongs to them.
-const FILLING: Duration = Duration::from_millis(600);
+const FILLING: Duration = Duration::from_millis(900);
 
 #[derive(Default, Clone)]
 pub(super) struct HiddenReads(Arc<Mutex<HashMap<ItemId, Slot>>>);

@@ -243,8 +243,12 @@ function answerSnapshot(find) {
       const rated = select(under, ".Aq14fc,.yi40Hd");
       const said = visible(under) ? parts(under, 512, null, unseen + ",[role=tooltip]") : "";
       let about = "";
-      // After how it is rated stands what it is.
-      lines(said, (line) => { about = rated || !about ? line : about + " · " + line; });
+      // After how it is rated stands what it is, and then in one word whether
+      // it is open.
+      lines(said, (line) => {
+        if (!rated) about = about ? about + " · " + line : line;
+        else if (apply(test, /\s/, [line]) || !apply(test, /^\D+\s\D+$/, [about])) about = line;
+      });
       const story = parts(select(panel, "[data-attrid=description]"), 2048);
       let told = "";
       lines(story, (line) => { if (line.length > told.length) told = line; });

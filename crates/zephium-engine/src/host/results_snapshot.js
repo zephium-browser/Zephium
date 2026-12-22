@@ -412,7 +412,9 @@ function results(engine, tileLimit) {
       });
     }
     // Below the passage: how people rate it, what it costs, who answered.
-    const extra = page ? joined(parts(select(card, '[data-sncf="2"]'), 600, null, unseen), 300) : "";
+    // What it cost before is there twice, once for a reader's voice.
+    const before = unseen + ",:has(>.V8fWH+[aria-hidden=true])";
+    const extra = page ? joined(parts(select(card, '[data-sncf="2"]'), 600, null, before), 300) : "";
     // The link to read on belongs to the page, not to its words.
     const more = hiddenText + ",a[aria-describedby]";
     const said = select(card, ".VwiC3b,.IsZvec,.ITZIwc,.aCOpRe,.st") || select(card, '[data-sncf="1"]');
@@ -717,10 +719,11 @@ function results(engine, tileLimit) {
   if (answers) pending = 0;
   if (engine === "google" && !images && !videos) {
     const state = apply(ready, doc, []);
-    // Pictures and prices come after their rows. A first visit gets a page
-    // with nothing on it, which then loads the real one.
+    // Pictures and prices come after their rows, and the hours of the weather
+    // after everything else. A first visit gets a page with nothing on it,
+    // which then loads the real one.
     if (kept || answers) {
-      if (state === "loading") return "0<!--filling-->" + html + "</main>" + answers;
+      if (state === "loading" || find("#wob_gs:not(:has(*))")) return "0<!--filling-->" + html + "</main>" + answers;
     } else if (state === "loading" || !told) pending = 1;
     else if (!pending && state === "complete") return "0<!--settled-->" + html + "</main>";
   }

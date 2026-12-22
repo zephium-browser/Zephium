@@ -429,6 +429,27 @@ fn a_panel_says_who_plays_and_where_it_can_be_seen() {
 }
 
 #[test]
+fn what_is_told_of_a_thing_most_says_what_it_is() {
+    let fact = |id: &str, n: usize| {
+        format!(r#"{{"id":"kc:/{id}:{n}","label":"Fact {n}","value":"Something"}}"#)
+    };
+    let of = |facts: &[String]| {
+        let panel = format!(
+            r#"{{"kind":"panel","name":"A Church","subtitle":"In a town","facts":[{}]}}"#,
+            facts.join(",")
+        );
+        match answers(&format!("<main></main><!--answers:[{panel}]-->")).pop() {
+            Some(Answer::Panel(panel)) => (panel.kind, panel.facts.len()),
+            _ => panic!("missing panel"),
+        }
+    };
+    let (grave, wall) = ("people/place_of_interment", "architecture/structure");
+    let facts = [fact(grave, 1), fact(wall, 2), fact(wall, 3)];
+    assert_eq!(of(&facts), (PanelKind::Place, 3));
+    assert_eq!(of(&facts[..2]).0, PanelKind::Person);
+}
+
+#[test]
 fn news_redirects_cannot_supply_artwork_or_open_ads() {
     let news = &fixtures(FR)["news-article"];
     let coded = "/goto?url=CAESsecond";
