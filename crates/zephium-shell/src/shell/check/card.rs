@@ -52,8 +52,9 @@ impl<H: Capture> Check<'_, H> {
         for n in 0..12 {
             let mut last = self.next_frame().await?;
             self.update(|s, _, cx| turn(s, n % 2 == 0, cx))?;
-            let began = Instant::now();
-            while began.elapsed() < Duration::from_millis(450) {
+            while self.shell.read_with(self.cx, |s, _| {
+                s.tools.out.moving() || s.tools.kept.moving()
+            })? {
                 let now = self.next_frame().await?;
                 gaps.push((now - last).as_secs_f64() * 1000.);
                 last = now;
@@ -61,6 +62,7 @@ impl<H: Capture> Check<'_, H> {
             self.pause(150).await;
         }
         gaps.sort_by(f64::total_cmp);
+        ensure!(!gaps.is_empty(), "it didn't move");
         let (n, median) = (gaps.len(), gaps[gaps.len() / 2]);
         let late = gaps.iter().filter(|gap| **gap > median * 1.5).count();
         println!(
