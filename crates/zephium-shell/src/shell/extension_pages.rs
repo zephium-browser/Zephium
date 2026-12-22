@@ -158,10 +158,9 @@ impl Shell {
         let Some(e) = view.extensions.value.installed.iter().find(|e| e.id == by) else {
             return false;
         };
-        if self.own_page().as_deref() == Some(by)
-            || own
-                .asked
-                .is_some_and(|(id, at)| id == e.install && at.elapsed() < WANTED)
+        if own
+            .asked
+            .is_some_and(|(id, at)| id == e.install && at.elapsed() < WANTED)
         {
             return true;
         }
@@ -169,7 +168,10 @@ impl Shell {
             Some(at) => at.is_some_and(|at| at.elapsed() < GREETS),
             None => true,
         };
-        !greets && zephium_page_surface::last_press().is_some_and(|ago| ago < PRESSED)
+        // In a page of its own the person is with it, unless it only greets.
+        let with = self.own_page().as_deref() == Some(by);
+        let pressed = zephium_page_surface::last_press().is_some_and(|ago| ago < PRESSED);
+        if greets { with && pressed } else { with || pressed }
     }
 
     pub(super) fn stays_behind(&self, id: CardId) -> bool {
