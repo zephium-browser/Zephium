@@ -77,6 +77,11 @@ impl Choice {
         self.list = list.map_or(List::Out, List::Read);
     }
 
+    #[cfg(test)]
+    pub fn fail(&mut self, why: &'static str) {
+        self.list = List::Failed(why);
+    }
+
     fn models(&self) -> &[Model] {
         match &self.list {
             List::Read(models) => models,

@@ -192,9 +192,17 @@ fn pages(shots: &mut Shots) -> anyhow::Result<()> {
     Ok(())
 }
 
+const LONG: &str = "how do I move a whole house of furniture from Warsaw to Lisbon in January without paying for storage twice, and what has to be declared";
+
 pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     use crate::shell::Preference as P;
     use zephium_core::preferences::PreferenceValue as V;
+    shots.bench.update(|s, w, cx| {
+        s.quiet(cx);
+        s.new_field(w, cx);
+    })?;
+    shots.take("00-first-use")?;
+    shots.bench.update(|s, w, cx| s.field.close(w, cx))?;
     pages(shots)?;
     shots.bench.update(|s, w, cx| {
         s.go_back(w, cx);
@@ -262,5 +270,28 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         cx.notify();
     })?;
     shots.film("18-closing", 5)?;
+    shots.bench.update(|s, w, cx| {
+        s.new_field(w, cx);
+        s.turn_agent(true, w, cx);
+        s.open_models(w, cx);
+    })?;
+    // Opening asks for the list again, so the failure comes after that answer.
+    shots.take("19-models-failed")?;
+    shots.bench.update(|s, _, cx| {
+        s.field.models.fail("You seem to be offline.");
+        gpui::App::notify(cx, s.window_layer.entity_id());
+    })?;
+    shots.take("19-models-failed")?;
+    shots.bench.update(|s, w, cx| {
+        s.close_models(w, cx);
+        s.turn_agent(false, w, cx);
+        s.type_in_field(LONG, w, cx);
+    })?;
+    shots.take("20-long")?;
+    shots.bench.update(|s, w, cx| {
+        s.store.link.private = true;
+        s.type_in_field("", w, cx);
+    })?;
+    shots.take("21-private")?;
     Ok(())
 }
