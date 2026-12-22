@@ -144,31 +144,46 @@ impl HiddenPage<'_> {
             return Err(Error::Refused);
         }
         let language = request.language.clone();
+        let whole = request.parts.is_empty() && !continuation;
         let general = engine == SearchEngine::Google && request.parts.is_empty();
-        tokio::task::spawn_blocking(move || {
+        let loaded = tokio::task::spawn_blocking(move || {
             let answers = if general {
                 answers::read_answers(&page, &query)?
             } else {
                 Vec::new()
             };
-            let (mut layer, shown) = match extract(page, engine, query) {
+            let mut broken = None;
+            let read = extract(page, engine, query).and_then(|(layer, shown)| {
+                broken = super::health::judge(&layer).filter(|_| whole);
+                match broken {
+                    Some(_) => Err(Error::Wall(Wall::Unreadable)),
+                    None => Ok((layer, shown)),
+                }
+            });
+            let found = match read {
                 Err(Error::Wall(Wall::Unreadable))
                     if answers.iter().any(answers::Answer::stands_alone) =>
                 {
-                    Default::default()
+                    Ok(Default::default())
                 }
-                result => result?,
+                read => read,
             };
-            super::languages::prefer(&mut layer, &language);
-            Ok(Loaded {
-                layer,
-                shown,
-                tiles,
-                answers,
-            })
-        })
-        .await
-        .map_err(|_| Error::Unavailable)?
+            let found = found.map(|(mut layer, shown)| {
+                super::languages::prefer(&mut layer, &language);
+                Loaded {
+                    layer,
+                    shown,
+                    tiles,
+                    answers,
+                }
+            });
+            Ok((found, broken))
+        });
+        let (found, broken) = loaded.await.map_err(|_| Error::Unavailable)??;
+        if let Some(broken) = broken {
+            self.reader.misread(broken.label());
+        }
+        found
     }
 
     pub async fn media(&self, original: &Subject, kind: Kind) -> Result<Subject> {

@@ -150,6 +150,13 @@ impl ResultsSource for Search {
         Box::pin(async move { read.await.map(|(page, _)| page) })
     }
 
+    fn misread(&self, what: &'static str) {
+        // A private window leaves nothing behind.
+        if !matches!(self.partition, Partition::Ephemeral(_)) {
+            crate::diagnostics::misread(what);
+        }
+    }
+
     fn illustrated(
         &self,
         url: url::Url,

@@ -60,7 +60,9 @@ fn controlled(query: &str) -> String {
     };
     let mut html = String::from("<main>");
     for (url, title) in rows {
-        html += &format!("<article><h2><a href='https://{url}'>{title}</a></h2></article>");
+        html += &format!(
+            "<article><h2><a href='https://{url}'>{title}</a></h2><p>What there is to know about it, in short.</p></article>"
+        );
     }
     if query.contains("rdia") {
         html+="<a href='https://race.example/'><img src='https://race.example/a.png' alt='Ardia horse'></a><a href='https://ardia.example/'><img src='https://ardia.example/b.png' alt='Ardia Browser'></a>";
@@ -319,7 +321,7 @@ async fn localized_results_preserve_distinct_products_and_the_original_query() {
     }
     let url = req.engine_page(SearchEngine::DuckDuckGo).unwrap();
     assert!(url.query_pairs().any(|(k, v)| k == "kl" && v == "pl-pl"));
-    let reader=Saved("<main><article><h2><a href='https://apple.com/en/store?id=1'>Apple store</a></h2></article><article><h2><a href='https://apple.com/pl/store?id=1'>Apple sklep</a></h2></article><article><h2><a href='https://apple.com/pl/store?id=2'>Apple sklep 2</a></h2></article></main>".into());
+    let reader=Saved("<main><article><h2><a href='https://apple.com/en/store?id=1'>Apple store</a></h2><p>Every model there is, in one place.</p></article><article><h2><a href='https://apple.com/pl/store?id=1'>Apple sklep</a></h2><p>Wszystkie modele w jednym miejscu.</p></article><article><h2><a href='https://apple.com/pl/store?id=2'>Apple sklep 2</a></h2></article></main>".into());
     let subject = HiddenPage {
         engine,
         reader: &reader,
@@ -335,7 +337,8 @@ async fn localized_results_preserve_distinct_products_and_the_original_query() {
 }
 
 // First three web results per query on 2026-12-19, without snippets or tracking.
-// The TSV preserves source order. The wrapper only adapts those fields to the parser.
+// The TSV preserves source order. The wrapper adds a passage of our own, as every
+// row of a page has one.
 #[tokio::test]
 async fn newer_products_have_evidence_without_the_catalog() {
     for (q, domain) in [
@@ -352,7 +355,7 @@ async fn newer_products_have_evidence_without_the_catalog() {
             let cols: Vec<_> = row.split('\t').collect();
             if cols[0] == q {
                 html += &format!(
-                    "<article><h2><a href='{}'>{}</a></h2></article>",
+                    "<article><h2><a href='{}'>{}</a></h2><p>What there is to know about it, in short.</p></article>",
                     cols[1],
                     cols[2].replace('&', "&amp;")
                 )
