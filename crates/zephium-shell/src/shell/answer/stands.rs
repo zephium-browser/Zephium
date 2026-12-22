@@ -21,7 +21,9 @@ mod fact;
 mod foot;
 pub(super) mod glide;
 mod idea;
+mod parts;
 mod see;
+mod sheets;
 mod waits;
 
 use glide::Glide;
@@ -267,6 +269,10 @@ impl AnswerLayer {
                 let main = self.waits(layout, on, cx);
                 (self.verdict(layout, on, cx), Some(main))
             }
+            Stands::Parts(parts) => {
+                let main = self.parts(parts, on, cx);
+                (self.verdict(layout, on, cx), Some(main))
+            }
             Stands::Days { days, costs } => {
                 let main = self.days((days, costs.as_ref()), on, cx);
                 (self.verdict(layout, on, cx), Some(main))
@@ -286,7 +292,10 @@ impl AnswerLayer {
             Stands::Coming | Stands::Page => (&layout.plain, false),
             _ => (&layout.rest, true),
         };
-        let rest = self.others(below, after, on, cx);
+        let rest = match layout.stands {
+            Stands::Parts(_) => self.sheets(below, on, cx),
+            _ => self.others(below, after, on, cx).map(Div::into_any_element),
+        };
         let (mut main, mut places) = (main, None);
         let mut way = None;
         if let Some(road) = &road {
@@ -316,15 +325,21 @@ impl AnswerLayer {
         }
         let near = |el: AnyElement| div().pt(s.at(16.)).child(el);
         let below = |el: AnyElement| div().pt(s.at(APART)).child(el);
+        // What parts are made from lies right under them.
+        let (under, rest) = match layout.stands {
+            Stands::Parts(_) => (rest.map(near), None),
+            _ => (None, rest.map(below)),
+        };
         div()
             .w(s.at(on.width))
             .flex()
             .flex_col()
             .child(head)
             .children(main.map(below))
+            .children(under)
             .children(way.map(below))
             .children(places.map(|places| near(places.into_any_element())))
-            .children(rest.map(|rest| below(rest.into_any_element())))
+            .children(rest)
     }
 
     /// What it comes to, and the few words that decide.
@@ -339,7 +354,7 @@ impl AnswerLayer {
             .head
             .clone()
             .unwrap_or_else(|| on.doc.asked.to_string());
-        let wide = self.even(&head, step, on.width.min(BROAD), cx);
+        let wide = self.even(&head, step, on.width.min(BROAD), 4, cx);
         let drawn = on.trace.words(head.clone(), step, 4, ink.primary, s);
         let block = super::hands::head_of(on.doc).filter(|_| on.free && self.theirs(on.doc, cx));
         let head = match block {
@@ -368,7 +383,7 @@ impl AnswerLayer {
 
     /// How wide a head may run for its lines to be of about one length, so
     /// that no single word is left on the last.
-    fn even(&mut self, words: &str, step: Step, most: f32, cx: &gpui::App) -> f32 {
+    fn even(&mut self, words: &str, step: Step, most: f32, rows: usize, cx: &gpui::App) -> f32 {
         // While it is written, every word more is another head.
         if self.evened.len() > 32 {
             self.evened.clear();
@@ -377,7 +392,7 @@ impl AnswerLayer {
             .evened
             .entry(key((words, most.to_bits(), f32::from(step.size).to_bits())))
             .or_insert_with(|| {
-                let lines = |wide: f32| lines(words, step, wide, 4, cx);
+                let lines = |wide: f32| lines(words, step, wide, rows, cx);
                 let full = lines(most);
                 if full == 1 {
                     return most;
@@ -436,7 +451,7 @@ impl AnswerLayer {
         }
         // One paragraph never leaves a word alone on its last line.
         let most = match &words[..] {
-            [only] => self.even(&spoken(only), step, on.width.min(LINE), cx),
+            [only] => self.even(&spoken(only), step, on.width.min(LINE), 24, cx),
             _ => LINE,
         };
         let told = div()

@@ -115,6 +115,10 @@ pub enum Section {
     Waits {
         items: Vec<Wait>,
     },
+    /// Something made of parts that follow one another.
+    Parts {
+        parts: Vec<Chapter>,
+    },
     /// Days one after the other, stop by stop.
     Days {
         days: Vec<Day>,
@@ -726,6 +730,13 @@ fn fenced(info: &str, body: &str, pages: &Pages) -> Vec<Part> {
                 return read(body, pages);
             }
             Some(Section::Days { days })
+        }
+        "parts" => {
+            let parts = parts::read(body, pages);
+            if parts.is_empty() {
+                return read(body, pages);
+            }
+            Some(Section::Parts { parts })
         }
         "costs" => match Costs::read(rest, body, pages) {
             Some(costs) => Some(Section::Costs { costs }),
@@ -1401,6 +1412,7 @@ impl Section {
             }
             Self::Waits { items } => waits::hold(items, pages),
             Self::Days { days } => days::hold(days, pages),
+            Self::Parts { parts } => parts::hold(parts, pages),
             Self::Costs { costs } => costs.hold(pages),
             Self::Pictures { items } => {
                 (1..=6).contains(&items.len())
@@ -1471,6 +1483,10 @@ impl Section {
             }
             Self::Days { days } => {
                 let lines: Vec<_> = days.iter().map(Day::plain).collect();
+                lines.join("\n")
+            }
+            Self::Parts { parts } => {
+                let lines: Vec<_> = parts.iter().map(Chapter::plain).collect();
                 lines.join("\n")
             }
             Self::Costs { costs } => costs.plain(),

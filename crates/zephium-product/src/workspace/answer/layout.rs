@@ -43,6 +43,8 @@ pub enum Stands {
         facts: Vec<(String, Known)>,
         further: Vec<Item>,
     },
+    /// Parts that follow one another, and all that belongs to them below.
+    Parts(Vec<Chapter>),
     /// Days, stop by stop, and what they come to.
     Days {
         days: Vec<Day>,
@@ -237,6 +239,7 @@ struct Found {
     further: Vec<Item>,
     waits: Vec<Wait>,
     days: Vec<Day>,
+    parts: Vec<Chapter>,
     costs: Option<(u16, Costs)>,
     drawn: Option<u16>,
     steps: Option<(u16, Vec<Words>)>,
@@ -260,6 +263,7 @@ impl Found {
         !self.things.is_empty()
             || self.of.iter().any(|ids| !ids.is_empty())
             || !self.days.is_empty()
+            || !self.parts.is_empty()
             || !self.waits.is_empty()
             || self.drawn.is_some()
     }
@@ -346,6 +350,7 @@ impl Found {
             Section::Waits { items } if self.waits.is_empty() => {
                 self.waits.clone_from(items);
             }
+            Section::Parts { parts } if self.parts.is_empty() => self.parts.clone_from(parts),
             Section::Days { days } if self.days.is_empty() => self.days.clone_from(days),
             Section::Costs { costs } if self.costs.is_none() => {
                 self.costs = Some((id, costs.clone()));
@@ -428,7 +433,13 @@ impl Found {
             self.costs.as_ref().map(|c| c.0),
             self.steps.as_ref().map(|s| s.0),
         );
-        let stands = if !self.waits.is_empty() {
+        let stands = if !self.parts.is_empty() {
+            left(&[&shows, &facts, &further, &drawn, &fact]);
+            if !self.things.is_empty() {
+                rest.push(self.table);
+            }
+            Stands::Parts(self.parts)
+        } else if !self.waits.is_empty() {
             left(&[&shows, &facts, &further, &drawn, &fact]);
             if !self.things.is_empty() {
                 rest.push(self.table);

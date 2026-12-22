@@ -1,0 +1,232 @@
+//! Parts that follow one another, each a sheet of its own in the order they
+//! come: the scenes of a script, the sections of a talk, the steps of a
+//! lesson. All of it can be written over where it stands.
+use zephium_host::cards::runs::{Chapter, Section};
+use zephium_ui::parts::answer::{Leaf, Offered, Shown};
+use zephium_ui::tokens::radius;
+
+use super::super::hands::Where;
+use super::super::run::Now;
+use super::choice::One;
+use super::*;
+
+/// The least a part takes, and the air between two of them.
+const LEAST: f32 = 190.;
+const GAP: f32 = 12.;
+/// How much wider the first is than the others, where it is seen.
+const OPENS: f32 = 1.7;
+/// How high the place of the one that is written next is, at least.
+const NEXT: f32 = 160.;
+
+fn most(width: f32) -> usize {
+    (((width + GAP) / (LEAST + GAP)) as usize).clamp(1, 5)
+}
+
+/// How many stand in each row, so that no row is left with a single one.
+fn rows(count: usize, width: f32) -> usize {
+    let lines = count.div_ceil(most(width)).max(1);
+    count.div_ceil(lines)
+}
+
+impl AnswerLayer {
+    pub(super) fn parts(
+        &mut self,
+        parts: &[Chapter],
+        on: On,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let block = on.doc.blocks.iter().find(
+            |b| matches!(&b.part, Part::Written(Section::Parts { parts: own }) if own == parts),
+        );
+        let block = block.map(|b| b.id);
+        let s = on.sight.scale;
+        let looks: Vec<_> = parts
+            .iter()
+            .map(|part| {
+                let source = on.doc.source(part.picture).cloned();
+                self.page_look(source.as_ref(), cx)
+            })
+            .collect();
+        let seen = looks.iter().any(|look| !look.is_none());
+        // While more are written, each keeps the place it came to.
+        let writing = self
+            .now
+            .as_ref()
+            .is_some_and(|(_, now)| matches!(now, Now::Starting | Now::Working(_)))
+            && on.doc.blocks.last().map(|b| b.id) == block;
+        let across = match writing {
+            true => most(on.width),
+            false => rows(parts.len(), on.width),
+        };
+        let free = on.width - GAP * (across as f32 - 1.);
+        let room = (free / (across as f32 + OPENS - 1.)).floor() + GAP >= LEAST;
+        let opens = across > 2
+            && room
+            && parts.len() <= across
+            && looks.first().is_some_and(|look| !look.is_none());
+        let shares = across as f32 + if opens { OPENS - 1. } else { 0. };
+        let each = (free / shares).floor();
+        let mut lines: Vec<Vec<AnyElement>> = vec![];
+        for (i, (part, look)) in parts.iter().zip(looks).enumerate() {
+            let width = match opens && i == 0 {
+                true => (each * OPENS).floor(),
+                false => each,
+            };
+            let shown = seen.then(|| match look {
+                look if !look.is_none() => Shown::Still(look),
+                _ if !part.yours.is_empty() => Shown::Yours,
+                _ => Shown::Number(i + 1),
+            });
+            let leaf = self.chapter(i, part, shown, block, on.wide(width), cx);
+            if i % across == 0 {
+                lines.push(vec![]);
+            }
+            let leaf = div().flex_none().w(s.at(width)).child(leaf);
+            if let Some(line) = lines.last_mut() {
+                line.push(leaf.into_any_element());
+            }
+        }
+        if writing && !parts.len().is_multiple_of(across) {
+            let next = div()
+                .flex_none()
+                .w(s.at(each))
+                .min_h(s.at(NEXT))
+                .rounded(s.of(radius::card()))
+                .bg(on.sight.look.fill.quiet);
+            if let Some(line) = lines.last_mut() {
+                line.push(next.into_any_element());
+            }
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(s.at(GAP))
+            .children(
+                lines
+                    .into_iter()
+                    .map(|line| div().flex().items_stretch().gap(s.at(GAP)).children(line)),
+            )
+            .into_any_element()
+    }
+
+    /// The same where it is one part of a page.
+    pub(in crate::shell::answer) fn parts_in(
+        &mut self,
+        parts: &[Chapter],
+        doc: &AnswerView,
+        width: f32,
+        (sight, trace): (&Sight, &Trace),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let on = On {
+            doc,
+            sight,
+            trace,
+            width,
+            free: self.free,
+        };
+        self.parts(parts, on, cx)
+    }
+
+    fn chapter(
+        &mut self,
+        i: usize,
+        part: &Chapter,
+        shown: Option<Shown>,
+        block: Option<u16>,
+        on: On,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (s, look) = (on.sight.scale, on.sight.look);
+        let place = |what: &str, words: String| Where {
+            block: block.unwrap_or_default(),
+            at: Spot::Cell {
+                of: part.name.clone(),
+                what: what.to_owned(),
+            },
+            words,
+        };
+        let title = Step {
+            weight: text::title().weight,
+            ..text::reading()
+        };
+        let named = (on.trace).words(part.name.clone(), title, 2, look.ink.primary, s);
+        let step = text::body();
+        let said = spoken(&part.words);
+        let empty = said.is_empty();
+        let ink = match empty {
+            true => look.ink.tertiary,
+            false => look.ink.secondary,
+        };
+        let runs = match empty {
+            // What only they can say has its place, and says what belongs there.
+            true => vec![Run::Plain(match part.yours.is_empty() {
+                true => "Nothing here yet".into(),
+                false => capital_of(&part.yours),
+            })],
+            false => self.runs(on.doc, &part.words, on.sight),
+        };
+        let drawn = Prose {
+            id: format!("part-{i}").into(),
+            runs,
+            step,
+            ink,
+            lines: None,
+            trace: on.trace.clone(),
+            open: self.follows(cx),
+            scale: s,
+        };
+        let (name, words) = match block {
+            Some(_) => {
+                let to = place("name", part.name.clone());
+                let name = self.open_to(on.doc, to, named, (title, look.ink.primary), on.sight, cx);
+                let to = place("words", said.clone());
+                let ink = (step, look.ink.secondary);
+                (name, self.open_to(on.doc, to, drawn, ink, on.sight, cx))
+            }
+            None => (named.into_any_element(), drawn.into_any_element()),
+        };
+        let leaf = Leaf {
+            shown,
+            at: part.at.clone().into(),
+            name,
+            said: words,
+            width: on.width,
+            scale: s,
+        };
+        let one = One {
+            is: Offered {
+                name: part.name.clone().into(),
+                ..Default::default()
+            },
+            told: vec![],
+            page: Some(part.picture).filter(|n| *n > 0),
+            url: String::new(),
+            kept: format!("{} {}\n{said}", part.at, part.name)
+                .trim()
+                .to_owned(),
+        };
+        let leaf = self.thing(i, &one, leaf.into_any_element(), on, cx);
+        self.coming(("part", i), leaf, on.sight)
+            .size_full()
+            .into_any_element()
+    }
+}
+
+fn capital_of(words: &str) -> SharedString {
+    super::super::parts::capital(words).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rows;
+
+    #[test]
+    fn parts_stand_in_even_rows() {
+        assert_eq!(rows(5, 1108.), 5);
+        assert_eq!(rows(6, 1108.), 3);
+        assert_eq!(rows(7, 1108.), 4);
+        assert_eq!(rows(4, 660.), 2);
+        assert_eq!(rows(3, 340.), 1);
+    }
+}

@@ -188,6 +188,19 @@ impl Section {
                 .iter_mut()
                 .find(|w| is(w, name))
                 .ok_or(Error::Missing)?,
+            (Self::Parts { parts }, Spot::Cell { of, what }) => {
+                let part = parts.iter_mut().find(|p| p.name == *of);
+                let part = part.ok_or(Error::Missing)?;
+                match what.as_str() {
+                    "name" => {
+                        require(!to.is_empty() && to.chars().count() <= 80)?;
+                        part.name = to.to_owned();
+                    }
+                    "words" => part.words = plain(to),
+                    _ => return Err(Error::Invalid),
+                }
+                return Ok(());
+            }
             (Self::Facts { items }, Spot::One(name)) => {
                 let fact = items.iter_mut().find(|f| f.label == *name);
                 &mut fact.ok_or(Error::Missing)?.value
@@ -228,6 +241,7 @@ impl Section {
             Self::List { items, .. } => out(items, |w| is(w, name)),
             Self::Facts { items } => out(items, |f| f.label == *name),
             Self::Items { items } => out(items, |i| i.name == *name),
+            Self::Parts { parts } => out(parts, |p| p.name == *name),
             Self::Waits { items } => {
                 let at = items.iter().position(|w| w.name == *name);
                 let at = at.ok_or(Error::Missing)?;

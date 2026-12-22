@@ -32,6 +32,8 @@ pub struct Shot {
 pub struct Strip {
     pub id: u16,
     pub shots: Vec<Shot>,
+    /// So many beside each other, all of one shape.
+    pub across: Option<usize>,
     pub width: f32,
     pub scale: Scale,
 }
@@ -41,6 +43,7 @@ const BETWEEN: f32 = 8.;
 const HIGH: f32 = 300.;
 const LOW: f32 = 120.;
 const PLAY: f32 = 52.;
+const EVEN: f32 = 1.5;
 
 impl Shot {
     /// How wide it is for its height.
@@ -85,12 +88,19 @@ impl RenderOnce for Strip {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let s = self.scale;
+        let shape = |shot: &Shot| match self.across {
+            Some(_) => EVEN,
+            None => shot.shape(),
+        };
         // One height for all, as high as the width allows.
         let mut rows: Vec<Vec<Shot>> = vec![vec![]];
         for shot in self.shots {
             let row = rows.last_mut();
             let full = row.as_ref().is_some_and(|row| {
-                let shapes: f32 = row.iter().map(Shot::shape).sum::<f32>() + shot.shape();
+                if let Some(across) = self.across {
+                    return row.len() >= across;
+                }
+                let shapes: f32 = row.iter().map(shape).sum::<f32>() + shape(&shot);
                 (self.width - BETWEEN * row.len() as f32) / shapes < LOW
             });
             match row {
@@ -104,8 +114,12 @@ impl RenderOnce for Strip {
             .flex_col()
             .gap(s.of(space::s16()))
             .children(rows.into_iter().map(|row| {
-                let shapes: f32 = row.iter().map(Shot::shape).sum();
-                let gaps = BETWEEN * (row.len().max(1) - 1) as f32;
+                let beside = self.across.unwrap_or(row.len()).max(1);
+                let shapes: f32 = match self.across {
+                    Some(across) => EVEN * across as f32,
+                    None => row.iter().map(shape).sum(),
+                };
+                let gaps = BETWEEN * (beside - 1) as f32;
                 let high = ((self.width - gaps) / shapes).min(HIGH);
                 div()
                     .flex()
@@ -113,7 +127,7 @@ impl RenderOnce for Strip {
                     .gap(s.at(BETWEEN))
                     .children(row.into_iter().map(|shot| {
                         at += 1;
-                        let wide = shot.shape() * high;
+                        let wide = shape(&shot) * high;
                         let (press, key) = (shot.press.clone(), shot.press.clone());
                         let ring = look.focus;
                         let name = match shot.film {

@@ -11,6 +11,8 @@ pub use hands::{Hand, Spot};
 pub use known::{Basis, Known, Place};
 pub use layout::{Layout, Shows, Stands, Thing};
 pub use world::{Appointment, Clock};
+mod parts;
+pub use parts::Chapter;
 mod sold;
 mod sums;
 mod verdict;

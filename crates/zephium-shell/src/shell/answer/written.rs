@@ -2,7 +2,7 @@
 //! words, so that the eye never leaves its edge.
 
 use gpui::prelude::FluentBuilder as _;
-use zephium_host::cards::runs::{spoken, Item, Section, Span, Spot, Style, Wait, Words};
+use zephium_host::cards::runs::{spoken, Chapter, Item, Section, Span, Spot, Style, Wait, Words};
 use zephium_ui::parts::answer::{
     self as look, Act, Cited, Course, Hears, Lines, Mark, Onward, Prose, Quote, Run, Shelf, Shot,
     Snippet, Strip, Thing, Trace, Way,
@@ -141,6 +141,10 @@ pub(super) fn cites(section: &Section) -> Vec<Cite> {
             let notes = days.iter().flat_map(|d| of(&d.note));
             stops.chain(notes).collect()
         }
+        Section::Parts { parts } => {
+            let own = |p: &Chapter| of(&p.words).into_iter().chain([p.picture]);
+            parts.iter().flat_map(own).collect()
+        }
         Section::Costs { costs } => costs.items.iter().map(|i| i.page).collect(),
         Section::Pictures { items } => items.iter().map(|f| f.source).collect(),
         Section::Chart { points, .. } => points.iter().map(|p| p.source).collect(),
@@ -188,6 +192,10 @@ pub(super) fn high(section: &Section) -> f32 {
         Section::Items { items } => items.len() as f32 * 60.,
         Section::Waits { items } => items.len() as f32 * 60.,
         Section::Days { days } => days.iter().map(|d| 40. + d.stops.len() as f32 * 44.).sum(),
+        Section::Parts { parts } => {
+            let each = |p: &Chapter| 48. + lines(spoken(&p.words).chars().count());
+            parts.iter().map(each).sum()
+        }
         Section::Costs { .. } => 52.,
         Section::Pictures { .. } | Section::Video { .. } => 250.,
         Section::Chart { points, course, .. } => match course {
@@ -262,6 +270,13 @@ pub(super) fn kept(section: &Section) -> Option<String> {
             }
             lines
         }
+        Section::Parts { parts } => parts
+            .iter()
+            .map(|part| {
+                let head = format!("{}  {}", part.at, part.name);
+                format!("{}\n{}", head.trim(), spoken(&part.words))
+            })
+            .collect(),
         Section::Costs { costs } => {
             let each = costs.items.iter();
             let each = each.map(|i| format!("{}: {}", i.name, costs.say(i.value)));
@@ -376,7 +391,7 @@ impl AnswerLayer {
             let same = blocks[i..].iter().take_while(|b| shows(b)).count();
             let drawn = if same > 1 {
                 let list = blocks[i..i + same].iter().copied();
-                self.strip(doc, block.id, list, room, sight, cx)
+                self.strip(doc, block.id, list, (room, None), sight, cx)
             } else {
                 self.piece(doc, block, room, voice(i), (sight, trace), live, cx)
             };
@@ -619,11 +634,12 @@ impl AnswerLayer {
             }
             .into_any_element(),
             Section::Days { days } => self.days_in((days, None), doc, width, (sight, trace), cx),
+            Section::Parts { parts } => self.parts_in(parts, doc, width, (sight, trace), cx),
             Section::Costs { costs } => {
                 self.days_in((&[], Some(costs)), doc, width, (sight, trace), cx)
             }
             Section::Pictures { .. } | Section::Video { .. } => {
-                self.strip(doc, id, std::iter::once(block), width, sight, cx)?
+                self.strip(doc, id, std::iter::once(block), (width, None), sight, cx)?
             }
             Section::Chart {
                 unit,
@@ -919,12 +935,12 @@ impl AnswerLayer {
     }
 
     /// Pictures and films that follow each other stand side by side.
-    fn strip<'a>(
+    pub(super) fn strip<'a>(
         &mut self,
         doc: &AnswerView,
         id: u16,
         blocks: impl Iterator<Item = &'a Block>,
-        width: f32,
+        (width, across): (f32, Option<usize>),
         sight: &Sight,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -977,6 +993,7 @@ impl AnswerLayer {
             Strip {
                 id,
                 shots,
+                across,
                 width,
                 scale: sight.scale,
             }
