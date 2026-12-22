@@ -7,7 +7,7 @@ use zephium_core::search::SearchEngine;
 use zephium_map::{doc, Doc};
 
 /// The most that are ever shown.
-const MOST: usize = 24;
+const MOST: usize = 40;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shown {
@@ -16,6 +16,33 @@ pub struct Shown {
     pub picture: Url,
     /// The result it belongs to.
     pub of: Option<Url>,
+}
+
+/// A small picture that came with the page itself, encoded as it was there.
+#[derive(Clone)]
+pub struct Still {
+    /// What it is asked for by. Nothing lies there.
+    pub url: Url,
+    pub bytes: std::sync::Arc<[u8]>,
+}
+
+impl Still {
+    pub(super) fn new(of: &Url, encoded: &str) -> Option<Self> {
+        use base64::Engine as _;
+        let encoded = ["image/jpeg", "image/png", "image/webp"]
+            .iter()
+            .find_map(|mime| encoded.strip_prefix("data:")?.strip_prefix(mime))?
+            .strip_prefix(";base64,")?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .ok()?;
+        let mut url = of.clone();
+        url.set_fragment(Some("still"));
+        Some(Self {
+            url,
+            bytes: bytes.into(),
+        })
+    }
 }
 
 fn own(engine: SearchEngine, url: &Url) -> bool {

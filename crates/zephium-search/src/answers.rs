@@ -17,7 +17,7 @@ use zephium_core::search::SearchEngine;
 pub use calculation::Calculation;
 pub use conversion::{Conversion, ConversionKind};
 pub use definition::Definition;
-pub use panel::{Fact, Panel, PanelKind, Watch};
+pub use panel::{Fact, Panel, PanelKind, Person, Watch};
 pub use product::{Offer, Product};
 pub use story::TopStory;
 pub use time::LocalTime;
@@ -104,7 +104,9 @@ pub fn read_answers(page: &ResultsPage, query: &str) -> crate::Result<Vec<Answer
     }
     let mut answers: Vec<Answer> = Vec::new();
     for row in &rows {
-        let Some(answer) = read(row) else { continue };
+        let Some(answer) = read(row, query) else {
+            continue;
+        };
         if let Answer::Product(product) = &answer
             && let Some(Answer::Product(existing)) = answers
                 .iter_mut()
@@ -127,9 +129,9 @@ pub fn read_answers(page: &ResultsPage, query: &str) -> crate::Result<Vec<Answer
     Ok(answers)
 }
 
-fn read(row: &Value) -> Option<Answer> {
+fn read(row: &Value, query: &str) -> Option<Answer> {
     Some(match row.get("kind")?.as_str()? {
-        "weather" => Answer::Weather(weather::read(row)?),
+        "weather" => Answer::Weather(weather::read(row, query)?),
         "time" => Answer::Time(time::read(row)?),
         "units" => Answer::Conversion(conversion::read(row, ConversionKind::Units)?),
         "currency" => Answer::Conversion(conversion::read(row, ConversionKind::Currency)?),

@@ -1,4 +1,4 @@
-use super::{items, link, text, Url, Value};
+use super::{action, items, link, text, Url, Value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelKind {
@@ -9,6 +9,8 @@ pub enum PanelKind {
     Company,
     Music,
     Sport,
+    /// Known by its name and what it is, not by its sort.
+    Other,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,9 +18,17 @@ pub struct Panel {
     pub kind: PanelKind,
     pub name: String,
     pub subtitle: Option<String>,
+    /// A few lines on what it is, and who wrote them.
+    pub text: Option<String>,
     pub picture: Option<Url>,
     pub facts: Vec<Fact>,
     pub rating: Option<String>,
+    /// How many people rated it.
+    pub raters: Option<String>,
+    /// Who plays in it, the best known first.
+    pub people: Vec<Person>,
+    /// Where else it speaks for itself.
+    pub profiles: Vec<Watch>,
     pub watch: Vec<Watch>,
     pub official_site: Option<Url>,
 }
@@ -30,49 +40,146 @@ pub struct Fact {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Person {
+    pub name: String,
+    /// Whom they play.
+    pub role: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Watch {
     pub service: String,
+    /// "Free", "Subscription" or a price.
+    pub terms: Option<String>,
     pub url: Url,
+}
+
+/// What is asked first of a thing, whatever it is. The rest follows in the
+/// order the page gives it.
+const FIRST: [&str; 22] = [
+    "born",
+    "died",
+    "height",
+    "opened",
+    "director",
+    "program creator",
+    "cast",
+    "architect",
+    "founder",
+    "founded",
+    "date_founded",
+    "ceo",
+    "headquarters",
+    "area",
+    "population",
+    "elevation",
+    "release date",
+    "first episode",
+    "final episode",
+    "spouse",
+    "budget",
+    "education",
+];
+
+fn place(id: &str) -> usize {
+    let id = id.rsplit([':', '/']).next().unwrap_or(id).to_lowercase();
+    let first = FIRST.iter().position(|f| id == *f);
+    first
+        .or_else(|| FIRST.iter().position(|f| id.contains(f)))
+        .unwrap_or(FIRST.len())
+}
+
+fn sort(id: &str) -> Option<PanelKind> {
+    Some(match id.strip_prefix("kc:/")?.split_once('/')?.0 {
+        "music" => PanelKind::Music,
+        "sports" | "soccer" | "basketball" | "baseball" => PanelKind::Sport,
+        "film" => PanelKind::Movie,
+        "tv" => PanelKind::Show,
+        "people" => PanelKind::Person,
+        "location" | "travel" | "architecture" | "geography" => PanelKind::Place,
+        "business" | "organization" => PanelKind::Company,
+        _ => return None,
+    })
+}
+
+/// "Release date: " is a release date, and "… · See more" leads elsewhere.
+fn named(raw: &str) -> String {
+    raw.trim_end_matches([':', ' ', '\u{a0}']).to_owned()
+}
+fn said(raw: &str) -> String {
+    let raw = raw.split(" · ").next().unwrap_or(raw);
+    raw.replace("( ", "(").replace(" )", ")").trim().to_owned()
+}
+
+fn places(row: &Value, key: &str) -> Vec<Watch> {
+    let mut all: Vec<Watch> = Vec::new();
+    for found in items(row, key, 8, |item| {
+        Some(Watch {
+            service: text(item, "service", 96)?,
+            terms: text(item, "terms", 48),
+            url: link(item, "url").or_else(|| action(item))?,
+        })
+    }) {
+        // The first one is also shown on its own.
+        if !all.iter().any(|w| w.service == found.service) {
+            all.push(found);
+        }
+    }
+    all
 }
 
 pub(super) fn read(row: &Value) -> Option<Panel> {
     let mut kind = None;
-    let mut facts = Vec::new();
-    for item in row.get("facts")?.as_array()?.iter().take(16) {
+    let mut facts: Vec<(usize, Fact)> = Vec::new();
+    for item in row.get("facts")?.as_array()?.iter().take(24) {
         let id = item.get("id")?.as_str()?;
-        let category = match id.strip_prefix("kc:/")?.split_once('/')?.0 {
-            "music" => PanelKind::Music,
-            "sports" | "soccer" | "basketball" | "baseball" => PanelKind::Sport,
-            "film" => PanelKind::Movie,
-            "tv" => PanelKind::Show,
-            "people" => PanelKind::Person,
-            "location" | "travel" => PanelKind::Place,
-            "business" | "organization" => PanelKind::Company,
-            _ => continue,
-        };
-        if kind.is_some_and(|k| k != category) {
-            return None;
+        if let Some(sort) = sort(id) {
+            if kind.is_some_and(|k| k != sort) {
+                return None;
+            }
+            kind = Some(sort);
+        } else if !id.starts_with("kc:/") && !id.starts_with("lab/fact/") {
+            continue;
         }
         let (Some(label), Some(value)) = (text(item, "label", 96), text(item, "value", 512)) else {
             continue;
         };
-        kind = Some(category);
-        facts.push(Fact { label, value });
+        let (label, value) = (named(&label), said(&value));
+        // The same is told on two sides of a wide page.
+        if !value.is_empty() && !facts.iter().any(|(_, f)| f.label == label) {
+            facts.push((place(id), Fact { label, value }));
+        }
     }
-    let watch = items(row, "watch", 8, |item| {
-        Some(Watch {
-            service: text(item, "service", 96)?,
-            url: link(item, "url")?,
+    let scores = kind == Some(PanelKind::Sport);
+    if !scores {
+        facts.sort_by_key(|(place, _)| *place);
+    }
+    let people = items(row, "people", 12, |item| {
+        Some(Person {
+            name: text(item, "name", 96)?,
+            role: text(item, "role", 96),
         })
     });
-    Some(Panel {
-        kind: kind?,
+    let panel = Panel {
+        kind: kind.unwrap_or(PanelKind::Other),
         name: text(row, "name", 256)?,
-        subtitle: text(row, "subtitle", 160),
+        subtitle: text(row, "subtitle", 160).map(|s| s.replace(" ‧ ", " · ")),
+        text: text(row, "text", 2048),
         picture: link(row, "picture"),
-        facts,
+        facts: facts.into_iter().map(|(_, fact)| fact).collect(),
         rating: text(row, "rating", 32).filter(|s| s.contains(|c: char| c.is_ascii_digit())),
+        raters: text(row, "raters", 64)
+            .map(|s| s.trim_matches(['(', ')', ' ']).to_owned())
+            .filter(|s| s.contains(|c: char| c.is_ascii_digit())),
+        // The last one leads to the rest of them.
+        people: people.into_iter().filter(|p| p.role.is_some()).collect(),
         official_site: link(row, "site"),
-        watch,
-    })
+        watch: places(row, "watch"),
+        profiles: places(row, "profiles"),
+    };
+    let known = !panel.facts.is_empty()
+        || panel.subtitle.is_some()
+        || panel.text.is_some()
+        || !panel.profiles.is_empty();
+    known.then_some(panel)
 }

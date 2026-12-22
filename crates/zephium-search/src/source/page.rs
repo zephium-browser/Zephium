@@ -4,8 +4,10 @@ use url::Url;
 use zephium_core::search::SearchEngine;
 pub use zephium_map::session::Failure as PageFailure;
 use zephium_map::{
-    query::Confidence, read_query, results::read_browser_results as read_results, FirstLayer,
-    ResultsRead, Wall,
+    query::Confidence,
+    read_query,
+    results::{read_browser_results as read_results, Row},
+    FirstLayer, ResultsRead, Wall,
 };
 use zephium_map_driver::{parse_results_page, MAX_RESULTS_SOURCE_BYTES};
 pub use zephium_map_driver::{IllustratedPage, PageTile, Reading, ResultsPage, ResultsSource};
@@ -214,7 +216,7 @@ impl MediaTab {
             return Err(Error::Refused);
         }
         let mut enriched = original.clone();
-        collect(&mut enriched, self.layer, Some(self.kind), |_| {})?;
+        collect(&mut enriched, self.layer, Some(self.kind))?;
         enriched
             .tiles
             .extend(self.tiles.into_iter().map(std::sync::Arc::new));
@@ -304,12 +306,7 @@ fn extract(
     }
 }
 
-fn collect(
-    subject: &mut Subject,
-    layer: FirstLayer,
-    tab: Option<Kind>,
-    mut publish: impl FnMut(&Subject),
-) -> Result<()> {
+fn collect(subject: &mut Subject, layer: FirstLayer, tab: Option<Kind>) -> Result<()> {
     let general = subject.request.parts.is_empty();
     let subject_name = subject.request.query.clone();
     let subject_videos = subject.request.accepts(Kind::Video);
@@ -327,6 +324,9 @@ fn collect(
     let mut rank = 0;
     let mut videos = layer.video;
     let mut social = layer.social;
+    let mut stills = Vec::new();
+    // A page draws the mark of a site only for the rows it has shown.
+    let mut marks: Vec<(String, Vec<u8>)> = Vec::new();
     let mut add = |url: Url,
                    title: String,
                    kind: Kind,
@@ -339,19 +339,22 @@ fn collect(
             return Ok(());
         }
         rank += 1;
-        let (mut published, text) = super::date::split(text);
+        let (mut published, mut text) = super::date::split(text);
         let mut facts = Vec::new();
+        let mut fact = |name: &str, value: String| {
+            facts.push(Fact {
+                name: name.into(),
+                value: Value::Text(value),
+                unit: None,
+                as_of: None,
+                source: None,
+            });
+        };
         let mut picture = picture;
         if kind == Kind::Video {
             for (name, value) in [("duration", brand.duration), ("views", brand.views)] {
                 if let Some(value) = value {
-                    facts.push(Fact {
-                        name: name.into(),
-                        value: Value::Text(value),
-                        unit: None,
-                        as_of: None,
-                        source: None,
-                    });
+                    fact(name, value);
                 }
             }
             published = brand.age.or(published);
@@ -368,33 +371,66 @@ fn collect(
         if kind == Kind::Image
             && let Some((w, h)) = brand.size
         {
-            facts.push(Fact {
-                name: "size".into(),
-                value: Value::Text(format!("{w} × {h}")),
-                unit: None,
-                as_of: None,
-                source: None,
+            fact("size", format!("{w} × {h}"));
+        }
+        let mut site = brand.site.filter(|s| !s.trim().is_empty());
+        if let Some(line) = &brand.beside {
+            let told = super::row::beside(brand.row, line);
+            published = told.when.or(published);
+            site = site.or(match (told.site, told.by) {
+                (Some(site), Some(by)) => Some(format!("{site} · {by}")),
+                (site, _) => site,
             });
         }
+        if let Some(note) = &brand.note {
+            let noted = super::row::under(note);
+            if let Some((rating, votes)) = noted.rating {
+                fact("rating", rating);
+                fact("votes", votes);
+            }
+            if let Some(price) = noted.price {
+                fact("costs", price);
+            }
+            if let Some(rest) = noted.rest {
+                fact("offers", rest);
+            }
+            text = text.or(noted.answer);
+        }
         if let Some(line) = brand.shown_address {
-            facts.push(Fact {
-                name: "address".into(),
-                value: Value::Text(line),
-                unit: None,
-                as_of: None,
-                source: None,
+            // Under some titles stands how many follow or wrote, and when.
+            published = published.or(super::row::beside(Default::default(), &line).when);
+            fact("address", line);
+        }
+        if let Some(still) = brand.still.and_then(|raw| super::Still::new(&url, &raw)) {
+            stills.push(Shown {
+                name: String::new(),
+                picture: still.url.clone(),
+                of: Some(url.clone()),
             });
+            subject.stills.push(still);
         }
         // Keep captured marks with session pixels. They belong to this
         // exact row, never to the redirect service's origin.
-        if kind == Kind::Web
-            && is_result_redirect(&url)
-            && let zephium_map::results::ResultIcon::Source(mark) = &brand.icon
-            && let Some(encoded) = mark
+        let mark = match &brand.icon {
+            zephium_map::results::ResultIcon::Source(mark) => mark
                 .path()
                 .strip_prefix(zephium_core::icon::RGBA32_MIME)
                 .and_then(|s| s.strip_prefix(";base64,"))
-            && let Some(rgba) = zephium_core::icon::decode_rgba32(encoded)
+                .and_then(zephium_core::icon::decode_rgba32),
+            _ => None,
+        };
+        let known = |marks: &[(String, Vec<u8>)]| {
+            let same = marks.iter().find(|(of, _)| site.as_ref() == Some(of));
+            same.map(|(_, rgba)| rgba.clone())
+        };
+        if let (Some(mark), Some(site)) = (&mark, &site)
+            && known(&marks).is_none()
+        {
+            marks.push((site.clone(), mark.clone()));
+        }
+        if matches!(kind, Kind::Web | Kind::News)
+            && is_result_redirect(&url)
+            && let Some(rgba) = mark.or_else(|| known(&marks))
         {
             let side = zephium_core::icon::ICON_SIDE as u32;
             subject.tiles.push(std::sync::Arc::new(PageTile {
@@ -407,16 +443,13 @@ fn collect(
         let item = Item {
             id: format!("{prefix}-{rank}"),
             site: Site {
-                name: brand
-                    .site
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| {
-                        if is_result_redirect(&url) {
-                            "Web result".into()
-                        } else {
-                            url.host_str().unwrap_or_default().into()
-                        }
-                    }),
+                name: site.unwrap_or_else(|| {
+                    if is_result_redirect(&url) {
+                        "Web result".into()
+                    } else {
+                        url.host_str().unwrap_or_default().into()
+                    }
+                }),
                 icon: match brand.icon {
                     zephium_map::results::ResultIcon::Source(icon) if address(&icon) => {
                         Some((*icon).clone())
@@ -442,7 +475,7 @@ fn collect(
                 item,
                 evidence,
             }]) {
-                Ok(()) => publish(subject),
+                Ok(()) => (),
                 // The page is untrusted. A rejected row cannot invalidate
                 // its neighbours. All other errors still stop collection.
                 Err(Error::Protocol) => (),
@@ -470,8 +503,12 @@ fn collect(
         } else if subject_videos && let Some(i) = videos.iter().position(|v| v.url == row.url) {
             videos.remove(i);
             Kind::Video
-        } else if videos_only {
+        } else if videos_only || row.brand.row == Row::Video && subject_videos {
             Kind::Video
+        } else if row.brand.row == Row::Post {
+            Kind::Discussion
+        } else if row.brand.row == Row::Story {
+            Kind::News
         } else {
             Kind::Web
         };
@@ -547,6 +584,9 @@ fn collect(
             image.brand,
         )?;
     }
+    if !stills.is_empty() {
+        subject.shown = subject.shown.iter().cloned().chain(stills).collect();
+    }
     Ok(())
 }
 
@@ -592,7 +632,9 @@ impl Source for HiddenPage<'_> {
         subject.shown = shown.into();
         subject.tiles = tiles.into_iter().map(std::sync::Arc::new).collect();
         subject.expected.clear();
-        collect(&mut subject, layer, None, publish)?;
-        Ok(subject)
+        // All of it is there at once, and nobody is shown a part.
+        let whole = collect(&mut subject, layer, None);
+        publish(&subject);
+        whole.map(|()| subject)
     }
 }

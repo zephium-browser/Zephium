@@ -81,8 +81,31 @@ async fn main() {
                 p.text.as_deref().map(short)
             );
         }
+        for hit in subject.hits() {
+            let facts = hit.first.item.facts.iter();
+            let text = |f: &Fact| match &f.value {
+                Value::Text(text) => Some(format!("{} {text}", f.name)),
+                _ => None,
+            };
+            let facts: Vec<_> = facts.filter_map(text).collect();
+            println!("  told {} {facts:?}", hit.first.item.site.name);
+        }
+        println!("  words {:?}", sheet.words.as_deref().map(short));
+        for f in &sheet.figures {
+            println!("  figure {} | {}", f.value, f.note);
+        }
         for j in &sheet.jumps {
-            println!("  jump {}", j.name);
+            println!("  jump {} {:?}", j.name, j.note);
+        }
+        for v in &sheet.voices {
+            println!(
+                "  voice {} | {} {:?} {:?} | {:?}",
+                short(&v.title),
+                v.site,
+                v.by,
+                v.when,
+                v.text.as_deref().map(short)
+            );
         }
         for s in &sheet.shots {
             println!(

@@ -3,11 +3,13 @@ use zephium_core::search::SearchEngine::Google;
 use zephium_search::{
     answers::{read_answers, Answer, ConversionKind, PanelKind, TemperatureUnit},
     inspect_results, Access, Error, HiddenPage, Mode, PageFailure, Reading, Request, ResultsPage,
-    ResultsSource, Source, Wall,
+    ResultsSource, Sheet, Source, Wall,
 };
 
 const EN: &str = include_str!("fixtures/answers/en.json");
 const FR: &str = include_str!("fixtures/answers/fr.json");
+/// Rows as an engine builds them today, with other words in them.
+const ROWS: &str = include_str!("fixtures/answers/rows.json");
 
 fn fixtures(lang: &str) -> BTreeMap<String, String> {
     serde_json::from_str(lang).unwrap()
@@ -291,12 +293,107 @@ async fn related_questions_alone_never_hide_a_page_that_could_not_be_read() {
 }
 
 #[test]
-fn a_weather_box_named_only_for_itself_is_not_a_place() {
-    let weather = &fixtures(EN)["weather"];
-    assert!(!answers(weather).is_empty());
-    let unnamed = weather.replace("\"place\":\"London\"", "\"place\":\"Weather\"");
-    assert_ne!(*weather, unnamed);
-    assert!(answers(&unnamed).is_empty());
+fn a_weather_box_named_only_for_itself_is_about_the_place_that_was_asked() {
+    let rows = fixtures(ROWS);
+    let place = |query: &str| {
+        let mut page = page(&rows["forecast"]);
+        page.url = Google.search(query).unwrap();
+        let read = read_answers(&page, query).unwrap();
+        let [Answer::Weather(w)] = &read[..] else {
+            panic!("missing weather in {read:?}")
+        };
+        w.place.clone()
+    };
+    assert_eq!(place("weather in new york tomorrow"), "New York");
+    assert_eq!(place("weather"), "");
+    let read = answers(&rows["forecast"]);
+    let [Answer::Weather(w)] = &read[..] else {
+        panic!("missing weather")
+    };
+    assert_eq!(w.unit, TemperatureUnit::Fahrenheit);
+    assert_eq!((w.rain, w.humidity), (Some(15), Some(81)));
+    assert_eq!(w.wind.as_deref(), Some("7 mph"));
+    // What is said in the other unit, and a day with half its numbers, are
+    // left out.
+    let hours: Vec<_> = w.hourly.iter().map(|h| h.temperature).collect();
+    assert_eq!(hours, [40, 43]);
+    assert_eq!(w.days.len(), 1);
+    assert_eq!((w.days[0].low, w.days[0].high), (38, 46));
+}
+
+async fn sheet_of(name: &str) -> Sheet {
+    let page = HiddenPage {
+        engine: Google,
+        reader: &Snapshot(fixtures(ROWS)[name].clone()),
+    };
+    let request = Request::new("the long shore", Mode::Everything);
+    let search = page.search(request, Access::Private, |_| {});
+    Sheet::new(&search.await.unwrap())
+}
+
+#[tokio::test]
+async fn a_row_keeps_everything_the_page_says_of_it() {
+    let sheet = sheet_of("page").await;
+    let [film, bare] = &sheet.pages[..] else {
+        panic!("{} pages", sheet.pages.len())
+    };
+    assert_eq!(film.site, "Shore Films");
+    assert_eq!(
+        film.text.as_deref(),
+        Some("Two sisters walk the whole coast in one summer.")
+    );
+    assert_eq!(film.rating, Some(("8.1/10".to_owned(), 2900)));
+    assert_eq!(
+        film.at.as_ref().unwrap().as_str(),
+        "https://films.example.org/"
+    );
+    assert_eq!(
+        film.picture.as_ref().unwrap().url.as_str(),
+        "https://encrypted-tbn0.gstatic.com/images?q=one"
+    );
+    // Nothing hidden is said, and nothing is made up.
+    assert_eq!((&bare.text, &bare.rating), (&None, &None));
+    assert!(bare.picture.is_none());
+
+    let sheet = sheet_of("video").await;
+    let [clip] = &sheet.clips[..] else {
+        panic!("{} videos", sheet.clips.len())
+    };
+    assert_eq!(clip.title, "The Long Shore, first look");
+    assert_eq!(
+        (&*clip.by, clip.length.as_deref()),
+        ("Shore Films", Some("2:24"))
+    );
+    assert_eq!(clip.when.as_deref(), Some("Dec 3, 2013"));
+    assert!(clip.picture.is_some());
+
+    // Two of one list are enough.
+    let sheet = sheet_of("post").await;
+    let first = &sheet.pages.iter().chain(&sheet.voices).collect::<Vec<_>>()[..];
+    assert_eq!(first.len(), 2);
+    assert_eq!(
+        (&*first[0].site, first[0].by.as_deref()),
+        ("Pages", Some("A Reader"))
+    );
+    assert_eq!(first[0].when.as_deref(), Some("2 weeks ago"));
+}
+
+#[test]
+fn a_panel_says_who_plays_and_where_it_can_be_seen() {
+    let [Answer::Panel(film)] = &answers(&fixtures(ROWS)["film"])[..] else {
+        panic!("missing film")
+    };
+    assert_eq!(film.subtitle.as_deref(), Some("PG · 2010 · Drama · 1h 51m"));
+    assert!(film.text.as_deref().unwrap().starts_with("Two sisters"));
+    // "See more" stands among them, and plays nobody.
+    assert_eq!(film.people.len(), 1);
+    assert_eq!(film.people[0].role.as_deref(), Some("Mara"));
+    // One without its label says nothing.
+    assert_eq!(film.facts.len(), 1);
+    assert_eq!(film.facts[0].label, "Director");
+    assert_eq!(film.watch.len(), 1);
+    assert_eq!(film.watch[0].terms.as_deref(), Some("From $3.99"));
+    assert_eq!(film.profiles.len(), 1);
 }
 
 #[test]

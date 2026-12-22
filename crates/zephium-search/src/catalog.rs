@@ -68,6 +68,7 @@ impl SiteMatch {
             };
             let url = Url::parse(&format!("https://{base}{handle}")).ok()?;
             crate::address(&url).then(|| Jump {
+                note: None,
                 id: format!("own-{code}"),
                 name: name.into(),
                 at: Some(url.clone()),
