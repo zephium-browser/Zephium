@@ -10,7 +10,7 @@ use gpui::{
 use super::{Avatar, Tone, Typed};
 use crate::material::{Lit, Reach, Relief};
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{radius, size, space, text, ActiveLook, Depth};
+use crate::tokens::{radius, size, space, text, ActiveLook, Depth, Step};
 
 /// One exact thing the answer is about: "To", "anna@mail.example".
 #[derive(Clone)]
@@ -172,14 +172,17 @@ impl RenderOnce for Ask {
                         .children(self.facts.into_iter().map(|fact| {
                             div()
                                 .flex()
-                                .items_baseline()
+                                .items_start()
                                 .gap(space::s12())
                                 .py(space::s2())
                                 .child(
                                     div()
                                         .flex_none()
                                         .w(size::control_l())
-                                        .step(text::small())
+                                        .step(Step {
+                                            line: text::label().line,
+                                            ..text::small()
+                                        })
                                         .text_color(look.ink.tertiary)
                                         .child(fact.name),
                                 )

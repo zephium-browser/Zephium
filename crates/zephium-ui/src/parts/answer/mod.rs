@@ -16,8 +16,12 @@ mod listing;
 mod options;
 mod page;
 mod pair;
+mod paper;
 mod plan;
+mod prose;
 mod quote;
+mod shelf;
+mod strip;
 mod table;
 mod work;
 
@@ -32,8 +36,12 @@ pub use listing::{Listed, Listings};
 pub use options::{Choice, Options};
 pub use page::{PageFace, PageTile};
 pub use pair::{Pair, Reading};
+pub use paper::{Course, Facts, Lines, Listing as Opens, Mark, Onward, Snippet, Way};
 pub use plan::{Plan, Step as PlanStep};
+pub use prose::{Cited, Prose, Run};
 pub use quote::Quote;
+pub use shelf::{Shelf, Thing};
+pub use strip::{Shot, Strip};
 pub use table::{Grid, GridCell};
 pub use work::{Folded, State, WorkLine};
 

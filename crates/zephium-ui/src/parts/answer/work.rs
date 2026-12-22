@@ -78,6 +78,8 @@ impl RenderOnce for WorkLine {
 /// The line the way there folds into. It opens again in its own place.
 #[derive(IntoElement)]
 pub struct Folded {
+    /// "How I got this", or what it has so far.
+    pub name: SharedString,
     /// How far it is open, from 0 to 1.
     pub open: f32,
     /// Such as the marks of the pages it rests on.
@@ -96,7 +98,7 @@ impl RenderOnce for Folded {
             .id("how-i-got-this")
             .group("how")
             .role(Role::Button)
-            .aria_label("How I got this")
+            .aria_label(self.name.clone())
             .aria_expanded(self.open > 0.5)
             .tab_index(0)
             .cursor_pointer()
@@ -107,13 +109,7 @@ impl RenderOnce for Folded {
             .h(s.of(size::control_s()))
             .rounded(s.of(radius::mark()))
             .focus_visible(move |el| el.border_1().border_color(ring))
-            .child(words(
-                "How I got this",
-                text::small(),
-                1,
-                look.ink.secondary,
-                s,
-            ))
+            .child(words(self.name, text::small(), 1, look.ink.secondary, s))
             .child(
                 Glyph::new(Sign::Next)
                     .size(s.of(size::key_sign()))
