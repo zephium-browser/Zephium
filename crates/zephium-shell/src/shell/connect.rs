@@ -62,7 +62,9 @@ impl Shell {
         ]);
         let source = self.pages.borrow().search();
         self.draw_searches(source.is_some());
+        let private = self.store.link.private;
         self.search.update(cx, |layer, _| {
+            layer.offers_agent = !private;
             layer.offers_deeper = source.is_some_and(|s| s.offers_deeper());
         });
         let owner = &self.store.state.downloads.value;

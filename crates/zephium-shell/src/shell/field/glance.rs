@@ -54,10 +54,26 @@ impl Shell {
         let asks = self.agent_first();
         let ids = self.glances();
         let board = self.board.borrow();
+        let search = self.search.read(cx);
         let places = ids
             .iter()
             .filter_map(|id| {
-                let face = board.faces.get(id)?;
+                let ticked = asks && self.field.attached.contains(id);
+                let Some(face) = board.faces.get(id) else {
+                    // A search lies here without being a card.
+                    let (name, picture) = search.at_a_glance(*id)?;
+                    let sign = |side, ink| {
+                        let sign = Glyph::new(Sign::Search).size(side).color(ink);
+                        sign.into_any_element()
+                    };
+                    return Some(Glance {
+                        name,
+                        picture,
+                        mark: sign(size::mark(), look.ink.secondary),
+                        large: sign(space::s24(), look.ink.tertiary),
+                        ticked,
+                    });
+                };
                 let icon = board.icon(*id, face.site.as_deref());
                 let sign = self.card(*id).map_or(Sign::File, |c| card_sign(&c.kind));
                 let draw = |side, ink| match (&icon, &face.site) {
@@ -73,7 +89,7 @@ impl Shell {
                     picture: board.media.picture(*id),
                     mark: draw(size::mark(), look.ink.secondary),
                     large: draw(space::s24(), look.ink.tertiary),
-                    ticked: asks && self.field.attached.contains(id),
+                    ticked,
                 })
             })
             .collect();
@@ -173,7 +189,10 @@ impl Shell {
         }
         let board = self.board.borrow();
         let marks = added.iter().take(3).filter_map(|id| {
-            let face = board.faces.get(id)?;
+            let Some(face) = board.faces.get(id) else {
+                let sign = Glyph::new(Sign::Search).size(size::mark());
+                return Some(sign.color(look.ink.secondary).into_any_element());
+            };
             let site = Site {
                 name: face
                     .site

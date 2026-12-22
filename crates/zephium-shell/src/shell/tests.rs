@@ -497,6 +497,26 @@ fn refreshing_the_field_keeps_return_on_the_visible_destination() -> anyhow::Res
 }
 
 #[test]
+fn a_question_about_a_search_carries_it_and_its_words() -> anyhow::Result<()> {
+    run(|b| {
+        let card = notes(b, 1)?[0].0;
+        b.update(|s, w, cx| {
+            s.type_in_field("something else", w, cx);
+            s.ask_about(card, "best kettle", w, cx);
+            assert!(s.field.open);
+            assert_eq!(
+                (s.field.agent, &s.field.attached),
+                (Some(true), &vec![card])
+            );
+            // Return asks them, and the first letter takes their place.
+            let input = s.field.input.read(cx);
+            assert_eq!(input.value(), "best kettle");
+            assert_eq!(input.selected_range(), 0.."best kettle".len());
+        })
+    })
+}
+
+#[test]
 fn the_view_settling_leaves_the_keyboard_to_who_is_typing() -> anyhow::Result<()> {
     run(|b| {
         let typing = b.update(|s, w, cx| {
