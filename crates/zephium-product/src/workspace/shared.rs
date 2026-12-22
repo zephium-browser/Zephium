@@ -46,6 +46,11 @@ const ONLY_THEIRS: &[(Name, &str)] = &[
         Name::Look,
         "our agent is given the outline of the workspace with the question",
     ),
+    (Name::Ask, "the lead answers directly"),
+    (
+        Name::Time,
+        "only explicitly connected programs request time",
+    ),
     (Name::Task, "our agent has no tool for tasks yet"),
 ];
 
