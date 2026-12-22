@@ -166,7 +166,17 @@ impl Walk<'_> {
             if let Some(action) = self.at(window).update(|s, _, _| ready(s))? {
                 break action;
             }
-            ensure!(start.elapsed() < Duration::from_secs(8), "no button");
+            if start.elapsed() > Duration::from_secs(8) {
+                let front = self.at(window).update(|s, _, _| {
+                    let page = s.open_page_id();
+                    let state = page.and_then(|id| s.page_state(id)).map(|p| {
+                        let known = p.navigation.is_some();
+                        (p.url.clone(), p.failed, p.gone, p.loading, known)
+                    });
+                    (s.place, page.is_some(), s.guest.is_some(), state)
+                })?;
+                anyhow::bail!("no button over {front:?}");
+            }
             self.pause(35).await;
         };
         self.pause(250).await;

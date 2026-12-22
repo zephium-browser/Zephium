@@ -271,6 +271,12 @@ impl MainThread {
             self.extensions.snapshot = None;
         }
         self.extensions.target = Some((item, navigation));
+        // A page that only loaded again changes nothing extensions see, but
+        // its buttons are asked for anew.
+        let generation = generation.or_else(|| {
+            let known = SEEN.with_borrow(|seen| seen.sent.get(&self.core.profile()).copied());
+            known.filter(|_| self.extensions.snapshot.is_none())
+        });
         if !fresh && let Some(generation) = generation {
             self.extensions.state = Some(state);
             self.ask_actions(item, generation);
@@ -576,6 +582,10 @@ impl MainThread {
                     && let Some(generation) = publish(&self.engine, self.core.profile())
                 {
                     self.ask_actions(item, generation);
+                } else {
+                    // A window behind asks once it is drawn again.
+                    self.extensions.state = None;
+                    self.extensions.changed.set(true);
                 }
             }
             StoreButtonClicked { id, extension } => {
