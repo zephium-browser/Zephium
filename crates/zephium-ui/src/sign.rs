@@ -195,6 +195,15 @@ impl Sign {
         );
     }
 
+    pub fn svg(self, size: Pixels) -> gpui::Svg {
+        let drawn = size * self.optical();
+        svg()
+            .path(self.path(drawn))
+            .size(drawn)
+            .m((size - drawn) / 2.)
+            .flex_none()
+    }
+
     pub(crate) fn path(self, size: Pixels) -> SharedString {
         let stroke = line::icon() * SET.grid / f32::from(size);
         format!("drawn/{}@{stroke:.2}.svg", self.name()).into()
@@ -249,12 +258,8 @@ impl Glyph {
 
 impl RenderOnce for Glyph {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let drawn = self.size * self.sign.optical();
-        svg()
-            .path(self.sign.path(drawn))
-            .size(drawn)
-            .m((self.size - drawn) / 2.)
-            .flex_none()
+        self.sign
+            .svg(self.size)
             .text_color(self.color.unwrap_or(cx.look().ink.secondary))
             .when(self.turned != 0., |el| {
                 el.with_transformation(gpui::Transformation::rotate(gpui::radians(self.turned)))

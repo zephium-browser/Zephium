@@ -318,8 +318,6 @@ pub struct MainThread {
     pub core: CardPages,
     extensions: extensions::Actions,
     guest: Option<ItemId>,
-    #[cfg(windows)]
-    options: HashMap<zephium_core::ids::ExtensionInstallId, Box<url::Url>>,
     search: Search,
     app_views: AppViews,
     pub covered: bool,
@@ -356,8 +354,6 @@ impl MainThread {
         Self {
             extensions: Default::default(),
             guest: None,
-            #[cfg(windows)]
-            options: Default::default(),
             engine: core.engine(),
             core,
             search,

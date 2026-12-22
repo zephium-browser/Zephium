@@ -130,7 +130,7 @@ impl Walk<'_> {
                     }
                     .into(),
                 ),
-                replace: true,
+                replace: cfg!(windows).then_some("space.select.7"),
             }));
         })?;
         let bound = |s: &Shell| s.shortcut(SIDE).contains('7');

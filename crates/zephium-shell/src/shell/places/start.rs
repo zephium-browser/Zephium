@@ -99,9 +99,40 @@ fn column() -> Pixels {
 #[derive(Clone, Debug)]
 enum Bringing {
     Bookmarks,
-    History { bookmarks: u32 },
-    Done { bookmarks: u32, visits: u32 },
+    History {
+        bookmarks: u32,
+    },
+    Done {
+        bookmarks: u32,
+        visits: u32,
+    },
+    /// Its bookmarks came over and its history did not.
+    Partly {
+        bookmarks: u32,
+        why: &'static str,
+    },
     Failed(&'static str),
+}
+
+/// What one browser is said to have brought. A part the profile has and that
+/// could not be read is never counted as done.
+fn brought_outcome(
+    (has_bookmarks, has_history): (bool, bool),
+    bookmarks: Result<u32, &'static str>,
+    visits: Result<u32, &'static str>,
+) -> Bringing {
+    match (bookmarks, visits) {
+        (Err(why), _) if has_bookmarks => Bringing::Failed(why),
+        (Ok(bookmarks), Err(why)) if has_history && has_bookmarks => {
+            Bringing::Partly { bookmarks, why }
+        }
+        (_, Err(why)) if has_history => Bringing::Failed(why),
+        (Err(why), Err(_)) => Bringing::Failed(why),
+        (bookmarks, visits) => Bringing::Done {
+            bookmarks: bookmarks.unwrap_or(0),
+            visits: visits.unwrap_or(0),
+        },
+    }
 }
 
 pub(in crate::shell) struct Start {
@@ -144,6 +175,12 @@ impl Start {
             field: Default::default(),
         }
     }
+}
+
+enum ImportStatus {
+    Bring(&'static str),
+    Progress(f32, bool),
+    Done(String),
 }
 
 fn many(n: usize, one: &str, more: &str) -> String {
@@ -195,7 +232,11 @@ impl Shell {
                 media.set_site_icon(site, Arc::new(mark), cx);
             }
         }
-        // Not finding another browser is an answer, not a fault.
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("migration") {
+            cx.notify();
+            return;
+        }
         self.browse_then(
             Ask::Bookmarks(BookmarkAsk::Discover),
             |this, _, cx| this.read_app_icons(cx),
@@ -317,6 +358,16 @@ impl Shell {
 
     /// Bookmarks first, then the pages, each counted as it arrives.
     pub fn bring_from(&mut self, browser: Browser, profile: String, cx: &mut Context<Self>) {
+        let has = self
+            .everyday
+            .view
+            .as_ref()
+            .and_then(|v| {
+                let sources = &v.bookmarks.value.sources;
+                sources.iter().find(|s| s.browser == browser)
+            })
+            .and_then(|s| s.profiles.iter().find(|p| p.id == profile))
+            .map_or((true, true), |p| (p.bookmarks, p.history));
         self.brought(browser, Bringing::Bookmarks, cx);
         let next = profile.clone();
         self.browse_then(
@@ -342,20 +393,15 @@ impl Shell {
                         profile: next,
                     }),
                     move |this, read, cx| {
-                        let visits = this
-                            .everyday
-                            .view
-                            .as_ref()
-                            .and_then(|v| v.history.value.imported)
-                            .unwrap_or(0);
-                        let now = match (done, read) {
-                            (Err(why), Err(_)) => Bringing::Failed(why),
-                            (_, Err(_)) => Bringing::Done {
-                                bookmarks,
-                                visits: 0,
-                            },
-                            _ => Bringing::Done { bookmarks, visits },
-                        };
+                        // A refused read leaves the last browser's count behind.
+                        let visits = read.map(|()| {
+                            this.everyday
+                                .view
+                                .as_ref()
+                                .and_then(|v| v.history.value.imported)
+                                .unwrap_or(0)
+                        });
+                        let now = brought_outcome(has, done.map(|()| bookmarks), visits);
                         this.brought(browser, now, cx);
                         this.offer_often_seen(cx);
                     },
@@ -549,54 +595,102 @@ impl Shell {
                 .color(cx.look().status.good.text)
                 .into_any_element()
         };
+        let (about, next) = Self::import_status(
+            &view.bringing,
+            view.profiles.value.selected,
+            view.profiles.value.current,
+        )?;
         let mut under = None;
-        let (about, end) = match view.bringing.as_ref() {
+        let end = match next {
+            ImportStatus::Bring(name) => vec![ask("bring-before", name, MigrationAsk::Bring)],
+            ImportStatus::Progress(progress, can_cancel) => {
+                under = Some(Progress::new(progress).into_any_element());
+                if can_cancel {
+                    vec![ask("stop-before", "Stop", MigrationAsk::Cancel)]
+                } else {
+                    Vec::new()
+                }
+            }
+            ImportStatus::Done(help) => {
+                under = Some(
+                    div()
+                        .step(text::body())
+                        .text_color(cx.look().ink.secondary)
+                        .child(help)
+                        .into_any_element(),
+                );
+                vec![tick()]
+            }
+        };
+        let start = self.everyday.start.as_ref();
+        let mine = start.and_then(|s| s.greeting.mark());
+        Some(self.source_row(999, ("Zephium 1.0", mine), about, end, under, cx))
+    }
+
+    fn import_status(
+        state: &MigrationState,
+        selected: zephium_core::ids::ProfileId,
+        current: zephium_core::ids::ProfileId,
+    ) -> Option<(String, ImportStatus)> {
+        Some(match state {
             MigrationState::Absent => return None,
             MigrationState::Available | MigrationState::NotNow => (
                 "Spaces, pages, notes, bookmarks, history and settings".to_owned(),
-                vec![ask("bring-before", "Bring", MigrationAsk::Bring)],
+                ImportStatus::Bring("Bring"),
             ),
-            MigrationState::Open { message, action } => (
-                (*message).to_owned(),
-                vec![ask("bring-before", action, MigrationAsk::Bring)],
+            MigrationState::Interrupted => (
+                "The copy stopped. Your Zephium 1.0 data is intact.".to_owned(),
+                ImportStatus::Bring("Try again"),
             ),
-            MigrationState::Failed { message, action } => (
-                (*message).to_owned(),
-                vec![ask("bring-before", action, MigrationAsk::Bring)],
-            ),
+            MigrationState::Open { message, action }
+            | MigrationState::Failed { message, action } => {
+                ((*message).to_owned(), ImportStatus::Bring(action))
+            }
             MigrationState::Bringing {
                 can_cancel,
                 part,
                 completed,
                 total,
-            } => {
-                let total = total.filter(|t| *t > 0);
-                under = Some(match total {
-                    Some(total) => {
-                        Progress::new(*completed as f32 / total as f32).into_any_element()
-                    }
-                    None => Progress::new(0.).into_any_element(),
-                });
-                let end = if *can_cancel {
-                    vec![ask("stop-before", "Stop", MigrationAsk::Cancel)]
-                } else {
-                    Vec::new()
-                };
-                (part.label().to_owned(), end)
-            }
-            MigrationState::Done(n) => (
-                [
+            } => (
+                part.label().to_owned(),
+                ImportStatus::Progress(
+                    total
+                        .filter(|t| *t > 0)
+                        .map_or(0., |t| *completed as f32 / t as f32),
+                    *can_cancel,
+                ),
+            ),
+            MigrationState::Done(n) => {
+                let mut details = vec![
                     many(n.pages, "page", "pages"),
                     many(n.bookmarks, "bookmark", "bookmarks"),
                     many(n.visits, "visit", "visits"),
-                ]
-                .join(" · "),
-                vec![tick()],
-            ),
-        };
-        let start = self.everyday.start.as_ref();
-        let mine = start.and_then(|s| s.greeting.mark());
-        Some(self.source_row(999, ("Zephium 1.0", mine), about, end, under, cx))
+                ];
+                if n.notes > 0 {
+                    details.push(many(n.notes, "note", "notes"));
+                }
+                let mut help = String::new();
+                if n.reopen_for_changes {
+                    help.push_str("Reopen Zephium to refresh your profiles and settings. ");
+                } else if selected != current {
+                    help.push_str("In Settings, choose Profiles to open your imported profile. ");
+                }
+                if n.extensions_to_reinstall > 0 {
+                    help.push_str(&format!(
+                        "Reinstall {} to review access. ",
+                        many(n.extensions_to_reinstall, "extension", "extensions")
+                    ));
+                }
+                // Version 1.0 kept its web data apart, and on Windows the
+                // saved passwords were inside it.
+                help.push_str(if cfg!(windows) {
+                    "Sites will ask you to sign in again. Passwords saved in Zephium 1.0 are not copied."
+                } else {
+                    "Sites will ask you to sign in again. Passwords and passkeys stay with the system."
+                });
+                (details.join(" · "), ImportStatus::Done(help))
+            }
+        })
     }
 
     fn bring_step(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -662,6 +756,10 @@ impl Shell {
                     "{} · {}",
                     many(*bookmarks as usize, "bookmark", "bookmarks"),
                     many(*visits as usize, "visit", "visits")
+                ),
+                Some(Bringing::Partly { bookmarks, why }) => format!(
+                    "{} · history didn’t come over. {why}",
+                    many(*bookmarks as usize, "bookmark", "bookmarks")
                 ),
                 Some(Bringing::Failed(why)) => (*why).to_owned(),
             };
@@ -1046,14 +1144,17 @@ impl Shell {
     fn start_foot(&self, way: f32, cx: &Context<Self>) -> Option<AnyElement> {
         let start = self.everyday.start.as_ref()?;
         let (step, alone) = (start.step, start.alone);
-        let busy = start
-            .brought
-            .iter()
-            .any(|(_, s)| matches!(s, Bringing::Bookmarks | Bringing::History { .. }));
-        let some = start
-            .brought
-            .iter()
-            .any(|(_, s)| matches!(s, Bringing::Done { .. }));
+        let previous = self.everyday.view.as_ref().map(|v| v.bringing.as_ref());
+        let busy = matches!(previous, Some(MigrationState::Bringing { .. }))
+            || start
+                .brought
+                .iter()
+                .any(|(_, s)| matches!(s, Bringing::Bookmarks | Bringing::History { .. }));
+        let some = matches!(previous, Some(MigrationState::Done(_)))
+            || start
+                .brought
+                .iter()
+                .any(|(_, s)| matches!(s, Bringing::Done { .. } | Bringing::Partly { .. }));
         let look = cx.look();
         let marks = (!alone).then(|| {
             div()
@@ -1089,7 +1190,7 @@ impl Shell {
         if busy {
             next = next.busy(Some(Turning::Going));
         }
-        let back = (!alone).then(|| match step {
+        let back = (!alone && !busy).then(|| match step {
             Step::Bring => Button::new("start-skip", "Skip all")
                 .on_press(act(cx, |this, window, cx| this.end_start(None, window, cx))),
             Step::Apps => Button::new("start-back", "Back")
@@ -1108,6 +1209,7 @@ impl Shell {
                 .left_0()
                 .w_full()
                 .h(foot())
+                .opacity(start.greeting.come())
                 .flex()
                 .justify_center()
                 .child(
@@ -1148,7 +1250,6 @@ impl Shell {
             window.request_animation_frame();
         }
         let (alone, way) = (start.alone, start.way.value());
-        let come = start.greeting.come();
         let look = cx.look();
         let mut steps = Vec::new();
         for step in Step::ALL {
@@ -1157,9 +1258,7 @@ impl Shell {
             }
         }
         let line = self.greeting_line(window, cx);
-        let foot = self
-            .start_foot(way, cx)
-            .map(|foot| div().opacity(come).child(foot));
+        let foot = self.start_foot(way, cx);
         let field = self.trial_field(way - 1., window, cx);
         let focus = self
             .places
@@ -1223,4 +1322,139 @@ impl Shell {
             self.turn_app((*name).into(), (*url).into(), cx);
         }
     }
+}
+
+#[test]
+fn first_start_navigation_stays_in_the_window_and_waits_for_the_copy() -> anyhow::Result<()> {
+    use gpui::{point, MouseDownEvent, MouseUpEvent, PlatformInput};
+    use zephium_host::migration::MigrationPart;
+
+    crate::shell::bench::run(|b| {
+        let mut press = |step, state, next: bool| -> anyhow::Result<Option<Step>> {
+            b.update(|s, _, cx| {
+                let mut view = s.store.link.latest();
+                Arc::make_mut(&mut view).bringing = Arc::new(state);
+                s.everyday.view = Some(view);
+                s.everyday.start = Some(Start::new(step, false));
+                cx.notify();
+            })?;
+            b.cx.update_window(b.window, |_, w, cx| {
+                w.draw(cx).clear(cx);
+                let window = w.viewport_size();
+                let left = (window.width - column()) / 2.;
+                let inset = left + space::s24();
+                let position = point(
+                    if next { window.width - inset } else { inset },
+                    window.height - foot() + space::s16() + size::control_l() / 2.,
+                );
+                w.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        position,
+                        click_count: 1,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                w.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        position,
+                        click_count: 1,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            })?;
+            Ok(b.read(|s| s.everyday.start.as_ref().map(Start::step)))
+        };
+        let copying = MigrationState::Bringing {
+            part: MigrationPart::CopyBytes,
+            completed: 1,
+            total: Some(2),
+            can_cancel: true,
+        };
+        assert_eq!(
+            press(Step::Bring, copying.clone(), false)?,
+            Some(Step::Bring)
+        );
+        assert_eq!(press(Step::Bring, copying, true)?, Some(Step::Bring));
+        assert_eq!(
+            press(Step::Bring, MigrationState::Interrupted, true)?,
+            Some(Step::Apps)
+        );
+        assert_eq!(
+            press(Step::Apps, MigrationState::Done(Default::default()), false)?,
+            Some(Step::Bring)
+        );
+        assert_eq!(press(Step::Bring, MigrationState::Available, false)?, None);
+        Ok(())
+    })
+}
+
+#[test]
+fn first_start_guidance_distinguishes_retry_from_a_completed_copy() {
+    use zephium_core::ids::ProfileId;
+    use zephium_host::migration::Migration;
+    let current = ProfileId::generate();
+    let other = ProfileId::generate();
+    let (about, next) = Shell::import_status(&MigrationState::Interrupted, other, current).unwrap();
+    assert!(matches!(next, ImportStatus::Bring("Try again")));
+    assert!(about.contains("intact"));
+    let help = |selected, reopen_for_changes, extensions_to_reinstall| {
+        let state = MigrationState::Done(Migration {
+            reopen_for_changes,
+            extensions_to_reinstall,
+            ..Default::default()
+        });
+        let (_, ImportStatus::Done(help)) =
+            Shell::import_status(&state, selected, current).unwrap()
+        else {
+            panic!("a completed copy must not offer another import");
+        };
+        help
+    };
+    let here = help(current, false, 0);
+    assert!(
+        !here.contains("Reopen")
+            && !here.contains("choose Profiles")
+            && !here.contains("Reinstall")
+    );
+    assert!(here.contains("sign in again"));
+    assert_eq!(here.contains("are not copied"), cfg!(windows));
+    assert!(help(other, false, 0).contains("choose Profiles"));
+    assert!(help(current, false, 1).contains("Reinstall 1 extension"));
+    let stale = help(other, true, 2);
+    assert!(stale.contains("Reopen") && !stale.contains("choose Profiles"));
+    assert!(stale.contains("Reinstall 2 extensions"));
+}
+
+#[test]
+fn a_part_that_could_not_be_read_is_never_counted_as_done() {
+    let why = "Close the other browser and try again.";
+    assert!(matches!(
+        brought_outcome((true, true), Ok(5), Err(why)),
+        Bringing::Partly { bookmarks: 5, .. }
+    ));
+    assert!(matches!(
+        brought_outcome((true, true), Err(why), Ok(9)),
+        Bringing::Failed(_)
+    ));
+    assert!(matches!(
+        brought_outcome((false, true), Err(why), Err(why)),
+        Bringing::Failed(_)
+    ));
+    // A browser may have pages but no bookmarks, or the other way round.
+    assert!(matches!(
+        brought_outcome((false, true), Err(why), Ok(9)),
+        Bringing::Done {
+            bookmarks: 0,
+            visits: 9
+        }
+    ));
+    assert!(matches!(
+        brought_outcome((true, false), Ok(5), Err(why)),
+        Bringing::Done {
+            bookmarks: 5,
+            visits: 0
+        }
+    ));
 }

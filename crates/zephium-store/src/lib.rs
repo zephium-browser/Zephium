@@ -22,6 +22,8 @@ pub use hub::control_clients::{
     ControlAuditClass, ControlAuditRecord, ControlClientPreset, ControlClientRecord,
     ControlStoreError, ControlStoreSnapshot,
 };
+#[cfg(feature = "migration-check")]
+pub use hub::legacy_fixture;
 pub use hub::StoreOpenError;
 #[cfg(all(windows, feature = "work-execution"))]
 pub use hub::WindowsWorkStorage;

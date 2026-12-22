@@ -116,6 +116,36 @@ fn a_refused_place_returns_and_a_second_step_starts_from_the_first() -> anyhow::
 }
 
 #[test]
+fn the_field_keeps_site_destinations_and_refuses_invalid_shortcuts() -> anyhow::Result<()> {
+    use super::field::Pick;
+    run(|b| {
+        b.update(|s, w, cx| {
+            s.type_in_field("amazon", w, cx);
+            assert!(matches!(
+                &s.field.rows[..],
+                [field::Row { pick: Pick::Go(url), .. }, field::Row { pick: Pick::Search { .. }, .. }, ..]
+                    if url == "https://www.amazon.com/"
+            ));
+            let query = "coastal walk !videos";
+            let video = Pick::Site("https://www.google.com/search?tbm=vid&q=coastal%20walk".into());
+            s.type_in_field(query, w, cx);
+            assert_eq!(s.field.rows.len(), 1);
+            assert_eq!(s.field.rows[0].pick, video);
+            assert_eq!(s.spoken_site(query), Some(video));
+            for rejected in ["gv /Users/me/Documents", r"!maps C:\notes"] {
+                s.type_in_field(rejected, w, cx);
+                assert!(s.field.rows.is_empty(), "{rejected}");
+                assert!(s.spoken_site(rejected).is_none());
+            }
+            for long in ["why ".repeat(70), "a".repeat(3000)] {
+                s.type_in_field(long.trim(), w, cx);
+                assert!(!s.field.rows.is_empty(), "{} bytes", long.len());
+            }
+        })
+    })
+}
+
+#[test]
 fn explicit_destinations_do_not_become_web_queries() -> anyhow::Result<()> {
     use super::field::Pick;
     run(|b| {
@@ -189,6 +219,54 @@ fn arriving_frames_an_unseen_map_only_once() -> anyhow::Result<()> {
             assert!(!s.search.read(cx).unseen());
             arrive(s, cx);
             assert_eq!(s.canvas.read(cx).camera(), far);
+        })
+    })
+}
+
+#[test]
+fn late_memory_keeps_the_selected_site_or_search() -> anyhow::Result<()> {
+    use super::field::Pick;
+    use zephium_core::product::{FieldEntry, FieldTarget};
+    use zephium_host::{memory::Memory, owner::State};
+
+    const HOME: &str = "https://www.amazon.com/";
+    run(|b| {
+        b.update(|s, w, cx| {
+            let scope = s.store.scope().0;
+            let card = CardId::generate();
+            let target = FieldTarget::Card(scope.space, scope.workspace.unwrap(), card);
+            let mut frame = s.store.link.latest();
+            let mut publish =
+                |s: &mut Shell, w: &mut Window, cx: &mut Context<Shell>, url: Option<&str>| {
+                    let rows = url
+                        .into_iter()
+                        .map(|address| FieldEntry {
+                            title: "Amazon".into(),
+                            address: address.to_owned(),
+                            target: target.clone(),
+                        })
+                        .collect();
+                    let revision = frame.memory.revision + 1;
+                    Arc::make_mut(&mut frame).memory = Arc::new(State {
+                        revision,
+                        value: Arc::new(Memory::new(rows, vec![])),
+                        error: None,
+                    });
+                    s.browser_changed(&frame, w, cx);
+                };
+            for (url, search) in [(HOME, false), (HOME, true), ("https://amazon.com/", false)] {
+                publish(s, w, cx, None);
+                s.type_in_field("amazon", w, cx);
+                assert_eq!(s.field.rows[0].pick, Pick::Go(HOME.into()));
+                assert!(matches!(s.field.rows[1].pick, Pick::Search { .. }));
+                s.field.highlight = usize::from(search);
+                let before = s.field.rows[s.field.highlight].pick.clone();
+                publish(s, w, cx, Some(url));
+                assert!(s.field.rows.iter().any(|row| row.pick == Pick::Card(card)));
+                assert_eq!(s.field.rows[s.field.highlight].pick, before);
+                s.type_in_field("amazon", w, cx);
+                assert_eq!(s.field.rows[0].pick, Pick::Card(card));
+            }
         })
     })
 }
@@ -1443,6 +1521,67 @@ fn camera_motion_reuses_the_field_and_sidebar() -> anyhow::Result<()> {
             assert!(rows.row(side::card_key(ids[1].0)).unwrap().selected);
             assert!(!rows.row(side::card_key(ids[0].0)).unwrap().selected);
         })
+    })
+}
+
+#[test]
+fn answer_zoom_does_not_trigger_a_second_draw() -> anyhow::Result<()> {
+    run(|b| {
+        use answer::{AnswerView, Block, Part, Source};
+        let doc = AnswerView {
+            card: CardId::from(1u128),
+            asked: "Which route has the shortest travel time?".into(),
+            blocks: vec![Block {
+                id: 1,
+                part: Part::Text {
+                    title: "Route 1".into(),
+                    text: "The direct train saves twenty minutes each way.".into(),
+                    sources: vec![1],
+                    live: false,
+                },
+            }],
+            sources: vec![Source {
+                card: None,
+                site: "Timetable".into(),
+                icon: None,
+                title: "Service 1".into(),
+                url: Some("https://example.invalid/1".into()),
+                live: false,
+                picture: None,
+            }],
+            next: None,
+        };
+        b.update(|s, w, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            s.show_answer(Some(doc), cx);
+            s.canvas.update(cx, |c, cx| {
+                c.set_camera(Camera::new(Point::default(), 1.), cx)
+            });
+            s.focus_canvas(w, cx);
+        })?;
+        for _ in 0..10 {
+            b.cx.advance_clock(zephium_ui::motion::FADE);
+            draw(b)?;
+        }
+        b.update(|s, _, cx| {
+            assert!(s.answer_bounds(cx).is_some());
+            assert!(s.has_tools(cx));
+        })?;
+        let before_shell = bench::SHELL.get();
+        let before_counts = (bench::SIDE.get(), bench::FIELD.get());
+        let steps = 8u32;
+        for i in 1..=steps {
+            let zoom = 1. + 0.1 * (i as f32 * 0.4).sin();
+            b.update(|s, _, cx| {
+                s.canvas.update(cx, |c, cx| {
+                    c.set_camera(Camera::new(Point::default(), zoom), cx)
+                });
+            })?;
+            draw(b)?;
+        }
+        assert_eq!(bench::SHELL.get() - before_shell, steps);
+        assert_eq!((bench::SIDE.get(), bench::FIELD.get()), before_counts);
+        Ok(())
     })
 }
 

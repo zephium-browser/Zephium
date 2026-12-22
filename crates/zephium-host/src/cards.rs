@@ -370,6 +370,31 @@ impl Profile {
         .await
     }
 
+    fn settings_prefix(
+        store: &SqliteStore,
+        profile: ProfileId,
+        shared_store: bool,
+    ) -> crate::owner::Result<String> {
+        let key = "profile.original";
+        let id = profile.to_string();
+        match store.app_setting_readback(key) {
+            AppSettingReadback::Value(original) if original == id => Ok(String::new()),
+            AppSettingReadback::Value(_) => Ok(format!("{id}.")),
+            AppSettingReadback::Missing if !shared_store => {
+                if !store.set_app_setting(key.into(), id.clone())
+                    || !store.flush()
+                    || store.app_setting_readback(key) != AppSettingReadback::Value(id)
+                {
+                    return Err("Couldn’t save settings.");
+                }
+                Ok(String::new())
+            }
+            AppSettingReadback::Missing | AppSettingReadback::Unavailable => {
+                Err("Couldn’t read settings.")
+            }
+        }
+    }
+
     fn from_registry(store: &SqliteStore, id: ProfileId) -> Result<PersistedProfile> {
         let SessionLoad::Loaded { state, .. } = store.load_session() else {
             anyhow::bail!("missing registry")
@@ -501,18 +526,7 @@ impl Profile {
                         profiles,
                     ));
                 }
-                let key = "profile.original";
-                if store.app_setting(key).is_none()
-                    && (!store.set_app_setting(key.into(), partition.profile().to_string())
-                        || !store.flush())
-                {
-                    return Err("Couldn’t save settings.");
-                }
-                let prefix = if store.app_setting(key) == Some(partition.profile().to_string()) {
-                    String::new()
-                } else {
-                    format!("{}.", partition.profile())
-                };
+                let prefix = Self::settings_prefix(&store, partition.profile(), shared_store)?;
                 crate::settings::load_scoped(
                     store.clone(),
                     validator,
@@ -735,6 +749,11 @@ impl Profile {
         .unwrap_or(false);
         migration && drained && engine_stopped && product && stopped
     }
+    #[cfg(test)]
+    pub(crate) async fn fixture_with_layout(dir: ProfileDirectory) -> Result<Self> {
+        Self::prepare_inner(dir, None, None, Some(oneshot::channel().0)).await
+    }
+
     #[cfg(test)]
     pub(crate) fn fixture_store(&self) -> Arc<SqliteStore> {
         self.store.clone()
@@ -1341,6 +1360,70 @@ impl CardHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_root_can_claim_unscoped_settings() {
+        let store = SqliteStore::in_memory().unwrap();
+        let original = ProfileId::generate();
+        let sibling = ProfileId::generate();
+        assert_eq!(
+            Profile::settings_prefix(&store, sibling, true),
+            Err("Couldn’t read settings.")
+        );
+        assert!(matches!(
+            store.app_setting_readback("profile.original"),
+            AppSettingReadback::Missing
+        ));
+        assert_eq!(
+            Profile::settings_prefix(&store, original, false).unwrap(),
+            ""
+        );
+        assert_eq!(
+            Profile::settings_prefix(&store, sibling, true).unwrap(),
+            format!("{sibling}.")
+        );
+        assert_eq!(
+            store.app_setting("profile.original"),
+            Some(original.to_string())
+        );
+    }
+
+    #[test]
+    fn unconfirmed_original_profile_cannot_load_unscoped_settings() {
+        let (dir, _keep) = ProfileDirectory::throwaway().unwrap();
+        let store = SqliteStore::open(&dir.path).unwrap();
+        let other = ProfileId::generate();
+        let db = rusqlite::Connection::open(dir.path.join("meta.sqlite")).unwrap();
+        db.execute_batch(&format!(
+            "CREATE TRIGGER change_owner AFTER INSERT ON settings
+             WHEN NEW.key = 'profile.original' BEGIN
+             UPDATE settings SET value = '{other}' WHERE key = NEW.key;
+             END;"
+        ))
+        .unwrap();
+        drop(db);
+        assert_eq!(
+            Profile::settings_prefix(&store, ProfileId::generate(), false),
+            Err("Couldn’t save settings.")
+        );
+        assert_eq!(
+            store.app_setting("profile.original"),
+            Some(other.to_string())
+        );
+    }
+
+    #[test]
+    fn unavailable_settings_cannot_be_claimed_at_startup() {
+        let store = SqliteStore::in_memory().unwrap();
+        assert_eq!(
+            store.shutdown_until(Instant::now() + Duration::from_secs(30)),
+            StoreShutdownOutcome::Clean
+        );
+        assert_eq!(
+            Profile::settings_prefix(&store, ProfileId::generate(), false),
+            Err("Couldn’t read settings.")
+        );
+    }
 
     #[cfg(windows)]
     #[tokio::test]

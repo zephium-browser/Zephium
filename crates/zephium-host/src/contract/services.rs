@@ -59,12 +59,9 @@ impl Services {
     pub fn submit(&self, ask: &Ask) -> Option<Reply> {
         Some(match ask {
             Ask::Set(change) => (self.settings)(change.clone()),
-            Ask::ResetSiteZoom(site) => {
+            Ask::ResetSiteZoom(level) => {
                 self.zoom.upgrade().ok_or(owner::CLOSED).and_then(|levels| {
-                    if !levels.latest().value.iter().any(|v| v.site == *site) {
-                        return Err(owner::STALE);
-                    }
-                    levels.ask(crate::page_tools::ZoomChange::Save(site.clone(), None))
+                    levels.ask(crate::page_tools::ZoomChange::Reset(level.clone()))
                 })
             }
             Ask::Site(change) => (self.sites)(change.clone()),

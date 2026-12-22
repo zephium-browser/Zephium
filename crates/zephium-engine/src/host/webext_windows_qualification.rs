@@ -1,5 +1,6 @@
 //! Explicit native qualification using only disposable owned WebView2 profiles.
 //! Not compiled into the browser. Results and packages remain local.
+use super::super::dispatch::extension_options_runtime;
 use super::*;
 use base64::Engine as _;
 use raw_window_handle::{
@@ -263,6 +264,15 @@ fn native_windows_runtime_recovery() {
     } else {
         ProfileId::generate()
     };
+    struct Route(ProfileId, ProfileId);
+    impl Drop for Route {
+        fn drop(&mut self) {
+            crate::network::retire(self.0, self.1);
+        }
+    }
+    let public = ProfileId::generate();
+    assert!(crate::network::register(profile, public, None, None));
+    let _route = Route(profile, public);
     let load = if restart.is_some() {
         let dir = root.join("package-1");
         let manifest: Value =
@@ -286,19 +296,38 @@ fn native_windows_runtime_recovery() {
     let first = load.clone();
     host(move |h| h.load_windows_extension(profile, first)).unwrap();
     let key = (profile, load.install);
+    let partition = Partition::Persistent(profile);
+    let first_runtime =
+        extension_options_runtime(partition, load.install, &load.extension_id).unwrap();
+    assert_eq!(
+        first_runtime,
+        host(move |h| h.windows_extensions.installs[&key].runtime)
+    );
+    assert!(extension_options_runtime(
+        Partition::Persistent(ProfileId::generate()),
+        load.install,
+        &load.extension_id,
+    )
+    .is_none());
+    assert!(extension_options_runtime(
+        Partition::Ephemeral(profile),
+        load.install,
+        &load.extension_id
+    )
+    .is_none());
+    assert!(extension_options_runtime(partition, load.install, "wrong-id").is_none());
     if restart.is_some() {
         let tab = ItemId::from(200);
-        let target = format!("chrome-extension://{}/popup.html", load.extension_id);
         host(move |h| {
             h.install_content_rules(
                 profile,
                 ContentPolicyGeneration::new(1).unwrap(),
                 ContentRules::allow_all(ContentRuleDigest::from_bytes([0; 32])),
             );
-            h.create_view(
+            h.create_windows_options_view(
                 tab,
-                Partition::Persistent(profile),
-                &target,
+                partition,
+                first_runtime,
                 Rect::new(0.0, 0.0, 600.0, 400.0),
                 live_token(),
             );
@@ -550,27 +579,44 @@ fn native_windows_runtime_recovery() {
     println!("RUNTIME_PASS normal extension tab emitted an authorized native close");
     host(move |h| h.close(tab));
     // Replace the installed package, then construct a tab without any opener.
+    let mut invalid = load.clone();
+    invalid.extension_id.clear();
+    assert!(host(move |h| h.load_windows_extension(profile, invalid)).is_err());
+    assert!(extension_options_runtime(partition, load.install, &load.extension_id).is_none());
     let rebuilt_root = root.join("rebuilt-package");
     zephium_webext::archive::copy_dir(&load.root, &rebuilt_root, &Default::default()).unwrap();
     let mut rebuilt = load.clone();
     rebuilt.root = rebuilt_root;
     host(move |h| h.load_windows_extension(profile, rebuilt)).unwrap();
+    let fresh = extension_options_runtime(partition, load.install, &load.extension_id).unwrap();
+    assert_ne!(fresh, first_runtime);
+    let stale = ItemId::from(104);
     let restored = ItemId::from(103);
-    let target = format!("chrome-extension://{}/popup.html", load.extension_id);
     host(move |h| {
-        h.create_view(
-            restored,
-            Partition::Persistent(profile),
-            &target,
-            Rect::new(0.0, 0.0, 600.0, 400.0),
-            live_token(),
-        )
+        let bounds = Rect::new(0.0, 0.0, 600.0, 400.0);
+        h.create_windows_options_view(stale, partition, first_runtime, bounds, live_token());
+        assert!(!h.views.contains_key(&stale));
+        h.create_windows_options_view(restored, partition, fresh, bounds, live_token());
     });
+    assert!(events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| matches!(event, EngineEvent::ViewCreationFailed {id} if *id == stale)));
     until(
         || host(move |h| h.views[&restored].navigation.committed_snapshot().is_some()),
         15,
     );
+    let expected = format!("chrome-extension://{}/popup.html", load.extension_id);
     host(move |h| {
+        assert_eq!(
+            h.views[&restored]
+                .navigation
+                .committed_snapshot()
+                .unwrap()
+                .1,
+            expected
+        );
         evaluate(&h.views[&restored], "window.close();true");
     });
     until(
@@ -803,7 +849,11 @@ fn native_windows_runtime_recovery() {
         assert!(!h.windows_view_admission_blocked(profile));
         drop(reserved);
     });
-    host(move |h| h.unload_web_extension(profile, ExtensionInstallId::from(8)));
+    let eighth = ExtensionInstallId::from(8);
+    let id = host(move |h| h.windows_extensions.installs[&(profile, eighth)].id.clone());
+    assert!(extension_options_runtime(partition, eighth, &id).is_some());
+    host(move |h| h.unload_web_extension(profile, eighth));
+    assert!(extension_options_runtime(partition, eighth, &id).is_none());
     host(move |h| h.load_windows_extension(profile, ninth)).unwrap();
     println!("RUNTIME_PASS cap, disabled removal, pre-native error, and freed-slot admission");
     host(move |h| {

@@ -53,11 +53,12 @@ impl Shell {
                 cx,
             ),
         ));
+        let handle = window.window_handle();
         let input = self.typed(
             "startup-list",
             "Add an address",
             String::new(),
-            |this, words, cx| {
+            move |this, words, cx| {
                 if words.is_empty() {
                     return false;
                 }
@@ -75,12 +76,12 @@ impl Shell {
                     .chain([url.as_str()])
                     .collect::<Vec<_>>()
                     .join("\n");
-                let Some(v) = P::StartupPages.decode(&list) else {
+                if !P::StartupPages.spec().accepts(&list) {
                     this.notice("Choose up to ten different pages.", cx);
                     return false;
-                };
-                this.set(P::StartupPages, v, cx);
-                true
+                }
+                this.save_startup(now, list, Some((handle, words)), cx);
+                false
             },
             window,
             cx,
@@ -112,10 +113,7 @@ impl Shell {
                                     .filter(|s| *s != gone)
                                     .collect::<Vec<_>>()
                                     .join("\n");
-                                if left.is_empty() && this.word(P::Startup, "continue") == "pages" {
-                                    this.set(P::Startup, P::Startup.spec().default_value(), cx);
-                                }
-                                this.set(P::StartupPages, V::Text(left), cx);
+                                this.save_startup(now, left, None, cx);
                             })),
                     ),
             );
@@ -168,9 +166,62 @@ impl Shell {
         rows
     }
 
+    fn save_startup(
+        &mut self,
+        before: String,
+        after: String,
+        field: Option<(gpui::AnyWindowHandle, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        let place = &mut self.everyday.settings;
+        let draft = if let Some((handle, words)) = field {
+            let Some((input, _)) = place.typed.get("startup-list") else {
+                return;
+            };
+            let editor = input.entity_id();
+            if place.saving_startup == Some(editor) {
+                return;
+            }
+            place.saving_startup = Some(editor);
+            Some((editor, handle, words))
+        } else {
+            None
+        };
+        let profile = self.store.scope().0.profile;
+        self.browse_then(
+            Ask::Set(SettingChange::StartupPages { before, after }),
+            move |this, done, cx| {
+                if this.store.scope().0.profile != profile {
+                    return;
+                }
+                if let Some((editor, handle, words)) = draft {
+                    let place = &mut this.everyday.settings;
+                    if place.saving_startup != Some(editor) {
+                        return;
+                    }
+                    place.saving_startup = None;
+                    let Some((input, _)) = place.typed.get("startup-list") else {
+                        return;
+                    };
+                    if input.entity_id() != editor {
+                        return;
+                    }
+                    if done.is_ok() && input.read(cx).value().trim() == words {
+                        let _ = handle.update(cx, |_, w, cx| {
+                            input.update(cx, |input, cx| input.set_value("", w, cx))
+                        });
+                    }
+                }
+                this.startup_settled(done, cx);
+            },
+            cx,
+        );
+    }
+
     fn add_workspace_pages(&mut self, cx: &mut Context<Self>) {
         use zephium_core::preferences::{new_tab_page, startup_pages, MAX_STARTUP_PAGES};
-        let mut pages = startup_pages(&self.word(P::StartupPages, ""));
+        let now = self.word(P::StartupPages, "");
+        let mut pages = startup_pages(&now);
         let before = pages.len();
         let canvas = &self.store.state.canvas;
         for card in canvas.cards.iter() {
@@ -194,7 +245,7 @@ impl Shell {
                 cx,
             );
         } else {
-            self.set(P::StartupPages, V::Text(pages.join("\n")), cx);
+            self.save_startup(now, pages.join("\n"), None, cx);
         }
     }
 
@@ -243,16 +294,16 @@ impl Shell {
         ));
         if let Some(view) = &self.everyday.view {
             for (i, level) in view.levels.value.iter().enumerate() {
-                let site = level.site.clone();
+                let level = level.clone();
                 rows.push((
-                    format!("zoom site page size reset {site}"),
-                    SettingRow::new(("site-level", i), site.clone())
+                    format!("zoom site page size reset {}", level.site),
+                    SettingRow::new(("site-level", i), level.site.clone())
                         .about(format!("{}%", level.percent))
                         .control(
                             Button::new(("level-reset", i), "Reset")
                                 .kind(ButtonKind::Bare)
                                 .on_press(act(cx, move |this, _, cx| {
-                                    this.browse(Ask::ResetSiteZoom(site.clone()), cx)
+                                    this.browse(Ask::ResetSiteZoom(level.clone()), cx)
                                 })),
                         )
                         .into_any_element(),
