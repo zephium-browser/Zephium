@@ -1,59 +1,68 @@
 # Measuring page protection
 
 Run `cargo xtask blocker-lab` from the repository root on macOS or Windows.
-For a short run use `cargo xtask blocker-lab --only bbc,allrecipes,watch-long`.
-Use `--jobs 1` for sequential measurements on a quiet machine. The default
-runs three processes, each with a single page and its own temporary store.
-The Windows controller needs an unshown parent HWND. The Mac uses no window.
-The Mac launcher refuses to start without the extension lab's Keychain sandbox.
-The hosts deny new windows and camera and microphone requests. No sign-in.
-Only an exact rejection on a first-party consent form can be submitted.
+`--only bbc,youtube` picks sites, `--modes off,on` picks modes, `--jobs 1`
+runs the modes one after another and `--repeat 3` visits every case three
+times (`name`, `name.2`, `name.3`). The default runs the three modes at once,
+each a process with one page and its own temporary store. The Mac launcher
+refuses to start without the extension lab's Keychain sandbox and no window
+of it can be seen or take the keyboard. No sign-in, no new windows, no
+camera, microphone or location.
 
-The modes are off, the nine bundled lists plus the built-in rules, and the
-signed Lite extension with its requested grants. An initial loopback page
-requires a useful script to run in all modes and an ad script only when off.
-Compare the same engine, OS, region, machine and order across runs. Set
-`LAB_CRX` to the previous run's `lite.crx` to pin the reference. Only a
-package verified against the expected extension identity can be installed.
+The modes are off, on (the nine bundled lists plus the built-in rules) and
+lite (the signed Lite extension with its requested grants). Before any public
+page a mode must pass a local page: a useful script runs, the document is not
+hidden and animation frames arrive, the rejection button is pressed, and an
+ad script is blocked except when off. On must also hide a generic, a
+site-specific and a late element and run a scriptlet, and off must do none of
+that. Lite compiles its rules after loading, so its page is asked again.
+The lists are compiled by a separate `prepare` process. The measured process
+only reads that result back, as the app does from its second start.
+
+A public page may answer a consent notice only with a button whose whole label
+is a plain rejection, inside a notice (`reject.js`). Nothing is accepted and
+pay-or-accept walls stay. Choose another well known site where a wall hides
+the ads. Pages stay on the listed sites' own domains; their frames may also
+load large ad and consent vendors. Every other navigation is refused and
+named in `<mode>.stderr.log`.
+
+A visit waits for load and quiet, takes a picture, scrolls a viewport twice
+and pictures each, within about 15 seconds. The watch cases stay on the
+player for 40 seconds with pictures at 5, 15 and 36, and seek halfway through
+long videos after six seconds of content. An ad is one continuous player ad
+state with a presented frame. A seek samples possible mid-rolls and cannot
+rule out ads elsewhere.
 
 Each run creates a private directory in `target/blocker-lab`. Keep the
-screenshots local. Inspect both captures at full size and enter counts
-in `review.csv`. Leave obstructed, failed or unseen cases blank. Compare
-the same position across all modes before attributing a broken page.
-The first capture is at least 2.25 seconds into the visit, after load or at
-6 seconds. The second follows a scroll of 85% of the viewport. The watch
-tests instead stay on the player for 40 seconds and seek halfway through
-long videos after six seconds of content. An ad is one continuous player
-ad state with a presented frame. Motion and content use the first sampled
-video frame and the first outside an ad. A seek samples possible mid-rolls.
-It cannot rule out ads elsewhere.
+pictures local. Set `LAB_CRX` to a previous run's `lite.crx` to pin the
+reference. Only a package with the expected extension identity is installed.
+Look at all three pictures of each case at full size across the modes and
+count in `review.csv`; leave obstructed or unseen cases blank.
 
-Read the raw per-mode JSON lines alongside the table. Durations are ms.
+Read the per-mode JSON lines alongside the table. Durations are ms.
 - Paint comes from Paint Timing. Idle is the first observed 500 ms gap
   after load and the last finished resource. Outstanding requests can
   span a gap. Missing entries remain unknown.
 - Requests and bytes are main-document Resource Timing lower bounds.
   An ad response matches a fixed ad-host family and has timing evidence
   or a corresponding image/script load. Opaque entries stay separate.
-  Console counts cover explicit errors. Uncaught errors, rejected promises
-  and resource failures are counted separately. No message text is retained.
-- Boxes, empty boxes and dialogs are hints. A hidden document can suspend
-  generic hiding, video and paint. Check `hidden`, `batches`, `refused`
-  (navigation refusals), `status`, `overflow`, `consentHost`, `watch`,
-  `seek` and `resumed` before using a row.
+  Console counts cover explicit errors. No message text is retained.
+- Boxes, empty boxes and dialogs are hints. Check `batches`, `pressed`,
+  `refused`, `status`, `scrolled`, `consentHost`, `watch`, `seek` and
+  `resumed` before using a row.
 - CPU is the process-family delta during the visit including sampling and
   capture work. A process that exited can be missed. Memory is the ending
-  family footprint on macOS or private bytes on Windows. The debug host
-  includes compiler allocations, with one warm store per mode. It polls
-  for style batches. These measurements do not establish release startup,
-  idle cost or per-tab memory. Use repeated sequential runs for timing.
+  family footprint on macOS or private bytes on Windows. The host is a debug
+  build, polls for style batches and keeps one warm store per mode. These
+  numbers do not establish release startup, idle cost or per-tab memory.
+  Use repeated sequential runs for timing.
 
 ## Verifying the lab
 
 From the checkout on a Windows machine with WebView2, use the same signed
 package as on the Mac. Set `$env:LAB_CRX` in PowerShell to its absolute
 path. Run `cargo xtask blocker-lab --only bbc,watch-long` first. Check for
-six visits, two captures per visit, a successful content frame and a
+six visits, three pictures per visit, a successful content frame and a
 process count above one. Check that the Lite package hash and list
 revision in `run.json` match the Mac run. Then run `cargo xtask blocker-lab`.
 Compare all three modes within Windows before comparing platforms.
@@ -67,11 +76,12 @@ first on PATH on the development Mac, are:
 ```sh
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=3
 cargo build --locked -p zephium-engine -j 3 --example blocker_lab
-LAB_MODE=on LAB_COMPILE_ONLY=1 LAB_OUT=$(mktemp -d "$PWD/target/compile.XXXXXX") target/debug/examples/blocker_lab
+LAB_MODE=prepare LAB_OUT=$(mktemp -d "$PWD/target/compile.XXXXXX") target/debug/examples/blocker_lab
 cargo test --locked -p zephium-engine -j 3 --example blocker_lab
 cargo test --locked -j 3 -p xtask blocker_bench::lab
 node --check scripts/blocker-lab/observe.js
 node scripts/blocker-lab/observe.test.cjs
+node scripts/blocker-lab/reject.test.cjs
 cargo clippy --locked --no-deps -p zephium-engine -p xtask --all-targets -j 3 -- -D warnings
 cargo clippy --locked --no-deps --target x86_64-pc-windows-msvc -p zephium-engine --features agentic-browser --tests -j 3 -- -D warnings
 cargo fmt --all -- --check
@@ -81,5 +91,5 @@ target/debug/xtask sizes
 target/debug/xtask check-page-reader-boundary
 ```
 
-The example's compile-only path is macOS specific. The Windows target
+The example's prepare mode is macOS specific. The Windows target
 check requires the Windows cross-build environment on a Mac.

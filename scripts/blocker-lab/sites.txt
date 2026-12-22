@@ -38,5 +38,13 @@ netflix https://www.netflix.com/
 spotify https://www.spotify.com/
 google https://www.google.com/search?q=wireless+headphones
 bing https://www.bing.com/search?q=wireless+headphones
+apnews https://apnews.com/
+independent https://www.independent.co.uk/
+euronews https://www.euronews.com/
+skynews https://news.sky.com/
+cbsnews https://www.cbsnews.com/
+usatoday https://www.usatoday.com/
+aol https://www.aol.com/
+msn https://www.msn.com/
 watch-short https://www.youtube.com/watch?v=kJQP7kiw5Fk
 watch-long https://www.youtube.com/watch?v=rfscVS0vtbw
