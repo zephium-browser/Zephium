@@ -182,7 +182,7 @@ impl ShortcutRegistry {
         let mut missing = defaults.0.into_iter().filter(|e| !ids.contains(&e.id));
         if entries.len() < MAX_SHORTCUTS
             && let Some(mut videos) = missing.next()
-            && videos.id == "google-videos"
+            && videos.id == "videos"
             && missing.next().is_none()
         {
             videos.keywords.retain(|key| !keywords.contains(key));
@@ -450,7 +450,7 @@ mod tests {
     #[test]
     fn existing_shortcuts_keep_their_keys_when_video_search_arrives() {
         let mut entries = ShortcutRegistry::default().0;
-        entries.retain(|e| e.id != "google-videos");
+        entries.retain(|e| e.id != "videos");
         entries[0].enabled = false;
         let mut personal = custom();
         personal.keywords = vec!["GV".into()];
@@ -460,14 +460,14 @@ mod tests {
         assert_eq!(registry.parse("gv coast").shortcut, Some("custom:example"));
         assert_eq!(
             registry.parse("coast !videos").shortcut,
-            Some("google-videos")
+            Some("videos")
         );
         assert!(!registry.entries()[0].enabled);
 
         let mut updated = registry.0;
         updated
             .iter_mut()
-            .find(|e| e.id == "google-videos")
+            .find(|e| e.id == "videos")
             .unwrap()
             .enabled = false;
         let saved = serde_json::to_string(&updated).unwrap();
@@ -479,7 +479,7 @@ mod tests {
     #[test]
     fn video_search_never_takes_personal_keys_or_displaces_a_full_list() {
         let mut entries = ShortcutRegistry::default().0;
-        entries.retain(|entry| entry.id != "google-videos");
+        entries.retain(|entry| entry.id != "videos");
         let mut taken = entries.clone();
         taken.push(SearchShortcut {
             keywords: vec!["GV".into(), "videos".into()],
@@ -515,11 +515,11 @@ mod tests {
             padding -= bytes;
         }
 
-        entries.retain(|entry| entry.id != "google-videos");
+        entries.retain(|entry| entry.id != "videos");
         assert!(entries.len() < MAX_SHORTCUTS);
         let saved = serde_json::to_string(&entries).unwrap();
         let upgraded = ShortcutRegistry::from_setting(&saved).unwrap();
-        assert!(upgraded.get("google-videos").is_some());
+        assert!(upgraded.get("videos").is_some());
         assert_eq!(
             upgraded.to_setting().unwrap().len(),
             MAX_SHORTCUT_SETTINGS_BYTES

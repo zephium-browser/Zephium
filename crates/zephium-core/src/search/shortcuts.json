@@ -158,8 +158,8 @@
     "enabled": true
   },
   {
-    "id": "google-videos",
-    "name": "Google Videos",
+    "id": "videos",
+    "name": "Videos",
     "keywords": [
       "gv",
       "videos"
