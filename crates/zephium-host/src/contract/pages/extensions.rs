@@ -6,7 +6,10 @@
 //! agent reads without the person's session. Native code owns permission
 //! checks and the popup.
 use super::*;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
 use zephium_core::{
     extensions::*,
     ids::ProfileId,
@@ -26,6 +29,8 @@ struct Seen {
     /// The window last in front. A private window leaves none.
     front: Option<(ProfileId, WindowId)>,
     sent: HashMap<ProfileId, ExtensionBrowserSurfaceGeneration>,
+    /// Where the person last pressed a button of an extension.
+    pressed: Option<(WindowId, Instant)>,
 }
 
 struct Host {
@@ -34,6 +39,9 @@ struct Host {
     /// The workspace on screen comes first.
     windows: Vec<ExtensionBrowserWindow>,
 }
+
+/// How long after a press an extension may still open the page it is for.
+const PRESSED: Duration = Duration::from_secs(30);
 
 thread_local! {
     static SEEN: std::cell::RefCell<Seen> = std::cell::RefCell::default();
@@ -194,6 +202,18 @@ impl MainThread {
             MoveTabs { tabs, .. } => tabs
                 .first()
                 .is_some_and(|tab| self.extension_card(*tab).is_some()),
+            // A tab manager that puts a whole window away opens its page in
+            // another one. Here the window stays, so its page opens where the
+            // person pressed it.
+            CreateTab {
+                by: Some(by),
+                url: Some(url),
+                ..
+            } if own_page(by, url)
+                && let Some(at) = pressed() =>
+            {
+                at == self.extensions.host
+            }
             CreateTab {
                 window: Some(window),
                 ..
@@ -488,6 +508,9 @@ impl MainThread {
             anchor,
         );
         self.extensions.pending = Some(request);
+        SEEN.with_borrow_mut(|seen| {
+            seen.pressed = Some((self.extensions.host, Instant::now()));
+        });
         self.engine.invoke_extension_action(invocation) == NativeDispatch::Scheduled
     }
 
@@ -674,8 +697,9 @@ impl MainThread {
                 url: Some(address),
                 active,
             } => {
+                let own = by.as_ref().is_some_and(|by| own_page(by, address));
                 if !shows(address)
-                    || window.is_some_and(|w| {
+                    || window.filter(|_| !own).is_some_and(|w| {
                         !self
                             .extensions
                             .workspaces
@@ -818,6 +842,17 @@ impl MainThread {
         self.extensions.state = None;
         self.extensions.changed.set(true);
     }
+}
+
+fn own_page(by: &str, address: &str) -> bool {
+    zephium_core::navigation::extension_page(address).as_deref() == Some(by)
+}
+
+/// The window a button of an extension was pressed in a moment ago.
+fn pressed() -> Option<WindowId> {
+    SEEN.with_borrow(|seen| seen.pressed)
+        .filter(|(_, at)| at.elapsed() < PRESSED)
+        .map(|(host, _)| host)
 }
 
 /// What an extension may put in a page: a site, or a page of an extension.

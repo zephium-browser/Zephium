@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use zephium_core::ids::ItemId;
 use zephium_core::ports::engine::{
-    EngineEvent, Partition, StoreButton, StoreButtonState, MAX_STORE_BUTTON_LABEL_CHARS,
+    EngineEvent, StoreButton, StoreButtonState, MAX_STORE_BUTTON_LABEL_CHARS,
 };
 
 use super::EngineHost;
