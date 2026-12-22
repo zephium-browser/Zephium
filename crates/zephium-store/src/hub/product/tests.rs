@@ -2028,6 +2028,14 @@ fn planner_upgrades_65_and_rolls_back_whole_selections() {
     assert_eq!(list(&store, TaskList::Someday), vec![order[1], order[0]]);
     change(&mut store, PlannerEdit::Undo).unwrap();
     assert_eq!(list(&store, TaskList::Someday), order);
+    // It is the end of what has no day.
+    let free = personal(ResourceId::generate());
+    change(&mut store, PlannerEdit::Add(vec![free.clone()], None)).unwrap();
+    assert_eq!(
+        list(&store, TaskList::Anytime),
+        [&[free.id], &order[..]].concat()
+    );
+    change(&mut store, PlannerEdit::Undo).unwrap();
     change(&mut store, PlannerEdit::Change(ids, TaskChange::Remove)).unwrap();
     assert!(list(&store, TaskList::Someday).is_empty());
     drop(store);

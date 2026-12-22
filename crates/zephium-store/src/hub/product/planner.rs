@@ -95,6 +95,11 @@ fn shown(list: TaskList) -> (String, String) {
             format!("completed,ifnull(day_due,?2)>?2,CASE WHEN day_due>?2 THEN day_due END,{rank},{secondary}"),
         ),
         TaskList::Upcoming => (membership.into(), format!("day_due,{rank}")),
+        // What was put off stands after the rest, in an order of its own.
+        TaskList::Anytime => (
+            "(completed=0 AND (day_due IS NULL OR someday=1))".into(),
+            format!("someday,CASE WHEN someday THEN someday_order ELSE {rank} END,{secondary}"),
+        ),
         TaskList::Project(_) | TaskList::All => {
             (membership.into(), format!("completed,{rank},{secondary}"))
         }
@@ -123,7 +128,7 @@ pub(super) fn list(
     let live = if list == TaskList::Trash { GONE } else { LIVE };
     let mut query=db.prepare_cached(&format!("SELECT id,title,due_date,due_time,task_deadline,task_priority,task_duration,labels,heading,status,task_steps_done,task_steps,task_owner,task_run,
     (SELECT state FROM runs WHERE runs.id=user_resources.task_run),task_context->>'$.workspace',task_project,
-    task_context->>'$.cards[0]'
+    task_context->>'$.cards[0]',someday
     FROM user_resources WHERE {live} AND {AREA} AND {membership}
     AND NOT EXISTS (SELECT 1 FROM watches WHERE watches.id=user_resources.id
                     AND ordinal=0 AND json_type(body,'$.plan')='object')
@@ -161,6 +166,7 @@ pub(super) fn list(
                     workspace: r.get::<_, Option<String>>(15)?.map(parse).transpose()?,
                     project: r.get::<_, Option<String>>(16)?.map(parse).transpose()?,
                     page: r.get::<_, Option<String>>(17)?.map(parse).transpose()?,
+                    someday: r.get(18)?,
                 })
             },
         )?

@@ -59,6 +59,8 @@ pub struct TaskSummary {
     pub duration: Option<u32>,
     pub labels: Vec<String>,
     pub heading: Option<String>,
+    /// Put off, with no day in sight.
+    pub someday: bool,
     pub state: TaskState,
     pub steps: (usize, usize),
     pub agent: bool,
