@@ -98,8 +98,7 @@ impl Shell {
         let words = input.trim();
         let field = self.local_field();
         let local = field.suggest(profile, input, None);
-        let refused =
-            local.is_err() && super::sites::owns(input) && field.rejects_shortcut(input);
+        let refused = local.is_err() && super::sites::owns(input) && field.rejects_shortcut(input);
         // Words the catalog cannot read, such as a long question, still get
         // the window's own rows.
         let local = local.unwrap_or_default();

@@ -96,6 +96,7 @@ impl Shell {
     ) -> Drawn {
         #[cfg(any(test, feature = "measure"))]
         crate::shell::bench::FIELD.with(|n| n.set(n.get() + 1));
+        self.keep_keys(window, cx);
         self.sync_field(window, cx);
         let reduce = self.reduce();
         let over_page = self.place != Place::Canvas;

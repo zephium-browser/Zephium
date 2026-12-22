@@ -247,6 +247,20 @@ impl Shell {
         cx.notify();
     }
 
+    /// With no models there is nothing to find, so the keys go back to the
+    /// words.
+    pub(super) fn keep_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let choice = &self.field.models;
+        if choice.open
+            && choice.find.read(cx).focus_handle(cx).is_focused(window)
+            && self.without_models(cx).is_some()
+        {
+            self.field
+                .input
+                .update(cx, |input, cx| input.focus(window, cx));
+        }
+    }
+
     fn chosen_line(&self, cx: &gpui::App) -> usize {
         let lines = self.model_lines(cx);
         lines
