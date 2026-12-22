@@ -228,8 +228,17 @@ impl Edit<'_> {
             "INSERT INTO canvas_undo VALUES(?1,?2,?3)",
             params![w.to_string(), self.next, json(&step)?],
         )?;
-        self.db.execute("DELETE FROM canvas_undo WHERE workspace=?1 AND revision <=
-            (SELECT revision FROM canvas_undo WHERE workspace=?1 ORDER BY revision DESC LIMIT 1 OFFSET 64)",[w.to_string()])?;
+        // A kept card can open in another workspace. Its undo belongs to
+        // the source, so expire the supporting rows by revision alone.
+        let expired = self.db.prepare_cached(
+            "DELETE FROM canvas_undo WHERE workspace=?1 AND revision <=
+            (SELECT revision FROM canvas_undo WHERE workspace=?1 ORDER BY revision DESC LIMIT 1 OFFSET 64)
+            RETURNING revision",
+        )?.query_map([w.to_string()], |row| row.get::<_, Revision>(0))?.collect::<Result<Vec<_>>>()?;
+        for revision in expired {
+            self.db
+                .execute("DELETE FROM opened_cards WHERE revision=?1", [revision])?;
+        }
         Ok(())
     }
 
