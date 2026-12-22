@@ -39,6 +39,21 @@ pub fn fit_told(
     fitted(words, step, wide, most, true, cx)
 }
 
+/// What stands between two of the things told in one line.
+const APART: &str = "  ·  ";
+
+/// Several things told in one line, the first of them the most needed. One
+/// that finds no room is left out whole.
+pub fn fit_line(pieces: &[&str], step: Step, wide: f32, cx: &App) -> SharedString {
+    let told: Vec<&str> = pieces.iter().copied().filter(|p| !p.is_empty()).collect();
+    let line = |n: usize| told[..n].join(APART);
+    let mut n = told.len();
+    while n > 1 && !shaped(&line(n), step, wide * SPARE, cx).is_empty() {
+        n -= 1;
+    }
+    fit(&line(n).into(), step, wide, 1, cx)
+}
+
 fn fitted(
     words: &SharedString,
     step: Step,

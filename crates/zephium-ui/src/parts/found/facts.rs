@@ -8,7 +8,7 @@ use gpui::{
     Role, SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 
-use super::{lines, say, site_mark, Scale, Whose};
+use super::{fit, lines, say, site_mark, Scale, Whose};
 use crate::parts::{Tooltip, Typed as _};
 use crate::tokens::{line, radius, text, ActiveLook, Look};
 
@@ -50,6 +50,19 @@ impl Facts {
     const LINES: usize = 2;
     const SIGN: f32 = 14.;
     const NEAR: f32 = 6.;
+
+    /// A value that is too long for its lines ends at a whole word.
+    #[must_use]
+    pub fn fitted(mut self, wide: f32, cx: &App) -> Self {
+        if self.rows {
+            for fact in &mut self.facts {
+                let mark = fact.page.as_ref().map_or(0., |_| Self::SIGN + Self::NEAR);
+                let wide = wide - Self::LABEL - mark;
+                fact.value = fit(&fact.value, text::label(), wide, Self::LINES, cx);
+            }
+        }
+        self
+    }
 
     pub fn height(&self, wide: f32, cx: &App) -> f32 {
         if !self.rows {

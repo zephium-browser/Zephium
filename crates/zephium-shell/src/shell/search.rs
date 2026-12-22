@@ -118,7 +118,7 @@ pub struct Search {
 
 impl Search {
     /// What it goes by in a list: two searches for the same words are told
-    /// apart by what they looked for.
+    /// apart by what they looked for, where the words do not say so.
     pub fn name(&self) -> SharedString {
         self.label(zephium_search::search_name(&self.query, ""))
             .into()
@@ -127,6 +127,8 @@ impl Search {
     pub(super) fn label(&self, title: String) -> String {
         match self.mode {
             Mode::Everything => title,
+            // The words say it themselves.
+            mode if Mode::guess(&self.query) == Some(mode) => title,
             mode => format!("{title} · {}", mode.name().to_lowercase()),
         }
     }

@@ -203,12 +203,10 @@ impl SearchLayer {
             Some(by) if !by.is_empty() => format!("{}, {by}", voice.site),
             _ => voice.site.clone(),
         };
-        let when = voice.when.iter().map(String::as_str);
-        let by: Vec<&str> = std::iter::once(&*place).chain(when).collect();
+        let when = voice.when.iter().cloned();
         ClipRow {
             title: voice.title.clone().into(),
-            by: by.join("  ·  ").into(),
-            length: SharedString::default(),
+            by: std::iter::once(place).chain(when).map(Into::into).collect(),
             picture: Still::None,
             wide: 0.,
             shelf,
@@ -365,15 +363,11 @@ impl SearchLayer {
     pub(super) fn clip_row(clip: &Clip, picture: Still, shelf: Shelf, scale: Scale) -> ClipRow {
         ClipRow {
             title: clip.title.clone().into(),
-            by: [Some(&clip.by), clip.when.as_ref()]
+            by: [clip.length.as_ref(), Some(&clip.by), clip.when.as_ref()]
                 .into_iter()
                 .flatten()
-                .filter(|w| !w.is_empty())
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("  ·  ")
-                .into(),
-            length: clip.length.clone().unwrap_or_default().into(),
+                .map(|w| w.clone().into())
+                .collect(),
             picture,
             wide: 0.,
             shelf,

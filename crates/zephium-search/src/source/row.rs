@@ -46,7 +46,17 @@ fn when(piece: &str) -> Option<String> {
 pub(super) fn beside(row: Row, line: &str) -> Told {
     let mut told = Told::default();
     let mut names = Vec::new();
-    for piece in line.split(" · ").map(str::trim).filter(|p| !p.is_empty()) {
+    let said = |c: char| c.is_alphanumeric();
+    // A dot with nothing after it is left over from what was hidden there.
+    let whole = |piece: &'_ str| -> usize {
+        let at = piece.rfind('·').filter(|at| !piece[*at..].contains(said));
+        at.unwrap_or(piece.len())
+    };
+    for piece in line
+        .split(" · ")
+        .map(|p| p[..whole(p)].trim())
+        .filter(|p| p.contains(said))
+    {
         if let Some(date) = when(piece) {
             told.when.get_or_insert(date);
         } else if !count(piece) && !address(piece) {
@@ -188,6 +198,10 @@ fn a_line_says_where_who_and_when() {
     ] {
         assert_eq!(beside(row, line), want, "{line}");
     }
+    assert_eq!(
+        beside(Row::Post, "r/space ·. · 2 days ago").site.as_deref(),
+        Some("r/space")
+    );
     // A name can begin with a number.
     assert_eq!(
         beside(Row::Post, "2 days ago · 3 Quarters Today · YouTube").by,

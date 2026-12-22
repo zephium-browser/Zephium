@@ -213,6 +213,7 @@ impl SearchLayer {
         if let Some((corner, place)) = &self.laid.open {
             let facts = self
                 .facts(sight.scale)
+                .map(|facts| facts.fitted(place.facts.size.x, cx))
                 .map(|facts| (place.facts, facts.into_any_element()));
             let names = self.laid.sides.iter().zip(&place.side);
             let names = names.map(|((kind, _), (at, _))| {

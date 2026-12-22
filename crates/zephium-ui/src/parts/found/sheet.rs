@@ -9,7 +9,7 @@ use gpui::{
     SharedString, Styled, StyledText, TextRun, Window,
 };
 
-use super::{fit, fit_told, high, lines, say, site_mark, Pane, Scale, Still, Whose};
+use super::{fit, fit_line, fit_told, high, lines, say, site_mark, Pane, Scale, Still, Whose};
 use crate::material::focus_ring;
 use crate::parts::Typed as _;
 use crate::sign::{Glyph, Sign};
@@ -270,8 +270,8 @@ impl RenderOnce for PageRow {
 #[derive(Clone, IntoElement)]
 pub struct ClipRow {
     pub title: SharedString,
-    pub by: SharedString,
-    pub length: SharedString,
+    /// Whose it is, how long and since when, as far as there is room.
+    pub by: Vec<SharedString>,
     pub picture: Still,
     /// How wide it stands there.
     pub wide: f32,
@@ -305,7 +305,10 @@ impl RenderOnce for ClipRow {
         let look = cx.look();
         let s = self.scale;
         let (w, h) = Self::PICTURE;
-        let title = fit(&self.title, text::label(), self.wide - self.beside(), 2, cx);
+        let room = self.wide - self.beside();
+        let title = fit(&self.title, text::label(), room, 2, cx);
+        let by: Vec<&str> = self.by.iter().map(AsRef::as_ref).collect();
+        let by = fit_line(&by, text::small(), room, cx);
         ground(self.shelf, &look, s)
             .flex()
             .gap(s.at(12.))
@@ -326,17 +329,7 @@ impl RenderOnce for ClipRow {
                     .flex_col()
                     .gap(s.at(2.))
                     .child(say(title, text::label(), 2, look.ink.primary, s))
-                    .child(say(
-                        if self.length.is_empty() {
-                            self.by
-                        } else {
-                            format!("{}  ·  {}", self.length, self.by).into()
-                        },
-                        text::small(),
-                        1,
-                        look.ink.tertiary,
-                        s,
-                    )),
+                    .child(say(by, text::small(), 1, look.ink.tertiary, s)),
             )
     }
 }
