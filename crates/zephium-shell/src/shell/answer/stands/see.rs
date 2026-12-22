@@ -14,6 +14,8 @@ use super::*;
 const TALL: f32 = 420.;
 /// How much of the width a picture takes, and how narrow a tall one may be.
 const SHARE: f32 = 0.63;
+/// From here on what is known of it stands beside its picture, and not under.
+const ROOMY: f32 = 900.;
 const THIN: f32 = 290.;
 const BESIDE: f32 = 36.;
 /// More pictures of it stand in a row under the first.
@@ -134,6 +136,7 @@ impl AnswerLayer {
             _ => on.width,
         };
         let on_right = on.wide(right);
+        let under = both && plate.is_some() && on.width < ROOMY && left >= THIN * 1.3;
         let verdict = name
             .is_some()
             .then(|| self.said_beside(layout, on_right, cx));
@@ -147,7 +150,7 @@ impl AnswerLayer {
                         (label.clone().into(), runs)
                     })
                     .collect(),
-                width: right,
+                width: if under { left } else { right },
                 trace: on.trace.clone(),
                 open: self.follows(cx),
                 scale: s,
@@ -155,6 +158,7 @@ impl AnswerLayer {
             self.coming("facts", facts, on.sight)
         });
         let ways = (!further.is_empty()).then(|| self.ways(further, on_right, cx));
+        let (below, facts) = if under { (facts, None) } else { (None, facts) };
         let beside = div()
             .flex()
             .flex_col()
@@ -182,10 +186,18 @@ impl AnswerLayer {
                         div()
                             .flex_none()
                             .w(s.at(left))
-                            .min_h(s.at(tall))
-                            .max_h(s.at(tall * STRETCH))
-                            .relative()
-                            .child(plate.absolute().size_full())
+                            .flex()
+                            .flex_col()
+                            .gap(s.at(APART))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h(s.at(tall))
+                                    .max_h(s.at(tall * STRETCH))
+                                    .relative()
+                                    .child(plate.absolute().size_full()),
+                            )
+                            .children(below)
                     }))
                     .child(beside),
             )
@@ -240,8 +252,13 @@ impl AnswerLayer {
             .children(about);
         let head = div()
             .flex()
-            .when(!on.both(), |el| el.flex_col())
-            .items_end()
+            .map(|el| {
+                if on.both() {
+                    el.items_end()
+                } else {
+                    el.flex_col()
+                }
+            })
             .gap(s.of(space::s24()))
             .child(name)
             .when(!marks.is_empty(), |el| {

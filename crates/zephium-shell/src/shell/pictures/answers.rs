@@ -204,7 +204,8 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
 
 /// The same beside an open page, in the narrow panel.
 fn beside(shots: &mut Shots, mut view: AnswerView, name: &str) -> anyhow::Result<()> {
-    let url = view.sources[0].url.clone().unwrap_or_default().to_string();
+    let url = view.sources.iter().find_map(|s| s.url.clone());
+    let url = url.unwrap_or_default().to_string();
     shots
         .bench
         .update(|s, _, _| s.open_page(url, crate::model::Origin::Field))?;

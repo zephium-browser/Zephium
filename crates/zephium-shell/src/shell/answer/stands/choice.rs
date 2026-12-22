@@ -58,7 +58,11 @@ impl AnswerLayer {
         let (value, mut note) = price.map_or_else(Default::default, |k| parted(&spoken(k.words())));
         let page = thing.page;
         let from = price.and_then(Known::page).or(page);
-        let source = from.and_then(|n| on.doc.source(n)).cloned();
+        let source = from.and_then(|n| on.doc.source(n));
+        // Beside the page it is from, a place on it has a number for a name,
+        // and that stands with the words already.
+        let source = source.filter(|s| on.free || s.site.parse::<Cite>().is_err());
+        let source = source.cloned();
         let site = source.as_ref().map(|s| s.site.clone()).unwrap_or_default();
         if !site.is_empty() && note.to_lowercase().contains(&site.to_lowercase()) {
             note = String::new();

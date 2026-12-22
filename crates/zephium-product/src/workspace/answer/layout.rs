@@ -16,6 +16,9 @@ pub struct Layout {
     pub next: Vec<String>,
     /// Blocks that no thing shows, in their order. They stand below it.
     pub rest: Vec<u16>,
+    /// Every thing in it as it was written, for where they stand plainly one
+    /// below the other.
+    pub plain: Vec<u16>,
 }
 
 pub enum Stands {
@@ -118,6 +121,7 @@ impl Layout {
             asks: None,
             next: vec![],
             rest: vec![],
+            plain: vec![],
         };
         let mut found = Found::default();
         for block in blocks {
@@ -131,17 +135,27 @@ impl Layout {
                     }
                     Section::Next { items } => out.next.clone_from(items),
                     section => {
+                        out.plain.push(block.id);
                         if !found.takes(section, block.id, &pages) {
                             out.rest.push(block.id);
                         }
                     }
                 },
-                Part::DayPlan { date, events } => found.days.push((date.clone(), events.clone())),
-                Part::Diagram { .. } if found.drawn.is_none() => found.drawn = Some(block.id),
-                Part::Time { .. } | Part::Conversion { .. } if found.fact.is_none() => {
-                    found.fact = Some(block.id);
+                part => {
+                    out.plain.push(block.id);
+                    match part {
+                        Part::DayPlan { date, events } => {
+                            found.days.push((date.clone(), events.clone()));
+                        }
+                        Part::Diagram { .. } if found.drawn.is_none() => {
+                            found.drawn = Some(block.id);
+                        }
+                        Part::Time { .. } | Part::Conversion { .. } if found.fact.is_none() => {
+                            found.fact = Some(block.id);
+                        }
+                        _ => out.rest.push(block.id),
+                    }
                 }
-                _ => out.rest.push(block.id),
             }
         }
         let head = out.head.as_deref().unwrap_or_default();

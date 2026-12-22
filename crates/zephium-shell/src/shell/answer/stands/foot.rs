@@ -35,6 +35,20 @@ pub(super) enum Go {
     Nowhere,
 }
 
+/// Its title, or where it is when that only repeats whose it is.
+fn titled(source: &Source) -> SharedString {
+    if !source.title.eq_ignore_ascii_case(&source.site) {
+        return source.title.clone();
+    }
+    let place = source.url.as_ref().and_then(|url| {
+        let (_, rest) = url.split_once("://")?;
+        let (_, path) = rest.split_once('/')?;
+        let path = path.split(['?', '#']).next()?.trim_matches('/');
+        (!path.is_empty()).then(|| path.to_owned().into())
+    });
+    place.unwrap_or_else(|| source.title.clone())
+}
+
 /// What stands for the one who answered.
 pub(super) fn own_key() -> u64 {
     key("own")
@@ -169,7 +183,7 @@ impl AnswerLayer {
         // Without a picture it shows what was found there.
         let words = self.plan_of(on.doc).found.get(&n).cloned();
         let card = PageCard {
-            title: source.title.clone(),
+            title: titled(&source),
             picture: self.page_look(Some(&source), cx),
             whose: Whose {
                 icon: self.tuned(&source.icon, &on.sight.look),

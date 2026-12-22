@@ -274,6 +274,25 @@ struct Line {
     link: Option<(String, usize)>,
 }
 
+/// The pages named in "2, 4" or "2–5".
+fn numbers(inside: &str) -> Option<Vec<Citation>> {
+    let one = |n: &str| n.trim().trim_start_matches('#').parse::<Citation>().ok();
+    let mut out = Vec::new();
+    for part in inside.split([',', ';']) {
+        match part.split_once(['-', '–']) {
+            Some((from, to)) => {
+                let (from, to) = (one(from)?, one(to)?);
+                if from == 0 || to < from || to - from > 8 {
+                    return None;
+                }
+                out.extend(from..=to);
+            }
+            None => out.push(one(part)?),
+        }
+    }
+    Some(out)
+}
+
 impl Line {
     fn flush(&mut self, pages: &Pages) {
         let text = std::mem::take(&mut self.text);
@@ -282,10 +301,7 @@ impl Line {
             let Some((inside, rest)) = tail[at + 1..].split_once(']') else {
                 break;
             };
-            let numbers: Option<Vec<Citation>> = inside
-                .split([',', ';'])
-                .map(|n| n.trim().trim_start_matches('#').parse().ok())
-                .collect();
+            let numbers = numbers(inside);
             match numbers {
                 Some(numbers) if !inside.trim().is_empty() => {
                     self.push(&tail[..at]);
@@ -480,6 +496,9 @@ fn number(text: &str) -> Option<i64> {
 }
 
 fn fenced(info: &str, body: &str, pages: &Pages) -> Vec<Part> {
+    // The end of it is sometimes written on its last line.
+    let body = body.trim_end();
+    let body = body.strip_suffix("```").unwrap_or(body);
     let (kind, rest) = info
         .trim()
         .split_once(char::is_whitespace)
@@ -1442,6 +1461,19 @@ pub(super) mod tests {
             panic!()
         };
         assert_eq!(cited(words).collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[test]
+    fn what_was_written_a_little_off_is_read_as_meant() {
+        assert_eq!(numbers("2–5, #7"), Some(vec![2, 3, 4, 5, 7]));
+        assert_eq!(numbers("2026-12"), None);
+        assert_eq!(numbers("5-2"), None);
+        let day = "```day 2026-12-22\n09:00-10:00 Write```";
+        let parts = read(day, &Pages::new(&[], "a day"));
+        let Some(Part::DayPlan { events, .. }) = parts.first() else {
+            panic!("no day");
+        };
+        assert_eq!(events[0].title, "Write");
     }
 
     #[test]

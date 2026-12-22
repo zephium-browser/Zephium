@@ -6,7 +6,8 @@ use std::hash::{Hash, Hasher};
 
 use zephium_host::cards::runs::{Layout, Stands, Words};
 use zephium_ui::parts::answer::{self as look, Hears, Prose, Trace};
-use zephium_ui::tokens::{motion, space, text};
+use zephium_ui::parts::found::lines;
+use zephium_ui::tokens::{motion, space, text, Step};
 
 use super::layer::{eased, AnswerLayer, Sight};
 use super::*;
@@ -55,14 +56,14 @@ impl On<'_> {
     }
 }
 
-/// The way it stands, where that is more than a page.
+/// The way it stands. What comes to nothing that could be said above it is a
+/// small sheet.
 pub(in crate::shell) fn stands_as(layout: Layout) -> Option<Arc<Layout>> {
-    let own = match layout.stands {
-        Stands::Choice { .. } | Stands::Work { .. } | Stands::Coming => true,
-        Stands::Page => layout.head.is_some() && layout.rest.is_empty(),
-        _ => false,
-    };
-    own.then(|| Arc::new(layout))
+    let own = matches!(
+        layout.stands,
+        Stands::Choice { .. } | Stands::Work { .. } | Stands::Coming
+    );
+    (own || layout.head.is_some()).then(|| Arc::new(layout))
 }
 
 /// What a thing is known by from one frame to the next.
@@ -208,7 +209,11 @@ impl AnswerLayer {
             }
             _ => (self.verdict(layout, on, cx), coming),
         };
-        let rest = self.others(layout, on, cx);
+        let below = match layout.stands {
+            Stands::Choice { .. } | Stands::Work { .. } => &layout.rest,
+            _ => &layout.plain,
+        };
+        let rest = self.others(below, on, cx);
         let below = |el: AnyElement| div().pt(s.at(APART)).child(el);
         div()
             .w(s.at(on.width))
@@ -231,7 +236,8 @@ impl AnswerLayer {
             .head
             .clone()
             .unwrap_or_else(|| on.doc.asked.to_string());
-        let head = look::words(head, step, 4, ink.primary, s).max_w(s.at(BROAD));
+        let wide = self.even(&head, step, on.width.min(BROAD), cx);
+        let head = look::words(head, step, 4, ink.primary, s).max_w(s.at(wide));
         let head = self.coming("head", head, on.sight);
         let words = self.told(&layout.words, on, cx);
         div()
@@ -241,6 +247,35 @@ impl AnswerLayer {
             .child(head)
             .children(words)
             .into_any_element()
+    }
+
+    /// How wide a head may run for its lines to be of about one length, so
+    /// that no single word is left on the last.
+    fn even(&mut self, words: &str, step: Step, most: f32, cx: &gpui::App) -> f32 {
+        // While it is written, every word more is another head.
+        if self.evened.len() > 32 {
+            self.evened.clear();
+        }
+        *self
+            .evened
+            .entry(key((words, most.to_bits())))
+            .or_insert_with(|| {
+                let lines = |wide: f32| lines(words, step, wide, 4, cx);
+                let full = lines(most);
+                if full == 1 {
+                    return most;
+                }
+                let (mut low, mut high) = (most * 0.5, most);
+                while high - low > 12. {
+                    let half = (low + high) / 2.;
+                    if lines(half) > full {
+                        low = half;
+                    } else {
+                        high = half;
+                    }
+                }
+                high.ceil() + 1.
+            })
     }
 
     /// The words that carry it.
@@ -277,9 +312,8 @@ impl AnswerLayer {
         Some(self.coming("told", told, on.sight))
     }
 
-    /// What the way it stands has no place for, below it, as it was written.
-    fn others(&mut self, layout: &Layout, on: On, cx: &mut Context<Self>) -> Option<Div> {
-        let ids = &layout.rest;
+    /// What has no place of its own, one below the other as it was written.
+    fn others(&mut self, ids: &[u16], on: On, cx: &mut Context<Self>) -> Option<Div> {
         let blocks: Vec<&Block> = on
             .doc
             .blocks

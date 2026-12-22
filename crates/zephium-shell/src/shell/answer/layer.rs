@@ -27,6 +27,8 @@ pub struct AnswerLayer {
     pub(super) arrived: HashMap<u16, Instant>,
     /// When each thing of it was first there, by what it is.
     pub(super) came: HashMap<u64, Instant>,
+    /// How wide its head runs, by the words and the room there is.
+    pub(super) evened: HashMap<u64, f32>,
     /// All of it was there before it was first drawn, so nothing comes in.
     pub(super) settled: bool,
     /// The thing the pointer is on, and the one that is asked about.
@@ -246,6 +248,7 @@ impl AnswerLayer {
             cards: HashMap::new(),
             arrived: HashMap::new(),
             came: HashMap::new(),
+            evened: HashMap::new(),
             settled: false,
             at: None,
             about: None,
@@ -476,6 +479,7 @@ impl AnswerLayer {
             self.over = None;
             self.arrived.clear();
             self.came.clear();
+            self.evened.clear();
             self.at = None;
             self.about = None;
             self.spots.borrow_mut().clear();
