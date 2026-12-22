@@ -676,7 +676,7 @@ pub fn measure(run: &Run, page: &impl Page, id: &str) {
     let mut row = json!({"pictures":pictures,"styled":visit.delivery.current.is_some(),
         "batches":visit.delivery.batches,"pressed":u8::from(visit.rejected.is_some())});
     let fields = "errors rejected consoleErrors resourceErrors overflow pre mid motion content seek
-        resumed seconds idle fcp load bytes ads unknownAds opaque resources boxes
+        resumed seconds idle paint fcp load bytes ads unknownAds opaque resources boxes
         empty hidden scrollWidth height frames images dialogs wall watch consentHost scrolled";
     for field in fields.split_whitespace() {
         row[field] = json!(result[field].as_u64().filter(|n| *n <= 1 << 42));

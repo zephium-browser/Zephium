@@ -52,10 +52,14 @@ Read the per-mode JSON lines alongside the table. Durations are ms.
   `resumed` before using a row.
 - CPU is the process-family delta during the visit including sampling and
   capture work. A process that exited can be missed. Memory is the ending
-  family footprint on macOS or private bytes on Windows. The host is a debug
-  build, polls for style batches and keeps one warm store per mode. These
-  numbers do not establish release startup, idle cost or per-tab memory.
-  Use repeated sequential runs for timing.
+  family footprint on macOS or private bytes on Windows. The host polls for
+  style batches and keeps one warm store per mode.
+  Use `--release --jobs 1 --repeat 3` for timing. The default is a debug
+  host. Release runs require an optimised native host on both platforms.
+  The summary gives per-page medians and signed differences from off.
+  First paint and first contentful paint are separate and may be absent.
+  These numbers do not establish app startup, idle cost or per-tab memory.
+  Keep tracing and the Fox control off for performance comparisons.
 
 ## Verifying the lab
 

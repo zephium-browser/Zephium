@@ -16,13 +16,16 @@ const MODES: [&str; 3] = ["off", "on", "lite"];
 const ID: &str = "ddkjiahejlhfcafbddmgiahcphecmpfh";
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-fn build() -> Result<PathBuf> {
+fn build(release: bool) -> Result<PathBuf> {
     let windows = cfg!(windows);
     let mut cargo = Command::new("cargo");
     if windows {
         cargo.args(["test", "--lib", "--features", "agentic-browser", "--no-run"]);
     } else {
         cargo.args(["build", "--example", "blocker_lab"]);
+    }
+    if release {
+        cargo.arg("--release");
     }
     let built = cargo
         .args([
@@ -48,6 +51,13 @@ fn build() -> Result<PathBuf> {
                 }
                 && let Some(path) = row["executable"].as_str()
             {
+                if release
+                    && row["profile"]["opt_level"]
+                        .as_str()
+                        .is_none_or(|opt| opt == "0")
+                {
+                    return Err("unoptimised comparison host".into());
+                }
                 return Ok(path.into());
             }
         }
@@ -331,6 +341,7 @@ fn visit_all(bin: &Path, mode: &str, ids: &[String], out: &Path, port: u16) -> b
 pub(crate) fn run(args: &[String]) -> Result<()> {
     let mut jobs = 3;
     let mut repeat = 1;
+    let mut release = false;
     let mut modes = MODES.to_vec();
     let mut ids: Vec<_> = SITES
         .lines()
@@ -339,6 +350,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     let mut args = args.iter();
     while let Some(flag) = args.next() {
         match flag.as_str() {
+            "--release" => release = true,
             "--only" => {
                 let names: Vec<_> = args.next().ok_or("missing sites")?.split(',').collect();
                 ids.retain(|name| names.contains(name));
@@ -356,9 +368,11 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             "--jobs" => jobs = args.next().ok_or("missing jobs")?.parse::<usize>()?,
             "--repeat" => repeat = args.next().ok_or("missing count")?.parse::<usize>()?,
             _ => {
-                return Err("usage: cargo xtask blocker-lab [--only cnn,bbc] \
+                return Err(
+                    "usage: cargo xtask blocker-lab [--release] [--only cnn,bbc] \
                     [--modes off,on,lite] [--jobs 1..3] [--repeat 1..3]"
-                    .into())
+                        .into(),
+                )
             }
         }
     }
@@ -390,7 +404,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     } else if !cfg!(windows) {
         return Err("requires macOS or Windows".into());
     }
-    let bin = build()?;
+    let bin = build(release)?;
     let target = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
@@ -411,7 +425,9 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     let metadata = json!({
         "revision":String::from_utf8_lossy(&revision.stdout).trim(),
         "seed":catalog["revision"], "liteSha256":hash, "os":std::env::consts::OS,
-        "sites":ids, "modes":modes, "jobs":jobs
+        "sites":ids, "modes":modes, "jobs":jobs, "release":release,
+        "traced":std::env::var("LAB_TRACE").as_deref() == Ok("1"),
+        "foxControl":std::env::var("LAB_FOX_CONTROL").as_deref() == Ok("1")
     });
     fs::write(out.join("run.json"), serde_json::to_vec_pretty(&metadata)?)?;
     let port = control()?;
@@ -484,11 +500,57 @@ fn issue(row: &Value) -> Option<&'static str> {
     None
 }
 
+// Only compare complete triples. Dropping a failed or slow visit silently
+// changes a median into a different statistic.
+fn median(rows: &[Value], site: &str, mode: &str, field: &str) -> Option<i64> {
+    let mut samples = [0; 3];
+    for (sample, suffix) in samples.iter_mut().zip(["", ".2", ".3"]) {
+        let id = format!("{site}{suffix}");
+        let row = rows.iter().find(|r| r["site"] == id && r["mode"] == mode)?;
+        if issue(row).is_some() {
+            return None;
+        }
+        *sample = row[field].as_i64()?;
+    }
+    samples.sort_unstable();
+    Some(samples[1])
+}
+
+fn costs(table: &mut impl Write, ids: &[String], rows: &[Value]) -> Result<()> {
+    writeln!(table, "\n## Median of three visits\n")?;
+    writeln!(table, "Changes are relative to off. CPU and ending footprint cover the process family. A missing measurement or incomplete visit leaves a dash.\n")?;
+    writeln!(
+        table,
+        "|Site|Mode|Paint ms|FCP ms|Load ms|CPU ms|MiB|Content ms|"
+    )?;
+    writeln!(table, "|{}", "---|".repeat(8))?;
+    for site in ids.iter().filter(|id| !id.contains('.')) {
+        for mode in MODES {
+            write!(table, "|{site}|{mode}|")?;
+            for field in ["paint", "fcp", "load", "cpuMs", "memoryMiB", "content"] {
+                let Some(value) = median(rows, site, mode, field) else {
+                    write!(table, "–|")?;
+                    continue;
+                };
+                write!(table, "{value}")?;
+                if mode != "off"
+                    && let Some(base) = median(rows, site, "off", field)
+                {
+                    write!(table, " ({:+})", value - base)?;
+                }
+                write!(table, "|")?;
+            }
+            writeln!(table)?;
+        }
+    }
+    Ok(())
+}
+
 fn report(dir: &Path, ids: &[String], rows: &[Value]) -> Result<()> {
     let mut table = fs::File::create(dir.join("summary.md"))?;
     writeln!(table,"# Protection comparison\n\nAd responses and transfer bytes are lower bounds. A dash means unavailable. Count ads, empty frames, walls and breakage from the three pictures of each visit.\n")?;
-    writeln!(table,"|Site|Mode|Visit|Ad responses|Opaque ad entries|Slot candidates|Empty candidates|Console errors|JS errors|FCP ms|Load ms|Idle ms|Requests|Bytes|CPU ms|MiB|First frame ms|Content ms|Pre|Mid|")?;
-    writeln!(table, "|{}", "---|".repeat(20))?;
+    writeln!(table,"|Site|Mode|Visit|Ad responses|Opaque ad entries|Slot candidates|Empty candidates|Console errors|JS errors|Paint ms|FCP ms|Load ms|Idle ms|Requests|Bytes|CPU ms|MiB|First frame ms|Content ms|Pre|Mid|")?;
+    writeln!(table, "|{}", "---|".repeat(21))?;
     let mut review = fs::File::create(dir.join("review.csv"))?;
     writeln!(
         review,
@@ -507,6 +569,7 @@ fn report(dir: &Path, ids: &[String], rows: &[Value]) -> Result<()> {
                 "empty",
                 "consoleErrors",
                 "errors",
+                "paint",
                 "fcp",
                 "load",
                 "idle",
@@ -543,12 +606,37 @@ fn report(dir: &Path, ids: &[String], rows: &[Value]) -> Result<()> {
             writeln!(review, "{id},{mode},,,,,,")?;
         }
     }
+    if ids.iter().any(|id| id.ends_with(".3")) {
+        costs(&mut table, ids, rows)?;
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn costs_require_three_valid_visits_and_keep_signed_differences() {
+        let mut rows = Vec::new();
+        for (site, ms) in [("cnn", 120), ("cnn.2", 900), ("cnn.3", 110)] {
+            for mode in ["off", "on"] {
+                rows.push(
+                    json!({"site":site, "mode":mode, "pictures":3, "load":500, "overflow":0,
+                    "memoryMiB":400, "styled":true, "fcp":ms - if mode == "on" { 20 } else { 0 }}),
+                );
+            }
+        }
+        let mut output = Vec::new();
+        costs(&mut output, &["cnn".into()], &rows).unwrap();
+        assert!(String::from_utf8(output)
+            .unwrap()
+            .contains("|cnn|on|–|100 (-20)|"));
+        rows[1]["hidden"] = json!(1);
+        assert_eq!(median(&rows, "cnn", "on", "fcp"), None);
+        rows.pop();
+        assert_eq!(median(&rows, "cnn", "on", "memoryMiB"), None);
+    }
+
     #[test]
     fn missing_video_and_missing_mode_are_never_reported_as_clean() {
         let dir = tempfile::tempdir().unwrap();
