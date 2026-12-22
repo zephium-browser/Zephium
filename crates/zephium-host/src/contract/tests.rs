@@ -749,6 +749,48 @@ async fn kept_results_survive_navigation_and_identical_addresses() {
 }
 
 #[tokio::test]
+async fn resetting_a_site_keeps_a_newer_zoom_already_in_the_queue() {
+    use crate::page_tools::ZoomChange;
+    let (temp, profile, mut link, writer) = open().await;
+    let save = |site: &str, percent| {
+        profile
+            .zoom
+            .ask(ZoomChange::Save(site.into(), Some(percent)))
+            .unwrap()
+    };
+    save("example.test", 125).await.unwrap().unwrap();
+    let shown = link.advance().levels.value[0].clone();
+    assert_eq!(shown.percent, 125);
+
+    let newer = save("example.test", 150);
+    let queued = profile.zoom.ask(ZoomChange::Reset(shown.clone())).unwrap();
+    newer.await.unwrap().unwrap();
+    assert_eq!(queued.await.unwrap(), Err(owner::STALE));
+    assert!(matches!(
+        link.ask(Ask::ResetSiteZoom(shown)).settled.await.unwrap(),
+        Outcome::Refused(Refusal::Stale)
+    ));
+    let current = link.advance().levels.value[0].clone();
+    assert_eq!(current.percent, 150);
+    save("other.test", 175).await.unwrap().unwrap();
+    done(&mut link, Ask::ResetSiteZoom(current.clone())).await;
+    let kept = link.current().levels.value.clone();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].site, "other.test");
+    assert_eq!(kept[0].percent, 175);
+    assert!(matches!(
+        link.ask(Ask::ResetSiteZoom(current)).settled.await.unwrap(),
+        Outcome::Refused(Refusal::Stale)
+    ));
+    assert!(writer.finish().await);
+    drop(link);
+    assert!(profile.close().await);
+    let (profile, link, writer) = reopen(&temp).await;
+    assert_eq!(link.current().levels.value, kept);
+    assert!(writer.finish().await && profile.close().await);
+}
+
+#[tokio::test]
 async fn settings_are_shared_between_windows_and_only_confirmed_changes_survive() {
     use zephium_core::preferences::{Preference, PreferenceValue};
     let (temp, profile, mut a, writer) = open().await;
