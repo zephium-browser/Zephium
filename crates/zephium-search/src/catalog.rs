@@ -146,6 +146,29 @@ pub(crate) fn home(name: &str) -> Option<Url> {
     }
 }
 
+/// What kind of site this is, where that says anything.
+pub(crate) fn kind(name: &str, at: &Url) -> Option<&'static str> {
+    const NOTHING: [&str; 12] = [
+        "Brand",
+        "Business",
+        "Company",
+        "Enterprise",
+        "Holding company",
+        "Nonprofit organisation",
+        "Organisation",
+        "Project",
+        "Public company",
+        "Service",
+        "Software",
+        "Website",
+    ];
+    let site = exact(name).into_iter().find(|site| {
+        let home = site.url();
+        home.is_some_and(|home| home.path() == "/" && crate::matches_site(at, &home))
+    })?;
+    Some(site.kind).filter(|kind| !kind.is_empty() && !NOTHING.contains(kind))
+}
+
 // Scores do not depend on the length of the prefix. Typing another letter
 // narrows the same order. Only an exact name can promote a new destination.
 fn lookup(key: &str, locale: Option<Locale>) -> Vec<SiteMatch> {

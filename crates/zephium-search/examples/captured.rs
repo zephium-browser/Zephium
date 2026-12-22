@@ -18,7 +18,15 @@ impl ResultsSource for Page {
 }
 
 fn short(words: &str) -> String {
-    words.chars().take(150).collect()
+    words
+        .chars()
+        .take(
+            std::env::var("LONG")
+                .ok()
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(150),
+        )
+        .collect()
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -80,6 +88,9 @@ async fn main() {
                 p.picture.is_some(),
                 p.text.as_deref().map(short)
             );
+        }
+        for p in sheet.pages.iter().filter(|p| !p.good.title.is_empty()) {
+            println!("  good {} | {:?}", p.site, p.good);
         }
         for hit in subject.hits() {
             let facts = hit.first.item.facts.iter();

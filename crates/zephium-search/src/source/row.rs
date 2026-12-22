@@ -74,6 +74,16 @@ pub(super) struct Noted {
     pub rest: Option<String>,
 }
 
+/// A price without its empty cents, and with its thousands held together.
+fn whole(price: &str) -> String {
+    static CENTS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[.,]00(\D|$)").expect("a pattern"));
+    static GROUP: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(\d) (\d{3})\b").expect("a pattern"));
+    let price = CENTS.replace_all(price, "$1");
+    GROUP.replace_all(&price, "$1\u{a0}$2").into_owned()
+}
+
 /// Reads "$829.00 · In stock · 4.7 (36,565) · Free delivery". How a shop is
 /// rated says nothing of the thing, and it has words between the two.
 pub(super) fn under(note: &str) -> Noted {
@@ -108,8 +118,7 @@ pub(super) fn under(note: &str) -> Noted {
             let part = |i: usize| found[i].trim().to_owned();
             noted.rating.get_or_insert((part(1), part(2)));
         } else if PRICE.is_match(piece) {
-            let price = piece.replace(".00", "");
-            noted.price.get_or_insert(price);
+            noted.price.get_or_insert(whole(piece));
         } else {
             rest.push(piece.replace("(s)", "s"));
         }
@@ -204,6 +213,9 @@ fn a_note_is_only_believed_where_its_form_is_known() {
         price("3,99 € à 40,78 €").as_deref(),
         Some("3,99 € à 40,78 €")
     );
+    assert_eq!(price("1 019,00 €").as_deref(), Some("1\u{a0}019 €"));
+    assert_eq!(price("1.000,00 €").as_deref(), Some("1.000 €"));
+    assert_eq!(price("1.000 €").as_deref(), Some("1.000 €"));
     assert_eq!(price("Save up to $480 with new line"), None);
     assert_eq!(price("10 € de livraison"), None);
     let rest = |note| under(note).rest;

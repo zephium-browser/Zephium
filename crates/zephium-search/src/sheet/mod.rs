@@ -3,10 +3,12 @@
 //! Pure: the same results always make the same sheet.
 
 mod alike;
+mod good;
 mod known;
 mod names;
 
 pub use alike::{alike, beyond};
+pub use good::Good;
 pub use known::{Figure, Known};
 
 /// Whether two names say the same.
@@ -128,7 +130,11 @@ pub struct Page {
     pub price: Option<String>,
     /// How people rate the thing there, and how many of them.
     pub rating: Option<(String, u64)>,
+    /// How it is bought there.
+    pub offers: Option<String>,
     pub picture: Option<Picture>,
+    /// What it is good for, where it stands around a thing.
+    pub good: Good,
 }
 
 /// A way straight into a part of the place that was searched for.
@@ -186,7 +192,12 @@ pub struct Sheet {
     pub home: Option<Url>,
     pub figures: Vec<Figure>,
     pub facts: Vec<(String, String)>,
+    /// Everyone who is named with it.
+    pub people: Vec<String>,
     pub pages: Vec<Page>,
+    /// How many of the pages at the end say nothing that is not said before
+    /// them. They wait until more is asked for.
+    pub behind: usize,
     /// The first page is the place that was searched for.
     pub official: bool,
     /// The words are those of the page after it, which stands with them.
@@ -208,8 +219,6 @@ const MOST_PAGES: usize = 40;
 /// Fewer pictures than this are chance, not what a search is about.
 const LEAST_SHOTS: usize = 4;
 const MOST_JUMPS: usize = 6;
-/// What a handful of people think is no figure.
-const LEAST_VOTES: u64 = 25;
 
 fn picture(url: &Url) -> Picture {
     Picture {
@@ -260,6 +269,11 @@ impl Subject {
 
 impl Sheet {
     pub fn new(subject: &Subject) -> Self {
+        Self::told_to(subject, crate::Person::here())
+    }
+
+    /// The same for somebody with their own measures and dates.
+    pub fn told_to(subject: &Subject, person: Option<crate::Person>) -> Self {
         let query = &subject.request().query;
         let mut sheet = Self {
             name: crate::search_name(query, ""),
@@ -321,10 +335,27 @@ impl Sheet {
         sheet.thing = faced && sheet.said.is_none() && !alike::costs(query);
         if sheet.thing {
             sheet.tell_of_it();
+        } else {
+            sheet.set_behind();
+        }
+        if let Some(person) = person {
+            sheet.tell_to(person);
         }
         // Where people talk, more is said than where they show themselves.
         sheet.voices.sort_by_key(|p| names::is_posts(&p.site));
         sheet
+    }
+
+    fn tell_to(&mut self, person: crate::Person) {
+        for (_, value) in &mut self.facts {
+            *value = person.value(value);
+        }
+        let pages = self.pages.iter_mut().chain(&mut self.voices);
+        let dates = pages.flat_map(|p| [p.when.as_mut(), Some(&mut p.good.note)]);
+        let dates = dates.chain(self.clips.iter_mut().map(|c| c.when.as_mut()));
+        for date in dates.flatten() {
+            *date = person.date(date);
+        }
     }
 
     /// What its own page or an encyclopedia says stands under its name, and
@@ -366,9 +397,8 @@ impl Sheet {
         };
         // How people rate it is worth more than any page about it.
         let figures = self.pages.iter().filter_map(|page| {
-            let (value, by) = page.rating.clone()?;
-            (by >= LEAST_VOTES).then(|| Figure {
-                value,
+            good::rated(page).map(|(value, _)| Figure {
+                value: value.to_owned(),
                 note: page.site.clone(),
                 of: Some(page.url.clone()),
             })
@@ -378,11 +408,42 @@ impl Sheet {
             figures: figures.collect(),
             ..Known::default()
         });
+        self.weigh();
+    }
+
+    /// A row with nothing but a name, and another one of the same shop, say
+    /// nothing. They come after those that do.
+    fn set_behind(&mut self) {
+        let mut shops: Vec<String> = Vec::new();
+        let says = |page: &Page| {
+            let bare = page.text.is_none()
+                && page.price.is_none()
+                && page.rating.is_none()
+                && page.picture.is_none()
+                && page.when.is_none();
+            let shop = page.price.is_some() && !page.site.is_empty();
+            let again = shop && shops.contains(&page.site);
+            if shop {
+                shops.push(page.site.clone());
+            }
+            !bare && !again
+        };
+        let says: Vec<bool> = self.pages.iter().map(says).collect();
+        let behind = says.iter().filter(|says| !**says).count();
+        // Where most say no more there is nothing to choose.
+        if behind == 0 || behind * 2 > says.len() {
+            return;
+        }
+        let pages = std::mem::take(&mut self.pages).into_iter().zip(says);
+        let (mut first, rest): (Vec<_>, Vec<_>) = pages.partition(|(_, says)| *says);
+        first.extend(rest);
+        self.pages = first.into_iter().map(|(page, _)| page).collect();
+        self.behind = behind;
     }
 
     /// What a page about the thing is good for, where its title says more
     /// than the name everything here has.
-    pub fn headline(&self, page: &Page) -> Option<String> {
+    fn headline(&self, page: &Page) -> Option<String> {
         let more = names::more(&page.title, &self.name)?;
         // Its site is named beside it already.
         (joined(&more) != joined(&page.site)).then_some(more)
@@ -412,12 +473,12 @@ impl Sheet {
             // Its own page is the way to it, and the others stand in a row.
             _ if self.thing => {
                 let first = FIRST_CARDS + self.apart();
-                return first.min(self.pages.len());
+                return first.min(self.pages.len() - self.behind.min(self.pages.len()));
             }
-            _ => FIRST_PAGES,
+            _ => FIRST_PAGES.min(self.pages.len() - self.behind.min(self.pages.len())),
         };
         // One more takes no more room than the line that would hide it.
-        if first > 0 && self.pages.len() <= first + 1 {
+        if first > 0 && self.behind == 0 && self.pages.len() <= first + 1 {
             self.pages.len()
         } else {
             first.min(self.pages.len())
@@ -525,13 +586,17 @@ impl Sheet {
                     });
                     let rating = p.rating.iter().map(|value| Figure {
                         value: value.clone(),
-                        note: p.raters.clone().unwrap_or_else(|| "Rating".to_owned()),
+                        note: p
+                            .raters
+                            .as_deref()
+                            .map_or_else(|| "Rating".to_owned(), good::raters),
                         of: None,
                     });
                     let facts = p.facts.iter().map(|f| (f.label.clone(), f.value.clone()));
                     let mut facts: Vec<_> = facts.collect();
-                    let people = p.people.iter().take(3).map(|one| one.name.as_str());
-                    let people = people.collect::<Vec<_>>().join(", ");
+                    let people = p.people.iter().map(|one| one.name.clone());
+                    self.people = people.collect();
+                    let people = self.people[..self.people.len().min(3)].join(", ");
                     if !people.is_empty() {
                         let label = names::playing(facts.iter().map(|(label, _)| &**label));
                         facts.insert(facts.len().min(1), (label.to_owned(), people));
@@ -589,7 +654,9 @@ impl Sheet {
                         when: s.published.as_deref().and_then(words::when),
                         price: None,
                         rating: None,
+                        offers: None,
                         picture: s.picture.as_ref().map(picture),
+                        good: Good::default(),
                     });
                     continue;
                 }
@@ -721,6 +788,8 @@ impl Sheet {
             text: text
                 .filter(|t| joined(t) != joined(&title))
                 .or_else(|| said("offers")),
+            offers: said("offers"),
+            good: Good::default(),
             when,
             price: hit
                 .price()
