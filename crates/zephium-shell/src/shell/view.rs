@@ -77,6 +77,7 @@ impl Shell {
             let search = self.search.clone();
             cx.defer(move |cx| search.update(cx, |l, cx| l.set_room(room, cx)));
         }
+        self.hold_sides(resized, cx);
         let well = self.well();
         let (cw, ch) = (f32::from(well.size.width), f32::from(well.size.height));
         let settled = self.settled_well();

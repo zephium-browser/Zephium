@@ -58,7 +58,9 @@ impl Shell {
 
     pub(super) fn show_aside(&mut self, open: bool, cx: &mut Context<Self>) {
         let reduce = self.reduce();
+        let before = self.settled_well().size.width;
         self.tools.aside.turn(open, reduce);
+        self.bear_sides(before, cx);
         cx.notify();
     }
 
@@ -125,7 +127,7 @@ impl Shell {
         let face = Button::icon("agent-face", Sign::Agent, name);
         // It says how its work stands, also while its place is closed.
         let face = match creature::face(creature::chosen(), self.face_state()) {
-            Some(picture) => face.image(picture),
+            Some(picture) => face.face(picture),
             None => face,
         };
         Some(

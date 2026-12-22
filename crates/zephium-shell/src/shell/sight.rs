@@ -74,6 +74,28 @@ impl Shell {
         .well()
     }
 
+    /// A side takes room from the canvas or gives it back. What lies on it
+    /// stays where it is beside the edge it is read from, and wherever the
+    /// view is on its way to is found under the new middle.
+    pub(super) fn bear_sides(&self, before: gpui::Pixels, cx: &mut Context<Self>) {
+        let by = f32::from(self.settled_well().size.width - before) / 2.;
+        if by != 0. {
+            self.canvas
+                .update(cx, |c, _| c.bear(zephium_canvas::model::Point::new(by, 0.)));
+        }
+    }
+
+    /// The same while the side slides.
+    pub(super) fn hold_sides(&mut self, resized: bool, cx: &mut Context<Self>) {
+        let wide = self.well().size.width;
+        let was = std::mem::replace(&mut self.held, wide);
+        if was == wide || resized || was <= gpui::px(0.) {
+            return;
+        }
+        let by = zephium_canvas::model::Point::new(f32::from(wide - was) / 2., 0.);
+        self.canvas.update(cx, |c, cx| c.lean(by, cx));
+    }
+
     /// The canvas without the sides that are on their way: as wide as it gets
     /// before everything lies still.
     pub(super) fn widest_well(&self) -> gpui::Bounds<gpui::Pixels> {

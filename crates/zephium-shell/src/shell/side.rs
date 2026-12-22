@@ -465,6 +465,10 @@ impl Shell {
     /// Who is at work, or waits: the first few of them.
     fn at_work(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         const MOST: usize = 3;
+        // The agent's own place says it while it is open.
+        if self.aside_out() {
+            return vec![];
+        }
         let tasks = self.places.tasks.tasks.iter();
         let mut runs: Vec<_> = tasks
             .filter(|t| t.run && matches!(t.state, TaskState::Running | TaskState::Waiting))

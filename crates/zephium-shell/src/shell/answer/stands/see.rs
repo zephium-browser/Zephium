@@ -273,7 +273,7 @@ impl AnswerLayer {
     fn said_beside(&mut self, layout: &Layout, on: On, cx: &mut Context<Self>) -> Div {
         let (s, look) = (on.sight.scale, on.sight.look);
         let head = layout.head.clone().unwrap_or_default();
-        let wide = self.even(&head, figure(), on.width, cx);
+        let wide = self.even(&head, figure(), on.width, 5, cx);
         let head = on.trace.words(head, figure(), 5, look.ink.primary, s);
         let head = head.max_w(s.at(wide));
         let words: Vec<Prose> = layout

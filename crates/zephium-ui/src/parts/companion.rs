@@ -33,13 +33,14 @@ impl RenderOnce for Speaking {
             .min_w_0()
             .items_end()
             .gap(space::s4())
-            .pl(space::s12() + space::s2())
-            .pr(space::s4())
-            .py(space::s4())
+            .pl(space::s6())
+            .pr(space::s6())
+            .py(space::s2())
+            .min_h(size::control_l())
             .rounded(size::control_l() / 2.)
             .bg(look.fill.quiet)
-            .child(div().flex_1().min_w_0().py(space::s2()).child(self.words))
-            .child(self.end)
+            .child(div().flex_1().min_w_0().child(self.words))
+            .child(div().flex_none().pb(space::s4()).child(self.end))
     }
 }
 
