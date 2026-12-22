@@ -25,6 +25,21 @@ type Play = fn(&mut Shots) -> anyhow::Result<()>;
 /// Each scene starts from an empty profile.
 const SCENES: &[(&str, Play)] = &[
     ("start", |s| s.take("")),
+    ("outside", |shots| {
+        shots.bench.update(|s, _, cx| {
+            s.stop_before(
+                Some(flow::StopView {
+                    command: "".into(),
+                    step: "Research helper wants to press “Register”".into(),
+                    site: "example.org".into(),
+                    target: None,
+                    kind: flow::Consequence::Irreversible,
+                }),
+                cx,
+            );
+        })?;
+        shots.take("press")
+    }),
     ("notes", notes),
     ("answers", |s| match std::env::var_os("ZEPHIUM_ANSWERS") {
         Some(_) => answers::answers(s),
