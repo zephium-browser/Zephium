@@ -88,6 +88,18 @@ colours! {
     People {
         ink, graphite, blue, slate, heather, rose, brick, clay, amber, fern, teal,
     }
+    /// The makers of models, in the colours of their own marks.
+    Makers {
+        anthropic, google_blue, google_green, google_red, google_yellow,
+        mistral_gold, mistral_amber, mistral_orange, mistral_flame, mistral_red,
+        deepseek, groq, cerebras,
+    }
+}
+
+impl Makers {
+    pub fn marks() -> &'static Self {
+        &now().makers
+    }
 }
 
 impl People {
@@ -649,6 +661,8 @@ numbers! {
         field_closed: Pixels,
         field_open: Pixels,
         field_bar: Pixels,
+        glance: Pixels,
+        thinking: Pixels,
         grid: Pixels,
         drag: Pixels,
         kept: Pixels,
@@ -689,6 +703,8 @@ numbers! {
         words_come: f32,
         rows_from: f32,
         rows_by: f32,
+        under_from: f32,
+        under_by: f32,
         coming: Duration,
         came: Duration,
         greets: Duration,
@@ -737,6 +753,7 @@ pub struct File {
     depth: Depths,
     opacity: Opacities,
     people: People,
+    makers: Makers,
 }
 
 const CLOSEST_DOTS: Pixels = px(4.);

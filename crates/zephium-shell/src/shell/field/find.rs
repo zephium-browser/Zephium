@@ -13,11 +13,11 @@ use crate::shell::{side, Shell};
 const FOUND: usize = 6;
 
 /// Something of the person's that the words name.
-struct Match {
+pub(super) struct Match {
     score: f32,
     /// Return may go there before anything else is tried.
     goes: bool,
-    row: Row,
+    pub(super) row: Row,
 }
 
 impl Shell {
@@ -38,10 +38,20 @@ impl Shell {
                 pick: Pick::Go(url),
             });
         }
-        let site = local.first()?;
-        if let Action::Answer(answer) = &site.action {
-            return Some(Row::answer(answer.quick(words)));
+        if super::sites::owns(input)
+            && let Some(row) = self.shortcut_row(local)
+        {
+            return Some(row);
         }
+        match local.first()?.action {
+            Action::Answer(ref answer) => Some(Row::answer(answer.quick(words))),
+            _ => None,
+        }
+    }
+
+    /// The site a key at the start of the words names.
+    fn shortcut_row(&self, local: &[Suggestion]) -> Option<Row> {
+        let site = local.first()?;
         if let Some(query) = &site.shortcut_query
             && let Action::Address(url) = &site.action
         {
@@ -65,12 +75,30 @@ impl Shell {
         None
     }
 
+    /// The words as a search of the whole web.
+    pub(super) fn web_row(&self, words: &str) -> Option<Row> {
+        let url = match self.pages.borrow().search() {
+            Some(source) => source.field_target(words),
+            None => zephium_core::navigation::classify(words),
+        }?;
+        Some(Row {
+            pick: Pick::Search {
+                url: url.into(),
+                words: words.to_owned(),
+            },
+            lead: Lead::Sign(Sign::Search),
+            name: "Search the web".into(),
+            detail: words.to_owned().into(),
+            tag: None,
+        })
+    }
+
     pub(super) fn offer(&mut self, input: &str, here: bool, selected: Option<&str>) -> Vec<Row> {
         let profile = self.store.scope().0.profile;
         let words = input.trim();
         let field = self.local_field();
         let local = field.suggest(profile, input, None);
-        let refused = local.is_err() && field.rejects_shortcut(input);
+        let refused = local.is_err() && super::sites::owns(input) && field.rejects_shortcut(input);
         // Words the catalog cannot read, such as a long question, still get
         // the window's own rows.
         let local = local.unwrap_or_default();
@@ -99,20 +127,7 @@ impl Shell {
             }];
         }
         let mut found = self.find(words, here);
-        let target = match self.pages.borrow().search() {
-            Some(source) => source.field_target(words),
-            None => zephium_core::navigation::classify(words),
-        };
-        let go = target.map(|url| Row {
-            pick: Pick::Search {
-                url: url.into(),
-                words: words.to_owned(),
-            },
-            lead: Lead::Sign(Sign::Search),
-            name: "Search the web".into(),
-            detail: words.to_owned().into(),
-            tag: None,
-        });
+        let go = self.web_row(words);
         let begins = found.iter().position(|m| m.goes).filter(|_| {
             self.field.agent != Some(true)
                 && matches!(&go, Some(row) if matches!(row.pick, Pick::Search { .. }))
@@ -127,19 +142,8 @@ impl Shell {
                 detail: words.to_owned().into(),
                 tag: None,
             };
-            // The switch decides over the guess, and only one of the two is a
-            // row.
-            let asks = self.field.agent.unwrap_or_else(|| {
-                matches!(
-                    go,
-                    Some(Row {
-                        pick: Pick::Search { .. },
-                        ..
-                    })
-                ) && local
-                    .first()
-                    .is_some_and(|s| matches!(s.action, Action::Question(_)))
-            });
+            // A search answers unless the person turned to the agent.
+            let asks = self.field.agent == Some(true);
             let (first, other) = match go {
                 Some(go) if asks => (ask, Some(go.pick)),
                 Some(go) => (go, Some(ask.pick)),
@@ -150,11 +154,22 @@ impl Shell {
         } else {
             rows.extend(go);
         }
-        rows.extend(found.into_iter().take(FOUND).map(|m| m.row));
+        // "github copilot price" is a search first, and one of GitHub second.
+        if self.field.agent != Some(true)
+            && let Some(site) = self.shortcut_row(&local)
+        {
+            rows.push(site);
+        }
+        let own = if self.field.agent == Some(true) {
+            3
+        } else {
+            FOUND
+        };
+        rows.extend(found.into_iter().take(own).map(|m| m.row));
         if rows.iter().any(|r| matches!(r.pick, Pick::Search { .. })) {
             self.complete_sites(local, &mut rows, selected);
         }
-        if here && !zephium_search::currency_query(words) {
+        if here && self.field.agent != Some(true) && !zephium_search::currency_query(words) {
             rows.push(Row {
                 pick: Pick::Note(words.to_owned()),
                 lead: Lead::Sign(Sign::Note),
@@ -163,7 +178,26 @@ impl Shell {
                 tag: None,
             });
         }
+        if here
+            && rows.iter().any(|r| matches!(r.pick, Pick::Search { .. }))
+            && let Some(row) = self.engine_row(words)
+        {
+            rows.push(row);
+        }
         rows
+    }
+
+    /// The engine's own page, one step away whatever is drawn here.
+    fn engine_row(&self, words: &str) -> Option<Row> {
+        let engine = self.store.state.settings.value.search_engine();
+        let url = engine.search(words)?.to_string();
+        Some(Row {
+            lead: self.site_lead(&url, engine.name()),
+            name: format!("{}’s own page", engine.name()).into(),
+            detail: "".into(),
+            tag: None,
+            pick: Pick::Engine(url),
+        })
     }
 
     fn local_field(&mut self) -> &zephium_search::Field {
@@ -198,6 +232,12 @@ impl Shell {
             let Some(address) = memory::address(&url) else {
                 continue;
             };
+            if rows
+                .iter()
+                .any(|r| matches!(&r.pick, Pick::Site(there) if *there == url))
+            {
+                continue;
+            }
             let keep = selected == Some(url.as_str())
                 && !rows
                     .iter()
@@ -295,23 +335,37 @@ impl Shell {
                 {
                     return;
                 }
-                // Append only. Late web text never changes Return or becomes an address.
+                // Late web text never changes Return or becomes an address: it
+                // comes after everything but the last two rows, and the
+                // chosen row stays chosen.
+                let mut at = this
+                    .field
+                    .rows
+                    .iter()
+                    .position(|r| matches!(r.pick, Pick::Note(_) | Pick::Engine(_)))
+                    .unwrap_or(this.field.rows.len())
+                    .max(1);
                 let before = this.field.rows.len();
                 for row in rows {
                     if let zephium_search::Action::Search(phrase, _) = row.action
                         && !phrase.eq_ignore_ascii_case(words.trim())
                         && let Some(url) = engine.search(&phrase)
                     {
-                        this.field.rows.push(Row {
+                        let row = Row {
                             pick: Pick::Search {
                                 url: url.into(),
                                 words: phrase.clone(),
                             },
                             lead: Lead::Sign(Sign::Search),
                             name: phrase.into(),
-                            detail: "Search the web".into(),
+                            detail: "".into(),
                             tag: None,
-                        });
+                        };
+                        this.field.rows.insert(at, row);
+                        if this.field.highlight >= at {
+                            this.field.highlight += 1;
+                        }
+                        at += 1;
                     }
                 }
                 if this.field.rows.len() != before {
@@ -490,7 +544,7 @@ impl Shell {
     }
 
     /// Open pages, apps, bookmarks and where the person has been.
-    fn find_pages(&self, words: &str) -> Vec<Match> {
+    pub(super) fn find_pages(&self, words: &str) -> Vec<Match> {
         let Some(memory) = self.everyday.view.as_ref().map(|v| v.memory.value.clone()) else {
             return Vec::new();
         };

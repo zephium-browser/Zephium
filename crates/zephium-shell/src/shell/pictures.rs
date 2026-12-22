@@ -14,6 +14,7 @@ use super::*;
 use zephium_ui::Appearance;
 
 mod answers;
+mod field;
 
 type Play = fn(&mut Shots) -> anyhow::Result<()>;
 
@@ -25,7 +26,13 @@ const SCENES: &[(&str, Play)] = &[
         Some(_) => answers::answers(s),
         None => Ok(()),
     }),
+    ("field", field::scenes),
 ];
+
+/// The time between two pictures of something that moves.
+fn frame() -> Duration {
+    Duration::from_secs(1) / 30
+}
 
 struct Shots<'a> {
     bench: &'a mut Bench,
@@ -37,17 +44,17 @@ impl Shots<'_> {
     /// Draws until everything has come to rest.
     fn rest(&mut self) -> anyhow::Result<()> {
         let b = &mut *self.bench;
-        for _ in 0..40 {
+        for _ in 0..30 {
             b.cx.run_until_parked();
             b.cx.update_window(b.window, |_, w, cx| {
                 w.simulate_next_frame(cx);
                 w.refresh();
                 w.draw(cx).clear(cx);
             })?;
-            // What moves goes by either clock.
-            let frame = Duration::from_secs(1) / 60;
-            b.cx.background_executor.advance_clock(frame);
-            std::thread::sleep(frame);
+            // The window's own clock stands still until it is told.
+            b.cx.advance_clock(frame());
+            // What reads a file or asks the store gets a moment to answer.
+            std::thread::sleep(frame() / 8);
         }
         Ok(())
     }
@@ -55,6 +62,27 @@ impl Shots<'_> {
     /// Saves the window as it is at rest.
     fn take(&mut self, step: &str) -> anyhow::Result<()> {
         self.rest()?;
+        self.save(step)
+    }
+
+    /// Saves the frames of something that moves.
+    fn film(&mut self, step: &str, frames: usize) -> anyhow::Result<()> {
+        for n in 0..frames {
+            let b = &mut *self.bench;
+            b.cx.run_until_parked();
+            b.cx.update_window(b.window, |_, w, cx| {
+                w.simulate_next_frame(cx);
+                let began = std::time::Instant::now();
+                w.draw(cx).clear(cx);
+                println!("{step} {n}: {:?}", began.elapsed());
+            })?;
+            self.save(&format!("{step}-{n:02}"))?;
+            self.bench.cx.advance_clock(frame());
+        }
+        Ok(())
+    }
+
+    fn save(&mut self, step: &str) -> anyhow::Result<()> {
         let b = &mut *self.bench;
         let step = if step.is_empty() {
             String::new()

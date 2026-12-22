@@ -223,6 +223,22 @@ amber = "#9d7a2b"
 fern = "#4b8659"
 teal = "#37838a"
 
+# The colours of the makers' own marks. They are theirs, not ours to tune.
+[makers]
+anthropic = "#d97757"
+google_blue = "#3186ff"
+google_green = "#08b962"
+google_red = "#f94543"
+google_yellow = "#fabc12"
+mistral_gold = "#ffd700"
+mistral_amber = "#ffaf00"
+mistral_orange = "#ff8205"
+mistral_flame = "#fa500f"
+mistral_red = "#e10500"
+deepseek = "#4d6bfe"
+groq = "#f55036"
+cerebras = "#f15a29"
+
 # Seven steps of one face. No step is told apart by size alone.
 [text]
 # Counts, times, key hints.
@@ -353,6 +369,10 @@ face = 64
 field_closed = 440
 field_open = 640
 field_bar = 40
+# How high the picture of a place is among those under the field.
+glance = 82
+# The dots that say how hard a model thinks.
+thinking = 38
 grid = 24
 # How far the pointer goes before it carries a card.
 drag = 3
@@ -433,6 +453,9 @@ words_come = 0.5
 # The part of the opening between which everything below the line comes in.
 rows_from = 0.2
 rows_by = 0.8
+# The part of the opening between which the card under the field comes in.
+under_from = 0.3
+under_by = 1
 # How slowly the light along the field runs out of way while a page is still
 # coming, and how fast it ends once the page is there.
 coming = 1800

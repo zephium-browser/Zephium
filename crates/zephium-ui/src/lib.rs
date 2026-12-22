@@ -10,6 +10,7 @@
 //! last screen named beside it has moved over; nothing new uses them.
 
 pub mod dress;
+pub mod maker;
 pub mod material;
 pub mod movement;
 pub mod parts;
