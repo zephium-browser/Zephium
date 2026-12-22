@@ -773,18 +773,33 @@
 >
   {#if !newTabImage()}<SkyLight shown={skyShown} />{/if}
   {#if topBar}
-    <div class="top-chrome" class:has-bookmarks-bar={bookmarksBar} data-tauri-drag-region="deep">
-      <header class="top-toolbar" data-tauri-drag-region>
+    <div
+      class="top-chrome"
+      class:has-bookmarks-bar={bookmarksBar}
+      data-tauri-drag-region="deep"
+      data-menu-material={IS_WINDOWS ? "opaque" : undefined}
+    >
+      <!-- Every empty part of both rows moves the window. A bare drag region
+           would answer only for itself and shut its children out of that. -->
+      <header class="top-toolbar" data-tauri-drag-region="deep">
         <!-- Workspace context: which Space, and Browse or Work. -->
         <div class="toolbar-left">
-          <div class="top-space"><SpaceBar /></div>
-          {#if !incognito && preferences.enabled("work")}<div class="top-modes">
+          <div class="top-space" data-tauri-drag-region="false"><SpaceBar /></div>
+          {#if !incognito && preferences.enabled("work")}<div
+              class="top-modes"
+              data-tauri-drag-region="false"
+            >
               <ModeTabs compact standalone />
             </div>{/if}
         </div>
         <!-- Back, forward and reload sit against the address they act on. -->
-        <div class="toolbar-main" data-tauri-drag-region>
-          <div class="top-nav" role="group" aria-label={m.ui_navigation()}>
+        <div class="toolbar-main">
+          <div
+            class="top-nav"
+            role="group"
+            aria-label={m.ui_navigation()}
+            data-tauri-drag-region="false"
+          >
             <IconButton
               icon={ArrowLeft02Icon}
               label={m.ui_back()}
@@ -815,7 +830,7 @@
               onclick={tabs.reloadActive}
             />
           </div>
-          <div class="toolbar-center">
+          <div class="toolbar-center" data-tauri-drag-region="false">
             <AddressField compact={false} sidebarVisible={true} storeAction={false}>
               {#snippet trailing(page)}
                 <AutofillIndicatorButton />
@@ -841,17 +856,20 @@
             </AddressField>
           </div>
         </div>
+        <span class="top-drag-gap" aria-hidden="true"></span>
         <div class="toolbar-right">
-          <div class="top-extensions"><PinnedExtensions /></div>
-          <div class="top-bookmarks"><BookmarksMenuButton /></div>
-          {#await loadAccountButton() then { default: AccountButton }}<AccountButton
-              name={tabs.profile()?.name ?? ""}
-              direction="down"
-            />{/await}
+          <div class="top-extensions" data-tauri-drag-region="false"><PinnedExtensions /></div>
+          <div class="top-bookmarks" data-tauri-drag-region="false"><BookmarksMenuButton /></div>
+          <div class="top-account" data-tauri-drag-region="false">
+            {#await loadAccountButton() then { default: AccountButton }}<AccountButton
+                name={tabs.profile()?.name ?? ""}
+                direction="down"
+              />{/await}
+          </div>
           {#if IS_WINDOWS}<span class="caption-reserve" aria-hidden="true"></span>{/if}
         </div>
       </header>
-      <div class="top-tabs" data-tauri-drag-region>
+      <div class="top-tabs" data-tauri-drag-region="deep">
         {#if topPinned.length > 0}
           <div class="top-pins" aria-label={m.pinned_tabs()}>
             {#each topPinned as tab (tab.id)}
@@ -900,6 +918,7 @@
         >
           <Icon icon={Add01Icon} size={16} />
         </button>
+        <span class="top-drag-gap" aria-hidden="true"></span>
       </div>
       {#if bookmarksBar}<BookmarksBar />{/if}
     </div>
@@ -1286,7 +1305,6 @@
   .toolbar-center :global(.address-field) {
     width: 100%;
     min-width: 0;
-    overflow: hidden;
   }
 
   .toolbar-right {
@@ -1295,6 +1313,22 @@
     align-items: center;
     justify-content: flex-end;
     gap: 6px;
+  }
+
+  /* Always there to move the window by, however full either row gets. */
+  .top-drag-gap {
+    flex: none;
+    align-self: stretch;
+    width: 24px;
+  }
+
+  /* The row's own gaps on either side make up the rest of the width here. */
+  .top-toolbar > .top-drag-gap {
+    width: 12px;
+  }
+
+  .top-account {
+    display: contents;
   }
 
   .top-nav {
@@ -1377,14 +1411,16 @@
     height: 32px;
   }
 
-  /* Narrower than the native window minimum: a safety net for embedded or
-     scaled-down frames, so the controls that stay still never overlap. */
-  @media (width < 600px) {
+  /* The native minimum in CSS pixels once Windows text scaling is up: 680
+     becomes 544 at 125%. The controls that stay still never overlap. */
+  @media (width < 620px) {
     .top-modes,
     .top-bookmarks {
       display: none;
     }
+  }
 
+  @media (width < 600px) {
     .top-space {
       min-width: 44px;
     }

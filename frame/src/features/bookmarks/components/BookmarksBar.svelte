@@ -174,7 +174,7 @@
 <svelte:window onkeydowncapture={onKeydown} onpointerdowncapture={onPointerDown} />
 
 <div class="bookmarks-bar" role="toolbar" aria-label={m.bookmarks_bar_label()}>
-  <div class="bookmarks-bar-scroll" data-tauri-drag-region onwheel={wheel}>
+  <div class="bookmarks-bar-scroll" data-tauri-drag-region="deep" onwheel={wheel}>
     {#if folders.length === 0 && rootLinks.length === 0}
       <span class="bookmarks-bar-empty"
         >{addKeys ? m.bookmarks_bar_empty({ keys: addKeys }) : m.bookmarks_empty()}</span

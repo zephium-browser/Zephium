@@ -230,6 +230,7 @@
   data-close-buttons={preferences.value("tabs.close-button")}
   data-tab-list-background={variant === "list" || undefined}
   data-axis={axis}
+  data-tauri-drag-region={axis === "x" ? "false" : undefined}
 >
   <ul
     bind:this={list}

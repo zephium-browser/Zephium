@@ -1,7 +1,7 @@
 import "$styles/global.css";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { render } from "vitest-browser-svelte";
-import { page } from "vitest/browser";
+import { commands as testCommands, page, userEvent } from "vitest/browser";
 import { emitNativeEvent } from "$shared/testing/native-events";
 import { tabFixture, revision, spaceFixture } from "$shared/testing/fixtures";
 import { tabs } from "$domain/tabs";
@@ -31,6 +31,54 @@ vi.mock("$shared/ipc/bindings", async () => {
     sidebarSetHidden: async () => {},
   });
 });
+
+/** What the window was asked to do by the drag script Tauri ships. */
+const windowCommands = vi.fn<(command: string) => void>();
+
+beforeAll(async () => {
+  const dragScript = await testCommands.readFile("../vendor/tauri/src/window/scripts/drag.js");
+  vi.stubGlobal("__TAURI_INTERNALS__", { invoke: windowCommands });
+  const script = document.createElement("script");
+  script.textContent = dragScript.replace("__TEMPLATE_os_name__", JSON.stringify("windows"));
+  document.head.append(script);
+});
+
+/** Presses at a point as the pointer would; answers what the window did. */
+function pressAt(x: number, y: number, detail = 1): string | undefined {
+  windowCommands.mockClear();
+  document.elementFromPoint(x, y)?.dispatchEvent(
+    new MouseEvent("mousedown", {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      button: 0,
+      detail,
+      clientX: x,
+      clientY: y,
+    }),
+  );
+  return windowCommands.mock.calls[0]?.[0];
+}
+
+const DRAG = "plugin:window|start_dragging";
+const TOGGLE_MAXIMIZE = "plugin:window|internal_toggle_maximize";
+
+/** The unbroken stretches of a row, in pixels, that move the window. */
+function dragStretches(row: Element, upTo: number): number[] {
+  const rect = row.getBoundingClientRect();
+  const y = rect.top + rect.height / 2;
+  const stretches: number[] = [];
+  let run = 0;
+  for (let x = Math.ceil(rect.left); x < upTo; x += 1) {
+    if (pressAt(x, y) === DRAG) run += 1;
+    else if (run > 0) {
+      stretches.push(run);
+      run = 0;
+    }
+  }
+  if (run > 0) stretches.push(run);
+  return stretches;
+}
 
 afterEach(() => {
   uiCommands.dispose();
@@ -90,7 +138,7 @@ async function showTopBar(spaceName: string) {
   return screen;
 }
 
-const WIDTHS = [480, 500, 600, 640, 680, 760, 900, 1024, 1280, 1920];
+const WIDTHS = [480, 500, 544, 599, 600, 619, 620, 640, 680, 760, 900, 1024, 1280, 1920];
 
 test("top bar controls never overlap one another or the caption buttons at any width", async () => {
   await page.viewport(1280, 720);
@@ -180,13 +228,6 @@ test("the top bar has one New Tab button, on the tab strip, and one address fiel
   expect(visible).toHaveLength(1);
   expect(visible[0]!.closest(".top-tabs")).not.toBeNull();
   expect(document.querySelectorAll("[data-zephium-address]")).toHaveLength(1);
-  // Empty toolbar space keeps dragging the window.
-  expect(
-    screen.container.querySelector(".top-toolbar")?.hasAttribute("data-tauri-drag-region"),
-  ).toBe(true);
-  expect(
-    screen.container.querySelector(".toolbar-main")?.hasAttribute("data-tauri-drag-region"),
-  ).toBe(true);
 });
 
 test("switching back to the left sidebar leaves no top bar behind", async () => {
@@ -197,4 +238,119 @@ test("switching back to the left sidebar leaves no top bar behind", async () => 
   expect(screen.container.querySelector(".shell")?.getAttribute("data-layout")).toBe("sidebar");
   expect(screen.container.querySelector(".top-nav")).toBeNull();
   expect(document.querySelectorAll("[data-zephium-address]")).toHaveLength(1);
+});
+
+test("utility tray popover opens below the address bar unclipped and opaque in top bar mode", async () => {
+  await page.viewport(1280, 720);
+  const screen = await showTopBar("Home");
+  const field = screen.container.querySelector<HTMLElement>(".toolbar-center .address-field")!;
+  const trigger = field.querySelector<HTMLButtonElement>(".utilities-trigger")!;
+  expect(trigger).not.toBeNull();
+
+  await userEvent.click(trigger);
+
+  const panel = field.querySelector<HTMLElement>('.ui-disclosure-panel[data-open="true"]');
+  expect(panel).not.toBeNull();
+  expect(panel!.getAttribute("data-menu-material")).toBe("opaque");
+
+  const fieldRect = field.getBoundingClientRect();
+  const triggerRect = trigger.getBoundingClientRect();
+  const panelRect = panel!.getBoundingClientRect();
+  expect(panelRect.width).toBeGreaterThan(100);
+  expect(panelRect.height).toBeGreaterThan(20);
+  expect(panelRect.top).toBeGreaterThanOrEqual(triggerRect.bottom);
+  expect(panelRect.bottom).toBeGreaterThan(fieldRect.bottom + 20);
+
+  // No ancestor in the top bar may clip the popover with overflow hidden/clip.
+  for (const selector of [
+    ".toolbar-center .address-field",
+    ".toolbar-center",
+    ".toolbar-main",
+    ".top-toolbar",
+    ".top-chrome",
+  ]) {
+    const ancestor = screen.container.querySelector<HTMLElement>(selector)!;
+    expect(ancestor, selector).not.toBeNull();
+    const style = getComputedStyle(ancestor);
+    for (const prop of [style.overflow, style.overflowX, style.overflowY]) {
+      expect(prop, `${selector} overflow`).not.toBe("hidden");
+      expect(prop, `${selector} overflow`).not.toBe("clip");
+    }
+  }
+});
+
+test("no bare drag region cuts the top bar's own drag region short", async () => {
+  await page.viewport(1280, 720);
+  const screen = await showTopBar("Home");
+  emitNativeEvent("uiCommand", "preference.ui.bookmarks-bar=true");
+  await expect.poll(() => screen.container.querySelector(".bookmarks-bar-scroll")).not.toBeNull();
+  const chrome = screen.container.querySelector(".top-chrome")!;
+  const regions = [chrome, ...chrome.querySelectorAll("[data-tauri-drag-region]")];
+  expect(regions.length).toBeGreaterThan(4);
+  for (const region of regions) {
+    expect(["deep", "false"], region.className).toContain(
+      region.getAttribute("data-tauri-drag-region"),
+    );
+  }
+  const bar = chrome.querySelector(".bookmarks-bar-scroll")!.getBoundingClientRect();
+  expect(pressAt(bar.right - 40, bar.top + bar.height / 2)).toBe(DRAG);
+});
+
+test("both rows keep a place to move the window by at any width", async () => {
+  await page.viewport(1280, 720);
+  const screen = await showTopBar("A Space with a rather long descriptive name");
+  for (const width of [480, 544, 599, 680, 1280]) {
+    await page.viewport(width, 720);
+    await new Promise(requestAnimationFrame);
+    const q = (selector: string) => screen.container.querySelector(selector)!;
+    // The native caption buttons cover their reserve, so it does not count.
+    const caption = q(".caption-reserve").getBoundingClientRect().left;
+    const toolbar = dragStretches(q(".top-toolbar"), caption);
+    const strip = dragStretches(q(".top-tabs"), width);
+    expect(Math.max(...toolbar), `toolbar at ${width}px`).toBeGreaterThanOrEqual(24);
+    expect(Math.max(...strip), `tab strip at ${width}px`).toBeGreaterThanOrEqual(24);
+
+    for (const gap of screen.container.querySelectorAll(".top-drag-gap")) {
+      const rect = gap.getBoundingClientRect();
+      const [x, y] = [rect.left + rect.width / 2, rect.top + rect.height / 2];
+      expect(pressAt(x, y), `press at ${width}px`).toBe(DRAG);
+      expect(pressAt(x, y, 2), `double press at ${width}px`).toBe(TOGGLE_MAXIMIZE);
+    }
+  }
+});
+
+test("the empty tab strip beside the last tab moves and maximizes the window", async () => {
+  await page.viewport(1280, 720);
+  const screen = await showTopBar("Home");
+  const scroll = screen.container.querySelector(".top-tabs-scroll")!.getBoundingClientRect();
+  const [x, y] = [scroll.right - 60, scroll.top + scroll.height / 2];
+  expect(document.elementFromPoint(x, y)?.className).toContain("top-tabs-scroll");
+  expect(pressAt(x, y)).toBe(DRAG);
+  expect(pressAt(x, y, 2)).toBe(TOGGLE_MAXIMIZE);
+});
+
+test("a press on a control or a tab is never taken as a window drag", async () => {
+  await page.viewport(1280, 720);
+  const screen = await showTopBar("Home");
+  for (const width of [544, 1280]) {
+    await page.viewport(width, 720);
+    await new Promise(requestAnimationFrame);
+    const controls = [
+      ...screen.container.querySelectorAll(
+        ".top-chrome button, .top-chrome .address-field, .top-chrome .browse-tab",
+      ),
+    ]
+      .map((element) => ({ element, rect: element.getBoundingClientRect() }))
+      .filter(({ rect }) => rect.width > 0 && rect.height > 0);
+    expect(controls.length).toBeGreaterThan(6);
+    for (const { element, rect } of controls) {
+      const name = `${element.getAttribute("aria-label") ?? element.className} at ${width}px`;
+      for (const at of [0.25, 0.5, 0.75]) {
+        const [x, y] = [rect.left + rect.width * at, rect.top + rect.height / 2];
+        if (!element.contains(document.elementFromPoint(x, y))) continue;
+        expect(pressAt(x, y), name).toBeUndefined();
+        expect(pressAt(x, y, 2), name).toBeUndefined();
+      }
+    }
+  }
 });

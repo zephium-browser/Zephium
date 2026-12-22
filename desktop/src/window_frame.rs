@@ -16,6 +16,8 @@ use tauri::{Manager, WebviewWindow};
 use zephium_store::{SqliteStore, WindowFrame, WindowMonitor, WindowRect};
 
 const DEBOUNCE: Duration = Duration::from_millis(300);
+/// The restored size when no usable one was saved, matching the window config.
+const DEFAULT_NORMAL: (f64, f64) = (1200.0, 800.0);
 
 #[derive(Clone, Debug)]
 struct Monitor {
@@ -28,6 +30,42 @@ struct Placement {
     monitor: usize,
     bounds: WindowRect,
     maximized: bool,
+}
+
+/// The default restored frame: landscape and centred, never past the work area.
+fn default_normal(work: WindowRect) -> WindowRect {
+    let width = DEFAULT_NORMAL.0.min(work.width);
+    let height = DEFAULT_NORMAL.1.min(work.height);
+    WindowRect {
+        x: work.x + (work.width - width) / 2.0,
+        y: work.y + (work.height - height) / 2.0,
+        width,
+        height,
+    }
+}
+
+/// A column taller than it is wide on a landscape display is what a snapped
+/// window used to leave behind as its normal size.
+fn is_stray_column(bounds: WindowRect, work: WindowRect) -> bool {
+    bounds.width < bounds.height && work.width >= work.height
+}
+
+/// The normal frame under a maximized window that has no saved one. Windows
+/// restores to it; AppKit zooms from the frame the work area seeds.
+fn fallback_normal(work: WindowRect) -> WindowRect {
+    if cfg!(target_os = "windows") {
+        default_normal(work)
+    } else {
+        work
+    }
+}
+
+/// Whether a captured frame is one the window can rest at. Anything below its
+/// minimum is a transient of a state change, not a size to come back to.
+fn is_settled(frame: &WindowFrame, minimum: (f64, f64)) -> bool {
+    // One point of slack covers rounding between physical and logical pixels.
+    frame.bounds.width + 1.0 >= minimum.0.min(frame.monitor.bounds.width)
+        && frame.bounds.height + 1.0 >= minimum.1.min(frame.monitor.bounds.height)
 }
 
 fn placement(
@@ -45,7 +83,7 @@ fn placement(
     };
     let fallback = monitors.get(fallback).map(|monitor| Placement {
         monitor: fallback,
-        bounds: monitor.work,
+        bounds: fallback_normal(monitor.work),
         maximized: true,
     });
     let Some(saved) = saved else { return fallback };
@@ -83,6 +121,13 @@ fn placement(
     }
     let width = frame.width.max(minimum.0).min(work.width);
     let height = frame.height.max(minimum.1).min(work.height);
+    if cfg!(target_os = "windows") && is_stray_column(frame, work) {
+        return Some(Placement {
+            monitor: index,
+            bounds: default_normal(work),
+            maximized: saved.maximized,
+        });
+    }
     Some(Placement {
         monitor: index,
         bounds: WindowRect {
@@ -278,7 +323,7 @@ fn changed(window: &WebviewWindow) {
     {
         return;
     }
-    let captured = native::capture(window);
+    let captured = native::capture(window).filter(|frame| is_settled(frame, owner.minimum));
     let mut pending = owner.pending.lock().unwrap_or_else(|e| e.into_inner());
     if !pending.can_record() {
         return;
@@ -326,7 +371,7 @@ fn save_now(window: &WebviewWindow) {
     };
     // Tauri getters may wait for the main thread; never hold Pending here.
     let captured = if can_record {
-        native::capture(window)
+        native::capture(window).filter(|frame| is_settled(frame, owner.minimum))
     } else {
         None
     };
@@ -505,7 +550,7 @@ mod tests {
                 placement(frame.as_ref(), &monitors, 0, 1, (680.0, 480.0), true),
                 Some(Placement {
                     monitor: 1,
-                    bounds: monitors[1].work,
+                    bounds: fallback_normal(monitors[1].work),
                     maximized: true,
                 }),
                 "{frame:?}"
@@ -555,7 +600,7 @@ mod tests {
         };
         let fallback = Placement {
             monitor: 0,
-            bounds: monitors[0].work,
+            bounds: fallback_normal(monitors[0].work),
             maximized: true,
         };
         let cases = [
@@ -758,7 +803,7 @@ mod tests {
                 placement(None, &monitors, 0, current, (680.0, 480.0), false),
                 Some(Placement {
                     monitor: current,
-                    bounds: monitors[current].work,
+                    bounds: fallback_normal(monitors[current].work),
                     maximized: true,
                 })
             );
@@ -793,7 +838,7 @@ mod tests {
                 placement(Some(&saved), &monitors, 0, 1, (680.0, 480.0), false),
                 Some(Placement {
                     monitor: 0,
-                    bounds: monitors[0].work,
+                    bounds: fallback_normal(monitors[0].work),
                     maximized: true
                 }),
                 "width {bad}"
@@ -812,7 +857,7 @@ mod tests {
                 placement(Some(&saved), &monitors, 0, 1, (680.0, 480.0), false),
                 Some(Placement {
                     monitor: 0,
-                    bounds: monitors[0].work,
+                    bounds: fallback_normal(monitors[0].work),
                     maximized: true
                 })
             );
@@ -855,5 +900,115 @@ mod tests {
         assert!(pending.frame.as_ref().unwrap().maximized);
         remember(&mut pending, normal.clone());
         assert_eq!(pending.frame, Some(normal));
+    }
+
+    #[test]
+    fn main_window_frame_default_normal_is_centred_landscape() {
+        assert_eq!(
+            default_normal(rect(0.0, 0.0, 1920.0, 1032.0)),
+            rect(360.0, 116.0, 1200.0, 800.0)
+        );
+        // A small or offset work area bounds it.
+        assert_eq!(
+            default_normal(rect(-1024.0, 30.0, 1024.0, 700.0)),
+            rect(-1024.0, 30.0, 1024.0, 700.0)
+        );
+    }
+
+    #[test]
+    fn main_window_frame_ignores_transient_sizes() {
+        let normal = WindowFrame {
+            bounds: rect(100.0, 100.0, 1200.0, 800.0),
+            monitor: monitors()[0].identity.clone(),
+            maximized: false,
+        };
+        let sized = |width, height| WindowFrame {
+            bounds: rect(0.0, 0.0, width, height),
+            ..normal.clone()
+        };
+        let minimum = (680.0, 480.0);
+        assert!(is_settled(&normal, minimum));
+        assert!(is_settled(&sized(679.5, 479.5), minimum), "DPI rounding");
+        for (width, height) in [(160.0, 28.0), (400.0, 800.0), (1200.0, 40.0)] {
+            assert!(!is_settled(&sized(width, height), minimum));
+        }
+    }
+
+    #[test]
+    fn main_window_frame_maximizing_keeps_the_saved_normal_bounds() {
+        let normal = WindowFrame {
+            bounds: rect(100.0, 100.0, 1200.0, 800.0),
+            monitor: monitors()[0].identity.clone(),
+            maximized: false,
+        };
+        let mut pending = Pending::new();
+        pending.start(Ok(normal.clone()), || None);
+        remember(
+            &mut pending,
+            WindowFrame {
+                bounds: monitors()[0].work,
+                maximized: true,
+                ..normal.clone()
+            },
+        );
+        let frame = pending.frame.clone().unwrap();
+        assert!(frame.maximized);
+        assert_eq!(frame.bounds, normal.bounds);
+        // Minimizing captures nothing, so closing from there keeps it too.
+        let revision = pending.revision;
+        pending.finish(None, revision);
+        assert_eq!(pending.frame.unwrap().bounds, normal.bounds);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn main_window_frame_replaces_a_saved_column_before_maximizing() {
+        let landscape = Monitor {
+            identity: WindowMonitor {
+                name: Some("Primary".into()),
+                bounds: rect(0.0, 0.0, 1920.0, 1080.0),
+            },
+            work: rect(0.0, 0.0, 1920.0, 1032.0),
+        };
+        let place = |bounds, monitor: &Monitor, maximized| {
+            let saved = WindowFrame {
+                bounds,
+                monitor: monitor.identity.clone(),
+                maximized,
+            };
+            placement(
+                Some(&saved),
+                std::slice::from_ref(monitor),
+                0,
+                0,
+                (680.0, 480.0),
+                false,
+            )
+            .unwrap()
+        };
+        for maximized in [true, false] {
+            for column in [
+                rect(282.0, 79.0, 680.0, 1032.0),
+                rect(0.0, 0.0, 300.0, 700.0),
+                rect(960.0, 0.0, 960.0, 1032.0),
+            ] {
+                let plan = place(column, &landscape, maximized);
+                assert_eq!(plan.bounds, rect(360.0, 116.0, 1200.0, 800.0));
+                assert_eq!(plan.maximized, maximized);
+            }
+        }
+        // A chosen landscape size stays exactly as it was.
+        let chosen = rect(50.0, 60.0, 900.0, 640.0);
+        assert_eq!(place(chosen, &landscape, true).bounds, chosen);
+        // A display that itself stands upright keeps an upright window.
+        let upright = Monitor {
+            identity: WindowMonitor {
+                name: Some("Upright".into()),
+                bounds: rect(0.0, 0.0, 1080.0, 1920.0),
+            },
+            work: rect(0.0, 0.0, 1080.0, 1872.0),
+        };
+        let tall = rect(0.0, 0.0, 1080.0, 1400.0);
+        assert_eq!(place(tall, &upright, false).bounds, tall);
     }
 }
