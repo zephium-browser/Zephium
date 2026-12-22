@@ -20,6 +20,9 @@ pub(super) struct State {
     issued: Option<Revision>,
     #[serde(default)]
     pub plan: Vec<String>,
+    /// The way there it came with, and what the person made of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub road: Option<Road>,
     corrections: Vec<String>,
     agent: CardId,
     card: Option<(CardId, ResourceId)>,
@@ -309,7 +312,9 @@ impl Request {
                 && (!self.beside
                     || (!self.workspace && !self.selected.is_empty() && self.workflows.is_empty()))
                 && self.selected.len() <= MAX_CONTEXT_ITEMS
-                && self.workflows.len() <= 16,
+                && self.workflows.len() <= 16
+                && self.before.len() <= MAX_CONTEXT_ITEMS
+                && self.before.iter().all(|line| safe(line, 1024)),
         )?;
         for (i, s) in self.selected.iter().enumerate() {
             require(
@@ -326,6 +331,8 @@ impl Request {
 #[derive(Clone)]
 pub struct Document {
     pub answer: Answer,
+    /// The way there, where it takes more than the answer.
+    pub road: Option<Road>,
     pub sources: Vec<Source>,
     pub outputs: BTreeMap<u16, Output>,
     request: String,
@@ -342,12 +349,14 @@ pub struct Listing<'a> {
 impl Document {
     /// How it stands on the canvas.
     pub fn layout(&self) -> super::answer::Layout {
-        super::answer::Layout::of(self.answer.blocks(), &self.sources, &self.request)
+        let words = self.answer.their_words(&self.request);
+        super::answer::Layout::of(self.answer.blocks(), &self.sources, &words).settled(&self.answer)
     }
 
     /// How it stands while more of it is written.
     pub fn layout_so_far(&self) -> super::answer::Layout {
-        super::answer::Layout::so_far(self.answer.blocks(), &self.sources, &self.request)
+        let words = self.answer.their_words(&self.request);
+        super::answer::Layout::so_far(self.answer.blocks(), &self.sources, &words)
     }
 
     pub fn listing(&self, id: u16) -> Option<Listing<'_>> {
@@ -394,6 +403,15 @@ impl Document {
                 self.answer.language(),
             )
         })
+    }
+
+    /// Shows what was changed by hand before it is kept.
+    pub fn by_hand(&mut self, hand: &Hand) -> Result<()> {
+        let mut next = self.answer.clone();
+        next.by_hand(hand)?;
+        self.outputs = next.refresh(&self.sources, &self.request)?;
+        self.answer = next;
+        Ok(())
     }
 
     /// Local preview for a moving control, including during a model turn.
@@ -706,6 +724,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
         Ok(Document {
             request: state.request.words,
             answer: state.answer,
+            road: state.road,
             sources: state.sources,
             outputs,
         })
@@ -1063,6 +1082,51 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(changes(&old, self.answer(), &before, &after))
     }
 
+    /// What the person changes in the answer themselves. Nothing is read or
+    /// written anew for it.
+    pub async fn by_hand(&mut self, hand: &Hand) -> Result<()> {
+        require(!self.failed && !self.state.dispatching && self.state.status.closed())?;
+        let mut answer = self.state.answer.clone();
+        answer.by_hand(hand)?;
+        answer.refresh(&self.state.sources, &self.state.request.words)?;
+        let old = std::mem::replace(&mut self.state.answer, answer);
+        self.failed = true;
+        if let Err(e) = self.save().await {
+            self.state.answer = old;
+            return Err(e);
+        }
+        self.failed = false;
+        Ok(())
+    }
+
+    /// The person changes the way there, or starts it as it stands.
+    pub async fn on_road(&mut self, change: Travel) -> Result<()> {
+        require(!self.failed && !self.state.dispatching && self.state.status.closed())?;
+        let scope = self.key().scope();
+        let mut road = self.state.road.clone().ok_or(Error::Missing)?;
+        for (at, doer) in change.give.iter().flat_map(|(all, doer)| {
+            let doer = std::iter::repeat(doer);
+            all.iter().copied().zip(doer)
+        }) {
+            road.give(at, doer.clone())?;
+            if let Some(task) = road.tasks.get(at).copied() {
+                let assignment = road.legs[at].step.assignment.clone();
+                let base = self.product.snapshot(scope).await?.revision;
+                let edit = CanvasEdit::Planner(PlannerEdit::Assign(task, assignment));
+                self.product.edit(scope, base, edit).await?;
+            }
+        }
+        if change.begin {
+            require(road.ready())?;
+            road.begin(&self.product, scope).await?;
+        }
+        self.state.road = Some(road);
+        self.failed = true;
+        self.save().await?;
+        self.failed = false;
+        Ok(())
+    }
+
     pub async fn advance(&mut self, model: &LeadModel) -> Result<Vec<Event>> {
         require(!self.failed && !self.state.dispatching)?;
         if !self.events.is_empty() {
@@ -1322,6 +1386,7 @@ impl State {
             answer: Answer::default(),
             card: None,
             plan: vec![],
+            road: None,
             corrections: vec![],
             learned: vec![],
             status: TaskState::Running,

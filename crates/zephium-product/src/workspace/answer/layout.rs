@@ -19,6 +19,8 @@ pub struct Layout {
     /// Every thing in it as it was written, for where they stand plainly one
     /// below the other.
     pub plain: Vec<u16>,
+    /// The person settled on the one it takes.
+    pub chosen: bool,
 }
 
 pub enum Stands {
@@ -103,6 +105,26 @@ const SHORT: usize = 280;
 const FIGURES: usize = 4;
 
 impl Layout {
+    /// With the one the person took, whatever the head of it says.
+    pub(crate) fn settled(mut self, answer: &Answer) -> Self {
+        if let (
+            true,
+            Stands::Choice {
+                things,
+                pick,
+                table,
+                ..
+            },
+        ) = (answer.chosen(), &mut self.stands)
+            && let Some(name) = answer.taken(*table)
+            && let Some(at) = things.iter().position(|t| t.name == name)
+        {
+            *pick = Some(at);
+            self.chosen = true;
+        }
+        self
+    }
+
     /// The same while it is being written. What compares or describes things
     /// is shown whole, so that nothing changes its place with every line.
     pub fn so_far(blocks: &[Block], sources: &[Source], request: &str) -> Self {
@@ -134,6 +156,7 @@ impl Layout {
             next: vec![],
             rest: vec![],
             plain: vec![],
+            chosen: false,
         };
         let mut found = Found::default();
         let next = |b: &Block| {

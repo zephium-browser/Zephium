@@ -207,6 +207,10 @@ mod tests {
     #[tokio::test]
     async fn coding_assignment_obeys_the_limit_and_taking_it_back_revokes_the_generation() {
         use zephium_agents::HostConfig;
+        let given = || outside::Handed {
+            words: "Check the edit".into(),
+            ..Default::default()
+        };
         let (dir, p, s) = setup().await;
         let mut agents = outside::Sessions::new(p.clone(), HostConfig::Fake);
         let agent = zephium_agents::Provider::Acp {
@@ -227,7 +231,7 @@ mod tests {
         .await
         .unwrap();
         let job = p.work_queue().await.unwrap().next.unwrap();
-        let session = agents.assigned(job.clone()).await.unwrap();
+        let session = agents.assigned(job.clone(), given()).await.unwrap();
         assert_eq!(rows(&p, s).await[0].run, Some(session.run));
         assert!(p.work_queue().await.unwrap().next.is_none());
         edit(
@@ -241,7 +245,7 @@ mod tests {
         assert_eq!(queue.stop[0].run, session.run);
         agents.stop_run(session.run).await.unwrap();
         p.stopped(session.run).await.unwrap();
-        assert!(agents.assigned(job).await.is_err());
+        assert!(agents.assigned(job, given()).await.is_err());
         agents.shutdown().await.unwrap();
         let run = start(&p, p.work_queue().await.unwrap().next.unwrap())
             .await

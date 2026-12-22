@@ -272,6 +272,7 @@ async fn compare(runs: Runs) -> Result<()> {
         beside: false,
         workspace: false,
         workflows: vec![],
+        before: vec![],
     };
     let mut session = runs
         .launch(Ok((request, 0)), model(script.clone()), HashMap::new())

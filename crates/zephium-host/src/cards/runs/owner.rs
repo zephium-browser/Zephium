@@ -21,6 +21,10 @@ pub enum RunAsk {
     Allow(Key, ResourceId),
     Refuse(Key, ResourceId),
     Adjust(Key, u16, i64),
+    /// The person changes something in the answer themselves.
+    Hand(Key, Hand),
+    /// They change the way there, or start it.
+    Road(Key, Travel),
     /// Put an answer into the page's own field, for the person to send: the
     /// page's card, its address, the words.
     Answer(CardId, String, String),
@@ -40,7 +44,9 @@ impl RunAsk {
             | Self::Stop(k)
             | Self::Allow(k, _)
             | Self::Refuse(k, _)
-            | Self::Adjust(k, ..) => Some(*k),
+            | Self::Adjust(k, ..)
+            | Self::Hand(k, _)
+            | Self::Road(k, _) => Some(*k),
         }
     }
 }
@@ -314,6 +320,16 @@ impl Book {
                 } else {
                     runs.adjust(k, id, n).await.map_err(refusal)?;
                 }
+                self.refresh(&runs, k).await?;
+                return Ok(Some(k));
+            }
+            Road(k, change) => {
+                runs.on_road(k, change).await.map_err(refusal)?;
+                self.refresh(&runs, k).await?;
+                return Ok(Some(k));
+            }
+            Hand(k, hand) => {
+                runs.by_hand(k, &hand).await.map_err(refusal)?;
                 self.refresh(&runs, k).await?;
                 return Ok(Some(k));
             }

@@ -1,10 +1,13 @@
 //! An ordered, revisable document. A formula is a short postfix program over
 //! exact decimals, without jumps, recursion or calls.
 mod days;
+mod hands;
 mod known;
 pub(crate) mod layout;
 mod world;
 pub use days::{Cost, Costs, Day, Stop};
+use hands::Hands;
+pub use hands::{Hand, Spot};
 pub use known::{Basis, Known, Place};
 pub use layout::{Layout, Shows, Stands, Thing};
 pub use world::{Appointment, Clock};
@@ -502,6 +505,9 @@ pub struct Answer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     basis: Option<(String, Vec<Citation>)>,
     blocks: Vec<Block>,
+    /// What the person changed by hand.
+    #[serde(default, skip_serializing_if = "Hands::is_empty")]
+    hands: Hands,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -955,6 +961,7 @@ impl Answer {
         require(self.design.as_ref().is_none_or(Design::valid))?;
         require(self.blocks.len() <= 64 && encoded(self)?.len() <= 64 * 1024)?;
         let mut values = BTreeMap::new();
+        let request = &*self.their_words(request);
         let mut ctx = Context {
             request,
             sources,

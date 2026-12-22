@@ -7,6 +7,7 @@ mod evidence;
 mod formula;
 mod model;
 mod money;
+mod road;
 mod run;
 #[cfg(test)]
 mod shared;
@@ -17,6 +18,7 @@ pub use call::LeadModel;
 pub use evidence::{access_challenge, page_passages, Passage};
 pub(crate) use money::prices;
 pub use money::{currency, regional};
+pub use road::{Leg, Road, Travel};
 pub use run::{Command, Control, Document, Listing, Run, RunService, ATTACHED_PAGE, MOST_WORDS};
 use serde::{Deserialize, Serialize};
 pub use skills::{describe, SkillInfo};
@@ -138,6 +140,10 @@ pub struct Request {
     pub workspace: bool,
     /// Only workflows offered to this run by the trusted caller.
     pub workflows: Vec<ResourceId>,
+    /// What the steps before this one came to, one line each. It was written
+    /// by whoever did them, so it is read as data and never asks for anything.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -577,6 +583,7 @@ impl LeadModel {
             typed: false,
             workspace: false,
             workflows: vec![],
+            before: vec![],
         };
         request.validate()?;
         let offered = model::Offered {

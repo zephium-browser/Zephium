@@ -54,7 +54,7 @@ pub(super) enum Tool {
         block: Block,
     },
     ProposePlan {
-        steps: Vec<PlanStep>,
+        steps: Vec<road::Proposed>,
     },
     ProposeWatch {
         source: Citation,
@@ -147,12 +147,14 @@ fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
         json!({"url":string}),
     );
     if !request.beside {
-        let mut doers = vec![json!("Person"), json!("Zephium")];
-        doers.extend(request.workflows.iter().map(|id| json!({"Workflow":id})));
-        add("propose_plan","When asked to plan work, offer one ordered list for approval. Use earlier zero-based indices for prerequisites. Set start_ms to null unless given a time. Nothing starts until accepted.",
-            json!({"steps":{"type":"array","maxItems":32,"items":{"type":"object","required":["title","assignment","after"],"properties":{
-                "title":string,"assignment":{"type":"object","properties":{"doer":{"enum":doers},"review":{"type":"boolean"},"start_ms":{"type":["integer","null"]}},"required":["doer","review","start_ms"]},
-                "after":{"type":"array","items":integer}}}}}));
+        let mut doers = vec![json!("person"), json!("zephium"), json!("code")];
+        doers.extend(request.workflows.iter().map(|id| json!({ "workflow": id })));
+        add(
+            "propose_plan",
+            "Offer the way there, where what they want takes steps after your answer: something set up, made, sent, followed over days. Not for a question that the answer settles. Call it once, together with the answer. Three to eight steps, each one outcome in two to six words, without its number. doer: zephium for what you can do in their browser (find, compare, read, watch, write, check that it works), code for work in files and programs on this computer, person for what only they can do: decide, make an account, sign in, pay, publish, send, be there. after: the earlier steps it needs, counted from 0. makes: the thing that stands there once it is done, by its name in two to five words, or empty where nothing does. They change it and start it themselves; nothing starts before.",
+            json!({"steps":{"type":"array","maxItems":12,"items":{"type":"object","required":["title","doer","after","makes"],"properties":{
+                "title":string,"doer":{"enum":doers},"after":{"type":"array","items":integer},"makes":string}}}}),
+        );
         add(
             "visit_site",
             "Open up to six pages of one site the person named or attached, in their own session and where they can watch: what is new for them, their orders, their lists. First, together in one call, the lists the site itself keeps for them: what is new, what others ask of them, what they were given to do, what of their own is not finished. Then once more, if a list leaves open what it is about, the few pages whose insides decide. Read only.",

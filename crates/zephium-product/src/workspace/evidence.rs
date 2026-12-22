@@ -397,7 +397,7 @@ pub fn access_challenge(title: &str, text: &str) -> bool {
             .contains("performing security verification")
 }
 impl super::Found {
-    pub(super) fn blocked(&self) -> bool {
+    pub fn blocked(&self) -> bool {
         self.passages
             .iter()
             .take(8)

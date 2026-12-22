@@ -159,6 +159,7 @@ pub struct CardPages {
     permissions: tokio::sync::watch::Receiver<crate::sites::Catalog>,
     extensions: Arc<webext::WebExtensions>,
     store: Arc<SqliteStore>,
+    media: zephium_store::MediaStore,
     pub(crate) ready: Arc<AtomicBool>,
     live: HashMap<CardId, Resident>,
     discarded: indexmap::IndexMap<CardId, (zephium_core::ids::ProfileId, ItemId)>,
@@ -229,6 +230,7 @@ impl CardPages {
             permissions: profile.permissions.clone(),
             extensions: Arc::new(webext::WebExtensions::new(&profile.dir.path)),
             store: profile.store.clone(),
+            media: profile.media(),
             ready: Default::default(),
             live: HashMap::new(),
             discarded: Default::default(),
@@ -312,6 +314,7 @@ impl CardPages {
             self.partition,
             search.anonymous(self.public),
             self.store.clone(),
+            self.media.clone(),
         )
     }
     pub(crate) fn profile(&self) -> zephium_core::ids::ProfileId {

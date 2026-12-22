@@ -41,6 +41,9 @@ pub(super) fn safe(text: &str) -> bool {
         && !text.contains('\0')
         && !zephium_agentic::contains_recognized_secret(text)
 }
+/// A file of words longer than this is not read.
+const MOST_FILE: usize = 256 * 1024;
+
 fn reading(text: String) -> Result<Reading> {
     reading_within(text, MAX_CONTEXT_ITEM_BYTES)
 }
@@ -787,6 +790,20 @@ impl w::Host for Host {
                     return Err(Error::Missing);
                 };
                 let card = s.card;
+                // Nobody has to look on while a task is done: with another
+                // workspace in the window, its pages are read as anyone can.
+                if mode == ReadMode::Workspace
+                    && s.quote.is_none()
+                    && self.runs.product.assignment().is_some()
+                    && !self.runs.visible.active_scope(key.scope())
+                {
+                    let found = self.read_result(key, None, url).await?;
+                    if found.blocked() {
+                        return Err(Error::Invalid);
+                    }
+                    let words = found.passages.iter().map(|p| p.text.as_str());
+                    return reading(words.collect::<Vec<_>>().join("\n"));
+                }
                 let read = self.page(key, mode, s, url);
                 // A page the run opened is not waited for once it has died.
                 let read = tokio::select! {
@@ -888,6 +905,30 @@ impl w::Host for Host {
                     return Err(Error::Invalid);
                 };
                 reading(document.plain_text())
+            }
+            p::CardKind::Table(id) if mode == ReadMode::Workspace => {
+                let View::Resource(r) = get(Query::Resource(id)).await? else {
+                    return Err(Error::Missing);
+                };
+                let ResourceContent::Object { object } = r.draft.content else {
+                    return Err(Error::Invalid);
+                };
+                reading(object.data.plain_text())
+            }
+            p::CardKind::File(id) if mode == ReadMode::Workspace => {
+                let View::Resource(r) = get(Query::Resource(id)).await? else {
+                    return Err(Error::Missing);
+                };
+                let ResourceContent::Media { asset } = r.draft.content else {
+                    return Err(Error::Invalid);
+                };
+                let (media, profile) = (self.runs.media.clone(), key.profile);
+                let bytes = tokio::task::spawn_blocking(move || {
+                    media.read(profile, &asset.digest, MOST_FILE)
+                });
+                let bytes = bytes.await.map_err(|_| Error::Unavailable)?;
+                let text = String::from_utf8(bytes.ok_or(Error::Missing)?);
+                reading(text.map_err(|_| Error::Invalid)?)
             }
             p::CardKind::WorkflowBoard(id) if mode == ReadMode::Workspace => {
                 let View::Workflow(d) = get(Query::Workflow(id)).await? else {

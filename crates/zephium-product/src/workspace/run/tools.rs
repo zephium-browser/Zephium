@@ -888,14 +888,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
             }
             Tool::ProposePlan { steps } => {
-                require(steps.iter().all(|s| match s.assignment.doer {
-                    Doer::Person | Doer::Zephium => true,
-                    Doer::Workflow(id) => self.state.request.workflows.contains(&id),
-                    _ => false,
-                }))?;
-                self.product
-                    .propose(key.scope(), Proposal::Plan(steps))
-                    .await?;
+                let mut road = Road::proposed(steps, &self.state.request)?;
+                road.offer(&self.product, key.scope()).await?;
+                self.state.road = Some(road);
             }
             Tool::ProposeWatch {
                 source,

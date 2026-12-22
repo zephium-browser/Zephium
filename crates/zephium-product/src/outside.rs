@@ -25,6 +25,16 @@ pub struct Selected {
     pub quote: Option<String>,
 }
 
+/// What a task gives a coding agent to start with.
+#[derive(Clone, Default)]
+pub struct Handed {
+    /// What the person wrote.
+    pub words: String,
+    pub selected: Vec<Selected>,
+    /// What the steps before it came to. Data, as the cards are.
+    pub before: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ResultItem {
     File {
@@ -223,15 +233,20 @@ impl Worker<'_> {
     fn input(
         &self,
         scope: Scope,
-        words: String,
-        selected: &[Selected],
+        given: Handed,
         offered: Option<&[ResourceId]>,
     ) -> Result<TurnInput, Error> {
+        let Handed {
+            words,
+            selected,
+            before,
+        } = given;
         if !safe(&words, 16384) || selected.len() > MAX_CONTEXT_ITEMS || scope.workspace.is_none() {
             return Err(Error::Invalid);
         }
         let mut data = BTreeMap::new();
-        for s in selected {
+        let mut room_left = MAX_CONTEXT_TOTAL_BYTES / 2;
+        for s in &selected {
             let item = self.card(scope, s.card)?;
             if item.changed != s.changed || data.contains_key(&item.id) {
                 return Err(Error::Conflict);
@@ -258,12 +273,22 @@ impl Worker<'_> {
                 }
                 _ => item.title,
             };
+            // A long one is given as far as it goes, and none past the room.
+            let room = MAX_CONTEXT_ITEM_BYTES.min(room_left);
+            if room < 64 {
+                break;
+            }
+            let value = zephium_core::work::context::truncate(&value, room).0;
             if !safe(&value, MAX_CONTEXT_ITEM_BYTES) {
                 return Err(Error::Invalid);
             }
+            room_left -= value.len();
             data.insert(item.id, value);
         }
         let mut payload = serde_json::json!({"cards":data});
+        if !before.is_empty() {
+            payload["earlier_steps"] = serde_json::json!(before);
+        }
         if let Some(allowed) = offered {
             let mut library = self.library(scope, &words.chars().take(240).collect::<String>())?;
             library.workflows.retain(|flow| allowed.contains(&flow.id));
@@ -285,15 +310,15 @@ impl Worker<'_> {
     fn start_session(
         &mut self,
         scope: Scope,
-        words: String,
-        selected: Vec<Selected>,
+        given: Handed,
         provider: agent::Provider,
         offered: Option<Vec<ResourceId>>,
         token: Option<ResourceId>,
     ) -> Result<(Session, TurnInput), Error> {
-        let title = words.chars().take(128).collect::<String>();
-        let input = self.input(scope, words, &selected, offered.as_deref())?;
-        let cards = selected.iter().map(|s| s.card).collect();
+        let title = given.words.lines().next().unwrap_or_default();
+        let title = title.chars().take(128).collect::<String>();
+        let cards = given.selected.iter().map(|s| s.card).collect();
+        let input = self.input(scope, given, offered.as_deref())?;
         Ok((
             self.open_session(scope, title, cards, provider, token)?,
             input,
@@ -561,10 +586,15 @@ impl Sessions {
         share_library: bool,
         access: Option<Connection>,
     ) -> Result<Session, Error> {
-        self.launch_for(scope, spec, words, selected, share_library, (access, None))
+        let given = Handed {
+            words,
+            selected,
+            before: vec![],
+        };
+        self.launch_for(scope, spec, given, share_library, (access, None))
             .await
     }
-    pub async fn assigned(&mut self, job: Dispatch) -> Result<Session, Error> {
+    pub async fn assigned(&mut self, job: Dispatch, given: Handed) -> Result<Session, Error> {
         let Doer::Coding { agent, folder } = job.item.assignment.doer else {
             return Err(Error::Invalid);
         };
@@ -582,15 +612,8 @@ impl Sessions {
             #[cfg(target_os = "macos")]
             group_record: None,
         };
-        self.launch_for(
-            job.scope,
-            spec,
-            job.item.title,
-            vec![],
-            false,
-            (None, Some(job.token)),
-        )
-        .await
+        self.launch_for(job.scope, spec, given, false, (None, Some(job.token)))
+            .await
     }
     pub async fn stop_run(&mut self, run: ResourceId) -> Result<(), Error> {
         let key = self
@@ -605,8 +628,7 @@ impl Sessions {
         &mut self,
         scope: Scope,
         mut spec: agent::StartSpec,
-        words: String,
-        selected: Vec<Selected>,
+        given: Handed,
         share_library: bool,
         (access, token): (Option<Connection>, Option<ResourceId>),
     ) -> Result<Session, Error> {
@@ -632,7 +654,7 @@ impl Sessions {
         let provider = spec.provider.clone();
         let (key, input) = self
             .product
-            .on_worker(move |w| w.start_session(scope, words, selected, provider, offered, token))
+            .on_worker(move |w| w.start_session(scope, given, provider, offered, token))
             .await?;
         let id = session_id(&key.run.to_string()).map_err(|_| Error::Invalid)?;
         spec.id = id.clone();
@@ -732,7 +754,12 @@ impl Sessions {
             .product
             .on_worker(move |w| {
                 w.session(key)?;
-                w.input(key.scope, words, &selected, None)
+                let given = Handed {
+                    words,
+                    selected,
+                    before: vec![],
+                };
+                w.input(key.scope, given, None)
             })
             .await?;
         let session = self.live.get_mut(&id).ok_or(Error::Missing)?;
