@@ -102,8 +102,8 @@ impl Shell {
             b.items.clear();
             self.list_notes(false, w, cx);
         }
-        self.places.cursor = self.places.books.current_note();
-        self.focus_place(w, cx);
+        self.places.hands.notes.cursor = self.places.books.current_note();
+        self.focus_at(At::Notes, w, cx);
         cx.notify();
     }
 
@@ -116,7 +116,7 @@ impl Shell {
         let b = &mut self.places.books;
         b.trash = false;
         b.mentions = None;
-        self.clear_line(w, cx);
+        self.clear_line(At::Notes, w, cx);
         if title.is_empty() {
             self.blank_note(w, cx)
         } else {
@@ -132,7 +132,14 @@ impl Shell {
     ) -> AnyElement {
         self.sort_notes();
         let folder = self.places.books.folder.is_some();
-        let line = self.line("Find a note, or start one", Self::note_enter, window, cx);
+        let whole = self.places.open == Some(super::super::Panel::Notes);
+        let line = self.line(
+            At::Notes,
+            "Find a note, or start one",
+            Self::note_enter,
+            window,
+            cx,
+        );
         let look = cx.look();
         let b = &self.places.books;
         let whole_list = !b.trash && b.mentions.is_none();
@@ -179,10 +186,10 @@ impl Shell {
                         s.open_menu(Subject::Notes, at, w, cx)
                     })),
             )
-            .when(side, |el| {
+            .when(side && !whole, |el| {
                 el.child(
                     place::split_button("whole-notes", true)
-                        .on_press(act(cx, |s, _, cx| s.split_panel(cx))),
+                        .on_press(act(cx, |s, _, cx| s.split_panel(Panel::Notes, cx))),
                 )
             });
         let hears = self.hears();
@@ -212,7 +219,7 @@ impl Shell {
                 .py(space::s4())
                 .capture_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, w, cx| {
                     if e.keystroke.key == "down" && !e.keystroke.modifiers.modified() {
-                        s.focus_place(w, cx);
+                        s.focus_at(At::Notes, w, cx);
                         s.note_move(1, cx);
                         cx.stop_propagation();
                     }
@@ -224,7 +231,7 @@ impl Shell {
             .role(gpui::Role::List)
             .aria_label("Notes")
             .overflow_y_scroll()
-            .track_scroll(&self.places.scroll)
+            .track_scroll(&self.places.hands.notes.scroll)
             .min_h_0()
             .flex_1()
             .pb(space::s16());
@@ -239,7 +246,7 @@ impl Shell {
                     0,
                 )));
             }
-            rows = rows.child(self.note_row(i, note, side, window, cx));
+            rows = rows.child(self.note_row(i, note, side && !whole, window, cx));
         }
         let find = b.search.trim().to_owned();
         if whole_list && !find.is_empty() {
@@ -306,11 +313,13 @@ impl Shell {
         let today = self.today();
         let keys = self
             .places
+            .hands
+            .notes
             .focus
             .as_ref()
             .is_some_and(|f| f.is_focused(window));
         let open = !side && b.doc.as_ref().is_some_and(|d| d.summary.id == note.id);
-        let cursor = keys && resource.is_some() && self.places.cursor == resource;
+        let cursor = keys && resource.is_some() && self.places.hands.notes.cursor == resource;
         let about = resource.is_some_and(|id| self.menu_subject(cx) == Some(Subject::Note(id)));
         let marked = open || cursor || about;
         // Today it is the hour that tells them apart.
@@ -394,9 +403,9 @@ impl Shell {
                     .child(small(look.ink.tertiary).min_w_0().one_line().child(preview))
             }))
             .on_click(cx.listener(move |s, _, w, cx| {
-                s.places.cursor = resource;
+                s.places.hands.notes.cursor = resource;
                 if trashed {
-                    s.focus_place(w, cx);
+                    s.focus_at(At::Notes, w, cx);
                     cx.notify();
                 } else {
                     s.read_note(Call::Get { id: id.clone() }, w, cx)
@@ -420,11 +429,13 @@ impl Shell {
             .iter()
             .filter_map(|n| ResourceId::parse(&n.id))
             .collect();
-        let at = ids.iter().position(|id| Some(*id) == self.places.cursor);
+        let at = ids
+            .iter()
+            .position(|id| Some(*id) == self.places.hands.notes.cursor);
         let next = at
             .map_or(0, |i| i.saturating_add_signed(step))
             .min(ids.len().saturating_sub(1));
-        self.places.cursor = ids.get(next).copied();
+        self.places.hands.notes.cursor = ids.get(next).copied();
         cx.notify();
     }
 
@@ -473,7 +484,7 @@ impl Shell {
             }))
             .child(
                 place::split_button("beside-notes", side)
-                    .on_press(act(cx, |s, _, cx| s.split_panel(cx))),
+                    .on_press(act(cx, |s, _, cx| s.split_panel(Panel::Notes, cx))),
             )
             .into_any_element()
     }
@@ -574,7 +585,7 @@ impl Shell {
                     b.mentions = None;
                     b.menu = true;
                     b.items.clear();
-                    s.clear_line(w, cx);
+                    s.clear_line(At::Notes, w, cx);
                     s.list_notes(false, w, cx);
                     cx.notify()
                 },
@@ -671,9 +682,9 @@ impl Shell {
             Sign::Add,
             |s, id, w, cx| {
                 s.places.books.folder = Some(id);
-                s.places.books.before_folder = s.places.line.take();
-                s.line("Name the folder", Self::note_enter, w, cx);
-                s.focus_line(w, cx);
+                s.places.books.before_folder = s.places.hands.notes.line.take();
+                s.line(At::Notes, "Name the folder", Self::note_enter, w, cx);
+                s.focus_line(At::Notes, w, cx);
                 cx.notify()
             },
         )];
@@ -773,7 +784,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.places.books.folder.as_ref()?;
-        let line = self.line("Name the folder", Self::note_enter, window, cx);
+        let line = self.line(At::Notes, "Name the folder", Self::note_enter, window, cx);
         Some(
             div()
                 .flex_none()

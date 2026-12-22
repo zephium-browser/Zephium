@@ -187,7 +187,7 @@ impl Shell {
             return;
         }
         self.places.planner.runs = true;
-        self.focus_place(window, cx);
+        self.focus_at(At::Tasks, window, cx);
         cx.notify();
     }
 
@@ -199,6 +199,12 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let whole = self.places.open == Some(Panel::Tasks);
+        if side && whole {
+            return self.task_lists(cx);
+        }
+        // The card beside them shows the lists.
+        let apart = self.lists_in_card(Panel::Tasks);
         if self.places.planner.runs {
             let wide = if side {
                 room - space::s8() * 2.
@@ -207,7 +213,10 @@ impl Shell {
             };
             return self.render_runs(wide, window, cx);
         }
-        if self.places.planner.calendar.is_some() {
+        if side {
+            // It has no room for a day.
+            self.leave_calendar(cx);
+        } else if self.places.planner.calendar.is_some() {
             return self.render_calendar(room, window, cx);
         }
         self.load_list(cx);
@@ -221,7 +230,7 @@ impl Shell {
             place::content_width(room)
         };
         let rail = size::menu_choices() - space::s24();
-        let wide = if folded {
+        let wide = if folded || apart {
             width
         } else {
             width - rail - space::s32()
@@ -232,7 +241,7 @@ impl Shell {
         let list = plan.list;
         let two_lines = wide < size::menu_choices() * 3.;
         let finds = plan.command == Some("/");
-        let head = self.list_head(side, folded, cx);
+        let head = self.list_head(side, folded && !apart, cx);
         let about = self.list_about(cx);
         let compose =
             (list != List::Trash || finds).then(|| self.render_compose(two_lines, window, cx));
@@ -302,11 +311,17 @@ impl Shell {
             )
             .children(self.list_foot(cx))
             .children(over);
-        self.place_frame("tasks-place", cx)
+        self.place_frame(At::Tasks, "tasks-place", cx)
             .flex_row()
             .on_key_down(cx.listener(Self::plan_key))
             .on_action(cx.listener(|s, _: &crate::shell::actions::Undo, w, cx| {
-                if s.places.focus.as_ref().is_some_and(|f| f.is_focused(w)) {
+                if s.places
+                    .hands
+                    .tasks
+                    .focus
+                    .as_ref()
+                    .is_some_and(|f| f.is_focused(w))
+                {
                     s.undo_task(cx);
                 } else {
                     cx.propagate();
@@ -322,7 +337,10 @@ impl Shell {
             .w(width)
             .mx_auto()
             .h_full()
-            .children((!folded).then(|| self.task_nav(cx).w(rail).h_full()))
+            .children((!folded && !apart).then(|| {
+                let nav = self.task_nav(cx).pt(size::table_row());
+                nav.w(rail).h_full()
+            }))
             .child(main)
             .into_any_element()
     }
@@ -403,14 +421,8 @@ impl Shell {
             })
             .when(side, |el| {
                 el.child(
-                    icon("task-calendar", Sign::Calendar, "Calendar").on_press(act(
-                        cx,
-                        |s, w, cx| {
-                            // A day needs more room than there is beside a page.
-                            s.split_panel(cx);
-                            s.open_calendar(false, w, cx)
-                        },
-                    )),
+                    icon("task-calendar", Sign::Calendar, "Calendar")
+                        .on_press(act(cx, |s, w, cx| s.open_calendar(false, w, cx))),
                 )
             })
             .child(
@@ -425,7 +437,7 @@ impl Shell {
             .child(
                 place::split_button("split-tasks", side)
                     .help_keys("B")
-                    .on_press(act(cx, |s, _, cx| s.split_panel(cx))),
+                    .on_press(act(cx, |s, _, cx| s.split_panel(Panel::Tasks, cx))),
             )
             .into_any_element()
     }
@@ -565,7 +577,7 @@ impl Shell {
                 if plan.board && matches!(plan.list, List::Done | List::Trash) {
                     return s.show_list(List::Today, 0, w, cx);
                 }
-                s.focus_place(w, cx);
+                s.focus_at(At::Tasks, w, cx);
                 cx.notify();
             });
         });
@@ -586,8 +598,7 @@ impl Shell {
             .overflow_y_scroll()
             .flex_none()
             .step(text::body())
-            .text_color(look.ink.secondary)
-            .pt(size::table_row());
+            .text_color(look.ink.secondary);
         let today = self.today();
         let tab = |i: usize, list: List, name: &str, sign: Sign| {
             let change = match list {
@@ -597,7 +608,7 @@ impl Shell {
                 List::Project(id) => Change::Project(Some(id), None),
                 _ => Change::Complete,
             };
-            let on = plan.list == list && !plan.runs;
+            let on = plan.list == list && !plan.runs && !plan.in_calendar();
             div()
                 .id(("plan-drop", i))
                 .rounded(radius::groove())
@@ -609,7 +620,10 @@ impl Shell {
                 }))
                 .child(
                     ListRow::new(("plan-tab", i), name.to_owned())
-                        .on_press(act(cx, move |s, w, cx| s.show_list(list, 0, w, cx)))
+                        .on_press(act(cx, move |s, w, cx| {
+                            s.leave_calendar(cx);
+                            s.show_list(list, 0, w, cx)
+                        }))
                         .chosen(on)
                         .lead(Glyph::new(sign).color(if on {
                             look.ink.primary
@@ -660,10 +674,29 @@ impl Shell {
             .child(div().h(space::s16()))
             .child(
                 ListRow::new("agent-work", "Agent’s work")
+                    .chosen(plan.runs)
                     .on_press(act(cx, |s, w, cx| s.show_runs(w, cx)))
                     .lead(Glyph::new(Sign::Agent).color(look.ink.secondary)),
             )
             .child(tab(LISTS.len(), done, name, sign))
+    }
+
+    /// The lists in the card, while their tasks stand in the middle.
+    fn task_lists(&self, cx: &Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .px(space::s8())
+            .child(
+                place::toolbar()
+                    .pl(space::s8())
+                    .step(text::title())
+                    .text_color(cx.look().ink.primary)
+                    .child("Tasks"),
+            )
+            .child(self.task_nav(cx).flex_1().min_h_0())
+            .into_any_element()
     }
 
     fn line_at(
@@ -896,10 +929,12 @@ impl Shell {
         let over = closed != ticking;
         let keys = self
             .places
+            .hands
+            .tasks
             .focus
             .as_ref()
             .is_some_and(|f| f.contains_focused(window, cx));
-        let cursor = self.places.cursor == Some(id) && keys;
+        let cursor = self.places.hands.tasks.cursor == Some(id) && keys;
         let about = self.menu_subject(cx) == Some(Subject::Task(TaskMenu::Task(id)));
         let marked = plan.selected.contains(&id) || cursor || about;
         let state = match t.state {
@@ -961,7 +996,7 @@ impl Shell {
             StandMark::new(stand(state, false)).into_any_element()
         } else {
             let press = act(cx, move |s, w, cx| {
-                s.focus_place(w, cx);
+                s.focus_at(At::Tasks, w, cx);
                 s.tick_task(id, closed, cx);
             });
             StandButton::new(
@@ -1027,11 +1062,11 @@ impl Shell {
             .child(words)
             .children(ends.then_some(end))
             .on_click(cx.listener(move |s, event: &gpui::ClickEvent, w, cx| {
-                s.places.cursor = Some(id);
+                s.places.hands.tasks.cursor = Some(id);
                 if event.modifiers().shift || event.modifiers().secondary(cx) {
                     s.run_command("x", w, cx);
                 } else if s.places.planner.list == List::Trash {
-                    s.focus_place(w, cx);
+                    s.focus_at(At::Tasks, w, cx);
                     cx.notify();
                 } else {
                     s.unfold(id, false, w, cx);
@@ -1047,7 +1082,7 @@ impl Shell {
                     cx.stop_propagation();
                 }),
             );
-        let row = if self.places.cursor == Some(id) {
+        let row = if self.places.hands.tasks.cursor == Some(id) {
             self.spot("row", row.into_any_element()).into_any_element()
         } else {
             row.into_any_element()
@@ -1214,7 +1249,7 @@ impl Shell {
                 .child(div().flex_1().min_w_0().children(doing).children(facts))
                 .children(known.take())
         });
-        let on = self.places.cursor == Some(id);
+        let on = self.places.hands.tasks.cursor == Some(id);
         div()
             .w_full()
             .pb(space::s6())
@@ -1289,7 +1324,7 @@ impl Shell {
         let today = self.today();
         let plan = &self.places.planner;
         let command = plan.command;
-        let agent = self.places.to_agent;
+        let agent = self.places.hands.tasks.to_agent;
         let mut said = div()
             .flex()
             .flex_wrap()
@@ -1308,7 +1343,7 @@ impl Shell {
                     .on_press(act(cx, |s, w, cx| s.submit_plan(w, cx))),
             );
         } else if command.is_none()
-            && let Some(w) = &self.places.written
+            && let Some(w) = &self.places.hands.tasks.written
         {
             any = true;
             let when = match (w.due, &w.time) {
@@ -1345,7 +1380,7 @@ impl Shell {
                     .size(ButtonSize::Small)
                     .on(agent)
                     .on_press(act(cx, |s, _, cx| {
-                        s.places.to_agent = !s.places.to_agent;
+                        s.places.hands.tasks.to_agent = !s.places.hands.tasks.to_agent;
                         cx.notify();
                     })),
             );

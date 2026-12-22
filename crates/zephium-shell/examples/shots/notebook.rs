@@ -33,7 +33,7 @@ pub(super) fn show(s: &mut Shell, n: u8, cx: &mut gpui::Context<Shell>) {
         )
     }
     if n == 1 || n == 3 {
-        s.split_panel(cx);
+        s.split_panel(zephium_shell::places::Panel::Notes, cx);
     }
     if (2..7).contains(&n) {
         let hours = [

@@ -33,18 +33,15 @@ impl Shell {
     pub(in crate::shell::places) fn render_hours(
         &mut self,
         width: Pixels,
+        side: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if !self.places.hours.loaded && self.places.hours.read.is_none() {
             self.hours_query(cx)
         }
-        let keyboard = self
-            .places
-            .focus
-            .get_or_insert_with(|| cx.focus_handle())
-            .clone();
-        let entry = self.line("Site to pause", Self::add_site, w, cx);
+        let keyboard = self.places.hands.time.focus(cx);
+        let entry = self.line(At::Time, "Site to pause", Self::add_site, w, cx);
         let look = cx.look();
         let h = &self.places.hours;
         let wide = !place::narrow(width);
@@ -89,8 +86,8 @@ impl Shell {
                 .anchor(gpui::Anchor::TopRight),
             )
             .child(
-                place::split_button("beside-time", self.panel_beside())
-                    .on_press(act(cx, |s, _, cx| s.split_panel(cx))),
+                place::split_button("beside-time", side)
+                    .on_press(act(cx, |s, _, cx| s.split_panel(Panel::Time, cx))),
             );
         let mut content = stack()
             .w_full()
@@ -407,7 +404,7 @@ impl Shell {
             .id("time")
             .key_context("Place")
             .track_focus(&keyboard)
-            .track_scroll(&self.places.scroll)
+            .track_scroll(&self.places.hands.time.scroll)
             .size_full()
             .overflow_y_scroll()
             .step(text::body())

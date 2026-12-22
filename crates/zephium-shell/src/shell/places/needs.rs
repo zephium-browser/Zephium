@@ -10,6 +10,7 @@ use zephium_ui::parts::{Ask, Button, ButtonKind, RunState, Tone, Turning};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::space;
 
+use super::hands::At;
 use super::{act, Panel, PlaceIntent, TaskState};
 use crate::model::{CardId, ResourceId};
 use crate::shell::ask::{self, Question};
@@ -511,7 +512,7 @@ impl Shell {
             }
             list = list.child(card);
         }
-        self.place_frame("needs-place", cx)
+        self.place_frame(At::Middle, "needs-place", cx)
             .gap(space::s16())
             .child(
                 div()
@@ -526,7 +527,7 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .track_scroll(&self.places.scroll)
+                    .track_scroll(&self.places.hands.middle.scroll)
                     .child(list),
             )
             .into_any_element()

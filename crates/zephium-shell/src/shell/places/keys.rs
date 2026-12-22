@@ -317,9 +317,9 @@ pub(in crate::shell) fn wire(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stat
     .on_action(cx.listener(|s, _: &ReopenPage, w, cx| s.reopen(None, w, cx)))
     .on_action(cx.listener(|s, _: &NextPage, w, cx| s.step_page(true, w, cx)))
     .on_action(cx.listener(|s, _: &PreviousPage, w, cx| s.step_page(false, w, cx)))
-    .on_action(cx.listener(|s, _: &OpenNotes, _, cx| s.turn_to(Panel::Notes, cx)))
-    .on_action(cx.listener(|s, _: &OpenTasks, _, cx| s.turn_to(Panel::Tasks, cx)))
-    .on_action(cx.listener(|s, _: &OpenTime, _, cx| s.turn_to(Panel::Time, cx)))
+    .on_action(cx.listener(|s, _: &OpenNotes, w, cx| s.turn_tool(Panel::Notes, w, cx)))
+    .on_action(cx.listener(|s, _: &OpenTasks, w, cx| s.turn_tool(Panel::Tasks, w, cx)))
+    .on_action(cx.listener(|s, _: &OpenTime, w, cx| s.turn_tool(Panel::Time, w, cx)))
     .on_action(cx.listener(|s, _: &BlankNote, _, cx| {
         s.show_panel(None, cx);
         s.new_note(String::new());
@@ -380,6 +380,17 @@ impl Shell {
         self.field.agent = Some(true);
         self.suggest(cx);
         cx.notify();
+    }
+
+    /// Brings a tool with the keyboard in it, or leaves it when it has it.
+    fn turn_tool(&mut self, panel: Panel, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if self.places.open == Some(panel) {
+            self.previous_panel(cx);
+        } else if self.card_shows(panel) && self.card_writes(window, cx) {
+            self.leave_tool(window, cx);
+        } else {
+            self.bring(panel, cx);
+        }
     }
 
     /// Goes to a place, or back from it when it is there already.

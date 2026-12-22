@@ -155,6 +155,8 @@ impl Shell {
     ) {
         let here = self
             .places
+            .hands
+            .middle
             .focus
             .as_ref()
             .is_some_and(|focus| focus.is_focused(window));

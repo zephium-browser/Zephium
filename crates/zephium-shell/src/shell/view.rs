@@ -42,6 +42,7 @@ impl Shell {
 
     /// Everything in the window, from the back to the front.
     fn parts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.follow_tools();
         let now = cx.background_executor().now();
         let mut moving = self.tools.kept.step(now);
         self.tools.now = moving.then_some(now);
@@ -101,7 +102,7 @@ impl Shell {
         let head = self.render_head(well, cx);
         let caption = (self.chrome == Chrome::Windows).then(|| captions(window, cx));
         let switcher = self.render_switcher(well.size.width, window, cx);
-        let placed = self.places.open.is_some() && !self.panel_beside();
+        let placed = self.places.open.is_some();
         let question = (self.top.value() > 0.99 && !placed)
             .then(|| self.render_question(cw, bar, cx))
             .flatten()

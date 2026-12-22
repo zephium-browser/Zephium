@@ -1,4 +1,5 @@
 //! A document is a persistent rope. Only its active paragraph owns an input.
+use super::hands::At;
 use super::{Panel, Shell};
 use crate::model::{Ask, ResourceId};
 use gpui::{AppContext as _, Context, Entity, ListAlignment, ListState, Window};
@@ -25,7 +26,6 @@ pub(super) struct Books {
     conflict: Option<NoteRecord>,
     copy: bool,
     pub(super) watching: Option<gpui::Task<()>>,
-    resume: Option<String>,
     next: Option<String>,
     search: String,
     loaded: bool,
@@ -51,22 +51,22 @@ impl Books {
         }
     }
 
-    pub(super) fn reopen(&mut self, returning: bool) {
+    /// Notes come into sight, or go out of it.
+    pub(super) fn turn(&mut self, seen: bool) {
         self.listing = None;
-        self.loaded = false;
-        self.from = None;
-        self.before_folder = None;
-        self.folder = None;
-        // The open note, or the list to find one.
-        self.menu = !(returning && self.doc.is_some());
-        if returning && self.doc.is_some() {
-            return;
+        self.loaded &= !seen;
+        if !seen {
+            self.watching = None;
         }
-        self.search.clear();
-        if self.saving.is_none() && self.doc.as_ref().is_some_and(|d| !d.dirty) {
-            let last = self.doc.take().map(|d| d.summary.id);
-            self.resume = last.filter(|id| !id.is_empty());
-        }
+    }
+
+    pub(super) fn list_first(&mut self, first: bool) {
+        self.menu = first;
+    }
+
+    /// Whether its list is what stands in a narrow room.
+    pub(super) fn lists(&self) -> bool {
+        self.menu || self.doc.is_none()
     }
 }
 
@@ -315,7 +315,7 @@ impl Shell {
             .await;
             let Ok(mut watch) = watch else {
                 let _ = weak.update(cx, |s, cx| {
-                    if s.store.scope().0 != scope || s.places.open != Some(Panel::Notes) {
+                    if s.store.scope().0 != scope || !s.in_sight(Panel::Notes) {
                         return;
                     }
                     s.notice(
@@ -344,9 +344,7 @@ impl Shell {
                 }
                 if weak
                     .update_in(cx, |s, w, cx| {
-                        if s.store.scope().0.profile != profile
-                            || s.places.open != Some(Panel::Notes)
-                        {
+                        if s.store.scope().0.profile != profile || !s.in_sight(Panel::Notes) {
                             return;
                         }
                         let b = &s.places.books;
@@ -428,16 +426,7 @@ impl Shell {
                         && b.opening.is_none()
                         && s.places.open == Some(Panel::Notes)
                     {
-                        if let Some(id) = b
-                            .resume
-                            .take()
-                            .filter(|_| search.is_empty() && !more && !s.panel_beside())
-                        {
-                            s.read_note(Call::Get { id }, w, cx);
-                        } else if s.panel_beside() && !s.places.books.items.is_empty() {
-                            // Beside a page the list stands first.
-                        } else if let Some(note) = s.places.books.items.iter().find(|r| r.editable)
-                        {
+                        if let Some(note) = s.places.books.items.iter().find(|r| r.editable) {
                             let id = note.id.clone();
                             s.read_note(Call::Get { id }, w, cx);
                         } else if !s.places.books.opened
@@ -462,7 +451,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let b = &self.places.books;
-        if self.places.open == Some(Panel::Notes)
+        if self.in_sight(Panel::Notes)
             && b.saving.is_none()
             && b.opening.is_none()
             && let Some(d) = b.doc.as_ref().filter(|d| !d.dirty)
@@ -484,13 +473,17 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.show_panel(Some(Panel::Notes), cx);
-        if self.places.open != Some(Panel::Notes) {
-            return;
-        }
-        if from.overlaps(self.area().view) {
-            self.places.whole = true;
-            self.places.books.from = (!self.reduce()).then_some(from);
+        if self.place == crate::shell::Place::Canvas {
+            self.show_panel(Some(Panel::Notes), cx);
+            if self.places.open != Some(Panel::Notes) {
+                return;
+            }
+            let grows = !self.reduce() && from.overlaps(self.area().view);
+            self.places.books.from = grows.then_some(from);
+        } else {
+            // What it speaks of stays in view.
+            self.bring(Panel::Notes, cx);
+            self.places.arriving = None;
         }
         self.read_note(
             Call::Get {
@@ -510,7 +503,6 @@ impl Shell {
             return self.notice("Save your changes before switching notes", cx);
         }
         b.menu = false;
-        b.resume = None;
         let created = match &call {
             Call::Create { markdown, .. } => Some(markdown.clone()),
             _ => None,
@@ -519,6 +511,7 @@ impl Shell {
         b.opening = Some(cx.spawn_in(w, async move |weak, cx| {
             let answer = load_note(&weak, cx, scope, call).await;
             let _ = weak.update_in(cx, |s, w, cx| {
+                let seen = s.in_sight(Panel::Notes);
                 let b = &mut s.places.books;
                 b.opening = None;
                 if s.store.scope().0 != scope {
@@ -583,7 +576,7 @@ impl Shell {
                     b.items.insert(at, record.summary.clone());
                 }
                 b.doc = Some(Document::new(record));
-                if s.places.open == Some(Panel::Notes) {
+                if seen {
                     if let Some((row, at)) = caret
                         && let Some(d) = &b.doc
                     {
@@ -606,7 +599,6 @@ impl Shell {
             return self.notice("Save your changes before switching notes", cx);
         }
         b.menu = false;
-        b.resume = None;
         b.opening = None;
         b.opened = true;
         b.copy = false;
@@ -763,11 +755,15 @@ impl Shell {
             {
                 let folder = self
                     .places
+                    .hands
+                    .notes
                     .line
                     .as_ref()
                     .map(|l| l.0.read(cx).value().trim().to_string())
                     .unwrap_or_default();
-                self.places.books.end_folder(&mut self.places.line);
+                self.places
+                    .books
+                    .end_folder(&mut self.places.hands.notes.line);
                 self.book_action(Book::File(id, folder), w, cx);
             }
         } else {
@@ -786,7 +782,7 @@ impl Shell {
             return;
         }
         let Some(card) = self.front_card() else {
-            return self.show_panel(Some(Panel::Notes), cx);
+            return self.bring(Panel::Notes, cx);
         };
         let Some(page) = self.page_state(card) else {
             return;
@@ -865,10 +861,9 @@ impl Shell {
                     address
                 );
                 let body = format!("{quote}\n\n{link}\n");
-                let current = s.places.books.doc.take();
-                s.show_panel(Some(Panel::Notes), cx);
-                s.places.books.doc = current;
-                s.places.moved.retain(|p| *p != Panel::Notes);
+                s.bring(Panel::Notes, cx);
+                s.places.arriving = None;
+                s.places.books.menu = false;
                 if let Some(d) = &mut s.places.books.doc {
                     let at = d.body.len();
                     if !d.change(at..at, &format!("\n{body}"), false) {
@@ -883,12 +878,6 @@ impl Shell {
             });
         }));
     }
-    /// Beside a page the note stays, for what it speaks of to stand next to it.
-    fn leave_notes(&mut self, cx: &mut Context<Self>) {
-        if !self.panel_beside() {
-            self.show_panel(None, cx)
-        }
-    }
     fn reference(&mut self, target: &str, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = target.strip_prefix("note:") {
             self.read_note(Call::Get { id: id.into() }, w, cx)
@@ -897,14 +886,14 @@ impl Shell {
             .and_then(p::WorkspaceId::parse)
         {
             if self.store.state.places.active.iter().any(|r| r.id == id) {
-                self.leave_notes(cx);
+                self.show_panel(None, cx);
                 self.enter_workspace(id, w, cx)
             }
         } else if let Some(id) = target.strip_prefix("task:").and_then(ResourceId::parse) {
             self.open_pin(id, w, cx)
         } else if let Some(id) = target.strip_prefix("page:").and_then(p::CardId::parse) {
             if self.card(id).is_some() {
-                self.leave_notes(cx);
+                self.show_panel(None, cx);
                 self.open_card(id, w, cx)
             }
         } else if (target.starts_with("https://") || target.starts_with("http://"))

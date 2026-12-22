@@ -7,6 +7,8 @@
 
 mod bell;
 mod near;
+#[cfg(test)]
+mod tests;
 
 use std::time::Instant;
 
@@ -61,7 +63,22 @@ impl Tool {
 
     /// Whether it has something to show in the card.
     fn in_card(self) -> bool {
-        matches!(self, Self::Home | Self::Bell)
+        matches!(
+            self,
+            Self::Home | Self::Tasks | Self::Notes | Self::Time | Self::Bell
+        )
+    }
+
+    /// Whether its list goes on standing in the card while the rest of it is
+    /// whole in the middle.
+    fn lists(self) -> bool {
+        matches!(self, Self::Tasks | Self::Notes)
+    }
+
+    /// The tool of the card that a place belongs to.
+    pub(in crate::shell) fn of(panel: Panel) -> Option<Self> {
+        let mut first = Self::FIRST.into_iter();
+        first.find(|tool| tool.whole() == Some(panel))
     }
 
     fn name(self) -> &'static str {
@@ -128,7 +145,7 @@ impl Tool {
     }
 
     /// What of it can stand whole in the middle of the window.
-    fn whole(self) -> Option<Panel> {
+    pub(in crate::shell) fn whole(self) -> Option<Panel> {
         Some(match self {
             Self::Home | Self::Extensions | Self::Passwords => return None,
             Self::Tasks => Panel::Tasks,
@@ -144,7 +161,7 @@ impl Tool {
 
 pub(in crate::shell) struct Tools {
     /// What the card shows.
-    tool: Tool,
+    pub(super) tool: Tool,
     /// How far the card has come out of the line.
     pub(super) out: Opening,
     /// How much of the window it keeps for itself.
@@ -259,6 +276,36 @@ impl Shell {
         self.card_out() && self.tools.tool == Tool::Home
     }
 
+    /// Whether it is out over the page, and goes again.
+    pub(super) fn card_over(&self) -> bool {
+        self.tools.over
+    }
+
+    /// Whether the card shows a place now.
+    pub(super) fn card_shows(&self, panel: Panel) -> bool {
+        let tool = self.tools.tool;
+        self.card_out() && tool.in_card() && tool.whole() == Some(panel)
+    }
+
+    /// Whether the card holds a tool's list while the rest of it stands in
+    /// the middle, which then has no list of its own.
+    pub(super) fn lists_in_card(&self, panel: Panel) -> bool {
+        self.places.open == Some(panel)
+            && self.keeps_card()
+            && self.card_shows(panel)
+            && self.tools.tool.lists()
+    }
+
+    /// A place opens in the middle. The card doesn't show the same again.
+    pub(super) fn card_gives(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        if !self.card_shows(panel) || self.lists_in_card(panel) {
+            return;
+        }
+        if !self.go_in(cx) {
+            self.tools.tool = Tool::Home;
+        }
+    }
+
     fn side_changed(&self, cx: &mut Context<Self>) {
         gpui::App::notify(cx, self.side.layer.entity_id());
     }
@@ -266,13 +313,25 @@ impl Shell {
     /// What stands in the card, as a column of the card's width and height.
     fn card_of(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match tool {
-            Tool::Home => return self.home_card(window, cx),
-            Tool::Bell => self.bell_card(cx),
-            _ => return div().into_any_element(),
+            Tool::Home => self.home_card(window, cx),
+            Tool::Bell => {
+                let bell = self.bell_card(cx);
+                bell.size_full().p(space::s8()).into_any_element()
+            }
+            Tool::Tasks | Tool::Notes | Tool::Time => {
+                let Some(panel) = tool.whole() else {
+                    return div().into_any_element();
+                };
+                self.arrive_once(panel, window, cx);
+                let body = self.panel_body(panel, size::card(), true, window, cx);
+                div()
+                    .size_full()
+                    .py(space::s8())
+                    .child(body)
+                    .into_any_element()
+            }
+            _ => div().into_any_element(),
         }
-        .size_full()
-        .p(space::s8())
-        .into_any_element()
     }
 
     // How it comes and goes ---------------------------------------------------
@@ -292,10 +351,21 @@ impl Shell {
         if self.keeps_card() || self.tools.over {
             return;
         }
+        // What stands whole in the middle has its list there.
+        if self.places.open.is_some() && self.tools.tool.whole() == self.places.open {
+            self.tools.tool = Tool::Home;
+        }
         self.tools.over = true;
         let reduce = self.reduce();
         self.tools.out.turn(true, reduce);
         self.side_changed(cx);
+    }
+
+    /// Shows a tool in the card, which comes out for it.
+    pub(super) fn turn_card_to(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        self.tools.tool = tool;
+        self.come_out(cx);
+        self.tools.tool = tool;
     }
 
     /// Slides it away again. Whether it was out.
@@ -308,6 +378,32 @@ impl Shell {
         self.tools.near.send_away();
         self.side_changed(cx);
         true
+    }
+
+    /// The same by key, with the pointer wherever it is.
+    pub(super) fn call_card(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        self.turn_card_to(tool, cx);
+        if !self.keeps_card() {
+            self.tools.near.called();
+        }
+    }
+
+    /// The keyboard is somewhere in the card.
+    pub(super) fn card_writes(&self, window: &Window, cx: &Context<Self>) -> bool {
+        self.side.card_focus.contains_focused(window, cx)
+    }
+
+    /// Goes back from the card to what is in the middle: a card that only
+    /// came out goes away, one that is kept shows Home again.
+    pub(super) fn leave_tool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let writes = self.card_writes(window, cx);
+        if !self.go_in(cx) {
+            self.tools.tool = Tool::Home;
+        }
+        if writes {
+            self.return_focus(window, cx);
+        }
+        cx.notify();
     }
 
     /// Something in the card is being used, wherever the pointer is.
@@ -385,7 +481,8 @@ impl Shell {
             Turn::Nothing => self.tools.wake = None,
             Turn::Come => self.come_out(cx),
             Turn::Go => {
-                self.go_in(cx);
+                self.leave_tool(window, cx);
+                self.tools.near = Near::default();
             }
             Turn::Later(wait) => {
                 let due = cx.background_executor().now() + wait;
@@ -467,10 +564,17 @@ impl Shell {
         if tool == Tool::Home {
             self.show_panel(None, cx);
         }
-        self.tools.tool = tool;
-        self.come_out(cx);
-        if !self.keeps_card() && window.last_input_was_keyboard() {
-            self.tools.near.called();
+        // What stands whole has its list there while the card is hidden.
+        if tool.whole().is_some_and(|p| self.places.open == Some(p))
+            && !(self.keeps_card() && tool.lists())
+        {
+            return self.stay_in_place(cx);
+        }
+        if window.last_input_was_keyboard() {
+            self.call_card(tool, cx);
+            self.places.arriving = tool.whole();
+        } else {
+            self.turn_card_to(tool, cx);
         }
         cx.notify();
     }
@@ -519,7 +623,7 @@ impl Shell {
             .child(
                 Button::icon("toggle-sidebar", Sign::Sidebar, name)
                     .help_keys(self.shortcut("sidebar.toggleCompact"))
-                    .on_press(self.on_shell(cx, |s, _, cx| s.toggle_sidebar(cx))),
+                    .on_press(self.on_shell(cx, |s, window, cx| s.toggle_sidebar(window, cx))),
             )
     }
 
@@ -648,6 +752,7 @@ impl Shell {
         #[cfg(any(test, feature = "measure"))]
         crate::shell::bench::SIDE.with(|n| n.set(n.get() + 1));
 
+        self.follow_tools();
         let now = self.tools.now.take();
         let now = now.unwrap_or_else(|| cx.background_executor().now());
         if self.tools.out.step(now) {
@@ -724,10 +829,10 @@ impl Shell {
                 el.child(covers("card-over-page", window, cx))
             })
             .when(self.tools.over, |el| {
-                el.on_mouse_down_out(cx.listener(|s, e: &gpui::MouseDownEvent, _, cx| {
+                el.on_mouse_down_out(cx.listener(|s, e: &gpui::MouseDownEvent, window, cx| {
                     // A press on the line or in a menu is still about it.
                     if e.position.x >= size::tools() && !menus_open() {
-                        s.go_in(cx);
+                        s.leave_tool(window, cx);
                     }
                 }))
             })

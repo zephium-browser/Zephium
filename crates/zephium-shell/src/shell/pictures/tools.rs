@@ -195,9 +195,7 @@ pub(super) fn tasks(shots: &mut Shots) -> anyhow::Result<()> {
     field::pages(shots)?;
     seed(shots)?;
     page(shots)?;
-    shots
-        .bench
-        .update(|s, _, cx| s.show_panel(Some(Panel::Tasks), cx))?;
+    shots.bench.update(|s, _, cx| s.bring(Panel::Tasks, cx))?;
     shots.film("01-comes", 8)?;
     shots.take("02-beside")?;
     shots.bench.update(|s, _, cx| {
@@ -229,7 +227,7 @@ pub(super) fn tasks(shots: &mut Shots) -> anyhow::Result<()> {
         shots.take(n)?;
         shots.bench.update(|s, _, _| s.menu = None)?;
     }
-    shots.bench.update(|s, w, cx| s.places_escape(w, cx))?;
+    shots.bench.update(|s, w, cx| s.escape(w, cx))?;
     shots.take("11-folded")?;
     shots
         .bench
@@ -247,15 +245,15 @@ pub(super) fn tasks(shots: &mut Shots) -> anyhow::Result<()> {
     })?;
     shots.take("14-found")?;
     shots.bench.update(|s, w, cx| {
-        s.places_escape(w, cx);
-        s.split_panel(cx);
+        s.escape(w, cx);
+        s.split_panel(Panel::Tasks, cx);
     })?;
     shots.film("15-grows", 8)?;
     shots.take("16-whole")?;
     open(shots, "Prepare the winter catalogue")?;
     shots.take("17-whole-open")?;
     shots.bench.update(|s, w, cx| {
-        s.places_escape(w, cx);
+        s.escape(w, cx);
         s.tasks_on_board(cx);
     })?;
     shots.rest()?;
@@ -272,7 +270,7 @@ pub(super) fn tasks(shots: &mut Shots) -> anyhow::Result<()> {
     open(shots, "Prepare the winter catalogue")?;
     shots.take("19-board-open")?;
     shots.bench.update(|s, w, cx| {
-        s.places_escape(w, cx);
+        s.escape(w, cx);
         s.tasks_in_list(TaskList::Anytime, w, cx);
     })?;
     shots.take("20-anytime")?;
@@ -284,7 +282,7 @@ pub(super) fn tasks(shots: &mut Shots) -> anyhow::Result<()> {
             agent: true,
             ..TaskRow::new(ResourceId::generate(), title.to_owned(), at)
         };
-        s.split_panel(cx);
+        s.split_panel(Panel::Tasks, cx);
         s.set_tasks(
             TasksView {
                 tasks: vec![
@@ -310,11 +308,11 @@ pub(super) fn tasks(shots: &mut Shots) -> anyhow::Result<()> {
 pub(super) fn empty(shots: &mut Shots) -> anyhow::Result<()> {
     field::pages(shots)?;
     page(shots)?;
+    shots.bench.update(|s, _, cx| s.bring(Panel::Tasks, cx))?;
+    shots.take("beside")?;
     shots
         .bench
-        .update(|s, _, cx| s.show_panel(Some(Panel::Tasks), cx))?;
-    shots.take("beside")?;
-    shots.bench.update(|s, _, cx| s.split_panel(cx))?;
+        .update(|s, _, cx| s.split_panel(Panel::Tasks, cx))?;
     shots.take("whole")
 }
 
@@ -362,9 +360,7 @@ fn write_notes(shots: &mut Shots) -> anyhow::Result<()> {
             })));
         }
     })?;
-    shots
-        .bench
-        .update(|s, _, cx| s.show_panel(Some(Panel::Notes), cx))?;
+    shots.bench.update(|s, _, cx| s.bring(Panel::Notes, cx))?;
     for _ in 0..20 {
         shots.rest()?;
         let there = shots.bench.read(|s| s.notes_listed());
@@ -409,7 +405,9 @@ pub(super) fn notebook(shots: &mut Shots) -> anyhow::Result<()> {
         .bench
         .update(|s, w, cx| s.mark_line(1, 22..27, w, cx))?;
     shots.take("07-marked")?;
-    shots.bench.update(|s, _, cx| s.split_panel(cx))?;
+    shots
+        .bench
+        .update(|s, _, cx| s.split_panel(Panel::Notes, cx))?;
     shots.film("08-grows", 8)?;
     shots.take("09-whole")?;
     shots
@@ -457,9 +455,7 @@ fn types(shots: &mut Shots, lines: &str) -> anyhow::Result<()> {
 pub(super) fn writing(shots: &mut Shots) -> anyhow::Result<()> {
     field::pages(shots)?;
     page(shots)?;
-    shots
-        .bench
-        .update(|s, _, cx| s.show_panel(Some(Panel::Notes), cx))?;
+    shots.bench.update(|s, _, cx| s.bring(Panel::Notes, cx))?;
     shots.rest()?;
     shots.bench.update(|s, w, cx| s.start_note("", w, cx))?;
     shots.rest()?;
@@ -488,19 +484,21 @@ pub(super) fn writing(shots: &mut Shots) -> anyhow::Result<()> {
         "\n\n1. One\nTwo\n\n> Start with the palest ink.\n\n```\nlet ink = 3;",
     )?;
     shots.take("06-more")?;
-    shots.bench.update(|s, _, cx| s.split_panel(cx))?;
+    shots
+        .bench
+        .update(|s, _, cx| s.split_panel(Panel::Notes, cx))?;
     shots.take("07-whole")
 }
 
 pub(super) fn empty_notes(shots: &mut Shots) -> anyhow::Result<()> {
     field::pages(shots)?;
     page(shots)?;
-    shots
-        .bench
-        .update(|s, _, cx| s.show_panel(Some(Panel::Notes), cx))?;
+    shots.bench.update(|s, _, cx| s.bring(Panel::Notes, cx))?;
     shots.take("beside")?;
     shots.bench.update(|s, w, cx| s.show_all_notes(w, cx))?;
     shots.take("list")?;
-    shots.bench.update(|s, _, cx| s.split_panel(cx))?;
+    shots
+        .bench
+        .update(|s, _, cx| s.split_panel(Panel::Notes, cx))?;
     shots.take("whole")
 }

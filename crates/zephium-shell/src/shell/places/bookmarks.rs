@@ -19,6 +19,7 @@ use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Depth};
 
 use super::everyday::{row_editor, Run};
+use super::hands::At;
 use super::{act, Panel};
 use crate::shell::Shell;
 
@@ -69,7 +70,7 @@ impl Shell {
 
     fn open_folder(&mut self, id: Option<i64>, window: &mut Window, cx: &mut Context<Self>) {
         self.everyday.at = None;
-        self.clear_line(window, cx);
+        self.clear_line(At::Middle, window, cx);
         self.everyday.asked = Some(String::new());
         self.keep(BookmarkAsk::Folder(id), cx);
     }

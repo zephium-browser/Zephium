@@ -1836,7 +1836,7 @@ impl Shell {
             Command::Field => self.edit_field(window, cx),
             Command::New => self.new_field(window, cx),
             Command::Close => self.close_card(window, cx),
-            Command::Sidebar => self.toggle_sidebar(cx),
+            Command::Sidebar => self.toggle_sidebar(window, cx),
             Command::Downloads => self.toggle_downloads(cx),
             Command::Previous => self.cycle_recent(-1, window, cx),
             Command::Recent => self.cycle_recent(1, window, cx),
@@ -1916,8 +1916,13 @@ impl Shell {
             cx.notify();
             return;
         }
-        if self.side.renaming.is_none() && self.go_in(cx) {
-            return;
+        if self.side.renaming.is_none() {
+            if self.card_escape(window, cx) {
+                return;
+            }
+            if self.card_over() {
+                return self.leave_tool(window, cx);
+            }
         }
         if self.leave_screen(cx) {
             return;
@@ -1931,6 +1936,10 @@ impl Shell {
         }
         if std::mem::take(&mut self.island.focus_open) {
             cx.notify();
+            return;
+        }
+        if self.places.open.is_none() && !self.shows_home() && self.card_writes(window, cx) {
+            self.return_focus(window, cx);
             return;
         }
         if self.places.open.is_some() {
@@ -2003,9 +2012,12 @@ impl Shell {
         cx.notify();
     }
 
-    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_screen(cx);
         let keep = !self.keeps_card();
+        if !keep && self.card_writes(window, cx) {
+            self.return_focus(window, cx);
+        }
         self.keep_card(keep, cx);
         // Where the window took it away for room, it only comes back.
         if std::mem::take(&mut self.side_aside) {

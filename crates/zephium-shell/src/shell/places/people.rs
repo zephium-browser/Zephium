@@ -392,7 +392,7 @@ impl Shell {
     ) {
         self.show_settings(Group::Account, cx);
         // The sheet's field has the keys, not the place it opens over.
-        self.places.arriving = false;
+        self.places.arriving = None;
         let name = name.to_owned();
         let input = cx.new(|cx| {
             InputState::new(window, cx)

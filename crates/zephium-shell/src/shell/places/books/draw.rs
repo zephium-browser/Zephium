@@ -49,27 +49,40 @@ impl Shell {
             self.list_notes(false, w, cx);
         }
         if self.places.books.folder.is_none() {
-            let query = self.line("Find a note, or start one", Self::note_enter, w, cx);
+            let query = self.line(
+                At::Notes,
+                "Find a note, or start one",
+                Self::note_enter,
+                w,
+                cx,
+            );
             if self.places.books.search != query.read(cx).value().as_ref() {
                 self.places.books.search = query.read(cx).value().to_string();
                 self.list_notes(false, w, cx);
             }
         }
+        // Whole, the note is in the middle, and the card can hold the list.
+        let whole = self.places.open == Some(Panel::Notes);
+        let apart = self.lists_in_card(Panel::Notes);
         let folded = side || place::narrow(width);
         if !side {
             self.first_note(w, cx);
         }
-        let list = !folded || self.places.books.menu || self.places.books.doc.is_none();
-        let mut folder = self.folder_line(w, cx);
-        let keyboard = self
-            .places
-            .focus
-            .get_or_insert_with(|| cx.focus_handle())
-            .clone();
+        let only_list = side && whole;
+        let list = only_list || !apart && (!folded || self.places.books.lists());
+        let mut folder = self.folder_line(w, cx).filter(|_| list || !apart);
+        // The list has the keyboard where both are to be seen apart.
+        let at = if apart && !side {
+            At::Middle
+        } else {
+            At::Notes
+        };
+        let keyboard = self.places.hands.at_mut(at).focus(cx);
+        let lists = list;
         let list = list.then(|| self.note_list(side, w, cx));
         // Where the list is not on screen, the name is asked over the note.
         let over = folder.take_if(|_| list.is_none());
-        let note = (!folded || list.is_none()).then(|| {
+        let note = (!only_list && (!folded || list.is_none())).then(|| {
             let b = &self.places.books;
             let body = match &b.doc {
                 Some(d) => {
@@ -99,7 +112,7 @@ impl Shell {
                 .min_w_0()
                 .h_full()
                 .gap(space::s4())
-                .child(self.note_head(side, folded, cx))
+                .child(self.note_head(side, folded && !apart, cx))
                 .children(over)
                 .children(self.note_trouble(cx))
                 .child(body)
@@ -146,7 +159,7 @@ impl Shell {
             .key_context("Place")
             .track_focus(&keyboard)
             .on_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, w, cx| {
-                if keyboard.is_focused(w) && s.note_key(e, folded, w, cx) {
+                if keyboard.is_focused(w) && s.note_key(e, lists, folded && !only_list, w, cx) {
                     w.prevent_default();
                     cx.stop_propagation();
                 }
@@ -163,15 +176,21 @@ impl Shell {
                     "f" if k.modifiers.secondary(cx) => {
                         let b = &mut s.places.books;
                         b.menu = true;
-                        b.end_folder(&mut s.places.line);
-                        s.line("Find a note, or start one", Self::note_enter, w, cx);
-                        s.focus_line(w, cx)
+                        b.end_folder(&mut s.places.hands.notes.line);
+                        s.line(
+                            At::Notes,
+                            "Find a note, or start one",
+                            Self::note_enter,
+                            w,
+                            cx,
+                        );
+                        s.focus_line(At::Notes, w, cx)
                     }
                     "escape" if s.places.books.folder.is_some() => {
-                        s.places.books.end_folder(&mut s.places.line);
-                        s.focus_place(w, cx)
+                        s.places.books.end_folder(&mut s.places.hands.notes.line);
+                        s.focus_at(At::Notes, w, cx)
                     }
-                    "escape" if folded && !s.places.books.menu => s.show_notes(w, cx),
+                    "escape" if folded && !apart && !lists => s.show_notes(w, cx),
                     "escape" if s.places.books.trash || s.places.books.mentions.is_some() => {
                         s.show_notes(w, cx)
                     }
@@ -247,6 +266,7 @@ impl Shell {
     fn note_key(
         &mut self,
         e: &gpui::KeyDownEvent,
+        list: bool,
         folded: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
@@ -255,14 +275,13 @@ impl Shell {
         if k.modifiers.modified() {
             return false;
         }
-        let list = !folded || self.places.books.menu;
         match k.key.as_str() {
             "up" if list => self.note_move(-1, cx),
             "down" if list => self.note_move(1, cx),
             "n" => self.start_note("", w, cx),
-            "/" if list => self.focus_line(w, cx),
+            "/" if list => self.focus_line(At::Notes, w, cx),
             "enter" => {
-                let cursor = self.places.cursor.filter(|_| list);
+                let cursor = self.places.hands.notes.cursor.filter(|_| list);
                 let open = self.places.books.current_note();
                 if let Some(id) = cursor.filter(|id| folded || Some(*id) != open) {
                     self.read_note(Call::Get { id: id.to_string() }, w, cx);

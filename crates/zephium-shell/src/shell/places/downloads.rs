@@ -21,6 +21,8 @@ impl Shell {
     fn got(&self, cx: &Context<Self>) -> Vec<usize> {
         let words = self
             .places
+            .hands
+            .middle
             .line
             .as_ref()
             .filter(|_| !self.everyday.address)

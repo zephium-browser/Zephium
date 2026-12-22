@@ -136,9 +136,8 @@ impl Shell {
     ) {
         if self.places.open != Some(Panel::Tasks) {
             self.show_panel(Some(Panel::Tasks), cx);
-        } else {
-            self.fold_task(cx);
         }
+        self.fold_task(cx);
         if self.places.planner.editing() {
             return;
         }
@@ -159,13 +158,16 @@ impl Shell {
             rail: ScrollHandle::new(),
             across: ScrollHandle::new(),
         });
-        self.focus_place(w, cx);
+        self.focus_at(At::Tasks, w, cx);
         cx.notify();
     }
 
     fn switch_calendar_line(&mut self, cx: &Context<Self>) {
-        std::mem::swap(&mut self.places.line, &mut self.places.planner.other_line);
-        self.read_line(cx);
+        std::mem::swap(
+            &mut self.places.hands.tasks.line,
+            &mut self.places.planner.other_line,
+        );
+        self.read_line(At::Tasks, cx);
     }
 
     pub(in crate::shell::places) fn leave_calendar(&mut self, cx: &mut Context<Self>) -> bool {
@@ -469,7 +471,7 @@ impl Shell {
         {
             return false;
         }
-        self.focus_place(w, cx);
+        self.focus_at(At::Tasks, w, cx);
         cx.notify();
         true
     }
@@ -484,7 +486,7 @@ impl Shell {
         else {
             return;
         };
-        let Some(mut written) = self.places.written.clone() else {
+        let Some(mut written) = self.places.hands.tasks.written.clone() else {
             return;
         };
         if written.title.is_empty() {
@@ -494,7 +496,7 @@ impl Shell {
         written.time = Some(clock(m));
         written.later = false;
         let task = self.places.planner.capture(written, self.today());
-        self.clear_line(w, cx);
+        self.clear_line(At::Tasks, w, cx);
         self.cancel_slot(w, cx);
         self.commit_plan(Edit::Add(vec![task], None), cx);
     }
@@ -503,8 +505,8 @@ impl Shell {
         if let Some(cal) = &mut self.places.planner.calendar {
             cal.writing = Some((date, m));
             cal.cursor = None;
-            self.line("Task name", Self::save_slot, w, cx);
-            self.focus_line(w, cx);
+            self.line(At::Tasks, "Task name", Self::save_slot, w, cx);
+            self.focus_line(At::Tasks, w, cx);
             cx.notify();
         }
     }
@@ -536,7 +538,7 @@ impl Shell {
             };
         let start = t.time.as_deref().and_then(minute);
         let done = act(cx, move |s, w, cx| {
-            s.focus_place(w, cx);
+            s.focus_at(At::Tasks, w, cx);
             s.commit_plan(Edit::Change(vec![id], Change::Complete), cx)
         });
         let check = Check::new("done", format!("Complete {}", t.title), Checked::No)
@@ -615,7 +617,7 @@ impl Shell {
                     c.selected = Some(id);
                     c.cursor = None
                 }
-                s.focus_place(w, cx);
+                s.focus_at(At::Tasks, w, cx);
                 cx.notify()
             }))
             .on_drag(drag.clone(), preview)
@@ -679,6 +681,8 @@ impl Shell {
         self.load_calendar(cx);
         let focus = self
             .places
+            .hands
+            .tasks
             .focus
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
@@ -781,7 +785,7 @@ impl Shell {
                 .into_any_element();
         };
         if let Some((day, m)) = cal.writing
-            && let Some((line, _)) = &self.places.line
+            && let Some((line, _)) = &self.places.hands.tasks.line
         {
             root = root.child(
                 div()

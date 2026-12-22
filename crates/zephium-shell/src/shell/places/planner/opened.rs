@@ -82,7 +82,13 @@ impl Shell {
             self.send_plan(editor.base, Edit::Update(editor.task), None, cx);
         }
         let plan = &mut self.places.planner;
-        if let Some(id) = self.places.cursor.filter(|_| plan.editor.is_none()) {
+        if let Some(id) = self
+            .places
+            .hands
+            .tasks
+            .cursor
+            .filter(|_| plan.editor.is_none())
+        {
             plan.turns += 1;
             plan.folded = Some((id, plan.high.get(), plan.turns));
         }
@@ -212,7 +218,7 @@ impl Shell {
             .page
             .as_ref()
             .map_or(self.store.state.revision, |p| p.revision);
-        self.places.cursor = Some(id);
+        self.places.hands.tasks.cursor = Some(id);
         plan.opening = Some(cx.spawn_in(window, async move |weak, cx| {
             let task =
                 super::super::load(&weak, cx, scope, |link| link.read(p::Query::TaskDetail(id)))
@@ -220,8 +226,8 @@ impl Shell {
             let _ = weak.update_in(cx, |s, w, cx| {
                 s.places.planner.opening = None;
                 if s.store.scope().0 != scope
-                    || s.places.open != Some(Panel::Tasks)
-                    || s.places.cursor != Some(id)
+                    || !s.in_sight(Panel::Tasks)
+                    || s.places.hands.tasks.cursor != Some(id)
                 {
                     return;
                 }
@@ -241,7 +247,7 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.places.cursor = Some(task.id);
+        self.places.hands.tasks.cursor = Some(task.id);
         let title = cx.new(|cx| {
             InputState::new(w, cx)
                 .placeholder("Name")
@@ -256,7 +262,7 @@ impl Shell {
                 InputEvent::Change if ours(s) => s.written_in_task(cx),
                 InputEvent::PressEnter { .. } if ours(s) => {
                     s.keep_opened(cx);
-                    s.focus_place(w, cx);
+                    s.focus_at(At::Tasks, w, cx);
                 }
                 InputEvent::Blur => cx.notify(),
                 _ => {}
@@ -284,7 +290,7 @@ impl Shell {
                     secondary: true, ..
                 } => {
                     s.fold_task(cx);
-                    s.focus_place(w, cx);
+                    s.focus_at(At::Tasks, w, cx);
                 }
                 _ => {}
             }
@@ -297,7 +303,7 @@ impl Shell {
         plan.turns += 1;
         let turn = plan.turns;
         if !steps {
-            self.focus_place(w, cx);
+            self.focus_at(At::Tasks, w, cx);
         }
         cx.spawn(async move |weak, cx| {
             cx.background_executor().timer(motion::fold()).await;
@@ -352,7 +358,7 @@ impl Shell {
             match event {
                 InputEvent::PressEnter { .. } if input.read(cx).value().trim().is_empty() => {
                     s.end_step(cx);
-                    s.focus_place(w, cx);
+                    s.focus_at(At::Tasks, w, cx);
                 }
                 InputEvent::PressEnter { .. } => s.write_step(at + 1, w, cx),
                 InputEvent::Blur => s.end_step(cx),
@@ -528,7 +534,7 @@ impl Shell {
                     .help_keys("Esc")
                     .on_press(act(cx, |s, w, cx| {
                         s.fold_task(cx);
-                        s.focus_place(w, cx);
+                        s.focus_at(At::Tasks, w, cx);
                     })),
             );
         let body = div()

@@ -1262,6 +1262,8 @@ impl Shell {
         let field = self.trial_field(way - 1., window, cx);
         let focus = self
             .places
+            .hands
+            .middle
             .focus
             .get_or_insert_with(|| cx.focus_handle())
             .clone();

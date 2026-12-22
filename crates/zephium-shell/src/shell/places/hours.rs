@@ -1,5 +1,6 @@
 //! Attention changes at the same boundaries as the front page. The only
 //! timer belongs to a running focus round, and sleeps until a visible change.
+use super::hands::At;
 use super::{Panel, ResourceId, Shell, WorkspaceId};
 use gpui::{AppContext as _, Context, Task, Window};
 use std::time::Instant;
@@ -41,6 +42,12 @@ pub(super) struct Hours {
     wake: Option<Task<()>>,
 }
 impl Hours {
+    /// What was read may be old by now.
+    pub(super) fn refresh(&mut self) {
+        self.read = None;
+        self.loaded = false;
+    }
+
     pub(super) fn reopen(&mut self, returning: bool) {
         self.read = None;
         self.loaded = false;
@@ -110,7 +117,7 @@ impl Shell {
         if self.store.link.private {
             return;
         }
-        let show = self.places.open.is_none() || self.panel_beside();
+        let show = self.places.open.is_none();
         let card = self.front_card().filter(|_| show);
         let page = card.and_then(|id| self.store.state.pages.cards.get(&id));
         let active =
@@ -291,6 +298,8 @@ impl Shell {
     fn add_site(&mut self, _: bool, w: &mut Window, cx: &mut Context<Self>) {
         let Some(site) = self
             .places
+            .hands
+            .time
             .line
             .as_ref()
             .and_then(|(v, _)| normalize_site(&v.read(cx).value()))
@@ -305,7 +314,7 @@ impl Shell {
             },
             cx,
         );
-        self.clear_line(w, cx)
+        self.clear_line(At::Time, w, cx)
     }
     pub fn start_focus(&mut self, minutes: u16, task: Option<ResourceId>, cx: &mut Context<Self>) {
         if self.store.link.private {
@@ -316,7 +325,7 @@ impl Shell {
             .map(|row| row.title.to_string());
         let h = &mut self.places.hours;
         if h.running.is_some() {
-            return self.show_panel(Some(Panel::Time), cx);
+            return self.bring(Panel::Time, cx);
         }
         if !h.options_loaded {
             h.pending = Some((minutes, task));
