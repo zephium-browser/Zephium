@@ -339,7 +339,7 @@ impl Local {
         }]);
         server
             .run(
-                id,
+                id.clone(),
                 crate::launch::version()
                     .unwrap_or(env!("CARGO_PKG_VERSION"))
                     .into(),
@@ -351,7 +351,7 @@ impl Local {
                     *self.files.lock().map_err(|_| std::io::ErrorKind::Other)? =
                         Some(files.clone());
                     *self.issuer.lock().map_err(|_| std::io::ErrorKind::Other)? =
-                        Some(Arc::new(issuer));
+                        Some(Arc::new(issuer.for_identity(id)));
                     self.control.notify_access();
                     Ok(())
                 },
@@ -397,6 +397,7 @@ impl Pairing for Local {
         let (reply, rx) = oneshot::channel();
         self.events
             .try_send(Event::Outside(Permission {
+                request: None,
                 scope,
                 run: ResourceId::generate(),
                 detail,

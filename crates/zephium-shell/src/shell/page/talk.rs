@@ -106,6 +106,9 @@ impl Shell {
         let Some(id) = self.open_page_id() else {
             return self.notice("Open a page first.", cx);
         };
+        if self.own_page().is_some() {
+            return self.notice("The agent stays out of an extension’s page.", cx);
+        }
         if self.front.beside.is_some() {
             self.end_beside(w, cx);
             if self.place.card() != Some(id) {

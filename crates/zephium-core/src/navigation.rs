@@ -522,11 +522,11 @@ pub enum AppLinkSource {
     Unknown,
 }
 
-/// Syntactic browser-tab target. Windows extension documents additionally
-/// require the engine's live, profile-specific installation grant. This is not
-/// permission to load an extension or to expose its resources to web pages.
+/// Syntactic browser-tab target. Extension documents additionally require the
+/// engine's live, profile-specific installation grant. This is not permission
+/// to load an extension or to expose its resources to web pages.
 pub fn is_browser_target(url: &Url) -> bool {
-    is_allowed(url) || (cfg!(target_os = "windows") && extension_document_id(url).is_some())
+    is_allowed(url) || extension_document_id(url).is_some()
 }
 
 pub fn is_browser_target_str(target: &str) -> bool {
@@ -543,6 +543,12 @@ pub fn extension_document_id(url: &Url) -> Option<&str> {
         && url.port().is_none()
         && url.as_str().len() <= MAX_URL_BYTES)
         .then_some(id)
+}
+
+/// The extension whose own page `address` is.
+pub fn extension_page(address: &str) -> Option<String> {
+    let url = Url::parse(address).ok()?;
+    extension_document_id(&url).map(str::to_owned)
 }
 
 fn looks_like_host(s: &str) -> bool {

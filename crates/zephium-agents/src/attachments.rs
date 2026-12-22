@@ -43,11 +43,13 @@ pub fn stage_image(
     root: &Path,
     session: &SessionId,
     label: &str,
-    source: &mut std::fs::File,
+    source: &mut (impl std::io::Read + std::io::Seek),
     budget: std::sync::Arc<tokio::sync::Semaphore>,
 ) -> Result<(AttachmentRef, StagedAttachment), Failure> {
-    use std::io::{Read, Seek, Write};
-    let len = source.metadata().map_err(|_| Failure::Protocol)?.len();
+    use std::io::{Read, SeekFrom, Write};
+    let len = source
+        .seek(SeekFrom::End(0))
+        .map_err(|_| Failure::Protocol)?;
     if len > IMAGE as u64 || !root.is_absolute() || label.len() > 4096 {
         return Err(Failure::Protocol);
     }

@@ -172,7 +172,7 @@ impl Shell {
         }
     }
 
-    fn page_address(&self, id: CardId) -> Option<String> {
+    pub(super) fn page_address(&self, id: CardId) -> Option<String> {
         let shown = self.page_state(id).map(|p| p.url.clone());
         shown
             .filter(|url| !url.is_empty())
@@ -292,7 +292,8 @@ impl Shell {
             && self
                 .open_page_id()
                 .is_some_and(|id| self.store.link.sign_in_site(id).is_some());
-        let read = vec![
+        let own = self.own_page().is_some();
+        let mut read = vec![
             MenuItem::new("page-talk", "Ask about this page")
                 .sign(Sign::Agent)
                 .keys(if cfg!(target_os = "macos") {
@@ -333,7 +334,7 @@ impl Shell {
                 .on_press(ask(|| PageAsk::PictureInPicture)),
             self.beside_item(cx).keys(self.shortcut("split.choose")),
         ];
-        let keep = vec![
+        let mut keep = vec![
             item("page-link", "Copy link", Sign::Link, "page.copyLink")
                 .on_press(self.on_shell(cx, |this, _, cx| this.copy_link(cx))),
             item(
@@ -371,6 +372,12 @@ impl Shell {
             item("page-source", "View source", Sign::Code, "page.viewSource")
                 .on_press(self.on_shell(cx, |this, _, cx| this.read_source(cx))),
         ];
+        if own {
+            // What is made for sites has no place on an extension's page.
+            read = read.drain(..).skip(2).collect();
+            read.drain(1..4);
+            keep.drain(..3);
+        }
         let menu = Menu::new("page-menu", size::menu_wide())
             .group(read)
             .group(keep)

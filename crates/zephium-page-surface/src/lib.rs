@@ -17,6 +17,8 @@ mod platform;
 #[path = "windows/mod.rs"]
 mod platform;
 
+mod press;
+pub use press::last_press;
 #[cfg(feature = "reveal")]
 mod reveal;
 pub use platform::configure_frame;

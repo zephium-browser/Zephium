@@ -236,7 +236,7 @@ impl Shell {
                 let detail = if site.is_some()
                     && details.iter().filter(|v| v.0 == *site).count() == 1
                 {
-                    site.as_ref().map(|v| SharedString::from(v.clone()))
+                    site.as_ref().map(|v| self.board.borrow().site_words(v))
                 } else if date.is_some() && details.iter().filter(|v| v.1 == *date).count() == 1 {
                     date.clone()
                 } else {

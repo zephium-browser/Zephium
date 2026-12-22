@@ -36,6 +36,14 @@
 ! tomsguide.com, 2026-11-04: 48 and 58 recovery requests, 3 with the exception.
 @@||static.criteo.net/js/ld/publishertag.prebid.js^$xmlhttprequest,domain=tomsguide.com
 
+! Google's cookie page reports the choice to play.google.com/log and waits for
+! the answer. EasyPrivacy blocks that address on every Google site but the
+! sign-in page, so "Reject all" and "Accept all" both end in "There seems to be
+! a problem. Please make your choice again". Everybody in Europe meets this
+! page before the first search. Evidence, 2026-12-22, macOS: plain WebKit
+! passes 3 of 3, plain WebKit without this one address fails 3 of 3.
+@@||google.com/log^$domain=consent.google.com
+
 ! YouTube holds a video with no buffer before it starts when its ads are
 ! blocked, unless the player's client carries one of the markers uBlock
 ! Origin's quick fixes key their player-request edits on; those edits come

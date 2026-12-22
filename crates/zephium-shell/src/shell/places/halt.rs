@@ -206,10 +206,18 @@ impl Shell {
                 page.url.clone()
             }
         });
+        let own = zephium_core::navigation::extension_page(&address).is_some();
         let host = crate::media::site(&address).unwrap_or_default();
+        let host = if own {
+            self.board.borrow().site_words(&host).to_string()
+        } else {
+            host
+        };
         #[cfg(all(debug_assertions, feature = "check-app"))]
         let mut probe = None;
         let halt = if let Some(halt) = certificate {
+            halt
+        } else if let Some(halt) = self.own_page_waits(id, &address, cx) {
             halt
         } else if let Some(site) = self.paused_site(&address) {
             let mut halt = Halt::new(
@@ -270,7 +278,16 @@ impl Shell {
                             | Why::Other
                     )
                 );
-            let told = if through_proxy {
+            let told = if own {
+                Told {
+                    sign: Sign::Wrong,
+                    tone: Tone::Plain,
+                    name: "This page couldn’t be opened".into(),
+                    about: format!("It belongs to {host}, an extension. Try it again."),
+                    first: Do::Again,
+                    then: Some(Do::Back),
+                }
+            } else if through_proxy {
                 Told {
                     sign: Sign::Offline,
                     tone: Tone::Plain,
@@ -289,7 +306,7 @@ impl Shell {
                 });
             let mut halt = Halt::new("halt", told.sign, told.name, told.about)
                 .tone(told.tone)
-                .address(address.clone())
+                .address(if own { host.clone() } else { address.clone() })
                 .action(self.halt_button("halt-first", told.first, true, id, &address, cx));
             if may_continue {
                 let stopped = page.clone();

@@ -1,0 +1,575 @@
+use super::*;
+
+pub(super) struct Delivery {
+    pub saved: bool,
+    pub input: TurnInput,
+    pub leases: Vec<agent::StagedAttachment>,
+}
+
+/// Only obtainable for a socket that belongs to a running agent.
+pub struct PreviewPage {
+    verified: std::time::Instant,
+    owner: agent::Listeners,
+    address: std::net::SocketAddr,
+}
+impl PreviewPage {
+    pub async fn verify(
+        owner: agent::Listeners,
+        address: std::net::SocketAddr,
+    ) -> Result<Self, Error> {
+        if !address.ip().is_loopback()
+            || !owner
+                .addresses()
+                .await
+                .map_err(|_| Error::Unavailable)?
+                .contains(&address)
+        {
+            return Err(Error::Conflict);
+        }
+        Ok(Self {
+            verified: std::time::Instant::now(),
+            owner,
+            address,
+        })
+    }
+}
+use agent::changes::repository::{Refusal, Repository, Undo};
+enum Snapshot {
+    Selected(agent::changes::Checkpoint),
+    Folder(Repository),
+}
+pub struct Review {
+    pub(super) folder: PathBuf,
+    pub(super) key: Option<Session>,
+    checkpoint: Snapshot,
+    pub(super) reported: agent::changes::repository::Reports,
+    result: oneshot::Sender<Result<TurnChanges, Error>>,
+}
+pub struct TurnChanges {
+    pub turn: agent::TurnId,
+    pub files: Vec<agent::changes::Change>,
+    pub repository: Option<Result<Undo, Refusal>>,
+}
+
+impl Review {
+    /// Capture selected files before sending the next message. Keep the receiver
+    /// with the turn inspector. Dropping it releases the snapshots at turn end.
+    pub async fn prepare(
+        key: Session,
+        folder: PathBuf,
+        files: Vec<PathBuf>,
+    ) -> Result<(Self, oneshot::Receiver<Result<TurnChanges, Error>>), Error> {
+        let (folder, checkpoint) = tokio::task::spawn_blocking(move || {
+            let folder = admission::folder(&folder).map_err(|_| Error::Invalid)?;
+            let checkpoint =
+                agent::changes::Checkpoint::capture(&folder, files).map_err(|_| Error::Invalid)?;
+            Ok::<_, Error>((folder, checkpoint))
+        })
+        .await
+        .map_err(|_| Error::Unavailable)??;
+        let (result, rx) = oneshot::channel();
+        Ok((
+            Self {
+                key: Some(key),
+                folder,
+                checkpoint: Snapshot::Selected(checkpoint),
+                reported: Default::default(),
+                result,
+            },
+            rx,
+        ))
+    }
+    /// Use None for the first message of a new conversation.
+    pub async fn repository(
+        key: Option<Session>,
+        folder: PathBuf,
+    ) -> Result<(Self, oneshot::Receiver<Result<TurnChanges, Error>>), Refusal> {
+        let (folder, snapshot) = tokio::task::spawn_blocking(move || {
+            let folder = admission::folder(&folder).map_err(|_| Refusal::Unsupported)?;
+            let capture = Repository::capture(&folder)?;
+            Ok::<_, Refusal>((folder, capture))
+        })
+        .await
+        .map_err(|_| Refusal::Unsupported)??;
+        let (result, rx) = oneshot::channel();
+        Ok((
+            Self {
+                key,
+                folder,
+                checkpoint: Snapshot::Folder(snapshot),
+                reported: Default::default(),
+                result,
+            },
+            rx,
+        ))
+    }
+    pub(super) async fn finish(self, turn: agent::TurnId) {
+        if self.result.is_closed() {
+            return;
+        }
+        let result = tokio::task::spawn_blocking(move || {
+            let (files, repository) = match self.checkpoint {
+                Snapshot::Selected(snapshot) => {
+                    (snapshot.finish().map_err(|_| Error::Conflict)?, None)
+                }
+                Snapshot::Folder(snapshot) => (vec![], Some(snapshot.finish(&self.reported))),
+            };
+            Ok(TurnChanges {
+                turn,
+                files,
+                repository,
+            })
+        })
+        .await
+        .unwrap_or(Err(Error::Unavailable));
+        let _ = self.result.send(result);
+    }
+}
+
+/// From a trusted file picker or a verified workspace picture. The backing
+/// file remains open while it is copied into the session's private directory.
+pub enum Attachment {
+    Picture {
+        label: String,
+        source: std::fs::File,
+    },
+    File(PathBuf),
+}
+
+pub(super) struct Picture {
+    pub label: String,
+    pub read: Box<dyn FnOnce() -> Option<Vec<u8>> + Send>,
+}
+pub(super) struct Prompt {
+    pub input: TurnInput,
+    pub pictures: Vec<Picture>,
+}
+pub(super) async fn attach(
+    input: &mut TurnInput,
+    pictures: Vec<Picture>,
+    files: Vec<Attachment>,
+    root: PathBuf,
+    id: SessionId,
+    budget: Arc<tokio::sync::Semaphore>,
+) -> Result<Vec<agent::StagedAttachment>, Error> {
+    if files.is_empty() && pictures.is_empty() {
+        return Ok(vec![]);
+    }
+    if files.len() + pictures.len() > agent::bounds::ATTACHMENTS {
+        return Err(Error::Capacity);
+    }
+    let (refs, leases) = tokio::task::spawn_blocking(move || {
+        let mut refs = vec![];
+        let mut leases = vec![];
+        for picture in pictures {
+            let bytes = (picture.read)().ok_or(Error::Missing)?;
+            let (reference, lease) = agent::stage_image(
+                &root,
+                &id,
+                &picture.label,
+                &mut std::io::Cursor::new(bytes),
+                budget.clone(),
+            )
+            .map_err(|_| Error::Invalid)?;
+            refs.push(reference);
+            leases.push(lease);
+        }
+        for file in files {
+            let reference = match file {
+                Attachment::Picture { label, mut source } => {
+                    if !safe(&label, 4096)
+                        || label.chars().any(char::is_control)
+                        || !source.metadata().is_ok_and(|m| m.is_file())
+                    {
+                        return Err(Error::Invalid);
+                    }
+                    let (reference, lease) =
+                        agent::stage_image(&root, &id, &label, &mut source, budget.clone())
+                            .map_err(|_| Error::Invalid)?;
+                    leases.push(lease);
+                    reference
+                }
+                Attachment::File(path) => {
+                    let name = path
+                        .file_name()
+                        .and_then(|v| v.to_str())
+                        .ok_or(Error::Invalid)?;
+                    let value = path.to_str().ok_or(Error::Invalid)?;
+                    if !path.is_absolute()
+                        || !safe(value, 4096)
+                        || value.chars().any(char::is_control)
+                        || !path.is_file()
+                    {
+                        return Err(Error::Invalid);
+                    }
+                    agent::AttachmentRef {
+                        kind: agent::AttachmentKind::File,
+                        id: value.into(),
+                        label: name.into(),
+                    }
+                }
+            };
+            refs.push(reference)
+        }
+        Ok((refs, leases))
+    })
+    .await
+    .map_err(|_| Error::Unavailable)??;
+    input.attachments = refs;
+    Ok(leases)
+}
+
+#[derive(Default)]
+pub struct Message {
+    pub review: Option<Review>,
+    pub words: String,
+    pub selected: Vec<Selected>,
+    pub attachments: Vec<Attachment>,
+    pub queue: bool,
+}
+
+/// Subscribe before reading the current tail. On lag replace the tail from
+/// a fresh subscription. Permission replies travel only through the host.
+pub struct Feed {
+    _visible: Option<Arc<()>>,
+    pub state: agent::State,
+    pub start: Option<SessionEvent>,
+    pub usage: Option<SessionEvent>,
+    pub diff: Option<SessionEvent>,
+    pub queued: usize,
+    pub items: Vec<agent::Item>,
+    pub events: broadcast::Receiver<Arc<SessionEvent>>,
+}
+
+impl Live {
+    pub(super) fn publish_event(&self, event: &SessionEvent) {
+        if self.stream.receiver_count() > 0 {
+            let _ = self.stream.send(Arc::new(event.clone()));
+        }
+    }
+}
+
+impl ProductService {
+    pub async fn conversations(
+        &self,
+        scope: Scope,
+    ) -> Result<Vec<(Session, agent::Provider, Conversation)>, Error> {
+        self.on_worker(move |w| {
+            w.snapshot(scope)?;
+            Ok(w.records
+                .sessions
+                .values()
+                .filter(|s| {
+                    s.session.scope == scope && s.client.is_none() && w.session(s.session).is_ok()
+                })
+                .map(|s| (s.session, s.provider.clone(), s.conversation.clone()))
+                .collect())
+        })
+        .await
+    }
+
+    pub async fn name_session(&self, key: Session, title: String) -> Result<(), Error> {
+        if !safe(&title, 128) || title.contains("://") || title.chars().any(char::is_control) {
+            return Err(Error::Invalid);
+        }
+        self.on_worker(move |w| {
+            w.session(key)?;
+            w.records
+                .sessions
+                .get_mut(&key.run)
+                .ok_or(Error::Missing)?
+                .conversation
+                .title = title;
+            Ok(())
+        })
+        .await
+    }
+    pub async fn archive_session(&self, key: Session, archived: bool) -> Result<(), Error> {
+        self.on_worker(move |w| {
+            w.session(key)?;
+            w.records
+                .sessions
+                .get_mut(&key.run)
+                .ok_or(Error::Missing)?
+                .conversation
+                .archived = archived;
+            Ok(())
+        })
+        .await
+    }
+}
+
+#[derive(Clone)]
+pub struct AgentLibrary(AgentHost);
+impl AgentLibrary {
+    pub async fn discover(&self, query: agent::DiscoverQuery) -> agent::DiscoverPage {
+        self.0.discover(query).await
+    }
+    pub async fn preview(
+        &self,
+        provider: agent::Provider,
+        native: &agent::NativeId,
+    ) -> agent::Preview {
+        self.0.preview(provider, native).await
+    }
+    pub async fn register(&self, registration: agent::AcpProgram) -> Result<Registration, Error> {
+        if registration.name.is_empty()
+            || registration.name.eq_ignore_ascii_case("gemini")
+            || registration.name.chars().any(char::is_control)
+            || registration.name.len() > 128
+            || !registration.program.is_absolute()
+            || registration.args.len() > 64
+            || registration
+                .args
+                .iter()
+                .any(|a| a.len() > 4096 || a.contains('\0'))
+        {
+            return Err(Error::Invalid);
+        }
+        let host = self
+            .0
+            .for_acp(registration, true)
+            .await
+            .ok_or(Error::Unavailable)?;
+        Ok(Registration { host })
+    }
+    pub async fn providers(&self, refresh: bool) -> Vec<agent::ProviderStatus> {
+        self.0.providers(refresh).await
+    }
+}
+pub struct Registration {
+    host: AgentHost,
+}
+impl Registration {
+    pub fn status(&self) -> Option<agent::ProviderStatus> {
+        self.host.custom_status()
+    }
+    pub async fn discover(&self, query: agent::DiscoverQuery) -> agent::DiscoverPage {
+        self.host.discover(query).await
+    }
+}
+pub struct TerminalStart {
+    folder: PathBuf,
+    owner: tokio::sync::watch::Receiver<()>,
+}
+impl TerminalStart {
+    pub async fn open(
+        self,
+        size: agent::terminal::Size,
+    ) -> Result<agent::terminal::Terminal, Error> {
+        if self.owner.has_changed().is_err() {
+            return Err(Error::Missing);
+        }
+        agent::terminal::Terminal::open(self.folder, size, self.owner)
+            .await
+            .map_err(|e| match e {
+                agent::Failure::Overloaded => Error::Capacity,
+                _ => Error::Unavailable,
+            })
+    }
+}
+impl Sessions {
+    pub fn terminal(&self, key: Session, keep_after_session: bool) -> Result<TerminalStart, Error> {
+        let row = self.live.get(&self.id(key)?).ok_or(Error::Missing)?;
+        let owner = if keep_after_session {
+            &self.terminals
+        } else {
+            &row.terminals
+        };
+        Ok(TerminalStart {
+            folder: row.folder.clone(),
+            owner: owner.subscribe(),
+        })
+    }
+
+    pub fn register(&mut self, registration: Registration) -> Result<(), Error> {
+        if !self.host.same_runtime(&registration.host) {
+            return Err(Error::Invalid);
+        }
+        let agent::Provider::Acp {
+            preset_or_custom: provider,
+        } = registration.status().ok_or(Error::Invalid)?.provider
+        else {
+            return Err(Error::Invalid);
+        };
+        if self.registered.len() >= 32 && !self.registered.contains_key(&provider) {
+            return Err(Error::Capacity);
+        }
+        self.registered.insert(provider, registration.host);
+        Ok(())
+    }
+
+    pub fn library(&self) -> AgentLibrary {
+        AgentLibrary(self.host.clone())
+    }
+    pub fn listeners(&self, key: Session) -> Result<agent::Listeners, Error> {
+        self.host
+            .listeners(&self.id(key)?)
+            .ok_or(Error::Unavailable)
+    }
+    pub async fn open_preview(&self, key: Session, page: PreviewPage) -> Result<CardId, Error> {
+        if page.verified.elapsed() > Duration::from_secs(2)
+            || !self.listeners(key)?.same_process(&page.owner)
+        {
+            return Err(Error::Conflict);
+        }
+        self.product
+            .on_worker(move |w| {
+                w.session(key)?;
+                let content = Open::Page {
+                    url: format!("http://{}/", page.address),
+                    title: format!("Local preview · {}", page.address.port()),
+                };
+                let card = opened(w.apply(
+                    key.scope,
+                    w.store.current_revision()?,
+                    Intent::Open {
+                        origin: Origin::Agent(key.card),
+                        content,
+                    },
+                )?)?;
+                let changed = w.card(key.scope, card)?.changed;
+                w.records
+                    .sessions
+                    .get_mut(&key.run)
+                    .ok_or(Error::Missing)?
+                    .page_used(card, changed)?;
+                Ok(card)
+            })
+            .await
+    }
+    pub fn feed(&self, key: Session) -> Result<Feed, Error> {
+        let id = self.id(key)?;
+        let live = self.live.get(&id).ok_or(Error::Missing)?;
+        let events = live.stream.subscribe();
+        Ok(Feed {
+            _visible: self.host.observe(&id),
+            events,
+            state: live.state.clone(),
+            start: live.start.clone(),
+            usage: live.usage.clone(),
+            diff: live.diff.clone(),
+            queued: live.queue.len(),
+            items: self.host.items(&id, None, agent::bounds::PAGE),
+        })
+    }
+    pub fn configure(&self, key: Session, change: agent::ConfigChange) -> Result<(), Error> {
+        let id = self.id(key)?;
+        if !self.live.get(&id).is_some_and(|s| s.pending.is_empty()) {
+            return Err(Error::Conflict);
+        }
+        self.host.configure(&id, change).map_err(|_| Error::Invalid)
+    }
+    pub async fn message(
+        &mut self,
+        key: Session,
+        message: Message,
+    ) -> Result<agent::SendDisposition, Error> {
+        let id = self.id(key)?;
+        let Message {
+            words,
+            selected,
+            attachments,
+            queue,
+            review,
+        } = message;
+        let draft = (!words.contains("://")).then(|| words.clone());
+        let Prompt {
+            mut input,
+            pictures,
+        } = self
+            .product
+            .on_worker(move |w| {
+                w.session(key)?;
+                w.input(key.scope, words, &selected, None)
+            })
+            .await?;
+        let root = self.live.get(&id).ok_or(Error::Missing)?.staging.clone();
+        let leases = attach(
+            &mut input,
+            pictures,
+            attachments,
+            root,
+            id.clone(),
+            self.budget.clone(),
+        )
+        .await?;
+        let live = self.live.get_mut(&id).ok_or(Error::Missing)?;
+        if !live.pending.is_empty() {
+            return Err(Error::Conflict);
+        }
+        if review.as_ref().is_some_and(|r| {
+            r.key != Some(key)
+                || r.folder != live.folder
+                || live.turns_due > 0
+                || live.turn.is_some()
+                || !live.queue.is_empty()
+                || !matches!(live.state, agent::State::Ready { .. })
+        }) {
+            return Err(Error::Conflict);
+        }
+        if queue && (live.turns_due > 0 || live.turn.is_some()) {
+            if live.queue.len() >= 16 {
+                return Err(Error::Capacity);
+            }
+            let saved = draft.is_some();
+            if let Some(words) = draft {
+                self.product
+                    .on_worker(move |w| {
+                        w.session(key)?;
+                        let saved = &mut w
+                            .records
+                            .sessions
+                            .get_mut(&key.run)
+                            .ok_or(Error::Missing)?
+                            .conversation
+                            .unsent;
+                        if saved.len() >= 16 {
+                            return Err(Error::Capacity);
+                        }
+                        saved.push(words);
+                        Ok(())
+                    })
+                    .await?;
+            }
+            live.queue.push_back(Delivery {
+                input,
+                leases,
+                saved,
+            });
+            return Ok(agent::SendDisposition::Queued);
+        }
+        let sent = self
+            .host
+            .send_with_attachments(&id, input, leases)
+            .map_err(|_| Error::Unavailable)?;
+        if sent == agent::SendDisposition::Started && review.is_some() {
+            live.review = review
+        }
+        if sent != agent::SendDisposition::Steered {
+            live.turns_due += 1;
+        }
+        live.paused = false;
+        Ok(sent)
+    }
+
+    pub async fn finish(&mut self, key: Session) -> Result<(), Error> {
+        let id = self.id(key)?;
+        let live = self.live.get(&id).ok_or(Error::Missing)?;
+        if !live.interactive
+            || live.turns_due > 0
+            || !live.queue.is_empty()
+            || live.paused
+            || !live.pending.is_empty()
+            || !matches!(live.state, agent::State::Ready { .. })
+        {
+            return Err(Error::Conflict);
+        }
+        self.product
+            .status(key, TaskState::Done, "Finished work")
+            .await?;
+        self.release(&id, Some(agent::State::Stopped(agent::StopReason::Person)))
+            .await;
+        Ok(())
+    }
+}

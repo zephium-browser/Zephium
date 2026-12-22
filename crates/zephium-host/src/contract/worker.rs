@@ -564,6 +564,7 @@ impl Worker {
                     ask,
                     Ask::Reorder { .. }
                         | Ask::Undo
+                        | Ask::BringBack(_)
                         | Ask::RemoveWorkspace(_)
                         | Ask::RestoreWorkspace(_)
                         | Ask::DropInto(..)
@@ -698,6 +699,7 @@ impl Worker {
                     Ask::Remove(ids) if self.private => CanvasEdit::RemovePrivate(ids),
                     Ask::Remove(ids) => CanvasEdit::Remove(ids),
                     Ask::Undo => CanvasEdit::Undo,
+                    Ask::BringBack(ids) => CanvasEdit::BringBack(ids),
                     Ask::Place(moves) => CanvasEdit::Place(moves),
                     Ask::Visit(card, changed) => CanvasEdit::Visit { card, changed },
                     Ask::Media(name, bytes, center) => CanvasEdit::Media {

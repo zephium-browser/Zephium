@@ -15,10 +15,23 @@ pub struct SessionGrantRequest {
 }
 
 pub struct ScopedMcpEndpoint {
+    pub work: bool,
     pub grant: GrantId,
     pub program: PathBuf,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+}
+
+impl ScopedMcpEndpoint {
+    /// Matches the catalog the scoped server exposes. The server still
+    /// checks the live grant and asks before committing any outward effect.
+    pub fn tools(&self) -> impl Iterator<Item = &'static str> {
+        crate::catalog::Name::ALL
+            .iter()
+            .copied()
+            .filter(|n| self.work || n.only_reads())
+            .map(crate::catalog::Name::wire)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -64,6 +64,7 @@ pub enum CanvasEdit {
     RemovePrivate(Vec<CardId>),
     Place(Vec<(CardId, Bounds)>),
     Undo,
+    BringBack(Vec<CardId>),
     Leave,
     Enter {
         leaving: Option<WorkspaceId>,
@@ -127,6 +128,7 @@ impl CanvasEdit {
             Self::OrderSpace(..)
                 | Self::RestoreSpace(_)
                 | Self::Undo
+                | Self::BringBack(_)
                 | Self::App(_)
                 | Self::ReorderRows(..)
                 | Self::RenameRow(..)
@@ -248,11 +250,12 @@ impl Edit<'_> {
         Ok(())
     }
 
-    fn undo(&mut self, w: WorkspaceId) -> Result<()> {
+    /// The last step, or the last one that is exactly `step`.
+    fn undo(&mut self, w: WorkspaceId, step: Option<String>) -> Result<()> {
         let key = w.to_string();
         let db = self.db;
-        let row:Option<(i64,Step)>=db.query_row("SELECT revision,step FROM canvas_undo WHERE workspace=?1 ORDER BY revision DESC LIMIT 1",
-            [&key], |r|Ok((r.get(0)?,decode(r.get_ref(1)?.as_str()?)?))).optional()?;
+        let row:Option<(i64,Step)>=db.query_row("SELECT revision,step FROM canvas_undo WHERE workspace=?1 AND (?2 IS NULL OR step=?2) ORDER BY revision DESC LIMIT 1",
+            params![key, step], |r|Ok((r.get(0)?,decode(r.get_ref(1)?.as_str()?)?))).optional()?;
         let Some((revision, step)) = row else {
             return Ok(());
         };
@@ -681,7 +684,11 @@ impl Edit<'_> {
                 }
                 self.remember(w, Step::Moved(before))
             }
-            CanvasEdit::Undo => self.undo(w),
+            CanvasEdit::Undo => self.undo(w, None),
+            CanvasEdit::BringBack(ids) => {
+                let step = json(&Step::Removed(ids))?;
+                self.undo(w, Some(step))
+            }
             CanvasEdit::Leave => self.leave(w),
             CanvasEdit::Enter { sidebar, leaving } => {
                 if let Some(previous) = leaving.filter(|id| *id != w) {
@@ -1114,7 +1121,7 @@ impl ProductEdit<'_> {
         }
         if position.scroll < 0
             || !zephium_core::zoom::valid_percent(position.zoom_percent)
-            || !valid_url(url)
+            || !valid_page(url)
         {
             return Err(Error::Invalid);
         }

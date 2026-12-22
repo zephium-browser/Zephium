@@ -167,6 +167,7 @@ fn codex_endpoint_arguments_are_toml_values_and_prompt_stays_off_argv() {
         prompt: Some(text("person prompt")),
     };
     spec.mcp = Some(zephium_control::grants::ScopedMcpEndpoint {
+        work: false,
         grant: zephium_control::grants::GrantId("g".into()),
         program: "/test/a b".into(),
         args: vec!["quote\"slash\\".into()],
@@ -185,6 +186,9 @@ fn codex_endpoint_arguments_are_toml_values_and_prompt_stays_off_argv() {
             .join("\n"),
     )
     .unwrap();
+    let allowed = &parsed["mcp_servers"]["zephium"]["tools"];
+    assert_eq!(allowed["look"]["approval_mode"].as_str(), Some("approve"));
+    assert!(allowed.get("put").is_none());
     assert_eq!(
         parsed["mcp_servers"]["zephium"]["args"][0].as_str(),
         Some("quote\"slash\\")
@@ -197,6 +201,7 @@ fn codex_endpoint_arguments_are_toml_values_and_prompt_stays_off_argv() {
 
 fn endpoint() -> zephium_control::grants::ScopedMcpEndpoint {
     zephium_control::grants::ScopedMcpEndpoint {
+        work: false,
         grant: zephium_control::grants::GrantId("g".into()),
         program: "/Applications/Zephium.app/Contents/MacOS/zephium-cli".into(),
         args: vec!["mcp".into(), "--grant".into(), "/grants/g.json".into()],
@@ -223,6 +228,9 @@ fn claude_and_acp_receive_the_scoped_cli_as_their_zephium_server() {
             "env": {"ZEPHIUM_GRANT": "/grants/g.json"},
         })
     );
+    let allowed = &args[args.iter().position(|v| v == "--allowedTools").unwrap() + 1];
+    assert!(allowed.split(',').any(|s| s == "mcp__zephium__look"));
+    assert!(!allowed.contains("put") && !allowed.contains('*'));
     let fallback = crate::claude::args(&spec, &NativeId("native".into()), true).unwrap();
     assert!(fallback
         .windows(2)

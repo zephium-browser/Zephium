@@ -44,14 +44,16 @@ pub(crate) fn option(id: &str, label: &str, kind: OptionKind) -> RequestOption {
 pub(crate) fn usage(
     input: u64,
     output: u64,
+    used: Option<u64>,
     window: Option<u64>,
     cost: Option<f64>,
 ) -> SessionEvent {
     SessionEvent::Usage {
         input_tokens: input,
         output_tokens: output,
-        context_window: window,
-        cost_usd: cost,
+        context_used: used,
+        context_window: window.filter(|w| *w > 0),
+        cost_usd: cost.filter(|v| v.is_finite() && *v >= 0.),
     }
 }
 pub(crate) fn plan(v: &V, text: &str) -> ItemBody {
@@ -262,12 +264,18 @@ impl Link {
             cmd.group_record.clone_from(&spec.group_record);
         }
         cmd.args.extend(args.into_iter().map(Into::into));
-        if let Some((_, v)) = spec
-            .mcp
-            .as_ref()
-            .and_then(|m| m.env.iter().find(|(k, _)| k == "ZEPHIUM_GRANT"))
-        {
-            cmd.env.push(("ZEPHIUM_GRANT".into(), v.into()));
+        if let Some(endpoint) = &spec.mcp {
+            for (name, value) in &endpoint.env {
+                if matches!(name.as_str(), "ZEPHIUM_GRANT" | "ZEPHIUM_CONTROL_CHANNEL") {
+                    if name == "ZEPHIUM_CONTROL_CHANNEL" {
+                        cmd.env.push((
+                            "ZEPHIUM_CLI".into(),
+                            endpoint.program.clone().into_os_string(),
+                        ));
+                    }
+                    cmd.env.push((name.into(), value.into()));
+                }
+            }
         }
         let (process, input, output, error) = cmd.spawn_bounded().await?;
         let stderr = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR)));
@@ -402,7 +410,10 @@ pub(crate) struct Driver {
     pub history: Vec<Item>,
     pub user_inputs: HashMap<String, TurnInput>,
     pub unknown: u64,
+    pub context_used: Option<u64>,
     pub model_config: String,
+    pub effort_config: String,
+    pub mode_config: Option<String>,
     pub messages: HashMap<String, String>,
     pub chunk: Option<(String, ItemId)>,
     pub queued: VecDeque<TurnId>,
@@ -428,7 +439,10 @@ impl Driver {
             history: vec![],
             user_inputs: HashMap::new(),
             unknown: 0,
+            context_used: None,
             model_config: String::new(),
+            effort_config: String::new(),
+            mode_config: None,
             messages: Default::default(),
             chunk: None,
             queued: VecDeque::new(),
@@ -447,6 +461,7 @@ impl Driver {
         }
     }
     pub fn begin(&mut self, turn: TurnId) -> SessionEvent {
+        self.context_used = None;
         self.turn = Some(turn.clone());
         self.chunk = None;
         SessionEvent::TurnStarted { turn }
@@ -490,6 +505,13 @@ impl Driver {
         } else {
             format!("s:{}", ident(v)?)
         });
+        if options.len() > 64
+            || options.iter().enumerate().any(|(i, o)| {
+                o.native.is_empty() || options[..i].iter().any(|prev| prev.native == o.native)
+            })
+        {
+            return Err(Failure::Protocol);
+        }
         if self.requests.len() >= 64
             || p.to_string().len() > TEXT
             || self.requests.contains_key(&id)
@@ -575,11 +597,18 @@ impl Driver {
             if v.get("error").is_some() {
                 return Err(Failure::Protocol);
             }
+            if method == "session/set_config_option" && v["result"]["configOptions"].is_array() {
+                acp::configs(self, &v["result"]["configOptions"])?;
+                return Ok(vec![self.started()]);
+            }
             if method == "session/prompt" {
-                let outcome = if v["result"]["stopReason"] == "cancelled" {
-                    TurnOutcome::Interrupted
-                } else {
-                    TurnOutcome::Completed
+                let outcome = match s(&v["result"], "stopReason") {
+                    "end_turn" => TurnOutcome::Completed,
+                    "cancelled" => TurnOutcome::Interrupted,
+                    "max_tokens" | "max_turn_requests" => {
+                        TurnOutcome::Failed(Failure::UsageLimit { resets_at: None })
+                    }
+                    _ => TurnOutcome::Failed(Failure::Protocol),
                 };
                 let mut events = vec![];
                 if outcome == TurnOutcome::Completed {
@@ -649,6 +678,17 @@ impl Driver {
             Provider::Acp { .. } => ("session/prompt", json!({"sessionId":self.native})),
             Provider::Claude => ("", json!({"role":"user"})),
         };
+        if self.provider == Provider::Codex
+            && steer.is_none()
+            && let Some(model) = &self.model
+        {
+            let mode = if self.mode.0 == "plan" {
+                "plan"
+            } else {
+                "default"
+            };
+            params["collaborationMode"] = json!({"mode":mode,"settings":{"model":model,"reasoning_effort":self.effort,"developer_instructions":null}});
+        }
         if self.provider == Provider::Codex
             && (steer.is_some() || !input.attachments.is_empty() || input.handoff.is_some())
         {
@@ -735,9 +775,16 @@ impl TurnInput {
         }
     }
 }
+impl Request {
+    pub fn accepts(&self, answer: &Answer) -> bool {
+        valid_answer(self, answer)
+    }
+}
 pub(crate) fn valid_answer(req: &Request, a: &Answer) -> bool {
     match a {
-        Answer::Option(id) => req.options.iter().any(|o| &o.native == id),
+        Answer::Option(id) => {
+            !id.is_empty() && req.options.iter().filter(|o| &o.native == id).count() == 1
+        }
         Answer::Answers(rows) => {
             matches!(&req.kind,RequestKind::Question{questions} if rows.len()==questions.len() && rows.iter().zip(questions).all(|(row,q)|!row.is_empty() && row.len()<=if q.multiple{4}else{1} && row.iter().all(|s|!s.is_empty()&&s.len()<=2048)))
         }
@@ -750,7 +797,15 @@ pub(crate) fn questions(v: &V, claude: bool) -> Result<Vec<Question>, Failure> {
         .filter(|v| !v.is_empty() && v.len() <= 3)
         .ok_or(Failure::Protocol)?;
     rows.iter()
-        .map(|q| {
+        .enumerate()
+        .map(|(index, q)| {
+            let key = if claude { "question" } else { "id" };
+            if rows[..index].iter().any(|other| other[key] == q[key])
+                || s(q, "question").trim().is_empty()
+                || q["isSecret"] == true
+            {
+                return Err(Failure::Protocol);
+            }
             if arr(&q["options"]).count() > 4 {
                 return Err(Failure::Protocol);
             }

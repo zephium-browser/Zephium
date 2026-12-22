@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build a native bundle. No installation, system registration or launch."""
 import argparse
+from build_shell import build_shell
 from functools import cache
 import json
 import os
@@ -177,8 +178,10 @@ def main():
     else:
         command.extend(["--release", "-p", "zephium-cli"])
     build /= "app" if args.dev else "release"
-    run(*command, env=dict(os.environ, ZEPHIUM_CLI_VERSION=release, ZEPHIUM_CHANNEL="stable",
-                           CARGO_PROFILE_DEV_DEBUG="0", CARGO_INCREMENTAL="0"))
+    binary = build / (f"{EXE}.exe" if sys.platform == "win32" else EXE)
+    env = dict(os.environ, ZEPHIUM_CLI_VERSION=release, ZEPHIUM_CHANNEL="stable",
+               CARGO_PROFILE_DEV_DEBUG="0", CARGO_INCREMENTAL="0")
+    build_shell(command, env=env, binary=binary)
     if sys.platform == "darwin":
         app = mac(build, release, args.dev)
         if not args.app_only and not args.dev:

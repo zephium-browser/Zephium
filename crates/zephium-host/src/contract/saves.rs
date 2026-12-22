@@ -89,6 +89,7 @@ impl Ask {
                     | Self::KeepNote(..)
                     | Self::Remove(_)
                     | Self::Undo
+                    | Self::BringBack(_)
                     | Self::Reorder { .. }
                     | Self::RemoveWorkspace(_)
                     | Self::RestoreWorkspace(_)
