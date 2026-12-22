@@ -129,6 +129,14 @@ impl Drop for Over {
     }
 }
 
+/// Draws only the view the page lies in: the whole window takes a frame.
+fn again(view: Option<gpui::EntityId>, cx: &mut gpui::AsyncWindowContext) {
+    let _ = cx.update(|window, cx| match view {
+        Some(view) => cx.notify(view),
+        None => window.refresh(),
+    });
+}
+
 /// Takes the picture over a page away again.
 struct Lift {
     gone: Rc<Cell<bool>>,
@@ -137,6 +145,8 @@ struct Lift {
 
 pub(super) struct Host {
     window: gpui::AsyncWindowContext,
+    /// The view that places the page, drawn again when a picture came or went.
+    drawn_by: Cell<Option<gpui::EntityId>>,
     over: RefCell<Option<Lift>>,
     /// The page is on its way with a side of the window.
     on_way: Rc<Cell<bool>>,
@@ -175,6 +185,7 @@ impl Host {
         Ok(Self {
             previous: Cell::new(None),
             window: window.to_async(cx),
+            drawn_by: Cell::new(None),
             over: RefCell::default(),
             on_way: Rc::default(),
             ground: RefCell::default(),
@@ -185,7 +196,8 @@ impl Host {
         })
     }
 
-    pub fn place(&self, p: Placement, v: Rect, _: &mut Window) -> Result<()> {
+    pub fn place(&self, p: Placement, v: Rect, window: &mut Window) -> Result<()> {
+        self.drawn_by.set(Some(window.current_view()));
         let previous = self.previous.get();
         if previous != Some(p) {
             self.accessibility.place(p);
@@ -308,9 +320,10 @@ impl Host {
         );
         let answer = Rc::new(Cell::new(None));
         let slot = answer.clone();
+        let view = self.drawn_by.get();
         let wait = self.window.spawn(async move |cx| {
             slot.set(Some(told.await.ok().flatten()));
-            let _ = cx.update(|window, _| window.refresh());
+            again(view, cx);
         });
         Rest {
             answer,
@@ -390,6 +403,7 @@ impl Host {
         let gone = Rc::new(Cell::new(false));
         let done = gone.clone();
         let on_way = self.on_way.clone();
+        let view = self.drawn_by.get();
         let lift = self.window.spawn(async move |cx| {
             let clock = cx.background_executor().clone();
             let _ = told.with_timeout(PRESENTS, &clock).await;
@@ -409,7 +423,7 @@ impl Host {
             clock.timer(turns).await;
             drop(over);
             done.set(true);
-            let _ = cx.update(|window, _| window.refresh());
+            again(view, cx);
         });
         self.over.replace(Some(Lift { gone, _task: lift }));
     }
