@@ -79,7 +79,9 @@ impl SearchLayer {
             ),
             None => (None, Vec::new(), String::new()),
         };
+        // Beside a page only the name stays over the list.
         let about = sheet.about.clone().filter(|a| !a.is_empty());
+        let about = about.filter(|_| !sheet.thing || !self.is_beside());
         let words = sheet.words.clone();
         let words = words.filter(|_| sheet.thing && self.told(scale).is_none());
         Some(Head {
@@ -205,10 +207,11 @@ impl SearchLayer {
         }
     }
 
-    /// What a thing is, where it stands under its pictures.
+    /// What a thing is, where it stands under its pictures or its pages.
     pub(super) fn told(&self, scale: Scale) -> Option<Told> {
         let sheet = self.sheet().filter(|sheet| sheet.thing)?;
-        let words = sheet.words.clone().filter(|_| !self.shots().is_empty())?;
+        let under = self.is_beside() || !self.shots().is_empty();
+        let words = sheet.words.clone().filter(|_| under)?;
         Some(Told {
             words: words.into(),
             scale,
@@ -218,7 +221,7 @@ impl SearchLayer {
     pub(super) fn facts(&self, scale: Scale) -> Option<Facts> {
         let facts = &self.sheet()?.facts;
         (!facts.is_empty()).then(|| Facts {
-            rows: self.told(scale).is_some(),
+            rows: self.is_beside() || self.told(scale).is_some(),
             facts: facts
                 .iter()
                 .map(|(name, value)| (name.clone().into(), value.clone().into()))

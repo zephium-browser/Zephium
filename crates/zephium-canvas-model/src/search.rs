@@ -317,16 +317,11 @@ fn stand(group: &Group, x: f32, top: f32, wide: f32, place: &mut SheetPlace) -> 
     y
 }
 
-pub fn sheet(plan: &SheetPlan) -> SheetPlace {
-    let Breadth { whole: width, .. } = plan.breadth;
+/// The ways into a thing, its pictures and what it is, between its name and
+/// its pages.
+fn thing(plan: &SheetPlan, mut y: f32, place: &mut SheetPlace) -> f32 {
     let breadth = plan.breadth;
-    let mut place = SheetPlace {
-        name: Rect::new(0., 0., width, plan.name),
-        ..SheetPlace::default()
-    };
-    let (figures, more) = marks(plan, width);
-    place.marks = figures;
-    let mut y = plan.name + more;
+    let width = breadth.whole;
     if plan.facts > 0. && plan.words == 0. {
         y += 14.;
         place.facts = Rect::new(0., y, width, plan.facts);
@@ -346,12 +341,7 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
     }
     if !plan.shots.is_empty() {
         y += if plan.name > 0. { 20. } else { 0. };
-        let rows = if plan.wall { 12 } else { 1 };
-        place.shots = band(&plan.shots, width, rows)
-            .into_iter()
-            .map(|r| r.translated(Point::new(0., y)))
-            .collect();
-        y = place.shots.last().map_or(y, |r| r.end().y);
+        y = shots(plan, y, width, if plan.wall { 12 } else { 1 }, place);
     }
     if plan.words > 0. {
         y += 20.;
@@ -368,6 +358,47 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
             y = y.max(top + plan.facts);
         }
     }
+    y
+}
+
+fn shots(plan: &SheetPlan, y: f32, width: f32, rows: usize, place: &mut SheetPlace) -> f32 {
+    let band = band(&plan.shots, width, rows).into_iter();
+    place.shots = band.map(|r| r.translated(Point::new(0., y))).collect();
+    place.shots.last().map_or(y, |r| r.end().y)
+}
+
+/// The same under its pages, beside one of them that is open.
+fn thing_under(plan: &SheetPlan, mut y: f32, place: &mut SheetPlace) -> f32 {
+    if !plan.shots.is_empty() {
+        y = shots(plan, y + APART, SLIM, 2, place);
+    }
+    if plan.words > 0. {
+        y += 20.;
+        place.words = Rect::new(0., y, SLIM, plan.words);
+        y += plan.words;
+    }
+    if plan.facts > 0. {
+        y += 14.;
+        place.facts = Rect::new(0., y, SLIM, plan.facts);
+        y += plan.facts;
+    }
+    y
+}
+
+pub fn sheet(plan: &SheetPlan) -> SheetPlace {
+    let breadth = plan.breadth;
+    let width = breadth.whole;
+    let open = plan.beside.y > 0.;
+    let mut place = SheetPlace {
+        name: Rect::new(0., 0., width, plan.name),
+        ..SheetPlace::default()
+    };
+    let (figures, more) = marks(plan, width);
+    place.marks = figures;
+    let mut y = plan.name + more;
+    if !open {
+        y = thing(plan, y, &mut place);
+    }
     if let Some(cards) = plan.cards {
         spread(plan, cards, y, &mut place);
         return place;
@@ -378,7 +409,6 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
         APART - PAD
     };
     let top = left;
-    let open = plan.beside.y > 0.;
     let list = if open { SLIM } else { breadth.list };
     for (i, height) in plan.pages.iter().enumerate() {
         place.pages.push(row(0., left, list, *height));
@@ -400,6 +430,7 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
     if open {
         let at = Point::new(SLIM + BESIDE, top);
         place.beside = Rect::new(at.x, at.y, plan.beside.x, plan.beside.y);
+        left = thing_under(plan, left, &mut place);
     }
     let under = breadth.is_one() || open;
     let mut right = if under { left + APART } else { top };
@@ -690,8 +721,23 @@ mod tests {
             rows.map(|r| (r.origin, r.size.y)).collect::<Vec<_>>()
         };
         assert_eq!(rows(&shut), rows(&open));
-        for (_, rect) in all(&open) {
-            assert!(!rect.overlaps(open.beside));
+        // Pictures and words go under it, and leave the name where it was.
+        let seen = sheet(&SheetPlan {
+            beside: Point::new(928., 696.),
+            shots: vec![1.5; 5],
+            words: 60.,
+            facts: 40.,
+            ..plan()
+        });
+        assert_eq!(rows(&seen), rows(&open));
+        let foot = seen.foot[0].end().y;
+        let under = seen.shots.iter().chain([&seen.words, &seen.facts]);
+        assert!(under.clone().all(|r| r.origin.y > foot && r.size.x <= SLIM));
+        for sheet in [&open, &seen] {
+            let rects = all(sheet).into_iter().map(|(_, r)| r);
+            for rect in rects.chain([sheet.words, sheet.facts]) {
+                assert!(!rect.overlaps(sheet.beside));
+            }
         }
     }
 

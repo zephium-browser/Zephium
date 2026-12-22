@@ -181,8 +181,7 @@ impl SearchLayer {
 
     /// A page lies open beside the list.
     pub(super) fn is_beside(&self) -> bool {
-        let open = self.laid.open.as_ref();
-        open.is_some_and(|(_, place)| place.beside.size.y > 0.)
+        self.laid.main.is_some()
     }
 
     /// The page beside the list is laid out for its place there, and not made
@@ -237,7 +236,8 @@ impl SearchLayer {
             return plan;
         };
         plan.facts = self.facts(one).map_or(0., |facts| facts.height());
-        plan.words = self.told(one).map_or(0., |told| told.height(list, cx));
+        let told = if beside { model::SLIM } else { list };
+        plan.words = self.told(one).map_or(0., |words| words.height(told, cx));
         let icon = |url| self.reads.still(url);
         plan.shots = self
             .shots()

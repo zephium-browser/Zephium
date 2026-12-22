@@ -403,6 +403,7 @@ pub(super) fn day(shots: &mut Shots) -> anyhow::Result<()> {
             open(shots.bench, card, title, url, file)?;
         }
     }
+    shots.bench.update(|s, _, cx| s.show_search(cx))?;
     shots.take("open")?;
     shots.bench.update(|s, _, cx| {
         s.search.update(cx, |layer, cx| layer.fold(cx));
