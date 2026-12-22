@@ -318,6 +318,16 @@ const playerText = () => JSON.stringify({
   qoe.open('GET', '/api/stats/qoe?x=1#frag', false);
   qoe.send();
   assert.equal(qoe.responseURL, 'https://www.youtube.com/api/stats/qoe?x=1');
+  for (const flag of [false, 0, null, '', undefined]) {
+    const xhr = new context.XMLHttpRequest();
+    const seen = [];
+    for (const type of ['readystatechange', 'load', 'loadend']) {
+      xhr.addEventListener(type, () => seen.push(type));
+    }
+    xhr.open('POST', 'https://www.youtube.com/api/stats/atr?ns=yt&docid=abc', flag);
+    xhr.send();
+    assert.deepEqual(seen, ['readystatechange', 'load', 'loadend']);
+  }
   const get = open('GET', 'https://www.youtube.com/api/stats/atr?ns=yt&docid=abc');
   get.send();
   await task();
