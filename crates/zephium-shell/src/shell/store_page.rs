@@ -48,6 +48,15 @@ pub(super) enum StoreAsks<'a> {
     Remove(&'a Extension),
 }
 
+/// What it can't do here, as a sentence about this browser.
+fn in_zephium(limit: &str) -> String {
+    let mut rest = limit.chars();
+    let first = rest.next().map(|c| c.to_ascii_lowercase());
+    let it = if limit.starts_with("Can") { " it" } else { "," };
+    let rest = rest.as_str();
+    format!("In Zephium{it} {}{rest}.", first.unwrap_or_default())
+}
+
 impl Shell {
     /// The button follows the page in front and what is installed.
     pub(super) fn offer_in_store(&mut self, page: Option<CardId>) {
@@ -113,6 +122,20 @@ impl Shell {
             self.store_ask(ExtensionAsk::ReviewListing(listing), Step::Reading, cx);
         }
         cx.notify();
+    }
+
+    /// The question as it stands once the package was read.
+    #[cfg(test)]
+    pub(super) fn store_picture_of(&mut self, card: CardId, id: &str) {
+        self.services.store = StorePage {
+            pressed: Some(Pressed {
+                card,
+                id: id.into(),
+                step: Step::Asking,
+            }),
+            yes: true,
+            ..Default::default()
+        };
     }
 
     fn on_listing(&self, card: CardId, id: &str) -> bool {
@@ -259,7 +282,7 @@ impl Shell {
             .store_question(&asks, picture, viewport.height / 3., cx)
             .width(width);
         let top = f32::from(super::head::bar());
-        Some(self.hang(sheet, width, viewport.width / 2., top).0)
+        Some(self.hang(sheet, width, self.well().center().x, top).0)
     }
 
     fn store_picture(&mut self, id: &str, path: Option<&Path>) -> Option<Arc<gpui::RenderImage>> {
@@ -328,11 +351,12 @@ impl Shell {
             )
         };
         if !review.limitations.is_empty() {
+            let here: Vec<_> = review.limitations.iter().map(|w| in_zephium(w)).collect();
             sheet = sheet.inside(
                 div()
                     .step(text::small())
                     .text_color(look.ink.secondary)
-                    .child(lines(&review.limitations)),
+                    .child(lines(&here)),
             );
         }
         sheet

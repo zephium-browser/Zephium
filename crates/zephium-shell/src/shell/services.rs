@@ -599,7 +599,10 @@ impl Shell {
             self.hang(
                 sheet,
                 width,
-                viewport.width / 2.,
+                match self.guest {
+                    Some(_) => viewport.width / 2.,
+                    None => self.well().center().x,
+                },
                 f32::from(super::head::bar()),
             )
             .0,

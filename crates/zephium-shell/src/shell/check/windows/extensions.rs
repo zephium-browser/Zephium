@@ -43,7 +43,7 @@ impl Walk<'_> {
         self.at(0).host()?.borrow_mut().hold_active();
         self.at(0).fresh().await?;
         let url = format!("{}state", self.url);
-        let page = self.at(0).enter(&url).await?;
+        let mut page = self.at(0).enter(&url).await?;
         ensure!(self.at(0).wait_open(page).await?);
         let mut good = 0;
         for path in &packages {
@@ -54,7 +54,11 @@ impl Walk<'_> {
             }
             self.at(0)
                 .update(|s, w, cx| s.command(Command::Escape, w, cx))?;
-            if self.at(0).update(|s, _, _| s.open_page_id())? != Some(page) {
+            // A tab manager puts the page away; the next one needs it back.
+            if self.at(0).update(|s, _, _| s.card(page).is_none())? {
+                page = self.at(0).enter(&url).await?;
+                self.at(0).wait_open(page).await?;
+            } else if self.at(0).update(|s, _, _| s.open_page_id())? != Some(page) {
                 self.at(0).open(page).await?;
             }
         }
