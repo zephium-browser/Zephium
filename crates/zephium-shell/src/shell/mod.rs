@@ -617,11 +617,6 @@ impl Shell {
             }),
         );
         subs.push(
-            cx.subscribe(&search, |this: &mut Self, _, e: &search::OpenEngine, _| {
-                this.open_page(e.0.to_string(), Origin::Field);
-            }),
-        );
-        subs.push(
             cx.subscribe(&search, |this: &mut Self, _, e: &search::Again, cx| {
                 let search = e.0.clone();
                 this.begin_search(search.clone(), cx);

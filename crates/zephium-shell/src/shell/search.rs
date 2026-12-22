@@ -179,9 +179,6 @@ impl EventEmitter<Complete> for SearchLayer {}
 pub struct Handed(pub CardId, pub SharedString);
 impl EventEmitter<Handed> for SearchLayer {}
 
-pub struct OpenEngine(pub url::Url);
-impl EventEmitter<OpenEngine> for SearchLayer {}
-
 impl EventEmitter<Chosen> for SearchLayer {}
 impl EventEmitter<Reveal> for SearchLayer {}
 impl EventEmitter<Reopened> for SearchLayer {}
@@ -620,7 +617,9 @@ impl SearchLayer {
         }
         if self.laid.awaited {
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(place::SHAPES).await;
+                cx.background_executor()
+                    .timer(zephium_ui::motion::SHAPES)
+                    .await;
                 let _ = this.update(cx, |this, cx| {
                     if this.laid.awaited {
                         this.lay(cx);

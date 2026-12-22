@@ -185,7 +185,7 @@ impl SearchLayer {
             // A picture whose page is not known leads to the engine's own.
             Spot::Shot(_) if !self.has_page(spot) => {
                 if let Some(page) = self.engine_pictures() {
-                    cx.emit(OpenEngine(page));
+                    self.open_engine(page, Wish::Open, cx);
                 }
             }
             _ => self.choose(spot, Wish::Open, cx),
@@ -197,6 +197,19 @@ impl SearchLayer {
         let mut request = subject.request().clone();
         request.parts = vec![zephium_search::Kind::Image];
         request.engine_page(subject.engine()?)
+    }
+
+    /// A page of the engine lies with the search it is opened from, as every
+    /// other page does, and is there only once.
+    fn open_engine(&self, page: Url, wish: Wish, cx: &mut Context<Self>) {
+        let Some(now) = &self.now else { return };
+        cx.emit(Chosen {
+            key: super::key(page.as_str()),
+            url: page.into(),
+            title: now.row.search.query.clone(),
+            picture: None,
+            wish,
+        });
     }
 
     fn press_foot(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -224,7 +237,7 @@ impl SearchLayer {
             }
             Some(Below::Engine) => {
                 if let Some(page) = self.engine_page() {
-                    cx.emit(OpenEngine(page));
+                    self.open_engine(page, Wish::Whole, cx);
                 }
             }
             None => {}
