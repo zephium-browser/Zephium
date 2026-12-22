@@ -125,7 +125,8 @@ impl Waiting {
         if self.reply.is_empty() {
             return self.press.take().map(|press| div().flex().child(press));
         }
-        let says = words(self.reply.clone(), text::body(), 8, look.ink.primary, s);
+        let reply = self.reply.clone();
+        let says = (self.trace).words(reply, text::body(), 8, look.ink.primary, s);
         Some(
             div()
                 .flex()
@@ -242,7 +243,7 @@ impl RenderOnce for Waiting {
                 .gap(s.of(space::s12()))
                 .py(s.of(space::s12()))
                 .child(head)
-                .child(words(says, figure(), 8, look.ink.primary, s))
+                .child(self.trace.words(says, figure(), 8, look.ink.primary, s))
                 .children(why)
                 .children(act.map(|act| act.mt(s.of(space::s4()))));
         }
@@ -255,7 +256,7 @@ impl RenderOnce for Waiting {
         let act = self.act(&look, s);
         let says = (!self.says.is_empty()).then(|| {
             let says = format!("“{}”", self.says);
-            words(says, text::body(), 4, look.ink.secondary, s)
+            (self.trace).words(says, text::body(), 4, look.ink.secondary, s)
         });
         let low = self.change.is_some() || act.is_some();
         lifted(corner, &look)
@@ -271,7 +272,7 @@ impl RenderOnce for Waiting {
                     .flex()
                     .flex_col()
                     .gap(s.of(space::s6()))
-                    .child(words(self.name, text::title(), 3, look.ink.primary, s))
+                    .child((self.trace).words(self.name, text::title(), 3, look.ink.primary, s))
                     .children(why)
                     .children(says),
             )

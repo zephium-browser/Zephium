@@ -60,6 +60,8 @@ impl RenderOnce for Offer {
         let look = cx.look();
         let s = self.scale;
         let is = self.is;
+        let mut trace = self.trace;
+        trace.marks = trace.marks.pressed();
         let corner = s.of(radius::card());
         let (pictured, sold) = (!is.picture.is_none(), !is.figure.is_empty());
         let head = div()
@@ -72,9 +74,13 @@ impl RenderOnce for Offer {
                     .flex()
                     .flex_col()
                     .when(!is.figure.is_empty(), |el| {
-                        el.child(words(is.figure, figure(), 1, look.ink.primary, s).figures())
+                        el.child(
+                            trace
+                                .words(is.figure, figure(), 1, look.ink.primary, s)
+                                .figures(),
+                        )
                     })
-                    .child(words(is.name, text::title(), 2, look.ink.primary, s))
+                    .child(trace.words(is.name, text::title(), 2, look.ink.primary, s))
                     .when(sold && !is.site.is_empty(), |el| {
                         el.child(from(is.icon, is.site, is.note, &look, s))
                     }),
@@ -120,7 +126,7 @@ impl RenderOnce for Offer {
                             step: text::body(),
                             ink: look.ink.secondary,
                             lines: Some(4),
-                            trace: self.trace.clone(),
+                            trace: trace.clone(),
                             open: self.open.clone(),
                             scale: s,
                         })

@@ -9,6 +9,7 @@ use gpui::{
 };
 
 use super::{lines, say, site_mark, width, Scale, Whose};
+use crate::parts::answer::Trace;
 use crate::parts::{Tooltip, Typed as _};
 use crate::tokens::{line, radius, text, ActiveLook, Look};
 
@@ -42,6 +43,8 @@ pub struct Facts {
     pub lines: usize,
     /// Without it the marks only say whose words these are.
     pub open: Option<Opens>,
+    /// Its values can be marked and taken along.
+    pub trace: Option<Trace>,
     pub scale: Scale,
 }
 
@@ -150,12 +153,23 @@ impl RenderOnce for Facts {
         let s = self.scale;
         let label = self.label(cx);
         let open = self.open.as_ref();
+        // Over a value that leads to its page the pointer says so.
+        let trace = self.trace.map(|mut trace| {
+            if open.is_some() {
+                trace.marks = trace.marks.pressed();
+            }
+            trace
+        });
         let facts = self.facts.into_iter().enumerate();
         if self.rows {
             let air = s.of((text::reading().line - text::label().line) / 2.);
             let row = |(i, fact): (usize, Fact)| {
                 let ink = look.ink.primary;
-                let value = say(fact.value, text::label(), self.lines, ink, s).figures();
+                let value = match &trace {
+                    Some(trace) => trace.words(fact.value, text::label(), self.lines, ink, s),
+                    None => say(fact.value, text::label(), self.lines, ink, s),
+                }
+                .figures();
                 div()
                     .flex()
                     .py(air)

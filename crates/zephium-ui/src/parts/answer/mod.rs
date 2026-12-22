@@ -13,6 +13,8 @@ mod diagram;
 mod lead;
 mod letter;
 mod listing;
+mod marked;
+mod money;
 mod offer;
 mod options;
 mod page;
@@ -22,6 +24,7 @@ mod plan;
 mod prose;
 mod quote;
 mod shelf;
+mod stop;
 mod strip;
 mod table;
 mod waits;
@@ -35,6 +38,8 @@ pub use diagram::{Diagram, Joint};
 pub use lead::{Far, Figure, Figures, Lead, Told, PAD};
 pub use letter::Letter;
 pub use listing::{Listed, Listings};
+pub use marked::Marks;
+pub use money::{Money, Share};
 pub use offer::{figure, name, Against, Offer, Offered, Plate};
 pub use options::{Choice, Options};
 pub use page::{PageFace, PageTile};
@@ -44,6 +49,7 @@ pub use plan::{Plan, Step as PlanStep};
 pub use prose::{Cited, Prose, Run};
 pub use quote::Quote;
 pub use shelf::{Shelf, Thing};
+pub use stop::{Led, Stop};
 pub use strip::{Shot, Strip};
 pub use table::{Grid, GridCell};
 pub use waits::{Passed, Then, Waiting};
@@ -72,6 +78,14 @@ pub type Cite = u16;
 /// and only cost.
 fn reads(step: Step, scale: Scale) -> bool {
     f32::from(scale.of(step.size)) >= 2.4
+}
+
+/// How far the letters stand over the lower end of their line, for words of
+/// two sizes that share one.
+pub fn under(step: Step) -> f32 {
+    // Half of what the letters reach up more than they reach down.
+    const MIDDLE: f32 = 0.355;
+    f32::from(step.line) / 2. - f32::from(step.size) * MIDDLE
 }
 
 /// Words at this scale, on at most `lines` lines. From far off they stay
@@ -143,9 +157,40 @@ pub struct Trace {
     pub lit: Option<Cite>,
     pub over: Hears<Option<Cite>>,
     pub open: Hears<Cite>,
+    /// What the person marks of its words, and who draws them again then.
+    pub marks: Marks,
+    pub marking: Rc<dyn Fn(&mut App)>,
 }
 
 impl Trace {
+    /// `words` that can be marked and taken along.
+    pub fn words(
+        &self,
+        said: impl Into<SharedString>,
+        step: Step,
+        lines: usize,
+        ink: Hsla,
+        scale: Scale,
+    ) -> Div {
+        let said = said.into();
+        if !reads(step, scale) {
+            return words(said, step, lines, ink, scale);
+        }
+        let said = gpui::StyledText::new(said);
+        let layout = said.layout().clone();
+        let (under, mine) = self.marks.under(layout.clone());
+        let over = self.marks.over(layout, mine, self.marking.clone());
+        div()
+            .relative()
+            .min_w_0()
+            .step(scale.step(step))
+            .text_color(ink)
+            .lines(lines)
+            .child(under)
+            .child(said)
+            .child(over)
+    }
+
     pub fn is(&self, source: Option<Cite>) -> bool {
         source.is_some() && self.lit == source
     }

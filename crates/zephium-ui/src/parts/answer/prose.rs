@@ -52,7 +52,7 @@ pub struct Prose {
 }
 
 /// The room a mark takes in the line, and how large it is, for words of 15.
-const ROOM: &str = "\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}";
+pub(super) const ROOM: &str = "\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}";
 const MARK: f32 = 0.88;
 
 /// Runs as they are set: words that stand right before a mark hold on to
@@ -208,6 +208,8 @@ impl RenderOnce for Prose {
             .with_highlights(laid.styles)
             .with_font_family_overrides(laid.codes);
         let layout = styled.layout().clone();
+        let (under, mine) = self.trace.marks.under(layout.clone());
+        let follows = (self.trace.marks).over(layout.clone(), mine, self.trace.marking.clone());
         let (ranges, addresses): (Vec<_>, Vec<_>) = laid.links.into_iter().unzip();
         let open = self.open.clone();
         let linked = addresses.clone();
@@ -294,7 +296,7 @@ impl RenderOnce for Prose {
             Some(lines) => el.lines(lines),
             None => el,
         };
-        el.child(body).child(marks)
+        el.child(under).child(body).child(follows).child(marks)
     }
 }
 
@@ -310,6 +312,7 @@ mod tests {
                 site: "a".into(),
                 title: "".into(),
                 icon: None,
+                says: None,
             })
         };
         let runs = vec![
