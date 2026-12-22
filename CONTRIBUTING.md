@@ -53,25 +53,29 @@ as part of routine automated checks.
 
 ## Checks matching CI
 
-[CI](.github/workflows/ci.yml) classifies pushes to `next` and pull requests
-into it. Documentation-only changes can skip native jobs. Markdown embedded
-in a crate is a build input. Semantic scripts have separate runtime checks.
+[CI](.github/workflows/ci.yml) runs the macOS and Windows Rust jobs on every
+pull request to `next`, including documentation changes. The path classifier
+selects packages and determines which other jobs run. Markdown embedded in a
+crate is a build input. Semantic scripts have separate runtime checks.
 
 ### Native checks on macOS and Windows
 
 Run these from the repository root in an isolated desktop session. The last
-command launches the shell once and requires an interactive frame and clean
-shutdown. Use `python` on Windows.
+two commands share a debug build and use temporary profiles. The first checks
+for an interactive frame and clean shutdown. The second runs the full app
+self-check. CI keeps its report and pictures on failure. Use `python` on Windows.
 
 ```sh
 cargo fmt --all -- --check
+python3 -m unittest discover -s scripts -p 'test_check_*.py'
 scripts/lint-ui.sh
 cargo run --locked -p xtask -- bundle-cli
 cargo build --locked -p zephium-shell --bin zephium-shell
 python3 scripts/ci/packages.py clippy
 python3 scripts/ci/packages.py test
-cargo build --locked -p zephium-shell --bin zephium-shell --features measure
+cargo build --locked -p zephium-shell --bin zephium-shell --features measure,check-app
 python3 scripts/perf-report.py --smoke
+python3 scripts/check-app.py --debug
 ```
 
 With no `CHANGED_DIRS`, the package checks cover the whole workspace.

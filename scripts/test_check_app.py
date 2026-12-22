@@ -19,6 +19,23 @@ spec.loader.exec_module(check)
 quit_check = check.check_quit
 
 
+class Launch(unittest.TestCase):
+    def test_only_checkout_builds_run_and_failures_propagate(self):
+        with patch.object(check.subprocess, "check_output", return_value=".git"), \
+                patch.object(check, "run", return_value=1) as run:
+            for args, profile in (([], "app"), (["--debug"], "debug")):
+                with self.subTest(profile=profile), tempfile.TemporaryDirectory() as out, \
+                        patch.dict(check.os.environ, {"ZEPHIUM_CHECK_ROOT": out}, clear=True), \
+                        patch.object(check.sys, "argv", ["check-app.py", *args]):
+                    self.assertEqual(check.main(), 1)
+                    self.assertEqual(run.call_args.args[0].parent, check.ROOT / "target" / profile)
+                    self.assertTrue(run.call_args.kwargs["windows"])
+            with patch.object(check.sys, "argv", ["check-app.py", "--debug", "../other"]):
+                with self.assertRaises(SystemExit):
+                    check.main()
+            self.assertEqual(run.call_count, 2)
+
+
 class Log(unittest.TestCase):
     def test_partial_runs_require_their_own_steps_and_a_clean_exit(self):
         cases = {

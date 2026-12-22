@@ -39,6 +39,8 @@ jobs:
         run: bash scripts/ci/test_scope.sh
       - name: Test native gate failures
         run: python3 -m unittest discover -s scripts/ci -p 'test_*.py'
+      - name: Test the app check harness
+        run: python3 -m unittest discover -s scripts -p 'test_check_*.py'
       - name: Test release policy
         run: python3 -m unittest discover -s scripts/release -p 'test_*.py' -v
       - name: actionlint
@@ -231,8 +233,9 @@ jobs:
       run:
         shell: bash
     needs: changes
-    # Runs when the scope check itself failed, so a broken check never skips a job.
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rust == 'true') }}
+    if: >-
+      ${{ !cancelled() && (github.base_ref == 'next' ||
+          needs.changes.result != 'success' || needs.changes.outputs.rust == 'true') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     steps:
@@ -246,14 +249,15 @@ jobs:
           tool: cargo-nextest@0.9.137
           fallback: none
       - run: cargo fmt --all -- --check
+      - name: Test the app check harness on ${{ matrix.host }}
+        if: ${{ !cancelled() && github.base_ref == 'next' }}
+        run: $PYTHON -m unittest discover -s scripts -p 'test_check_*.py'
       - run: scripts/lint-ui.sh
+        if: ${{ !cancelled() }}
       - run: cargo run --locked -p xtask -- bundle-cli
+        if: ${{ !cancelled() }}
       - run: cargo build --locked -p zephium-shell --bin zephium-shell
-      - name: Launch a temporary shell and require a clean quit
-        timeout-minutes: 15
-        run: |
-          cargo build --locked -p zephium-shell --bin zephium-shell --features measure
-          "$PYTHON" scripts/perf-report.py --smoke
+        if: ${{ !cancelled() }}
       - name: Scoped Clippy
         if: ${{ !cancelled() }}
         run: $PYTHON scripts/ci/packages.py clippy
@@ -300,3 +304,28 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         timeout-minutes: 5
         run: scripts/blocker-corpus/test-record.sh
+      - name: Build the shell for both launch checks
+        id: check_build
+        if: ${{ !cancelled() }}
+        run: cargo build --locked -p zephium-shell --bin zephium-shell --features measure,check-app
+      - name: Launch a temporary shell and require a clean quit
+        if: ${{ !cancelled() && steps.check_build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: $PYTHON scripts/perf-report.py --smoke
+      - name: Run the app self-check with temporary profiles
+        id: check_app
+        if: ${{ !cancelled() && github.base_ref == 'next' && steps.check_build.outcome == 'success' }}
+        timeout-minutes: 45
+        env:
+          ZEPHIUM_CHECK_ROOT: ${{ github.workspace }}/evidence/checks
+        run: $PYTHON scripts/check-app.py --debug
+      - name: Keep the failed app check report and pictures
+        if: ${{ !cancelled() && steps.check_app.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-check-${{ matrix.host }}
+          path: |
+            evidence/checks/*/result.md
+            evidence/checks/*/*.png
+          retention-days: 7
+          if-no-files-found: error
