@@ -96,7 +96,7 @@ impl ShutdownStep {
     }
 }
 
-// Only a Windows app quit installs a watch. The worker changes the clock
+// On Windows the engine worker changes the clock
 // directly, even if the UI thread is blocked and can't poll its future.
 #[derive(Clone, Default)]
 pub struct ShutdownProgress(Option<Arc<Watch>>);
@@ -139,9 +139,6 @@ impl ShutdownSteps {
 
 impl ShutdownProgress {
     pub fn watch() -> Self {
-        if !cfg!(windows) {
-            return Self::default();
-        }
         let started = Instant::now();
         Self(Some(Arc::new(Watch {
             steps: Mutex::new(ShutdownSteps {
@@ -303,7 +300,7 @@ impl ShutdownProgress {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use tokio::time::{sleep, Instant as Clock};

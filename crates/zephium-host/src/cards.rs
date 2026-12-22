@@ -1302,11 +1302,12 @@ impl CardHost {
         let _ = self.stop.send(());
         self.profile.searches.shutdown().await;
         self.search.stop();
-        let jobs = self.profile.jobs.shutdown().await;
-        let outside = match self.outside {
-            Some(owner) => owner.join().await,
-            None => true,
-        };
+        let (jobs, outside) = tokio::join!(self.profile.jobs.shutdown(), async {
+            match self.outside {
+                Some(owner) => owner.join().await,
+                None => true,
+            }
+        });
         drop(self.downloads);
         if self.primary {
             self.engine.set_page_reader(None);
@@ -1470,7 +1471,6 @@ mod tests {
         assert!(marker.finish().await);
     }
 
-    #[cfg(windows)]
     #[tokio::test]
     async fn store_cleanup_does_not_hide_an_unfinished_history_drain() {
         let (dir, _temp) = ProfileDirectory::throwaway().unwrap();
