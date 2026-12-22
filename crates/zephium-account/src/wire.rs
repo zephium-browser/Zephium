@@ -255,7 +255,17 @@ impl Usage {
         }
         let spent = units(self.allowance.used_units.as_deref()).unwrap_or(0)
             + units(self.allowance.reserved_units.as_deref()).unwrap_or(0);
-        Some((spent.min(total) * 100 / total) as u8)
+        let part = spent.min(total);
+        Some(match part.checked_mul(100) {
+            Some(scaled) => (scaled / total) as u8,
+            None => (1..=100)
+                .rev()
+                .find(|&percent| {
+                    let p = u128::from(percent);
+                    part >= total / 100 * p + (total % 100 * p).div_ceil(100)
+                })
+                .unwrap_or(0),
+        })
     }
 
     /// What the plan's allowance still holds, in units: its total less what
@@ -456,6 +466,33 @@ mod tests {
         assert_eq!(usage.used_percent(), None);
         usage.allowance.total_units = Some("-1".into());
         assert_eq!(usage.used_percent(), None);
+    }
+
+    #[test]
+    fn usage_percent_of_a_huge_allowance_does_not_overflow() {
+        let usage = |total: &str, spent: &str| Usage {
+            allowance: Allowance {
+                total_units: Some(total.into()),
+                used_units: Some(spent.into()),
+                ..Allowance::default()
+            },
+            ..Usage::default()
+        };
+        let total = 4 * 10u128.pow(37);
+        for (spent, expected) in [(total / 4 - 1, 24), (total / 4, 25), (total - 1, 99)] {
+            assert_eq!(
+                usage(&total.to_string(), &spent.to_string()).used_percent(),
+                Some(expected)
+            );
+        }
+        assert_eq!(
+            usage(
+                "99999999999999999999999999999999999999",
+                "99999999999999999999999999999999999999"
+            )
+            .used_percent(),
+            Some(100)
+        );
     }
 
     #[test]
