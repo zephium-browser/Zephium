@@ -35,8 +35,14 @@ mod tests {
         assert_eq!(latest, Some("ZephiumURL"));
         let elsewhere = effective_choice(Some("ChromeHTML"), Some("ZephiumURL"));
         assert_eq!(elsewhere, Some("ChromeHTML"));
-        assert_eq!(effective_choice(None, Some("ZephiumURL")), Some("ZephiumURL"));
-        assert_eq!(effective_choice(Some(""), Some("ZephiumURL")), Some("ZephiumURL"));
+        assert_eq!(
+            effective_choice(None, Some("ZephiumURL")),
+            Some("ZephiumURL")
+        );
+        assert_eq!(
+            effective_choice(Some(""), Some("ZephiumURL")),
+            Some("ZephiumURL")
+        );
         assert_eq!(effective_choice(None, None), None);
     }
 

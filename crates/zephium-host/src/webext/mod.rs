@@ -2,9 +2,9 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use zephium_core::ids::{ExtensionInstallId, ProfileId};
-use zephium_core::ports::engine::WebExtensionAccessRemoval;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use zephium_core::ports::engine::Engine as _;
+use zephium_core::ports::engine::WebExtensionAccessRemoval;
 use zephium_core::ports::engine::WebExtensionLoad;
 use zephium_webext::manifest::Manifest;
 use zephium_webext::{archive, crx, ExtensionId};
