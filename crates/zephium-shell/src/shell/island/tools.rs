@@ -95,6 +95,11 @@ impl Shell {
         });
         let items = items.collect();
         let on = begun.is_some();
+        let mut menu = Menu::new("island-start-menu", size::menu_choices()).group(items);
+        let earlier = self.earlier_sessions(cx);
+        if !earlier.is_empty() {
+            menu = menu.titled("Put away", earlier);
+        }
         Some(
             Opens::new(
                 "island-starts",
@@ -104,7 +109,7 @@ impl Shell {
                         .on(open || on)
                         .on_press(move |window, cx| key(window, cx))
                 },
-                Body::Menu(Menu::new("island-start-menu", size::menu_choices()).group(items)),
+                Body::Menu(menu),
             )
             .anchor(Anchor::BottomLeft),
         )

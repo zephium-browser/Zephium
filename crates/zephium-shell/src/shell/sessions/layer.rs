@@ -31,6 +31,8 @@ pub enum SessionIntent {
     /// It is the one that is spoken to now.
     Choose(CardId),
     Open(CardId),
+    /// What else can be done with it, where the pointer is.
+    Menu(CardId, gpui::Point<gpui::Pixels>),
     /// The choice of the request that is open, from 0.
     Answer(CardId, usize),
     /// Shows a file it changed.
@@ -261,6 +263,13 @@ impl SessionLayer {
         cx: &mut Context<Self>,
     ) -> E {
         el.on_mouse_down(
+            gpui::MouseButton::Right,
+            cx.listener(move |_, e: &gpui::MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                cx.emit(SessionIntent::Menu(card, e.position));
+            }),
+        )
+        .on_mouse_down(
             gpui::MouseButton::Left,
             cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
                 let Some(canvas) = this.canvas.as_ref().and_then(|c| c.upgrade()) else {
@@ -325,7 +334,7 @@ impl SessionLayer {
         })
     }
 
-    pub(super) fn page(&self, card: CardId, scale: Scale, cx: &mut Context<Self>) -> Page {
+    pub(super) fn page(&self, scale: Scale, cx: &mut Context<Self>) -> Page {
         let layer = cx.weak_entity();
         Page {
             scale,

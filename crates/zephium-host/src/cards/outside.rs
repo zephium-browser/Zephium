@@ -475,6 +475,10 @@ impl Permission {
     }
 }
 
+/// How long a coding agent waits for the person, who may be asleep or out.
+/// Whether it may still be answered is looked at again when they do.
+const ASKED: Duration = Duration::from_secs(24 * 60 * 60);
+
 fn reviewable(text: &str) -> bool {
     !text.trim().is_empty()
         && text.len() <= 1024
@@ -996,7 +1000,7 @@ async fn pump(
                     );
                     let task = replies.spawn(async move {
                         (
-                            tokio::time::timeout(Duration::from_secs(90), recv)
+                            tokio::time::timeout(ASKED, recv)
                                 .await
                                 .ok()
                                 .and_then(Result::ok),

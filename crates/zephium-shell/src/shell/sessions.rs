@@ -6,6 +6,7 @@ pub(super) mod diff;
 mod field;
 pub(super) mod layer;
 mod live;
+mod menu;
 pub(super) mod model;
 mod near;
 mod start;
@@ -65,6 +66,9 @@ pub(super) struct Working {
     /// How each stands in the sidebar.
     pub(super) rows: HashMap<CardId, Told>,
     folder: Option<std::path::PathBuf>,
+    earlier: Vec<menu::Earlier>,
+    /// One that comes back and is shown once it is there.
+    pub(super) shows: Option<zephium_core::product::ResourceId>,
     starting: bool,
     again: bool,
     finding: Option<Task<()>>,
@@ -123,6 +127,10 @@ impl Shell {
             SessionIntent::Choose(card) => {
                 self.focus_canvas(window, cx);
                 self.choose_session(Some(*card), window, cx);
+            }
+            SessionIntent::Menu(card, at) => {
+                let key = super::side::card_key(*card);
+                self.open_menu(super::menu::Subject::Row(key), *at, window, cx);
             }
             SessionIntent::Open(card) => self.open_whole(*card, None, window, cx),
             SessionIntent::Answer(card, n) => self.answer_session(*card, *n, cx),

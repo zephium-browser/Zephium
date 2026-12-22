@@ -40,6 +40,8 @@ pub(super) struct Told {
     pub facts: SharedString,
     /// The agent's own words about it.
     pub claims: SharedString,
+    /// Its choices are answers in words, each with something to read.
+    pub listed: bool,
 }
 
 pub(super) struct Choice {
@@ -74,7 +76,7 @@ impl Asking {
             (_, RequestKind::Question { .. }) => true,
             (Reading::Near, _) => self.lines() <= NEAR,
             (Reading::Far, _) => {
-                self.asks.about == About::Command && self.asks.told && self.lines() == 1
+                self.asks.about == About::Command && self.asks.told && self.lines() <= 2
             }
         }
     }
@@ -94,8 +96,8 @@ fn fact(fact: &Fact) -> String {
 
 fn covers(all: &[Covers]) -> String {
     let each = all.iter().map(|c| match c {
-        Covers::Begins(words) => format!("`{words} …`"),
-        Covers::Exactly(words) => format!("`{words}`"),
+        Covers::Begins(words) => format!("“{words} …”"),
+        Covers::Exactly(words) => format!("“{words}”"),
         Covers::Tool(name) => name.clone(),
         Covers::Folder(folder) => format!("all of {folder}"),
         Covers::Edits => "every change of a file".into(),
@@ -156,7 +158,25 @@ impl Work {
             place: place.unwrap_or_default().into(),
             facts: facts.join(" ").into(),
             claims: asks.claims.join("\n").into(),
+            listed: asks.about == About::Question,
         })
+    }
+
+    /// The same in a few words, for where it is not shown.
+    pub fn wants(&self) -> SharedString {
+        let Some(asking) = &self.asking else {
+            return "Waits for you".into();
+        };
+        match &asking.asks.about {
+            About::Command => "Wants to run a command".into(),
+            About::Files => "Wants to change a file".into(),
+            About::Tool(name) => format!("Wants to use {name}").into(),
+            About::Access => "Wants more access".into(),
+            About::Plan => "Has a plan for you to look at".into(),
+            About::Question | About::Words => self
+                .tells(Reading::Far)
+                .map_or_else(|| "Waits for you".into(), |t| t.title),
+        }
     }
 
     /// What can be answered from here. The program's own choices, named after

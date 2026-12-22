@@ -170,7 +170,7 @@ impl SessionLayer {
             return div().into_any_element();
         };
         let card = work.card;
-        let page = self.page(card, s, cx);
+        let page = self.page(s, cx);
         let head = Head {
             maker: work.maker,
             state: work.mark(self.turning),

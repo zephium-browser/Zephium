@@ -173,6 +173,7 @@ impl SessionLayer {
             facts: told.facts,
             who: work.who.clone(),
             claims: told.claims,
+            listed: told.listed,
             answers,
             scale,
         })
@@ -238,7 +239,10 @@ impl SessionLayer {
             maker: work.maker,
             state: work.mark(self.turning),
             title: work.title.clone(),
-            now: work.now(),
+            now: match exact.is_empty() {
+                true => work.now(),
+                false => "Wants to run this".into(),
+            },
             exact,
             facts,
             changes: changes.filter(|_| !waits),
@@ -381,7 +385,7 @@ impl SessionLayer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = cx.look();
-        let page = self.page(work.card, s, cx);
+        let page = self.page(s, cx);
         let head = Head {
             maker: work.maker,
             state: work.mark(self.turning),

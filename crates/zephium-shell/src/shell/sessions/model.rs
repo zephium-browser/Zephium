@@ -12,7 +12,7 @@ use zephium_ui::maker::Maker;
 use zephium_ui::parts::session::{Changed, Counts};
 use zephium_ui::parts::{RunState, Turning};
 
-use super::asks::{Asking, Reading};
+use super::asks::Asking;
 use super::*;
 
 /// The agents a person knows by name.
@@ -425,12 +425,6 @@ impl Work {
             Some((_, item)) => said(item).into(),
             None => "Thinking".into(),
         }
-    }
-
-    /// What it wants from the person.
-    pub fn wants(&self) -> SharedString {
-        self.tells(Reading::Far)
-            .map_or_else(|| "Waits for you".into(), |t| t.title)
     }
 
     /// What keeps it from going on.

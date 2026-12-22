@@ -412,6 +412,17 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // One from outside is shown as the work it is.
+        let session = self.working.live.values().find(|l| l.key.run == id);
+        if let Some(card) = session.map(|l| l.key.card) {
+            self.reach_session(card, w, cx);
+            return;
+        }
+        if self.works_outside(id) {
+            self.working.shows = Some(id);
+            self.read_sessions(cx);
+            return;
+        }
         if self.connected.agent.start.is_some() || self.connected.workflow.busy() {
             return;
         }

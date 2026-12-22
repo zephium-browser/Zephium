@@ -105,6 +105,8 @@ pub struct Asked {
     pub who: SharedString,
     /// What the agent says about it, which may be wrong.
     pub claims: SharedString,
+    /// One answer below the other, each with its note beside it.
+    pub listed: bool,
     pub answers: Vec<Answered>,
     pub scale: Scale,
 }
@@ -128,7 +130,10 @@ impl RenderOnce for Asked {
             div().text_color(ink).child(line.to_owned())
         });
         let exact: Vec<_> = exact.collect();
-        let notes = self.answers.iter().any(|a| !a.note.is_empty());
+        let notes = self.listed && self.answers.iter().any(|a| !a.note.is_empty());
+        // Side by side, what an answer means beyond its name stands below.
+        let below = self.answers.iter().filter(|a| !notes && !a.note.is_empty());
+        let below: Vec<_> = below.map(|a| format!("{}: {}.", a.name, a.note)).collect();
         div()
             .flex()
             .flex_col()
@@ -201,7 +206,10 @@ impl RenderOnce for Asked {
                     .when(!notes, |el| el.flex_wrap())
                     .gap(s.of(space::s8()))
                     .children(self.answers.into_iter().enumerate().map(|(i, answer)| {
-                        let note = answer.note.clone();
+                        let note = match notes {
+                            true => answer.note.clone(),
+                            false => SharedString::default(),
+                        };
                         div()
                             .flex()
                             .max_w_full()
@@ -213,6 +221,15 @@ impl RenderOnce for Asked {
                             })
                     })),
             )
+            .when(!below.is_empty(), |el| {
+                el.child(words(
+                    below.join(" "),
+                    text::small(),
+                    4,
+                    look.ink.tertiary,
+                    s,
+                ))
+            })
             .min_h(s.of(size::control_l()))
             .lit(corner, look.edge(Relief::Raised, Reach::Panel))
     }

@@ -70,6 +70,7 @@ impl Shell {
         )>,
         cx: &mut Context<Self>,
     ) {
+        self.working.remember(&rows);
         let rows: Vec<_> = rows.into_iter().filter(|(.., c)| !c.archived).collect();
         let gone: Vec<CardId> = self
             .working
@@ -127,6 +128,17 @@ impl Shell {
         }
         self.place_sessions(cx);
         self.tell_sessions(cx);
+        if let Some(run) = self.working.shows
+            && let Some(live) = self.working.live.values().find(|l| l.key.run == run)
+        {
+            let card = live.key.card;
+            self.working.shows = None;
+            self.keep_draft(cx);
+            self.working.chosen = Some(card);
+            self.session_layer
+                .update(cx, |l, cx| l.choose(Some(card), cx));
+            self.show_session(card, cx);
+        }
         if let Some(come) = self.working.come.take() {
             self.session_came(come, cx);
         }

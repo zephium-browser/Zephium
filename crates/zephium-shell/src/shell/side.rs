@@ -870,6 +870,9 @@ impl Shell {
         match key {
             RowKey::Workspace(w) => self.remove_workspace(w.into(), window, cx),
             RowKey::Item(OutlineKey::Slot(_)) => {}
+            RowKey::Item(OutlineKey::Record(id)) if self.working.live.contains_key(&id.into()) => {
+                self.put_away(id.into(), cx);
+            }
             RowKey::Item(OutlineKey::Record(id)) if self.card(id.into()).is_none() => {}
             RowKey::Item(OutlineKey::Record(id)) => {
                 let id = CardId::from(id);
