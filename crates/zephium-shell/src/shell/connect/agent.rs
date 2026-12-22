@@ -730,12 +730,10 @@ impl Shell {
             });
             Some((id, page, all))
         });
-        // What it reads itself comes to where the person asked.
-        let comes = row.by.is_none() && {
-            let layer = self.answer_layer.read(cx);
-            layer.question.is_some() && layer.doc.is_none()
-        };
-        if let Some((id, page, all)) = seen.filter(|_| !comes)
+        // What the person's own agent reads comes to where they asked, and the
+        // view stays where they left it. A program from outside has no place
+        // of its own, so there the view goes along.
+        if let Some((id, page, all)) = seen.filter(|_| row.by.is_some())
             && self.connected.agent.shown != Some((id, all))
         {
             let asked = self.answer_layer.read(cx).paper();
@@ -804,9 +802,19 @@ impl Shell {
             });
             thread_of.insert(*id, at);
         }
-        // A page that no search led to stands with the first of them.
-        let thread = |id: Option<CardId>| id.and_then(|id| thread_of.get(&id));
-        let thread = |id| thread(id).copied().unwrap_or_default();
+        let (threads, about) = answer::subjects(&threads);
+        // A page that no search led to stands with what it is about, or with
+        // the next that comes.
+        let loose = std::cell::Cell::new(0);
+        let thread = |id: Option<CardId>, url: &str, title: &str| {
+            let of = id.and_then(|id| about.get(*thread_of.get(&id)?).copied());
+            of.or_else(|| answer::belongs(&threads, url, title))
+                .unwrap_or_else(|| {
+                    let next = loose.get();
+                    loose.set(next + 1);
+                    next % threads.len().max(1)
+                })
+        };
         let hits: Vec<_> = {
             let board = self.board.borrow();
             let media = &board.media;
@@ -821,7 +829,7 @@ impl Shell {
                 hits.push(answer::Hit {
                     url: url.clone(),
                     card: live,
-                    thread: thread(from),
+                    thread: thread(from, url, title),
                     says: SharedString::default(),
                     title: title.clone().into(),
                     found: found.clone().into(),
@@ -847,15 +855,13 @@ impl Shell {
                     continue;
                 };
                 let host = media::site(url);
+                let title = self.card(*card).map(|c| c.title.clone());
+                let title = title.unwrap_or_default();
                 hits.push(answer::Hit {
                     url: url.clone(),
                     card: Some(*card),
-                    thread: thread(origin.parent()),
-                    title: self
-                        .card(*card)
-                        .map(|c| c.title.clone())
-                        .unwrap_or_default()
-                        .into(),
+                    thread: thread(origin.parent(), url, &title),
+                    title: title.into(),
                     site: media::site_name(url).unwrap_or_default().into(),
                     icon: media.icon(*card, host.as_deref()),
                     picture: media.picture(*card),
@@ -886,7 +892,7 @@ impl Shell {
                     let says = hit.as_ref().and_then(|h| h.first.item.text.clone());
                     hits.push(answer::Hit {
                         url: url.clone(),
-                        thread: thread(Some(*id)),
+                        thread: thread(Some(*id), url, ""),
                         says: says.unwrap_or_default().into(),
                         title: hit
                             .as_ref()
@@ -916,6 +922,7 @@ impl Shell {
             hits,
             threads,
             pages: open.into_iter().map(|(id, url, _)| (id, url)).collect(),
+            shows: row.show.filter(|_| row.live),
             at: self
                 .answer_layer
                 .read(cx)
@@ -1451,7 +1458,7 @@ pub(in crate::shell) fn doing(row: &runs::RunView, store: &Product) -> gpui::Sha
         return format!("Reading {site} as you").into();
     }
     match row.activity.last() {
-        None | Some(Activity::Started(_)) => "Making a plan".into(),
+        None | Some(Activity::Started(_)) => "Thinking it through".into(),
         Some(Activity::Search(_)) => "Looking for pages".into(),
         Some(Activity::Opened(_) | Activity::Read(..) | Activity::Reading) => {
             "Reading what it found".into()
@@ -1462,7 +1469,13 @@ pub(in crate::shell) fn doing(row: &runs::RunView, store: &Product) -> gpui::Sha
         Some(Activity::Visited(_)) => "Reading as you".into(),
         Some(Activity::Checking) => "Checking it against the pages".into(),
         Some(Activity::Model(_)) if written => "Writing the answer".into(),
-        Some(Activity::Model(_)) if row.pages.is_empty() => "Making a plan".into(),
+        Some(Activity::Model(_)) if row.pages.is_empty() => {
+            let looks = |a: &Activity| matches!(a, Activity::Search(_) | Activity::Opened(_));
+            match row.activity.iter().any(looks) {
+                true => "Looking for pages".into(),
+                false => "Thinking it through".into(),
+            }
+        }
         Some(Activity::Model(_)) => "Comparing what the pages say".into(),
         _ if row.status.is_empty() => "Working on it".into(),
         _ => row.status.clone().into(),

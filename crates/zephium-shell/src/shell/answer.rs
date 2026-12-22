@@ -39,7 +39,7 @@ pub use layer::AnswerLayer;
 pub(in crate::shell) use layer::TURN;
 pub use read::{short, shown};
 pub use run::{Now, Remedy, RunIntent, RunView, Running};
-pub(in crate::shell) use stands::comes::Seats;
+pub(in crate::shell) use stands::comes::{belongs, subjects, Seats};
 pub(in crate::shell) use stands::{stands_as, BROAD as WIDE};
 pub use world::{Listing, Twofold};
 
@@ -410,6 +410,8 @@ pub struct QuestionCard {
     pub threads: Vec<SharedString>,
     /// Pages the run opened on the canvas, by their addresses.
     pub pages: Vec<(CardId, Option<String>)>,
+    /// The one it is at now.
+    pub shows: Option<CardId>,
     pub at: Point,
     pub words: SharedString,
     pub plan: Vec<SharedString>,

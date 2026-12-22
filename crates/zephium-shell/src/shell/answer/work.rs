@@ -250,7 +250,7 @@ impl AnswerLayer {
         } else {
             now
         };
-        self.reads.note(&q.hits);
+        self.reads.note(q);
         let hits = q.hits.iter().filter(|h| h.fate == Fate::Read);
         for (i, hit) in hits.enumerate() {
             // Opened together, they keep the order they were found in.

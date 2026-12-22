@@ -64,11 +64,27 @@ pub(in crate::shell) struct Seats;
 impl EventEmitter<Seats> for AnswerLayer {}
 
 impl Reads {
-    pub fn note(&mut self, hits: &[Hit]) {
-        for hit in hits.iter().filter(|h| h.fate != Fate::Failed) {
+    pub fn note(&mut self, q: &QuestionCard) {
+        for hit in q.hits.iter().filter(|h| h.fate != Fate::Failed) {
             if !self.order.iter().any(|id| *id == hit.id()) {
                 self.order.push(hit.id());
             }
+        }
+        // The page it is at leads its line, and changes places with the one
+        // that led it until now. Nothing else moves.
+        let Some(now) = (q.hits.iter()).find(|h| h.card.is_some() && h.card == q.shows) else {
+            return;
+        };
+        let of = |id: &String| {
+            let mut line = (q.hits.iter())
+                .filter(|h| q.threads.len() <= 1 || h.thread == now.thread)
+                .filter(|h| h.card.is_some() && h.fate != Fate::Failed);
+            line.any(|h| h.id() == *id)
+        };
+        let leads = self.order.iter().position(of);
+        let at = self.order.iter().position(|id| *id == now.id());
+        if let (Some(leads), Some(at)) = (leads, at) {
+            self.order.swap(leads, at);
         }
     }
 
@@ -101,6 +117,71 @@ fn between((from, to, since): &(Rect, Rect, Instant)) -> Rect {
         origin: mid(from.origin, to.origin),
         size: mid(from.size, to.size),
     }
+}
+
+/// What a run looks for, by the thing it is about: searches that set out from
+/// the same name belong together. Says each thing once, and which of them
+/// each search is for.
+pub(in crate::shell) fn subjects(asked: &[SharedString]) -> (Vec<SharedString>, Vec<usize>) {
+    let first = |s: &str| {
+        let word = s.split_whitespace().next().unwrap_or_default();
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        word.chars()
+            .next()
+            .is_some_and(|c| c.is_uppercase() || c.is_ascii_digit())
+            .then(|| word.to_lowercase())
+    };
+    let firsts: Vec<_> = asked.iter().map(|s| first(s)).collect();
+    let all = |w: &Option<String>| w.is_some() && firsts.iter().all(|f| f == w);
+    let mut names: Vec<SharedString> = Vec::new();
+    let mut known: Vec<Option<&String>> = Vec::new();
+    let mut of = Vec::new();
+    for (i, (name, word)) in asked.iter().zip(&firsts).enumerate() {
+        let same = |w: &&String| firsts.iter().filter(|f| f.as_ref() == Some(w)).count() > 1;
+        let shared = word.as_ref().filter(same).filter(|_| !all(word));
+        if let Some(at) = shared.and_then(|w| known.iter().position(|k| *k == Some(w))) {
+            of.push(at);
+            continue;
+        }
+        // As much of it as they all begin with.
+        let mut words: Vec<&str> = name.split_whitespace().collect();
+        if shared.is_some() {
+            for (other, _) in asked
+                .iter()
+                .zip(&firsts)
+                .skip(i + 1)
+                .filter(|o| o.1 == word)
+            {
+                let same = (words.iter().zip(other.split_whitespace()))
+                    .take_while(|(a, b)| a.eq_ignore_ascii_case(b))
+                    .count();
+                words.truncate(same.max(1));
+            }
+        }
+        let mut letters = words.join(" ");
+        if let Some(c) = letters.chars().next() {
+            letters.replace_range(..c.len_utf8(), &c.to_uppercase().to_string());
+        }
+        of.push(names.len());
+        names.push(letters.into());
+        known.push(shared);
+    }
+    (names, of)
+}
+
+/// Which of them a page belongs to that no search led to, by its address and
+/// its name. One that names none stands where it finds room.
+pub(in crate::shell) fn belongs(names: &[SharedString], url: &str, title: &str) -> Option<usize> {
+    let plain = |s: &str| {
+        let letters = s.chars().filter(|c| c.is_alphanumeric());
+        letters.flat_map(char::to_lowercase).collect::<String>()
+    };
+    let (url, title) = (plain(url), plain(title));
+    let named = |s: &str| {
+        let word = s.split_whitespace().next().map(plain).unwrap_or_default();
+        word.chars().count() > 2 && (url.contains(&word) || title.contains(&word))
+    };
+    names.iter().position(|n| named(n))
 }
 
 /// How the pages stand side by side in this width: how many columns there
@@ -614,6 +695,58 @@ mod tests {
         assert_eq!(all[1][0].pages, vec![1]);
         let (columns, all) = lanes(&hits, &names, &order, 400.);
         assert_eq!((columns, all[0].len()), (1, 2));
+    }
+
+    #[test]
+    fn searches_for_one_thing_stand_together_and_pages_find_theirs() {
+        let asked = [
+            "Plausible Analytics pricing",
+            "Umami analytics pricing",
+            "Plausible cookies consent",
+            "best folding bike",
+            "best small bike",
+            "Umami self hosting",
+        ];
+        let (names, of) = subjects(&asked.map(SharedString::from));
+        let first = "Best folding bike";
+        assert_eq!(names, ["Plausible", "Umami", first, "Best small bike"]);
+        assert_eq!(of, [0, 1, 0, 2, 3, 1]);
+        let page = belongs(&names, "https://umami.is/pricing", "Pricing");
+        assert_eq!(page, Some(1));
+        assert_eq!(belongs(&names, "https://a.example/", "Bikes"), None);
+        // All about one thing: what sets them apart is the rest.
+        let (names, _) = subjects(&["GPUI layout".into(), "GPUI text".into()]);
+        assert_eq!(names, ["GPUI layout", "GPUI text"]);
+    }
+
+    #[test]
+    fn the_page_it_is_at_leads_its_line() {
+        let card = |n: usize, thread| Hit {
+            card: Some(CardId::generate()),
+            ..hit(["a", "b", "c"][n], thread, Fate::Reading)
+        };
+        let hits = vec![card(0, 0), card(1, 1), card(2, 0)];
+        let mut q = QuestionCard {
+            shows: hits[2].card,
+            threads: vec!["One".into(), "Two".into()],
+            hits,
+            pages: vec![],
+            at: Point::new(0., 0.),
+            words: "".into(),
+            plan: vec![],
+            kept: "".into(),
+            done: false,
+        };
+        let mut reads = Reads::default();
+        reads.note(&q);
+        let (_, all) = lanes(&q.hits, &q.threads, &reads.order, 1108.);
+        assert_eq!(all[0][0].pages, vec![2, 0]);
+        assert_eq!(all[1][0].pages, vec![1]);
+        // It goes on to the other line, and this one keeps its order.
+        q.shows = q.hits[1].card;
+        reads.note(&q);
+        let (_, all) = lanes(&q.hits, &q.threads, &reads.order, 1108.);
+        assert_eq!(all[0][0].pages, vec![2, 0]);
     }
 
     #[test]

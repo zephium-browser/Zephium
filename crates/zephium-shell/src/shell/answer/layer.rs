@@ -346,6 +346,7 @@ impl AnswerLayer {
                 hits: vec![],
                 threads: vec![],
                 pages: vec![],
+                shows: None,
                 at,
                 words: asked.clone(),
                 plan: vec![],
