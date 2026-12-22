@@ -101,6 +101,12 @@ fn main() {
             check_security_fork_locks()
         }
         Some("check-blocker-security-fork") => check_blocker_security_fork(),
+        Some("blocker-lab") => {
+            if let Err(error) = blocker_bench::lab::run(&arguments[1..]) {
+                eprintln!("blocker lab: {error}");
+                exit(1);
+            }
+        }
         Some("blocker-bench") => {
             if let Err(error) = blocker_bench::run(&arguments[1..]) {
                 eprintln!("blocker bench: {error}");
@@ -166,7 +172,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: cargo xtask <ci|bundle-cli [--target T] [--release]|check-cli-bundle PATH|webext-suite [--only NAME,...] [--jobs N] [--soak]|blocker-bench --zephium PATH [--browsers LIST] [--runs N] [--only SITES] [--settle-ms N] [--youtube|--startup N] [--label NAME] [--compare RESULTS]|map-bench <record|replay|report> ...|map <query> --site HOST [--site HOST] [--private]|check-macos-imports <binary>|check-engine-floors [--strict]|check-release-engine-security|check-release-assets <directory> <tag> <owner/repo>|check-layers|sizes|check-page-assist-boundary|check-page-reader-boundary|check-agentic-probe-boundary|check-advisory-exceptions [--strict]|check-security-fork-locks|check-native-adapter-locks|check-blocker-security-fork|measure-macos-process-family --bundle-id ID --duration-seconds N [--interval-millis N] [--label LABEL]|serve-password-manager-webauthn-qa [--port PORT]|check-blocker-seed|materialize-blocker-seed-webkit --output PATH|{UPDATE_BLOCKER_SEED_USAGE}|blocker-prune <materialize|notify|hosts|build> ...|check-webview2-floor [--strict]>"
+                "usage: cargo xtask <ci|bundle-cli [--target T] [--release]|check-cli-bundle PATH|webext-suite [--only NAME,...] [--jobs N] [--soak]|blocker-lab [--only SITES] [--jobs N]|blocker-bench --zephium PATH [--browsers LIST] [--runs N] [--only SITES] [--settle-ms N] [--youtube|--startup N] [--label NAME] [--compare RESULTS]|map-bench <record|replay|report> ...|map <query> --site HOST [--site HOST] [--private]|check-macos-imports <binary>|check-engine-floors [--strict]|check-release-engine-security|check-release-assets <directory> <tag> <owner/repo>|check-layers|sizes|check-page-assist-boundary|check-page-reader-boundary|check-agentic-probe-boundary|check-advisory-exceptions [--strict]|check-security-fork-locks|check-native-adapter-locks|check-blocker-security-fork|measure-macos-process-family --bundle-id ID --duration-seconds N [--interval-millis N] [--label LABEL]|serve-password-manager-webauthn-qa [--port PORT]|check-blocker-seed|materialize-blocker-seed-webkit --output PATH|{UPDATE_BLOCKER_SEED_USAGE}|blocker-prune <materialize|notify|hosts|build> ...|check-webview2-floor [--strict]>"
             );
             exit(2);
         }

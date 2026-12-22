@@ -41,6 +41,8 @@ pub struct DocumentStylePlan {
     pub generic_index: Arc<str>,
     /// Computed once by the immutable policy, shared with every document.
     pub generic_index_digest: ContentRuleDigest,
+    /// Bounded JSON data for site-specific DOM actions.
+    pub actions: Arc<str>,
     pub exceptions: Arc<str>,
 }
 
@@ -50,6 +52,7 @@ impl DocumentStylePlan {
             css: Arc::from(""),
             generic_index: Arc::from("[]"),
             generic_index_digest: ContentRuleDigest::from_bytes(Sha256::digest(b"[]").into()),
+            actions: Arc::from("[]"),
             exceptions: Arc::from("[]"),
         }
     }
@@ -63,6 +66,8 @@ impl DocumentStylePlan {
         hash.update(self.generic_index_digest.as_bytes());
         hash.update((self.exceptions.len() as u64).to_le_bytes());
         hash.update(self.exceptions.as_bytes());
+        hash.update((self.actions.len() as u64).to_le_bytes());
+        hash.update(self.actions.as_bytes());
         ContentRuleDigest::from_bytes(hash.finalize().into())
     }
 }

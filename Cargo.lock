@@ -10100,6 +10100,7 @@ dependencies = [
  "flate2",
  "idna",
  "proptest",
+ "psl",
  "regex",
  "ring",
  "rustix",

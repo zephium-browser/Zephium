@@ -809,11 +809,12 @@ fn document_style_script(
         personal,
         css_digest(page_style),
         page_style,
+        if reuse { "" } else { plan.actions.as_ref() },
     ]);
     let subscription = if reuse {
         "a.reuseSubscription(p[0],p[1],p[2],p[3])"
     } else {
-        "a.subscription(p[0],p[1],p[2],p[3],p[4],p[5],p[6])"
+        "a.subscription(p[0],p[1],p[2],p[3],p[4],p[5],p[6],p[11])"
     };
     format!(
         "((p)=>{{const a=globalThis.__zephium_content_style_v1__;if(!a)return false;const s={subscription};const u=a.apply('personal',p[0],p[1],p[2],p[7],p[8]);const v=a.apply('page-style',p[0],p[1],p[2],p[9],p[10]);return s===true&&u===true&&v===true;}})({arguments})"
@@ -1052,6 +1053,7 @@ mod tests {
             generic_index_digest: ContentRuleDigest::from_bytes(
                 Sha256::digest("x".repeat(487_107).as_bytes()).into(),
             ),
+            actions: Arc::from("[]"),
             exceptions: Arc::from("[]"),
         };
         let identity = DocumentIdentity {
