@@ -161,6 +161,14 @@ const player = () => ({
   const early = request('https://www.youtube.com/youtubei/v1/player', '');
   early.readyState = 3;
   assert.ok(JSON.parse(early.responseText).adPlacements);
+  const lower = page('{}');
+  lower.zephiumJsonPruneXhrResponse('adSlots', '', 'propsToMatch', 'method:POST');
+  const posted = new lower.XMLHttpRequest();
+  posted.open('post', '/player');
+  posted.responseType = '';
+  posted.readyState = 4;
+  posted.body = JSON.stringify(player());
+  assert.equal(JSON.parse(posted.responseText).adSlots, undefined);
 }
 
 // The text replacer: `*`, strings and regular expressions as String.prototype.replace, and `includes`.
