@@ -79,8 +79,38 @@ pub struct Place {
     workspace: Option<String>,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Progress {
+    Working,
+    Needs,
+    Ready,
+    Failed,
+}
+
 #[derive(Subcommand)]
 pub enum Command {
+    /// Read the accepted plan in the workspace
+    Plan {
+        #[command(flatten)]
+        place: Place,
+    },
+    /// Take a task offered to this connection
+    Take {
+        task: String,
+        #[command(flatten)]
+        place: Place,
+    },
+    /// Report progress. Omit --run only to start independent work
+    Report {
+        #[arg(value_enum)]
+        state: Progress,
+        #[arg(required = true)]
+        line: Vec<String>,
+        #[arg(long)]
+        run: Option<String>,
+        #[command(flatten)]
+        place: Place,
+    },
     /// Ask Zephium’s agent a self-contained question
     Ask {
         #[arg(required = true)]
@@ -250,6 +280,18 @@ impl Command {
             Self::Ask { words, place } => {
                 (Name::Ask, json!({"question":words.join(" ")}), Some(place))
             }
+            Self::Plan { place } => (Name::Plan, json!({}), Some(place)),
+            Self::Take { task, place } => (Name::Take, json!({"task":task}), Some(place)),
+            Self::Report {
+                state,
+                line,
+                run,
+                place,
+            } => (
+                Name::Report,
+                json!({"state":word(state),"line":line.join(" "),"run":run}),
+                Some(place),
+            ),
             Self::Time => (Name::Time, json!({}), None),
             Self::Use { id, press, value } => (
                 Name::Use,

@@ -464,7 +464,7 @@ impl Worker<'_> {
         if self.records.sessions.len() >= 256 {
             self.forget_oldest_visit(scope);
         }
-        self.open_session(scope, title, vec![], provider(&label))
+        self.open_session(scope, title, vec![], provider(&label), None)
     }
     fn forget_oldest_visit(&mut self, scope: Scope) {
         let old = self.records.sessions.iter().find_map(|(&id, r)| {

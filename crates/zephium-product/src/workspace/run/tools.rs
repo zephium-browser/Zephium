@@ -550,6 +550,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 Tool::Note { .. }
                 | Tool::Arrange { .. }
                 | Tool::Learned { .. }
+                | Tool::ProposePlan { .. }
                 | Tool::ProposeWatch { .. }
                 | Tool::NameWorkspace { .. }
                 | Tool::Workflow { .. } => return Err(Error::Invalid),
@@ -883,6 +884,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                         self.log(Activity::Asked(card, effect));
                     }
                 }
+            }
+            Tool::ProposePlan { steps } => {
+                require(steps.iter().all(|s| match s.assignment.doer {
+                    Doer::Person | Doer::Zephium => true,
+                    Doer::Workflow(id) => self.state.request.workflows.contains(&id),
+                    _ => false,
+                }))?;
+                self.product
+                    .propose(key.scope(), Proposal::Plan(steps))
+                    .await?;
             }
             Tool::ProposeWatch {
                 source,
