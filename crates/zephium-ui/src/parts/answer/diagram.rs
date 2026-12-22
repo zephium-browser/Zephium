@@ -146,7 +146,7 @@ impl RenderOnce for Diagram {
         let trace = self.trace;
         // Lines run over each other where they part and meet, and must not
         // get darker there.
-        let ink = mix(look.tone.well, look.link.opacity(1.), look.link.a);
+        let ink = mix(look.tone.well, look.link.alpha(1.), look.link.a);
         let mut says = Vec::new();
         let mut lines = Vec::new();
         let ends = self.links.iter().map(|l| (l.0, l.1)).collect::<Vec<_>>();

@@ -118,7 +118,23 @@ impl Prose {
             .collect()
     }
 
+    /// The ink all of it is set in, and how much of it the words lose that
+    /// do not stand out. An ink that lets the ground through can only be
+    /// taken back from a stronger one, a stronger one cannot be laid over it.
+    fn inks(&self, look: &crate::tokens::Look) -> (Hsla, Option<f32>) {
+        let (own, full) = (self.ink, look.ink.primary);
+        let alike = Hsla { a: full.a, ..own } == full && own.a < full.a;
+        match alike {
+            true => (full, Some(1. - own.a / full.a)),
+            false => (own, None),
+        }
+    }
+
     fn laid(&mut self, look: &crate::tokens::Look) -> Laid {
+        let faded = HighlightStyle {
+            fade_out: self.inks(look).1,
+            ..Default::default()
+        };
         let mut laid = Laid {
             words: String::new(),
             styles: Vec::new(),
@@ -134,7 +150,8 @@ impl Prose {
             };
             match run {
                 Run::Plain(s) => {
-                    put(&s);
+                    let at = put(&s);
+                    laid.styles.push((at, faded));
                 }
                 Run::Strong(s) => {
                     let at = put(&s);
@@ -153,7 +170,7 @@ impl Prose {
                         at,
                         HighlightStyle {
                             font_style: Some(FontStyle::Italic),
-                            ..Default::default()
+                            ..faded
                         },
                     ));
                 }
@@ -202,6 +219,7 @@ impl RenderOnce for Prose {
             let lines = self.lines.unwrap_or(24);
             return words(Self::spoken(&self.runs), step, lines, self.ink, s);
         }
+        let ink = self.inks(&look).0;
         let laid = self.laid(&look);
         let set = s.step(step);
         let styled = StyledText::new(laid.words)
@@ -291,7 +309,7 @@ impl RenderOnce for Prose {
                 line: set.line,
                 weight: step.weight,
             })
-            .text_color(self.ink);
+            .text_color(ink);
         let el = match self.lines {
             Some(lines) => el.lines(lines),
             None => el,
