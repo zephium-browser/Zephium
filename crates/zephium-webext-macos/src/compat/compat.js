@@ -1494,6 +1494,34 @@
     }
   }
 
+  // A page that names no colour scheme stands on white in Chrome, whatever
+  // the system looks like. WebKit gives an extension's page the system's
+  // ground, and words written for white are lost on the dark one.
+  if (!isContent && globalThis.document && typeof getComputedStyle === "function") {
+    const settle = () => {
+      const page = document.documentElement;
+      if (!page || document.querySelector('meta[name="color-scheme" i]')) return;
+      if (getComputedStyle(page).colorScheme === "normal") page.style.colorScheme = "light";
+    };
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", settle, { once: true });
+    else settle();
+  }
+
+  // A popup that only hands over to its worker closes itself while it still
+  // loads. WebKit forgets a close before the popup is on screen and then
+  // shows it empty, so ask again until the page is gone.
+  if (!isContent && globalThis.document && typeof globalThis.close === "function") {
+    const close = globalThis.close.bind(globalThis);
+    globalThis.close = () => {
+      close();
+      let left = 40;
+      const again = setInterval(() => {
+        if (!left--) return clearInterval(again);
+        close();
+      }, 50);
+    };
+  }
+
   const tabsApi = !isContent && namespace("tabs");
   // Every tab in Chrome names its group and whether it sleeps. WebKit leaves
   // both out, and tab managers that compare groups then find no tab at all

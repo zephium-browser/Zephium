@@ -87,6 +87,8 @@ pub(crate) struct Shared {
     /// Tabs each extension opened as windows of their own, which it may close
     /// again as windows.
     pub(crate) popouts: RefCell<HashMap<String, Vec<u64>>>,
+    /// Tabs an extension asked for that no published window shows yet.
+    pub(crate) created: crate::created::Waiting,
     pub(crate) data_interest: std::cell::Cell<zephium_core::extension_data::ExtensionDataInterest>,
     pub(crate) store: Retained<WKWebsiteDataStore>,
     pub(crate) mtm: MainThreadMarker,
@@ -159,6 +161,7 @@ impl Runtime {
             cookies: Default::default(),
             downloads_seen: Default::default(),
             popouts: Default::default(),
+            created: Default::default(),
             data_interest: Default::default(),
             store: store.retain(),
             mtm,
@@ -549,6 +552,7 @@ impl Runtime {
                 controller.didFocusWindow(window.as_deref().map(ProtocolObject::from_ref));
             }
         }
+        crate::created::published(&self.shared);
     }
 
     /// The tab's mute and whether it is playing sound, as the browser shows
