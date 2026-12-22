@@ -34,8 +34,18 @@ pub(super) struct Store {
 static STORES: Mutex<Vec<Weak<Store>>> = Mutex::new(Vec::new());
 
 fn program() -> io::Result<PathBuf> {
+    // Without the developer tools, /usr/bin/git only offers to install them.
     #[cfg(target_os = "macos")]
-    return Ok("/usr/bin/git".into());
+    for path in [
+        "/Library/Developer/CommandLineTools/usr/bin/git",
+        "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+        "/opt/homebrew/bin/git",
+        "/usr/local/bin/git",
+    ] {
+        if Path::new(path).is_file() {
+            return Ok(path.into());
+        }
+    }
     #[cfg(windows)]
     for key in ["ProgramFiles", "ProgramW6432", "LOCALAPPDATA"] {
         if let Some(base) = std::env::var_os(key) {
@@ -49,7 +59,6 @@ fn program() -> io::Result<PathBuf> {
             }
         }
     }
-    #[cfg(not(target_os = "macos"))]
     Err(io::ErrorKind::NotFound.into())
 }
 
