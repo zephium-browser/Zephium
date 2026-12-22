@@ -433,7 +433,7 @@ impl Lead {
                 .into_any_element(),
             Self::Picture(picture) => slot.child(site(picture)).into_any_element(),
             Self::Letter(name) => slot
-                .child(letter(&name, size::mark(), look).text_size(size::mark() * LETTER))
+                .child(letter(&name, size::favicon(), look).text_size(size::favicon() * LETTER))
                 .into_any_element(),
             Self::Run(run) => slot.child(RunMark::new(run)).into_any_element(),
             Self::By(_, who) => slot
@@ -448,9 +448,7 @@ const LETTER: f32 = 0.7;
 
 /// A site's small picture.
 pub fn site(picture: Arc<RenderImage>) -> Img {
-    img(picture)
-        .size(size::mark())
-        .rounded(radius::mark() * 0.7)
+    img(picture).size(size::favicon()).rounded(size::favicon() / 4.)
 }
 
 /// The first letter of something that has no picture, on a quiet square.

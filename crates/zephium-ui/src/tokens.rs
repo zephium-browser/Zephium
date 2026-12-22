@@ -629,6 +629,7 @@ numbers! {
         icon_m: Pixels,
         icon_l: Pixels,
         mark: Pixels,
+        favicon: Pixels,
         dot: Pixels,
         waits: Pixels,
         ring_s: Pixels,

@@ -534,7 +534,7 @@ impl Shell {
                 .flex_none()
                 .items_end()
                 .child(div().flex_1().child(GroupHead::new(key, name, count)))
-                .children(clear);
+                .children(clear.map(|clear| div().pb(space::s2()).child(clear)));
             list = list.child(head).children(rows.into_iter().flat_map(|need| {
                 let high = lines.high(&need.key);
                 let gaps = lines.gaps_after(Some(&need.key));

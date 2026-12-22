@@ -317,6 +317,8 @@ icon_m = 17
 icon_l = 20
 # The mark of a state: an agent's ring, a check's tick.
 mark = 14
+# A site's own picture in a row.
+favicon = 16
 dot = 6
 # On a tool, or at a row's end: it waits for the person.
 waits = 7

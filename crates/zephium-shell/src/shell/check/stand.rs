@@ -11,7 +11,7 @@ impl<H: Capture> Check<'_, H> {
         };
         self.pause(900).await;
         std::fs::write(&told, name)?;
-        for _ in 0..300 {
+        for _ in 0..600 {
             self.pause(50).await;
             if std::fs::read_to_string(&told)? != name {
                 return Ok(());
@@ -45,9 +45,11 @@ impl<H: Capture> Check<'_, H> {
                 s.keep_card(true, cx);
             })?;
             self.stand_for(&name("kept")).await?;
+            self.stand_for(&name("load-kept")).await?;
             self.stand_for(&name("film-hides")).await?;
             self.update(|s, _, cx| s.keep_card(false, cx))?;
             self.stand_for(&name("hidden")).await?;
+            self.stand_for(&name("load-hidden")).await?;
             self.stand_for(&name("film-comes")).await?;
             self.update(|s, _, cx| s.turn_card_to(Tool::Home, cx))?;
             self.stand_for(&name("over")).await?;
