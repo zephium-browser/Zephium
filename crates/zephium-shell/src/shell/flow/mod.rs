@@ -288,6 +288,8 @@ pub struct StopView {
     pub kind: Consequence,
     /// Who or what it reaches: an address, an account, a list of items.
     pub target: Option<SharedString>,
+    /// The site they can say yes to once and for all, by its own name.
+    pub always: Option<SharedString>,
 }
 
 /// What a step that waits for the person would change.
@@ -425,6 +427,8 @@ pub struct FlowState {
     pub recorder: Option<RecorderView>,
     pub review: Option<ReviewState>,
     pub stop: Option<StopView>,
+    /// The site that is asked about is to be opened as them from now on.
+    always: bool,
     serial: u64,
     pub workflows: Vec<WorkflowItem>,
 }
@@ -504,6 +508,7 @@ impl Shell {
         self.question_serial += 1;
         self.flow.serial = self.question_serial;
         self.flow.stop = stop;
+        self.flow.always = false;
         cx.notify();
     }
 

@@ -294,6 +294,10 @@ impl Shell {
             });
         })
     }
+    /// Opens this site as the person from now on, whenever they name it.
+    pub(in crate::shell) fn enters_always(&mut self, site: String, cx: &mut Context<Self>) {
+        self.rule(Rule::AsMe(site), Some(Access::Allow), cx)
+    }
     fn rule(&mut self, rule: Rule, value: Option<Access>, cx: &mut Context<Self>) {
         self.browse(Ask::Set(SettingChange::Rule(rule, value)), cx)
     }
@@ -532,6 +536,23 @@ impl Shell {
                         })),
                 ),
         ));
+        for (i, site) in rules.entered().enumerate() {
+            let name = zephium_host::product::site_name(site);
+            let gone = Rule::AsMe(site.to_owned());
+            rows.push(row(
+                &format!("{SITES} signed in as me open {site} {name}"),
+                SettingRow::new(("enters", i), format!("Opens {name} as you"))
+                    .about(format!(
+                        "Without asking, when you name it. It only reads on {site}."
+                    ))
+                    .control(
+                        Button::new(("enters-ask", i), "Ask each time")
+                            .on_press(act(cx, move |this, _, cx| {
+                                this.rule(gone.clone(), None, cx)
+                            })),
+                    ),
+            ));
+        }
         let show = self.everyday.settings.agent.history;
         let mut history = SettingRow::new("rule-history", "Changes to the agent’s rules")
             .about("When each rule was changed, the latest first.")
@@ -556,7 +577,7 @@ impl Shell {
             }
             for change in &rules.history {
                 let key = match &change.rule {
-                    Rule::Site(site) => site,
+                    Rule::Site(site) | Rule::AsMe(site) => site,
                     Rule::Action(a) => name(*a),
                     Rule::OtherSites => "Every other site",
                     _ => continue,

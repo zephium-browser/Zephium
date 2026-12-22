@@ -83,6 +83,11 @@ impl Shell {
                 let sent = if let Some(id) = self.connected.agent.permission {
                     if let Some(key) = self.connected.agent.key {
                         use runs::RunAsk;
+                        if matches!(i, I::AllowOnce)
+                            && let Some(site) = self.always_enters()
+                        {
+                            self.enters_always(site, cx)
+                        }
                         let ask = match i {
                             I::Stop => RunAsk::Pause(key),
                             I::AllowOnce => RunAsk::Allow(key, id),
@@ -584,6 +589,7 @@ impl Shell {
             if self.connected.agent.permission.is_none() {
                 self.stop_before(
                     Some(flow::StopView {
+                        always: None,
                         command: row.command.clone().into(),
                         site: media::site_name(url)
                             .unwrap_or_else(|| "this step".into())

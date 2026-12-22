@@ -123,6 +123,10 @@ pub struct Selection {
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub words: String,
+    /// The person typed these words themselves, for this request. What was
+    /// spoken, offered by an answer, scheduled or sent by a program was not.
+    #[serde(default)]
+    pub typed: bool,
     pub selected: Vec<Selection>,
     /// The first card is the live page. Read it and the cards named with it before answering.
     #[serde(default)]
@@ -245,6 +249,11 @@ pub trait Host: Send + Sync {
     }
     fn allows_page(&self, _url: &str) -> bool {
         true
+    }
+    /// Whether the person once said that this site is opened as them
+    /// whenever they name it.
+    fn enters(&self, _site: &str) -> bool {
+        false
     }
     /// Profile rules can only strengthen the product's decision.
     fn restrict(

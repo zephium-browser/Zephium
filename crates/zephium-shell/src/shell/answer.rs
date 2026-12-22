@@ -341,12 +341,28 @@ pub enum AnswerIntent {
     /// Make the whole answer something to do, by its name.
     Task(CardId, String),
     /// Ask on from this answer.
-    Further(CardId, String),
+    Further {
+        card: CardId,
+        words: String,
+        /// In words the person typed, not in some that were offered.
+        typed: bool,
+    },
     /// Keep these words as a card of their own.
     Keep(String),
     /// Show this much of the canvas.
     Look(Rect),
     Run(RunIntent),
+}
+
+impl AnswerIntent {
+    /// Ask on in words the answer offers.
+    fn further(card: CardId, words: String) -> Self {
+        Self::Further {
+            card,
+            words,
+            typed: false,
+        }
+    }
 }
 
 pub use zephium_host::cards::runs::Fate;

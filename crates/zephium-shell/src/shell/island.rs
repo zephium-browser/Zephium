@@ -439,7 +439,7 @@ impl Shell {
                     true => (RunState::Waiting, "Needs you".into()),
                     false => (
                         RunState::Working(Turning::Going),
-                        super::connect::agent::doing(run),
+                        super::connect::agent::doing(run, &self.store),
                     ),
                 };
                 let asked = run.words.lines().next().unwrap_or_default();

@@ -18,6 +18,8 @@ struct Web {
     read: Mutex<Vec<String>>,
     /// How opened pages come to stand, the first one first.
     stands: Mutex<Vec<Shown>>,
+    /// Sites the person lets be opened as them when they name them.
+    enters: Mutex<Vec<String>>,
 }
 
 impl Checkpoints for Web {
@@ -30,6 +32,9 @@ impl Checkpoints for Web {
 }
 
 impl Host for Web {
+    fn enters(&self, site: &str) -> bool {
+        self.enters.lock().unwrap().iter().any(|s| s == site)
+    }
     async fn read(&self, _: Key, _: ReadMode, _: Selection) -> Result<Reading> {
         let text = (0..6)
             .map(|i| format!("Kettle test {i} https://site{i}.example.com/kettle | from ${i}9\n"))
@@ -215,10 +220,12 @@ async fn run(
             most: AtomicUsize::new(0),
             read: Mutex::default(),
             stands: Mutex::default(),
+            enters: Mutex::default(),
         }),
     );
     let request = Request {
         words: "Best kettle under $60".into(),
+        typed: false,
         selected: vec![],
         beside: false,
         workspace: false,
@@ -383,6 +390,7 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
             scope,
             Request {
                 words: "Which one is quieter?".into(),
+                typed: false,
                 selected: vec![Selection {
                     card: answer,
                     changed: item.changed,
@@ -1009,6 +1017,7 @@ fn a_long_letter_may_be_pasted_and_no_more_than_can_be_read() {
         beside: false,
         workspace: false,
         workflows: vec![],
+        typed: false,
     };
     asked("word ".repeat(6000)).validate().unwrap();
     assert!(asked("w".repeat(MOST_WORDS + 1)).validate().is_err());
@@ -1181,6 +1190,43 @@ async fn nothing_is_opened_as_the_person_before_their_yes() {
         pages: None,
     };
     assert!(run.execute(told).await.is_err());
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_remembered_site_is_opened_only_where_they_typed_its_name() {
+    let (_dir, service, mut run) = asked_for_github().await;
+    *run.host.enters.lock().unwrap() = vec!["github.com".into(), "paypal.com".into()];
+    let ask = |url: &str| visit(&[url]);
+    let pulls = "https://github.com/pulls";
+    // Spoken, offered, scheduled, pasted or only corrected to: they are asked.
+    let long = format!("What does this say?\n{}", "check GitHub ".repeat(3));
+    for (words, typed, said) in [
+        ("Check my GitHub.", false, None),
+        (long.as_str(), true, None),
+        ("What did I miss?", true, Some("on GitHub")),
+    ] {
+        run.state.request.words = words.into();
+        run.state.request.typed = typed;
+        run.state.corrections = said.map(str::to_owned).into_iter().collect();
+        run.execute(ask(pulls)).await.unwrap();
+        let (id, _) = run.pending.take().expect("a question");
+        assert!(!run.state.visited(), "{words} {id:?}");
+    }
+    run.state.corrections.clear();
+    run.state.request.words = "Check my PayPal.".into();
+    assert!(run
+        .execute(ask("https://paypal.com/activity"))
+        .await
+        .is_err());
+    // Another site than the one that is remembered is asked about.
+    run.state.request.words = "Check my GitLab and my GitHub.".into();
+    run.execute(ask("https://gitlab.com/dashboard"))
+        .await
+        .unwrap();
+    assert!(run.pending.take().is_some() && !run.state.visited());
+    run.execute(ask(pulls)).await.unwrap();
+    assert!(run.pending.is_none() && run.state.visited());
     service.product.close().await.unwrap();
 }
 

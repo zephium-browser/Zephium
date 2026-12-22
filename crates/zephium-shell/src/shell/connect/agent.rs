@@ -72,14 +72,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.begin_agent(words, resume, vec![], window, cx);
+        self.begin_agent(words, resume, (vec![], false), window, cx);
     }
 
     pub(in crate::shell) fn begin_agent(
         &mut self,
         words: String,
         resume: Option<runs::Key>,
-        selected: Vec<runs::Selection>,
+        (selected, typed): (Vec<runs::Selection>, bool),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -144,6 +144,7 @@ impl Shell {
         }
         let request = runs::Request {
             words: words.clone(),
+            typed,
             selected,
             beside: page.is_some(),
             workspace: false,
@@ -156,6 +157,7 @@ impl Shell {
                 RunAsk::Start(r) => r,
                 _ => runs::Request {
                     words: words.clone(),
+                    typed: false,
                     selected: vec![],
                     beside: false,
                     workspace: false,
@@ -587,6 +589,11 @@ impl Shell {
                             step: format!("Open {site} signed in as you?").into(),
                             site: "".into(),
                             target: Some(pages.collect::<Vec<_>>().join("\n").into()),
+                            always: q
+                                .target
+                                .strip_prefix("https://")
+                                .filter(|_| self.store.link.persistent())
+                                .map(|s| s.to_owned().into()),
                             kind,
                         });
                     }
@@ -594,6 +601,7 @@ impl Shell {
                         command: "".into(),
                         site: site.into(),
                         target: None,
+                        always: None,
                         kind,
                         step: q.preview.clone().into(),
                     })
@@ -605,7 +613,7 @@ impl Shell {
             } else if let Some(id) = row.needs_page {
                 Now::NeedsPage(id)
             } else if row.live {
-                Now::Working(doing(row))
+                Now::Working(doing(row, &self.store))
             } else if row.state == p::TaskState::Done {
                 Now::Done(match self.pages_read() {
                     0 if self.connected.agent.page.is_some() => "Answer ready".into(),
@@ -880,7 +888,7 @@ impl Shell {
             .filter_map(|s| s.url.as_ref().map(|u| u.to_string()))
             .collect();
         let next = match &agent.projected {
-            Some(row) => doing(row),
+            Some(row) => doing(row, &self.store),
             None => "Working on it".into(),
         };
         view.next = agent.live.then_some(next);
@@ -1006,7 +1014,7 @@ impl Shell {
                 });
             }
             AnswerIntent::Keep(words) => return self.new_note(words.clone()),
-            AnswerIntent::Further(card, words) => {
+            AnswerIntent::Further { card, words, typed } => {
                 let Some(&changed) =
                     self.store
                         .state
@@ -1025,7 +1033,7 @@ impl Shell {
                     changed,
                     quote: None,
                 };
-                return self.begin_agent(words.clone(), None, vec![selected], w, cx);
+                return self.begin_agent(words.clone(), None, (vec![selected], *typed), w, cx);
             }
             AnswerIntent::Look(_) | AnswerIntent::Run(_) => return,
             AnswerIntent::OpenSource(id) => return self.open_card(*id, w, cx),
@@ -1183,7 +1191,7 @@ fn failure(error: runs::Error) -> Now {
 }
 
 /// What a run is at, in a few words: what goes on, not what was logged last.
-pub(in crate::shell) fn doing(row: &runs::RunView) -> gpui::SharedString {
+pub(in crate::shell) fn doing(row: &runs::RunView, store: &Product) -> gpui::SharedString {
     let results = row.results.values().flatten();
     match results.filter(|r| r.1 == answer::Fate::Reading).count() {
         0 => {}
@@ -1191,6 +1199,18 @@ pub(in crate::shell) fn doing(row: &runs::RunView) -> gpui::SharedString {
         n => return format!("Reading {n} pages").into(),
     }
     let written = row.answer.is_some();
+    // Whose eyes it reads with is said as long as it reads.
+    let site = row.activity.iter().rev().find_map(|a| match a {
+        Activity::Visited(card) => store.address(*card).and_then(media::site_name),
+        _ => None,
+    });
+    let reads = matches!(
+        row.activity.last(),
+        Some(Activity::Visited(_) | Activity::Read(..) | Activity::Reading)
+    );
+    if let Some(site) = site.filter(|_| reads) {
+        return format!("Reading {site} as you").into();
+    }
     match row.activity.last() {
         None | Some(Activity::Started(_)) => "Making a plan".into(),
         Some(Activity::Search(_)) => "Looking for pages".into(),

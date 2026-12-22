@@ -148,6 +148,7 @@ async fn setup() -> (tempfile::TempDir, RunService<Fixture>, Scope, Request) {
         .unwrap();
     let request = Request {
         words: "Read my draft".into(),
+        typed: false,
         selected: vec![Selection {
             card: opened(&op).unwrap(),
             changed: op.revision,
@@ -711,6 +712,7 @@ async fn a_page_the_run_opened_reads_after_it_moves_but_a_chosen_card_does_not()
                 beside: false,
                 workspace: false,
                 workflows: vec![],
+                typed: false,
             },
         )
         .await
@@ -766,6 +768,7 @@ async fn an_address_opens_once_and_a_site_only_a_few_times() {
             scope,
             Request {
                 words: "Compare cameras".into(),
+                typed: false,
                 selected: vec![],
                 beside: false,
                 workspace: false,
