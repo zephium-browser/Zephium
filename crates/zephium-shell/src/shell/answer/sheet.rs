@@ -216,6 +216,7 @@ impl AnswerLayer {
             .as_ref()
             .map_or(super::stands::BROAD, |(doc, _)| wide(doc));
         let room = (view - AIR).max(FACT);
+        self.room = room;
         let now = match self.wide {
             Some((from, to, at)) if to != wants => {
                 let here = from + (to - from) * eased(at);

@@ -49,6 +49,11 @@ pub(in crate::shell) struct Agent {
     pub(in crate::shell) edit: Option<Ticket>,
     pub(in crate::shell) load: Option<Ticket>,
     pub(in crate::shell) projected: Option<Arc<runs::RunView>>,
+    /// They asked here and have not been shown yet what came of it. A quick
+    /// run may be done before anything else is heard of it.
+    waits: bool,
+    /// The view is to go to the answer as soon as it is drawn.
+    faces: bool,
     /// The page of the run the view last went to.
     shown: Option<CardId>,
     requested: std::collections::HashSet<p::ResourceId>,
@@ -180,6 +185,7 @@ impl Shell {
         a.key = resume;
         a.stop_after_start = None;
         a.projected = None;
+        (a.waits, a.faces) = (true, false);
         a.shown = None;
         a.requested.clear();
         self.set_run(
@@ -444,6 +450,7 @@ impl Shell {
         agent.page = page;
         agent.key = Some(key);
         agent.projected = None;
+        (agent.waits, agent.faces) = (false, false);
         agent.shown = None;
         agent.requested.clear();
         agent.document = None;
@@ -572,10 +579,12 @@ impl Shell {
             .as_ref()
             .is_none_or(|old| !Arc::ptr_eq(old, row));
         // One that was there before is left as the person last saw it.
-        let frame_answer = changed
-            && (row.live || agent.live)
-            && row.document.is_some()
-            && (agent.document.is_none() || (!agent.done && row.state == p::TaskState::Done));
+        if changed && row.document.is_some() {
+            let live = row.live || agent.live;
+            let ends = !agent.done && row.state == p::TaskState::Done;
+            agent.faces |= live && agent.document.is_none() || ends && (live || agent.waits);
+            agent.waits &= !ends;
+        }
         if changed {
             agent.projected.replace(row.clone());
             agent.words = row.words.clone();
@@ -881,8 +890,16 @@ impl Shell {
             self.canvas.update(cx, |_, cx| cx.notify());
         }
         if answer.is_some() && answer == row.answer {
+            let wide = |this: &Self, cx: &gpui::App| Some(this.answer_bounds(cx)?.size.x);
+            let was = wide(self, cx);
             self.draw_answer(cx);
-            if frame_answer && !self.canvas.read(cx).touched() && self.place == Place::Canvas {
+            // One that turned out wider than it began needs more of the view.
+            let grew = was.is_some() && was < wide(self, cx);
+            let agent = &mut self.connected.agent;
+            if (std::mem::take(&mut agent.faces) || agent.live && grew)
+                && !self.canvas.read(cx).touched()
+                && self.place == Place::Canvas
+            {
                 self.face_answer(cx);
                 if self.connected.place.review == Some(key.run) && self.connected.agent.done {
                     self.connected.place.review = None;

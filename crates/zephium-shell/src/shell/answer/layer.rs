@@ -82,6 +82,8 @@ pub struct AnswerLayer {
     pub(super) copied: Option<gpui::Task<()>>,
     /// How wide the sheet was, how wide it is to be, and since when.
     pub(super) wide: Option<(f32, f32, Instant)>,
+    /// As wide as the window lets it be, as last laid out.
+    pub(super) room: f32,
     /// The way to the answer is shown again, how far it is open, and how
     /// high it is.
     pub(super) unfolded: bool,
@@ -288,6 +290,7 @@ impl AnswerLayer {
             tasked: false,
             copied: None,
             wide: None,
+            room: f32::INFINITY,
             unfolded: false,
             failures: false,
             fold: Opening::fold(),
@@ -349,6 +352,7 @@ impl AnswerLayer {
                 spots: std::mem::take(&mut self.spots),
                 extent: std::mem::take(&mut self.extent),
                 wide: self.wide.take(),
+                room: self.room,
                 cards: self.cards.clone(),
                 followed: Some(asked),
                 led: self.about.take().map(|(i, _)| i),
@@ -571,12 +575,9 @@ impl AnswerLayer {
             .extent
             .get()
             .unwrap_or_else(|| super::sheet::guess(view));
-        // On its way to another width it already counts as that wide.
-        let wants = super::sheet::wide(view);
-        let rests = self
-            .wide
-            .is_some_and(|(_, to, since)| to == wants && eased(since) >= 1.);
-        let wide = if rests { size.x } else { wants };
+        // On its way to another width it already counts as that wide, and the
+        // last frame may have caught it there.
+        let wide = super::sheet::wide(view).min(self.room);
         Some(Rect::new(at.x, at.y, wide, size.y))
     }
 
