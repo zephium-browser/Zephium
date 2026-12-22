@@ -17,6 +17,9 @@ up only when the window was dragged or resized.
 
 ## Patch
 
+- On Windows MSVC, `build.rs` links Common Controls v6 into the library
+  test executable when the host supplies its own manifest. The test imports
+  `TaskDialogIndirect` and runs without the host.
 - `src/fast/composition.rs` and `src/fast/teardown.rs` pass the foreground
   executor for the D3D11 overlay and tile cache's shared delayed release.
   `src/events.rs` consumes the single presentation retry after an overlay
@@ -54,3 +57,12 @@ up only when the window was dragged or resized.
 Re-copy from the new release and re-apply (search for `rearm` and `deferred`),
 unless upstream fixed the stuck request. The change is shaped to be offered
 upstream.
+
+## Custom Windows captions
+
+The frame uses the GPUI hit map at the message point. Keep the system resize
+band above the controls while restored. Only button presses are captured here.
+Windows owns caption movement and Alt+Space. The drawn caption lies inside
+the client rectangle, so right-click and press-and-hold explicitly track
+the window's system menu at the hit point. Check auto-hide on every monitor
+and press cancellation when updating the window procedure.

@@ -88,7 +88,7 @@ pub(crate) struct WindowsWindowState {
     pub(crate) current_cursor: Cell<Option<HCURSOR>>,
     /// Shared with [`WindowsPlatformState::cursor_visible`].
     pub(crate) cursor_visible: Arc<AtomicBool>,
-    pub(crate) nc_button_pressed: Cell<Option<u32>>,
+    pub(crate) caption: crate::fast::caption_buttons::Caption,
 
     pub(crate) display: Cell<WindowsDisplay>,
     /// Shared with [`WindowsPlatformState::draw_coordinator`] and every other window.
@@ -170,7 +170,6 @@ impl WindowsWindowState {
         let last_reported_capslock = None;
         let hovered = false;
         let click_state = ClickState::new();
-        let nc_button_pressed = None;
 
         let fast_frame_request = crate::fast::frame_schedule::new_request(&draw_coordinator);
         let direct_manipulation =
@@ -206,7 +205,7 @@ impl WindowsWindowState {
             click_state,
             current_cursor: Cell::new(current_cursor),
             cursor_visible,
-            nc_button_pressed: Cell::new(nc_button_pressed),
+            caption: crate::fast::caption_buttons::Caption::new(),
             display: Cell::new(display),
             fullscreen: Cell::new(fullscreen),
             pending_show: Cell::new(None),
@@ -424,7 +423,7 @@ pub(crate) struct Callbacks {
     pub(crate) display_changed: Cell<Option<Box<dyn FnMut()>>>,
     pub(crate) should_close: Cell<Option<Box<dyn FnMut() -> bool>>>,
     pub(crate) close: Cell<Option<Box<dyn FnOnce()>>>,
-    pub(crate) hit_test_window_control: Cell<Option<Box<dyn FnMut() -> Option<WindowControlArea>>>>,
+    pub(crate) caption_changed: Cell<Option<Box<dyn FnMut()>>>,
     pub(crate) appearance_changed: Cell<Option<Box<dyn FnMut()>>>,
 }
 
@@ -1000,7 +999,11 @@ impl PlatformWindow for WindowsWindow {
             }
             WindowBackgroundAppearance::MicaBackdrop => {
                 // DWMSBT_MAINWINDOW => MicaBase
-                dwm_set_window_composition_attribute(hwnd, build_number, 2);
+                if !dwm_set_window_composition_attribute(hwnd, build_number, 2) {
+                    self.state
+                        .background_appearance
+                        .set(WindowBackgroundAppearance::Opaque);
+                }
             }
             WindowBackgroundAppearance::MicaAltBackdrop => {
                 // DWMSBT_TABBEDWINDOW => MicaAlt
@@ -1107,13 +1110,28 @@ impl PlatformWindow for WindowsWindow {
         self.state.callbacks.close.set(Some(callback));
     }
 
-    fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
-        self.inner
-            .state
-            .callbacks
-            .hit_test_window_control
-            .set(Some(callback));
+    fn set_caption_regions(
+        &self,
+        regions: &mut dyn Iterator<Item = (Bounds<Pixels>, Option<WindowControlArea>)>,
+    ) {
+        self.state.caption.replace(regions);
     }
+
+    fn caption_state(&self) -> CaptionState {
+        self.state.caption.state.get()
+    }
+
+    fn on_caption_changed(&self, callback: Box<dyn FnMut()>) {
+        self.state.callbacks.caption_changed.set(Some(callback));
+    }
+
+    fn invoke_caption(&self, area: WindowControlArea) {
+        self.inner.caption_command(area);
+    }
+
+    // WM_NCHITTEST is synchronous even during a GPUI update. Windows uses
+    // the published frame above, never the last hover callback.
+    fn on_hit_test_window_control(&self, _: Box<dyn FnMut() -> Option<WindowControlArea>>) {}
 
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>) {
         self.inner
@@ -1679,7 +1697,7 @@ fn register_window_class(icon_handle: HICON) {
             lpfnWndProc: Some(window_procedure),
             hIcon: icon_handle,
             lpszClassName: PCWSTR(WINDOW_CLASS_NAME.as_ptr()),
-            style: CS_HREDRAW | CS_VREDRAW,
+            style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
             hInstance: get_module_handle().into(),
             hbrBackground: unsafe { CreateSolidBrush(COLORREF(0x00000000)) },
             ..Default::default()
@@ -1828,24 +1846,24 @@ fn restore_bounds(display: WindowsDisplay, requested: Bounds<Pixels>) -> Bounds<
     bounds.to_device_pixels(display.scale_factor())
 }
 
-fn dwm_set_window_composition_attribute(hwnd: HWND, windows_build_number: u32, backdrop_type: u32) {
+fn dwm_set_window_composition_attribute(
+    hwnd: HWND,
+    windows_build_number: u32,
+    backdrop_type: u32,
+) -> bool {
     // DWMWA_SYSTEMBACKDROP_TYPE is available only on version 22621 or later
-    // using SetWindowCompositionAttributeType as a fallback
     if windows_build_number < 22621 {
-        return;
+        return false;
     }
 
     unsafe {
-        let result = DwmSetWindowAttribute(
+        DwmSetWindowAttribute(
             hwnd,
             DWMWA_SYSTEMBACKDROP_TYPE,
             &backdrop_type as *const _ as *const _,
             std::mem::size_of_val(&backdrop_type) as u32,
-        );
-
-        if !result.is_ok() {
-            return;
-        }
+        )
+        .is_ok()
     }
 }
 
