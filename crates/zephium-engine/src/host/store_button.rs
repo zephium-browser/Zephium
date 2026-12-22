@@ -95,7 +95,7 @@ impl EngineHost {
         if self
             .partitions
             .get(&id)
-            .is_none_or(|partition| matches!(partition, Partition::Ephemeral(_)))
+            .is_none_or(|partition| !crate::store_allows_extensions(*partition))
         {
             return None;
         }

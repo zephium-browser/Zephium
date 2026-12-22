@@ -2776,7 +2776,7 @@ impl EngineHost {
         .flatten();
         // Private windows run no extensions, so their pages carry no button.
         #[cfg(target_os = "macos")]
-        let store_button = if matches!(partition, Partition::Ephemeral(_)) || !page_of_site {
+        let store_button = if !crate::store_allows_extensions(partition) || !page_of_site {
             super::store_button::StoreButtonSlot::default()
         } else {
             let tab = id.clone();
