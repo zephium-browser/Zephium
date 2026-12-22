@@ -126,6 +126,7 @@ impl GrantIssuer for FileGrantIssuer {
             ));
         }
         Ok(ScopedMcpEndpoint {
+            work: r.work,
             grant: id,
             program: self.program.clone(),
             args: vec!["mcp".into(), "--grant".into(), path.clone()],

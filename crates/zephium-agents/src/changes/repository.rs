@@ -1,6 +1,7 @@
 //! Capture the working files as they actually are, including uncommitted edits.
-//! Never invoke repository hooks, use Git's index or resolve paths from a patch.
+//! Never invoke repository hooks, write Git's index or resolve paths from a patch.
 use super::*;
+mod git;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, Permissions},
@@ -10,6 +11,8 @@ use std::{
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refusal {
     Unsupported,
+    Submodule,
+    LargeFile,
     Changed,
     Unattributed,
     Save,
@@ -18,6 +21,8 @@ pub enum Refusal {
 impl Refusal {
     pub fn reason(&self) -> &'static str {
         match self {
+            Self::Submodule => "Submodules are left alone. Review their changes separately.",
+            Self::LargeFile => "Large file pointers are left alone. Review the file separately.",
             Self::Unsupported => {
                 "This folder can’t be restored exactly. Review individual files instead."
             }
@@ -37,17 +42,21 @@ struct Image {
     bytes: Vec<u8>,
     permissions: Permissions,
 }
-type Files = BTreeMap<PathBuf, Image>;
+
 pub struct Repository {
     root: PathBuf,
-    files: Files,
-    directories: BTreeSet<PathBuf>,
+    snapshot: git::Snapshot,
+    marker: PathBuf,
     head: String,
 }
 pub struct Undo {
     root: PathBuf,
     head: String,
     edits: Vec<Edit>,
+    marker: PathBuf,
+    _lease: Option<git::Lease>,
+    pub skipped_submodules: bool,
+    pub other_files: usize,
 }
 pub struct Edit {
     path: PathBuf,
@@ -74,10 +83,12 @@ fn identity(root: &Path) -> io::Result<String> {
     if kind.is_dir() {
         read(&git.join("HEAD"), 4096)
     } else if kind.is_file() {
-        // Linked worktrees store a pointer. Never follow it outside the folder.
+        // The pointer stays identical across a branch switch in a linked worktree.
         let pointer = read(&git, 4096)?;
-        if pointer.starts_with("gitdir: ") {
-            Ok(pointer)
+        if let Some(dir) = pointer.strip_prefix("gitdir: ")
+            && crate::process::local(&root.join(dir.trim_end()))
+        {
+            Ok(format!("{pointer}\0{}", git::linked_head(root)?))
         } else {
             Err(io::ErrorKind::InvalidData.into())
         }
@@ -117,93 +128,62 @@ impl Reports {
 
 impl Repository {
     pub fn capture(folder: &Path) -> Result<Self, Refusal> {
-        Self::scan(folder).map_err(|_| Refusal::Unsupported)
-    }
-    fn scan(folder: &Path) -> io::Result<Self> {
-        let invalid = io::ErrorKind::InvalidInput;
         if !crate::process::local(folder) {
-            return Err(invalid.into());
+            return Err(Refusal::Unsupported);
         }
-        let root = folder.canonicalize()?;
-        if root.parent().is_none() {
-            return Err(invalid.into());
+        let root = folder.canonicalize().map_err(|_| Refusal::Unsupported)?;
+        let marker = root
+            .ancestors()
+            .find(|p| p.join(".git").symlink_metadata().is_ok())
+            .ok_or(Refusal::Unsupported)?
+            .to_owned();
+        if marker.parent().is_none() {
+            return Err(Refusal::Unsupported);
         }
-        let head = identity(&root)?;
-        let mut directories = BTreeSet::new();
-        let mut files = Files::new();
-        let mut dirs = vec![root.clone()];
-        let mut left = 16 << 20;
-        let mut count = 0;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while let Some(dir) = dirs.pop() {
-            if dir.canonicalize()? != dir {
-                return Err(invalid.into());
-            }
-            for entry in fs::read_dir(dir)? {
-                count += 1;
-                if count > 8192 || Instant::now() > deadline {
-                    return Err(invalid.into());
-                }
-                let entry = entry?;
-                let path = entry.path();
-                if path == root.join(".git") {
-                    continue;
-                }
-                let leaf = entry.file_name();
-                let name = leaf.to_str().ok_or(invalid)?;
-                if name.eq_ignore_ascii_case(".git")
-                    || name.contains(':')
-                    || name.chars().any(char::is_control)
-                    || path.as_os_str().len() > 4096
-                {
-                    return Err(invalid.into());
-                }
-                let kind = entry.file_type()?;
-                if kind.is_dir() {
-                    directories.insert(path.clone());
-                    dirs.push(path);
-                    continue;
-                }
-                if !kind.is_file() {
-                    return Err(invalid.into());
-                }
-                let data = image(&path, left.min(4 << 20))?;
-                left -= data.bytes.len();
-                files.insert(path, data);
-            }
-        }
+        let head = identity(&marker).map_err(|_| Refusal::Unsupported)?;
+        let snapshot = git::Snapshot::capture(&root).map_err(|_| Refusal::Unsupported)?;
         Ok(Self {
             root,
-            files,
             head,
-            directories,
+            marker,
+            snapshot,
         })
     }
-    /// Reported paths can only exclude changes from consideration. Every path
-    /// actually used below was discovered independently on disk.
-    pub fn finish(mut self, reported: &Reports) -> Result<Undo, Refusal> {
-        let mut next = Self::capture(&self.root)?;
-        if self.head != next.head || self.directories != next.directories {
+    pub fn finish(self, reported: &Reports) -> Result<Undo, Refusal> {
+        if reported.ambiguous {
+            return Err(Refusal::Unattributed);
+        }
+        let next = self.snapshot.next().map_err(|_| Refusal::Unsupported)?;
+        if identity(&self.marker).as_ref().ok() != Some(&self.head) {
             return Err(Refusal::Changed);
         }
-        let paths: BTreeSet<_> = self
-            .files
-            .keys()
-            .chain(next.files.keys())
-            .cloned()
-            .collect();
+        let skipped_submodules = self.snapshot.submodules || next.submodules;
         let mut edits = vec![];
-        for path in paths {
-            let before = self.files.remove(&path);
-            let after = next.files.remove(&path);
-            if before == after {
+        let mut other_files = 0;
+        let mut remaining = TOTAL;
+        let mut seen = BTreeSet::new();
+        for name in self.snapshot.entries.keys().chain(next.entries.keys()) {
+            if !seen.insert(name) || self.snapshot.entries.get(name) == next.entries.get(name) {
                 continue;
             }
-            let name = path
-                .strip_prefix(&self.root)
-                .map_err(|_| Refusal::Unsupported)?;
-            if reported.ambiguous {
-                return Err(Refusal::Unattributed);
+            let path = self.root.join(name);
+            let Some(patch) = reported
+                .patches
+                .get(name)
+                .or_else(|| reported.patches.get(&path))
+            else {
+                other_files += 1;
+                continue;
+            };
+            if self.snapshot.skipped.contains(name) || next.skipped.contains(name) {
+                return Err(Refusal::Unsupported);
+            }
+            let before = self.snapshot.image(name)?;
+            let after = next.image(name)?;
+            for im in before.iter().chain(&after) {
+                remaining = remaining
+                    .checked_sub(im.bytes.len())
+                    .ok_or(Refusal::Unsupported)?;
             }
             if edits.len() >= bounds::FILES
                 || before.iter().chain(&after).any(|x| {
@@ -222,17 +202,35 @@ impl Repository {
                 before,
                 after,
             };
-            let patch = reported
-                .patches
-                .get(name)
-                .or_else(|| reported.patches.get(&path))
-                .ok_or(Refusal::Unattributed)?;
+            edit.check(&path)?;
             if !edit.matches(patch) {
                 return Err(Refusal::Unattributed);
             }
             edits.push(edit);
         }
+        if edits.len() != reported.patches.len() {
+            if skipped_submodules
+                && reported.patches.keys().any(|name| {
+                    let name = name.strip_prefix(&self.root).unwrap_or(name);
+                    self.snapshot
+                        .skipped
+                        .iter()
+                        .chain(&next.skipped)
+                        .any(|p| name.starts_with(p) && name != p)
+                })
+            {
+                return Err(Refusal::Submodule);
+            }
+            return Err(Refusal::Unattributed);
+        }
+        if other_files > 0 && edits.is_empty() {
+            return Err(Refusal::Unattributed);
+        }
         Ok(Undo {
+            _lease: self.snapshot.store.lease(),
+            marker: self.marker,
+            skipped_submodules,
+            other_files,
             root: self.root,
             head: self.head,
             edits,
@@ -354,7 +352,7 @@ impl Undo {
     /// Only after review of the entire list. Stage every replacement before
     /// moving any original. Never overwrite a file that raced the operation.
     pub fn restore(&self) -> Result<(), Refusal> {
-        if identity(&self.root).as_ref().ok() != Some(&self.head) {
+        if identity(&self.marker).as_ref().ok() != Some(&self.head) {
             return Err(Refusal::Changed);
         }
         let mut batch = vec![];
@@ -407,21 +405,25 @@ mod tests {
     fn preflight_preserves_dirty_work_and_refuses_unrelated_or_later_edits() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        fs::create_dir(root.join(".git")).unwrap();
-        for (name, data) in [
-            (".git/HEAD", "ref: refs/heads/test"),
-            (".git/index", "staged"),
-            ("a", "dirty"),
-            ("b", "old"),
-        ] {
-            fs::write(root.join(name), data).unwrap()
-        }
+        git::test_git(root, &["init", "--template=", "--quiet"]);
+        fs::write(root.join("a"), "staged").unwrap();
+        git::test_git(root, &["add", "a"]);
+        let index = fs::read(root.join(".git/index")).unwrap();
+        fs::write(root.join("a"), "dirty").unwrap();
+        fs::write(root.join("b"), "old").unwrap();
+        fs::write(root.join(".gitignore"), "target/\nnode_modules/\n").unwrap();
+        fs::create_dir(root.join("target")).unwrap();
+        fs::File::create(root.join("target/ignored"))
+            .unwrap()
+            .set_len(600 << 20)
+            .unwrap();
         let first = Repository::capture(root).unwrap();
         let second = Repository::capture(root).unwrap();
         let mixed = Repository::capture(root).unwrap();
         fs::write(root.join("a"), "new").unwrap();
         fs::remove_file(root.join("b")).unwrap();
         fs::write(root.join("c"), "addition").unwrap();
+        fs::write(root.join("mine"), "unrelated").unwrap();
         assert!(matches!(
             first.finish(&Reports::default()),
             Err(Refusal::Unattributed)
@@ -451,6 +453,126 @@ mod tests {
         assert_eq!(fs::read(root.join("a")).unwrap(), b"dirty");
         assert_eq!(fs::read(root.join("b")).unwrap(), b"old");
         assert!(!root.join("c").exists());
-        assert_eq!(fs::read(root.join(".git/index")).unwrap(), b"staged");
+        assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+        assert_eq!(fs::read(root.join("mine")).unwrap(), b"unrelated");
+    }
+}
+
+#[cfg(test)]
+mod projects {
+    use super::*;
+    fn report(name: &str, old: &str, new: &str) -> Reports {
+        let mut reports = Reports::default();
+        reports.record(&crate::protocol::file(
+            name,
+            crate::FileChangeKind::Update,
+            crate::protocol::replacement(old, new),
+        ));
+        reports
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "measures cold and warm captures in a disposable local clone"]
+    async fn project_cost() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap();
+        git::clone_project(dir.path(), source);
+        let root = dir.path().join("project");
+        let target = root.join("sample.txt");
+        fs::write(&target, "before").unwrap();
+        let mut held = Vec::new();
+        let mut private = None;
+        for i in 0..4 {
+            let start = Instant::now();
+            let repo = Repository::capture(&root).unwrap();
+            let path = repo.snapshot.store.dir.path();
+            assert_eq!(private.get_or_insert_with(|| path.to_owned()), path);
+            let count = repo.snapshot.entries.len();
+            let before = start.elapsed();
+            fs::write(&target, "after").unwrap();
+            let turn = repo
+                .finish(&report("sample.txt", "before", "after"))
+                .unwrap();
+            let elapsed = start.elapsed();
+            turn.restore().unwrap();
+            eprintln!(
+                "{count} files pass {i} before {before:?} after {:?} total {elapsed:?}",
+                elapsed - before
+            );
+            held.push(turn);
+        }
+        let private = private.unwrap();
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while private.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        git::test_git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "--detach",
+                "../linked",
+                "HEAD",
+            ],
+        );
+        let inside = dir.path().join("linked/crates/zephium-agents");
+        fs::write(inside.join("sample"), "mine").unwrap();
+        let repo = Repository::capture(&inside).unwrap();
+        fs::write(inside.join("sample"), "ours").unwrap();
+        repo.finish(&report("sample", "mine", "ours"))
+            .unwrap()
+            .restore()
+            .unwrap();
+        assert_eq!(fs::read(inside.join("sample")).unwrap(), b"mine");
+    }
+    #[test]
+    fn no_filters_hooks_or_submodule_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git::test_git(root, &["init", "--quiet", "--template="]);
+        git::test_git(root, &["config", "filter.external.clean", "touch ran"]);
+        fs::write(
+            root.join(".gitattributes"),
+            "*.txt filter=external text eol=lf\n",
+        )
+        .unwrap();
+        fs::create_dir(root.join("lib")).unwrap();
+        fs::write(root.join("lib/keep"), "mine").unwrap();
+        git::test_git(
+            root,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                "160000,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,lib",
+            ],
+        );
+        fs::write(root.join("sample.txt"), "before\r\n").unwrap();
+        let repo = Repository::capture(root).unwrap();
+        fs::write(root.join("sample.txt"), "after\r\n").unwrap();
+        let turn = repo
+            .finish(&report("sample.txt", "before\r\n", "after\r\n"))
+            .unwrap();
+        assert!(turn.skipped_submodules);
+        turn.restore().unwrap();
+        assert_eq!(fs::read(root.join("sample.txt")).unwrap(), b"before\r\n");
+        assert!(!root.join("ran").exists());
+        assert_eq!(fs::read(root.join("lib/keep")).unwrap(), b"mine");
+        let ptr = "version https://git-lfs.github.com/spec/v1\noid sha256:0000\n";
+        fs::write(root.join("large"), ptr).unwrap();
+        let repo = Repository::capture(root).unwrap();
+        fs::write(root.join("large"), "new").unwrap();
+        assert!(matches!(
+            repo.finish(&report("large", ptr, "new")),
+            Err(Refusal::LargeFile)
+        ));
     }
 }

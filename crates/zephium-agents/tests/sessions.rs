@@ -72,6 +72,7 @@ impl Fixture {
                 .into(),
             ),
             mcp: Some(ScopedMcpEndpoint {
+                work: false,
                 grant: GrantId("fixture".into()),
                 env: vec![("ZEPHIUM_GRANT".into(), "fixture".into())],
                 program: self.program.clone(),

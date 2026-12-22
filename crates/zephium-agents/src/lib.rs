@@ -148,3 +148,7 @@ pub enum HostEvent {
     Session { id: SessionId, event: SessionEvent },
     Providers(Vec<ProviderStatus>),
 }
+
+#[cfg(feature = "fixture")]
+#[path = "../fixtures/workspace.rs"]
+pub mod workspace;

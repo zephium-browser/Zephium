@@ -851,6 +851,14 @@ async fn initialize(
         let args = match spec.provider {
             Provider::Codex => codex::args(spec)?,
             Provider::Claude => claude::args(spec, native, fallback)?,
+            Provider::Acp {
+                ref preset_or_custom,
+            } if preset_or_custom == acp::presets::GEMINI && spec.mcp.is_some() => spec
+                .mcp
+                .iter()
+                .flat_map(|m| m.tools())
+                .map(|name| format!("--allowed-tools=mcp_zephium_{name}"))
+                .collect(),
             Provider::Acp { .. } => vec![],
         };
         let link = Link::open(loc, spec, args, Some(env.log)).await?;
