@@ -252,6 +252,9 @@ pub struct PlacesState {
     moved: Vec<Panel>,
     /// It was opened from the canvas, into all of its room.
     whole: bool,
+    /// The card beside the toolbar shows the list of the tool that has the
+    /// middle, so the tool leaves it out there.
+    pub(in crate::shell) listed: bool,
     ticks: Vec<planner::Tick>,
     pub(super) open: Option<Panel>,
     pub(super) today: Option<Date>,
@@ -295,7 +298,7 @@ impl PlacesState {
             if old == Panel::Notes {
                 self.books.end_folder(&mut self.line);
             }
-            let planner = (old == Panel::Tasks).then(|| {
+            let planner = matches!(old, Panel::Tasks | Panel::Time).then(|| {
                 self.planner.pause();
                 Box::new(std::mem::take(&mut self.planner))
             });
@@ -446,11 +449,12 @@ impl Shell {
     }
 
     fn leave_task_view(&mut self, cx: &mut Context<Self>) -> bool {
-        if std::mem::take(&mut self.places.planner.runs) {
+        let left = std::mem::take(&mut self.places.planner.runs)
+            || self.places.open == Some(Panel::Time) && self.places.hours.leave_report();
+        if left {
             cx.notify();
-            return true;
         }
-        self.leave_calendar(cx)
+        left
     }
 
     fn previous_panel(&mut self, cx: &mut Context<Self>) {
@@ -664,14 +668,11 @@ impl Shell {
         let Some(panel) = self.places.open else {
             return false;
         };
-        let by_itself = match panel {
-            Panel::Tasks | Panel::Notes => true,
-            Panel::Time => false,
-            _ => return false,
-        };
+        let tool = matches!(panel, Panel::Tasks | Panel::Notes | Panel::Time);
         let taken = size::tool() + self.side_width() * self.sidebar.target();
         !self.places.whole
-            && by_itself != self.places.moved.contains(&panel)
+            && tool
+            && !self.places.moved.contains(&panel)
             && px(self.size.0) - taken >= size::find() + space::s32()
     }
 
@@ -734,7 +735,7 @@ impl Shell {
             Panel::Needs => self.render_needs(wide, window, cx),
             Panel::Tasks => self.render_tasks(width, side, window, cx),
             Panel::Notes => self.render_books(width, side, window, cx),
-            Panel::Time => self.render_hours(width, window, cx),
+            Panel::Time => self.render_hours(width, side, window, cx),
             Panel::Knows => self.render_system(wide, window, cx),
             Panel::Settings => self.render_settings(width - space::s24() * 2., window, cx),
             Panel::History => self.render_history(wide, window, cx),

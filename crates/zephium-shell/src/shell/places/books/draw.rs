@@ -59,7 +59,11 @@ impl Shell {
         if !side {
             self.first_note(w, cx);
         }
-        let list = !folded || self.places.books.menu || self.places.books.doc.is_none();
+        let list = if folded {
+            self.places.books.menu || self.places.books.doc.is_none()
+        } else {
+            !self.places.listed
+        };
         let mut folder = self.folder_line(w, cx);
         let keyboard = self
             .places

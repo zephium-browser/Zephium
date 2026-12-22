@@ -98,6 +98,10 @@ impl DialMark {
             side: size::icon_l(),
         }
     }
+    pub fn side(mut self, side: Pixels) -> Self {
+        self.side = side;
+        self
+    }
 }
 
 impl RenderOnce for DialMark {

@@ -98,9 +98,9 @@ pub(super) fn weekday(day: Date, today: Date) -> String {
 }
 
 /// A task on its way under the pointer.
-struct Drag {
-    title: SharedString,
-    stand: Stand,
+pub(super) struct Drag {
+    pub title: SharedString,
+    pub stand: Stand,
 }
 impl gpui::Render for Drag {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -207,24 +207,22 @@ impl Shell {
             };
             return self.render_runs(wide, window, cx);
         }
-        if self.places.planner.calendar.is_some() {
-            return self.render_calendar(room, window, cx);
-        }
         self.load_list(cx);
         if !cx.has_active_drag() {
             self.places.planner.gap = None;
         }
         let folded = side || place::narrow(room);
+        let nav = !folded && !self.places.listed;
         let width = if side {
             room - space::s8() * 2.
         } else {
             place::content_width(room)
         };
         let rail = size::menu_choices() - space::s24();
-        let wide = if folded {
-            width
-        } else {
+        let wide = if nav {
             width - rail - space::s32()
+        } else {
+            width
         };
         let plan = &mut self.places.planner;
         plan.on_board = plan.board && !side && !matches!(plan.list, List::Done | List::Trash);
@@ -322,7 +320,7 @@ impl Shell {
             .w(width)
             .mx_auto()
             .h_full()
-            .children((!folded).then(|| self.task_nav(cx).w(rail).h_full()))
+            .children(nav.then(|| self.task_nav(cx).w(rail).h_full()))
             .child(main)
             .into_any_element()
     }
@@ -400,18 +398,6 @@ impl Shell {
             })
             .when(!side, |el| {
                 el.child(self.task_views(cx)).child(div().w(space::s4()))
-            })
-            .when(side, |el| {
-                el.child(
-                    icon("task-calendar", Sign::Calendar, "Calendar").on_press(act(
-                        cx,
-                        |s, w, cx| {
-                            // A day needs more room than there is beside a page.
-                            s.split_panel(cx);
-                            s.open_calendar(false, w, cx)
-                        },
-                    )),
-                )
             })
             .child(
                 self.spot(
@@ -532,20 +518,13 @@ impl Shell {
 
     pub(super) fn task_views(&self, cx: &Context<Self>) -> impl IntoElement {
         let plan = &self.places.planner;
-        let current = if plan.in_calendar() {
-            1
-        } else if plan.on_board {
-            2
-        } else {
-            0
-        };
+        let current = usize::from(plan.on_board);
         let weak = cx.weak_entity();
         let views = Segmented::new(
             "task-views",
             "Task view",
             vec![
                 Segment::icon("List", Sign::Task),
-                Segment::icon("Calendar", Sign::Calendar),
                 Segment::icon("Board", Sign::Canvas),
             ],
             current,
@@ -555,13 +534,9 @@ impl Shell {
                 return;
             }
             let _ = weak.update(cx, |s, cx| {
-                if i == 1 {
-                    return s.open_calendar(false, w, cx);
-                }
-                s.leave_calendar(cx);
                 s.fold_task(cx);
                 let plan = &mut s.places.planner;
-                plan.board = i == 2;
+                plan.board = i == 1;
                 if plan.board && matches!(plan.list, List::Done | List::Trash) {
                     return s.show_list(List::Today, 0, w, cx);
                 }
@@ -570,11 +545,8 @@ impl Shell {
             });
         });
         #[cfg(all(debug_assertions, feature = "check-app"))]
-        let views = crate::shell::check::locate_segment(
-            views,
-            self.places.control.clone(),
-            if current == 2 { 0 } else { 2 },
-        );
+        let views =
+            crate::shell::check::locate_segment(views, self.places.control.clone(), 1 - current);
         views
     }
 

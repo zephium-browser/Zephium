@@ -29,6 +29,18 @@ pub(in crate::shell) enum TaskMenu {
     List,
 }
 
+/// The six weeks a month is drawn in.
+pub(super) fn planner_month(of: Date) -> Vec<Date> {
+    let first = of.add_days(1 - i32::from(of.day())).unwrap_or(of);
+    let before = (7 + first.weekday() - week_start()) % 7;
+    let days = (0..42).filter_map(|n| first.add_days(n - i32::from(before)));
+    days.collect()
+}
+
+pub(super) fn week_letters() -> [SharedString; 7] {
+    std::array::from_fn(|n| words::weekday_letter((week_start() + n as u8) % 7).into())
+}
+
 impl TaskMenu {
     /// Where it comes from in an open task or a list's head.
     pub(super) fn key(self) -> &'static str {
@@ -320,8 +332,6 @@ impl Shell {
         let today = self.today();
         let shown = self.places.planner.month.or(chosen).unwrap_or(today);
         let first = shown.add_days(1 - i32::from(shown.day())).unwrap_or(shown);
-        let start = week_start();
-        let before = (7 + first.weekday() - start) % 7;
         let taken: std::collections::HashSet<_> = self
             .places
             .planner
@@ -330,26 +340,23 @@ impl Shell {
             .filter(|t| !t.state.closed())
             .filter_map(lines::day)
             .collect();
-        let days = (0..42)
-            .filter_map(|n| {
-                let day = first.add_days(n - i32::from(before))?;
-                Some(MonthDay {
-                    key: day.epoch_days(),
-                    number: day.day(),
-                    inside: day.month() == first.month(),
-                    past: day < today,
-                    today: day == today,
-                    chosen: Some(day) == chosen,
-                    taken: taken.contains(&day),
-                })
+        let days = planner_month(shown)
+            .into_iter()
+            .map(|day| MonthDay {
+                key: day.epoch_days(),
+                number: day.day(),
+                inside: day.month() == first.month(),
+                past: day < today,
+                today: day == today,
+                chosen: Some(day) == chosen,
+                taken: taken.contains(&day),
             })
             .collect();
-        let week = std::array::from_fn(|n| words::weekday_letter((start + n as u8) % 7).into());
         let (turn, pick) = (cx.weak_entity(), cx.weak_entity());
         Month::new(
             "month",
             words::say_month(first),
-            week,
+            week_letters(),
             days,
             move |by, _, cx| {
                 let _ = turn.update(cx, |s, cx| {
