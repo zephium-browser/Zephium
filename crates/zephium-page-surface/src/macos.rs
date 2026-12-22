@@ -30,6 +30,8 @@ const PRESENTS: Duration = Duration::from_millis(400);
 const FRAME: Duration = Duration::from_millis(16);
 /// How long the page takes to turn sharp.
 const SHARPENS: Duration = Duration::from_millis(90);
+/// How long it takes to turn into its new layout.
+const TURNS: Duration = Duration::from_millis(140);
 
 /// A picture on its way.
 pub(super) struct Rest {
@@ -129,7 +131,8 @@ impl Drop for Over {
 
 pub(super) struct Host {
     window: gpui::AsyncWindowContext,
-    over: RefCell<Option<gpui::Task<()>>>,
+    /// What takes the picture over the page away, and whether it did.
+    over: RefCell<Option<(gpui::Task<()>, Rc<Cell<bool>>)>>,
     native: NativeView,
     accessibility: std::rc::Rc<accessibility::Page>,
     scaler: Retained<NSView>,
@@ -179,7 +182,8 @@ impl Host {
         if previous != Some(p) {
             self.accessibility.place(p);
         }
-        let frame = NSRect::new(NSPoint::ZERO, NSSize::new(v.width, v.height));
+        let along = p.bounds.x - p.frame().x;
+        let frame = NSRect::new(NSPoint::new(along, 0.), NSSize::new(v.width, v.height));
         if self.scaler.frame() != frame {
             self.scaler.setFrame(frame);
         }
@@ -202,6 +206,11 @@ impl Host {
         }
         if previous.is_none() {
             layer.setMasksToBounds(true);
+        }
+        if previous.is_some_and(|old| old.room.is_some()) != p.room.is_some() {
+            let ground = p.room.and_then(|_| self.own_ground());
+            let ground = ground.map(|ground| ground.CGColor());
+            at_once(|| layer.setBackgroundColor(ground.as_deref()));
         }
         if previous.is_none_or(|old| old.radius != p.radius) {
             layer.setCornerRadius(p.radius);
@@ -301,29 +310,60 @@ impl Host {
         }
     }
 
-    /// Lays a picture over the page, as wide as the page was drawn, until it
-    /// shows what was asked of it.
+    /// Whether a picture lies over the page.
+    pub fn covered(&self) -> bool {
+        self.over
+            .borrow()
+            .as_ref()
+            .is_some_and(|(_, gone)| !gone.get())
+    }
+
+    /// What the page stands on.
+    fn own_ground(&self) -> Option<Retained<NSColor>> {
+        let page = page_in(&self.scaler)?;
+        // SAFETY: page_in found a live WKWebView, and this only reads it.
+        Some(unsafe { msg_send![&*page, underPageBackgroundColor] })
+    }
+
+    /// Lays a picture over the page, where and as wide as the page was drawn,
+    /// until it shows what was asked of it.
     pub fn cover(
         &self,
         engine: &WebviewEngine,
         item: ItemId,
         still: &Still,
-        (p, wide): (Placement, f64),
+        (p, was): (Placement, Rect),
     ) {
         let Some(root) = self.root.layer() else {
             return;
         };
         let layer = CALayer::new();
         let (contents, size) = (still.contents(), still.size());
+        let (wide, room) = (was.width, p.frame());
         let high = wide * size.1 / size.0.max(1.);
-        at_once(|| {
-            layer.setFrame(NSRect::new(
-                NSPoint::new(0., p.bounds.height - high),
-                NSSize::new(wide, high),
+        // SAFETY: a picture is what a layer's contents may be.
+        unsafe { layer.setContents(contents) };
+        let along = p.room.map_or(0., |room| was.x - room.x);
+        layer.setFrame(NSRect::new(
+            NSPoint::new(along, p.bounds.height - high),
+            NSSize::new(wide, high),
+        ));
+        // Beside the picture lies what the page stands on.
+        let (layer, turns) = if p.room.is_some() {
+            let around = CALayer::new();
+            around.setFrame(NSRect::new(
+                NSPoint::ZERO,
+                NSSize::new(room.width, room.height),
             ));
+            let ground = self.own_ground().map(|ground| ground.CGColor());
+            around.setBackgroundColor(ground.as_deref());
+            around.addSublayer(&layer);
+            (around, TURNS)
+        } else {
+            (layer, SHARPENS)
+        };
+        at_once(|| {
             layer.setZPosition(1.);
-            // SAFETY: a picture is what a layer's contents may be.
-            unsafe { layer.setContents(contents) };
             root.addSublayer(&layer);
         });
         let over = Over(layer);
@@ -334,6 +374,8 @@ impl Host {
                 let _ = tell.send(());
             }),
         );
+        let gone = Rc::new(Cell::new(false));
+        let done = gone.clone();
         let lift = self.window.spawn(async move |cx| {
             let clock = cx.background_executor().clone();
             let _ = told.with_timeout(PRESENTS, &clock).await;
@@ -341,13 +383,15 @@ impl Host {
             // Letters are set a little wider at a small size, so the sharp
             // ones come in softly.
             CATransaction::begin();
-            CATransaction::setAnimationDuration(SHARPENS.as_secs_f64());
+            CATransaction::setAnimationDuration(turns.as_secs_f64());
             over.0.setOpacity(0.);
             CATransaction::commit();
-            clock.timer(SHARPENS).await;
+            clock.timer(turns).await;
             drop(over);
+            done.set(true);
+            let _ = cx.update(|window, _| window.refresh());
         });
-        self.over.replace(Some(lift));
+        self.over.replace(Some((lift, gone)));
     }
 
     pub fn visible(&self, shown: bool) -> Result<()> {

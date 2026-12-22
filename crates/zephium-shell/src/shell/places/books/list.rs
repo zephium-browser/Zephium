@@ -218,7 +218,9 @@ impl Shell {
         let hears = self.hears();
         let into = line.clone();
         let field = (whole_list && !folder).then(|| {
-            let compose = Compose::new(&line, "Find a note, or start one").sign(Sign::Search);
+            let compose = Compose::new(&line, "Find a note, or start one")
+                .sign(Sign::Search)
+                .quiet(side);
             let empty = hears || b.search.is_empty();
             let compose = if side && empty {
                 compose.end(

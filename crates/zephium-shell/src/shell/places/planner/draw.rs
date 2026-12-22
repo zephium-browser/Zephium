@@ -1288,7 +1288,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let field = self.compose_field(window, cx);
+        let field = self.compose_field(narrow, window, cx);
         let look = cx.look();
         let today = self.today();
         let plan = &self.places.planner;

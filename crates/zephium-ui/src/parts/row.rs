@@ -97,9 +97,44 @@ pub struct TabRow {
     place: Option<(Place, u128)>,
     held: Held,
     press: Option<Handler>,
+    mates: Vec<Mate>,
 }
 
 held!(TabRow);
+
+/// Another thing the same row stands for, like the page beside this one.
+pub struct Mate {
+    pub id: ElementId,
+    pub lead: Lead,
+    pub name: SharedString,
+    /// The person is in this one of them.
+    pub front: bool,
+    pub press: Option<Handler>,
+}
+
+impl Mate {
+    fn draw(self, strong: Hsla, quiet: Hsla, look: &Look) -> AnyElement {
+        let ink = if self.front { strong } else { quiet };
+        div()
+            .id(self.id)
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .items_center()
+            .gap(space::s8())
+            .text_color(ink)
+            .child(self.lead.draw(ink, look))
+            .child(div().flex_1().min_w_0().child(Name::new(self.name)))
+            .when_some(self.press, |el, press| {
+                el.on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    press(window, cx);
+                })
+            })
+            .into_any_element()
+    }
+}
 
 impl TabRow {
     pub fn new(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Self {
@@ -122,7 +157,13 @@ impl TabRow {
             place: None,
             held: Held::default(),
             press: None,
+            mates: Vec::new(),
         }
+    }
+    /// What else it stands for, each as wide as its own name.
+    pub fn mates(mut self, mates: Vec<Mate>) -> Self {
+        self.mates = mates;
+        self
     }
     pub fn spoken(mut self, spoken: impl Into<SharedString>) -> Self {
         self.spoken = Some(spoken.into());
@@ -280,6 +321,11 @@ impl RenderOnce for TabRow {
             inked(self.chosen || self.strong)
         };
         let sign_ink = inked(self.chosen);
+        let words = if self.mates.iter().any(|mate| mate.front) {
+            ink.secondary
+        } else {
+            words
+        };
         // A slip that slides is drawn by the list.
         let slip = self.chosen && self.place.is_none();
         let tone = ground(slip, self.chosen, warm, &look);
@@ -321,6 +367,11 @@ impl RenderOnce for TabRow {
             .children(self.hangs.map(Twig::draw))
             .when_some(self.lead, |el, lead| el.child(lead.draw(sign_ink, &look)))
             .child(Self::words(self.editor, self.name, &look))
+            .children(
+                self.mates
+                    .into_iter()
+                    .map(|mate| mate.draw(ink.primary, ink.secondary, &look)),
+            )
             .when(here && !self.actions.is_empty(), |el| {
                 el.child(
                     div()

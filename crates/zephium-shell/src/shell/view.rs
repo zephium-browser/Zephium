@@ -79,13 +79,13 @@ impl Shell {
         }
         let well = self.well();
         let (cw, ch) = (f32::from(well.size.width), f32::from(well.size.height));
-        let settled = self.settled_well();
+        let settled_well = self.settled_well();
         let (seen, cut) = (self.seen(), self.cut_corners());
         {
             let mut b = self.board.borrow_mut();
             b.seen.at = seen;
             b.seen.cut = [cut.0.is_some(), cut.1.is_some()];
-            b.doc_width = f32::from(settled.size.width).max(320.);
+            b.doc_width = f32::from(settled_well.size.width).max(320.);
             b.center = well.center();
         }
         self.keep_day(resized, cx);
@@ -153,16 +153,19 @@ impl Shell {
                 })
                 .collect();
             let slides = self.tools.kept.moving() || self.tools.aside.moving();
-            let ahead: Vec<_> = if slides {
-                let wide = self.widest_well().size.width;
-                let rooms = self.sides(f32::from(wide), ch).into_iter();
-                rooms.map(|(id, room)| (id, room.size.width)).collect()
+            // Elsewhere a page keeps its layout until everything lies still.
+            let ahead: Vec<_> = if slides && cfg!(target_os = "macos") {
+                let last = self.sides(settled_well.size.width.into(), ch).into_iter();
+                last.map(|(id, at)| (id, at + settled_well.origin))
+                    .collect()
             } else {
                 Vec::new()
             };
-            let resizing = self.front.beside.as_ref().is_some_and(|b| b.held.is_some());
+            let resizing = slides && ahead.is_empty()
+                || self.front.beside.as_ref().is_some_and(|b| b.held.is_some());
             let ended = {
                 let mut pages = self.pages.borrow_mut();
+                pages.room = self.widest_well();
                 let was = std::mem::replace(&mut pages.resizing, resizing)
                     || !std::mem::replace(&mut pages.ahead, ahead).is_empty();
                 was && !resizing && !slides

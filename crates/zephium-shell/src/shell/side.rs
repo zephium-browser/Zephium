@@ -369,6 +369,7 @@ impl Shell {
                         child.chosen = self.front_card() == Some(id.into());
                     }
                 }
+                self.join_rows(&mut row.inside);
             }
             row
         });
@@ -421,6 +422,25 @@ impl Shell {
             row.chosen = true;
         }
         model
+    }
+
+    /// Pages that are open beside each other share the row of the first.
+    fn join_rows(&self, rows: &mut Vec<SidebarRow>) {
+        let Some(first) = self.place.card() else {
+            return;
+        };
+        let at = |rows: &[SidebarRow], id| rows.iter().position(|row| row.key == card_key(id));
+        for id in self.beside_cards().into_iter().filter(|id| *id != first) {
+            if let (Some(from), Some(_)) = (at(rows, id), at(rows, first)) {
+                let mate = rows.remove(from);
+                if let Some(to) = at(rows, first) {
+                    rows[to].beside.push(mate);
+                }
+            }
+        }
+        if let Some(row) = at(rows, first).map(|at| &mut rows[at]) {
+            row.chosen |= row.beside.iter().any(|mate| mate.chosen);
+        }
     }
 
     /// Who is at work, or waits: the first few of them.
@@ -893,6 +913,7 @@ fn unchoose(row: &mut SidebarRow) {
     row.chosen = false;
     row.selected = false;
     row.inside.iter_mut().for_each(unchoose);
+    row.beside.iter_mut().for_each(unchoose);
 }
 
 pub(super) fn run_state(now: &super::answer::Now) -> RunState {

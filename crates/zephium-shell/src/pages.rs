@@ -71,9 +71,10 @@ struct FocusOnShow {
 #[derive(Default)]
 pub struct Surfaces {
     pub(crate) resizing: bool,
-    /// How wide each page in front is laid out while a side of the window
-    /// comes or goes.
-    pub(crate) ahead: Vec<(CardId, Pixels)>,
+    /// The last place of each page in front while a side of the window comes
+    /// or goes, and the room they are seen in until then.
+    pub(crate) ahead: Vec<(CardId, Bounds<Pixels>)>,
+    pub(crate) room: Bounds<Pixels>,
     peers: Vec<std::rc::Weak<RefCell<Surfaces>>>,
     window: Option<gpui::AnyWindowHandle>,
     claim: Option<CardId>,
@@ -695,6 +696,7 @@ impl Surfaces {
             round: Round::All,
             order: 0,
             under: None,
+            room: None,
         };
         if placement.viewport().is_err() {
             return false;
@@ -820,10 +822,16 @@ impl Surfaces {
             scale: f64::from(live.scale),
             order: live.order,
             under: live.under,
+            room: None,
         };
         let ahead = self.ahead.iter().find(|(page, _)| *page == id);
         let placement = match ahead.filter(|_| live.laid.is_none()) {
-            Some((_, wide)) => placement.ahead(f64::from(f32::from(*wide))),
+            Some((_, last)) => {
+                // It is as high there as here.
+                let mut room = rect(self.room);
+                (room.y, room.height) = (placement.bounds.y, placement.bounds.height);
+                placement.ahead(rect(*last), room)
+            }
             None if self.resizing => surface.during_resize(placement),
             None => placement,
         };

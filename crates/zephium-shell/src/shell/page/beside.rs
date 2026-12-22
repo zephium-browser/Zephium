@@ -1,6 +1,7 @@
 //! Two pages side by side, with a divider that moves. The field, its tools and
 //! the keys belong to the one the person is in.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, point, px, AnyElement, Bounds, Context, CursorStyle, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Role,
@@ -478,16 +479,21 @@ impl Shell {
         }
         let front = self.front_room(cw, ch);
         let look = cx.look();
-        let mut el = div().absolute().top_0().left_0().child(
-            div()
-                .absolute()
-                .left(front.left())
-                .top(front.top() - line::coming())
-                .w(front.size.width)
-                .h(line::coming())
-                .rounded_full()
-                .bg(look.ink.tertiary),
-        );
+        // The field hangs over the page they are in. One in a lower row is
+        // marked by a line instead.
+        let below = front.top() > head::bar();
+        let mut el = div().absolute().top_0().left_0().when(below, |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .left(front.left())
+                    .top(front.top() - line::coming())
+                    .w(front.size.width)
+                    .h(line::coming())
+                    .rounded_full()
+                    .bg(look.ink.tertiary),
+            )
+        });
         let mut covers = Vec::new();
         for (i, d) in dividers.iter().enumerate() {
             let grip = bounds(d.strip);

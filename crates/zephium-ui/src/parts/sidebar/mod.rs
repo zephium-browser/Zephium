@@ -7,6 +7,8 @@
 mod ends;
 mod values;
 
+use std::rc::Rc;
+
 pub use values::*;
 
 use gpui::prelude::FluentBuilder as _;
@@ -17,10 +19,10 @@ use gpui::{
 };
 use gpui_component::hover_card::HoverCard;
 
-use super::row::Twig;
+use super::row::{Mate, Twig};
 use super::{
-    AppTile, Body, Button, ButtonSize, Fold, Ground, Held, Menu, Opens, Place, Pointer, Slip,
-    TabRow,
+    AppTile, Body, Button, ButtonSize, Fold, Ground, Handler, Held, Menu, Opens, Place, Pointer,
+    Slip, TabRow,
 };
 use crate::parts::{Lead, Private};
 use crate::sign::Sign;
@@ -465,6 +467,21 @@ impl Sidebar {
             .held(held);
         if let Some(end) = row.end.clone() {
             el = el.end(end);
+        }
+        if !renaming && !row.beside.is_empty() {
+            let mate = |row: &SidebarRow| {
+                let (key, press) = (row.key, self.actions.on_row.clone());
+                Mate {
+                    id: key.element(b"mate"),
+                    lead: row.lead.clone(),
+                    name: row.name.clone(),
+                    front: row.chosen,
+                    press: press.map(|press| -> Handler {
+                        Rc::new(move |window, cx| press((key, 1), window, cx))
+                    }),
+                }
+            };
+            el = el.mates(row.beside.iter().map(mate).collect());
         }
         if let Some(run) = row.run {
             el = el.run(run);

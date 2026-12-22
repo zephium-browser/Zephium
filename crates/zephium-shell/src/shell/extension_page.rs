@@ -145,6 +145,7 @@ impl Shell {
             scale: 1.,
             order: 0,
             under: None,
+            room: None,
         };
         if guest
             .surface

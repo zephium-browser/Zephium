@@ -15,7 +15,7 @@ impl Shell {
         let (name, face) = self.whose();
         let head = Avatar::new(name.clone()).face(face);
         // Wide enough for its longest line with three keys beside it.
-        let menu = Menu::new("person", size::menu_wide() + space::s16() * 2.);
+        let menu = Menu::new("person", size::menu_wide() + space::s32() * 2.);
         let private = self
             .menu_command(
                 "person-private",
