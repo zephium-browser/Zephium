@@ -201,6 +201,7 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new(key!("z"), Undo, at),
         KeyBinding::new(key!("shift-z"), Redo, at),
         KeyBinding::new("escape", Escape, at),
+        KeyBinding::new(key!("c"), gpui_component::input::Copy, at),
         KeyBinding::new("tab", NextSlot, Some("Calendar")),
         KeyBinding::new("shift-tab", PreviousSlot, Some("Calendar")),
     ]);

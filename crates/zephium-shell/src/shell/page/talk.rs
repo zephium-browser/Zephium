@@ -27,6 +27,8 @@ pub(in crate::shell) struct Talk {
     pub(in crate::shell) input: Entity<TextareaState>,
     _subscription: gpui::Subscription,
     scroll: ScrollHandle,
+    /// The words of its answers that are marked.
+    pub(in crate::shell) marks: zephium_ui::parts::answer::Marks,
     epoch: u64,
     pub(in crate::shell) changed: bool,
     last: String,
@@ -142,6 +144,7 @@ impl Shell {
             input,
             _subscription: sub,
             scroll: ScrollHandle::new(),
+            marks: Default::default(),
             epoch: 0,
             changed: false,
             last: String::new(),
@@ -329,7 +332,7 @@ impl Shell {
                 });
             }
         }
-        self.begin_agent(words, None, selected, w, cx);
+        self.begin_agent(words, None, (selected, typed), w, cx);
     }
 
     fn talk_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -560,7 +563,14 @@ impl Shell {
         let places = Rc::new(places);
         let (shell, hovers) = (cx.weak_entity(), cx.weak_entity());
         let known = places.clone();
+        let marking = cx.weak_entity();
         let trace = Trace {
+            marks: (self.front.talk.as_ref())
+                .map(|talk| talk.marks.clone())
+                .unwrap_or_default(),
+            marking: Rc::new(move |cx| {
+                let _ = marking.update(cx, |_, cx| cx.notify());
+            }),
             lit: None,
             open: Rc::new(move |n, w, cx| {
                 let Some(place) = places.get(&n) else { return };
@@ -659,7 +669,8 @@ impl Shell {
         let source = view.sources.iter().rev().find(|s| s.card == Some(page));
         body = body.child(div().step(text::title()).child(view.asked.clone()));
         let (shown, trace) = self.on_page(page, view, passage, cx);
-        let marks = match shown.blocks.iter().any(|b| b.written()) {
+        let written = shown.blocks.iter().any(|b| b.written());
+        let marks = match written {
             true => vec![],
             false => self.talk_links(&shown, &trace, cx),
         };
@@ -667,6 +678,18 @@ impl Shell {
             layer.margin(&shown, wide.into(), trace, marks, cx)
         });
         body = body.children(parts);
+        // In written words a mark is part of the line.
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        if let Some(t) = self.front.talk.as_ref().filter(|_| written) {
+            let (marks, place) = (t.marks.clone(), t.citation.clone());
+            body = body.child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |_, _, _, _| place.set(marks.first_page()),
+                )
+                .size_0(),
+            );
+        }
         if actions != Actions::Live && !view.blocks.is_empty() {
             let mut words = view.kept();
             if let Some(source) = source
@@ -779,6 +802,9 @@ impl Shell {
                     .on_press(self.on_shell(cx, |s, w, cx| s.toggle_talk(w, cx))),
             );
         let mut body = div().flex().flex_col().gap(space::s16()).py(space::s16());
+        if let Some(talk) = &self.front.talk {
+            talk.marks.anew(false);
+        }
         let turns = self.turns(page);
         let empty = turns.is_empty();
         #[cfg(debug_assertions)]

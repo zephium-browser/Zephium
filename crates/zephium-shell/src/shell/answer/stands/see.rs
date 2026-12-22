@@ -236,7 +236,7 @@ impl AnswerLayer {
         let about = about.map(|known| {
             let words = super::super::parts::capital(&spoken(known.words()));
             let words = words.trim_end_matches('.').replace("; ", ", ");
-            look::words(words, text::lead(), 2, ink.secondary, s).max_w(s.at(LINE))
+            (on.trace.words(words, text::lead(), 2, ink.secondary, s)).max_w(s.at(LINE))
         });
         let name = div()
             .flex()
@@ -244,7 +244,7 @@ impl AnswerLayer {
             .flex_1()
             .min_w_0()
             .gap(s.of(space::s4()))
-            .child(look::words(name.to_owned(), step, 2, ink.primary, s))
+            .child(on.trace.words(name.to_owned(), step, 2, ink.primary, s))
             .children(about);
         let head = div()
             .flex()
@@ -274,7 +274,8 @@ impl AnswerLayer {
         let (s, look) = (on.sight.scale, on.sight.look);
         let head = layout.head.clone().unwrap_or_default();
         let wide = self.even(&head, figure(), on.width, cx);
-        let head = look::words(head, figure(), 5, look.ink.primary, s).max_w(s.at(wide));
+        let head = on.trace.words(head, figure(), 5, look.ink.primary, s);
+        let head = head.max_w(s.at(wide));
         let words: Vec<Prose> = layout
             .words
             .iter()
@@ -299,7 +300,7 @@ impl AnswerLayer {
         self.coming("told", said, on.sight)
     }
 
-    fn plate(
+    pub(super) fn plate(
         &mut self,
         n: Cite,
         still: Still,
@@ -421,7 +422,7 @@ impl AnswerLayer {
 
     /// Where to go on with it: where it can be watched, bought or read, each
     /// a place to press and what it says there.
-    fn ways(&mut self, items: &[Item], on: On, cx: &mut Context<Self>) -> Div {
+    pub(super) fn ways(&mut self, items: &[Item], on: On, cx: &mut Context<Self>) -> Div {
         let (s, look) = (on.sight.scale, on.sight.look);
         let ways: Vec<(Way, &Item)> = items
             .iter()

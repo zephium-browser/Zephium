@@ -276,6 +276,7 @@ impl SearchLayer {
                 .collect(),
             lines: Facts::LINES,
             open: None,
+            trace: None,
             scale,
         })
     }

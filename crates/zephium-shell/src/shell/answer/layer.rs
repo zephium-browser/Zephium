@@ -1,7 +1,7 @@
 //! What is kept of an answer between frames, and the frame itself.
 
 use zephium_ui::movement::Opening;
-use zephium_ui::parts::answer::{Scale, Trace};
+use zephium_ui::parts::answer::{Marks, Scale, Trace};
 use zephium_ui::parts::found::{cables, Cable};
 use zephium_ui::tokens::{motion, Look};
 
@@ -15,6 +15,10 @@ pub(in crate::shell) const TURN: f32 = 140.;
 pub struct AnswerLayer {
     pub(in crate::shell) question: Option<QuestionCard>,
     frame: Entity<(Camera, Rect)>,
+    /// The canvas it lies on, which moves by a drag where the hand is chosen.
+    canvas: Option<gpui::WeakEntity<Canvas>>,
+    /// The words of it that are marked.
+    pub(super) marks: Marks,
     prior_events: Option<gpui::Subscription>,
     pub(in crate::shell) history: Vec<Entity<AnswerLayer>>,
     pub(in crate::shell) doc: Option<(std::rc::Rc<AnswerView>, Point)>,
@@ -234,11 +238,16 @@ impl AnswerLayer {
     }
 
     pub fn new(canvas: Entity<Canvas>, cx: &mut Context<Self>) -> Self {
-        Self::with_frame(canvas.read(cx).projection.frame.clone())
+        Self {
+            canvas: Some(canvas.downgrade()),
+            ..Self::with_frame(canvas.read(cx).projection.frame.clone())
+        }
     }
     fn with_frame(frame: Entity<(Camera, Rect)>) -> Self {
         Self {
             frame,
+            canvas: None,
+            marks: Default::default(),
             doc: None,
             history: vec![],
             prior_events: None,
@@ -343,6 +352,7 @@ impl AnswerLayer {
                 cards: self.cards.clone(),
                 followed: Some(asked),
                 led: self.about.take().map(|(i, _)| i),
+                canvas: self.canvas.clone(),
                 ..Self::with_frame(self.frame.clone())
             });
             self.listen_to(&previous, cx);
@@ -364,6 +374,7 @@ impl AnswerLayer {
             l.set_answer(Some((view, Point::new(0., 0.))), cx);
             l.looks.share_reader(&self.looks);
             l.followed = Some(asked);
+            l.canvas = self.canvas.clone();
             l.restored = true;
             l
         });
@@ -738,7 +749,12 @@ impl AnswerLayer {
     /// What pointing at something in the answer does.
     pub(super) fn trace(&self, cx: &mut Context<Self>) -> Trace {
         let (over, open) = (cx.weak_entity(), cx.weak_entity());
+        let marking = cx.weak_entity();
         Trace {
+            marks: self.marks.clone(),
+            marking: std::rc::Rc::new(move |cx| {
+                let _ = marking.update(cx, |_, cx| cx.notify());
+            }),
             lit: self.hover,
             over: std::rc::Rc::new(move |to, _, cx| {
                 let _ = over.update(cx, |this, cx| this.point_at(to, cx));
@@ -747,6 +763,36 @@ impl AnswerLayer {
                 let _ = open.update(cx, |this, cx| this.open_source(n, cx));
             }),
         }
+    }
+
+    /// The words that are marked, here or in an answer before this one.
+    pub(in crate::shell) fn marked(&self, cx: &gpui::App) -> Option<String> {
+        let mut earlier = self.history.iter();
+        (self.marks.words()).or_else(|| earlier.find_map(|turn| turn.read(cx).marks.words()))
+    }
+
+    /// Whether a drag over it moves the view.
+    pub(super) fn by_hand(&self, cx: &gpui::App) -> bool {
+        let canvas = self.canvas.as_ref().and_then(|c| c.upgrade());
+        canvas.is_some_and(|c| c.read(cx).moves_by_hand())
+    }
+
+    /// `el` with the presses in it, which would start to choose cards on the
+    /// canvas under it.
+    pub(super) fn holds<E: gpui::InteractiveElement>(&self, el: E, cx: &mut Context<Self>) -> E {
+        el.on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(|this, _, window, cx| {
+                let Some(canvas) = this.canvas.as_ref().and_then(|c| c.upgrade()) else {
+                    return;
+                };
+                if !canvas.read(cx).moves_by_hand() {
+                    gpui::Focusable::focus_handle(canvas.read(cx), cx).focus(window, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }),
+        )
     }
 
     pub(super) fn tuned(
@@ -943,7 +989,7 @@ fn ask_further_keeps_a_draft_only_for_its_answer_and_sends_once() -> anyhow::Res
     let (mut app, window, layer) = open_answer(1.)?;
     let sent = app.new(|cx| {
         cx.subscribe(&layer, |sent: &mut Vec<_>, _, intent, _| {
-            if let AnswerIntent::Further(card, words) = intent {
+            if let AnswerIntent::Further { card, words, .. } = intent {
                 sent.push((*card, words.clone()));
             }
         })

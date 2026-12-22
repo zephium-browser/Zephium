@@ -326,10 +326,11 @@ impl AnswerLayer {
                     .flex()
                     .flex_col()
                     .when(named, |el| {
-                        el.child(look::words(is.name, figure(), 2, look.ink.primary, s))
+                        el.child((on.trace).words(is.name, figure(), 2, look.ink.primary, s))
                     })
                     .when(figured, |el| {
-                        el.child(look::words(is.figure, large, 1, look.ink.primary, s).figures())
+                        let figure = (on.trace).words(is.figure, large, 1, look.ink.primary, s);
+                        el.child(figure.figures())
                     })
                     .when(figured, |el| {
                         let whose = whose.take();
