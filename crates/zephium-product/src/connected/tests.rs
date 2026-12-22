@@ -765,7 +765,7 @@ async fn another_space_in_front_changes_neither_the_inventory_nor_a_miss() {
         context: String::new(),
     });
     let base = f.product.snapshot(f.scope).await.unwrap().revision;
-    let op = f.product.submit(f.scope, base, create).await.unwrap();
+    let op = f.product.submit(other, base, create).await.unwrap();
     let opened = f
         .product
         .submit(
