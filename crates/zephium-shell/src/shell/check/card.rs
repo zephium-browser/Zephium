@@ -7,7 +7,7 @@ use places::Panel;
 use zephium_ui::tokens::{size, space};
 
 impl<H: Capture> Check<'_, H> {
-    fn point_at(&mut self, at: Point<Pixels>) -> Result<()> {
+    pub(super) fn point_at(&mut self, at: Point<Pixels>) -> Result<()> {
         self.cx
             .update(|w, cx| {
                 w.dispatch_event(PicturePointer::movement(at, false), cx);
@@ -16,7 +16,7 @@ impl<H: Capture> Check<'_, H> {
     }
 
     /// Where a tool of the line stands, counted from the top.
-    fn tool_at(&self, n: f32) -> Result<Point<Pixels>> {
+    pub(super) fn tool_at(&self, n: f32) -> Result<Point<Pixels>> {
         let top = size::rim() + size::field_bar();
         let down = size::tool() / 2. + size::tool_step() * n;
         Ok(point(size::tools() / 2., top + down))

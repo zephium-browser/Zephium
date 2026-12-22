@@ -12,6 +12,8 @@ use objc2_app_kit::{
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use objc2_quartz_core::CACornerMask;
 
+use crate::Round;
+
 /// Shows what stands behind the window, whatever lies between.
 pub struct Veil {
     native: NativeView,
@@ -20,8 +22,7 @@ pub struct Veil {
 }
 
 impl Veil {
-    /// Round at its two lower corners.
-    pub fn new(radius: f64, window: &mut Window, cx: &mut App) -> Option<Self> {
+    pub fn new(radius: f64, round: Round, window: &mut Window, cx: &mut App) -> Option<Self> {
         let mtm = MainThreadMarker::new()?;
         let view = NSVisualEffectView::initWithFrame(
             NSVisualEffectView::alloc(mtm),
@@ -31,9 +32,11 @@ impl Veil {
         view.setWantsLayer(true);
         let layer = view.layer()?;
         layer.setCornerRadius(radius);
-        layer.setMaskedCorners(
-            CACornerMask::LayerMinXMinYCorner | CACornerMask::LayerMaxXMinYCorner,
-        );
+        if round == Round::Foot {
+            layer.setMaskedCorners(
+                CACornerMask::LayerMinXMinYCorner | CACornerMask::LayerMaxXMinYCorner,
+            );
+        }
         layer.setMasksToBounds(true);
         let plain: &NSView = &view;
         // SAFETY: a live view of this thread that is in no other view.

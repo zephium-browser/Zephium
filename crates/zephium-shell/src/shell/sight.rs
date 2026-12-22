@@ -74,6 +74,19 @@ impl Shell {
         .well()
     }
 
+    /// The canvas without the sides that are on their way: as wide as it gets
+    /// before everything lies still.
+    pub(super) fn widest_well(&self) -> gpui::Bounds<gpui::Pixels> {
+        let layout = self.layout();
+        let still = |moving: bool, part: f32| if moving { 0. } else { part };
+        Layout {
+            kept: still(self.tools.kept.moving(), layout.kept),
+            agent: still(self.tools.aside.moving(), layout.agent),
+            ..layout
+        }
+        .well()
+    }
+
     /// Goes along to a page an agent opened, as near as it takes to see what
     /// happens on it.
     pub(super) fn follow_card(&mut self, card: Rect, cx: &mut Context<Self>) {

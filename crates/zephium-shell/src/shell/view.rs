@@ -81,19 +81,9 @@ impl Shell {
         let (cw, ch) = (f32::from(well.size.width), f32::from(well.size.height));
         let settled = self.settled_well();
         let (seen, cut) = (self.seen(), self.cut_corners());
-        // Pages reach the screen a frame before what is drawn around them, so
-        // they follow a side in a frame late and never show through it.
-        let was = std::mem::replace(&mut self.tools.edges, (seen.left(), seen.right()));
-        let free = gpui::Bounds::from_corners(
-            gpui::point(was.0.max(seen.left()), seen.top()),
-            gpui::point(was.1.min(seen.right()), seen.bottom()),
-        );
-        if free != seen {
-            window.request_animation_frame();
-        }
         {
             let mut b = self.board.borrow_mut();
-            b.seen.at = free;
+            b.seen.at = seen;
             b.seen.cut = [cut.0.is_some(), cut.1.is_some()];
             b.doc_width = f32::from(settled.size.width).max(320.);
             b.center = well.center();
@@ -162,11 +152,21 @@ impl Shell {
                     seen: (*at + well.origin).intersect(&well),
                 })
                 .collect();
-            let resizing = self.tools.kept.moving()
-                || self.tools.aside.moving()
-                || self.front.beside.as_ref().is_some_and(|b| b.held.is_some());
-            let ended =
-                std::mem::replace(&mut self.pages.borrow_mut().resizing, resizing) && !resizing;
+            let slides = self.tools.kept.moving() || self.tools.aside.moving();
+            let ahead: Vec<_> = if slides {
+                let wide = self.widest_well().size.width;
+                let rooms = self.sides(f32::from(wide), ch).into_iter();
+                rooms.map(|(id, room)| (id, room.size.width)).collect()
+            } else {
+                Vec::new()
+            };
+            let resizing = self.front.beside.as_ref().is_some_and(|b| b.held.is_some());
+            let ended = {
+                let mut pages = self.pages.borrow_mut();
+                let was = std::mem::replace(&mut pages.resizing, resizing)
+                    || !std::mem::replace(&mut pages.ahead, ahead).is_empty();
+                was && !resizing && !slides
+            };
             let changed = ended || tiles != board.tiles;
             board.tiles = tiles;
             board.beside =

@@ -140,6 +140,14 @@ impl Placement {
         dx * dx + dy * dy <= r * r
     }
 
+    /// Laid out `width` wide already, while no more of it is seen: what comes
+    /// into sight is there, and nothing in the page changes its size.
+    pub fn ahead(mut self, width: f64) -> Self {
+        self.clip = self.visible().unwrap_or(Rect::new(0., 0., 0., 0.));
+        self.bounds.width = self.bounds.width.max(width);
+        self
+    }
+
     // Clip a narrowing pane. When it grows beyond the old surface, fill
     // both axes uniformly, keeping the document anchored at the top left.
     fn holding(mut self, previous: Placement) -> Self {
@@ -609,6 +617,14 @@ mod tests {
         assert_eq!(page.native_frame(), Rect::new(0., 0., 900., 540.));
         assert_eq!(page.cut(), [0., 0., 10., 10.]);
         assert!(!page.contains(200., 300., &[]) && page.contains(400., 300., &[]));
+        let ahead = Placement {
+            bounds: Rect::new(326., 52., 630., 540.),
+            ..page
+        }
+        .ahead(900.);
+        assert_eq!(ahead.visible(), page.visible());
+        assert_eq!(ahead.native_frame(), Rect::new(0., 0., 900., 540.));
+        assert_eq!(ahead.cut(), page.cut());
         let mut hidden = page;
         hidden.within = Some(Within {
             at: Rect::new(56., 8., 900., 584.),

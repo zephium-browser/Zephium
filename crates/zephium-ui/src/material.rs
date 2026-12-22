@@ -767,6 +767,11 @@ impl Frame {
         }
     }
 
+    /// A piece of its own that lies on the canvas.
+    pub fn open_card(&self, at: Bounds<Pixels>, radius: Pixels, window: &mut Window) {
+        self.open(10, at, gpui::Corners::all(radius), window);
+    }
+
     fn open(
         &self,
         key: u32,

@@ -660,8 +660,7 @@ impl Shell {
         if !side {
             return line;
         }
-        line.min_h(size::field_bar())
-            .ml((self.side_inset() - space::s4()).max(px(0.)))
+        line.min_h(size::field_bar()).ml(self.side_inset())
     }
 
     /// What a place shows, `side` in the width of the card.

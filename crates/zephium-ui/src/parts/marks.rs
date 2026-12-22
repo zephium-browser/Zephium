@@ -448,7 +448,9 @@ const LETTER: f32 = 0.7;
 
 /// A site's small picture.
 pub fn site(picture: Arc<RenderImage>) -> Img {
-    img(picture).size(size::favicon()).rounded(size::favicon() / 4.)
+    img(picture)
+        .size(size::favicon())
+        .rounded(size::favicon() / 4.)
 }
 
 /// The first letter of something that has no picture, on a quiet square.

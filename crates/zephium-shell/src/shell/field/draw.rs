@@ -51,6 +51,13 @@ pub(in crate::shell) struct Drawn {
     pub covers: Bounds<Pixels>,
 }
 
+/// What of the field may lie over a page.
+#[derive(Clone, Copy)]
+enum Piece {
+    Field,
+    Card,
+}
+
 impl Shell {
     /// A button of the field, as something to run on the shell.
     pub(in crate::shell) fn on_shell(
@@ -185,7 +192,7 @@ impl Shell {
         }
         let light = self.page_coming(window, cx);
         let covers = hang.bounds();
-        let under_field = self.under_field(covers, window, cx);
+        let on = self.lies_on(covers, Piece::Field, window, cx);
         #[cfg(feature = "measure")]
         super::super::measure::field(covers, cx);
         Drawn {
@@ -194,7 +201,7 @@ impl Shell {
                 .top_0()
                 .left_0()
                 .size_full()
-                .child(body(hang, under_field))
+                .child(body(hang, on))
                 .children(light.map(|(part, strong)| coming(hang, part, strong)))
                 .into_any_element(),
             field: div()
@@ -211,10 +218,11 @@ impl Shell {
         }
     }
 
-    /// Whether a live page lies where the field hangs, and what covers it.
-    fn under_field(
+    /// Whether a live page lies under a piece of the field, and what covers it.
+    fn lies_on(
         &mut self,
         at: Bounds<Pixels>,
+        piece: Piece,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Under {
@@ -229,11 +237,14 @@ impl Shell {
         }
         #[cfg(target_os = "macos")]
         if cx.look().sidebar_cover == 0. {
-            let radius = f64::from(f32::from(zephium_ui::tokens::radius::window()));
-            let veil = self
-                .field
-                .veil
-                .get_or_insert_with(|| zephium_page_surface::Veil::new(radius, window, cx));
+            use zephium_page_surface::{Round, Veil};
+            use zephium_ui::tokens::radius;
+            let (radius, round) = match piece {
+                Piece::Field => (radius::window(), Round::Foot),
+                Piece::Card => (radius::card(), Round::All),
+            };
+            let veil = self.field.veils[piece as usize]
+                .get_or_insert_with(|| Veil::new(f32::from(radius).into(), round, window, cx));
             let dark = cx.look().is_dark();
             return Under::Page(veil.as_ref().map(|veil| veil.element(dark)));
         }
@@ -319,7 +330,9 @@ impl Shell {
             .h(whole)
             .opacity(self.field.came.part())
             .child(content);
-        let card = under::card(&hang, high, shown, content, window, cx);
+        let place = under::on_its_way(&hang, high, shown);
+        let on = self.lies_on(place, Piece::Card, window, cx);
+        let card = under::card(place, shown, on, content, window, cx);
         (Some(card.into_any_element()), moving)
     }
 

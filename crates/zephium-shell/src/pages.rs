@@ -71,6 +71,9 @@ struct FocusOnShow {
 #[derive(Default)]
 pub struct Surfaces {
     pub(crate) resizing: bool,
+    /// How wide each page in front is laid out while a side of the window
+    /// comes or goes.
+    pub(crate) ahead: Vec<(CardId, Pixels)>,
     peers: Vec<std::rc::Weak<RefCell<Surfaces>>>,
     window: Option<gpui::AnyWindowHandle>,
     claim: Option<CardId>,
@@ -818,10 +821,11 @@ impl Surfaces {
             order: live.order,
             under: live.under,
         };
-        let placement = if self.resizing {
-            surface.during_resize(placement)
-        } else {
-            placement
+        let ahead = self.ahead.iter().find(|(page, _)| *page == id);
+        let placement = match ahead.filter(|_| live.laid.is_none()) {
+            Some((_, wide)) => placement.ahead(f64::from(f32::from(*wide))),
+            None if self.resizing => surface.during_resize(placement),
+            None => placement,
         };
         let placed = surface.place(placement, window).and_then(|_| {
             if main.covered {

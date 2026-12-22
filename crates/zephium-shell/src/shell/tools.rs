@@ -177,8 +177,6 @@ pub(in crate::shell) struct Tools {
     pub(super) person_asked: usize,
     /// How far the system's buttons reach into the window from the left.
     pub(super) corner: Pixels,
-    /// Where the canvas began in the last frame.
-    pub(super) edges: (Pixels, Pixels),
 }
 
 impl Tools {
@@ -203,7 +201,6 @@ impl Tools {
             slip: Place::default(),
             person_asked: 0,
             corner: px(0.),
-            edges: (px(0.), px(0.)),
         }
     }
 }
@@ -363,6 +360,7 @@ impl Shell {
         self.tools.tool = tool;
         self.come_out(cx);
         self.tools.tool = tool;
+        cx.notify();
     }
 
     /// Slides it away again. Whether it was out.
