@@ -40,6 +40,9 @@ pub struct AnswerLayer {
     pub(super) extent: std::rc::Rc<std::cell::Cell<Option<Point>>>,
     #[cfg(feature = "check-app")]
     pub(in crate::shell) measured: Option<super::sheet::Probe>,
+    /// Where the button stands that asks again with what is set now.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) anew: crate::shell::check::Target,
     /// Plans already turned into tasks, and parts kept as cards.
     pub(super) made: HashSet<u16>,
     /// What the answer said and picked as it was written, to tell what a control has outdated.
@@ -214,6 +217,8 @@ impl AnswerLayer {
             extent: Default::default(),
             #[cfg(feature = "check-app")]
             measured: None,
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            anew: Default::default(),
             made: Default::default(),
             first: None,
             high: Default::default(),

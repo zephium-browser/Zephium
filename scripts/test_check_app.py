@@ -44,7 +44,7 @@ class Log(unittest.TestCase):
                        "same page from address and card", "link", "window", "grouped children"),
             "agent": ("not set up", "host permission", "model waiting", "answer complete",
                       "adjustment settled", "agent refused", "agent allowed", "agent paused",
-                      "agent replay", "budget changed", "opening rewritten", "agent page runs on Today",
+                      "agent replay", "budget changed", "asked again for the new budget", "agent page runs on Today",
                       "agent page released on Today"),
             "workflow": ("workflow page", "download permission", "picker ready", "piece captured",
                          "recording", "grab preview", "workflow review", "workflow saved",

@@ -229,22 +229,15 @@ impl AnswerLayer {
         cx.emit(AnswerIntent::Further(doc.card, words));
     }
 
-    /// What was set differently since the words were written, and a way to
-    /// have them written again.
-    pub(super) fn rewrite(
+    /// What was set differently since the page was written, and a way to ask
+    /// for it again with what is set now.
+    pub(super) fn again(
         &self,
         doc: &AnswerView,
         sight: &Sight,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.written.is_empty() || doc.next.is_some() {
-            return None;
-        }
-        let live = doc
-            .blocks
-            .iter()
-            .any(|b| matches!(&b.part, Part::Text { title, live: true, .. } if !title.is_empty()));
-        if live {
+        if doc.next.is_some() {
             return None;
         }
         let moved: Vec<(String, String)> = doc
@@ -270,16 +263,13 @@ impl AnswerLayer {
         }
         let (s, look, card) = (sight.scale, sight.look, doc.card);
         let (was, now): (Vec<_>, Vec<_>) = moved.into_iter().unzip();
-        // A whole page is written again by asking again.
-        let ask = doc
-            .written()
-            .then(|| format!("The same for {}", now.join(", ")));
+        let ask = format!("The same for {}", now.join(", "));
         let again = self.act(cx, move |_, cx| {
-            cx.emit(match &ask {
-                Some(words) => AnswerIntent::Further(card, words.clone()),
-                None => AnswerIntent::Rewrite(card),
-            })
+            cx.emit(AnswerIntent::Further(card, ask.clone()))
         });
+        let button = Act::new("Write them again", again).draw("answer-again", &look, s);
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        let button = crate::shell::check::locate(button, self.anew.clone());
         Some(
             div()
                 .flex()
@@ -297,7 +287,7 @@ impl AnswerLayer {
                     )
                     .flex_1(),
                 )
-                .child(Act::new("Write them again", again).draw("answer-rewrite", &look, s))
+                .child(button)
                 .into_any_element(),
         )
     }

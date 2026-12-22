@@ -4,7 +4,10 @@ use zephium_agentic::lead::{
     self, LeadClient, LeadCredential, LeadSecret, LeadStaticCredential, LeadTarget,
 };
 
-const LOCAL: &str = "http://127.0.0.1:8787";
+/// The local service, or something that listens in front of it.
+fn local() -> String {
+    std::env::var("AGENT_SERVICE").unwrap_or_else(|_| "http://127.0.0.1:8787".into())
+}
 const QUESTIONS: &str = include_str!("questions.tsv");
 const NOTE: &str = "Native Rust canvas for macOS and Windows";
 struct Pages(ProductService, Vec<Source>);
@@ -110,7 +113,7 @@ async fn live() -> LeadModel {
     let secret = LeadSecret::new(ResourceId::generate().to_string()).unwrap();
     let credential: Arc<dyn LeadCredential> = Arc::new(LeadStaticCredential::new(secret));
     let secret = credential.secret().await.unwrap();
-    let catalog = lead::fetch_cloud_catalog(LOCAL, &secret).await.unwrap();
+    let catalog = lead::fetch_cloud_catalog(&local(), &secret).await.unwrap();
     let defaults = catalog.defaults.unwrap_or_default();
     let resolve = |role, default: Option<String>| {
         let row = catalog
@@ -119,7 +122,7 @@ async fn live() -> LeadModel {
             .filter(|r| r.available && r.entry.roles.contains(&role) && r.entry.supports.tools)
             .max_by_key(|r| (Some(&r.entry.id) == default.as_ref(), r.entry.recommended))
             .unwrap();
-        let target = LeadTarget::cloud(LOCAL, row.upstream).unwrap();
+        let target = LeadTarget::cloud(&local(), row.upstream).unwrap();
         let client = LeadClient::new(target, credential.clone(), row.entry.price.clone())
             .with_call_limits(row.idle_timeout_ms, row.max_duration_ms);
         assert!(row.entry.price.is_some());
@@ -517,32 +520,30 @@ fn answers_from_pages_that_were_read() {
     } else {
         50
     };
-    std::thread::scope(|s| {
-        for _ in 0..3 {
-            s.spawn(|| {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .unwrap();
-                runtime.block_on(async {
-                    let lead = live().await;
-                    loop {
-                        let index = next.fetch_add(1, Ordering::SeqCst);
-                        if index >= end {
-                            break;
-                        }
-                        if !selected.is_empty() && !selected.contains(&(index + 1)) {
-                            continue;
-                        }
-                        let file = out.join(format!("{:02}.json", index + 1));
-                        if file.exists() {
-                            continue;
-                        }
-                        let told = once(&lead, index, plain, &pages).await;
-                        std::fs::write(file, serde_json::to_vec_pretty(&told).unwrap()).unwrap();
-                    }
-                });
-            });
+    let worker = || async {
+        let lead = live().await;
+        loop {
+            let index = next.fetch_add(1, Ordering::SeqCst);
+            if index >= end {
+                break;
+            }
+            if !selected.is_empty() && !selected.contains(&(index + 1)) {
+                continue;
+            }
+            let file = out.join(format!("{:02}.json", index + 1));
+            if file.exists() {
+                continue;
+            }
+            let told = once(&lead, index, plain, &pages).await;
+            std::fs::write(file, serde_json::to_vec_pretty(&told).unwrap()).unwrap();
         }
-    });
+    };
+    // One runtime, as in the app. A connection belongs to the runtime that
+    // opened it, and the client is shared: with one for each worker, the
+    // first to finish hung up on the calls of the others.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async { tokio::join!(worker(), worker(), worker()) });
 }

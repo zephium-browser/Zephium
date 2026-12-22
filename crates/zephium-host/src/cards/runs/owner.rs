@@ -21,7 +21,6 @@ pub enum RunAsk {
     Allow(Key, ResourceId),
     Refuse(Key, ResourceId),
     Adjust(Key, u16, i64),
-    Rewrite(Key),
     #[cfg(debug_assertions)]
     Script(replay::Scripted, Request, Option<Key>),
 }
@@ -38,8 +37,7 @@ impl RunAsk {
             | Self::Stop(k)
             | Self::Allow(k, _)
             | Self::Refuse(k, _)
-            | Self::Adjust(k, ..)
-            | Self::Rewrite(k) => Some(*k),
+            | Self::Adjust(k, ..) => Some(*k),
         }
     }
 }
@@ -245,11 +243,6 @@ impl Book {
                 } else {
                     runs.adjust(k, id, n).await.map_err(refusal)?;
                 }
-                self.refresh(&runs, k).await?;
-                return Ok(Some(k));
-            }
-            Rewrite(k) => {
-                runs.rewrite(k).await.map_err(refusal)?;
                 self.refresh(&runs, k).await?;
                 return Ok(Some(k));
             }

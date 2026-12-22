@@ -461,9 +461,6 @@ impl AnswerLayer {
                 _ => {}
             }
         }
-        if window.is_some() {
-            under.extend(self.rewrite(doc, sight, cx));
-        }
         let shown = doc.blocks.iter().find_map(|b| match &b.part {
             Part::Pair(pair) => Some(pair),
             _ => None,
@@ -539,7 +536,7 @@ impl AnswerLayer {
         let page = self.paper_of(doc, room, (sight, &trace), (window.is_some(), true), cx);
         let mut under = vec![page];
         if window.is_some() {
-            under.extend(self.rewrite(doc, sight, cx));
+            under.extend(self.again(doc, sight, cx));
         }
         let far = drawn.filter(|_| self.far.part() > 0.).map(|r| Far {
             name: doc.title_of().or_else(|| doc.opening()).unwrap_or_default(),

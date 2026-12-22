@@ -325,7 +325,6 @@ pub enum AnswerIntent {
     OpenRead(CardId, String),
     /// Open an address the answer leads to.
     OpenLink(CardId, String),
-    Rewrite(CardId),
     /// Turn a plan's steps into tasks: the answer, the plan block.
     Tasks(CardId, u16),
     /// Make the whole answer something to do, by its name.

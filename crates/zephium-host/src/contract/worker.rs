@@ -980,7 +980,7 @@ impl Worker {
                         // Preserve the order of answer edits while controls such as Stop
                         // remain available during model work.
                         let edit =
-                            matches!(ask, RunAsk::Adjust(..) | RunAsk::Rewrite(..)).then(|| {
+                            matches!(ask, RunAsk::Adjust(..)).then(|| {
                                 let (tx, rx) = oneshot::channel();
                                 (last_edit.replace(rx), tx)
                             });
