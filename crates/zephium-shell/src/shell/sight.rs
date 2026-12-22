@@ -3,6 +3,7 @@
 
 use gpui::{Context, Window};
 use zephium_canvas::model::{Camera, Point, Rect};
+use zephium_ui::parts::ground::Layout;
 use zephium_ui::tokens::{motion, size, space};
 
 use super::board::{FOLLOWED, READABLE};
@@ -39,20 +40,38 @@ impl Shell {
         }
     }
 
-    /// The canvas in the window, beside as much of the cards as is kept.
-    pub(super) fn well(&self) -> gpui::Bounds<gpui::Pixels> {
-        self.well_with(self.tools.kept.part(), self.aside_part())
-    }
-
-    /// The same once everything lies still.
-    pub(super) fn settled_well(&self) -> gpui::Bounds<gpui::Pixels> {
-        self.well_with(self.tools.kept.goal(), self.aside_goal())
-    }
-
-    fn well_with(&self, card: f32, aside: f32) -> gpui::Bounds<gpui::Pixels> {
+    /// Where everything in the window stands now.
+    pub(super) fn layout(&self) -> Layout {
         let (w, h) = self.size;
-        let window = gpui::size(gpui::px(w), gpui::px(h));
-        zephium_ui::parts::ground::well(window, card, aside)
+        let corner = self.tools.corner;
+        Layout {
+            window: gpui::size(gpui::px(w), gpui::px(h)),
+            corner: (corner > gpui::px(0.)).then_some(corner),
+            out: self.tools.out.part(),
+            kept: self.tools.kept.part(),
+            agent: self.aside_part(),
+            aside: self.tools.aside.part(),
+        }
+    }
+
+    /// The canvas in the window, beside as much of the sides as is kept.
+    pub(super) fn well(&self) -> gpui::Bounds<gpui::Pixels> {
+        self.layout().well()
+    }
+
+    /// As much of it as the sides leave free.
+    pub(super) fn seen(&self) -> gpui::Bounds<gpui::Pixels> {
+        self.layout().seen()
+    }
+
+    /// The canvas once everything lies still.
+    pub(super) fn settled_well(&self) -> gpui::Bounds<gpui::Pixels> {
+        Layout {
+            kept: self.tools.kept.goal(),
+            agent: self.aside_goal(),
+            ..self.layout()
+        }
+        .well()
     }
 
     /// Goes along to a page an agent opened, as near as it takes to see what

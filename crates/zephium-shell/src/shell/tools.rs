@@ -13,17 +13,17 @@ use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, point, px, AnyElement, Bounds, Context, DispatchPhase, InteractiveElement,
-    IntoElement, MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, Size,
+    canvas, div, px, AnyElement, Bounds, Context, DispatchPhase, InteractiveElement, IntoElement,
+    MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, Size,
     StatefulInteractiveElement as _, Styled, Window,
 };
 use zephium_core::preferences::{Preference, PreferenceValue};
 use zephium_host::contract::SettingChange;
-use zephium_ui::movement::{between, Opening};
+use zephium_ui::material::Sheet;
+use zephium_ui::movement::Opening;
+use zephium_ui::parts::ground::Layout;
 use zephium_ui::parts::tools::{self as kit, ToolButton};
-use zephium_ui::parts::{
-    covers, menus_open, Avatar, Body, Button, Ground, Menu, Opens, Place, Slip,
-};
+use zephium_ui::parts::{menus_open, Avatar, Body, Button, Ground, Menu, Opens, Place, Slip};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{radius, size, space};
 
@@ -173,13 +173,12 @@ pub(in crate::shell) struct Tools {
     wake: Option<(Instant, gpui::Task<()>)>,
     pins: Vec<Tool>,
     slip: Place,
-    /// The moment the window was drawn for while the page makes room, so the
-    /// card and the page move as one.
-    pub(super) now: Option<Instant>,
     /// How often the person's menu was asked for by key.
     pub(super) person_asked: usize,
     /// How far the system's buttons reach into the window from the left.
     pub(super) corner: Pixels,
+    /// Where the canvas began in the last frame.
+    pub(super) edges: (Pixels, Pixels),
 }
 
 impl Tools {
@@ -202,9 +201,9 @@ impl Tools {
             wake: None,
             pins: pinned(pins),
             slip: Place::default(),
-            now: None,
             person_asked: 0,
             corner: px(0.),
+            edges: (px(0.), px(0.)),
         }
     }
 }
@@ -226,17 +225,20 @@ fn pinned(kept: &PreferenceValue) -> Vec<Tool> {
     pins
 }
 
-/// Where the line's first tool and the card begin.
+/// Where the line's first tool begins, and the sidebar beside the system's
+/// buttons.
 fn top() -> Pixels {
     size::rim() + size::field_bar()
 }
 
-/// Where the card lies in a window, whether it is kept or only came out.
+/// Where the sidebar lies in a window, whether it is kept or only came out.
 pub(super) fn card(window: Size<Pixels>) -> Bounds<Pixels> {
-    Bounds::from_corners(
-        point(size::tools(), top()),
-        point(size::tools() + size::card(), window.height - size::rim()),
-    )
+    let layout = Layout {
+        window,
+        out: 1.,
+        ..Layout::default()
+    };
+    layout.sheet().bounds
 }
 
 /// The side of the window: the line of tools and the card.
@@ -321,8 +323,6 @@ impl Shell {
                 let body = self.panel_body(panel, size::card(), true, window, cx);
                 div()
                     .size_full()
-                    // Its head stands where that of Home does.
-                    .pt(space::s4())
                     .pb(space::s8())
                     .child(body)
                     .into_any_element()
@@ -355,7 +355,7 @@ impl Shell {
         self.tools.over = true;
         let reduce = self.reduce();
         self.tools.out.turn(true, reduce);
-        self.side_changed(cx);
+        cx.notify();
     }
 
     /// Shows a tool in the card, which comes out for it.
@@ -373,7 +373,7 @@ impl Shell {
         let reduce = self.reduce();
         self.tools.out.turn(false, reduce);
         self.tools.near.send_away();
-        self.side_changed(cx);
+        cx.notify();
         true
     }
 
@@ -428,13 +428,8 @@ impl Shell {
         if !inside {
             return Zone::Away;
         }
-        let card = card(whole);
         if self.tools.over {
-            // The button that keeps it lies above it.
-            let near = card.dilate(space::s12());
-            let on = at.x < near.right() && (near.top()..near.bottom()).contains(&at.y)
-                || at.x < size::tools()
-                || at.x < size::corner() + space::s8() && at.y < near.top();
+            let on = at.x < card(whole).right() + space::s12();
             return if on { Zone::Card } else { Zone::Away };
         }
         // Who goes for the bell or their own picture wants a press there.
@@ -744,7 +739,7 @@ impl Shell {
                     .inset_0()
                     .opacity(if self.whole_tool().is_some() { 1. } else { out })
                     .child(
-                        Slip::new("tool", &self.tools.slip, radius::card()).ground(Ground::Tools),
+                        Slip::new("tool", &self.tools.slip, radius::groove()).ground(Ground::Tools),
                     ),
             )
             .children(
@@ -767,55 +762,46 @@ impl Shell {
         crate::shell::bench::SIDE.with(|n| n.set(n.get() + 1));
 
         self.follow_tools();
-        let now = self.tools.now.take();
-        let now = now.unwrap_or_else(|| cx.background_executor().now());
-        if self.tools.out.step(now) {
-            let layer = self.side.layer.entity_id();
-            window.on_next_frame(move |_, cx| cx.notify(layer));
-            window.request_animation_frame();
-        }
-        let out = self.tools.out.part();
-        let well = self.well();
-        let whole = window.viewport_size();
+        let layout = self.layout();
         let band = div()
             .id("side-band")
             .absolute()
             .left_0()
             .top_0()
             .h(top())
-            .w(well.left());
+            .w(layout.seen().left());
         let mut side = div()
             .absolute()
             .inset_0()
             .child(drag_area(band, self.chrome));
-        if out > 0. {
-            side = side.children(self.render_card(card(whole), well.left(), out, window, cx));
+        if layout.out > 0. {
+            side = side.children(self.render_card(layout.sheet(), window, cx));
         } else {
             self.side.put_away();
         }
-        side.child(self.tool_line(out, cx))
+        side.child(self.tool_line(layout.out, cx))
             .child(self.corner_button(window, cx))
             .child(self.follow_pointer(cx))
             .into_any_element()
     }
 
+    /// The room the system's buttons take from the sidebar's first line.
+    pub(super) fn side_inset(&self) -> Pixels {
+        (self.tools.corner - size::tools()).max(px(0.))
+    }
+
     fn render_card(
         &mut self,
-        card: Bounds<Pixels>,
-        page: Pixels,
-        out: f32,
+        sheet: Sheet,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let seen = Bounds::new(
-            card.origin,
-            gpui::size((card.size.width * out).round(), card.size.height),
-        );
-        let over = (seen.right() - page).max(px(0.)) / seen.size.width.max(px(1.));
-        let over = over.min(1.);
+        let card = card(window.viewport_size());
+        let seen = sheet.bounds;
         let tool = self.tools.tool;
         let content = self.card_of(tool, window, cx);
-        // It comes out of the line, its far side first.
+        // It comes from under the line, its far side first, and nothing in it
+        // moves against it.
         let content = div()
             .id(("card", tool as usize))
             .absolute()
@@ -823,7 +809,6 @@ impl Shell {
             .right_0()
             .w(card.size.width)
             .h(card.size.height)
-            .opacity(between(out, 0.1, 0.7))
             .child(content);
         let slot = div()
             .id("side-card")
@@ -833,14 +818,9 @@ impl Shell {
             .top(seen.top())
             .w(seen.size.width)
             .h(seen.size.height)
-            .rounded(radius::well().min(seen.size.width / 2.))
             .overflow_hidden()
-            .occlude()
             .when(tool == Tool::Home, |el| {
                 el.on_scroll(cx.listener(Self::swipe_space))
-            })
-            .when(over > 0., |el| {
-                el.child(covers("card-over-page", window, cx))
             })
             .when(self.tools.over, |el| {
                 el.on_mouse_down_out(cx.listener(|s, e: &gpui::MouseDownEvent, window, cx| {
@@ -850,11 +830,23 @@ impl Shell {
                     }
                 }))
             })
+            // Its first line still moves the window.
+            .child(
+                div()
+                    .absolute()
+                    .top(size::field_bar())
+                    .bottom_0()
+                    .w_full()
+                    .occlude(),
+            )
             .child(content);
         let mut parts = vec![
-            kit::ground(seen, 1. - over, page).into_any_element(),
+            kit::ground(sheet).into_any_element(),
             slot.into_any_element(),
         ];
+        if seen.size.width < card.size.width {
+            parts.push(kit::corner(sheet).into_any_element());
+        }
         if tool == Tool::Home {
             parts.extend(self.beside_home(card, cx));
         }

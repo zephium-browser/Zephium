@@ -59,7 +59,7 @@ pub enum Ground {
 impl Ground {
     /// Lies on its list and is not only a tone.
     fn raised(self, look: &Look) -> bool {
-        self == Self::Tools || self == Self::Sidebar && look.chosen_row == Pieces::Raised
+        self == Self::Sidebar && look.chosen_row == Pieces::Raised
     }
     fn tone(self, look: &Look) -> Hsla {
         match self {
@@ -157,18 +157,13 @@ impl RenderOnce for Slip {
                     ends
                 };
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                    if raised && ground != Ground::Tools {
+                    if raised {
                         let corners = gpui::Corners::all(corner);
                         window.paint_drop_shadows(slip, corners, &look.shadow(look.slip_depth()));
                     }
                     window.paint_quad(fill(slip, ground.tone(&look)).corner_radii(corner));
                     if raised {
-                        let reach = if ground == Ground::Tools {
-                            Reach::Control
-                        } else {
-                            Reach::Panel
-                        };
-                        let edge = look.edge(Relief::Raised, reach).turned(at.lean());
+                        let edge = look.edge(Relief::Raised, Reach::Panel).turned(at.lean());
                         Outline::rounded(slip, corner).paint(&edge, window);
                     }
                 });

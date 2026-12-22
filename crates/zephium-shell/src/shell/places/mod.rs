@@ -653,6 +653,17 @@ impl Shell {
         }
     }
 
+    /// The first line of a place. In the sidebar it stands beside the system's
+    /// buttons, on the line of the field.
+    fn first_line(&self, side: bool) -> gpui::Div {
+        let line = zephium_ui::parts::place::toolbar().pl(space::s8());
+        if !side {
+            return line;
+        }
+        line.min_h(size::field_bar())
+            .ml((self.side_inset() - space::s4()).max(px(0.)))
+    }
+
     /// What a place shows, `side` in the width of the card.
     pub(super) fn panel_body(
         &mut self,

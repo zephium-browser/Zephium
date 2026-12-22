@@ -86,7 +86,8 @@ impl Shell {
             .one_line()
             .step(if side { text::title() } else { text::heading() })
             .child("Time spent");
-        place::toolbar()
+        self.first_line(side)
+            .pl_0()
             .gap(space::s4())
             .child(leave)
             .child(title)

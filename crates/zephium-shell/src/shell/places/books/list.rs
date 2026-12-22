@@ -172,9 +172,10 @@ impl Shell {
         } else {
             "Notes"
         };
-        let head = place::toolbar()
+        let head = self
+            .first_line(side)
             .gap(space::s4())
-            .pl(if whole_list { space::s8() } else { space::s2() })
+            .when(!whole_list, |el| el.pl(space::s2()))
             .when(!whole_list, |el| {
                 el.child(
                     icon("all-notes", Sign::Back, "All notes")
@@ -472,7 +473,7 @@ impl Shell {
             .and_then(|d| d.summary.path.rsplit_once('/'))
             .map(|(dir, _)| dir.to_owned());
         let page = self.front_page().filter(|_| id.is_some());
-        place::toolbar()
+        self.first_line(side)
             .gap(space::s4())
             .pl(space::s2())
             .when(folded, |el| {

@@ -388,8 +388,7 @@ impl Shell {
         let title = self
             .spot(TaskMenu::Lists.key(), title.into_any_element())
             .min_w_0();
-        place::toolbar()
-            .pl(space::s8())
+        self.first_line(side)
             .gap(space::s4())
             .child(title)
             .when(list == List::Today && !folded, |el| {
@@ -666,8 +665,7 @@ impl Shell {
             .size_full()
             .px(space::s8())
             .child(
-                place::toolbar()
-                    .pl(space::s8())
+                self.first_line(true)
                     .step(text::title())
                     .text_color(cx.look().ink.primary)
                     .child("Tasks"),

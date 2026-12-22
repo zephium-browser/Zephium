@@ -55,6 +55,7 @@ pub fn out_of_sight(doc_width: f32, window: &Window) -> Live {
     Live {
         bounds: Bounds::new(corner, size(wide, wide * NEEDED_HIGH)),
         clip: Bounds::new(corner, point),
+        within: None,
         radius: 0.,
         foot: false,
         scale: 1.,
@@ -128,6 +129,8 @@ pub struct Board {
     pub seated: Option<(CardId, f32)>,
     /// Centre of the canvas, in window pixels.
     pub center: gpui::Point<Pixels>,
+    /// As much of the canvas as the sidebar leaves free.
+    pub seen: crate::pages::Canvas,
     /// The card filling the view, once it has arrived.
     pub open: Option<CardId>,
     /// The destination of a page opening from the canvas, even before it enters the window.
@@ -207,6 +210,7 @@ impl Board {
             doc_width: 1000.,
             seated: None,
             center: point(px(600.), px(400.)),
+            seen: crate::pages::Canvas::default(),
             open: None,
             opening: None,
             reveals: HashMap::new(),
@@ -579,6 +583,7 @@ impl Cards for Painter {
             let place = Live {
                 bounds: slot,
                 clip,
+                within: Some(board.seen),
                 radius: entered.map_or(0., |e| e.corner),
                 foot: entered.is_some(),
                 scale,

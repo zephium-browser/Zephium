@@ -861,6 +861,7 @@ fn place(s: &Shell, id: CardId, w: &mut Window, cx: &mut Context<Shell>) {
     let live = crate::pages::Live {
         bounds: at,
         clip: at,
+        within: None,
         radius: 0.,
         foot: true,
         scale: 1.,

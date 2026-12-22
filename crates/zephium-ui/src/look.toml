@@ -70,9 +70,9 @@ quiet_on = "white 0.15"
 # The chosen row of a list.
 slip = "white 0.085"
 # The card beside the line of tools, on the window's material.
-card = "white 0.07"
+card = "white 0.045"
 # The plate under the chosen tool of the line.
-plate = "white 0.13"
+plate = "white 0.085"
 # What is lit, at rest. Solid, for it lies over other things.
 rest = "grey 34"
 hover = "grey 44"
@@ -116,6 +116,7 @@ near_ink = "white 1"
 far_ink = "white 1"
 base_ink = "white 1"
 raised = { near = 0.27, far = 0.2, base = 0 }
+sheet = { near = 0.13, far = 0.03, base = 0 }
 level = { near = 0.15, far = 0.15, base = 0.045 }
 sunken = { near = 0.05, far = 0.2, base = 0 }
 # What the pointer adds.
@@ -174,8 +175,8 @@ quiet_hover = "black 0.09"
 quiet_pressed = "black 0.13"
 quiet_on = "black 0.12"
 slip = "black 0.065"
-card = "white 0.62"
-plate = "white 0.88"
+card = "white 0.4"
+plate = "black 0.07"
 rest = "grey 253"
 hover = "grey 255"
 pressed = "grey 238"
@@ -210,6 +211,7 @@ near_ink = "white 1"
 far_ink = "black 1"
 base_ink = "black 1"
 raised = { near = 1, far = 0.07, base = 0.03 }
+sheet = { near = 0.7, far = 0.04, base = 0 }
 level = { near = 0, far = 0.12, base = 0.09 }
 sunken = { near = 0, far = 0, base = 0.07 }
 hover_gain = 1.35

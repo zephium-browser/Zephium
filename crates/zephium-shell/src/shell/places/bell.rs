@@ -465,9 +465,9 @@ impl Shell {
         row.into_any_element()
     }
 
-    fn bell_head(&self, side: bool, news: bool, cx: &Context<Self>) -> gpui::Div {
-        place::toolbar()
-            .pl(space::s12())
+    fn bell_head(&self, side: bool, cx: &Context<Self>) -> gpui::Div {
+        self.first_line(side)
+            .when(!side, |el| el.pl(space::s12()))
             .gap(space::s4())
             .child(
                 div()
@@ -477,14 +477,6 @@ impl Shell {
                     .step(if side { text::title() } else { text::heading() })
                     .child("Notifications"),
             )
-            .when(news, |el| {
-                el.child(
-                    Button::new("clear-news", "Clear")
-                        .kind(ButtonKind::Bare)
-                        .size(ButtonSize::Small)
-                        .on_press(act(cx, |s, w, cx| s.put_all_away(w, cx))),
-                )
-            })
             .child(
                 place::split_button("beside-bell", side)
                     .on_press(act(cx, |s, _, cx| s.split_panel(Panel::Needs, cx))),
@@ -505,7 +497,7 @@ impl Shell {
         };
         let shown = window.last_input_was_keyboard() || window.last_input_was_touch();
         let (waits, news) = (self.waits(), self.news(cx));
-        let head = self.bell_head(side, !news.is_empty(), cx);
+        let head = self.bell_head(side, cx);
         if self.reduce() {
             self.places.lines = Lines::default();
         } else {
@@ -531,19 +523,29 @@ impl Shell {
             }
             // How many wait is worth knowing, how much happened is not.
             let count = if key == "bell-waits" { rows.len() } else { 0 };
-            list =
-                list.child(GroupHead::new(key, name, count))
-                    .children(rows.into_iter().flat_map(|need| {
-                        let high = lines.high(&need.key);
-                        let gaps = lines.gaps_after(Some(&need.key));
-                        let row = div()
-                            .relative()
-                            .flex_none()
-                            .child(self.told(need, shown, cx))
-                            .child(measured(high))
-                            .into_any_element();
-                        std::iter::once(row).chain(gaps)
-                    }));
+            let clear = (key == "bell-news").then(|| {
+                Button::new("clear-news", "Clear")
+                    .kind(ButtonKind::Bare)
+                    .size(ButtonSize::Small)
+                    .on_press(act(cx, |s, w, cx| s.put_all_away(w, cx)))
+            });
+            let head = div()
+                .flex()
+                .flex_none()
+                .items_end()
+                .child(div().flex_1().child(GroupHead::new(key, name, count)))
+                .children(clear);
+            list = list.child(head).children(rows.into_iter().flat_map(|need| {
+                let high = lines.high(&need.key);
+                let gaps = lines.gaps_after(Some(&need.key));
+                let row = div()
+                    .relative()
+                    .flex_none()
+                    .child(self.told(need, shown, cx))
+                    .child(measured(high))
+                    .into_any_element();
+                std::iter::once(row).chain(gaps)
+            }));
         }
         let watched = self.connected.watch.rows.len();
         if watched > 0 {

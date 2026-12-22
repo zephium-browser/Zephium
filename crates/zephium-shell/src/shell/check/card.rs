@@ -16,8 +16,8 @@ impl<H: Capture> Check<'_, H> {
     }
 
     /// Where a tool of the line stands, counted from the top.
-    fn tool_at(&mut self, n: f32) -> Result<Point<Pixels>> {
-        let top = self.cx.update(|w, _| card(w.viewport_size()).top())?;
+    fn tool_at(&self, n: f32) -> Result<Point<Pixels>> {
+        let top = size::rim() + size::field_bar();
         let down = size::tool() / 2. + size::tool_step() * n;
         Ok(point(size::tools() / 2., top + down))
     }
@@ -41,6 +41,19 @@ impl<H: Capture> Check<'_, H> {
             .context("no frame")
     }
 
+    /// How far apart the frames come until everything stands still.
+    async fn glide(&mut self, gaps: &mut Vec<f64>) -> Result<()> {
+        let mut last = self.next_frame().await?;
+        while self.shell.read_with(self.cx, |s, _| {
+            s.tools.out.moving() || s.tools.kept.moving()
+        })? {
+            let now = self.next_frame().await?;
+            gaps.push((now - last).as_secs_f64() * 1000.);
+            last = now;
+        }
+        Ok(())
+    }
+
     /// Turns the card one way and the other, and says how far apart the
     /// frames came while it moved.
     async fn moves(
@@ -50,15 +63,9 @@ impl<H: Capture> Check<'_, H> {
     ) -> Result<()> {
         let mut gaps = Vec::new();
         for n in 0..12 {
-            let mut last = self.next_frame().await?;
+            self.next_frame().await?;
             self.update(|s, _, cx| turn(s, n % 2 == 0, cx))?;
-            while self.shell.read_with(self.cx, |s, _| {
-                s.tools.out.moving() || s.tools.kept.moving()
-            })? {
-                let now = self.next_frame().await?;
-                gaps.push((now - last).as_secs_f64() * 1000.);
-                last = now;
-            }
+            self.glide(&mut gaps).await?;
             self.pause(150).await;
         }
         gaps.sort_by(f64::total_cmp);
@@ -104,7 +111,11 @@ impl<H: Capture> Check<'_, H> {
         self.point_at(over_page)?;
 
         // Kept, it is hidden by its key, and the page takes its room.
+        let mut first = Vec::new();
+        self.next_frame().await?;
         self.key(key!("shift-s"))?;
+        self.glide(&mut first).await?;
+        println!("SEEN the first way in, frames {first:.1?} ms");
         ensure!(
             self.wait("hidden by key", |s| !s.keeps_card() && !s.card_out())
                 .await?
@@ -122,6 +133,9 @@ impl<H: Capture> Check<'_, H> {
         // The pointer brings it, holds it and lets it go, over a page.
         self.point_at(line)?;
         ensure!(self.wait("comes for the pointer", Shell::card_over).await?);
+        first.clear();
+        self.glide(&mut first).await?;
+        println!("SEEN the first way out, frames {first:.1?} ms");
         self.point_at(on_card)?;
         self.pause(1500).await;
         let stays = self.shell.read_with(self.cx, |s, _| s.card_over())?;

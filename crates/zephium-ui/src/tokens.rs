@@ -179,6 +179,7 @@ pub struct Edges {
     #[serde(deserialize_with = "colour")]
     pub base_ink: Hsla,
     pub raised: EdgeStrength,
+    pub sheet: EdgeStrength,
     pub level: EdgeStrength,
     pub sunken: EdgeStrength,
     pub hover_gain: f32,

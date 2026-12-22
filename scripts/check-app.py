@@ -409,6 +409,7 @@ PARTS = {
         "live search 1",
     ),
     "passwords": (),
+    "stand": (),
 }
 WINDOWS_VOICE = (
     "voice page releases", "voice repeat", "voice deactivated", "voice minimised", "voice page closed",

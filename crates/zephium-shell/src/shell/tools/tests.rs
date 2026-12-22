@@ -31,7 +31,7 @@ fn pass(b: &mut Bench, millis: u64) -> anyhow::Result<()> {
 
 fn point_at(b: &mut Bench, x: f32, y: f32) -> anyhow::Result<()> {
     b.cx.update_window(b.window, |_, w, cx| {
-        let position = point(px(x), px(y));
+        let position = gpui::point(px(x), px(y));
         w.dispatch_event(
             PlatformInput::MouseMove(MouseMoveEvent {
                 position,

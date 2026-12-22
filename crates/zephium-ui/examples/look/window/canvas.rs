@@ -13,7 +13,7 @@ use super::pages::Page;
 use super::{act, pictures, press, Done, Hand, Workspace};
 use zephium_ui::movement::{arrival, Opening};
 use zephium_ui::parts::card::{FileCard, Hold, NoteCard};
-use zephium_ui::parts::ground::{self, well};
+use zephium_ui::parts::ground::{self, Layout};
 use zephium_ui::parts::{Menu, MenuItem, Pointer, Touch};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space, ActiveLook as _};
@@ -22,7 +22,12 @@ impl Workspace {
     /// Chooses a card and brings it into sight.
     pub(super) fn show(&mut self, card: usize, window: &Window, cx: &mut Context<Self>) {
         self.chosen = Some(card);
-        let well = well(window.viewport_size(), self.sidebar.part(), 0.);
+        let well = Layout {
+            window: window.viewport_size(),
+            kept: self.sidebar.part(),
+            ..Layout::default()
+        }
+        .well();
         let desk = &mut self.desks.all[self.here];
         let Some(shown) = desk.cards.iter().find(|c| c.id == card) else {
             return;
@@ -177,7 +182,12 @@ impl Workspace {
 
     pub(super) fn pan(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
         let by = event.delta.pixel_delta(window.line_height());
-        let well = well(window.viewport_size(), self.sidebar.part(), 0.);
+        let well = Layout {
+            window: window.viewport_size(),
+            kept: self.sidebar.part(),
+            ..Layout::default()
+        }
+        .well();
         let desk = &mut self.desks.all[self.here];
         let places = desk
             .cards

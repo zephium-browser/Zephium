@@ -39,7 +39,7 @@ impl Shell {
     /// Where the corners of the canvas end that belong to the window's own
     /// buttons.
     pub(super) fn cut_corners(&self) -> (Option<Pixels>, Option<Pixels>) {
-        let well = self.well();
+        let well = self.seen();
         let captions = self.captions_at(px(self.size.0));
         (
             Some(self.tools.corner).filter(|&end| end > well.left()),

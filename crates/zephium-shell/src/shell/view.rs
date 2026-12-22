@@ -29,11 +29,7 @@ impl Shell {
         if !matches!(self.card(id)?.kind, CardKind::Page(_)) {
             return None;
         }
-        let mut at = ground::well(
-            window.viewport_size(),
-            self.tools.kept.goal(),
-            self.aside_goal(),
-        );
+        let mut at = self.settled_well();
         if self.front.beside.is_some() {
             at.size.width = self.first_settled(at.size.width);
         }
@@ -44,8 +40,9 @@ impl Shell {
     fn parts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         self.follow_tools();
         let now = cx.background_executor().now();
+        // The sidebar and the canvas's own side are one movement.
         let mut moving = self.tools.kept.step(now);
-        self.tools.now = moving.then_some(now);
+        moving |= self.tools.out.step(now);
         moving |= self.tools.aside.step(now);
         for spring in [&mut self.dock, &mut self.top] {
             moving |= spring.step(now);
@@ -83,8 +80,21 @@ impl Shell {
         let well = self.well();
         let (cw, ch) = (f32::from(well.size.width), f32::from(well.size.height));
         let settled = self.settled_well();
+        let (seen, cut) = (self.seen(), self.cut_corners());
+        // Pages reach the screen a frame before what is drawn around them, so
+        // they follow a side in a frame late and never show through it.
+        let was = std::mem::replace(&mut self.tools.edges, (seen.left(), seen.right()));
+        let free = gpui::Bounds::from_corners(
+            gpui::point(was.0.max(seen.left()), seen.top()),
+            gpui::point(was.1.min(seen.right()), seen.bottom()),
+        );
+        if free != seen {
+            window.request_animation_frame();
+        }
         {
             let mut b = self.board.borrow_mut();
+            b.seen.at = free;
+            b.seen.cut = [cut.0.is_some(), cut.1.is_some()];
             b.doc_width = f32::from(settled.size.width).max(320.);
             b.center = well.center();
         }
@@ -247,21 +257,30 @@ impl Shell {
             bottom: tokens::space::s24(),
             ..Default::default()
         }));
-        let aside = self.render_aside(whole, well.right(), cx).map(|(el, b)| {
-            overlays.extend(b);
-            el
-        });
+        let aside = self.render_aside(whole, cx);
         self.page_overlays = overlays;
 
-        // Everything in the canvas counts from its corner.
+        // Everything in the canvas counts from its corner, and ends where a
+        // side begins.
         let place = || {
             div()
                 .absolute()
-                .left(well.left())
-                .top(well.top())
+                .left(well.left() - seen.left())
+                .top_0()
                 .w(well.size.width)
                 .h(well.size.height)
+        };
+        let within = |content: AnyElement| {
+            div()
+                .absolute()
+                .left(seen.left())
+                .top(seen.top())
+                .w(seen.size.width)
+                .h(seen.size.height)
+                .rounded(tokens::radius::well())
                 .overflow_hidden()
+                .child(content)
+                .into_any_element()
         };
         let empty = (1. - self.dock.value()).clamp(0., 1.);
         let today = self.is_today();
@@ -419,13 +438,13 @@ impl Shell {
             .children(account);
 
         // A real window has its own corners.
-        let mut parts = vec![ground::material(whole, well, px(0.), &look).into_any_element()];
-        parts.push(content.into_any_element());
-        parts.push(ground::corners(well, &look).into_any_element());
+        let mut parts = vec![ground::material(px(0.), &look).into_any_element()];
+        parts.push(within(content.into_any_element()));
+        parts.push(ground::turning(seen).into_any_element());
         parts.push(drawn.outline.into_any_element());
         parts.push(drawn.field.into_any_element());
         parts.push(head::rim(self.chrome).into_any_element());
-        parts.push(over.into_any_element());
+        parts.push(within(over.into_any_element()));
         parts.extend(aside);
         parts.extend(caption);
         parts.extend(self.render_face(whole.width, cx));

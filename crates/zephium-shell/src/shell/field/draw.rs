@@ -10,7 +10,9 @@ use zephium_ui::movement::{self, Opening};
 use zephium_ui::parts::field::models::Models;
 use zephium_ui::parts::field::sites::initial;
 use zephium_ui::parts::field::under::{self, Glances, Hit, Hits};
-use zephium_ui::parts::field::{body, controls, controls_height, Field, Hang, Rest, Writing};
+use zephium_ui::parts::field::{
+    body, controls, controls_height, Field, Hang, Rest, Under, Writing,
+};
 use zephium_ui::parts::{
     coming, Button, ButtonKind, ButtonSize, KeyHint, Lead, Segment, Segmented, Typed as _,
 };
@@ -122,7 +124,8 @@ impl Shell {
         moving |= gliding;
 
         let hang = Hang {
-            well,
+            well: self.seen(),
+            whole: well,
             open,
             tall: gpui::px(self.field.tall.value()),
             beside,
@@ -182,6 +185,7 @@ impl Shell {
         }
         let light = self.page_coming(window, cx);
         let covers = hang.bounds();
+        let under_field = self.under_field(covers, window, cx);
         #[cfg(feature = "measure")]
         super::super::measure::field(covers, cx);
         Drawn {
@@ -190,7 +194,7 @@ impl Shell {
                 .top_0()
                 .left_0()
                 .size_full()
-                .child(body(hang))
+                .child(body(hang, under_field))
                 .children(light.map(|(part, strong)| coming(hang, part, strong)))
                 .into_any_element(),
             field: div()
@@ -205,6 +209,35 @@ impl Shell {
                 .into_any_element(),
             covers,
         }
+    }
+
+    /// Whether a live page lies where the field hangs, and what covers it.
+    fn under_field(
+        &mut self,
+        at: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Under {
+        // A card carried along under it is there before the next frame.
+        let near = if self.place == Place::Canvas {
+            space::s24()
+        } else {
+            gpui::px(0.)
+        };
+        if !self.pages.borrow().lies_under(at.dilate(near)) {
+            return Under::Own;
+        }
+        #[cfg(target_os = "macos")]
+        if cx.look().sidebar_cover == 0. {
+            let radius = f64::from(f32::from(zephium_ui::tokens::radius::window()));
+            let veil = self
+                .field
+                .veil
+                .get_or_insert_with(|| zephium_page_surface::Veil::new(radius, window, cx));
+            let dark = cx.look().is_dark();
+            return Under::Page(veil.as_ref().map(|veil| veil.element(dark)));
+        }
+        Under::Page(None)
     }
 
     /// The mark before the words: a site they name, else what is done with

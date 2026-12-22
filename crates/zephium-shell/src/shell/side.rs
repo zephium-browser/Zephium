@@ -30,7 +30,7 @@ use zephium_ui::parts::sidebar::{
 use zephium_ui::parts::tools::DoingRow;
 use zephium_ui::parts::{AppIcon, Lead, RunState, Turning};
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{size, ActiveLook as _};
+use zephium_ui::tokens::size;
 
 use super::board::run_state as card_run;
 use super::field::card_sign;
@@ -531,6 +531,7 @@ impl Shell {
                 .into_any_element()
         });
         let sidebar = Sidebar::new(model, self.sidebar_actions(cx))
+            .inset(self.side_inset())
             .slide(self.swipe_offset(), self.neighbour(), self.reduce())
             .doing(self.at_work(cx))
             .over_apps(over_apps)
