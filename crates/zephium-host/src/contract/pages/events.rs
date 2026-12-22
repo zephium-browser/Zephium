@@ -443,6 +443,7 @@ impl MainThread {
             | ZoomSettled { id, .. }
             | ZoomGesture { id, .. }
             | MediaChanged { id, .. }
+            | MediaReturnRequested { id }
             | DocumentRead { id, .. }
             | MediaCaptureChanged { id, .. }
             | AudioChanged { id, .. }
