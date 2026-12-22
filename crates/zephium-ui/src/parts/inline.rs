@@ -43,12 +43,19 @@ pub fn words(
         .aria_label(name)
 }
 
+/// Takes back the room a text area keeps around its words, so that they stand
+/// where they stood before they were written in.
+fn bare() -> gpui::Div {
+    let size = Size::Medium;
+    div().mx(-size.input_px()).my(-size.input_py())
+}
+
 pub fn note(
     state: &Entity<TextareaState>,
     name: &'static str,
     open: impl Fn(String, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    div().mx(-Size::Medium.input_px()).child(
+    bare().child(
         Textarea::new(state)
             .token(|token, _, _| div().underline().child(token.token().label().clone()))
             .on_token_click(move |event, w, cx| open(event.token().label().to_string(), w, cx))
@@ -141,12 +148,10 @@ pub fn paragraph(
     step: crate::tokens::Step,
     paste: impl Fn(String, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    div().child(
+    bare().child(
         Textarea::new(state)
             .appearance(false)
             .bordered(false)
-            .px_0()
-            .py_0()
             .aria_label("Note paragraph")
             .font_weight(FontWeight(step.weight))
             .text_size(step.size)
