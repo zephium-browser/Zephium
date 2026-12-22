@@ -50,6 +50,11 @@ also go into one shared sheet. The idle walker discovers nested roots,
 observing at most 1024 per pass. Pausing empties the sheet even for detached
 roots. Closed trees, personal hides and unrelated selectors stay out.
 
+The Le Monde trace on the same day showed three 20 px labels in 56 px
+slot wrappers after the placements collapsed. With the site's banner hide
+active, the text filter hides the parent only when both the label and its
+immediate parent have slot identifiers and the ad notice matches.
+
 ### Scriptlet provenance and limits
 
 The node-text, listener, timer prevention, fetch prevention, popup and

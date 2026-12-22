@@ -845,6 +845,24 @@ impl zephium_core::blocker::DocumentStyleProvider for CosmeticPolicy {
         }
         selectors.retain(|sel| !exceptions.contains(sel.as_str()));
 
+        // The list hides the top banner. The smaller placements leave the
+        // same label in a separate slot even when their ad has collapsed.
+        if host == "www.lemonde.fr" && selectors.contains(".dfp__container") {
+            static LABEL: std::sync::LazyLock<Result<Rule, CosmeticError>> =
+                std::sync::LazyLock::new(|| {
+                    parse_rule(concat!(
+                        r#"www.lemonde.fr##:is([class*="slot" i],[id*="slot" i]) > "#,
+                        r#":is([class*="slot" i],[id*="slot" i])"#,
+                        ":has-text(/la suite après cette publicité/i):upward(1)"
+                    ))
+                });
+            if let Ok(rule) = &*LABEL
+                && let Some(action) = &rule.action
+            {
+                actions.insert((rule.selector.as_str(), action));
+            }
+        }
+
         let mut dom = Vec::new();
         if host == "www.msn.com" {
             for &selector in COMPONENT_HIDES {
@@ -1258,6 +1276,27 @@ msn.com##.ordinary"#,
         assert!(!actions.contains(".ad-container") && !actions.contains(".ordinary"));
         assert_eq!(&*for_site("https://www.msn.com.example/"), "[]");
         assert_eq!(&*for_site("https://zone.msn.com/"), "[]");
+    }
+
+    #[test]
+    fn ad_label_needs_both_the_site_hide_and_the_slot_structure() {
+        let policy = CosmeticPolicy::compile(["lemonde.fr##.dfp__container"]).unwrap();
+        let url = "https://www.lemonde.fr/";
+        let plan = policy.document_plan(url).unwrap();
+        assert!(plan.actions.contains("après cette publicité"), "{plan:?}");
+        assert!(plan.actions.contains("upward") && plan.actions.contains("slot"));
+        assert_eq!(
+            &*policy
+                .document_plan("https://other.lemonde.fr/")
+                .unwrap()
+                .actions,
+            "[]"
+        );
+        let excepted = CosmeticPolicy::compile([
+            "lemonde.fr##.dfp__container\nwww.lemonde.fr#@#.dfp__container",
+        ])
+        .unwrap();
+        assert_eq!(&*excepted.document_plan(url).unwrap().actions, "[]");
     }
 
     impl CosmeticPolicy {
