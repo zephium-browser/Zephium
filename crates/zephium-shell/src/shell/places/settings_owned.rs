@@ -2,7 +2,6 @@
 //! agent and extensions. Each shows what its owner says, never a guess.
 
 use gpui::{div, AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, Window};
-use zephium_core::blocker::BlockerSite;
 use zephium_core::downloads::DownloadCall;
 use zephium_core::permissions::{RememberedPagePermission, SitePermission, SitePermissionKind};
 use zephium_core::preferences::{Preference as P, PreferenceValue as V};
@@ -11,7 +10,7 @@ use zephium_host::extensions::{Extension, ExtensionAsk, Review, SiteAccess};
 use zephium_host::sites::SiteAsk;
 use zephium_ui::material::{Lit as _, Reach, Relief};
 use zephium_ui::parts::{
-    Button, ButtonKind, ButtonSize, Chip, SettingRow, Switch, TextField, Typed as _,
+    Button, ButtonKind, ButtonSize, SettingRow, Switch, TextField, Typed as _,
 };
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _};
@@ -20,9 +19,6 @@ use super::{act, Panel};
 use crate::shell::Shell;
 
 pub(super) type Row = (String, AnyElement);
-
-/// How many sites are listed before the rest is asked for.
-const SITES: usize = 6;
 
 /// What a decision is about, whichever way it went.
 pub(in crate::shell) fn about(given: &SitePermission) -> String {
@@ -47,7 +43,7 @@ pub(in crate::shell) fn about(given: &SitePermission) -> String {
     name.to_owned()
 }
 
-fn what(given: &SitePermission) -> String {
+pub(super) fn what(given: &SitePermission) -> String {
     let name = about(given);
     match (given.decision, given.kind) {
         (RememberedPagePermission::Allow, _) => name,
@@ -91,7 +87,6 @@ fn reach(hosts: &[String]) -> Option<String> {
 impl Shell {
     /// Asks the owners for what settings shows, when it opens.
     pub(super) fn read_settings(&mut self, cx: &mut Context<Self>) {
-        self.everyday.settings.owned.all_sites = false;
         self.locate_notices(cx);
         // The preferences arrive through the window's normal downloads projection.
         self.store
@@ -172,19 +167,15 @@ impl Shell {
 
     // Sites -------------------------------------------------------------------
 
-    pub(super) fn blocking_rows(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<Row> {
+    pub(super) fn blocking_rows(&self, cx: &Context<Self>) -> Vec<Row> {
         let Some(view) = &self.everyday.view else {
             return Vec::new();
         };
         let site = &view.sites.value;
-        let (on, allowed) = (site.enabled, site.exceptions.clone());
+        let on = site.enabled;
         let name = "Block ads and trackers";
         let shell = cx.weak_entity();
-        let mut rows = vec![(
+        vec![(
             "ads trackers block blocking tracking protection".to_owned(),
             SettingRow::new("blocking", name)
                 .about("Pages load without most ads and without what follows you around.")
@@ -195,135 +186,7 @@ impl Shell {
                     }),
                 )
                 .into_any_element(),
-        )];
-        if !on {
-            return rows;
-        }
-        let input = self.typed(
-            "ads",
-            "example.com",
-            String::new(),
-            |this, words, cx| {
-                if words.is_empty() {
-                    return false;
-                }
-                let Some(site) = this.written_site(&words, cx) else {
-                    return false;
-                };
-                let Some(site) = BlockerSite::from_url(&format!("https://{site}/")) else {
-                    this.notice("Write a site like example.com.", cx);
-                    return false;
-                };
-                this.browse(Ask::Site(SiteAsk::Pause(site)), cx);
-                true
-            },
-            window,
-            cx,
-        );
-        let chips = allowed.iter().enumerate().map(|(n, site)| {
-            let gone = site.clone();
-            Chip::new(("ads", n), site.as_str().to_owned())
-                .removable()
-                .on_press(act(cx, move |this, _, cx| {
-                    let ask = SiteAsk::Resume(gone.clone());
-                    this.browse(Ask::Site(ask), cx)
-                }))
-        });
-        let mut row = SettingRow::new("ads-allowed", "Sites that may show ads")
-            .about("For a site you want to support, or one that needs them to work.")
-            .control(TextField::new(&input, "Add a site", size::kept() * 1.7));
-        if !allowed.is_empty() {
-            row = row.under(div().flex().flex_wrap().gap(space::s6()).children(chips));
-        }
-        rows.push((
-            "sites that may show ads allow exceptions".into(),
-            row.into_any_element(),
-        ));
-        rows
-    }
-
-    /// What was decided for each site, with a press to take each back.
-    pub(super) fn given_row(&self, cx: &Context<Self>) -> Option<Row> {
-        let view = self.everyday.view.as_ref()?;
-        let given = &view.sites.value.grants;
-        let look = cx.look();
-        let mut sites: indexmap::IndexMap<String, Vec<(usize, &SitePermission)>> =
-            indexmap::IndexMap::new();
-        for (n, one) in given.iter().enumerate() {
-            let site = crate::media::site(one.origin.as_str())
-                .unwrap_or_else(|| one.origin.as_str().to_owned());
-            sites.entry(site).or_default().push((n, one));
-        }
-        let row = SettingRow::new("sites-may", "What sites may do").about(if sites.is_empty() {
-            "No site has asked for your camera, your location or anything like it yet."
-        } else {
-            "What you decided when a site asked. Take one away, and the site asks again."
-        });
-        let mut words = "what sites may do permissions camera microphone location notifications pop-up clipboard sensors downloads music fonts".to_owned();
-        for site in sites.keys() {
-            words.push(' ');
-            words.push_str(site);
-        }
-        if sites.is_empty() {
-            return Some((words, row.into_any_element()));
-        }
-        let all = self.everyday.settings.owned.all_sites;
-        let shown = if all { sites.len() } else { SITES };
-        let more = sites.len().saturating_sub(shown);
-        let list = sites.into_iter().take(shown).map(|(site, given)| {
-            let url = format!("https://{site}/");
-            div()
-                .flex()
-                .items_center()
-                .gap(space::s8() + space::s2())
-                .min_h(size::row())
-                .child(self.site_lead(&url, &site).draw(look.ink.secondary, &look))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .one_line()
-                        .step(text::body())
-                        .text_color(look.ink.primary)
-                        .child(site),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .justify_end()
-                        .gap(space::s6())
-                        .children(given.into_iter().map(|(n, one)| {
-                            let back = one.clone();
-                            Chip::new(("given", n), what(one)).removable().on_press(act(
-                                cx,
-                                move |this, _, cx| {
-                                    let ask = SiteAsk::Revoke(back.clone());
-                                    this.browse(Ask::Site(ask), cx)
-                                },
-                            ))
-                        })),
-                )
-        });
-        let mut under = div()
-            .flex()
-            .flex_col()
-            .gap(space::s4())
-            .children(list.collect::<Vec<_>>());
-        if more > 0 {
-            under = under.child(
-                div().flex().child(
-                    Button::new("sites-more", format!("{more} more"))
-                        .kind(ButtonKind::Bare)
-                        .size(ButtonSize::Small)
-                        .on_press(act(cx, |this, _, cx| {
-                            this.everyday.settings.owned.all_sites = true;
-                            cx.notify();
-                        })),
-                ),
-            );
-        }
-        Some((words, row.under(under).into_any_element()))
+        )]
     }
 
     // The agent ---------------------------------------------------------------
@@ -656,7 +519,6 @@ impl Shell {
 /// What the owners said last, and what is being asked of them.
 #[derive(Default)]
 pub(super) struct Owned {
-    all_sites: bool,
     /// Why the extensions could not be read.
     unread: Option<&'static str>,
     busy: bool,

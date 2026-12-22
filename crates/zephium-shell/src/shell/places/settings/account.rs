@@ -1,4 +1,4 @@
-use super::super::{settings_owned::Row, PlaceIntent};
+use super::super::PlaceIntent;
 use super::*;
 use zephium_host::settings::{
     account::{Model, Reply, Request, Summary},
@@ -369,7 +369,15 @@ impl Shell {
         }
         rows
     }
+    /// Whether a model of one's own is connected, so that its page says so.
+    pub(super) fn read_provider(&mut self, cx: &mut Context<Self>) {
+        if self.store.link.persistent() && self.everyday.settings.account.provider.is_none() {
+            self.edit_provider(Edit::Read, cx)
+        }
+    }
+
     fn edit_provider(&mut self, edit: Edit, cx: &mut Context<Self>) {
+        let asked = !matches!(edit, Edit::Read);
         let remove = matches!(edit, Edit::Remove);
         let save = matches!(edit, Edit::Save(_));
         let state = &mut self.everyday.settings.account;
@@ -394,18 +402,22 @@ impl Shell {
                             this.set(P::AnswerModel, V::Text(String::new()), cx)
                         }
                     }
-                    Err(message) => this.notice(message, cx),
+                    Err(message) if asked => this.notice(message, cx),
+                    Err(_) => {}
                 }
                 cx.notify()
             });
         }));
         cx.notify()
     }
-    pub(super) fn connection_rows(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<Row> {
+    pub(super) fn connection_parts(&self, cx: &Context<Self>) -> Vec<Part> {
+        vec![
+            Part::new("A model of your own", self.provider_rows(cx)),
+            Part::new("Agents on this computer", self.outside_rows(cx)),
+        ]
+    }
+
+    fn provider_rows(&self, cx: &Context<Self>) -> Vec<Row> {
         let mut rows = vec![];
         if self.store.link.persistent() {
             let state = &self.everyday.settings.account;
@@ -449,15 +461,24 @@ impl Shell {
                     )
                     .disabled(busy)
                     .on_press(act(cx, |this, w, cx| {
-                        this.everyday.settings.account.fields = Some(
-                            ["https://example.com/v1", "Model ID", "API key"].map(|hint| {
-                                cx.new(|cx| {
-                                    InputState::new(w, cx)
-                                        .placeholder(hint)
-                                        .masked(hint == "API key")
-                                })
-                            }),
-                        );
+                        // The address and the model stay; only the key is
+                        // never shown again.
+                        let known = this.everyday.settings.account.provider.clone();
+                        let known = known.unwrap_or_default();
+                        let (model, base) = known.split_once(" · ").unwrap_or_default();
+                        let fields = [
+                            ("https://example.com/v1", base),
+                            ("Model ID", model),
+                            ("API key", ""),
+                        ];
+                        this.everyday.settings.account.fields = Some(fields.map(|(hint, now)| {
+                            cx.new(|cx| {
+                                InputState::new(w, cx)
+                                    .placeholder(hint)
+                                    .masked(hint == "API key")
+                                    .default_value(now.to_owned())
+                            })
+                        }));
                         cx.notify()
                     })),
                 );
@@ -474,12 +495,6 @@ impl Shell {
                                 )
                             })),
                     );
-                } else {
-                    controls = controls.child(
-                        Button::new("read-provider", "Check saved key")
-                            .disabled(busy)
-                            .on_press(act(cx, |this, _, cx| this.edit_provider(Edit::Read, cx))),
-                    )
                 }
             }
             let label = state
@@ -494,6 +509,24 @@ impl Shell {
                     .under(controls),
             ));
         }
+        if !self.store.link.persistent() {
+            rows.push(row(
+                PROVIDER,
+                SettingRow::new("temporary-provider", "Your model provider")
+                    .about(
+                        "Temporary windows don’t save keys. Choose the model for answers in Agent.",
+                    )
+                    .control(
+                        Button::new("go-model", "Model options")
+                            .on_press(act(cx, |this, w, cx| this.turn_group(Group::Agent, w, cx))),
+                    ),
+            ));
+        }
+        rows
+    }
+
+    fn outside_rows(&self, cx: &Context<Self>) -> Vec<Row> {
+        let mut rows = vec![];
         if let Some(host) = self.connected.outside.clone() {
             let on = host.enabled();
             let failed = host.failed();
@@ -559,19 +592,6 @@ impl Shell {
                             .on_press(act(cx, move |this, w, cx| {
                                 this.place_intent(PlaceIntent::CutAccess(id), w, cx)
                             })),
-                    ),
-            ));
-        }
-        if !self.store.link.persistent() {
-            rows.push(row(
-                PROVIDER,
-                SettingRow::new("temporary-provider", "Your model provider")
-                    .about(
-                        "Temporary windows don’t save keys. Choose the model for answers in Agent.",
-                    )
-                    .control(
-                        Button::new("go-model", "Model options")
-                            .on_press(act(cx, |this, w, cx| this.turn_group(Group::Agent, w, cx))),
                     ),
             ));
         }

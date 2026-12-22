@@ -1,4 +1,3 @@
-use super::super::settings_owned::Row;
 use super::*;
 use zephium_core::search::{valid_shortcut_template, SearchShortcut, ShortcutRegistry};
 
@@ -59,8 +58,8 @@ impl Shell {
         place.typed.remove("destination");
     }
 
-    pub(super) fn destination_rows(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Vec<Row> {
-        let mut rows = Vec::new();
+    /// The address of a search engine of one's own, once that is chosen.
+    fn own_engine(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Row {
         let address = self.typed(
             "custom-engine",
             "https://example.com/?q={searchTerms}",
@@ -73,6 +72,9 @@ impl Shell {
                     this.notice("Choose another search engine first.", cx);
                 } else if let Some(value) = P::CustomSearch.decode(&words) {
                     this.set(P::CustomSearch, value, cx);
+                    if std::mem::take(&mut this.everyday.settings.own_engine) {
+                        this.set(P::Engine, V::Text("custom".into()), cx);
+                    }
                 } else {
                     this.notice("Use an HTTPS address with {searchTerms} in the query.", cx);
                 }
@@ -81,98 +83,243 @@ impl Shell {
             w,
             cx,
         );
-        rows.push((
+        (
             "custom search engine template url address".into(),
-            SettingRow::new("engine-url", "Custom search engine")
-                .about("Put {searchTerms} in the query, then choose Custom search above.")
+            SettingRow::new("engine-url", "Its address")
+                .about("The address of a search there, with {searchTerms} where the words go.")
                 .under(TextField::new(
                     &address,
                     "Search address",
-                    size::kept() * 2.6,
+                    size::kept() * 3.4,
                 ))
                 .into_any_element(),
-        ));
+        )
+    }
+
+    /// The words a site is searched with straight from the field.
+    fn destination_rows(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Vec<Row> {
         let registry = self.destinations();
-        let edit = self.everyday.settings.editing.as_ref();
-        let original = edit.and_then(|id| registry.entries().iter().find(|e| e.id == *id));
-        let editing = original.is_some();
-        let name = self.typed(
-            "shortcut-name",
-            "Name",
-            original.map(|e| e.name.clone()).unwrap_or_default(),
+        let editing = self.everyday.settings.editing.clone();
+        let new = editing.as_deref() == Some("");
+        let add = SettingRow::new("custom-shortcut", "Search a site from the field")
+            .about("Write ! and its word before what you look for, like !w Lisbon.")
+            .control(
+                Button::new("new-destination", "Add a site…")
+                    .disabled(new)
+                    .on_press(act(cx, |this, w, cx| {
+                        this.edit_destination(String::new(), w, cx)
+                    })),
+            );
+        let add = if new {
+            add.under(self.destination_editor(None, w, cx))
+        } else {
+            add
+        };
+        let mut rows = vec![(
+            "own add test edit search shortcut keyword bang".into(),
+            add.into_any_element(),
+        )];
+        for (i, e) in registry.entries().iter().enumerate() {
+            rows.push(if editing.as_ref() == Some(&e.id) {
+                (
+                    format!("shortcut {}", e.name),
+                    SettingRow::new(("destination", i), e.name.clone())
+                        .under(self.destination_editor(Some(e), w, cx))
+                        .into_any_element(),
+                )
+            } else {
+                self.destination_row(i, e, cx)
+            });
+        }
+        if !self.word(P::Shortcuts, "").is_empty() {
+            let reset =
+                Button::new("reset-destinations", "Put back…").on_press(act(cx, |this, w, cx| {
+                    this.confirm_setting(
+                        w,
+                        "Remove the sites you added and put the list back as it was?".into(),
+                        |this, cx| {
+                            this.end_edit();
+                            this.set(P::Shortcuts, P::Shortcuts.spec().default_value(), cx);
+                        },
+                        cx,
+                    );
+                }));
+            rows.push((
+                "reset search shortcuts restore defaults".into(),
+                SettingRow::new("restore-destinations", "The list as it came")
+                    .control(reset)
+                    .into_any_element(),
+            ));
+        }
+        rows
+    }
+
+    fn edit_destination(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.end_edit();
+        if self.everyday.settings.group != Group::Search {
+            self.turn_group(Group::Search, w, cx);
+        }
+        self.everyday.settings.editing = Some(id);
+        cx.notify();
+    }
+
+    fn destination_row(&self, i: usize, e: &SearchShortcut, cx: &Context<Self>) -> Row {
+        let look = cx.look();
+        let words: Vec<_> = e.keywords.iter().map(|k| format!("!{k}")).collect();
+        let words = words.join("  ");
+        let mut controls = div().flex().items_center().gap(space::s12()).child(
+            div()
+                .step(text::small())
+                .text_color(look.ink.tertiary)
+                .child(words.clone()),
+        );
+        if e.id.starts_with("custom:") {
+            let (change, remove, name) = (e.id.clone(), e.id.clone(), e.name.clone());
+            let items = vec![
+                MenuItem::new(("edit-destination", i), "Change…")
+                    .sign(Sign::Rename)
+                    .on_press(act(cx, move |this, w, cx| {
+                        this.edit_destination(change.clone(), w, cx)
+                    })),
+                MenuItem::new(("drop-destination", i), "Remove…")
+                    .sign(Sign::Delete)
+                    .danger()
+                    .on_press(act(cx, move |this, w, cx| {
+                        let id = remove.clone();
+                        this.confirm_setting(
+                            w,
+                            format!("Remove {name} from the sites you search?"),
+                            move |this, cx| {
+                                let mut entries = this.destinations().entries().to_vec();
+                                entries.retain(|e| e.id != id);
+                                if this.keep_destinations(&entries, cx) {
+                                    this.end_edit();
+                                }
+                            },
+                            cx,
+                        )
+                    })),
+            ];
+            let menu = Menu::new(("destination-menu", i), size::menu_choices()).group(items);
+            let label = format!("Options for {}", e.name);
+            controls = controls.child(
+                Opens::new(
+                    ("destination-more", i),
+                    move |open, press| {
+                        Button::icon(("destination-more-button", i), Sign::More, label.clone())
+                            .size(ButtonSize::Small)
+                            .on(open)
+                            .on_press(move |w, cx| press(w, cx))
+                    },
+                    Body::Menu(menu),
+                )
+                .anchor(gpui::Anchor::TopRight),
+            );
+        }
+        let shell = cx.weak_entity();
+        let id = e.id.clone();
+        let controls = controls.child(
+            Switch::new(("enable-destination", i), e.name.clone(), e.enabled).on_change(
+                move |enabled, _, cx| {
+                    let _ = shell.update(cx, |this, cx| {
+                        let mut entries = this.destinations().entries().to_vec();
+                        if let Some(entry) = entries.iter_mut().find(|e| e.id == id) {
+                            entry.enabled = enabled;
+                            this.keep_destinations(&entries, cx);
+                        }
+                    });
+                },
+            ),
+        );
+        let lead = self.site_lead(&e.home_url, &e.domain);
+        (
+            format!("shortcut {} {words}", e.name),
+            SettingRow::new(("destination", i), e.name.clone())
+                .lead(lead.draw(look.ink.secondary, &look))
+                .control(controls)
+                .into_any_element(),
+        )
+    }
+
+    /// The name, the words and the address of one, being written.
+    fn destination_editor(
+        &mut self,
+        of: Option<&SearchShortcut>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let template = self.typed(
+            "destination",
+            "https://example.com/?q={query}",
+            of.map(|e| e.search_url.clone()).unwrap_or_default(),
             |_, _, _| false,
             w,
             cx,
         );
         let keyword = self.typed(
             "keyword",
-            "Shortcuts",
-            original.map(|e| e.keywords.join(" ")).unwrap_or_default(),
+            "Its word",
+            of.map(|e| e.keywords.join(" ")).unwrap_or_default(),
             |_, _, _| false,
             w,
             cx,
         );
-        let template = self.typed(
-            "destination",
-            "https://example.com/?q={query}",
-            original.map(|e| e.search_url.clone()).unwrap_or_default(),
+        let name = self.typed(
+            "shortcut-name",
+            "Name",
+            of.map(|e| e.name.clone()).unwrap_or_default(),
             |_, _, _| false,
             w,
             cx,
         );
-        let title = name.clone();
-        let kw = keyword.clone();
-        let url = template.clone();
-        let inputs = div()
+        let written = {
+            let (name, keyword, template) = (name.clone(), keyword.clone(), template.clone());
+            move |cx: &App| {
+                custom(
+                    name.read(cx).value().trim(),
+                    keyword.read(cx).value().trim(),
+                    template.read(cx).value().trim(),
+                )
+            }
+        };
+        const WRONG: &str = "Give it a word of letters or numbers, and an https address with {query} where the words go.";
+        let tried = written.clone();
+        let fields = div()
             .flex()
             .flex_wrap()
             .gap(space::s8())
+            .child(TextField::new(&name, "Name of the site", size::kept()))
+            .child(TextField::new(&keyword, "Its word", size::kept() * 0.8))
             .child(TextField::new(
-                &name,
-                "Search shortcut name",
-                size::kept() * 1.25,
-            ))
-            .child(TextField::new(
-                &keyword,
-                "Shortcut words",
-                size::kept() * 1.25,
-            ))
-            .child(TextField::new(&template, "Search URL", size::kept() * 2.4));
+                &template,
+                "Address of a search there",
+                size::kept() * 2.6,
+            ));
         let actions = div()
             .flex()
             .gap(space::s8())
             .child(
                 Button::new(
                     "keep-destination",
-                    if editing {
-                        "Save changes"
-                    } else {
-                        "Add shortcut"
-                    },
+                    if of.is_some() { "Save" } else { "Add" },
                 )
+                .kind(ButtonKind::Main)
                 .on_press(act(cx, move |this, _, cx| {
-                    let Some(mut entry) = custom(
-                        title.read(cx).value().trim(),
-                        kw.read(cx).value().trim(),
-                        url.read(cx).value().trim(),
-                    ) else {
-                        this.notice(
-                            "Use letters or numbers and an HTTPS address with {query}.",
-                            cx,
-                        );
+                    let Some(mut entry) = written(cx) else {
+                        this.notice(WRONG, cx);
                         return;
                     };
-                    let registry = this.destinations();
-                    let mut entries = registry.entries().to_vec();
-                    if let Some(id) = &this.everyday.settings.editing {
-                        let Some(slot) = entries.iter_mut().find(|e| e.id == *id) else {
-                            this.notice("This shortcut changed. Try again.", cx);
-                            return;
-                        };
-                        entry.enabled = slot.enabled;
-                        *slot = entry;
-                    } else {
-                        entries.insert(0, entry);
+                    let mut entries = this.destinations().entries().to_vec();
+                    match this.everyday.settings.editing.as_deref() {
+                        None | Some("") => entries.insert(0, entry),
+                        Some(id) => {
+                            let Some(slot) = entries.iter_mut().find(|e| e.id == id) else {
+                                this.notice("This one was changed elsewhere. Try again.", cx);
+                                return;
+                            };
+                            entry.enabled = slot.enabled;
+                            *slot = entry;
+                        }
                     }
                     if this.keep_destinations(&entries, cx) {
                         this.end_edit();
@@ -180,130 +327,149 @@ impl Shell {
                     }
                 })),
             )
-            .child(
-                Button::new("test-destination", "Test search")
-                    .kind(ButtonKind::Bare)
-                    .on_press(act(cx, move |this, w, cx| {
-                        let entry = custom(
-                            name.read(cx).value().trim(),
-                            keyword.read(cx).value().trim(),
-                            template.read(cx).value().trim(),
-                        );
-                        if let Some(url) = entry.and_then(|e| e.resolve("test")) {
-                            this.open_from_place(url.into(), String::new(), w, cx);
-                        } else {
-                            this.notice("Enter the shortcut and its search address first.", cx);
-                        }
-                    })),
-            )
-            .when(editing, |el| {
-                el.child(
-                    Button::new("cancel-destination", "Cancel")
-                        .kind(ButtonKind::Bare)
-                        .on_press(act(cx, |this, _, cx| {
-                            this.end_edit();
-                            cx.notify();
-                        })),
-                )
-            });
-        let editor=SettingRow::new("custom-shortcut", if editing { "Edit shortcut" } else { "Add a search shortcut" })
-            .about("Separate shortcuts with spaces. Type ! and a shortcut before your search. Test search sends “test” to the site.")
-            .under(div().flex().flex_col().gap(space::s8()).child(inputs).child(actions));
-        rows.push((
-            "own add test edit search shortcut keyword bang".into(),
-            editor.into_any_element(),
-        ));
-        for (i, e) in registry.entries().iter().enumerate() {
-            let id = e.id.clone();
-            let remove = id.clone();
-            let own = id.starts_with("custom:");
-            let keys = e
-                .keywords
-                .iter()
-                .map(|k| format!("!{k}"))
-                .collect::<Vec<_>>()
-                .join("  ");
-            let controls = div().flex().items_center().gap(space::s8());
-            let controls = if own {
-                let label = keys.clone();
-                let id = id.clone();
-                controls
-                    .child(Button::new(("edit-destination", i), "Edit").on_press(act(
-                        cx,
-                        move |this, w, cx| {
-                            this.end_edit();
-                            this.turn_group(Group::Search, w, cx);
-                            this.everyday.settings.expanded = true;
-                            this.everyday.settings.editing = Some(id.clone());
-                            this.places.scroll = Default::default();
-                            cx.notify();
-                        },
-                    )))
-                    .child(
-                        Button::icon(("drop-destination", i), Sign::Delete, "Remove shortcut")
-                            .on_press(act(cx, move |this, w, cx| {
-                                let id = remove.clone();
-                                this.confirm_setting(
-                                    w,
-                                    format!("Remove {label} from your shortcuts?"),
-                                    move |this, cx| {
-                                        let mut entries = this.destinations().entries().to_vec();
-                                        entries.retain(|e| e.id != id);
-                                        if this.keep_destinations(&entries, cx) {
-                                            this.end_edit();
-                                        }
-                                    },
-                                    cx,
-                                )
-                            })),
-                    )
-            } else {
-                controls
-            };
-            let shell = cx.weak_entity();
-            let controls = controls.child(
-                Switch::new(("enable-destination", i), e.name.clone(), e.enabled).on_change(
-                    move |enabled, _, cx| {
-                        let _ = shell.update(cx, |this, cx| {
-                            let mut entries = this.destinations().entries().to_vec();
-                            if let Some(entry) = entries.iter_mut().find(|e| e.id == id) {
-                                entry.enabled = enabled;
-                                this.keep_destinations(&entries, cx);
-                            }
-                        });
-                    },
-                ),
-            );
-            rows.push((
-                format!("shortcut {} {keys}", e.name),
-                SettingRow::new(("destination", i), e.name.clone())
-                    .about(keys)
-                    .control(controls)
-                    .into_any_element(),
-            ));
-        }
-        if !self.word(P::Shortcuts, "").is_empty() {
-            let reset = Button::new("reset-destinations", "Restore defaults…").on_press(act(
+            .child(Button::new("test-destination", "Try it").on_press(act(
                 cx,
-                |this, w, cx| {
-                    this.confirm_setting(
-                        w,
-                        "Remove your custom search shortcuts and restore the original list?".into(),
-                        |this, cx| {
-                            this.end_edit();
-                            this.set(P::Shortcuts, P::Shortcuts.spec().default_value(), cx);
-                        },
-                        cx,
-                    );
+                move |this, w, cx| match tried(cx).and_then(|e| e.resolve("test")) {
+                    Some(url) => this.open_from_place(url.into(), String::new(), w, cx),
+                    None => this.notice(WRONG, cx),
                 },
-            ));
+            )))
+            .child(
+                Button::new("cancel-destination", "Cancel")
+                    .kind(ButtonKind::Bare)
+                    .on_press(act(cx, |this, _, cx| {
+                        this.end_edit();
+                        cx.notify();
+                    })),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::s12())
+            .pb(space::s4())
+            .child(fields)
+            .child(actions)
+    }
+
+    pub(super) fn search_parts(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Part> {
+        let choosing = self.everyday.settings.own_engine;
+        let now = SearchEngine::from_id(&self.word(P::Engine, "")).unwrap_or_default();
+        let own = choosing || now == SearchEngine::Custom;
+        let engines = [
+            SearchEngine::DuckDuckGo,
+            SearchEngine::Google,
+            SearchEngine::Bing,
+            SearchEngine::Brave,
+        ];
+        let mut items: Vec<_> = engines
+            .iter()
+            .enumerate()
+            .map(|(n, e)| {
+                let e = *e;
+                let item =
+                    MenuItem::new(("engine", n), e.name()).on_press(act(cx, move |this, _, cx| {
+                        this.everyday.settings.own_engine = false;
+                        this.set(P::Engine, V::Text(e.id().into()), cx);
+                        cx.notify();
+                    }));
+                if e == now && !own {
+                    item.ticked()
+                } else {
+                    item
+                }
+            })
+            .collect();
+        let other = MenuItem::new("engine-own", "Another one…").on_press(act(cx, |this, _, cx| {
+            if this.word(P::CustomSearch, "").is_empty() {
+                this.everyday.settings.own_engine = true;
+            } else {
+                this.set(P::Engine, V::Text("custom".into()), cx);
+            }
+            cx.notify();
+        }));
+        items.push(if own { other.ticked() } else { other });
+        let menu = Menu::new("engine-menu", size::kept() * 1.7).group(items);
+        let name = if own { "Another one" } else { now.name() };
+        let mut rows = vec![(
+            "search with engine google duckduckgo bing brave".into(),
+            SettingRow::new("engine", "Search with")
+                .about("Who answers when you search from the field.")
+                .control(
+                    Opens::new(
+                        "engine-open",
+                        move |open, press| {
+                            MenuButton::new("engine-value", name)
+                                .open(open)
+                                .on_press(move |w, cx| press(w, cx))
+                        },
+                        Body::Menu(menu),
+                    )
+                    .anchor(gpui::Anchor::TopRight),
+                )
+                .into_any_element(),
+        )];
+        if own {
+            rows.push(self.own_engine(window, cx));
+        } else {
             rows.push((
-                "reset search shortcuts restore defaults".into(),
-                SettingRow::new("restore-destinations", "Search shortcuts")
-                    .control(reset)
-                    .into_any_element(),
+                "web results search map canvas direct page".into(),
+                self.choice(
+                    P::Map,
+                    "Results open",
+                    "Laid out on the canvas, or as the page of the search engine.".into(),
+                    vec![
+                        ("On the canvas".into(), V::Text("on".into())),
+                        ("On their page".into(), V::Text("off".into())),
+                    ],
+                    usize::from(self.word(P::Map, "on") == "off"),
+                    cx,
+                ),
             ));
         }
-        rows
+        let mut typing = Vec::new();
+        if now != SearchEngine::Custom {
+            typing.push((
+                "suggest while you type suggestions autocomplete".into(),
+                self.switch(
+                    P::Suggestions,
+                    "Suggest searches",
+                    self.is_on(P::Suggestions, true),
+                    &format!("{} sees what you type, letter by letter.", now.name()),
+                    cx,
+                ),
+            ));
+        }
+        typing.push((
+            "offer pages you were on history visited".into(),
+            self.switch(
+                P::History,
+                "Offer pages you were on",
+                self.is_on(P::History, true),
+                "From your history, which stays on this computer.",
+                cx,
+            ),
+        ));
+        typing.push((
+            "currency exchange rates conversions money".into(),
+            self.switch(
+                P::CurrencyRates,
+                "Keep exchange rates fresh",
+                self.is_on(P::CurrencyRates, true),
+                "Once a day, for sums like 40 euros in pounds.",
+                cx,
+            ),
+        ));
+        let mut sites = self.destination_rows(window, cx);
+        let add = sites.remove(0);
+        vec![
+            Part::new("", rows),
+            Part::new("While you type", typing),
+            Part::new("Sites you search", vec![add]),
+            Part::new("", sites).close(),
+        ]
     }
 }

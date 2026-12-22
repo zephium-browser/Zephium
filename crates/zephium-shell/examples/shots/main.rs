@@ -2250,7 +2250,7 @@ fn settings(runtime: &tokio::runtime::Runtime, dir: &Path) -> anyhow::Result<()>
                 ("agent", G::Agent, false),
                 ("account", G::Account, false),
                 ("connections", G::Connections, false),
-                ("languages", G::Languages, false),
+                ("languages", G::General, false),
                 ("rules", G::Agent, true),
                 ("subscription", G::General, true),
             ] {
@@ -2259,7 +2259,7 @@ fn settings(runtime: &tokio::runtime::Runtime, dir: &Path) -> anyhow::Result<()>
             }
         }
         WIDTH.with(|w| w.set(900.));
-        for group in [G::Agent, G::Languages] {
+        for group in [G::Agent, G::General] {
             draw(
                 Shot::Start,
                 Some((group, false)),
