@@ -26,6 +26,8 @@ struct Screen {
     last: Mutex<Option<ResourceId>>,
     pressed: AtomicUsize,
     sites: Mutex<Vec<String>>,
+    /// Pages it said it reads as the person.
+    as_them: AtomicUsize,
     ended: Mutex<Vec<TaskState>>,
 }
 impl Screen {
@@ -46,6 +48,9 @@ impl Web for Screen {
         Ok(asks)
     }
     fn tell(&self, _: ResourceId, event: Event) {
+        if matches!(event, Event::Step(workspace::Activity::Visited(_))) {
+            self.as_them.fetch_add(1, Ordering::Relaxed);
+        }
         if let Event::Permission(q) = event {
             *self.last.lock().unwrap() = Some(q.id);
             self.asked.lock().unwrap().push((q.effect, q.target));
@@ -381,6 +386,7 @@ async fn a_signed_in_page_is_read_only_after_a_yes_for_its_site() {
         .call(Name::Use, json!({"id":cards.items[0].id,"press":1}))
         .await;
     assert!(matches!(used, Err(Refusal::Say { .. })));
+    assert!(f.screen.as_them.load(Ordering::Relaxed) > 0);
 }
 
 #[tokio::test]
@@ -413,6 +419,7 @@ async fn a_yes_for_one_site_never_reads_the_next_one() {
     };
     let (read, ()) = tokio::join!(read, person);
     assert!(matches!(read, Err(Refusal::Say { .. })), "{read:?}");
+    assert_eq!(f.screen.as_them.load(Ordering::Relaxed), 0);
 }
 
 #[tokio::test]
@@ -426,6 +433,7 @@ async fn a_press_needs_the_latest_list_and_the_person() {
         .next()
         .unwrap();
     let press = |n: u16| works.call(Name::Use, json!({"id":page,"press":n}));
+    assert_eq!(f.screen.as_them.load(Ordering::Relaxed), 0);
     assert_eq!(press(1).await, Err(Refusal::Conflict));
     let list = call(&works, Name::Use, json!({"id":page})).await;
     assert_eq!(list.items[0].kind, "asks the person");

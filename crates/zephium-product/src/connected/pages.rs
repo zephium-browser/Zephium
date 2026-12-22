@@ -295,7 +295,7 @@ impl WorkspaceControl {
         const LITTLE: usize = 400;
         let web = self.web()?;
         let key = visit.key();
-        web.tell(key.run, Event::Step(Activity::Visited(card.id)));
+        web.tell(key.run, Event::Step(Activity::Opened(card.id)));
         let plain = web.words(key, url.to_owned()).await;
         let mut text = match &plain {
             Ok(found) => {
@@ -431,6 +431,9 @@ impl WorkspaceControl {
                     return Err(Refusal::say(
                         "The page is on another site now. Read it again if you still need it.",
                     ));
+                }
+                if tries == 0 {
+                    web.tell(visit.session.run, Event::Step(Activity::Visited(card.id)));
                 }
                 tries += 1;
                 match web.read(visit.key(), &now, ReadMode::Workspace).await {
