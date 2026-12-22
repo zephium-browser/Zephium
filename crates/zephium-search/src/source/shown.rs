@@ -1,0 +1,67 @@
+//! The pictures a results page shows of what was searched for. They lie with
+//! the engine itself, so reading them tells nobody else anything.
+
+use crate::*;
+use url::Url;
+use zephium_core::search::SearchEngine;
+use zephium_map::{doc, Doc};
+
+/// The most that are ever shown.
+const MOST: usize = 24;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    /// What the page says it is a picture of, if it says so.
+    pub name: String,
+    pub picture: Url,
+    /// The result it belongs to.
+    pub of: Option<Url>,
+}
+
+fn own(engine: SearchEngine, url: &Url) -> bool {
+    let host = url.host_str().unwrap_or_default();
+    let numbered = |before: &str, after: &str| {
+        host.strip_prefix(before)
+            .and_then(|h| h.strip_suffix(after))
+            .is_some_and(|n| n.len() == 1 && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    url.scheme() == "https"
+        && match engine {
+            SearchEngine::Google => {
+                numbered("encrypted-tbn", ".gstatic.com")
+                    || numbered("lh", ".googleusercontent.com")
+            }
+            // Its other addresses are the marks of the sites.
+            SearchEngine::DuckDuckGo => {
+                host == "external-content.duckduckgo.com" && url.path().starts_with("/iu/")
+            }
+            _ => false,
+        }
+}
+
+pub(super) fn read(engine: SearchEngine, doc: &Doc) -> Vec<Shown> {
+    let nodes = doc.nodes();
+    let mut out: Vec<Shown> = Vec::new();
+    for node in nodes.iter().filter(|n| n.role == doc::Role::Image) {
+        let Some(picture) = node.image_source.as_ref().filter(|u| own(engine, u)) else {
+            continue;
+        };
+        let of = node
+            .parent
+            .and_then(|i| nodes.get(i as usize))
+            .and_then(|p| p.destination.clone());
+        let name = page_title(&node.name);
+        if out.iter().any(|s| s.picture == *picture) || of.is_none() && name.is_empty() {
+            continue;
+        }
+        out.push(Shown {
+            name,
+            picture: picture.clone(),
+            of,
+        });
+        if out.len() == MOST {
+            break;
+        }
+    }
+    out
+}

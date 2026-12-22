@@ -1,9 +1,16 @@
 //! A watch uses the same result identity and the same two page readings as the map.
-use crate::{detail, story, Hit, Money, PageFailure, Pictures, Subject};
+use crate::{Hit, Money, PageFailure, Pictures, Subject};
 use serde::{Deserialize, Serialize};
 use url::Url;
-use zephium_map::{Doc, PageKey, Wall};
+use zephium_map::{doc::Role, glance, Doc, DocLimits, PageKey, Wall};
 use zephium_map_driver::media;
+
+pub(crate) const LIMITS: DocLimits = DocLimits {
+    article_content: true,
+    ..DocLimits::SITE_PAGE
+};
+/// The most things with a price read from one page.
+const MAX_NAMED: usize = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PriceReading {
@@ -42,7 +49,7 @@ impl Hit {
     pub fn result_price(&self) -> Option<Money> {
         self.price()
             .map(|(price, _)| price.clone())
-            .or_else(|| story::shop_price(&self.first.item))
+            .or_else(|| crate::price::shop_price(&self.first.item))
     }
 
     pub fn page_identity(&self) -> Option<String> {
@@ -81,7 +88,7 @@ impl Pictures {
         product: Option<String>,
     ) -> Result<(Money, PriceReading), PageFailure> {
         let expected = url.clone();
-        media::read_destination(&self.io, &self.robots, url, detail::LIMITS, move |doc| {
+        media::read_destination(&self.io, &self.robots, url, LIMITS, move |doc| {
             if doc.page() != &expected {
                 return Err(PageFailure::External);
             }
@@ -95,31 +102,66 @@ fn read_price(doc: &Doc, product: Option<&str>) -> Result<(Money, PriceReading),
     if let Some(wall) = zephium_map::site::access_wall(doc) {
         return Err(wall.into());
     }
-    if detail::asks_for_a_person(&doc.head().title)
+    if asks_for_a_person(&doc.head().title)
         || doc
             .nodes()
             .iter()
             .filter(|n| !n.hidden)
             .take(32)
-            .any(|n| detail::asks_for_a_person(&n.text))
+            .any(|n| asks_for_a_person(&n.text))
     {
         return Err(Wall::Challenge.into());
     }
     let Some(product) = product else {
-        return detail::detail(doc)
-            .price
+        return own_price(doc)
             .map(|p| (p, PriceReading::ProductPage))
             .ok_or(PageFailure::Missing);
     };
     let wanted = zephium_core::home::normalized(product);
-    let mut prices = detail::named(doc, false)
-        .into_iter()
-        .filter(|item| zephium_core::home::normalized(&item.name) == wanted);
+    let mut prices = doc
+        .nodes()
+        .iter()
+        .filter(|n| matches!(n.role, Role::Heading { .. } | Role::ListItem))
+        .filter(|n| !n.hidden && n.text.len() <= 600)
+        .filter_map(|n| crate::price::named(&n.text, doc.page()))
+        .take(MAX_NAMED)
+        .filter(|(_, name, _)| zephium_core::home::normalized(name) == wanted)
+        .map(|(.., price)| price);
     let one = prices.next().ok_or(PageFailure::Missing)?;
-    if prices.any(|p| p.price != one.price) {
+    if prices.any(|p| p != one) {
         return Err(PageFailure::Unreadable);
     }
-    Ok((one.price, PriceReading::Guide))
+    Ok((one, PriceReading::Guide))
+}
+
+/// What the page itself says that the thing it sells costs.
+fn own_price(doc: &Doc) -> Option<Money> {
+    let mut price = None;
+    for fact in &glance::result(doc).facts {
+        let (amount, currency) = match fact {
+            glance::Fact::Price { amount, currency } => (amount, currency),
+            glance::Fact::PriceRange { low, currency, .. } if price.is_none() => (low, currency),
+            _ => continue,
+        };
+        price = Some(Money {
+            amount: amount.as_str().to_owned(),
+            currency: currency.as_str().to_owned(),
+        });
+    }
+    price
+}
+
+fn asks_for_a_person(text: &str) -> bool {
+    let text = text.to_lowercase();
+    [
+        "you’re human",
+        "you're human",
+        "you are human",
+        "not a robot",
+        "unusual traffic",
+    ]
+    .iter()
+    .any(|w| text.contains(w))
 }
 
 impl Pictures {
@@ -130,9 +172,8 @@ impl Pictures {
     /// Keep a bounded, visible excerpt. A missing or ambiguous status never
     /// counts as evidence that the associated task finished.
     pub async fn watched_text(&self, url: &Url) -> Result<Vec<String>, PageFailure> {
-        use zephium_map::doc::Role;
         let expected = url.clone();
-        media::read_destination(&self.io, &self.robots, url, detail::LIMITS, move |doc| {
+        media::read_destination(&self.io, &self.robots, url, LIMITS, move |doc| {
             if doc.page() != &expected {
                 return Err(PageFailure::External);
             }
@@ -177,7 +218,7 @@ mod tests {
     use super::*;
     fn recorded(html: &str, name: Option<&str>) -> Result<(Money, PriceReading), PageFailure> {
         let url = Url::parse("https://example.com/coffee").unwrap();
-        let doc = Doc::from_html(&url, html.as_bytes(), None, detail::LIMITS).unwrap();
+        let doc = Doc::from_html(&url, html.as_bytes(), None, LIMITS).unwrap();
         read_price(&doc, name)
     }
     #[test]

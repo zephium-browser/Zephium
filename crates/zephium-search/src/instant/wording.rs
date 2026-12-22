@@ -47,14 +47,15 @@ fn place(name: &str, index: usize) -> String {
     }
 }
 fn number(s: &str, full: bool) -> String {
-    // One decimal for familiar measures. Keep small values significant.
+    // Two decimals for familiar measures. Keep small values significant.
     if !full
         && let Ok(v) = s.parse::<f64>()
         && v.is_finite()
         && v.abs() >= 1.
         && v.abs() < 1e12
     {
-        return format!("{v:.1}").trim_end_matches(".0").to_owned();
+        let n = format!("{v:.2}");
+        return n.trim_end_matches('0').trim_end_matches('.').to_owned();
     }
     s.to_owned()
 }
@@ -259,6 +260,10 @@ impl InstantAnswer {
                         let (number, unit, _) = pair(&s)?;
                         let label = if money {
                             unit.to_uppercase()
+                        } else if let Some(degrees) =
+                            super::unit(unit).filter(|u| u.starts_with('°'))
+                        {
+                            degrees.to_owned()
                         } else {
                             unit.to_owned()
                         };

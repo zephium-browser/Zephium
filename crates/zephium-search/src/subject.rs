@@ -126,6 +126,7 @@ pub struct Subject {
     pub(crate) entity_at: usize,
     pub(crate) tiles: Vec<std::sync::Arc<PageTile>>,
     pub(crate) answers: std::sync::Arc<[answers::Answer]>,
+    pub(crate) shown: std::sync::Arc<[Shown]>,
     hits: Vec<Hit>,
     index: Index,
     folded: bool,
@@ -146,6 +147,7 @@ impl Subject {
             entity_at: 0,
             tiles: vec![],
             answers: Default::default(),
+            shown: Default::default(),
             hits: vec![],
             index: Index::default(),
             folded: false,
@@ -174,6 +176,10 @@ impl Subject {
 
     pub fn answers(&self) -> &[answers::Answer] {
         &self.answers
+    }
+    /// The pictures the results page shows of what was searched for.
+    pub fn shown(&self) -> &[Shown] {
+        &self.shown
     }
     pub fn page_pictures(&self) -> impl Iterator<Item = &Url> {
         self.hits
@@ -267,7 +273,7 @@ impl Subject {
         self.index.bytes = bytes;
         for mut r in records {
             r.item.clean_title();
-            r.item.text = r.item.text.filter(|t| !crate::detail::withheld(t));
+            r.item.text = r.item.text.filter(|t| !crate::words::withheld(t));
             let item = &r.item;
             let key_url = if item.kind == Kind::Image {
                 item.picture.as_ref().map_or(&item.url, |p| &p.url)
@@ -449,35 +455,6 @@ impl Subject {
         })
     }
 
-    pub fn compare<'a>(&'a self, ids: &[&str]) -> Result<Vec<Row<'a>>> {
-        if ids.len() < 2 || ids.len() > self.hits.len() {
-            return Err(Error::Invalid);
-        }
-        let mut seen = HashSet::new();
-        let mut rows = BTreeMap::new();
-        for (column, id) in ids.iter().enumerate() {
-            let slot = *self.index.ids.get(*id).ok_or(Error::Invalid)?;
-            if !seen.insert(slot) {
-                return Err(Error::Invalid);
-            }
-            for record in self.hits[slot].records() {
-                for f in &record.item.facts {
-                    let Some(source) = &f.source else { continue };
-                    let name = normalized(&f.name);
-                    if (rows.len() + 1) * ids.len() > 65536 && !rows.contains_key(&name) {
-                        return Err(Error::Limit);
-                    }
-                    let row = rows.entry(name).or_insert_with(|| Row {
-                        name: &f.name,
-                        values: vec![None; ids.len()],
-                    });
-                    row.values[column].get_or_insert(Cell { fact: f, source });
-                }
-            }
-        }
-        Ok(rows.into_values().collect())
-    }
-
     /// Session results have no persistable metadata beyond their title and URL.
     /// Search handles, continuation tokens and unlicensed entity data stay in RAM.
     pub fn archive(&self, card: CardId) -> Result<Intent> {
@@ -574,16 +551,6 @@ impl Subject {
         subject.fold(true);
         Ok(subject)
     }
-}
-
-pub struct Row<'a> {
-    pub name: &'a str,
-    pub values: Vec<Option<Cell<'a>>>,
-}
-#[derive(Clone, Copy)]
-pub struct Cell<'a> {
-    pub fact: &'a Fact,
-    pub source: &'a Url,
 }
 
 #[derive(Serialize, Deserialize)]
