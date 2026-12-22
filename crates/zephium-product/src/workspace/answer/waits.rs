@@ -61,6 +61,11 @@ fn change(text: &str, pages: &Pages) -> Option<(u32, u32)> {
     Some((amount('+')?, amount('-')?))
 }
 
+/// What a line under a thing may begin with.
+const KEYS: [&str; 8] = [
+    "who", "when", "why", "says", "reply", "do", "change", "after",
+];
+
 impl Wait {
     /// Takes over one line under a thing. What it says and no page does goes.
     fn take(&mut self, key: &str, value: &str, pages: &Pages) -> bool {
@@ -194,11 +199,12 @@ pub(super) fn hold(items: &[Wait], pages: &Pages) -> bool {
         })
 }
 
-/// `[what it is](address)` begins each, and the lines under it say more.
-pub(super) fn read(body: &str, pages: &Pages) -> Vec<Wait> {
+/// `[what it is](address)` begins each, and the lines under it say more. What
+/// can wait and has no address comes back as it was written.
+pub(super) fn read<'a>(body: &'a str, pages: &Pages) -> (Vec<Wait>, Vec<&'a str>) {
     // Each with the number it was written under.
     let mut items: Vec<(usize, Wait)> = vec![];
-    let (mut later, mut written) = (false, 0);
+    let (mut later, mut written, mut loose) = (false, 0, vec![]);
     for raw in body.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let text = unmarked(raw.trim_start_matches("**"));
         if text
@@ -264,10 +270,14 @@ pub(super) fn read(body: &str, pages: &Pages) -> Vec<Wait> {
             }
             continue;
         }
-        let Some((key, value)) = named(text) else {
+        let pair = named(text).map(|(key, value)| (key.to_lowercase(), value));
+        let known = |(key, _): &(String, &str)| KEYS.contains(&key.as_str());
+        let Some((key, value)) = pair.filter(known) else {
+            if later {
+                loose.push(text);
+            }
             continue;
         };
-        let key = key.to_lowercase();
         if key == "after" {
             let number = value.trim_start_matches('#').parse::<usize>().ok();
             let before = items.iter().rposition(|(n, _)| Some(*n) == number);
@@ -281,7 +291,7 @@ pub(super) fn read(body: &str, pages: &Pages) -> Vec<Wait> {
             item.take(&key, value, pages);
         }
     }
-    items.into_iter().map(|(_, item)| item).collect()
+    (items.into_iter().map(|(_, item)| item).collect(), loose)
 }
 
 #[cfg(test)]
@@ -304,7 +314,7 @@ mod tests {
             ),
         ];
         let body = "[Answer Lena](https://hub.example/398)\nwho: Lena\nwhen: 5 hours ago [1]\nsays: \"Does anybody still need this?\"\nwhy: 0.3 % still use it.\nreply: \"No, take it out.\"\n[The release](https://hub.example/run)\nwho: Omar\nafter: 1\nwhen: yesterday\nsays: I made this up\nchange: +1,046 −134 [2]\n- [x] Windows [2 \"build (windows-latest) succeeded\"]\n- [ ] sign: failed [2]\n- [x] never heard of\n[Answer Lena again](https://hub.example/398)\nlater:\n[Something new](https://hub.example/new): a wish\n[Elsewhere](https://evil.example/x): no\n";
-        let got = read(body, &Pages::new(&pages, ""));
+        let (got, _) = read(body, &Pages::new(&pages, ""));
         assert_eq!(got.len(), 4);
         let lena = &got[0];
         assert_eq!((lena.who.as_str(), lena.from), ("Lena", 1));

@@ -51,6 +51,14 @@ fn way(day: &Day) -> Option<String> {
     Some(url.into())
 }
 
+/// Words that stand on their own begin as a sentence does.
+fn capital(mut runs: Vec<Run>) -> Vec<Run> {
+    if let Some(Run::Plain(first)) = runs.first_mut() {
+        *first = super::super::parts::capital(first).into();
+    }
+    runs
+}
+
 impl AnswerLayer {
     /// What a day looks like: the first of its stops that has a picture.
     fn view_of(
@@ -210,7 +218,7 @@ impl AnswerLayer {
             let note = div().flex_none().max_w(gpui::relative(0.6)).mb(level);
             note.child(Prose {
                 id: format!("note-{at}").into(),
-                runs: self.runs(on.doc, &day.note, on.sight),
+                runs: capital(self.runs(on.doc, &day.note, on.sight)),
                 step: text::small(),
                 ink: look.ink.tertiary,
                 lines: Some(1),
@@ -287,7 +295,7 @@ impl AnswerLayer {
         let why = (!stop.why.is_empty()).then(|| {
             Prose {
                 id: format!("why-{at}").into(),
-                runs: self.runs(on.doc, &stop.why, on.sight),
+                runs: capital(self.runs(on.doc, &stop.why, on.sight)),
                 step: text::body(),
                 ink: look.ink.tertiary,
                 lines: None,

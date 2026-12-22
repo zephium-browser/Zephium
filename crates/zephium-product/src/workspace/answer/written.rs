@@ -654,6 +654,7 @@ fn fenced(info: &str, body: &str, pages: &Pages) -> Vec<Part> {
         .trim()
         .split_once(char::is_whitespace)
         .unwrap_or((info.trim(), ""));
+    let kind = kind.trim_end_matches(':');
     let lines = || body.lines().map(unmarked).filter(|l| !l.is_empty());
     let piece = match kind.to_ascii_lowercase().as_str() {
         "facts" => {
@@ -705,12 +706,26 @@ fn fenced(info: &str, body: &str, pages: &Pages) -> Vec<Part> {
             (!items.is_empty()).then_some(Section::Next { items })
         }
         "waits" => {
-            let items = waits::read(body, pages);
-            (!items.is_empty()).then_some(Section::Waits { items })
+            let (items, loose) = waits::read(body, pages);
+            if items.is_empty() {
+                return read(body, pages);
+            }
+            let mut parts = vec![Part::Written {
+                section: Section::Waits { items },
+            }];
+            let words = line(&loose.join(" "), pages);
+            if !words.is_empty() {
+                let section = Section::Text { words };
+                parts.push(Part::Written { section });
+            }
+            return parts;
         }
         "days" => {
             let days = days::read(body, pages);
-            (!days.is_empty()).then_some(Section::Days { days })
+            if days.is_empty() {
+                return read(body, pages);
+            }
+            Some(Section::Days { days })
         }
         "costs" => match Costs::read(rest, body, pages) {
             Some(costs) => Some(Section::Costs { costs }),
@@ -827,20 +842,26 @@ fn diagram(title: &str, body: &str) -> Vec<Part> {
         }
     };
     for l in body.lines().map(unmarked) {
-        let Some((from, rest)) = l.split_once("->").or_else(|| l.split_once('→')) else {
-            continue;
-        };
-        let (to, label) = named(rest).unwrap_or((rest.trim(), ""));
-        if from.trim().is_empty() || to.is_empty() {
-            continue;
-        }
-        let (from, to) = (node(from), node(to));
-        if from != to {
-            edges.push(Edge {
-                from,
-                to,
-                label: truncate(label, 32).0,
-            });
+        // One line may lead on over several, and the last says what passes.
+        let l = l.replace("-->", "->").replace('→', "->");
+        let stops: Vec<&str> = l.split("->").collect();
+        for (i, pair) in stops.windows(2).enumerate() {
+            let last = i + 2 == stops.len();
+            let (to, label) = named(pair[1])
+                .filter(|_| last)
+                .unwrap_or((pair[1].trim(), ""));
+            let bare = |name: &str| !name.contains(char::is_alphanumeric);
+            if bare(pair[0]) || bare(to) {
+                continue;
+            }
+            let (from, to) = (node(pair[0]), node(to));
+            if from != to {
+                edges.push(Edge {
+                    from,
+                    to,
+                    label: truncate(label, 32).0,
+                });
+            }
         }
     }
     edges.truncate(32);

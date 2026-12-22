@@ -72,12 +72,24 @@ fn stop(at: &str, text: &str, pages: &Pages) -> Option<Stop> {
         Span::Link { url, .. } => Some(url.clone()),
         _ => None,
     });
-    let name = truncate(&spoken(&words), 120).0;
+    let (mut at, mut name) = (at.to_owned(), truncate(&spoken(&words), 120).0);
+    // "Morning @ Alfama, Lisbon" says when, and the place is what it is.
+    let head = place.split(',').next().unwrap_or(place).trim();
+    let shares = |word: &str| head.to_lowercase().contains(&word.to_lowercase());
+    if at.is_empty()
+        && url.is_none()
+        && !head.is_empty()
+        && name.chars().count() <= 16
+        && name.split_whitespace().count() <= 2
+        && !name.split_whitespace().any(shares)
+    {
+        at = std::mem::replace(&mut name, truncate(head, 120).0);
+    }
     let why = line(why, pages);
     let own = url.as_deref().and_then(|url| pages.of(url));
     let page = own.or_else(|| words.iter().chain(&why).find_map(Span::page));
     (!name.is_empty()).then(|| Stop {
-        at: at.to_owned(),
+        at,
         name,
         url: url.unwrap_or_default(),
         place: truncate(place.trim(), 120).0,
@@ -87,11 +99,22 @@ fn stop(at: &str, text: &str, pages: &Pages) -> Option<Stop> {
 }
 
 /// Each day on a line of its own, and under it its stops, which begin with a
-/// time or a dash, or stand further in.
+/// time or a dash, name where they are, or stand further in. Where days stand
+/// apart, everything under the first line of one belongs to it.
 pub(super) fn read(body: &str, pages: &Pages) -> Vec<Day> {
     let mut days: Vec<Day> = vec![];
-    for given in body.lines().filter(|l| !l.trim().is_empty()) {
-        let (raw, inside) = (given.trim(), given.starts_with([' ', '\t']));
+    let body = body.trim();
+    let blank = |l: &str| l.trim().is_empty();
+    let apart = body.lines().any(blank);
+    let mut first = true;
+    for given in body.lines() {
+        if blank(given) {
+            first = true;
+            continue;
+        }
+        let under = apart && !std::mem::take(&mut first);
+        let raw = given.trim();
+        let inside = under || raw.contains(" @ ") || given.starts_with([' ', '\t']);
         let text = unmarked(raw);
         let own = match time(text) {
             Some((at, rest)) => stop(at, rest, pages),
@@ -302,6 +325,14 @@ mod tests {
         let stops: Vec<_> = told.iter().map(|d| d.stops.len()).collect();
         assert_eq!(stops, [2, 1]);
         assert_eq!(told[0].stops[0].name, "Walk to the river");
+        let apart = read(
+            "Friday 12 March: arrive\nLate afternoon @ Alfama, Lisbon: walk uphill\nAirport: leave early\n\nSaturday\nLunch @ Rossio",
+            &of,
+        );
+        let stops: Vec<_> = apart.iter().map(|d| d.stops.len()).collect();
+        assert_eq!(stops, [2, 1]);
+        let alfama = &apart[0].stops[0];
+        assert_eq!((&alfama.at[..], &alfama.name[..]), ("Late afternoon", "Alfama"));
 
         let costs = Costs::read(
             "€900",

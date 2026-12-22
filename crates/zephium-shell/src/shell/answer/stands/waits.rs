@@ -19,7 +19,8 @@ const ASKED: f32 = 0.42;
 /// How much of what can wait has room at the foot.
 pub(super) const LATER: usize = 4;
 
-/// All of them, and the first that takes a press.
+/// All of them, and the first that takes a press. Where none names one, they
+/// are only pages to open, and each opens as a whole.
 #[derive(Clone, Copy)]
 struct All<'a> {
     items: &'a [Wait],
@@ -36,13 +37,12 @@ impl AnswerLayer {
             return div().into_any_element();
         };
         let s = on.sight.scale;
-        let presses = |i: &Wait| {
-            let said = !(i.reply.is_empty() && i.press.is_empty());
-            !i.url.is_empty() && (said || asks(i) && !i.who.is_empty())
-        };
         let all = All {
             items,
-            lead: items.iter().position(presses),
+            lead: (items.iter())
+                .any(|i| asks(i) || !i.reply.is_empty() || !i.press.is_empty())
+                .then(|| items.iter().position(|i| !i.url.is_empty()))
+                .flatten(),
         };
         self.stood = items.iter().filter_map(|i| page_of(i, on)).collect();
         let asked = (0..items.len()).find(|i| asks(&items[*i]) && !chain.contains(i));
@@ -206,7 +206,7 @@ impl AnswerLayer {
             passed: step.passed,
             note: spoken(&step.note).into(),
         });
-        let press = self.press((i, all.lead == Some(i)), item, page, on, cx);
+        let press = (all.lead).and_then(|lead| self.press((i, lead == i), item, page, on, cx));
         let card = Waiting {
             id: format!("waits-{i}").into(),
             name: item.name.clone().into(),
@@ -283,11 +283,14 @@ impl AnswerLayer {
                 None => self.lead_to(item.url.clone(), cx),
             };
             Act::new(super::super::parts::capital(&item.press), go)
-        } else if asks(item) && !item.who.is_empty() {
-            let go = self.lead_to(item.url.clone(), cx);
-            Act::new(format!("Answer {}", item.who), go)
         } else {
-            return None;
+            let go = self.lead_to(item.url.clone(), cx);
+            let name = match (asks(item), item.who.is_empty()) {
+                (true, false) => format!("Answer {}", item.who),
+                (true, true) => "Answer".to_owned(),
+                (false, _) => "Open".to_owned(),
+            };
+            Act::new(name, go)
         };
         let act = if lead { act.main() } else { act };
         Some(act.draw(("press", i), &look, s).into_any_element())

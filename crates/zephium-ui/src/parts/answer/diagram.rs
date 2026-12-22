@@ -38,8 +38,13 @@ const APART: f32 = 18.;
 /// is said on it takes.
 const WAY: f32 = 64.;
 const FAR: f32 = 180.;
+/// The way between two steps where no line says anything.
+const BARE: f32 = 36.;
 const LETTER: f32 = 6.2;
 const LEAST: f32 = 138.;
+/// The least room where every name is short, and what a letter of one takes.
+const SMALL: f32 = 84.;
+const NAMED: f32 = 8.4;
 /// From here on a name is read at the size of the words around it.
 const ROOMY: f32 = 200.;
 const WIDEST: f32 = 300.;
@@ -87,7 +92,9 @@ impl Diagram {
             self.links.iter().filter(same).count() > 1
         });
         let turns = if forks { STUB } else { 0. };
-        (said.unwrap_or(0) as f32 * LETTER + 28. + turns).clamp(WAY, FAR)
+        let said = said.unwrap_or(0) as f32 * LETTER;
+        let least = if said + turns > 0. { WAY } else { BARE };
+        (said + 28. + turns).clamp(least, FAR)
     }
 
     /// Where everything is, and how high it all is.
@@ -96,7 +103,13 @@ impl Diagram {
         let high = if noted { HIGH } else { LOW };
         let steps = self.steps();
         let many = steps.iter().max().map_or(1, |m| m + 1);
-        let across = many as f32 * LEAST + (many - 1) as f32 * WAY <= self.width;
+        let long = self.joints.iter().map(|j| j.name.chars().count()).max();
+        let least = match noted {
+            true => LEAST,
+            false => (long.unwrap_or(0) as f32 * NAMED + 24.).clamp(SMALL, LEAST),
+        };
+        let between = self.way().min(WAY);
+        let across = many as f32 * least + (many - 1) as f32 * between <= self.width;
         let most = (0..many)
             .map(|step| steps.iter().filter(|s| **s == step).count())
             .max()
@@ -107,7 +120,7 @@ impl Diagram {
         if across {
             let ways = (along - 1.).max(1.);
             // First room for what the lines say, then for the things.
-            let way = self.way().min((self.width - along * LEAST) / ways);
+            let way = self.way().min((self.width - along * least) / ways);
             let w = ((self.width - (along - 1.) * way) / along).min(WIDEST);
             let way = ((self.width - along * w) / ways).min(way.max(FAR));
             let height = beside * high + (beside - 1.) * APART;
@@ -123,12 +136,22 @@ impl Diagram {
             (places, true, height)
         } else {
             let gap = 48.;
+            let wide = |n: f32| {
+                let w = (self.width - (n - 1.) * APART) / n;
+                // In a column they fill it, and in a wide place they stand
+                // in its middle.
+                if self.width > WIDEST * 2. {
+                    w.min(WIDEST)
+                } else {
+                    w
+                }
+            };
             let places = steps
                 .iter()
                 .map(|&step| {
                     let n = shared(step);
-                    let w = (self.width - (n - 1.) * APART) / n;
-                    let x = taken[step];
+                    let w = wide(n);
+                    let x = (self.width - n * w - (n - 1.) * APART) / 2. + taken[step];
                     taken[step] += w + APART;
                     [x, step as f32 * (high + gap), w, high]
                 })
