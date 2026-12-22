@@ -861,6 +861,7 @@ impl Shell {
         }
         let below = stored
             .iter()
+            .filter(|c| !self.navigation.closing.contains(&c.id))
             .map(|c| c.bounds.rect())
             .chain(self.answer_room(cx))
             .chain(self.connected.workflow.rect)
@@ -911,7 +912,7 @@ impl Shell {
         let mut opened: HashMap<CardId, Vec<search::Opened>> = HashMap::new();
         let mut taken: Vec<Rect> = self.connected.workflow.rect.into_iter().collect();
         for c in self.cards() {
-            if matches!(c.kind, CardKind::Search(_)) {
+            if matches!(c.kind, CardKind::Search(_)) || self.navigation.closing.contains(&c.id) {
                 continue;
             }
             let placed = c.placed_by == m::PlacedBy::Person
@@ -1468,8 +1469,12 @@ impl Shell {
                 if !held {
                     self.focus_canvas(window, cx);
                 }
-                if let Some(page) = page {
-                    self.back_from_engine(&page, cx);
+                if let Some((id, page)) = left.zip(page)
+                    && let Some(asked) = self.answered_engine(&page)
+                {
+                    // It was only there to be answered.
+                    self.remove(vec![id], window, cx);
+                    self.ask_again(&asked, cx);
                 }
             }
         }

@@ -352,16 +352,15 @@ fn a_search_goes_on_once_the_engine_was_answered() -> anyhow::Result<()> {
                 (Some(asked()), "https://www.google.com/search?q=go+language"),
             ] {
                 leave(s, waits, cx);
-                s.back_from_engine(page, cx);
-                assert!(!s.search.read(cx).is_shown(), "{page}");
+                assert!(s.answered_engine(page).is_none(), "{page}");
             }
             leave(s, Some(asked()), cx);
-            s.back_from_engine(results, cx);
+            let answered = s.answered_engine(results).expect("it was answered");
+            s.ask_again(&answered, cx);
             assert!(s.search.read(cx).is_shown());
             // Once is enough.
             leave(s, None, cx);
-            s.back_from_engine(results, cx);
-            assert!(!s.search.read(cx).is_shown());
+            assert!(s.answered_engine(results).is_none());
         })
     })
 }

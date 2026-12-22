@@ -65,24 +65,23 @@ impl Shell {
         self.ask_engine(asked, true, cx);
     }
     /// The person comes back from `page`, where the engine had asked them
-    /// something. What is still not answered then is said on the canvas, so
-    /// this never leads to that page a second time.
-    pub(in crate::shell) fn back_from_engine(&mut self, page: &str, cx: &mut Context<Self>) {
-        let Some(asked) = self.connected.map.unanswered.take() else {
-            return;
+    /// something. This is what they were searching for, if it shows it now.
+    pub(in crate::shell) fn answered_engine(&mut self, page: &str) -> Option<SearchAsked> {
+        let asked = self.connected.map.unanswered.take()?;
+        let page = url::Url::parse(page).ok()?;
+        zephium_core::search::SearchEngine::of_results_url(&page)
+            .is_some_and(|engine| engine.shows_results_for(&page, &asked.query))
+            .then_some(asked)
+    }
+    /// What is still not answered is said on the canvas, so this never leads
+    /// to the engine's page a second time.
+    pub(in crate::shell) fn ask_again(&mut self, asked: &SearchAsked, cx: &mut Context<Self>) {
+        let search = Search {
+            query: asked.query.clone().into(),
+            mode: asked.mode,
         };
-        let answered = url::Url::parse(page).is_ok_and(|page| {
-            zephium_core::search::SearchEngine::of_results_url(&page)
-                .is_some_and(|engine| engine.shows_results_for(&page, &asked.query))
-        });
-        if answered {
-            let search = Search {
-                query: asked.query.clone().into(),
-                mode: asked.mode,
-            };
-            self.begin_search(search, cx);
-            self.ask_engine(&asked, false, cx);
-        }
+        self.begin_search(search, cx);
+        self.ask_engine(asked, false, cx);
     }
     fn ask_engine(&mut self, asked: &SearchAsked, may_leave: bool, cx: &mut Context<Self>) {
         let shortcut = self
