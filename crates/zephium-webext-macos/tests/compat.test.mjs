@@ -183,7 +183,7 @@ function context(kind, declared = [], globals = {}) {
       updateContentScripts: () => Promise.resolve(),
     },
     webNavigation: { onCommitted: event() },
-    tabs: { onUpdated: event(), onRemoved: event(), sendMessage() {}, query: () => Promise.resolve([{ id: 1 }]), getCurrent: () => Promise.resolve({ id: 1 }) },
+    tabs: { onUpdated: event(), onRemoved: event(), sendMessage() {}, query: () => Promise.resolve([{ id: 1, windowId: 1 }]), getCurrent: () => Promise.resolve({ id: 1 }) },
     extension: { popups: [], getViews({ type }) { return type === "popup" ? this.popups : []; } },
   };
   const g = {
@@ -279,6 +279,7 @@ test("pages and workers get every API fix", async () => {
 
     assert.equal(JSON.stringify(await chrome.tabs.query({ windowType: "app" })), JSON.stringify([]), kind);
     assert.equal((await chrome.tabs.query({ active: true })).length, 1, kind);
+    assert.equal((await chrome.tabs.query({ active: true }))[0].groupId, -1, kind);
 
     class State {
       constructor() {

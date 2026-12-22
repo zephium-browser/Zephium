@@ -1494,9 +1494,68 @@
     }
   }
 
+  const tabsApi = !isContent && namespace("tabs");
+  // Every tab in Chrome names its group and whether it sleeps. WebKit leaves
+  // both out, and tab managers that compare groups then find no tab at all
+  // (OneTab stores nothing).
+  if (tabsApi) {
+    const complete = (value) => {
+      if (Array.isArray(value)) value.forEach(complete);
+      else if (value && typeof value === "object") {
+        if (Array.isArray(value.tabs)) value.tabs.forEach(complete);
+        if (typeof value.id === "number" && typeof value.windowId === "number") {
+          if (value.groupId === undefined) value.groupId = -1;
+          if (value.discarded === undefined) value.discarded = false;
+          if (value.autoDiscardable === undefined) value.autoDiscardable = true;
+        }
+      }
+      return value;
+    };
+    const windowsApi = namespace("windows");
+    for (const [api, methods] of [
+      [tabsApi, ["query", "get", "getCurrent", "create", "update", "duplicate", "move"]],
+      [windowsApi, ["get", "getCurrent", "getLastFocused", "getAll", "create"]],
+    ]) {
+      for (const method of methods) {
+        const original = api && api[method];
+        if (typeof original !== "function") continue;
+        pin(api, method, function (...args) {
+          const callback = args[args.length - 1];
+          if (typeof callback === "function") args[args.length - 1] = (value) => callback(complete(value));
+          const answer = original.apply(api, args);
+          return answer && typeof answer.then === "function" ? answer.then(complete) : answer;
+        });
+      }
+    }
+    for (const [area, name] of [
+      ["action", "onClicked"],
+      ["browserAction", "onClicked"],
+      ["contextMenus", "onClicked"],
+      ["menus", "onClicked"],
+      ["commands", "onCommand"],
+      ["tabs", "onCreated"],
+      ["tabs", "onUpdated"],
+      ["windows", "onCreated"],
+    ]) {
+      const owner = namespace(area);
+      const event = owner && owner[name];
+      const methods = event && ["addListener", "removeListener", "hasListener"].map((method) => event[method]);
+      if (!methods || !methods.every((method) => typeof method === "function")) continue;
+      const completing = new WeakMap();
+      const of = (listener) => {
+        if (typeof listener !== "function") return listener;
+        if (!completing.has(listener)) completing.set(listener, (...args) => listener(...args.map(complete)));
+        return completing.get(listener);
+      };
+      kept.push(event);
+      ["addListener", "removeListener", "hasListener"].forEach((method, at) =>
+        pin(event, method, (listener, ...rest) => methods[at].call(event, of(listener), ...rest)),
+      );
+    }
+  }
+
   // Only normal and popup windows exist here; Chrome answers other types
   // with no tabs, WebKit throws.
-  const tabsApi = !isContent && namespace("tabs");
   if (tabsApi && typeof tabsApi.query === "function") {
     const query = tabsApi.query;
     pin(tabsApi, "query", function (info, callback) {
