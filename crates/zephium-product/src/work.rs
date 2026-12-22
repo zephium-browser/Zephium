@@ -205,6 +205,45 @@ mod tests {
         Ok(id)
     }
     #[tokio::test]
+    async fn coding_completion_advances_the_plan_once_and_keeps_a_conversation() {
+        let (dir, p, s) = setup().await;
+        let mut agents = outside::Sessions::new(p.clone(), zephium_agents::HostConfig::Fake);
+        let mut task = step(
+            outside::coding(&zephium_agents::Provider::Codex, dir.path().to_owned()).unwrap(),
+            vec![],
+        );
+        task.assignment.review = false;
+        edit(
+            &p,
+            s,
+            PlannerEdit::Accept(vec![task, step(Doer::Zephium, vec![0])]),
+        )
+        .await
+        .unwrap();
+        let job = p.work_queue().await.unwrap().next.unwrap();
+        let key = agents.assigned(job).await.unwrap();
+        crate::tests::drain_turns(&mut agents, 1).await;
+        let next = p.work_queue().await.unwrap().next.unwrap().token;
+        agents
+            .message(
+                key,
+                outside::Message {
+                    words: "Explain the change".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        crate::tests::drain_turns(&mut agents, 1).await;
+        assert_eq!(p.work_queue().await.unwrap().next.unwrap().token, next);
+        agents.finish(key).await.unwrap();
+        agents.shutdown().await.unwrap();
+        let p = reopen(&dir, p, s).await;
+        assert_eq!(p.session_log(key, None).await.unwrap().len(), 4);
+        assert_eq!(rows(&p, s).await[0].state, WorkState::Done);
+        p.close().await.unwrap()
+    }
+    #[tokio::test]
     async fn coding_assignment_obeys_the_limit_and_taking_it_back_revokes_the_generation() {
         use zephium_agents::HostConfig;
         let (dir, p, s) = setup().await;

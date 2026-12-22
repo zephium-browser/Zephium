@@ -43,6 +43,7 @@ impl Message {
 }
 #[derive(Default)]
 struct View {
+    listeners: Option<Listeners>,
     ready: bool,
     busy: bool,
     active_turn: Option<TurnId>,
@@ -57,6 +58,7 @@ struct View {
     stderr: Option<ErrorOutput>,
 }
 struct Entry {
+    observers: Arc<()>,
     id: SessionId,
     provider: Provider,
     view: Mutex<View>,
@@ -197,6 +199,12 @@ impl Runtime {
         }
         result
     }
+    pub fn listeners(&self, id: &SessionId) -> Option<Listeners> {
+        self.entry(id).ok()?.view.lock().ok()?.listeners.clone()
+    }
+    pub fn observe(&self, id: &SessionId) -> Option<Arc<()>> {
+        Some(self.entry(id).ok()?.observers.clone())
+    }
     pub fn focus(&self, id: Option<&SessionId>) {
         *self.focus.lock().expect("focus") = id.cloned()
     }
@@ -245,6 +253,7 @@ impl Runtime {
         let (done, done_rx) = watch::channel(false);
         let (ready, result) = oneshot::channel();
         let e = Arc::new(Entry {
+            observers: Arc::new(()),
             id: spec.id.clone(),
             provider: spec.provider.clone(),
             view: Mutex::new(View {
@@ -508,7 +517,9 @@ fn valid_spec(spec: &StartSpec) -> bool {
         && spec.mcp.as_ref().is_none_or(|m| {
             m.program.is_absolute()
                 && m.args.len() <= 64
-                && m.env.iter().all(|(k, _)| k == "ZEPHIUM_GRANT")
+                && m.env
+                    .iter()
+                    .all(|(k, _)| matches!(k.as_str(), "ZEPHIUM_GRANT" | "ZEPHIUM_CONTROL_CHANNEL"))
         })
         && match &spec.launch {
             Launch::New { prompt } => prompt.as_ref().is_none_or(crate::attachments::valid),
@@ -664,7 +675,8 @@ impl SessionEnv {
                 && self.events.output.capacity() > 1
                 && self.events.output.max_capacity() - self.events.output.capacity()
                     < bounds::EVENTS - 1
-                && self.focus.lock().expect("focus").as_ref() == Some(&id)
+                && (Arc::strong_count(&self.entry.observers) > 1
+                    || self.focus.lock().expect("focus").as_ref() == Some(&id))
             {
                 // Use the same FIFO as the item so a delta cannot overtake its start.
                 let _ = self.events.stage(HostEvent::Session { id, event });
@@ -778,7 +790,7 @@ impl SessionEnv {
                         failure = Some(reason.clone())
                     }
                     self.settle(d).await?;
-                    if d.provider == Provider::Claude {
+                    if d.provider != Provider::Codex {
                         let diff = self.entry.view.lock().expect("view").history.diff(turn);
                         if !diff.is_empty() {
                             self.emit(SessionEvent::TurnDiff {
@@ -839,6 +851,14 @@ async fn initialize(
         let args = match spec.provider {
             Provider::Codex => codex::args(spec)?,
             Provider::Claude => claude::args(spec, native, fallback)?,
+            Provider::Acp {
+                ref preset_or_custom,
+            } if preset_or_custom == acp::presets::GEMINI && spec.mcp.is_some() => spec
+                .mcp
+                .iter()
+                .flat_map(|m| m.tools())
+                .map(|name| format!("--allowed-tools=mcp_zephium_{name}"))
+                .collect(),
             Provider::Acp { .. } => vec![],
         };
         let link = Link::open(loc, spec, args, Some(env.log)).await?;
@@ -847,6 +867,7 @@ async fn initialize(
             v.diagnostics.program = Some(loc.program.clone());
             v.diagnostics.version = loc.version.clone();
             v.diagnostics.permission_fallback = fallback;
+            v.listeners = Some(link.process.listeners());
             v.stderr = Some(link.stderr.clone());
         }
         Ok::<_, Failure>(link)
@@ -993,12 +1014,8 @@ async fn configure(
                 )
                 .await?,
                 Provider::Acp { .. } => {
-                    d.tracked(
-                        link,
-                        "session/set_mode",
-                        json!({"sessionId":d.native,"modeId":mode}),
-                    )
-                    .await?
+                    let (method, params) = acp::mode_change(d, &mode);
+                    d.tracked(link, method, params).await?
                 }
                 Provider::Codex => {}
             }
@@ -1024,6 +1041,17 @@ async fn configure(
             d.model = Some(model);
         }
         ConfigChange::Effort(effort) => {
+            if matches!(d.provider, Provider::Acp { .. }) {
+                if !d.caps.efforts.contains(&effort) {
+                    return Err(Failure::Protocol);
+                }
+                d.tracked(
+                    link,
+                    "session/set_config_option",
+                    json!({"sessionId":d.native,"configId":d.effort_config,"value":effort}),
+                )
+                .await?;
+            }
             spec.effort = Some(effort.clone());
             d.effort = Some(effort);
             return Ok(d.provider == Provider::Claude);
@@ -1096,6 +1124,12 @@ async fn drive(
                 return Err(failure)
             }
             _=async{if let Some(end)=deadline{sleep_until(end).await}},if idle=>{
+                // A server belongs to the live process tree. Never sleep
+                // through a listener (or an inconclusive ownership check).
+                if !link.process.listeners().addresses().await.is_ok_and(|a|a.is_empty()){
+                    idle_since=None;
+                    continue
+                }
                 let mut v=env.entry.view.lock().expect("view");
                 if !v.busy{v.ready=false;return Ok(false)}
                 continue

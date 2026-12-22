@@ -2531,3 +2531,49 @@ fn work_time_keeps_both_edges_of_a_long_run_and_only_the_requested_hours() {
         .rows
         .is_empty());
 }
+
+#[test]
+fn full_database_preserves_the_last_agent_turn_and_retry_is_atomic() {
+    let (_dir, mut store, _) = setup();
+    let run = ResourceId::generate();
+    store
+        .with_records(true, |tx| tx.save_agent_item(run, 1, "{}"))
+        .unwrap();
+    let n: i64 = store
+        .db
+        .query_row("PRAGMA page_count", [], |row| row.get(0))
+        .unwrap();
+    store
+        .db
+        .execute_batch(&format!("PRAGMA max_page_count={n}"))
+        .unwrap();
+    let append = |s: &mut ProductStore| {
+        s.with_records(true, |tx| {
+            tx.settle_agent_turn(run, 1, "true")?;
+            tx.save_agent_item(
+                run,
+                2,
+                &format!(r#"{{"detail":"{}"}}"#, "x".repeat(256 * 1024)),
+            )
+        })
+    };
+    assert!(matches!(append(&mut store), Err(Error::Capacity)));
+    store
+        .edit_with_records(|tx| {
+            assert_eq!(tx.agent_entry(run, 1)?, "{}");
+            assert_eq!(tx.agent_items(run, None, 50)?.len(), 1);
+            Ok(())
+        })
+        .unwrap();
+    store
+        .db
+        .execute_batch("PRAGMA max_page_count=100000")
+        .unwrap();
+    append(&mut store).unwrap();
+    store
+        .edit_with_records(|tx| {
+            assert_eq!(tx.agent_items(run, None, 50)?.len(), 2);
+            Ok(())
+        })
+        .unwrap();
+}
