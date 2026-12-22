@@ -835,6 +835,8 @@ impl Surfaces {
             None if self.resizing => surface.during_resize(placement),
             None => placement,
         };
+        #[cfg(target_os = "macos")]
+        surface.drawn_by(window.current_view());
         let placed = surface.place(placement, window).and_then(|_| {
             if main.covered {
                 surface.hide()

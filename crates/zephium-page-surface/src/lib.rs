@@ -367,6 +367,12 @@ impl Surface {
         }))
     }
 
+    /// The view it is placed by, which is drawn again when it has to be.
+    #[cfg(target_os = "macos")]
+    pub fn drawn_by(&self, view: gpui::EntityId) {
+        self.native.drawn_by(view);
+    }
+
     /// Enter at the first or last web tab stop when traversing from GPUI.
     pub fn tab_into(&self, backwards: bool, window: &mut Window, cx: &mut App) {
         #[cfg(target_os = "windows")]

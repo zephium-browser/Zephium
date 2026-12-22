@@ -196,8 +196,11 @@ impl Host {
         })
     }
 
-    pub fn place(&self, p: Placement, v: Rect, window: &mut Window) -> Result<()> {
-        self.drawn_by.set(Some(window.current_view()));
+    pub fn drawn_by(&self, view: gpui::EntityId) {
+        self.drawn_by.set(Some(view));
+    }
+
+    pub fn place(&self, p: Placement, v: Rect, _: &mut Window) -> Result<()> {
         let previous = self.previous.get();
         if previous != Some(p) {
             self.accessibility.place(p);
