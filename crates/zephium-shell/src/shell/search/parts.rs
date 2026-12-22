@@ -11,6 +11,9 @@ use zephium_ui::parts::found::{
 };
 use zephium_ui::sign::Sign;
 
+/// The least width of a mark that stands beside a name.
+const OWN: i32 = 56;
+
 impl SearchLayer {
     pub(super) fn wall(&self) -> Option<&'static str> {
         use zephium_search::Wall;
@@ -83,7 +86,8 @@ impl SearchLayer {
         let about = sheet.about.clone().filter(|a| !a.is_empty());
         let about = about.filter(|_| !sheet.thing || !self.is_beside());
         let words = sheet.words.clone();
-        let words = words.filter(|_| sheet.thing && self.told(scale).is_none());
+        let apart = self.is_told(sheet) || self.told(scale).is_some();
+        let words = words.filter(|_| sheet.thing && !apart);
         Some(Head {
             name: now.row.name(),
             grand: sheet.thing,
@@ -109,7 +113,9 @@ impl SearchLayer {
             .home
             .as_ref()
             .and_then(|home| self.site_icon(home, None));
-        home.or_else(|| self.site_icon(&page.url, page.icon.as_ref()))
+        let icon = home.or_else(|| self.site_icon(&page.url, page.icon.as_ref()));
+        // One made for a line of text would only be blown up beside a name.
+        icon.filter(|icon| icon.size(0).width.0 >= OWN)
     }
 
     pub(super) fn marks(&self, scale: Scale) -> Vec<Mark> {
@@ -134,7 +140,11 @@ impl SearchLayer {
         let name = host.map_or(&*page.site, |host| host.trim_start_matches("www."));
         Some(Way {
             name: name.to_owned().into(),
-            icon: None,
+            note: SharedString::default(),
+            icon: match self.own_icon(sheet) {
+                Some(_) => None,
+                None => self.site_icon(&page.url, page.icon.as_ref()),
+            },
             main: true,
             shelf,
             scale,
@@ -144,6 +154,7 @@ impl SearchLayer {
     pub(super) fn way(&self, jump: &Jump, shelf: Shelf, scale: Scale) -> Way {
         Way {
             name: jump.name.clone().into(),
+            note: jump.note.clone().unwrap_or_default().into(),
             // Another site is known by its mark, a part of this one by its name.
             icon: jump.at.as_ref().and_then(|at| self.site_icon(at, None)),
             main: false,
@@ -152,8 +163,8 @@ impl SearchLayer {
         }
     }
 
-    /// The pages around a thing, where each has something to show. A row in
-    /// which most have nothing but a name is kept low.
+    /// A page around a thing, by what it is good for: its title where that
+    /// says more than the name, or else what it tells.
     pub(super) fn page_card(
         &self,
         page: &Page,
@@ -161,33 +172,30 @@ impl SearchLayer {
         shelf: Shelf,
         scale: Scale,
     ) -> PageCard {
-        let full = self.sheet().is_some_and(|sheet| {
-            let own = usize::from(sheet.official);
-            let row = &sheet.pages[own..sheet.first_pages().max(own)];
-            let says = |p: &&Page| self.says(sheet, p).is_some() || p.picture.is_some();
-            row.iter().filter(says).count() * 2 > row.len()
-        });
-        let words = self.sheet().and_then(|sheet| self.says(sheet, page));
+        let sheet = self.sheet();
+        let title = sheet.and_then(|sheet| sheet.headline(page));
+        let name = match (&page.when, &title) {
+            (Some(when), Some(_)) => format!("{}, {when}", page.site),
+            _ => page.site.clone(),
+        };
+        // What is said under the name already stands in its page as well.
+        let words = page.text.clone();
         PageCard {
-            title: page.title.clone().into(),
+            title: title.unwrap_or_default().into(),
             whose: Whose {
-                name: page.site.clone().into(),
+                name: name.into(),
                 icon,
             },
-            words: words.filter(|_| full).unwrap_or_default().into(),
+            words: words.unwrap_or_default().into(),
             price: page.price.clone().unwrap_or_default().into(),
-            picture: match full {
-                true => self.picture(page.picture.as_ref()),
-                false => Still::None,
+            // One that does not come leaves its place to the words.
+            picture: match page.picture.as_ref() {
+                Some(p) if self.reads.awaits(&p.url) => self.picture(Some(p)),
+                _ => Still::None,
             },
             shelf,
             scale,
         }
-    }
-
-    /// What a page says that is not said under the name already.
-    fn says(&self, sheet: &Sheet, page: &Page) -> Option<String> {
-        page.text.clone().filter(|_| page.text != sheet.words)
     }
 
     pub(super) fn voice_row(voice: &Page, shelf: Shelf, scale: Scale) -> ClipRow {
@@ -210,18 +218,54 @@ impl SearchLayer {
     /// What a thing is, where it stands under its pictures or its pages.
     pub(super) fn told(&self, scale: Scale) -> Option<Told> {
         let sheet = self.sheet().filter(|sheet| sheet.thing)?;
-        let under = self.is_beside() || !self.shots().is_empty();
-        let words = sheet.words.clone().filter(|_| under)?;
+        let under = self.is_beside() || !self.laid.band.is_empty();
+        let words = sheet
+            .words
+            .clone()
+            .filter(|_| under && !self.is_told(sheet))?;
         Some(Told {
             words: words.into(),
+            whose: None,
+            shelf: Shelf::default(),
             scale,
         })
     }
 
+    /// The page at `i` tells what the thing is, instead of standing among the
+    /// others.
+    pub(super) fn tells(&self, sheet: &Sheet, i: usize) -> bool {
+        self.is_told(sheet) && i == usize::from(sheet.official)
+    }
+
+    fn is_told(&self, sheet: &Sheet) -> bool {
+        sheet.thing && sheet.tells && !self.is_beside()
+    }
+
+    /// The same as the page that says it.
+    pub(super) fn teller(
+        &self,
+        page: &Page,
+        icon: Option<Arc<RenderImage>>,
+        shelf: Shelf,
+        scale: Scale,
+    ) -> Told {
+        let words = self.sheet().and_then(|sheet| sheet.words.clone());
+        Told {
+            words: words.unwrap_or_default().into(),
+            whose: Some(Whose {
+                name: page.site.clone().into(),
+                icon,
+            }),
+            shelf,
+            scale,
+        }
+    }
+
     pub(super) fn facts(&self, scale: Scale) -> Option<Facts> {
-        let facts = &self.sheet()?.facts;
+        let sheet = self.sheet()?;
+        let facts = &sheet.facts;
         (!facts.is_empty()).then(|| Facts {
-            rows: self.is_beside() || self.told(scale).is_some(),
+            rows: self.is_beside() || self.is_told(sheet) || self.told(scale).is_some(),
             facts: facts
                 .iter()
                 .map(|(name, value)| (name.clone().into(), value.clone().into()))

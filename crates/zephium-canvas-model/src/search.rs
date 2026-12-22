@@ -13,8 +13,8 @@ const LIST: f32 = 664.;
 const BOTH: f32 = 820.;
 const LEAST: f32 = 420.;
 /// The most a card is wide, and the least before a row holds fewer.
-const CARD: f32 = 334.;
-const THIN: f32 = 180.;
+const CARD: f32 = 508.;
+const THIN: f32 = 220.;
 /// How far the ground of a row reaches past its words.
 pub const PAD: f32 = 12.;
 /// The mark of a site, and the words after it.
@@ -24,7 +24,9 @@ pub const MARK: f32 = 36.;
 const BAND: f32 = 190.;
 const LOW: f32 = 150.;
 const HIGH: f32 = 236.;
-const NEAR: f32 = 12.;
+/// How much too high a row of a few pictures may be to still fill the width.
+const FEW: f32 = 1.1;
+pub const NEAR: f32 = 12.;
 const APART: f32 = 28.;
 /// Between two columns, and between the pages and what is beside them.
 const COLUMN: f32 = 34.;
@@ -158,6 +160,8 @@ pub struct Cards {
     pub first: usize,
     /// How wide the way to its own page is, which is the first of the pages.
     pub own: f32,
+    /// The page after it tells what the thing is, where the words stand.
+    pub tells: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -180,8 +184,9 @@ fn row(x: f32, y: f32, width: f32, height: f32) -> Rect {
     Rect::new(x - PAD, y, width + 2. * PAD, height)
 }
 
-/// Lays pictures in rows as wide as the sheet, each as high as fits it, so
-/// none is cut. At most `most` rows, and only the last may end early.
+/// Lays pictures in rows as wide as the sheet, each as high as fits it. At
+/// most `most` rows. A few that would become too high for that are cut a
+/// little, and fewer still end early.
 pub fn band(ratios: &[f32], width: f32, most: usize) -> Vec<Rect> {
     let mut out: Vec<Rect> = Vec::new();
     let mut y = 0.;
@@ -198,10 +203,12 @@ pub fn band(ratios: &[f32], width: f32, most: usize) -> Vec<Rect> {
         let n = (1..=rest.len())
             .min_by(|a, b| off(a).total_cmp(&off(b)))
             .unwrap_or(1);
-        let height = high(n).clamp(LOW, HIGH);
+        let full = high(n);
+        let height = full.clamp(LOW, HIGH);
+        let full = if full > HIGH * FEW { HIGH } else { full };
         let mut x = 0.;
         for ratio in rest.drain(..n) {
-            let wide = (ratio * height).min(width - x);
+            let wide = (ratio * full).min(width - x);
             out.push(Rect::new(x, y, wide, height));
             x += wide + NEAR;
         }
@@ -250,7 +257,7 @@ fn marks(plan: &SheetPlan, width: f32) -> (Vec<Rect>, f32) {
 /// columns.
 fn spread(plan: &SheetPlan, of: Cards, mut y: f32, place: &mut SheetPlace) {
     let width = place.name.size.x;
-    let own = usize::from(of.own > 0.);
+    let own = place.pages.len();
     let (across, wide) = plan.breadth.cards(of.first);
     if plan.pages.len() > own {
         y += APART;
@@ -322,7 +329,8 @@ fn stand(group: &Group, x: f32, top: f32, wide: f32, place: &mut SheetPlace) -> 
 fn thing(plan: &SheetPlan, mut y: f32, place: &mut SheetPlace) -> f32 {
     let breadth = plan.breadth;
     let width = breadth.whole;
-    if plan.facts > 0. && plan.words == 0. {
+    let told = plan.words > 0. || plan.cards.is_some_and(|cards| cards.tells);
+    if plan.facts > 0. && !told {
         y += 14.;
         place.facts = Rect::new(0., y, width, plan.facts);
         y += plan.facts;
@@ -343,10 +351,17 @@ fn thing(plan: &SheetPlan, mut y: f32, place: &mut SheetPlace) -> f32 {
         y += if plan.name > 0. { 20. } else { 0. };
         y = shots(plan, y, width, if plan.wall { 12 } else { 1 }, place);
     }
-    if plan.words > 0. {
+    let teller = plan.cards.filter(|cards| cards.tells);
+    let teller = teller.and_then(|_| plan.pages.get(place.pages.len()));
+    let words = teller.copied().unwrap_or(plan.words);
+    if words > 0. {
         y += 20.;
-        place.words = Rect::new(0., y, breadth.list, plan.words);
-        let end = y + plan.words;
+        let at = Rect::new(0., y, breadth.list, words);
+        match teller {
+            Some(_) => place.pages.push(at),
+            None => place.words = at,
+        }
+        let end = y + words;
         let (x, top, wide) = if breadth.is_one() {
             (0., end + 14., width)
         } else {
@@ -658,15 +673,18 @@ mod tests {
             assert!(across as f32 * (wide + NEAR) - NEAR <= breadth.whole + 0.01);
         }
         // Side by side when it can be, and never one card alone in a row.
-        assert_eq!(Breadth::of(1028.).cards(5).0, 5);
-        assert_eq!(Breadth::of(850.).cards(5).0, 3);
+        assert_eq!(Breadth::of(1028.).cards(4).0, 4);
+        assert_eq!(Breadth::of(850.).cards(4).0, 2);
         assert_eq!(Breadth::of(664.).list, 664.);
     }
 
     #[test]
     fn a_thing_stands_over_its_pages_in_a_row() {
-        for (room, first) in [(1200., 5), (850., 5), (850., 3), (600., 5), (600., 1)] {
+        let rooms = [(1200., 5), (850., 5), (850., 3), (600., 5), (600., 1)];
+        for (tells, (room, first)) in [false, true].map(|t| rooms.map(|r| (t, r))).concat() {
             let breadth = Breadth::of(room);
+            // Its own page, and the one that says what it is.
+            let lead = 1 + usize::from(tells);
             let of = |pages: usize| {
                 sheet(&SheetPlan {
                     breadth,
@@ -675,8 +693,16 @@ mod tests {
                     shots: vec![0.7, 1.5, 1.5, 1.8],
                     named: 200.,
                     marks: vec![80.; 3],
-                    cards: Some(Cards { first, own: 110. }),
-                    pages: [vec![0.], (0..pages).map(|i| 64. + i as f32).collect()].concat(),
+                    cards: Some(Cards {
+                        first,
+                        own: 110.,
+                        tells,
+                    }),
+                    pages: [
+                        [vec![0.], vec![66.; lead - 1]].concat(),
+                        (0..pages).map(|i| 64. + i as f32).collect(),
+                    ]
+                    .concat(),
                     side: vec![Group { rows: vec![40.; 3] }, Group { rows: vec![40.] }],
                     ..plan()
                 })
@@ -691,9 +717,15 @@ mod tests {
             }
             // More of them keep the first ones as wide as they were.
             let (across, wide) = breadth.cards(first);
-            assert!(few.pages[1..].iter().all(|r| r.size.x == wide));
-            let kept = 1 + first - first % across;
+            assert!(few.pages[lead..].iter().all(|r| r.size.x == wide));
+            let kept = lead + first - first % across;
             assert_eq!(few.pages[..kept], many.pages[..kept]);
+            if tells {
+                let said = few.pages[1];
+                assert_eq!(said.size, Point::new(breadth.list, 66.));
+                let below = few.shots.iter().all(|r| r.end().y <= said.origin.y);
+                assert!(below && few.pages[2].origin.y >= said.end().y);
+            }
         }
     }
 
@@ -750,6 +782,14 @@ mod tests {
         for (r, ratio) in band.iter().zip(ratios) {
             assert!((r.size.x / r.size.y - ratio).abs() < 0.01);
             assert!((LOW..=HIGH).contains(&r.size.y));
+        }
+        // Four still reach the end. Fewer do not become walls.
+        for (count, fills) in [(4, true), (3, false), (2, false)] {
+            let band = super::band(&vec![1.; count], WIDE, 1);
+            let end = band.last().unwrap().end().x;
+            assert_eq!((end - WIDE).abs() < 1., fills, "{count} end at {end}");
+            assert!(band.iter().all(|r| r.size.x <= r.size.y * FEW));
+            assert!(band.iter().all(|r| r.size.y <= HIGH));
         }
         let wall = super::band(&[1.4; 24], WIDE, 12);
         assert_eq!(wall.len(), 24);

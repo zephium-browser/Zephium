@@ -7,12 +7,16 @@ use gpui::Hsla;
 use std::future::Future;
 use url::Url;
 use zephium_search::{Picture, Pictures};
+use zephium_ui::movement::arrival;
+use zephium_ui::tokens::motion;
 
 use crate::media::{bytes, Cache};
 
 /// The most pictures asked for to fill a band.
 const SHOTS: usize = 12;
 const PICTURE_TIME: Duration = Duration::from_secs(8);
+/// Those that came with the page are small already.
+const STILL: u32 = 480;
 /// How large the mark of a site is read.
 pub(in crate::shell) const ICON: u32 = 64;
 /// A picture this small would only be blown up.
@@ -24,6 +28,8 @@ const KEPT: usize = crate::media::PICTURE_BYTES;
 struct Ready {
     image: Arc<RenderImage>,
     ground: Option<Hsla>,
+    /// When it came into a place that was kept for it.
+    since: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -37,6 +43,18 @@ pub(super) struct Reads {
     captured: HashSet<Url>,
     /// Drawn in this frame, so never let go for another.
     used: HashSet<Url>,
+    /// Nothing comes in slowly.
+    pub calm: bool,
+}
+
+impl Ready {
+    fn new(image: Arc<RenderImage>) -> Self {
+        Self {
+            ground: ground(&image),
+            image,
+            since: None,
+        }
+    }
 }
 
 /// Prepared on the search worker. Only the open search owns these images.
@@ -47,23 +65,24 @@ pub(in crate::shell) struct Prepared {
 }
 impl Prepared {
     pub fn new(mut subject: Subject) -> Self {
-        let tiles = subject
-            .take_tiles()
-            .into_iter()
-            .filter_map(|tile| {
-                let zephium_search::PageTile {
-                    url,
-                    width,
-                    height,
-                    rgba,
-                } = Arc::unwrap_or_clone(tile);
-                let image = Arc::new(crate::media::render(image::RgbaImage::from_raw(
-                    width, height, rgba,
-                )?));
-                let ground = ground(&image);
-                Some((url, Ready { image, ground }))
-            })
-            .collect();
+        let tiles = subject.take_tiles().into_iter().filter_map(|tile| {
+            let zephium_search::PageTile {
+                url,
+                width,
+                height,
+                rgba,
+            } = Arc::unwrap_or_clone(tile);
+            let image = Arc::new(crate::media::render(image::RgbaImage::from_raw(
+                width, height, rgba,
+            )?));
+            Some((url, Ready::new(image)))
+        });
+        let tiles = tiles.collect::<Vec<_>>().into_iter();
+        let stills = subject.take_stills().into_iter().filter_map(|still| {
+            let image = crate::media::decode(&still.bytes, STILL)?;
+            Some((still.url, Ready::new(Arc::new(image))))
+        });
+        let tiles = tiles.chain(stills.collect::<Vec<_>>()).collect();
         Self {
             subject: Arc::new(subject),
             tiles,
@@ -129,6 +148,29 @@ impl Reads {
         self.used.clear();
     }
 
+    /// How far a picture that is there has come in.
+    pub fn seen(&self, url: &Url) -> f32 {
+        let since = self.ready.get(url).and_then(|r| r.since);
+        match since.filter(|_| !self.calm) {
+            Some(at) => {
+                let part = at.elapsed().as_secs_f32() / motion::lead().as_secs_f32();
+                arrival(part, 0.)
+            }
+            None => 1.,
+        }
+    }
+
+    /// Whether a picture still comes in.
+    pub fn fading(&self) -> bool {
+        let new = |r: &Ready| r.since.is_some_and(|at| at.elapsed() < motion::lead());
+        !self.calm && self.ready.values().any(new)
+    }
+
+    /// It is there or on its way.
+    pub fn awaits(&self, url: &Url) -> bool {
+        self.ready.get(url).is_some() || self.coming.contains_key(url)
+    }
+
     /// A picture that is there.
     pub fn still(&self, url: &Url) -> Option<Arc<RenderImage>> {
         self.ready.get(url).map(|r| r.image.clone())
@@ -141,13 +183,6 @@ impl Reads {
     /// Whether any picture is still on its way.
     pub fn reading(&self) -> bool {
         !self.coming.is_empty()
-    }
-
-    /// What is not there by now stays out.
-    pub fn stop(&mut self) {
-        for (url, _) in self.coming.drain() {
-            self.failed.insert(url);
-        }
     }
 
     pub fn frame(&mut self) {
@@ -228,10 +263,23 @@ impl SearchLayer {
     /// A picture that was read elsewhere.
     #[cfg(test)]
     pub(in crate::shell) fn prime(&mut self, url: Url, image: RenderImage, cx: &mut Context<Self>) {
-        let ground = ground(&image);
-        let image = Arc::new(image);
+        self.reads.coming.remove(&url);
         self.reads.captured.insert(url.clone());
-        self.reads.keep(url, Ready { image, ground }, cx);
+        self.reads.keep(url, Ready::new(Arc::new(image)), cx);
+        cx.notify();
+    }
+
+    /// A picture that is on its way until it is primed or lost.
+    #[cfg(test)]
+    pub(in crate::shell) fn expect(&mut self, url: Url) {
+        self.reads.coming.insert(url, Task::ready(()));
+    }
+
+    #[cfg(test)]
+    pub(in crate::shell) fn lose(&mut self, url: &Url, cx: &mut Context<Self>) {
+        self.reads.coming.remove(url);
+        self.reads.failed.insert(url.clone());
+        self.lacks(url, cx);
     }
 
     #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
@@ -292,11 +340,7 @@ impl SearchLayer {
                     if side > ICON && size.width.0.min(size.height.0) < SMALLEST {
                         return None;
                     }
-                    let ground = ground(&image);
-                    Some(Ready {
-                        image: Arc::new(image),
-                        ground,
-                    })
+                    Some(Ready::new(Arc::new(image)))
                 })
                 .await
                 .ok()?
@@ -305,14 +349,15 @@ impl SearchLayer {
             let _ = this.update(cx, |this, cx| {
                 this.reads.coming.remove(&url);
                 match image {
-                    Some(ready) => this.reads.keep(url, ready, cx),
-                    None => {
-                        this.reads.failed.insert(url);
+                    Some(mut ready) => {
+                        ready.since = Some(Instant::now());
+                        this.reads.keep(url, ready, cx);
+                        cx.notify();
                     }
-                }
-                // The last one that was waited for.
-                if this.wait.is_some() && !this.reads.reading() {
-                    this.show(cx);
+                    None => {
+                        this.reads.failed.insert(url.clone());
+                        this.lacks(&url, cx);
+                    }
                 }
             });
         });

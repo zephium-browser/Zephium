@@ -698,7 +698,6 @@ numbers! {
         lift_by: f32,
         arrive: f32,
         beside_gone: f32,
-        together: Duration,
         width_ahead: f32,
         hint_gone: f32,
         words_come: f32,

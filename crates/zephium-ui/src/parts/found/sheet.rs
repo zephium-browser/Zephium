@@ -9,7 +9,7 @@ use gpui::{
     SharedString, Styled, StyledText, TextRun, Window,
 };
 
-use super::{high, lines, say, site_mark, Pane, Scale, Still};
+use super::{high, lines, say, site_mark, Pane, Scale, Still, Whose};
 use crate::material::focus_ring;
 use crate::parts::Typed as _;
 use crate::sign::{Glyph, Sign};
@@ -551,20 +551,57 @@ impl RenderOnce for Head {
 #[derive(Clone, IntoElement)]
 pub struct Told {
     pub words: SharedString,
+    /// Who says it, where that is a page of its own.
+    pub whose: Option<Whose>,
+    pub shelf: Shelf,
     pub scale: Scale,
 }
 
 impl Told {
+    const SIGN: f32 = 14.;
+    const ABOVE: f32 = 8.;
+
     pub fn height(&self, wide: f32, cx: &App) -> f32 {
         let step = text::reading();
-        high(step, lines(&self.words, step, wide, WORDS_OF_IT, cx))
+        let words = high(step, lines(&self.words, step, wide, WORDS_OF_IT, cx));
+        let whose = self.whose.as_ref();
+        words + whose.map_or(0., |_| Self::ABOVE + high(text::label(), 1))
     }
 }
 
 impl RenderOnce for Told {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let ink = cx.look().ink.secondary;
-        say(self.words, text::reading(), WORDS_OF_IT, ink, self.scale)
+        let look = cx.look();
+        let s = self.scale;
+        let near = self.shelf.over || self.shelf.open;
+        let ink = if near {
+            look.ink.primary
+        } else {
+            look.ink.secondary
+        };
+        let whose = self.whose.map(|whose| {
+            div()
+                .mt(s.at(Self::ABOVE))
+                .flex()
+                .items_center()
+                .gap(s.of(space::s6()))
+                .child(site_mark(whose.icon, &whose.name, Self::SIGN, &look, s))
+                .child(say(whose.name, text::label(), 1, ink, s))
+        });
+        div()
+            .size_full()
+            .relative()
+            .child(say(
+                self.words,
+                text::reading(),
+                WORDS_OF_IT,
+                look.ink.secondary,
+                s,
+            ))
+            .children(whose)
+            .when(self.shelf.focused, |el| {
+                el.child(focus_ring(s.of(radius::row()), &look))
+            })
     }
 }
 
@@ -580,10 +617,17 @@ pub struct Facts {
 impl Facts {
     const HEIGHT: f32 = 36.;
     const LABEL: f32 = 116.;
+    /// A few names or a school with its city need a second line.
+    const LINES: usize = 2;
 
-    pub fn height(&self) -> f32 {
+    pub fn height(&self, wide: f32, cx: &App) -> f32 {
         if self.rows {
-            high(text::reading(), self.facts.len())
+            let wide = wide - Self::LABEL;
+            let high = |value: &SharedString| {
+                let more = lines(value, text::label(), wide, Self::LINES, cx) - 1;
+                f32::from(text::reading().line) + more as f32 * f32::from(text::label().line)
+            };
+            self.facts.iter().map(|(_, value)| high(value)).sum()
         } else {
             Self::HEIGHT
         }
@@ -595,18 +639,21 @@ impl RenderOnce for Facts {
         let look = cx.look();
         let s = self.scale;
         if self.rows {
-            let line = s.of(text::reading().line);
+            let air = s.of((text::reading().line - text::label().line) / 2.);
             let row = |(name, value): (SharedString, SharedString)| {
                 div()
                     .flex()
-                    .items_center()
-                    .h(line)
+                    .py(air)
                     .child(
                         say(name, text::body(), 1, look.ink.tertiary, s)
                             .flex_none()
                             .w(s.at(Self::LABEL)),
                     )
-                    .child(say(value, text::label(), 1, look.ink.primary, s).figures())
+                    .child(
+                        say(value, text::label(), Self::LINES, look.ink.primary, s)
+                            .flex_1()
+                            .figures(),
+                    )
             };
             return div().size_full().children(self.facts.into_iter().map(row));
         }

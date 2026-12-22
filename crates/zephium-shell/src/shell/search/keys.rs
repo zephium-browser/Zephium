@@ -182,7 +182,7 @@ impl SearchLayer {
                 (key(&jump.id), &jump.url, jump.name.clone().into(), None)
             }
             Spot::Shot(i) => {
-                let shot = sheet.shots.get(*self.shots().get(i)?)?;
+                let shot = sheet.shots.get(*self.laid.band.get(i)?)?;
                 let (url, title) = shot.page.as_ref()?;
                 (key(&shot.id), url, title.clone().into(), Some(&shot.id))
             }

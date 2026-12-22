@@ -55,12 +55,19 @@ impl SearchLayer {
     }
 
     pub(super) fn picture(&self, picture: Option<&Found>) -> Still {
-        let there = picture.and_then(|p| Some((self.reads.still(&p.url)?, &p.url)));
-        there.map_or(Still::None, |(image, url)| Still::Ready {
-            image,
-            ground: self.reads.ground(url),
-            seen: 1.,
-        })
+        let Some(url) = picture.map(|p| &p.url) else {
+            return Still::None;
+        };
+        match self.reads.still(url) {
+            Some(image) => Still::Ready {
+                image,
+                ground: self.reads.ground(url),
+                seen: self.reads.seen(url),
+            },
+            // Its place stays as it was laid out.
+            None if self.laid.kept.contains(url) => Still::Coming,
+            None => Still::None,
+        }
     }
 
     fn shelf(&self, spot: Spot) -> Shelf {
@@ -123,9 +130,14 @@ impl SearchLayer {
                 if self.in_cards() {
                     let name: SharedString = page.title.clone().into();
                     if i == 0
-                        && let Some(way) = self.own_way(sheet, shelf, scale)
+                        && let Some(mut way) = self.own_way(sheet, shelf, scale)
                     {
+                        way.icon = way.icon.map(|icon| self.icons.tune(icon, !dark));
                         return Some((way.into_any_element(), name));
+                    }
+                    if self.tells(sheet, i) {
+                        let told = self.teller(page, icon, shelf, scale);
+                        return Some((told.into_any_element(), name));
                     }
                     let card = self.page_card(page, icon, shelf, scale);
                     return Some((card.into_any_element(), name));
@@ -136,7 +148,7 @@ impl SearchLayer {
                 (row.into_any_element(), name)
             }
             Spot::Shot(i) => {
-                let shot = sheet.shots.get(*self.shots().get(i)?)?;
+                let shot = sheet.shots.get(*self.laid.band.get(i)?)?;
                 let leads = shot.page.as_ref().map_or(&shot.name, |(_, title)| title);
                 let el = Shot {
                     picture: self.picture(Some(&shot.picture)),
@@ -251,7 +263,7 @@ impl SearchLayer {
 
     /// Whether anything still comes in or glides.
     fn moving(&mut self, look: &Look) -> bool {
-        self.glides() && !look.reduce_motion || self.arrived(look) < 1.
+        self.glides() && !look.reduce_motion || self.arrived(look) < 1. || self.reads.fading()
     }
 }
 
@@ -304,6 +316,14 @@ impl Render for SearchLayer {
         {
             self.presented.push_front(id);
             self.presented.truncate(256);
+        }
+        self.reads.calm = look.reduce_motion;
+        let travels = self.canvas.read(cx).travelling();
+        let used = self.over.is_some() || self.cursor.is_some();
+        if let Some(now) = self.now.as_mut().filter(|now| now.shown.is_some()) {
+            let from = now.sight.filter(|_| !travels).unwrap_or(camera);
+            now.touched |= used || from != camera;
+            now.sight = Some(camera);
         }
         self.reads.frame();
         self.hold();

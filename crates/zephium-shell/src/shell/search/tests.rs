@@ -97,9 +97,11 @@ fn a_search_shows_everything_at_once() -> anyhow::Result<()> {
     with_map(|layer, cx| {
         begin(layer, "descale a kettle", cx);
         layer.fill(None, found("descale a kettle", KETTLES)?, cx);
-        assert!(pages(layer).is_empty());
+        let shown = pages(layer);
+        assert_eq!(shown.len(), 3);
+        // Its end moves nothing.
         layer.finish(None, cx);
-        assert_eq!(pages(layer).len(), 3);
+        assert_eq!(pages(layer), shown);
         Ok(())
     })
 }
@@ -195,6 +197,115 @@ fn a_press_never_lands_on_what_came_under_it() -> anyhow::Result<()> {
         assert!(layer.is_there(spot, id));
         look(layer, "eiffel tower", &[("tower.example/", "Tower")], cx)?;
         assert!(!layer.is_there(spot, id));
+        Ok(())
+    })
+}
+
+/// A search for a thing with this many pictures, none of which is there yet.
+fn pictured(
+    layer: &mut SearchLayer,
+    count: usize,
+    cx: &mut Context<SearchLayer>,
+) -> anyhow::Result<Vec<url::Url>> {
+    look(layer, "eiffel tower", &[("tower.example/", "Tower")], cx)?;
+    let at = |i| format!("https://pictures.example/{i}").parse::<url::Url>();
+    let urls = (0..count).map(at).collect::<Result<Vec<_>, _>>()?;
+    urls.iter().for_each(|url| layer.expect(url.clone()));
+    if let Some(now) = &mut layer.now {
+        let mut sheet = (*now.row.sheet).clone();
+        sheet.thing = true;
+        sheet.shots = urls
+            .iter()
+            .map(|url| zephium_search::Shot {
+                id: url.path().to_owned(),
+                name: String::new(),
+                picture: zephium_search::Picture {
+                    url: url.clone(),
+                    width: None,
+                    height: None,
+                    shape: None,
+                },
+                page: None,
+            })
+            .collect();
+        now.row.sheet = Arc::new(sheet);
+        layer.lay(cx);
+    }
+    Ok(urls)
+}
+
+/// The pictures in the band and where each stands.
+fn band(layer: &SearchLayer) -> Vec<(url::Url, Rect)> {
+    let Some((_, place)) = &layer.laid.open else {
+        return Vec::new();
+    };
+    let shots = layer
+        .sheet()
+        .map(|s| s.shots.as_slice())
+        .unwrap_or_default();
+    let of = layer.laid.band.iter().zip(&place.shots);
+    of.map(|(i, r)| (shots[*i].picture.url.clone(), *r))
+        .collect()
+}
+
+#[test]
+fn a_picture_that_does_not_come_moves_no_other() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        let urls = pictured(layer, 8, cx)?;
+        let (before, page) = (band(layer), pages(layer));
+        assert!(before.len() > 2 && before.len() < 8);
+        // Another one that was found takes its place, also after the search
+        // is laid out again.
+        layer.lose(&urls[1], cx);
+        let mut after = before.clone();
+        after[1].0 = urls[before.len()].clone();
+        assert_eq!(band(layer), after);
+        layer.lay(cx);
+        assert_eq!(band(layer), after);
+        assert_eq!(pages(layer), page);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_place_that_closes_moves_nothing_under_the_row() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        let urls = pictured(layer, 4, cx)?;
+        let (before, page) = (band(layer), pages(layer));
+        assert_eq!(before.len(), 4);
+        layer.lose(&urls[1], cx);
+        let after = band(layer);
+        assert_eq!(after.len(), 3);
+        for (at, want) in [(0, before[0].1), (2, before[3].1)] {
+            assert_eq!(after[at].1.origin.y, want.origin.y);
+            assert!((after[at].1.size.y - want.size.y).abs() < 0.5);
+        }
+        assert!((after[2].1.end().x - before[3].1.end().x).abs() < 0.5);
+        for (now, then) in pages(layer).iter().zip(&page) {
+            assert!((now.origin.y - then.origin.y).abs() < 0.5);
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn an_empty_place_closes_only_before_anybody_looks_around() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        let urls = pictured(layer, 2, cx)?;
+        let (before, page) = (band(layer), pages(layer));
+        assert_eq!(before.len(), 2);
+        if let Some(now) = &mut layer.now {
+            now.touched = true;
+        }
+        layer.lose(&urls[0], cx);
+        assert_eq!(band(layer), before);
+        assert_eq!(pages(layer), page);
+        if let Some(now) = &mut layer.now {
+            now.touched = false;
+        }
+        layer.lose(&urls[1], cx);
+        assert!(band(layer).is_empty());
+        assert!(pages(layer)[0].origin.y < page[0].origin.y);
         Ok(())
     })
 }
