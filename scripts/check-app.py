@@ -157,7 +157,7 @@ class Site(http.server.BaseHTTPRequestHandler):
             # Live captures verify the same green as Field notes. Leave enough
             # room to move away from the cited passage before clicking it.
             style = ""
-            if os.getenv("ZEPHIUM_CHECK_ONLY") in ("talk", "voice"):
+            if os.getenv("ZEPHIUM_CHECK_ONLY", "talk") in ("talk", "voice"):
                 style = ' style="background:#174c42;color:white;padding:48px;min-height:250vh;font:20px system-ui"'
             data = (f'<title>{name} body</title><main{style}><p>product: {body} | body only</p><label>'
                     '<input type="checkbox" aria-label="Compare body">Compare body</label></main>').encode()
@@ -398,7 +398,7 @@ def required_steps(only):
     if asked and "ZEPHIUM_CHECK_LIVE_ONLY" in os.environ:
         return done + live
     return (*done, *(() if windows else ("saved passwords", "private sign in")), "Today", *AGENT,
-            *(live if asked else ("not set up",)), *WORKFLOW,
+            *(live if asked else ("not set up",)), *PARTS["talk"], *WORKFLOW,
             "tasks", "knowledge corrected", "knowledge forgotten", "search map",
             "page place kept", "page stopped", "page reloaded", "page place restored")
 

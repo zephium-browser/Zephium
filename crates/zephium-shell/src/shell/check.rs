@@ -1314,6 +1314,9 @@ pub async fn run<H: Capture>(
     if scene!(agent, check.agent(port, today)).is_err() {
         record("agent interrupted", false);
     }
+    if scene!(talk, check.talk(port)).is_err() {
+        record("talk interrupted", false);
+    }
     if scene!(workflow, check.workflow()).is_err() {
         record("workflow interrupted", false);
     }
