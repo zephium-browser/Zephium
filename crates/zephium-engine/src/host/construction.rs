@@ -302,6 +302,9 @@ impl EngineHost {
                 }
             }
             #[cfg(target_os = "macos")]
+            self.webext
+                .await_extensions(partition, &spare.view.view, &spare.view.event_permit);
+            #[cfg(target_os = "macos")]
             let restored = self.restore_discarded_state(
                 id,
                 partition,
@@ -686,6 +689,8 @@ impl EngineHost {
             event_permit.emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
             return None;
         }
+        #[cfg(target_os = "macos")]
+        let regular_tab = matches!(purpose, NativeViewPurpose::Tab);
         let popup_opener = match purpose {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             NativeViewPurpose::NativeTab(opener) => Some(opener),
@@ -2651,6 +2656,7 @@ impl EngineHost {
             // WebView2's own password and form autofill, saved in this
             // profile's data folder, until Zephium has its own manager.
             // Private tabs and agent views keep it off.
+            let [password, forms] = self.windows_extensions.autofill(partition.profile());
             if !matches!(partition, Partition::Ephemeral(_))
                 && unsafe { view.webview().Settings() }
                     .and_then(|settings| {
@@ -2659,8 +2665,8 @@ impl EngineHost {
                         >(&settings)
                     })
                     .and_then(|settings| unsafe {
-                        settings.SetIsPasswordAutosaveEnabled(true)?;
-                        settings.SetIsGeneralAutofillEnabled(true)
+                        settings.SetIsPasswordAutosaveEnabled(password)?;
+                        settings.SetIsGeneralAutofillEnabled(forms)
                     })
                     .is_err()
             {
@@ -3076,6 +3082,11 @@ impl EngineHost {
             }
             return None;
         };
+        #[cfg(target_os = "macos")]
+        if regular_tab {
+            self.webext
+                .await_extensions(partition, &view, &event_permit);
+        }
         #[cfg(target_os = "macos")]
         let restored = self.restore_discarded_state(
             id.get(),

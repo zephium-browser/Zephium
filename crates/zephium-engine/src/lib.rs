@@ -33,6 +33,8 @@ mod host;
 pub use host::panels;
 #[cfg(windows)]
 pub use host::release_main_thread_host;
+#[cfg(target_os = "macos")]
+pub use host::{extension_appearance, extension_window};
 /// Stop the preview worker on the STA before hiding the windows.
 #[cfg(windows)]
 pub fn stop_previews() {
@@ -3409,7 +3411,7 @@ impl Engine for WebviewEngine {
         }))
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn answer_web_extension_access(
         &self,
         profile: ProfileId,

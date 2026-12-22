@@ -49,6 +49,14 @@ impl<H: Capture> Check<'_, H> {
         );
         self.update(|s, w, cx| s.escape(w, cx))
     }
+    /// Asks the agent, as a person does who turned the switch to it.
+    pub(super) fn ask(&mut self, words: &str) -> Result<()> {
+        self.update(|s, w, cx| {
+            s.new_field(w, cx);
+            s.turn_agent(true, w, cx);
+        })?;
+        self.submit(words, |p| matches!(p, Pick::Agent(_)))
+    }
     pub(super) fn submit(&mut self, text: &str, accept: impl FnOnce(&Pick) -> bool) -> Result<()> {
         ensure!(self.update(|s, w, cx| {
             s.new_field(w, cx);
@@ -255,9 +263,8 @@ impl<H: Capture> Check<'_, H> {
     /// The sixth scripted call stays pending until the run is paused.
     pub(super) async fn pending_agent(&mut self, port: u16, journey: bool) -> Result<Scripted> {
         let words = "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?";
-        let agent = |p: &Pick| matches!(p, Pick::Agent(_));
         if journey && std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_none() {
-            self.submit(words, agent)?;
+            self.ask(words)?;
             ensure!(
                 self.wait("not set up", |s| matches!(
                     s.running.as_ref().map(|r| &r.view.now),
@@ -270,7 +277,7 @@ impl<H: Capture> Check<'_, H> {
         }
         let script = Scripted::local(port).ok().context("local script")?;
         self.update(|s, _, _| s.connected.agent.script = Some(script.clone()))?;
-        self.submit(words, agent)?;
+        self.ask(words)?;
         // The sheet names the site, never its address.
         let site = media::site_name(&self.url).context("check site")?;
         for (calls, choice) in [(2, FlowIntent::DoItMyself), (5, FlowIntent::AllowOnce)] {

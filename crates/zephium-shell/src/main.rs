@@ -149,7 +149,9 @@ fn main() -> Result<()> {
         println!("MEASURE directory");
         let mut profile = Profile::prepare_for_shell(dir, layout).await?;
         #[cfg(all(debug_assertions, feature = "check-app"))]
-        if checking && std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("services") {
+        if (checking && std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("services"))
+            || (temporary && flags().any(|a| a == "--check-extensions"))
+        {
             anyhow::ensure!(
                 profile.temporary() && zephium_page_surface::check_extension_profile(profile.id())
             );
@@ -360,6 +362,8 @@ impl App {
             }
             #[cfg(all(debug_assertions, feature = "check-app"))]
             zephium_shell::check::windows::opened(id, shell.downgrade(), &pages);
+            #[cfg(target_os = "macos")]
+            zephium_host::extensions::extension_appearance(cx.look().is_dark());
             let material = zephium_shell::material::Material::install(window);
             #[cfg(feature = "measure")]
             let material = material.map(|value| {
@@ -389,6 +393,10 @@ impl App {
                         return;
                     }
                     let visible = visibility.is_visible();
+                    #[cfg(target_os = "macos")]
+                    if !visible {
+                        zephium_host::extensions::extension_window(window, false);
+                    }
                     this.host.borrow_mut().visibility(visible);
                     pages.borrow_mut().visibility(visible);
                     this.host
@@ -408,6 +416,8 @@ impl App {
                     .borrow_mut()
                     .set_active(window.is_window_active() && window.is_visible());
                 if window.is_window_active() && window.is_visible() {
+                    #[cfg(target_os = "macos")]
+                    zephium_host::extensions::extension_window(window, true);
                     active.focus(id);
                     this.shell.update(_cx, |s, cx| {
                         s.activated(cx);
@@ -429,6 +439,8 @@ impl App {
             });
             let close = desktop.clone();
             window.on_window_should_close(cx, move |_window, cx| {
+                #[cfg(target_os = "macos")]
+                zephium_host::extensions::extension_window(_window, false);
                 close.close(id, cx);
                 #[cfg(target_os = "macos")]
                 host::platform::hide_on_close(_window);
@@ -448,6 +460,8 @@ impl App {
                     if let Some(material) = &material {
                         material.appearance(look.is_dark());
                     }
+                    #[cfg(target_os = "macos")]
+                    zephium_host::extensions::extension_appearance(look.is_dark());
                     this.shell.update(cx, |s, cx| s.set_look(look, cx));
                 }
             });

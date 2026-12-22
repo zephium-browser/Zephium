@@ -12,6 +12,35 @@ const RESERVED_HOSTS: &[&str] = &[
     "zephium-onboarding.localhost",
 ];
 
+/// A session-scoped navigation target. Never offer these to the crawler.
+pub fn is_result_redirect(url: &Url) -> bool {
+    let Some(token) = url
+        .as_str()
+        .strip_prefix("https://www.google.com/goto?url=CAES")
+    else {
+        return false;
+    };
+    let valid = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+    };
+    token.len() <= 2048
+        && token.split_once("&gsessionid=").map_or_else(
+            || valid(token),
+            |(code, session)| valid(code) && valid(session),
+        )
+}
+
+/// The whole endpoint behind those links, stale and malformed ones too.
+/// Nothing Zephium does by itself visits it: a visit counts as a click. The
+/// person's own click on Google's page goes through as any other link.
+pub fn is_result_endpoint(url: &Url) -> bool {
+    url.host_str()
+        .is_some_and(|s| matches!(s.trim_end_matches('.'), "www.google.com" | "google.com"))
+        && url.path().trim_end_matches('/') == "/goto"
+}
+
 fn is_reserved_host(host: &str) -> bool {
     let host = host.trim_end_matches('.');
     RESERVED_HOSTS
@@ -896,6 +925,21 @@ mod tests {
         let accepted = classify(&"x".repeat(1024)).expect("small search");
         assert!(accepted.as_str().len() <= MAX_URL_BYTES);
         assert!(is_allowed(&accepted));
+    }
+
+    #[test]
+    fn a_click_on_googles_own_page_goes_through() {
+        for link in [
+            "https://www.google.com/goto?url=CAESfirst&gsessionid=test",
+            "https://google.com./goto?gsessionid=test&url=CAESfirst",
+        ] {
+            let url = Url::parse(link).unwrap();
+            assert!(is_result_endpoint(&url));
+            assert!(is_allowed(&url) && is_browser_target(&url));
+        }
+        assert!(!is_result_endpoint(
+            &Url::parse("https://www.google.com/search?q=goto").unwrap()
+        ));
     }
 
     #[test]

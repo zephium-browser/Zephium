@@ -25,6 +25,17 @@ pub(super) struct Guest {
     main: Rc<RefCell<MainThread>>,
     focus: bool,
 }
+impl Guest {
+    pub(super) fn yield_to_access(
+        &mut self,
+        focus: &gpui::FocusHandle,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        self.surface.blur(focus, window, cx);
+        self.focus = true;
+    }
+}
 impl Drop for Guest {
     fn drop(&mut self) {
         let _ = self.surface.hide();
@@ -115,6 +126,7 @@ impl Shell {
         let media = self.media_buttons(cx);
         let close = Button::icon("close-extension-page", Sign::Close, "Close extension page")
             .on_press(self.on_shell(cx, |this, w, cx| this.close_guest(w, cx)));
+        let asking = self.has_consent();
         let guest = self.guest.as_mut()?;
         let size = window.viewport_size();
         let bar = size::field_bar();
@@ -142,7 +154,14 @@ impl Shell {
             self.notice("Couldn’t show this extension page.", cx);
             return None;
         }
-        if std::mem::take(&mut guest.focus) {
+        // Keep the extension document and its Close button visible. Native
+        // input must not pass through the access sheet to the document.
+        guest.surface.overlays(if asking {
+            std::slice::from_ref(&bounds)
+        } else {
+            &[]
+        });
+        if !asking && std::mem::take(&mut guest.focus) {
             guest.surface.focus(window, cx)
         }
         let page = guest.surface.element().map(|(_, el)| el);

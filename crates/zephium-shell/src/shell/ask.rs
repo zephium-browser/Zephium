@@ -519,7 +519,7 @@ impl Shell {
 
     /// Hangs a sheet under the bar of what it belongs to, around `middle`, and
     /// says which part of the page it covers.
-    fn hang(
+    pub(super) fn hang(
         &self,
         sheet: Ask,
         width: Pixels,

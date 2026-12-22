@@ -419,6 +419,15 @@ impl Shell {
             }
             return;
         }
+        // Keep, drag and bulk keep create cards without opening them. None
+        // authorizes a network visit just to discover a durable address.
+        let selected = url::Url::parse(&e.url)
+            .ok()
+            .filter(zephium_search::is_result_redirect);
+        if e.keep && selected.is_some() {
+            self.notice("Open this result first to keep its page", cx);
+            return;
+        }
         let layer = self.search.read(cx);
         let (Some(slot), Some(area)) = (layer.slot_of(e.key), layer.bounds()) else {
             return;
@@ -452,14 +461,12 @@ impl Shell {
             let to = crate::shell::camera::reveal(camera, seen, self.area());
             self.canvas.update(cx, |c, cx| c.glide(to, cx));
         }
-        if let Ok(link) = url::Url::parse(&e.url)
-            && zephium_search::is_result_redirect(&link)
-        {
+        if let Some(link) = selected {
             let scope = self.store.state.canvas.scope;
             if !self.store.state.canvas.bindings.cards.contains_key(&id) {
                 return;
             }
-            let (key, keep, title) = (e.key, e.keep, e.title.to_string());
+            let (key, title) = (e.key, e.title.to_string());
             if self.connected.map.keep.contains_key(&key) {
                 return;
             }
@@ -486,7 +493,7 @@ impl Shell {
                         s.save_result(
                             id,
                             key,
-                            keep,
+                            false,
                             p::Open::Page {
                                 url: url.into(),
                                 title,
