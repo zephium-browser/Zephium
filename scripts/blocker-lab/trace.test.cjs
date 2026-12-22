@@ -91,3 +91,15 @@ assert.equal(probe('www.foxnews.com.example').page.__labTrace, undefined);
   assert.deepEqual(rows.find(r => r[0] === 'label'), ['label',10,0,0,256,56]);
   assert(!JSON.stringify(rows).includes('private'));
 }
+{
+  const {events, read} = probe('www.foxnews.com');
+  events.resource(['one?token=private','one#fragment','two'].map(path => ({
+    name: 'https://a.tracker.test/' + path, initiatorType: 'script'
+  })));
+  const rows = read().filter(r => r[0] === 'timing');
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows[0], rows[1]);
+  assert.notDeepEqual(rows[0], rows[2]);
+  assert.deepEqual(rows[0].slice(4), [1,8001]);
+  assert(!JSON.stringify(rows).includes('private'));
+}

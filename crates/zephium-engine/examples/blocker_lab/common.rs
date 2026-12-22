@@ -46,6 +46,12 @@ impl Run {
             root.join(&mode)
         };
         create(&output);
+        if mode == "on"
+            && let Some(rule) = fox_trial()
+        {
+            assert_eq!(std::env::var("LAB_CASES").unwrap(), "foxnews");
+            std::fs::write(output.join("fox-trial.txt"), rule).unwrap();
+        }
         if mode == "on" && fox_control() {
             assert!(std::env::var("LAB_CASES")
                 .unwrap()
@@ -160,6 +166,22 @@ fn fox_control() -> bool {
     std::env::var("LAB_FOX_CONTROL").as_deref() == Ok("1")
 }
 
+// One additional declarative filter per cold visit. No page or caller
+// supplied expression can enter the catalog.
+fn fox_trial() -> Option<&'static str> {
+    let trial = std::env::var_os("LAB_FOX_TRIAL")?;
+    assert!(!fox_control() && std::env::var("LAB_TRACE").as_deref() == Ok("1"));
+    Some(match trial.to_str() {
+        Some("disabled") => {
+            r#"foxnews.com##+js(rmnt, script, adblockerDisabled, excludes, /\,\\"|self\.__next|pageProps/)"#
+        }
+        Some("unshift") => {
+            r#"foxnews.com##+js(rmnt, script, /typeof [a-z]\.unshift/, excludes, /\,\\"|self\.__next|pageProps/)"#
+        }
+        _ => panic!("unknown Fox trial"),
+    })
+}
+
 fn identity() -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
@@ -168,6 +190,9 @@ fn identity() -> [u8; 32] {
     hash.update(CONTROL_RULES);
     if fox_control() {
         hash.update(b"fox-control-v1");
+    }
+    if let Some(rule) = fox_trial() {
+        hash.update(rule);
     }
     hash.finalize().into()
 }
@@ -221,6 +246,10 @@ fn sources() -> StaticPolicyCatalog {
         .collect();
     if fox_control() {
         assert_eq!(extra.lines().count(), CONTROL_RULES.lines().count() + 4);
+    }
+    if let Some(rule) = fox_trial() {
+        extra.push_str(rule);
+        extra.push('\n');
     }
     sources.push(PolicySource::new(
         SourceId::new("lab-control").unwrap(),
