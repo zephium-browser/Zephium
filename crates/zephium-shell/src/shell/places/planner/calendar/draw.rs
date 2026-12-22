@@ -189,8 +189,7 @@ impl Shell {
             .size_full()
             .px(space::s8())
             .child(
-                place::toolbar()
-                    .pl(space::s8())
+                self.first_line(true)
                     .step(text::title())
                     .text_color(cx.look().ink.primary)
                     .child("Time"),
@@ -206,18 +205,15 @@ impl Shell {
         };
         let today = self.today();
         let weeks = cal.weeks();
-        let (name, about) = if side {
-            let name = say_day(cal.day, today);
-            // On another day the way back takes that room, and the days under
-            // it say the date.
-            let about = cal.shows(today).then(|| words::say_date(cal.day));
-            (name, about)
+        let name = if side {
+            // The days under it say the date.
+            say_day(cal.day, today)
         } else if weeks {
             let first = cal.start();
             let last = first.add_days(6).unwrap_or(first);
-            (words::say_week(first, last, today), None)
+            words::say_week(first, last, today)
         } else {
-            (say_whole_day(cal.day), None)
+            say_whole_day(cal.day)
         };
         let title = div()
             .id("calendar-title")
@@ -227,16 +223,7 @@ impl Shell {
             .gap(space::s6())
             .step(if side { text::title() } else { text::heading() })
             .text_color(look.ink.primary)
-            .child(div().one_line().child(name))
-            .when_some(about, |el, about| {
-                el.child(
-                    div()
-                        .step(text::body())
-                        .text_color(look.ink.tertiary)
-                        .flex_none()
-                        .child(about),
-                )
-            });
+            .child(div().one_line().child(name));
         let open = cal.month.is_some();
         let title = if side {
             let day = cal.day;
@@ -265,8 +252,9 @@ impl Shell {
             .size(ButtonSize::Small)
             .help_keys("T")
             .on_press(act(cx, |s, _, cx| s.calendar_today(cx)));
-        let bar = place::toolbar()
-            .pl(if side { space::s8() } else { Pixels::ZERO })
+        let bar = self
+            .first_line(side)
+            .when(!side, |el| el.pl_0())
             .gap(space::s4())
             .child(title)
             .child(div().flex_1());

@@ -179,7 +179,7 @@ impl Shell {
             return;
         }
         let on_canvas = outside
-            && self.well().contains(&at)
+            && self.seen().contains(&at)
             && self.place == Place::Canvas
             && self.places.open.is_none();
         if outside && let Carry::App(id) = drag.from {

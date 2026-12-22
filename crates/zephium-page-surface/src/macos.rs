@@ -1,5 +1,7 @@
 #[path = "macos/accessibility.rs"]
 mod accessibility;
+#[path = "macos/veil.rs"]
+mod veil;
 use super::*;
 use anyhow::Context;
 use gpui::{rgb, Focusable, FutureExt as _, NativeView};
@@ -19,6 +21,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::oneshot;
+pub use veil::Veil;
 use zephium_engine::Still;
 
 /// The longest a page has to show its new layout before it is seen anyway.
@@ -218,9 +221,36 @@ impl Host {
         }) {
             self.ground(&layer, p);
         }
+        if previous.is_none_or(|old| old.cut() != p.cut()) {
+            self.cut(p.cut());
+        }
         self.previous.set(Some(p));
         self.root.settle();
         Ok(())
+    }
+
+    /// Rounds what is seen of the page. The view around it ends where that
+    /// does.
+    fn cut(&self, [a, b, c, d]: [f64; 4]) {
+        // SAFETY: on the main thread, and the view is only read.
+        let around = unsafe { self.root.superview() };
+        let Some(layer) = around.and_then(|around| around.layer()) else {
+            return;
+        };
+        let corners = [
+            (a, CACornerMask::LayerMinXMaxYCorner),
+            (b, CACornerMask::LayerMaxXMaxYCorner),
+            (c, CACornerMask::LayerMaxXMinYCorner),
+            (d, CACornerMask::LayerMinXMinYCorner),
+        ];
+        let mut mask = CACornerMask::empty();
+        for (_, corner) in corners.into_iter().filter(|(round, _)| *round > 0.) {
+            mask |= corner;
+        }
+        at_once(|| {
+            layer.setCornerRadius(a.max(b).max(c).max(d));
+            layer.setMaskedCorners(mask);
+        });
     }
 
     /// Covers the page from where another one begins to move over it.

@@ -139,6 +139,7 @@ impl Shell {
             bounds,
             laid: None,
             clip: bounds,
+            within: None,
             radius: 0.,
             round: Round::All,
             scale: 1.,

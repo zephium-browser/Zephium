@@ -1080,8 +1080,7 @@ impl Shell {
         if self.places.open.is_some()
             || self.place != crate::shell::Place::Canvas
             || !plan.rows().iter().any(|r| r.id == id)
-            || !self.well().contains(&at)
-            || at.x < self.side_end()
+            || !self.seen().contains(&at)
         {
             return;
         }

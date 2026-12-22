@@ -43,6 +43,11 @@ paint order decides what covers a page on both platforms.
   `NativeView`. Anchors are carried through retained-view replay like hitbox
   owners. Windows without anchors route exactly as before.
 - `NativeViewId::for_cutout` names a cutout apart from `NativeView` ids.
+- `Window::paint_opening` (`src/fast/rounded_clip.rs`) inserts the same
+  primitive without a view, inside a rounded clip of its own, so the window's
+  material shows where content was painted before. Its hitbox takes no input.
+  A negative radius of a clip's shape hollows that corner. Both shaders
+  (`rounded_clip_shader.rs`, `rounded_clip_shader_build.rs`) know it.
 - `WindowComposition::place_below` accepts the base surface as the sibling of a
   native surface. Moving the base surface itself is still refused.
 

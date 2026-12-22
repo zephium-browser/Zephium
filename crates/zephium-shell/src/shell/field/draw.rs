@@ -10,7 +10,9 @@ use zephium_ui::movement::{self, Opening};
 use zephium_ui::parts::field::models::Models;
 use zephium_ui::parts::field::sites::initial;
 use zephium_ui::parts::field::under::{self, Glances, Hit, Hits};
-use zephium_ui::parts::field::{body, controls, controls_height, Field, Hang, Rest, Writing};
+use zephium_ui::parts::field::{
+    body, controls, controls_height, Field, Hang, Rest, Under, Writing,
+};
 use zephium_ui::parts::{
     coming, Button, ButtonKind, ButtonSize, KeyHint, Lead, Segment, Segmented, Typed as _,
 };
@@ -47,6 +49,13 @@ pub(in crate::shell) struct Drawn {
     pub outline: AnyElement,
     pub field: AnyElement,
     pub covers: Bounds<Pixels>,
+}
+
+/// What of the field may lie over a page.
+#[derive(Clone, Copy)]
+enum Piece {
+    Field,
+    Card,
 }
 
 impl Shell {
@@ -122,7 +131,8 @@ impl Shell {
         moving |= gliding;
 
         let hang = Hang {
-            well,
+            well: self.seen(),
+            whole: well,
             open,
             tall: gpui::px(self.field.tall.value()),
             beside,
@@ -182,6 +192,7 @@ impl Shell {
         }
         let light = self.page_coming(window, cx);
         let covers = hang.bounds();
+        let on = self.lies_on(covers, Piece::Field, window, cx);
         #[cfg(feature = "measure")]
         super::super::measure::field(covers, cx);
         Drawn {
@@ -190,7 +201,7 @@ impl Shell {
                 .top_0()
                 .left_0()
                 .size_full()
-                .child(body(hang))
+                .child(body(hang, on))
                 .children(light.map(|(part, strong)| coming(hang, part, strong)))
                 .into_any_element(),
             field: div()
@@ -205,6 +216,39 @@ impl Shell {
                 .into_any_element(),
             covers,
         }
+    }
+
+    /// Whether a live page lies under a piece of the field, and what covers it.
+    fn lies_on(
+        &mut self,
+        at: Bounds<Pixels>,
+        piece: Piece,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Under {
+        // A card carried along under it is there before the next frame.
+        let near = if self.place == Place::Canvas {
+            space::s24()
+        } else {
+            gpui::px(0.)
+        };
+        if !self.pages.borrow().lies_under(at.dilate(near)) {
+            return Under::Own;
+        }
+        #[cfg(target_os = "macos")]
+        if cx.look().sidebar_cover == 0. {
+            use zephium_page_surface::{Round, Veil};
+            use zephium_ui::tokens::radius;
+            let (radius, round) = match piece {
+                Piece::Field => (radius::window(), Round::Foot),
+                Piece::Card => (radius::card(), Round::All),
+            };
+            let veil = self.field.veils[piece as usize]
+                .get_or_insert_with(|| Veil::new(f32::from(radius).into(), round, window, cx));
+            let dark = cx.look().is_dark();
+            return Under::Page(veil.as_ref().map(|veil| veil.element(dark)));
+        }
+        Under::Page(None)
     }
 
     /// The mark before the words: a site they name, else what is done with
@@ -286,7 +330,9 @@ impl Shell {
             .h(whole)
             .opacity(self.field.came.part())
             .child(content);
-        let card = under::card(&hang, high, shown, content, window, cx);
+        let place = under::on_its_way(&hang, high, shown);
+        let on = self.lies_on(place, Piece::Card, window, cx);
+        let card = under::card(place, shown, on, content, window, cx);
         (Some(card.into_any_element()), moving)
     }
 

@@ -6,13 +6,14 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, relative, AnyElement, App, Bounds, Div, ElementId, FontWeight, HighlightStyle,
-    InteractiveElement, IntoElement, ObjectFit, ParentElement, Pixels, RenderImage, RenderOnce,
-    Role, SharedString, StatefulInteractiveElement, Styled, StyledImage as _, StyledText, Window,
+    canvas, div, img, relative, AnyElement, App, Bounds, Div, ElementId, FontWeight,
+    HighlightStyle, InteractiveElement, IntoElement, ObjectFit, ParentElement, Pixels, RenderImage,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, StyledImage as _,
+    StyledText, Window,
 };
 
-use super::Hang;
-use crate::material::{edge_layer, focus_ring, Lit, Reach, Relief};
+use super::{Hang, Under};
+use crate::material::{edge_layer, focus_ring, Frame, Lit, Reach, Relief};
 use crate::parts::card::pane_edge;
 use crate::parts::slip::Ground;
 use crate::parts::{covers, Changed, Handler, Held, Place, Slip, Touch, Typed};
@@ -38,29 +39,57 @@ pub fn bounds(hang: &Hang, high: Pixels) -> Bounds<Pixels> {
     )
 }
 
-/// The card itself, `shown` of the way there. It comes from under the field
-/// and is whole from its first frame.
+/// Where it lies `shown` of the way there: it unrolls from under the field.
+pub fn on_its_way(hang: &Hang, high: Pixels, shown: f32) -> Bounds<Pixels> {
+    let least = radius::card() * 2.;
+    let mut place = bounds(hang, (high * shown).max(least));
+    place.origin.y -= motion::menu_rise() * (1. - shown);
+    place
+}
+
+/// The card itself, at `place`, of the same material as the field.
 pub fn card(
-    hang: &Hang,
-    high: Pixels,
+    place: Bounds<Pixels>,
     shown: f32,
+    under: Under,
     content: impl IntoElement,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
     let look = cx.look();
-    let place = bounds(hang, high);
     let away = 1. - shown;
+    let mut shadow = look.shadow(Depth::Overlay);
+    for s in &mut shadow {
+        s.color = s.color.opacity(shown);
+    }
+    let ground = match under {
+        Under::Own => canvas(
+            |_, _, _| (),
+            |at, _, window, cx| Frame::of(&cx.look()).open_card(at, radius::card(), window),
+        )
+        .size_full()
+        .into_any_element(),
+        Under::Page(Some(veil)) => veil,
+        Under::Page(None) => div().size_full().bg(look.tone.material).into_any_element(),
+    };
     div()
         .absolute()
         .left(place.left())
-        .top(place.top() - motion::menu_rise() * away)
+        .top(place.top())
         .w(place.size.width)
         .h(place.size.height)
-        .opacity(shown)
         .occlude()
-        .bg(look.tone.overlay)
-        .shadow(look.shadow(Depth::Overlay))
+        .rounded(radius::card())
+        .shadow(shadow)
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(radius::card())
+                .overflow_hidden()
+                .child(ground)
+                .child(div().absolute().inset_0().bg(look.fill.card)),
+        )
         .lit(
             radius::card(),
             look.edge(Relief::Raised, Reach::Panel)
@@ -73,6 +102,7 @@ pub fn card(
                 .size_full()
                 .rounded(radius::card())
                 .overflow_hidden()
+                .opacity(shown)
                 .child(content),
         )
 }

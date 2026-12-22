@@ -15,7 +15,6 @@ use zephium_ui::{
     parts::{
         answer::{citation, Trace},
         inline::{self, InputEvent, TextareaState},
-        tools::CardHead,
         ButtonKind, Lead, ListRow,
     },
     tokens::radius,
@@ -790,7 +789,7 @@ impl Shell {
             .flex()
             .flex_none()
             .items_center()
-            .h(CardHead::height())
+            .h(size::field_bar())
             .pr(size::control_m() + space::s8())
             .gap(space::s8())
             .child(mark.draw(look.ink.secondary, &look))
@@ -1005,7 +1004,6 @@ impl Shell {
             .id("page-talk")
             .size_full()
             .px(pad)
-            .pt(space::s6())
             .pb(pad)
             .flex()
             .flex_col()

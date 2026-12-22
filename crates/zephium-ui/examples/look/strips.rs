@@ -18,7 +18,7 @@ use crate::window::pictures::Pictures;
 use crate::window::{self, Scene, Workspace};
 use zephium_ui::movement::{Arrival, Opening, Shown};
 use zephium_ui::parts::card::{Hold, NoteCard};
-use zephium_ui::parts::ground::well;
+use zephium_ui::parts::ground::Layout;
 use zephium_ui::parts::{
     to_render, Menu, MenuButton, MenuItem, Place, RunMark, RunState, Segment, Segmented, Slip,
     Switch, TabRow, Turning, Typed as _,
@@ -500,7 +500,12 @@ fn parting(
 /// The field, opened and turned back.
 fn opening(studio: &mut Studio, pictures: &Pictures, tag: &str) -> anyhow::Result<()> {
     const SCALE: f32 = 0.5;
-    let well = well(window::SIZE, 1., 0.);
+    let well = Layout {
+        window: window::SIZE,
+        kept: 1.,
+        ..Layout::default()
+    }
+    .well();
     let part = Bounds::centered_at(
         gpui::point(well.center().x, (field::open_height() + space::s32()) / 2.),
         area(

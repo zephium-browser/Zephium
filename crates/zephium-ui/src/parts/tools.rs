@@ -7,16 +7,15 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, point, px, AnyElement, App, Bounds, ContentMask, Corners, ElementId, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement, Styled, Window,
+    canvas, div, px, AnyElement, App, Bounds, ElementId, InteractiveElement, IntoElement,
+    ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled,
+    Window,
 };
 
 use super::{held, Avatar, Button, Handler, Held, Place, Pointer, Tooltip, Touch, Typed};
-use crate::material::{focus_ring, mix, Outline, Reach, Relief};
-use crate::movement::between;
+use crate::material::{focus_ring, Frame, Outline, Reach, Relief, Sheet};
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{radius, size, space, text, ActiveLook, Depth};
+use crate::tokens::{radius, size, space, text, ActiveLook};
 
 /// How far a tool's own ground stands in from the window's edge.
 pub fn inset() -> Pixels {
@@ -163,7 +162,7 @@ impl RenderOnce for ToolButton {
                     .left(inset())
                     .top_0()
                     .size(size::tool())
-                    .rounded(radius::card())
+                    .rounded(radius::groove())
                     .bg(ground)
                     .flex()
                     .items_center()
@@ -192,64 +191,88 @@ impl RenderOnce for ToolButton {
                         )
                     })
                     .when(touch.shows_focus(window), |el| {
-                        el.child(focus_ring(radius::card(), &look))
+                        el.child(focus_ring(radius::groove(), &look))
                     }),
             );
         touch.wire(el, self.press)
     }
 }
 
-/// Draws the card: on the window's material while it is `kept` beside the
-/// page (1), and over the page while it only came out (0). `page` is where
-/// the page begins.
-pub fn ground(card: Bounds<Pixels>, kept: f32, page: Pixels) -> impl IntoElement {
+/// The way to ask for more, in the shape of the line that is written in. A
+/// press goes where that is done.
+#[derive(IntoElement)]
+pub struct AskLine {
+    words: SharedString,
+    held: Held,
+    press: Option<Handler>,
+}
+
+held!(AskLine);
+
+impl AskLine {
+    pub fn new(words: impl Into<SharedString>) -> Self {
+        Self {
+            words: words.into(),
+            held: Held::default(),
+            press: None,
+        }
+    }
+    pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.press = Some(Rc::new(press));
+        self
+    }
+}
+
+impl RenderOnce for AskLine {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let id = ElementId::Name(self.words.clone());
+        let touch = Touch::new(&id, self.held, window, cx);
+        let warm = touch.warm(window, cx);
+        let fill = look.fill;
+        let el = div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(self.words.clone())
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(size::control_m() + space::s16())
+            .pl(space::s16())
+            .pr(space::s16())
+            .rounded(radius::card())
+            .bg(warm.tone(fill.quiet, fill.quiet_on, fill.quiet_pressed))
+            .step(text::body())
+            .text_color(look.ink.tertiary)
+            .child(div().flex_1().min_w_0().truncate().child(self.words))
+            .child(Glyph::new(Sign::Send).size(size::icon_m()))
+            .when(touch.shows_focus(window), |el| {
+                el.child(focus_ring(radius::card(), &look))
+            });
+        touch.wire(el, self.press)
+    }
+}
+
+/// The sidebar's own ground: the window's material, one small step nearer.
+pub fn ground(sheet: Sheet) -> impl IntoElement {
     canvas(
         |_, _, _| (),
-        move |bounds, _, window, cx| {
+        move |_, _, window, cx| {
             let look = cx.look();
-            let round = radius::well().min(card.size.width / 2.);
-            let paint = |tone: Hsla, window: &mut Window| {
-                window.paint_quad(gpui::fill(card, tone).corner_radii(round));
-            };
-            let veil = look.fill.card;
-            if kept >= 1. {
-                paint(veil, window);
-            } else {
-                let over = mix(
-                    look.tone.overlay,
-                    look.tone.material.blend(veil),
-                    between(kept, 0., 0.8),
-                );
-                let beside = mix(over, veil, between(kept, 0.5, 1.));
-                let split = page.clamp(card.left(), card.right());
-                let part = |from: Pixels, to: Pixels| {
-                    Some(ContentMask {
-                        bounds: Bounds::from_corners(
-                            point(from, bounds.top()),
-                            point(to, bounds.bottom()),
-                        ),
-                    })
-                };
-                window.with_content_mask(part(card.left(), bounds.right()), |window| {
-                    let mut shadow = look.shadow(Depth::Overlay);
-                    for s in &mut shadow {
-                        s.color = s.color.opacity(1. - kept);
-                    }
-                    window.paint_drop_shadows(card, Corners::all(round), &shadow);
-                });
-                if over == beside {
-                    paint(over, window);
-                } else {
-                    window.with_content_mask(part(bounds.left(), split), |window| {
-                        paint(beside, window);
-                    });
-                    window.with_content_mask(part(split, bounds.right()), |window| {
-                        paint(over, window);
-                    });
-                }
-            }
-            Outline::rounded(card, round).paint(&look.edge(Relief::Raised, Reach::Panel), window);
+            sheet.fill(look.fill.card, window);
+            Outline::Sheet(sheet).paint(&look.edge(Relief::Sheet, Reach::Window), window);
         },
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// Keeps what comes with the sidebar out of the corner of the window's buttons.
+pub fn corner(sheet: Sheet) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, cx| sheet.open_corner(&Frame::of(&cx.look()), window),
     )
     .absolute()
     .inset_0()

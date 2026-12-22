@@ -18,7 +18,6 @@ use gpui::{
 use gpui_component::hover_card::HoverCard;
 
 use super::row::Twig;
-use super::tools::CardHead;
 use super::{
     AppTile, Body, Button, ButtonSize, Fold, Ground, Held, Menu, Opens, Place, Pointer, Slip,
     TabRow,
@@ -44,6 +43,7 @@ pub struct Sidebar {
     over_apps: Option<AnyElement>,
     list: ScrollHandle,
     focus: Option<FocusHandle>,
+    inset: gpui::Pixels,
 }
 
 impl Sidebar {
@@ -62,7 +62,13 @@ impl Sidebar {
             over_apps: None,
             list: ScrollHandle::default(),
             focus: None,
+            inset: gpui::px(0.),
         }
+    }
+    /// The room the window's buttons take from its first line.
+    pub fn inset(mut self, inset: gpui::Pixels) -> Self {
+        self.inset = inset;
+        self
     }
     pub fn slide(mut self, offset: gpui::Pixels, next: Option<SidebarModel>, fade: bool) -> Self {
         self.offset = offset;
@@ -160,6 +166,7 @@ impl Sidebar {
                         .as_ref()
                         .map_or_else(|| app.name.clone(), |k| format!("{}  {k}", app.name).into()),
                 )
+                .bare()
                 .width(wide)
                 .open(app.selected)
                 .running(app.open && !app.sound && !app.selected)
@@ -313,7 +320,7 @@ impl Sidebar {
             .flex()
             .flex_none()
             .items_center()
-            .h(CardHead::height())
+            .h(size::field_bar())
             .child(name)
             .child(div().flex_1())
             .child(add)
@@ -378,7 +385,7 @@ impl Sidebar {
             if depth > 0 {
                 walk.stems.push(goes_on);
             }
-            let rows = self.rows(&row.inside, depth + 1, walk, cx);
+            let mut rows = self.rows(&row.inside, depth + 1, walk, cx);
             if depth > 0 {
                 walk.stems.pop();
             }
@@ -387,7 +394,13 @@ impl Sidebar {
                 walk.at = from;
             }
             let current = self.model.current;
-            let height = size::row() * count as f32;
+            let mut height = size::row() * count as f32;
+            if depth == 0 {
+                // More air to the next workspace than between its own things.
+                let air = space::s8();
+                height += air;
+                rows.push(div().flex_none().h(air).into_any_element());
+            }
             let fold = Fold::new(key.element(b"fold"), open, height, rows);
             if let RowKey::Workspace(id) = key
                 && current != Some(id)
@@ -749,22 +762,24 @@ impl RenderOnce for Sidebar {
         let part = (offset.abs() / width).min(1.);
         // The ring around a row and its slip reach past the list's sides.
         let side = space::s8();
-        let sheet = |x, opacity: f32| {
+        let sheet = |x, wide, opacity: f32| {
             div()
                 .absolute()
                 .top_0()
                 .bottom_0()
                 .left(x)
-                .w(width)
+                .w(wide)
                 .px(side)
                 .flex()
                 .flex_col()
                 .opacity(opacity)
         };
         let still = gpui::px(0.);
-        let here = || {
+        let first = width - self.inset;
+        let here = |wide| {
             sheet(
                 if fade { still } else { offset },
+                wide,
                 if fade { 1. - part } else { 1. },
             )
         };
@@ -779,8 +794,8 @@ impl RenderOnce for Sidebar {
             } else {
                 offset - width
             };
-            let there = || sheet(x, if fade { part } else { 1. });
-            (there().child(name), there().child(list))
+            let there = |wide| sheet(x, wide, if fade { part } else { 1. });
+            (there(first).child(name), there(width).child(list))
         });
         let (next_name, next_list) = match next {
             Some((name, list)) => (Some(name), Some(list.id("adjacent-space"))),
@@ -802,17 +817,20 @@ impl RenderOnce for Sidebar {
             .flex()
             .flex_col()
             .size_full()
-            .p(side)
+            .px(side)
+            .pb(side)
             .relative()
             .child(Slip::new("places", &place, radius::groove()).ground(Ground::Sidebar))
             .child(
                 div()
                     .relative()
                     .flex_none()
-                    .h(CardHead::height())
-                    .mx(-side)
+                    .h(size::field_bar())
+                    .mb(side)
+                    .ml(self.inset - side)
+                    .mr(-side)
                     .overflow_hidden()
-                    .child(here().child(space))
+                    .child(here(first).child(space))
                     .children(next_name),
             )
             .children(doing)
@@ -824,7 +842,7 @@ impl RenderOnce for Sidebar {
                     .when(busy, |el| el.mt(space::s12()))
                     .mx(-side)
                     .overflow_hidden()
-                    .child(here().child(list))
+                    .child(here(width).child(list))
                     .children(next_list),
             )
             .children(

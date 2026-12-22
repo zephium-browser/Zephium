@@ -1,6 +1,6 @@
-//! The place of the agent: its face at the right end of the bar, and the card
-//! it slides in beside the page. The face never moves, so the same spot that
-//! opens the card closes it.
+//! The place of the agent: its face at the right end of the bar, and the room
+//! beside the page where it answers. The face never moves, so the same spot
+//! that opens its place closes it.
 
 use gpui::{
     div, point, px, AnyElement, Bounds, Context, Focusable as _, InteractiveElement, IntoElement,
@@ -9,12 +9,12 @@ use gpui::{
 use zephium_ui::parts::tools as kit;
 use zephium_ui::parts::{Button, Typed as _};
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _};
+use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
 use super::{Chrome, Place, Shell};
 
-/// The least a page keeps beside the card. In a smaller window the card lies
-/// over it.
+/// The least a page keeps beside it. In a smaller window the page stays as
+/// wide as it is and is seen less far.
 const PAGE: f32 = 480.;
 
 /// The room the card takes with its air.
@@ -140,13 +140,11 @@ impl Shell {
         )
     }
 
-    /// The card, and what of the window it covers where it lies over the page.
     pub(super) fn render_aside(
         &mut self,
         whole: gpui::Size<Pixels>,
-        page: Pixels,
         cx: &mut Context<Self>,
-    ) -> Option<(AnyElement, Option<Bounds<Pixels>>)> {
+    ) -> Option<AnyElement> {
         let part = self.tools.aside.part();
         if part <= 0. {
             return None;
@@ -161,28 +159,22 @@ impl Shell {
             point(left, top),
             gpui::size(size::agent(), whole.height - size::rim() - top),
         );
-        let over = ((page - left) / size::agent()).clamp(0., 1.);
         let content = self.aside_card(card.size, cx);
-        let el = div()
-            .absolute()
-            .inset_0()
-            .child(kit::ground(card, 1. - over, px(0.)))
-            .child(
-                div()
-                    .id("aside")
-                    .role(gpui::Role::Complementary)
-                    .aria_label("Agent")
-                    .absolute()
-                    .left(card.left())
-                    .top(card.top())
-                    .w(card.size.width)
-                    .h(card.size.height)
-                    .rounded(radius::well())
-                    .overflow_hidden()
-                    .occlude()
-                    .child(content),
-            );
-        Some((el.into_any_element(), (over > 0.).then_some(card)))
+        let el = div().absolute().inset_0().child(
+            div()
+                .id("aside")
+                .role(gpui::Role::Complementary)
+                .aria_label("Agent")
+                .absolute()
+                .left(card.left())
+                .top(card.top())
+                .w(card.size.width)
+                .h(card.size.height)
+                .overflow_hidden()
+                .occlude()
+                .child(content),
+        );
+        Some(el.into_any_element())
     }
 
     /// What stands in the card. Its first line leaves the face's place free.
@@ -208,16 +200,28 @@ impl Shell {
         let quiet = rows.is_empty().then(|| {
             div()
                 .px(space::s8())
+                .pt(space::s8())
                 .step(text::body())
                 .text_color(look.ink.tertiary)
                 .child(self.tr("Nothing here yet. What you ask for is done on the canvas."))
         });
         div()
             .size_full()
-            .p(space::s8())
+            .px(space::s8())
+            .pb(space::s16())
             .flex()
             .flex_col()
-            .child(kit::CardHead::new(self.tr("Agent")))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(size::field_bar())
+                    .px(space::s8())
+                    .step(text::title())
+                    .text_color(look.ink.primary)
+                    .child(self.tr("Agent")),
+            )
             .children(quiet)
             .child(
                 div()
@@ -228,8 +232,8 @@ impl Shell {
                     .children(rows),
             )
             .child(
-                div().flex().flex_none().child(
-                    Button::new("ask-agent", self.tr("Ask for something"))
+                div().px(space::s8()).child(
+                    kit::AskLine::new(self.tr("Ask for something"))
                         .on_press(self.on_shell(cx, |s, w, cx| s.ask_in_field(w, cx))),
                 ),
             )
