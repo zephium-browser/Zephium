@@ -541,8 +541,8 @@ impl<H: Capture> Check<'_, H> {
         self.pause(900).await;
         self.picture(&name("answer"), None).await?;
         self.lower(n, "answer").await?;
-        self.recorded(n)?;
         self.spent(n).await?;
+        self.recorded(n)?;
         self.begins(n).await
     }
 
