@@ -18,7 +18,7 @@ use zephium_ui::{
         Button, ButtonKind, ButtonSize, Menu, MenuItem, Typed as _,
     },
     sign::{Glyph, Sign},
-    tokens::{radius, size, space, text, ActiveLook as _},
+    tokens::{radius, size, space, text, ActiveLook as _, Depth},
 };
 
 fn icon(key: &'static str, sign: Sign, label: &'static str) -> Button {
@@ -107,17 +107,21 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn start_note(&mut self, title: &str, w: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn start_note(
+        &mut self,
+        title: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let b = &mut self.places.books;
         b.trash = false;
         b.mentions = None;
-        let words = if title.is_empty() {
-            String::new()
-        } else {
-            format!("# {title}\n")
-        };
         self.clear_line(w, cx);
-        self.read_note(command(words), w, cx);
+        if title.is_empty() {
+            self.blank_note(w, cx)
+        } else {
+            self.read_note(command(format!("# {title}\n")), w, cx);
+        }
     }
 
     pub(super) fn note_list(
@@ -375,7 +379,7 @@ impl Shell {
                         )
                     }),
             )
-            .child(
+            .children((folder.is_some() || !preview.is_empty()).then(|| {
                 div()
                     .flex()
                     .items_center()
@@ -387,18 +391,8 @@ impl Shell {
                             .one_line()
                             .child(dir)
                     }))
-                    .child(small(look.ink.tertiary).min_w_0().one_line().child(
-                        if preview.is_empty() {
-                            if note.preview.is_empty() && plain {
-                                "Nothing written yet".into()
-                            } else {
-                                "No other words".into()
-                            }
-                        } else {
-                            preview
-                        },
-                    )),
-            )
+                    .child(small(look.ink.tertiary).min_w_0().one_line().child(preview))
+            }))
             .on_click(cx.listener(move |s, _, w, cx| {
                 s.places.cursor = resource;
                 if trashed {
@@ -942,12 +936,12 @@ impl Shell {
         .into_any_element()
     }
 
-    pub(super) fn popped(&self, cx: &Context<Self>) -> gpui::Div {
+    pub(super) fn popped(&self, depth: Depth, cx: &Context<Self>) -> gpui::Div {
         let look = cx.look();
         div()
             .occlude()
             .bg(look.tone.overlay)
-            .shadow(look.shadow(zephium_ui::tokens::Depth::Overlay))
+            .shadow(look.shadow(depth))
             .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel))
             .p(size::menu_pad())
     }

@@ -56,7 +56,7 @@ impl<H: Capture> Check<'_, H> {
         );
         self.picture("places-notes", None).await?;
         let note = "# Coastal journal\nA walking guide to the northern shore.\n\n## In the field\n- Photograph the pier at low tide\n- Mark the path to the lighthouse\n\n> Follow the old steps down to the sea.\n\n## Next edition";
-        self.update(|s, w, cx| s.places.write_paragraph(note, w, cx))?;
+        self.update(|s, w, cx| s.write_paragraph(note, w, cx))?;
         ensure!(
             self.wait("formatted note", |s| s.places.shows_text(note))
                 .await?
