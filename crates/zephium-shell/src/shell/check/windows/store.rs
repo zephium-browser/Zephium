@@ -1,7 +1,11 @@
 //! The browser's own button on a page of the store, pressed as a person does.
 use super::*;
+#[cfg(target_os = "macos")]
+use zephium_core::blocker::BlockerSite;
 #[cfg(not(target_os = "macos"))]
 use zephium_host::extensions::ExtensionAsk;
+#[cfg(target_os = "macos")]
+use zephium_host::sites::SiteAsk;
 
 const VIEWER: &str = "chklaanhfefbnpoihckbnefhakgolnmc";
 
@@ -28,12 +32,25 @@ impl Walk<'_> {
     pub(super) async fn store(&mut self) -> Result<()> {
         self.front(0).await?;
         let url = format!("https://chromewebstore.google.com/detail/jsonvue/{VIEWER}");
+        // Its question about cookies fails while the lists stop its log, so
+        // blocking rests on that one address.
+        let asks = BlockerSite::from_url("https://consent.google.com/").context("no site")?;
+        self.at(0)
+            .update(|s, _, _| s.enqueue(Ask::Site(SiteAsk::Pause(asks))))?;
+        self.pause(3000).await;
         let page = self.at(0).enter(&url).await?;
         self.at(0).update(|s, w, cx| s.show_page(page, w, cx))?;
         let start = Instant::now();
         let mut asked = false;
         let at = loop {
-            asked |= native::reject_all();
+            // Pressed once, as a person does: seen, scrolled to, pressed.
+            if !asked && native::reject_all().await.is_some() {
+                self.pause(1500).await;
+                if let Some((x, y)) = native::reject_all().await {
+                    self.at(0).host()?.borrow().click_at(page, x, y)?;
+                    asked = true;
+                }
+            }
             if let Some(at) = native::button().await {
                 break at;
             }
@@ -114,24 +131,19 @@ mod native {
         views.find_map(|view| within(&view, host))
     }
 
-    /// Presses "Reject all" where the store's owner asks about its own
-    /// cookies, and nothing else anywhere else.
-    pub(super) fn reject_all() -> bool {
-        const PRESS: &str = r#"(() => {
-            if (location.origin !== "https://consent.google.com") return;
+    /// The middle of "Reject all" where the store's owner asks about its own
+    /// cookies, brought into view. Nothing else is pressed there.
+    pub(super) async fn reject_all() -> Option<(f64, f64)> {
+        const WHERE: &str = r#"(() => {
+            if (location.origin !== "https://consent.google.com") return "";
             const all = [...document.querySelectorAll("button, input[type=submit]")];
             const said = (el) => (el.value || el.textContent || "").trim();
-            all.find((el) => said(el) === "Reject all")?.click();
+            const it = all.find((el) => said(el) === "Reject all" && el.offsetParent);
+            it?.scrollIntoView({ block: "center" });
+            const at = it?.getBoundingClientRect();
+            return at?.width > 20 ? `${at.x + at.width / 2} ${at.y + at.height / 2}` : "";
         })()"#;
-        let Some(page) = page_of("consent.google.com") else {
-            return false;
-        };
-        let none: Option<&AnyObject> = None;
-        // SAFETY: as above. The answer is not waited for.
-        unsafe {
-            let () = msg_send![&*page, evaluateJavaScript: &*NSString::from_str(PRESS), completionHandler: none];
-        }
-        true
+        place("consent.google.com", WHERE).await
     }
 
     /// The middle of our button, once the page shows it.
@@ -141,9 +153,19 @@ mod native {
                 ?.getBoundingClientRect();
             return at?.width > 20 ? `${at.x + at.width / 2} ${at.y + at.height / 2}` : "";
         })()"#;
+        place("chromewebstore.google.com", WHERE).await
+    }
+
+    async fn place(host: &str, script: &str) -> Option<(f64, f64)> {
+        let words = words(host, script).await?;
+        let (x, y) = words.split_once(' ')?;
+        Some((x.parse().ok()?, y.parse().ok()?))
+    }
+
+    pub(super) async fn words(host: &str, script: &str) -> Option<String> {
         let (send, got) = tokio::sync::oneshot::channel();
         {
-            let page = page_of("chromewebstore.google.com")?;
+            let page = page_of(host)?;
             let send = std::cell::Cell::new(Some(send));
             let done = block2::RcBlock::new(move |value: *mut AnyObject, _: *mut AnyObject| {
                 // SAFETY: WebKit lends the value for this call.
@@ -155,12 +177,10 @@ mod native {
             });
             // SAFETY: as above, with a block of the documented signature.
             unsafe {
-                let () = msg_send![&*page, evaluateJavaScript: &*NSString::from_str(WHERE), completionHandler: &*done];
+                let () = msg_send![&*page, evaluateJavaScript: &*NSString::from_str(script), completionHandler: &*done];
             }
         }
         let words = tokio::time::timeout(Duration::from_secs(3), got).await;
-        let words = words.ok()?.ok()??;
-        let (x, y) = words.split_once(' ')?;
-        Some((x.parse().ok()?, y.parse().ok()?))
+        words.ok()?.ok()?
     }
 }
