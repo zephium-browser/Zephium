@@ -236,7 +236,12 @@ impl Downloads {
                 return;
             };
             transfer.user_pausing = false;
-            let Some(data) = data.filter(|_| !transfer.cancelling) else {
+            if transfer.cancelling {
+                drop(active);
+                self.terminal(id, DownloadState::Cancelled, None);
+                return;
+            }
+            let Some(data) = data else {
                 drop(active);
                 self.terminal(id, DownloadState::Failed, Some(DownloadError::Unavailable));
                 return;
@@ -796,6 +801,15 @@ impl Downloads {
         });
         panel.beginSheetModalForWindow_completionHandler(&window, &callback);
     }
+    // Delegate notifications can precede the cancel completion. Keep the
+    // staging folder until WebKit has finished producing any resume data.
+    fn awaiting_cancel(&self, id: DownloadId) -> bool {
+        self.active
+            .borrow()
+            .get(&id)
+            .is_some_and(|transfer| transfer.cancelling && transfer.destination.is_some())
+    }
+
     pub(super) fn cancel(&self, id: DownloadId, error: Option<DownloadError>) {
         let native = {
             let mut active = self.active.borrow_mut();
@@ -823,6 +837,10 @@ impl Downloads {
             transfer.record.revision += 1;
             transfer.record.error = error;
             self.changed(transfer.partition.profile());
+            // A pause already owns the native cancel completion.
+            if transfer.user_pausing {
+                return;
+            }
             (
                 transfer.native.clone(),
                 transfer.destination_reply.take(),
@@ -1134,13 +1152,17 @@ define_class!(
         }
         #[unsafe(method(downloadDidFinish:))]
         unsafe fn finished(&self, _download: &WKDownload) {
-            if let Some(manager) = self.ivars().manager.upgrade() {
+            if let Some(manager) = self.ivars().manager.upgrade()
+                && !manager.awaiting_cancel(*self.ivars().id)
+            {
                 manager.native_finished(*self.ivars().id);
             }
         }
         #[unsafe(method(download:didFailWithError:resumeData:))]
         unsafe fn failed(&self, _download: &WKDownload, error: &NSError, resume: Option<&NSData>) {
-            if let Some(manager) = self.ivars().manager.upgrade() {
+            if let Some(manager) = self.ivars().manager.upgrade()
+                && !manager.awaiting_cancel(*self.ivars().id)
+            {
                 let cause = download_error(error);
                 // Static domain classes and numeric codes only; never descriptions,
                 // filenames, URLs, origins, paths, resume data or userInfo contents.

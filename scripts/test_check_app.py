@@ -381,12 +381,16 @@ print("PASS clean quit")
                   "controllers 20ms engine processes 11000ms handles 25ms cleanup 30ms downloads 0ms "
                   "product 1ms protection 0ms store 20ms marker 1ms updates 0ms diagnostics 0ms "
                   "temporary 0ms release 2ms listener 0ms")
-        lines = ["PASS journey complete", timing, timing.replace("writers", "private"),
+        failure = "Download staging remove directory failed (errno 66)"
+        lines = ["PASS journey complete", failure, failure + " /private/name",
+                 failure.replace("remove directory", "private"), timing, timing.replace("writers", "private"),
                  timing.replace("25ms", "25ms extra"), timing + " https://private.invalid/"]
         command = [sys.executable, "-S", "-c", f"print({chr(10).join(lines)!r}); raise SystemExit(1)"]
         with subprocess.Popen(command, stdout=subprocess.PIPE) as app:
             result = quit_check.supervise(app, self.root, "page", 5)
         self.assertEqual(result.summary().count(timing), 1)
+        self.assertEqual(result.log.count("Download staging"), 1)
+        self.assertIn(failure + "\n", result.log)
         self.assertEqual(result.log.count("Browser shutdown"), 1)
         self.assertIn("exit 1", result.summary())
 
