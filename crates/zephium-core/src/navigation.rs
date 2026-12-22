@@ -49,11 +49,17 @@ pub fn search_query(input: &str) -> Option<Url> {
     if value.is_empty() || looks_like_local_path(value) {
         return None;
     }
-    if has_leading_scheme_separator(value) || Url::parse(value).is_ok() {
-        let parsed = Url::parse(value).ok()?;
-        if !is_allowed(&parsed) && !opaque_search_phrase(value, &parsed) {
+    if let Ok(parsed) = Url::parse(value) {
+        let searchable = is_allowed(&parsed)
+            || opaque_search_phrase(value, &parsed)
+            || (parsed.cannot_be_a_base()
+                && !is_reserved_host(parsed.scheme())
+                && bare_host_with_port(value));
+        if !searchable {
             return None;
         }
+    } else if has_leading_scheme_separator(value) {
+        return None;
     }
     if !embedded_web_targets_allowed(value) {
         return None;
@@ -855,6 +861,27 @@ mod tests {
             search_query("example.com").unwrap().as_str(),
             "https://duckduckgo.com/?q=example.com"
         );
+        for input in [
+            "example.com:8080",
+            "localhost:8080",
+            "myrouter:8080/path?q=a&b",
+        ] {
+            let url = search_query(input).unwrap();
+            assert_eq!(url.host_str(), Some("duckduckgo.com"));
+            assert!(url
+                .query_pairs()
+                .any(|(key, value)| key == "q" && value == input));
+        }
+        for input in [
+            "custom:payload",
+            "example.com:payload",
+            "localhost:65536",
+            "tauri.localhost:8080",
+            "IPC.LOCALHOST.:8080/path",
+            "tel:1234",
+        ] {
+            assert!(search_query(input).is_none(), "{input}");
+        }
         assert!(search_query("https://user:secret@example.com/").is_none());
         assert!(search_query("file:///private.txt").is_none());
         assert!(search_query("https://").is_none());
