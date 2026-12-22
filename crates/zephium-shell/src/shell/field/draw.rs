@@ -235,20 +235,35 @@ impl Shell {
         if !self.pages.borrow().lies_under(at.dilate(near)) {
             return Under::Own;
         }
-        #[cfg(target_os = "macos")]
-        if cx.look().sidebar_cover == 0. {
-            use zephium_page_surface::{Round, Veil};
-            use zephium_ui::tokens::radius;
-            let (radius, round) = match piece {
-                Piece::Field => (radius::window(), Round::Foot),
-                Piece::Card => (radius::card(), Round::All),
-            };
-            let veil = self.field.veils[piece as usize]
-                .get_or_insert_with(|| Veil::new(f32::from(radius).into(), round, window, cx));
-            let dark = cx.look().is_dark();
-            return Under::Page(veil.as_ref().map(|veil| veil.element(dark)));
+        Under::Page(self.veil(piece, window, cx))
+    }
+
+    /// The window's own material over the page.
+    #[cfg(target_os = "macos")]
+    fn veil(
+        &mut self,
+        piece: Piece,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        use zephium_page_surface::{Round, Veil};
+        use zephium_ui::tokens::radius;
+        if cx.look().sidebar_cover != 0. {
+            return None;
         }
-        Under::Page(None)
+        let (radius, round) = match piece {
+            Piece::Field => (radius::window(), Round::Foot),
+            Piece::Card => (radius::card(), Round::All),
+        };
+        let veil = self.field.veils[piece as usize]
+            .get_or_insert_with(|| Veil::new(f32::from(radius).into(), round, window, cx));
+        let dark = cx.look().is_dark();
+        veil.as_ref().map(|veil| veil.element(dark))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn veil(&mut self, _: Piece, _: &mut Window, _: &mut Context<Self>) -> Option<AnyElement> {
+        None
     }
 
     /// The mark before the words: a site they name, else what is done with
