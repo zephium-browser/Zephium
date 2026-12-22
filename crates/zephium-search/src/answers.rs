@@ -68,10 +68,9 @@ pub fn read_answers(page: &ResultsPage, query: &str) -> crate::Result<Vec<Answer
         Err(crate::PageFailure::Consent) => return Err(Error::Wall(Wall::Consent)),
         Err(_) => return Ok(Vec::new()),
     }
-    if page
-        .html
-        .starts_with("<main><p>Before you continue</p></main>")
-    {
+    let html = &page.html;
+    let html = html.strip_prefix(crate::source::FILLING).unwrap_or(html);
+    if html.starts_with("<main><p>Before you continue</p></main>") {
         return Err(Error::Wall(Wall::Consent));
     }
     let mut queries = page.url.query_pairs().filter(|(key, _)| key == "q");
@@ -80,11 +79,11 @@ pub fn read_answers(page: &ResultsPage, query: &str) -> crate::Result<Vec<Answer
             .url
             .query_pairs()
             .any(|(key, _)| matches!(key.as_ref(), "udm" | "tbm"))
-        || !page.html.starts_with("<main>")
+        || !html.starts_with("<main>")
     {
         return Ok(Vec::new());
     }
-    let Some((_, tail)) = page.html.split_once("</main><!--answers:") else {
+    let Some((_, tail)) = html.split_once("</main><!--answers:") else {
         return Ok(Vec::new());
     };
     let Some((json, rest)) = tail.split_once("-->") else {

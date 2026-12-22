@@ -274,6 +274,28 @@ fn score_stays_with_its_team_when_the_teams_appear_in_reverse_order() {
         [Answer::Panel(p)] if p.kind == PanelKind::Music && p.facts[0].value == "Fala"));
 }
 
+/// A page says of itself how far it has come, so nobody is sent to it while
+/// it is still on its way.
+#[test]
+fn a_page_is_waited_for_until_it_is_all_there() {
+    use zephium_search::{come, Come};
+    const ROWS: &str = r#"<main><article><h2><a href="https://a.example/">A</a></h2></article>"#;
+    for (html, want) in [
+        // A first visit, before the engine loads the real page.
+        ("<!--loading--><main><p></p></main>", Come::Nothing),
+        (&format!("<!--filling-->{ROWS}"), Come::Filling),
+        (ROWS, Come::Whole),
+        ("<!--settled--><main><p>News</p></main>", Come::Unknown),
+        ("<main><p>Before you continue</p></main>", Come::Nothing),
+    ] {
+        assert_eq!(come(html), want, "{html}");
+    }
+    // What came is read, even if the rest never does.
+    let html =
+        r#"<!--filling--><main></main><!--answers:[{"kind":"question","question":"Why?"}]-->"#;
+    assert_eq!(answers(html).len(), 1);
+}
+
 #[tokio::test]
 async fn related_questions_alone_never_hide_a_page_that_could_not_be_read() {
     let html = "<main></main><!--answers:[{\"kind\":\"question\",\"question\":\"Why?\"}]-->";

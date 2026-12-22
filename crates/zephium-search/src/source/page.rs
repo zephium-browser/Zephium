@@ -12,11 +12,12 @@ use zephium_map::{
 use zephium_map_driver::{parse_results_page, MAX_RESULTS_SOURCE_BYTES};
 pub use zephium_map_driver::{IllustratedPage, PageTile, Reading, ResultsPage, ResultsSource};
 
-pub fn inspect_results(
-    page: &ResultsPage,
-    engine: SearchEngine,
-    query: &str,
-) -> zephium_map_driver::ResultsInspection {
+pub use zephium_map_driver::ResultsInspection;
+
+/// What the reader puts before a page that has something to show already.
+pub(crate) const FILLING: &str = "<!--filling-->";
+
+pub fn inspect_results(page: &ResultsPage, engine: SearchEngine, query: &str) -> ResultsInspection {
     let mut inspection = zephium_map_driver::inspect_results(page, engine, query);
     if inspection.pending
         && engine == SearchEngine::Google
@@ -27,6 +28,30 @@ pub fn inspect_results(
         inspection.pending = false;
     }
     inspection
+}
+
+/// How far the first page of the default engine has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Come {
+    /// Its rows, with everything that belongs to them.
+    Whole,
+    /// Rows or an answer. Pictures and prices are still on the way.
+    Filling,
+    /// It is complete, and nothing on it is known here.
+    Unknown,
+    Nothing,
+}
+
+pub fn come(html: &str) -> Come {
+    if html.starts_with("<main><article>") {
+        Come::Whole
+    } else if html.starts_with("<!--settled-->") {
+        Come::Unknown
+    } else if html.starts_with(FILLING) {
+        Come::Filling
+    } else {
+        Come::Nothing
+    }
 }
 
 /// Only committed external pages can become cards. Reject other engine
@@ -130,7 +155,7 @@ impl HiddenPage<'_> {
             if media.is_some() {
                 TAB_TIMEOUT
             } else if engine == SearchEngine::Google {
-                Duration::from_secs(2)
+                Duration::from_secs(6)
             } else {
                 Duration::from_secs(21)
             },

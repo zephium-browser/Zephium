@@ -16,9 +16,13 @@ use zephium_core::{
 };
 use zephium_public_fetch::RouteSource;
 use zephium_search::{
-    inspect_results, Access, ConfiguredServer, Depth, Field, HiddenPage, PageFailure, Reading,
-    Request, ResultReader, ResultsPage, ResultsSource, Source, Subject, Suggestion, WebSuggestions,
+    come, inspect_results, Access, Come, ConfiguredServer, Depth, Field, HiddenPage, PageFailure,
+    Reading, Request, ResultReader, ResultsInspection, ResultsPage, ResultsSource, Source, Subject,
+    Suggestion, WebSuggestions,
 };
+
+/// How long rows that are there wait for what belongs to them.
+const FILLING: Duration = Duration::from_millis(600);
 
 #[derive(Default, Clone)]
 pub(super) struct HiddenReads(Arc<Mutex<HashMap<ItemId, Slot>>>);
@@ -201,10 +205,15 @@ impl ResultsSource for Search {
             let read = async {
                 let mut attempt = 0;
                 let mut first_tile = None;
+                let mut rows = None;
                 // Give the default engine one bounded load.
                 // Keep the same view through slow hydration and redirects.
                 let primary = engine == SearchEngine::Google && !continuation;
-                let budget = if continuation || primary { 2 } else { 7 };
+                let budget = match (continuation, primary) {
+                    (true, _) => 2,
+                    (_, true) => 5,
+                    _ => 7,
+                };
                 let polling = || started.elapsed() < Duration::from_secs(budget);
                 let wanted = zephium_search::tile_limit(engine, &url, continuation);
                 loop {
@@ -248,24 +257,35 @@ impl ResultsSource for Search {
                                 truncated: doc.truncated,
                             };
                             zephium_search::check_results_url(engine, &page.url, &query)?;
-                            // A settled document or the first projected row is enough
-                            // to end polling. The source validates and parses it off
-                            // thread. Avoid parsing the whole page twice for readiness.
-                            if primary
-                                && wanted == 0
-                                && (page.html.starts_with("<main><article>")
-                                    || page.html.starts_with("<!--settled-->")
-                                    || attempt >= 6)
+                            // The source validates and parses it off thread. Avoid
+                            // parsing the whole page twice for readiness.
+                            let come = if primary && wanted == 0 {
+                                come(&page.html)
+                            } else {
+                                Come::Nothing
+                            };
+                            let since = (come == Come::Filling)
+                                .then(|| *rows.get_or_insert_with(tokio::time::Instant::now));
+                            if matches!(come, Come::Whole | Come::Unknown)
+                                || since.is_some_and(|since| since.elapsed() >= FILLING)
                             {
                                 return Ok((page, vec![]));
                             }
                             let words = query.clone();
-                            let (page, inspection) = tokio::task::spawn_blocking(move || {
-                                let inspection = inspect_results(&page, engine, &words);
-                                (page, inspection)
-                            })
-                            .await
-                            .map_err(|_| PageFailure::Unavailable)?;
+                            let (page, inspection) = if since.is_some() {
+                                let filling = ResultsInspection {
+                                    pending: true,
+                                    ..Default::default()
+                                };
+                                (page, filling)
+                            } else {
+                                tokio::task::spawn_blocking(move || {
+                                    let inspection = inspect_results(&page, engine, &words);
+                                    (page, inspection)
+                                })
+                                .await
+                                .map_err(|_| PageFailure::Unavailable)?
+                            };
                             // Wait briefly for neighbouring thumbnails, never for lazy
                             // images outside the viewport.
                             let partial = wanted > 0
@@ -288,7 +308,11 @@ impl ResultsSource for Search {
                                 return Ok((page, vec![]));
                             }
                             tokio::time::sleep(Duration::from_millis(if primary && wanted == 0 {
-                                40
+                                if attempt < 16 {
+                                    40
+                                } else {
+                                    190
+                                }
                             } else if first_tile.is_some() {
                                 65
                             } else if attempt < 7 {

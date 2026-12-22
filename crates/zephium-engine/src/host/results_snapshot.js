@@ -687,6 +687,7 @@ function results(engine, tileLimit) {
   } catch { continue; }
   if (!images && !videos && kept < (engine === "google" ? 1 : 2) && find('[aria-busy="true"],main [role="progressbar"]'))
     pending++;
+  let told = "";
   if (!kept) {
     const challenge = find(
       'form#captcha-form,#challenge-form,.cf-turnstile,#anomaly-modal,iframe[src*="/recaptcha/"],iframe[src*="hcaptcha.com"]',
@@ -698,7 +699,8 @@ function results(engine, tileLimit) {
     const heading = words(find("main h1,h1"), 128);
     if (apply(test, /^(sign in|log in|login)( to continue)?$/i, [heading]))
       html += "<h1>" + escape(heading) + "</h1>";
-    html += "<p>" + escape(words(status, 2048)) + "</p>";
+    told = words(status, 2048);
+    html += "<p>" + escape(told) + "</p>";
     html += "<p>" + escape(words(find("title"), 300)) + "</p>";
   }
   const offset = engine === "duckduckgo" && find('form input[name="s"]');
@@ -713,7 +715,14 @@ function results(engine, tileLimit) {
     try { answers = answerSnapshot(find); } catch {}
   }
   if (answers) pending = 0;
-  if (engine === "google" && !images && !videos && !kept && !pending && !answers &&
-      apply(ready, doc, []) === "complete") return "0<!--settled-->" + html + "</main>";
+  if (engine === "google" && !images && !videos) {
+    const state = apply(ready, doc, []);
+    // Pictures and prices come after their rows. A first visit gets a page
+    // with nothing on it, which then loads the real one.
+    if (kept || answers) {
+      if (state === "loading") return "0<!--filling-->" + html + "</main>" + answers;
+    } else if (state === "loading" || !told) pending = 1;
+    else if (!pending && state === "complete") return "0<!--settled-->" + html + "</main>";
+  }
   return (pending ? "0<!--loading-->" : "0") + html + "</main>" + answers;
 }
