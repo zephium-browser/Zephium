@@ -93,6 +93,7 @@ pub trait Capture {
     fn freeze(&mut self, frames: Vec<Frame>) -> Result<()>;
     fn thaw(&mut self, cx: &mut gpui::App) -> bool;
     fn click(&self, id: CardId, url: &str, y: f64) -> Result<()>;
+    fn click_at(&self, id: CardId, x: f64, y: f64) -> Result<()>;
     /// A press as the window gets it, which also moves the keyboard. It is
     /// made by calling it, once this is let go: it may draw at once.
     fn press(&self, id: CardId, url: Option<&str>, y: f64) -> Result<Option<Press>>;

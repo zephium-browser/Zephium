@@ -19,6 +19,7 @@ mod tasks;
 #[cfg(test)]
 mod tests;
 mod window;
+mod work;
 mod workflows;
 pub use window::CanvasEdit;
 
@@ -173,7 +174,7 @@ impl ProductStore {
         let version = db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .map_err(error)?;
-        if version < 68 {
+        if version < 69 {
             let backup = existing
                 .then(|| migrate::verified_copy(&db, root, profile))
                 .transpose()
@@ -257,7 +258,7 @@ fn read(
                 [id.to_string()],
                 |r| {
                     let url: String = r.get(0)?;
-                    require(valid_url(&url))?;
+                    require(valid_page(&url))?;
                     Ok(View::Page {
                         url,
                         title: r.get(1)?,
@@ -393,6 +394,7 @@ impl ProductEdit<'_> {
         let metadata = intent.metadata(scope);
         let scroll = matches!(intent, CanvasEdit::SidebarScroll(_));
         edit.record_window_edit(intent).map_err(error)?;
+        edit.remember_work().map_err(error)?;
         // Scrolling changes the home projection but never edits the space's name.
         if !scroll && !edit.changes.is_empty() {
             if typing && let Some(key) = &metadata {

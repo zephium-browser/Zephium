@@ -104,6 +104,29 @@ impl Product {
     pub(crate) async fn close(self) -> Result<(), Error> {
         self.writer.close().await
     }
+    pub(crate) async fn work(&self, scope: Scope, read: WorkRead) -> Result<WorkView, Error> {
+        self.check(scope.profile)?;
+        self.writer.work(scope, read).await
+    }
+    pub(crate) fn assignment(&self) -> Option<ResourceId> {
+        self.writer.assignment()
+    }
+    pub(crate) fn assigned(&self, token: ResourceId) -> Self {
+        Self {
+            writer: self.writer.assigned(token),
+            ..self.clone()
+        }
+    }
+    pub(crate) async fn queue(&self) -> Result<WorkQueue, Error> {
+        self.writer.work_queue().await
+    }
+    pub(crate) async fn stopped(&self, run: ResourceId) -> Result<(), Error> {
+        self.writer.stopped(run).await
+    }
+    pub(crate) async fn report(&self, scope: Scope, action: Drive) -> Result<(), Error> {
+        self.check(scope.profile)?;
+        self.writer.report(scope, action).await.map(|_| ())
+    }
     pub(crate) fn runs<H: w::Host + Checkpoints + 'static>(
         &self,
         host: Arc<H>,
@@ -121,6 +144,59 @@ impl Product {
     }
     pub(crate) fn control(&self) -> (WorkspaceControl, mpsc::Receiver<WorkflowRequest>) {
         WorkspaceControl::new(self.id, self.writer.clone(), Profile::admit)
+    }
+    pub(crate) async fn conversations(
+        &self,
+        scope: Scope,
+    ) -> Result<
+        Vec<(
+            outside::Session,
+            zephium_agents::Provider,
+            outside::Conversation,
+        )>,
+        Error,
+    > {
+        self.check(scope.profile)?;
+        self.writer.conversations(scope).await
+    }
+    pub(crate) async fn entry(
+        &self,
+        key: outside::Session,
+        seq: u64,
+    ) -> Result<outside::Entry, Error> {
+        self.check(key.scope.profile)?;
+        self.writer.entry(key, seq).await
+    }
+    pub(crate) async fn transcript(
+        &self,
+        key: outside::Session,
+        before: Option<u64>,
+    ) -> Result<Vec<zephium_agents::Item>, Error> {
+        self.check(key.scope.profile)?;
+        self.writer.session_log(key, before).await
+    }
+    pub(crate) async fn session_results(
+        &self,
+        key: outside::Session,
+    ) -> Result<(Vec<outside::ResultItem>, Vec<String>), Error> {
+        self.check(key.scope.profile)?;
+        self.writer.session_results(key).await
+    }
+    pub(crate) async fn name_session(
+        &self,
+        key: outside::Session,
+        title: String,
+    ) -> Result<(), Error> {
+        self.check(key.scope.profile)?;
+        self.writer.name_session(key, title).await
+    }
+    pub(crate) async fn archive_session(
+        &self,
+        key: outside::Session,
+        archived: bool,
+    ) -> Result<(), Error> {
+        self.check(key.scope.profile)?;
+        self.writer.archive_session(key, archived).await
     }
     pub(crate) fn sessions(&self) -> outside::Sessions {
         outside::Sessions::new(

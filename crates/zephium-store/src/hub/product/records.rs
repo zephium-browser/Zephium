@@ -9,7 +9,6 @@ pub type RecordRows = BTreeMap<(RecordTable, ResourceId, u64), String>;
 pub enum RecordTable {
     OutsideRuns,
     AgentResults,
-    AgentLog,
     TaskDetails,
     Watches,
     TaskEvidence,
@@ -22,10 +21,9 @@ pub enum RecordTable {
 }
 
 impl RecordTable {
-    const ALL: [(Self, &'static str); 12] = [
+    const ALL: [(Self, &'static str); 11] = [
         (Self::OutsideRuns, "outside_runs"),
         (Self::AgentResults, "agent_results"),
-        (Self::AgentLog, "agent_log"),
         (Self::TaskDetails, "task_details"),
         (Self::Watches, "watches"),
         (Self::TaskEvidence, "task_evidence"),
@@ -110,6 +108,93 @@ impl ProductStore {
 }
 
 impl ProductEdit<'_> {
+    /// The worker resolves the selected card and its revision. Read its
+    /// immutable blob off the writer thread, verifying the contents on use.
+    pub fn picture(
+        &self,
+        digest: String,
+        limit: usize,
+    ) -> impl FnOnce() -> Option<Vec<u8>> + Send + use<> {
+        let media = self.media.clone();
+        let profile = self.profile;
+        move || {
+            use sha2::{Digest, Sha256};
+            let bytes = media.read(profile, &digest, limit.min(5 << 20))?;
+            (format!("{:x}", Sha256::digest(&bytes)) == digest).then_some(bytes)
+        }
+    }
+
+    /// The transcript stays out of the profile snapshot. Read an indexed page
+    /// inside the same transaction that checked the session's owning card.
+    pub fn agent_items(
+        &self,
+        run: ResourceId,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Result<Vec<(u64, String)>, Error> {
+        let mut query = self.tx.prepare_cached(
+            "SELECT ordinal,json_remove(body,'$.detail','$.settled') FROM agent_log WHERE id=?1 AND ordinal<?2 ORDER BY ordinal DESC LIMIT ?3"
+        ).map_err(error)?;
+        let mut rows = query
+            .query(params![
+                run.to_string(),
+                before.unwrap_or(u64::MAX).min(i64::MAX as u64),
+                limit.min(50)
+            ])
+            .map_err(error)?;
+        let mut items = Vec::new();
+        while let Some(row) = rows.next().map_err(error)? {
+            let text = row
+                .get_ref(1)
+                .map_err(error)?
+                .as_str()
+                .map_err(|_| Error::Invalid)?;
+            if text.len() > 65536 {
+                return Err(Error::Invalid);
+            }
+            items.push((row.get(0).map_err(error)?, text.to_owned()));
+        }
+        items.reverse();
+        Ok(items)
+    }
+
+    /// Only fetch the large fields on explicit inspection of a single entry.
+    pub fn agent_entry(&self, run: ResourceId, seq: u64) -> Result<String, Error> {
+        self.tx
+            .prepare_cached("SELECT body FROM agent_log WHERE id=?1 AND ordinal=?2")
+            .map_err(error)?
+            .query_row(params![run.to_string(), seq], |r| r.get(0))
+            .map_err(error)
+    }
+
+    pub fn settle_agent_turn(&self, run: ResourceId, seq: u64, details: &str) -> Result<(), Error> {
+        if details.len() > 1 << 20 {
+            return Err(Error::Capacity);
+        }
+        let changed=self.tx.prepare_cached("UPDATE agent_log SET body=json_set(body,'$.settled',json(?3)) WHERE id=?1 AND ordinal=?2").map_err(error)?
+        .execute(params![run.to_string(),seq,details]).map_err(error)?;
+        if changed != 1 {
+            return Err(Error::Invalid);
+        }
+        Ok(())
+    }
+
+    pub fn save_agent_item(&self, run: ResourceId, seq: u64, body: &str) -> Result<(), Error> {
+        if seq > MAX_ROWS as u64 || body.len() > 1 << 20 {
+            return Err(Error::Capacity);
+        }
+        self.tx
+            .prepare_cached(
+                "INSERT INTO agent_log VALUES (?1,?2,?3)
+            ON CONFLICT(id,ordinal) DO UPDATE SET body=CASE WHEN json_type(agent_log.body,'$.settled') IS NULL
+              THEN excluded.body ELSE json_set(excluded.body,'$.settled',json_extract(agent_log.body,'$.settled')) END",
+            )
+            .map_err(error)?
+            .execute(params![run.to_string(), seq, body])
+            .map_err(error)?;
+        Ok(())
+    }
+
     pub fn update_records(
         &self,
         before: &RecordRows,
@@ -127,6 +212,11 @@ impl ProductEdit<'_> {
                 .keys()
                 .filter(|key| key.0 == table && !after.contains_key(key))
             {
+                if table == RecordTable::OutsideRuns {
+                    self.tx
+                        .execute("DELETE FROM agent_log WHERE id=?1", [key.1.to_string()])
+                        .map_err(error)?;
+                }
                 delete
                     .execute(params![key.1.to_string(), key.2])
                     .map_err(error)?;

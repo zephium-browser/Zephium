@@ -64,7 +64,12 @@ impl Tool {
     fn in_card(self) -> bool {
         matches!(
             self,
-            Self::Home | Self::Tasks | Self::Notes | Self::Time | Self::Bell
+            Self::Home
+                | Self::Tasks
+                | Self::Notes
+                | Self::Time
+                | Self::Extensions
+                | Self::Bell
         )
     }
 
@@ -137,7 +142,6 @@ impl Tool {
     /// The part of the settings that is its place.
     fn settings(self) -> Option<Group> {
         match self {
-            Self::Extensions => Some(Group::Extensions),
             Self::Passwords => Some(Group::Passwords),
             _ => None,
         }
@@ -146,13 +150,14 @@ impl Tool {
     /// What of it can stand whole in the middle of the window.
     pub(in crate::shell) fn whole(self) -> Option<Panel> {
         Some(match self {
-            Self::Home | Self::Extensions | Self::Passwords => return None,
+            Self::Home | Self::Passwords => return None,
             Self::Tasks => Panel::Tasks,
             Self::Notes => Panel::Notes,
             Self::Time => Panel::Time,
             Self::History => Panel::History,
             Self::Bookmarks => Panel::Bookmarks,
             Self::Downloads => Panel::Downloads,
+            Self::Extensions => Panel::Extensions,
             Self::Bell => Panel::Needs,
         })
     }
@@ -312,7 +317,7 @@ impl Shell {
     fn card_of(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match tool {
             Tool::Home => self.home_card(window, cx),
-            Tool::Bell | Tool::Tasks | Tool::Notes | Tool::Time => {
+            Tool::Bell | Tool::Tasks | Tool::Notes | Tool::Time | Tool::Extensions => {
                 let Some(panel) = tool.whole() else {
                     return div().into_any_element();
                 };

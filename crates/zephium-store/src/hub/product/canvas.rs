@@ -470,8 +470,19 @@ impl Edit<'_> {
         for (ordinal, (content, position)) in (first..).zip(batch) {
             let (kind, title) = match content {
                 Open::Batch(_) => return Err(DbError::InvalidQuery),
-                Open::Page { url, title } => {
-                    require(valid_url(&url) && text(&title, 4096))?;
+                Open::Page { .. } | Open::Extension { .. } => {
+                    let (url, title, own) = match content {
+                        Open::Extension { url, title } => {
+                            require(zephium_core::navigation::extension_page(&url).is_some())?;
+                            (url, title, true)
+                        }
+                        Open::Page { url, title } => {
+                            require(valid_url(&url))?;
+                            (url, title, false)
+                        }
+                        _ => return Err(DbError::InvalidQuery),
+                    };
+                    require(text(&title, 4096))?;
                     let id = ItemId::generate();
                     db.execute(
                         "INSERT INTO pages(id,url,title,anonymous) VALUES(?1,?2,?3,?4)",
@@ -479,7 +490,7 @@ impl Edit<'_> {
                             id.to_string(),
                             url,
                             title,
-                            matches!(
+                            !own && matches!(
                                 origin,
                                 Origin::Agent(_) | Origin::Card(_) | Origin::External
                             )
@@ -789,7 +800,7 @@ impl Edit<'_> {
                 url,
                 title,
             } => {
-                require(valid_url(&url) && text(&title, 4096))?;
+                require(valid_page(&url) && text(&title, 4096))?;
                 if let Some(app) = db
                     .query_row(
                         "SELECT app FROM app_pages WHERE view_id=?1 AND opened=1",

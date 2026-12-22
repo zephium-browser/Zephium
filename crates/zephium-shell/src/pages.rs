@@ -722,6 +722,13 @@ impl Surfaces {
             false
         });
     }
+    /// Pages of an extension that waited for it to run may open now.
+    pub(crate) fn wake_own(&mut self, runs: &dyn Fn(&str) -> bool) {
+        let Some(main) = &self.main else { return };
+        for id in main.borrow_mut().wake_own(runs) {
+            self.requested.remove(&id);
+        }
+    }
     pub fn cancel_requests(&mut self, wanted: &[CardId]) {
         self.requested.retain(|id| !wanted.contains(id));
     }

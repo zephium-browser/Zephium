@@ -15,9 +15,12 @@ impl WorkspaceControl {
         let mut reply = at
             .step(Right::Look, move |w| {
                 let rows = match what {
+                    At::Skills | At::Knowledge | At::Workspaces if caller.session.is_some() => {
+                        return Err(Refusal::Bound)
+                    }
                     At::Cards => cards(w, scope, &caller, &sites)?,
                     At::Workspaces => workspaces(w, scope)?,
-                    At::Tasks => tasks(w, scope)?,
+                    At::Tasks => tasks(w, scope, caller.session.is_some())?,
                     At::Knowledge => knowledge(w, scope)?,
                     At::Skills => skills(w, scope)?,
                     At::Workflows => workflows(w, scope, &flows)?,
@@ -106,6 +109,16 @@ fn cards(w: &Worker, scope: Scope, caller: &Caller, sites: &[String]) -> Told<Ve
     for card in &canvas.cards {
         let mut facts = Vec::new();
         let mut title = open_words(&card.title);
+        if let CardKind::AgentSession(run) = card.kind
+            && let Some(row) = w.records.sessions.get(&run)
+            && row.session.scope == scope
+            && let Some(step) = row
+                .steps
+                .last()
+                .filter(|s| safe(s, 512) && !s.contains("://"))
+        {
+            facts.push(step.clone())
+        }
         let own = w.made_by(scope, card, caller);
         if let CardKind::Page(id) = card.kind {
             let View::Page { title: at, url, .. } =
@@ -197,8 +210,11 @@ pub(super) fn open_tasks(w: &Worker, scope: Scope) -> Told<Vec<Task>> {
         }
     }
 }
-fn tasks(w: &Worker, scope: Scope) -> Told<Vec<Item>> {
-    let all = open_tasks(w, scope)?;
+fn tasks(w: &Worker, scope: Scope, bound: bool) -> Told<Vec<Item>> {
+    let mut all = open_tasks(w, scope)?;
+    if bound {
+        all.retain(|t| t.context.workspace == scope.workspace)
+    }
     let ids: Vec<_> = all.iter().map(|t| t.id.to_string()).collect();
     Ok(all
         .iter()

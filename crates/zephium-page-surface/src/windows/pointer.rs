@@ -70,6 +70,7 @@ unsafe extern "system" fn messages(
 ) -> LRESULT {
     match msg {
         WM_LBUTTONDOWN => {
+            crate::press::pressed();
             let client = POINT {
                 x: l.0 as i16 as i32,
                 y: (l.0 >> 16) as i16 as i32,

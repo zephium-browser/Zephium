@@ -347,7 +347,8 @@ PARTS = {
     "extensions": (
         "each extension alone", "popup in the second window", "popup in the first window again",
         "the other profile has none", "popup after off and on", "gathered every page into its own",
-        "one undo brings them back",
+        "its list holds every page that went", "one undo brings them back to their places",
+        "store question", "added from its page",
     ),
     "browse": (
         "loopback address", "address card", "typed address went straight to the page", "document ready",
@@ -579,6 +580,25 @@ def main():
         passes, failures = check_windows.verdict(check_windows.run(binary, out, Site))
         print(out, f"{len(passes)} passed", *(f"\n- {name}" for name in failures))
         return int(bool(failures))
+    if os.getenv("ZEPHIUM_CHECK_MEMORY") == "1":
+        with (out / "memory.txt").open("w") as log:
+            def sample(app, line=""):
+                if not re.fullmatch(r"MEASURE (?:end [a-z_]+(?: [0-9]+){6}|memory [a-z_]+(?: [0-9]+){2,6}|pan (?:forty|hundred) steps [0-9]+ drawn [0-9]+ on-time [0-9]+ late [0-9]+ missed [0-9]+ draw [0-9]+ [0-9]+ [0-9]+)", line):
+                    return
+                rss = memory(app)
+                usage = f"RSS {rss:.1f} MiB"
+                if sys.platform == "darwin":
+                    info = (ctypes.c_uint64 * 12)()
+                    if not ctypes.CDLL(None).proc_pid_rusage(app.pid, 0, ctypes.byref(info)):
+                        usage += f" footprint {info[9] / 1048576:.1f} MiB"
+                print(line, usage, file=log, flush=True)
+                print(line, usage, flush=True)
+            result = run(binary, out, sample, camera=False)
+        lines = (out / "memory.txt").read_text()
+        checkpoints = ("start", "forty", "hundred", "closed", "idle")
+        return int(result or any(f"MEASURE {kind} {name} " not in lines
+                                 for kind in ("memory", "end") for name in checkpoints)
+                   or any(f"MEASURE pan {name} " not in lines for name in ("forty", "hundred")))
     return run(binary, out, windows=only is None)
 
 
@@ -718,7 +738,7 @@ def run(binary, out, sample=None, windows=False, *, camera=True):
                     except (OSError, ValueError, subprocess.SubprocessError):
                         pass
                 else:
-                    if not wait(app, lambda: min(heard[0] + QUIET, started + LONGEST), sample, scenes):
+                    if not wait(app, lambda: min(heard[0] + (660 if os.getenv("ZEPHIUM_CHECK_MEMORY") == "1" else QUIET), started + LONGEST), sample, scenes):
                         log.append("FAIL timeout\n")
             finally:
                 if app.poll() is None:

@@ -197,6 +197,15 @@ pub trait DeclarativeRuleText: Send + Sync {
     /// digest. This may read and parse tens of megabytes: never call it on a
     /// thread that serves the UI.
     fn load(&self) -> Option<Arc<str>>;
+
+    /// File-backed artifacts also check for shutdown during validation.
+    fn load_unless(&self, cancelled: &dyn Fn() -> bool) -> Option<Arc<str>> {
+        if cancelled() {
+            None
+        } else {
+            self.load()
+        }
+    }
 }
 
 impl DeclarativeRuleText for Arc<str> {

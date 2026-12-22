@@ -814,7 +814,11 @@ impl EngineHost {
             // displaced while a native message loop was reentrant.
             return;
         }
-        if !view.event_permit.allows_navigation(url) {
+        #[cfg(target_os = "macos")]
+        let shows = view.event_permit.is_home_of(url);
+        #[cfg(not(target_os = "macos"))]
+        let shows = true;
+        if !shows || !view.event_permit.allows_navigation(url) {
             self.sink
                 .emit_for(event_token, EngineEvent::NavigationFailed { id, request });
             return;
@@ -835,10 +839,6 @@ impl EngineHost {
     }
 
     pub(crate) fn reload(&mut self, id: ItemId) {
-        #[cfg(target_os = "macos")]
-        if self.webext.navigate_page(id, 0) {
-            return;
-        }
         self.invoke_navigation_action(id, NativeAction::Reload);
     }
 
@@ -847,10 +847,6 @@ impl EngineHost {
     }
 
     pub(crate) fn stop(&self, id: ItemId) {
-        #[cfg(target_os = "macos")]
-        if self.webext.navigate_page(id, 3) {
-            return;
-        }
         if let Some(view) = self.views.get(&id) {
             view.navigation.release_auth_cleanup();
             crate::platform::imp::stop_loading(view);
@@ -858,18 +854,10 @@ impl EngineHost {
     }
 
     pub(crate) fn go_back(&mut self, id: ItemId) {
-        #[cfg(target_os = "macos")]
-        if self.webext.navigate_page(id, 1) {
-            return;
-        }
         self.invoke_navigation_action(id, NativeAction::GoBack);
     }
 
     pub(crate) fn go_forward(&mut self, id: ItemId) {
-        #[cfg(target_os = "macos")]
-        if self.webext.navigate_page(id, 2) {
-            return;
-        }
         self.invoke_navigation_action(id, NativeAction::GoForward);
     }
 

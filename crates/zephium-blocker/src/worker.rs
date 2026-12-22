@@ -499,7 +499,6 @@ struct AdmissionState {
 
 #[derive(Default)]
 struct SharedAdmission {
-    #[cfg(windows)]
     stop_preparation: Arc<AtomicBool>,
     #[cfg(windows)]
     lowering: AtomicBool,
@@ -507,6 +506,17 @@ struct SharedAdmission {
 }
 
 impl SharedAdmission {
+    fn resolve(&self, work: impl FnOnce() -> BlockerCompileOutcome) -> BlockerCompileOutcome {
+        crate::priority::with_stop(Some(self.stop_preparation.clone()), || {
+            let outcome = work();
+            if crate::priority::preparation_cancelled() {
+                BlockerCompileOutcome::Failed(BlockerCompileFailure::Internal)
+            } else {
+                outcome
+            }
+        })
+    }
+
     fn compile_active(&self, profile: ProfileId, generation: ContentPolicyGeneration) -> bool {
         self.state
             .lock()
@@ -620,13 +630,12 @@ impl WorkerBlocker {
         }))
     }
 
-    /// Cancel only speculative list preparation. Accepted profile compiles,
-    /// callbacks and durable activation still drain through the usual queue.
-    #[cfg(windows)]
+    /// Cancel rebuildable work. Accepted callbacks still drain through the queue.
     pub fn stop_preparation(&self) {
         self.admission
             .stop_preparation
             .store(true, Ordering::SeqCst);
+        #[cfg(windows)]
         if let Ok(slot) = self.worker.try_lock()
             && let Some(worker) = slot.as_ref()
         {
@@ -634,8 +643,7 @@ impl WorkerBlocker {
         }
     }
 
-    /// Whether shutdown has cancelled speculative updates on this worker.
-    #[cfg(windows)]
+    /// Whether shutdown has cancelled compilation on this worker.
     pub fn preparation_stopped(&self) -> bool {
         self.admission.stop_preparation.load(Ordering::Acquire)
     }
@@ -987,7 +995,6 @@ impl BlockerCompiler for WorkerBlocker {
     }
 
     fn shutdown_until(&self, deadline: Instant) -> BlockerShutdownOutcome {
-        #[cfg(windows)]
         self.stop_preparation();
         let shutdown_deadline = deadline;
         if self.completed.load(Ordering::Acquire) {
@@ -1059,7 +1066,6 @@ impl BlockerCompiler for WorkerBlocker {
 
 impl Drop for WorkerBlocker {
     fn drop(&mut self) {
-        #[cfg(windows)]
         self.stop_preparation();
         match self.admission.state.try_lock() {
             Ok(mut state) => state.sealed = true,
@@ -1190,25 +1196,13 @@ fn run_worker(
                 prepared = None;
                 let mut candidate = ArtifactCache::new(preparation.catalog);
                 let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    crate::priority::in_background(
-                        #[cfg(windows)]
-                        &admission.stop_preparation,
-                        #[cfg(windows)]
-                        &admission.lowering,
-                        || {
-                            let cancelled =
-                                BlockerCompileOutcome::Failed(BlockerCompileFailure::Internal);
-                            if crate::priority::preparation_cancelled() {
-                                return cancelled;
-                            }
-                            let outcome = candidate.resolve(compiler, &mut persistent);
-                            if crate::priority::preparation_cancelled() {
-                                cancelled
-                            } else {
-                                outcome
-                            }
-                        },
-                    )
+                    admission.resolve(|| {
+                        crate::priority::in_background(
+                            #[cfg(windows)]
+                            &admission.lowering,
+                            || candidate.resolve(compiler, &mut persistent),
+                        )
+                    })
                 })) {
                     Ok(BlockerCompileOutcome::Compiled(rules)) => {
                         prepared = Some((preparation.identity, candidate));
@@ -1237,7 +1231,7 @@ fn run_worker(
                         // compiler authority.
                         let recoverable =
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                candidate.resolve(compiler, &mut persistent)
+                                admission.resolve(|| candidate.resolve(compiler, &mut persistent))
                             }));
                         if matches!(recoverable, Ok(BlockerCompileOutcome::Compiled(_))) {
                             artifacts = candidate;
@@ -1389,6 +1383,9 @@ impl ArtifactCache {
         };
         let built = policy.finish_styles();
         drop(policy);
+        if crate::priority::preparation_cancelled() {
+            return;
+        }
         if let Err(error) = built {
             eprintln!("content blocker: cached cosmetics refused ({error}); compiling from source");
             let delivered = self.artifact.take();
@@ -1451,6 +1448,9 @@ impl ArtifactCache {
         persistent: &mut Option<PersistentArtifactCache>,
         purpose: Resolution,
     ) -> BlockerCompileOutcome {
+        if crate::priority::preparation_cancelled() {
+            return BlockerCompileOutcome::Failed(BlockerCompileFailure::Internal);
+        }
         let load_cached = purpose != Resolution::Repair;
         if let Some(cached) = &self.artifact {
             if let Some(outcome) = cached.outcome() {
@@ -1497,6 +1497,9 @@ impl ArtifactCache {
         #[cfg(test)]
         {
             self.compilation_attempts += 1;
+        }
+        if crate::priority::preparation_cancelled() {
+            return BlockerCompileOutcome::Failed(BlockerCompileFailure::Internal);
         }
         let catalog = match self
             .catalog
@@ -1630,7 +1633,7 @@ fn complete_job(
         BlockerCompileOutcome::Compiled(allow_all.clone())
     } else {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            artifacts.resolve_with(compiler, persistent, Resolution::Deliver)
+            admission.resolve(|| artifacts.resolve_with(compiler, persistent, Resolution::Deliver))
         }))
         .unwrap_or(BlockerCompileOutcome::Failed(
             BlockerCompileFailure::Internal,
@@ -1642,12 +1645,13 @@ fn complete_job(
         }));
         admission.finish_delivery(job.profile, job.generation);
     }
-    #[cfg(windows)]
     if admission.stop_preparation.load(Ordering::Acquire) {
         return;
     }
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        artifacts.finish_styles(compiler, persistent);
+        crate::priority::with_stop(Some(admission.stop_preparation.clone()), || {
+            artifacts.finish_styles(compiler, persistent)
+        });
     }));
 }
 
@@ -2276,6 +2280,7 @@ fn map_compile_error(error: &CompileError) -> BlockerCompileFailure {
         CompileError::Cosmetics(crate::CosmeticError::ResourceLimit) => {
             BlockerCompileFailure::ResourceLimit
         }
+        CompileError::Cosmetics(crate::CosmeticError::Cancelled) => BlockerCompileFailure::Internal,
         CompileError::Cosmetics(_) => BlockerCompileFailure::InvalidSource,
         CompileError::Cancelled | CompileError::TargetUnavailable => {
             BlockerCompileFailure::Internal
@@ -3074,6 +3079,72 @@ mod tests {
         assert!(!worker.is_finished());
         release_tx.send(()).unwrap();
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn quit_during_first_profile_compile() {
+        quit_during_compile(false);
+    }
+
+    #[test]
+    fn quit_during_catalog_preparation() {
+        quit_during_compile(true);
+    }
+
+    fn quit_during_compile(candidate: bool) {
+        let (entered, waiting) = mpsc::sync_channel(1);
+        let catalog = PolicyCatalog::deferred([2; 32], move || {
+            entered.send(()).unwrap();
+            let limit = Instant::now() + Duration::from_secs(3);
+            while !crate::priority::preparation_cancelled() && Instant::now() < limit {
+                thread::park_timeout(Duration::from_millis(1));
+            }
+            Ok(StaticPolicyCatalog::empty())
+        });
+        let (done, result) = mpsc::channel();
+        let worker = if candidate {
+            let worker = WorkerBlocker::start(StaticPolicyCatalog::empty()).unwrap();
+            assert_eq!(
+                worker.prepare_catalog_rules(
+                    [2; 32],
+                    catalog,
+                    Box::new(move |r| done.send(r.err()).unwrap())
+                ),
+                CatalogReplacementDispatch::Scheduled
+            );
+            worker
+        } else {
+            let worker = WorkerBlocker::start_inner(catalog, None).unwrap();
+            assert_eq!(
+                worker.compile(
+                    profile(),
+                    generation(1),
+                    BlockerConfig::default(),
+                    Box::new(move |outcome| done
+                        .send(match outcome {
+                            BlockerCompileOutcome::Compiled(_) => None,
+                            BlockerCompileOutcome::Failed(error) => Some(error),
+                        })
+                        .unwrap())
+                ),
+                BlockerDispatch::Scheduled
+            );
+            worker
+        };
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        let start = Instant::now();
+        assert_eq!(
+            worker.shutdown_until(start + Duration::from_millis(750)),
+            BlockerShutdownOutcome::Clean
+        );
+        assert_eq!(
+            result.try_recv().unwrap(),
+            Some(BlockerCompileFailure::Internal)
+        );
+        eprintln!(
+            "compile shutdown (candidate={candidate}) {:?}",
+            start.elapsed()
+        );
     }
 
     #[cfg(windows)]

@@ -32,6 +32,8 @@ pub(super) mod voice;
 pub enum Voice {
     Listening(gpui::Entity<Spoken>),
     Finishing,
+    Live(gpui::Entity<Spoken>, bool),
+    Disconnected(&'static str),
     Issue(zephium_host::voice::Fault),
     /// What was heard of the person so far, and how loud they are.
     Hears(SharedString, [f32; 5]),
@@ -715,6 +717,7 @@ impl Shell {
 
     fn tools_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let wide = self.island.tools.clone();
+        let live = self.live_available();
         div()
             .relative()
             .flex()
@@ -725,9 +728,19 @@ impl Shell {
             .child(apart(cx))
             .child(self.adds(cx))
             .child(
-                Button::icon("island-voice", Sign::Speak, "Talk or dictate")
-                    .when_some(self.keys_of("work.dictate"), |b, k| b.help_keys(k))
-                    .on_press(self.on_shell(cx, |s, w, cx| s.toggle_voice(w, cx))),
+                Button::icon(
+                    "island-voice",
+                    Sign::Speak,
+                    if live {
+                        "Live voice · Send audio to Zephium"
+                    } else {
+                        "Talk or dictate"
+                    },
+                )
+                .when(!live, |b| {
+                    b.when_some(self.keys_of("work.dictate"), |b, k| b.help_keys(k))
+                })
+                .on_press(self.on_shell(cx, |s, w, cx| s.start_live(w, cx))),
             )
             .when(!self.store.link.private, |el| el.child(self.asks(cx)))
             .child(apart(cx))

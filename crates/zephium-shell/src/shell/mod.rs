@@ -16,7 +16,8 @@ mod connect;
 pub mod creature;
 mod day;
 pub mod downloads;
-mod extension_page;
+mod extension_bar;
+mod extension_pages;
 mod field;
 pub mod flow;
 mod head;
@@ -28,6 +29,7 @@ mod navigation;
 mod note;
 mod notices;
 mod page;
+mod page_notices;
 mod paint;
 #[cfg(test)]
 mod pictures;
@@ -411,7 +413,6 @@ pub struct Shell {
     store: Product,
     hiding: Option<hiding::Picking>,
     services: services::Services,
-    guest: Option<extension_page::Guest>,
     pages: Rc<RefCell<Surfaces>>,
     board: Rc<RefCell<Board>>,
     canvas: Entity<Canvas>,
@@ -461,6 +462,8 @@ pub struct Shell {
     question_serial: u64,
     search: Entity<search::SearchLayer>,
     flow: flow::FlowState,
+    page_notices: Vec<page_notices::Row>,
+    silenced: Vec<zephium_core::permissions::PageOrigin>,
     downloads: Vec<downloads::Downloading>,
     downloads_place: downloads::DownloadsPlace,
     notices: notices::Notices,
@@ -664,16 +667,37 @@ impl Shell {
         let window_layer = cx.new(|_| view::WindowLayer(owner));
         let side = SideState::new(cx, settings.value(Preference::SidebarRows));
         let pins = settings.value(Preference::Tools);
-        subs.push(cx.observe(&canvas, |this: &mut Self, canvas, cx| {
-            if this.side.follow_selection(&canvas.read(cx).selection) {
-                gpui::App::notify(cx, this.side.layer.entity_id());
-            }
-        }));
+        let mut resolution = None;
+        subs.push(cx.observe_in(
+            &canvas,
+            window,
+            move |this: &mut Self, canvas, window, cx| {
+                let view = canvas.read(cx);
+                if !view.manipulating() && !view.travelling() {
+                    let next = (
+                        view.camera().zoom(),
+                        window.scale_factor(),
+                        this.place.card(),
+                    );
+                    if resolution.replace(next) != Some(next) {
+                        for id in this.visible.clone() {
+                            if this.card(id).is_some_and(|c| {
+                                matches!(c.kind, CardKind::Image(_) | CardKind::Piece(_))
+                            }) {
+                                this.read_card(id, window, cx);
+                            }
+                        }
+                    }
+                }
+                if this.side.follow_selection(&canvas.read(cx).selection) {
+                    gpui::App::notify(cx, this.side.layer.entity_id());
+                }
+            },
+        ));
         let empty = store.state.canvas.cards.is_empty();
         let mut shell = Self {
             hiding: None,
             services: Default::default(),
-            guest: None,
             connected: Default::default(),
             waiting_edits: Default::default(),
             models: binding::Models::new(&store.state, cx),
@@ -731,6 +755,8 @@ impl Shell {
             question_serial: 0,
             search,
             flow: Default::default(),
+            page_notices: Vec::new(),
+            silenced: Vec::new(),
             downloads: Vec::new(),
             downloads_place: Default::default(),
             notices: Default::default(),
@@ -1680,13 +1706,14 @@ impl Shell {
             PageEvent::ExtensionAccess(r) => self.extension_access(*r, window, cx),
             PageEvent::ExtensionOpen {
                 request,
+                by,
                 opener,
                 address,
                 active,
-            } => self.extension_open(request, opener, address, active, cx),
+            } => self.extension_open(request, by, opener, address, active, cx),
             PageEvent::ExtensionShow(request, id) => {
                 let here = self.card(id).is_some();
-                if here && self.open_page_id() != Some(id) {
+                if here && self.open_page_id() != Some(id) && !self.stays_behind(id) {
                     self.show_page(id, window, cx);
                 }
                 self.answer_extension_request(request, here);
@@ -1696,16 +1723,9 @@ impl Shell {
                 .then(m::Ask::ReorderRows(ids, before), move |s, done, _, _| {
                     s.answer_extension_request(request, done.is_some())
                 }),
+            event @ PageEvent::Notification { .. } => self.take_notice(event, window, cx),
             PageEvent::StorePressed(card, id) => self.store_pressed(card, id, window, cx),
             PageEvent::ExtensionShortcut(install) => self.extension_shortcut(install, window, cx),
-            PageEvent::ExtensionPage(request) => {
-                self.open_guest(extension_page::Source::Request(request), window, cx)
-            }
-            PageEvent::ExtensionClosed(item) => {
-                if self.guest.as_ref().is_some_and(|g| g.handle.item == item) {
-                    self.close_guest(window, cx)
-                }
-            }
             PageEvent::ExtensionFailed => {
                 self.notice("Couldn’t open that extension. Try again.", cx)
             }
@@ -1917,10 +1937,6 @@ impl Shell {
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.extension_key("escape", cx) || self.store_key("escape", cx) {
-            return;
-        }
-        if self.guest.is_some() {
-            self.close_guest(window, cx);
             return;
         }
         if self.hiding.is_some() {

@@ -54,6 +54,7 @@ mod bookmarks;
 pub(super) mod books;
 mod downloads;
 pub(super) mod everyday;
+pub(super) mod extensions;
 mod halt;
 pub(in crate::shell) mod hands;
 mod history;
@@ -116,6 +117,7 @@ pub enum Panel {
     History,
     Bookmarks,
     Downloads,
+    Extensions,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -688,6 +690,8 @@ impl Shell {
                 self.render_bookmarks(zephium_ui::parts::place::content_width(width), window, cx)
             }
             Panel::Downloads => self.render_downloaded(wide, window, cx),
+            Panel::Extensions if side => self.extensions_beside(cx),
+            Panel::Extensions => self.render_extensions(wide, window, cx),
         }
     }
 

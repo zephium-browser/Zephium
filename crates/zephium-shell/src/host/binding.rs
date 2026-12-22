@@ -1,8 +1,12 @@
 use super::*;
-use std::sync::Arc;
+use futures_util::future::{select, Either};
+use std::{sync::Arc, time::Duration};
 use zephium_host::contract::{
     Ask, Asked, Attention, CanvasView, Done, Frame, Outcome, PendingView, Places, Refusal, Ticket,
 };
+
+/// How long news waits for a frame before a window takes it without one.
+const UNSEEN: Duration = Duration::from_millis(150);
 
 type Resume = Box<dyn FnOnce(&mut Shell, Option<Done>, &mut Window, &mut Context<Shell>)>;
 pub(crate) struct Waiting {
@@ -295,20 +299,39 @@ impl Shell {
         let frame = self.store.state.clone();
         self.browser_changed(&frame, window, cx);
         self.updates = Some(cx.spawn_in(window, async move |this, cx| {
-            while changes.changed().await.is_ok() {
-                if this
-                    .update_in(cx, |this, window, cx| {
-                        if !this.models.scheduled {
-                            this.models.scheduled = true;
-                            cx.on_next_frame(window, |this, window, cx| {
-                                this.apply_frame(window, cx)
-                            });
+            // The system gives a covered or minimised window no frames, and it
+            // must still learn what another window or an agent did.
+            let mut unseen = None;
+            loop {
+                let changed = async { changes.changed().await.is_ok() };
+                let news = match unseen.as_mut() {
+                    None => changed.await,
+                    Some(timer) => match select(std::pin::pin!(changed), timer).await {
+                        Either::Left((news, _)) => news,
+                        Either::Right(_) => {
+                            unseen = None;
+                            let taken = this
+                                .update_in(cx, |this, window, cx| this.take_answers(window, cx));
+                            if taken.is_err() {
+                                break;
+                            }
+                            continue;
                         }
-                    })
-                    .is_err()
-                {
+                    },
+                };
+                if !news {
                     break;
                 }
+                let scheduled = this.update_in(cx, |this, window, cx| {
+                    if !this.models.scheduled {
+                        this.models.scheduled = true;
+                        cx.on_next_frame(window, |this, window, cx| this.take_answers(window, cx));
+                    }
+                });
+                if scheduled.is_err() {
+                    break;
+                }
+                unseen.get_or_insert_with(|| cx.background_executor().timer(UNSEEN));
             }
         }));
         let startup = if self.store.launching && !self.store.link.private {
@@ -340,8 +363,8 @@ impl Shell {
         self.restore_scroll();
         self.ask_visible();
     }
-    /// Takes what the host has answered now rather than with the next frame,
-    /// for pictures drawn without a window.
+    /// Takes what the host has answered, once for each time it was asked to:
+    /// with the next frame, or without one in a window nobody sees.
     pub fn take_answers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.models.scheduled {
             self.apply_frame(window, cx);

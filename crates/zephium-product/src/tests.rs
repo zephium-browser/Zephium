@@ -571,3 +571,323 @@ async fn outside_edits_reach_both_notebooks_and_reject_a_stale_save() {
     assert_eq!(current.markdown, "# On disk");
     p.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn conversation_keeps_queued_turns_and_local_identity_after_reopen() {
+    let (dir, p, s) = setup().await;
+    let mut driver = outside::Sessions::new(p.clone(), zephium_agents::HostConfig::Fake);
+    let key = conversation(&mut driver, s, dir.path()).await;
+    let mut feed = driver.feed(key).unwrap();
+    let message = outside::Message {
+        words: "Second draft".into(),
+        queue: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        driver.message(key, message).await.unwrap(),
+        zephium_agents::SendDisposition::Queued
+    );
+    assert_eq!(driver.finish(key).await, Err(Error::Conflict));
+    drain_turns(&mut driver, 2).await;
+    assert_eq!(
+        std::iter::from_fn(|| feed.events.try_recv().ok())
+            .filter(|e| matches!(**e, zephium_agents::SessionEvent::TurnEnded { .. }))
+            .count(),
+        2
+    );
+    driver.finish(key).await.unwrap();
+    driver.shutdown().await.unwrap();
+    p.name_session(key, "Drafts".into()).await.unwrap();
+    p.archive_session(key, true).await.unwrap();
+    let p = reopen(&dir, p, s).await;
+    let (_, _, saved) = p.conversations(s).await.unwrap().pop().unwrap();
+    assert!(saved.archived && saved.native.is_some());
+    assert_eq!(saved.title, "Drafts");
+    assert!(saved.unsent.is_empty());
+    assert_eq!(
+        p.entry(key, 4).await.unwrap().settled.unwrap().outcome,
+        zephium_agents::TurnOutcome::Completed
+    );
+    assert_eq!(p.session_log(key, None).await.unwrap().len(), 4);
+    p.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn conversation_recovers_unsent_text_without_replaying_or_saving_addresses() {
+    let (dir, p, s) = setup().await;
+    let mut driver = outside::Sessions::new(p.clone(), zephium_agents::HostConfig::Fake);
+    let key = conversation(&mut driver, s, dir.path()).await;
+    for words in ["Review the changes", "See https://example.invalid/private"] {
+        driver
+            .message(
+                key,
+                outside::Message {
+                    words: words.into(),
+                    queue: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+    driver.shutdown().await.unwrap();
+    let p = reopen(&dir, p, s).await;
+    assert_eq!(
+        p.conversations(s).await.unwrap()[0].2.unsent,
+        ["Review the changes"]
+    );
+    assert!(p.session_log(key, None).await.unwrap().is_empty());
+    p.close().await.unwrap();
+}
+
+async fn conversation(
+    driver: &mut outside::Sessions,
+    s: Scope,
+    folder: &std::path::Path,
+) -> outside::Session {
+    use zephium_agents as a;
+    let spec = a::StartSpec {
+        id: crate::admission::session_id(&ResourceId::generate().to_string()).unwrap(),
+        provider: a::Provider::Codex,
+        folder: folder.into(),
+        launch: a::Launch::New { prompt: None },
+        model: None,
+        effort: None,
+        mode: a::ModeId("ask".into()),
+        mcp: None,
+        attachments_dir: folder.join("attachments"),
+        #[cfg(target_os = "macos")]
+        group_record: None,
+    };
+    driver
+        .converse(
+            s,
+            spec,
+            outside::Message {
+                words: "First draft".into(),
+                ..Default::default()
+            },
+            false,
+            None,
+        )
+        .await
+        .unwrap()
+}
+pub(super) async fn drain_turns(driver: &mut outside::Sessions, goal: usize) {
+    use zephium_agents::{SessionEvent, State};
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut ended = 0;
+        loop {
+            match driver.next().await.unwrap().1 {
+                SessionEvent::TurnEnded { .. } => ended += 1,
+                SessionEvent::State(State::Ready { .. }) if ended == goal => break,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "measure five concurrent streams and lazy transcript paging"]
+async fn five_conversations() {
+    use std::time::Instant;
+    let (dir, p, s) = setup().await;
+    let mut driver = outside::Sessions::new(p.clone(), zephium_agents::HostConfig::Fake);
+    let mut keys = vec![];
+    let mut feeds = vec![];
+    for _ in 0..5 {
+        let key = conversation(&mut driver, s, dir.path()).await;
+        feeds.push(driver.feed(key).unwrap());
+        keys.push(key);
+    }
+    drain_turns(&mut driver, 5).await;
+    let start = Instant::now();
+    for _ in 0..1000 {
+        for key in &keys {
+            driver
+                .message(
+                    *key,
+                    outside::Message {
+                        words: "Continue".into(),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        drain_turns(&mut driver, 5).await;
+        for feed in &mut feeds {
+            while feed.events.try_recv().is_ok() {}
+        }
+    }
+    eprintln!("five streams, 5000 turns {:?}", start.elapsed());
+    driver.shutdown().await.unwrap();
+    let start = Instant::now();
+    let p = reopen(&dir, p, s).await;
+    eprintln!("reopen {:?}", start.elapsed());
+    let start = Instant::now();
+    for key in &keys {
+        assert_eq!(p.session_log(*key, None).await.unwrap().len(), 50);
+    }
+    eprintln!("five latest pages {:?}", start.elapsed());
+    assert_eq!(p.session_log(keys[0], Some(3)).await.unwrap().len(), 2);
+    p.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn conversation_stages_only_the_selected_picture_and_pages_large_entries() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use zephium_agents as a;
+    let (dir, p, s) = setup().await;
+    let mut driver = outside::Sessions::new(p.clone(), a::HostConfig::Fake);
+    let key = conversation(&mut driver, s, dir.path()).await;
+    drain_turns(&mut driver, 1).await;
+    let bytes=STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGPocFH6D8IMMAYAQuAHtdUA6WUAAAAASUVORK5CYII=").unwrap();
+    let outside::ResultItem::Preview { card, .. } = driver
+        .publish(key, "sample.png".into(), bytes.clone(), true)
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    let selected = |changed| outside::Message {
+        words: "Describe this".into(),
+        queue: true,
+        selected: vec![outside::Selected {
+            card,
+            changed,
+            quote: None,
+        }],
+        ..Default::default()
+    };
+    let changed = p
+        .on_worker(move |w| Ok(w.card(s, card)?.changed))
+        .await
+        .unwrap();
+    let mut entry = p.entry(key, 1).await.unwrap().item;
+    driver
+        .message(
+            key,
+            outside::Message {
+                words: "First".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let queued = driver.message(key, selected(changed)).await.unwrap();
+    assert_eq!(queued, a::SendDisposition::Queued);
+    let id = crate::admission::session_id(&key.run.to_string()).unwrap();
+    let folder = dir.path().join("attachments").join(id.0.to_string());
+    let file = std::fs::read_dir(&folder)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    driver.shutdown().await.unwrap();
+    assert!(!file.exists());
+    entry.seq = 5;
+    entry.body = a::ItemBody::Agent {
+        markdown: "x".repeat(90_000),
+    };
+    p.on_worker(move |w| {
+        w.store
+            .save_agent_item(key.run, 5, &outside::encode_item(entry)?)?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let p = reopen(&dir, p, s).await;
+    assert!(matches!(
+        p.session_log(key, None).await.unwrap().last().unwrap().body,
+        a::ItemBody::Notice { .. }
+    ));
+    assert!(
+        matches!(p.entry(key,5).await.unwrap().detail,Some(a::ItemBody::Agent{markdown}) if markdown.len()==90_000)
+    );
+    p.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn conversation_survives_killing_the_writer_with_a_queued_request() {
+    use std::{fs, time::Duration};
+    const CHILD: &str = "ZEPHIUM_WRITER_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let (dir, p, s) = setup().await;
+        let mut driver = outside::Sessions::new(p, zephium_agents::HostConfig::Fake);
+        let key = conversation(&mut driver, s, dir.path()).await;
+        drain_turns(&mut driver, 1).await;
+        for words in ["Second draft", "Check facts"] {
+            driver
+                .message(
+                    key,
+                    outside::Message {
+                        words: words.into(),
+                        queue: true,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        fs::write(
+            dir.path().join("ready.json"),
+            serde_json::to_vec(&key).unwrap(),
+        )
+        .unwrap();
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        panic!("writer was not killed")
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::conversation_survives_killing_the_writer_with_a_queued_request",
+        ])
+        .env(CHILD, "1")
+        .env("TMPDIR", scratch.path())
+        .env("TEMP", scratch.path())
+        .env("TMP", scratch.path())
+        .spawn()
+        .unwrap();
+    let saved = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            for entry in fs::read_dir(scratch.path()).unwrap().flatten() {
+                let folder = entry.path();
+                if let Ok(data) = fs::read(folder.join("ready.json"))
+                    && let Ok(key) = serde_json::from_slice::<outside::Session>(&data)
+                {
+                    return (folder, key);
+                }
+            }
+            assert!(child.try_wait().unwrap().is_none());
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let (path, key) = saved.unwrap();
+    let p = ProductService::open(
+        path,
+        PersistedProfile {
+            id: key.scope.profile,
+            name: "Example".into(),
+            kind: ProfileKind::Named,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(!p.session_log(key, None).await.unwrap().is_empty());
+    assert!(p.conversations(key.scope).await.unwrap()[0]
+        .2
+        .unsent
+        .iter()
+        .any(|q| q == "Check facts"));
+    p.close().await.unwrap();
+}

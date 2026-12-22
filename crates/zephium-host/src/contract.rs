@@ -17,9 +17,15 @@ pub struct Prompts {
     pub entries: Vec<crate::cards::Prompt>,
 }
 mod pages;
+#[cfg(target_os = "macos")]
+pub use zephium_webext_macos::SystemNotice;
+#[cfg(windows)]
+mod toast;
 pub(crate) use pages::AppViews;
 pub use pages::{Child, MainThread, PageEvent, PageHandle, PageState, PagesView, PictureBytes};
 pub use runs::{RunAsk, RunsView};
+#[cfg(windows)]
+pub use toast::SystemNotice;
 mod saves;
 mod worker;
 use saves::{Command, Queue};
@@ -274,6 +280,8 @@ pub enum Ask {
     Reopen(CardId, Revision),
     Remove(Vec<CardId>),
     Undo,
+    /// Takes back one closing of these cards, whatever happened since.
+    BringBack(Vec<CardId>),
     Visit(CardId, Revision),
     Reorder {
         workspace: WorkspaceId,
@@ -592,6 +600,7 @@ impl Window {
                     | Ask::Place(_)
                     | Ask::Remove(_)
                     | Ask::Undo
+                    | Ask::BringBack(_)
                     | Ask::Enter(_)
                     | Ask::Today(_)
                     | Ask::Peek(_)
@@ -795,6 +804,20 @@ impl Window {
         }
     }
 
+    pub fn work(
+        &self,
+        read: WorkRead,
+    ) -> impl Future<Output = Result<WorkView>> + Send + 'static + use<> {
+        let service = self.service.clone();
+        let scope = self.issued.canvas.scope;
+        let allowed = crate::door::window_scope(self.queue.id, self.issued.window, !self.private);
+        async move {
+            if !allowed {
+                return Err(Error::Missing);
+            }
+            service.work(scope, read).await
+        }
+    }
     pub fn read(&self, q: Query) -> impl Future<Output = Result<View>> + Send + 'static + use<> {
         let service = self.service.clone();
         let c = &self.issued.canvas;

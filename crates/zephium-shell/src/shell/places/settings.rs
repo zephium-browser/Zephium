@@ -370,6 +370,11 @@ impl Place {
         self.typed.clear();
         self.editing = None;
     }
+
+    /// What was being written there is let go.
+    pub(super) fn forget(&mut self, what: &str) {
+        self.typed.remove(what);
+    }
 }
 
 const ZOOMS: [u16; 11] = zephium_core::zoom::DEFAULTS;
@@ -793,7 +798,7 @@ impl Shell {
             Group::Privacy => self.privacy_parts(window, cx),
             Group::Sites => self.site_parts(window, cx),
             Group::Passwords => self.password_parts(cx),
-            Group::Extensions => vec![Part::new("", self.extension_rows(window, cx))],
+            Group::Extensions => vec![Part::new("", self.extension_rows(cx))],
             Group::Agent => self.agent_parts(window, cx),
             Group::Connections => self.connection_parts(cx),
             Group::About => self.about_parts(cx),

@@ -267,6 +267,9 @@ impl Shell {
         if self.store.link.private {
             return self.notice("A private window keeps no bookmarks.", cx);
         }
+        if self.own_page().is_some() {
+            return self.notice("An extension’s page can’t be a bookmark.", cx);
+        }
         let open = self.front_card().and_then(|id| {
             let card = self.card(id)?;
             let url = self

@@ -35,7 +35,7 @@ use crate::{
 };
 
 const CACHE_MAGIC: &[u8; 8] = b"ZPHBLK01";
-const CACHE_FORMAT_VERSION: u32 = 5;
+const CACHE_FORMAT_VERSION: u32 = 6;
 const CACHE_KEY_DOMAIN: &[u8] = b"zephium-compiled-blocker-cache-key";
 #[cfg(feature = "webkit")]
 const WEBKIT_DIGEST_DOMAIN: &[u8] = b"zephium-webkit-content-rules";
@@ -806,6 +806,9 @@ fn load_webkit_record(
     let mut chunk = vec![0; CHUNK_BYTES];
     let mut remaining = header.payload_len;
     while remaining != 0 {
+        if crate::priority::preparation_cancelled() {
+            return Ok(None);
+        }
         let part = &mut chunk[..remaining.min(CHUNK_BYTES)];
         file.read_exact(part).map_err(|_| CacheError::Io)?;
         record_digest.update(&*part);
@@ -890,6 +893,13 @@ impl DeclarativeRuleText for CachedWebKitRules {
     }
 
     fn load(&self) -> Option<Arc<str>> {
+        self.load_unless(&crate::priority::preparation_cancelled)
+    }
+
+    fn load_unless(&self, cancelled: &dyn Fn() -> bool) -> Option<Arc<str>> {
+        if cancelled() {
+            return None;
+        }
         let mut payload = vec![0; self.len];
         {
             let mut file = self.file.lock().ok()?;
@@ -903,7 +913,7 @@ impl DeclarativeRuleText for CachedWebKitRules {
             return None;
         }
         let (encoded, blocking_entries) =
-            validate_canonical_webkit_payload(&payload, self.rule_count)?;
+            validate_canonical_webkit_payload(&payload, self.rule_count, cancelled)?;
         (u64::try_from(blocking_entries).ok()? == self.blocking_entries).then_some(encoded)
     }
 }
@@ -926,9 +936,10 @@ fn decode_parts<C: Send, M>(
         return Ok(cosmetics().and_then(|c| matchers().map(|m| (c, m))));
     }
     std::thread::scope(|scope| {
+        let stop = crate::priority::current_stop();
         let helper = std::thread::Builder::new()
             .name("zephium-blocker-cosmetics".into())
-            .spawn_scoped(scope, cosmetics)
+            .spawn_scoped(scope, move || crate::priority::with_stop(stop, cosmetics))
             .map_err(|_| CacheError::Decoder)?;
         let matched = std::panic::catch_unwind(matchers);
         // Always join, even on a matcher miss. Invalid cosmetics used to
@@ -1747,6 +1758,7 @@ enum CachedWebKitLoadType {
 fn validate_canonical_webkit_payload(
     payload: &[u8],
     expected_rules: usize,
+    cancelled: &dyn Fn() -> bool,
 ) -> Option<(Arc<str>, usize)> {
     use serde::de::{Error, SeqAccess, Visitor};
     use std::io::Write;
@@ -1756,6 +1768,7 @@ fn validate_canonical_webkit_payload(
     struct Rules<'a> {
         payload: &'a [u8],
         expected: usize,
+        cancelled: &'a dyn Fn() -> bool,
     }
     impl<'de> Visitor<'de> for Rules<'_> {
         type Value = usize;
@@ -1772,6 +1785,9 @@ fn validate_canonical_webkit_payload(
             let mut blocking = 0usize;
             let mut exceptions = false;
             while let Some(rule) = seq.next_element::<CachedWebKitRule>()? {
+                if (self.cancelled)() {
+                    return Err(A::Error::custom("validation cancelled"));
+                }
                 if count >= self.expected || !valid_cached_webkit_rule(&rule) {
                     return Err(A::Error::custom("invalid cached rule"));
                 }
@@ -1801,6 +1817,7 @@ fn validate_canonical_webkit_payload(
         Rules {
             payload,
             expected: expected_rules,
+            cancelled,
         },
     )
     .ok()?;
@@ -1917,7 +1934,10 @@ pub(crate) fn private_test_root() -> tempfile::TempDir {
 mod tests {
     use super::*;
 
-    #[cfg(all(windows, feature = "runtime"))]
+    #[cfg(any(
+        all(windows, feature = "runtime"),
+        all(not(windows), feature = "webkit")
+    ))]
     #[test]
     fn cancelled_compile_keeps_the_last_verified_cache() {
         use crate::{
@@ -1944,7 +1964,7 @@ mod tests {
         let next = catalog("||track.example^");
         let (candidate, _) = next.compiled_record().unwrap();
         let cancelled = Arc::new(AtomicBool::new(true));
-        crate::priority::in_background(&cancelled, &AtomicBool::new(false), || {
+        crate::priority::with_stop(Some(cancelled), || {
             assert!(matches!(
                 next.compiled_record(),
                 Err(BlockerCompileFailure::Internal)
@@ -2192,7 +2212,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "webkit")]
+    #[cfg(any(feature = "webkit", feature = "runtime"))]
     fn key(byte: u8) -> CacheKey {
         CacheKey([byte; 32])
     }
@@ -2574,9 +2594,9 @@ mod tests {
 
         let forbidden =
             br#"[{"action":{"type":"css-display-none","selector":"body"},"trigger":{"url-filter":".*"}}]"#;
-        assert!(validate_canonical_webkit_payload(forbidden, 1).is_none());
+        assert!(validate_canonical_webkit_payload(forbidden, 1, &|| false).is_none());
         let reordered = br#"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}}]"#;
-        assert!(validate_canonical_webkit_payload(reordered, 1).is_none());
+        assert!(validate_canonical_webkit_payload(reordered, 1, &|| false).is_none());
     }
 
     #[cfg(feature = "runtime")]

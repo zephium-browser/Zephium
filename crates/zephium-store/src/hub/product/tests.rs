@@ -7,6 +7,8 @@ use zephium_core::{
 };
 
 fn before_time(db: &Connection) {
+    db.execute_batch("DROP TABLE remote_work; DROP TABLE stop_requests; DROP TABLE assignments; DROP TABLE planner_events; DROP TABLE work_limit; DROP INDEX run_time; DROP INDEX run_active; DROP INDEX run_long; DROP INDEX run_end; DROP INDEX run_place; DROP INDEX work_tasks; DROP INDEX work_days; DROP INDEX one_task_per_run; PRAGMA user_version=68;").unwrap();
+    crate::migrations::verify_product(db).unwrap();
     db.execute_batch("DROP TABLE watches; PRAGMA user_version=67;")
         .unwrap();
     crate::migrations::verify_product(db).unwrap();
@@ -773,6 +775,36 @@ fn cascading_undo_keeps_prior_deletions_and_the_replacement_day() {
         snapshot(&store, old, day()).canvas.unwrap().workspace.name,
         "Old"
     );
+}
+
+#[test]
+fn an_extension_page_opens_only_as_one_and_never_becomes_a_site() {
+    let (_dir, mut store, s) = setup();
+    let own = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/options.html";
+    let open = |content| Intent::Open {
+        content,
+        origin: Origin::Field,
+    };
+    let title = String::new;
+    let page = |url: &str| Open::Page {
+        url: url.into(),
+        title: title(),
+    };
+    let extension = |url: &str| Open::Extension {
+        url: url.into(),
+        title: title(),
+    };
+    for bad in [
+        page(own),
+        Open::Batch(vec![(page(own), None)]),
+        extension("https://example.org/"),
+        extension("chrome-extension://short/a.html"),
+        extension("chrome://settings"),
+    ] {
+        let base = snapshot(&store, s, day()).revision;
+        assert!(store.apply(s, base, day(), 1, open(bad)).is_err());
+    }
+    apply(&mut store, s, day(), open(extension(own)));
 }
 
 #[test]
@@ -2470,4 +2502,106 @@ fn full_database_rolls_back_the_note_and_can_retry_at_the_same_revision() {
     limit(&store.db, "100000");
     save(&mut store).unwrap();
     assert_eq!(snapshot(&store, s, day()).canvas.unwrap().cards.len(), 1);
+}
+
+#[test]
+fn work_time_keeps_both_edges_of_a_long_run_and_only_the_requested_hours() {
+    let (_dir, mut store, s) = setup();
+    let w = s.workspace.unwrap();
+    let tx = store.db.transaction().unwrap();
+    let context = json(&TaskContext {
+        workspace: Some(w),
+        owner: Owner::Agent,
+        cards: vec![],
+        source: None,
+        watch: None,
+    })
+    .unwrap();
+    let hour = 3_600_000;
+    let now = 40_000_i64 * hour;
+    let mut add=tx.prepare("INSERT INTO runs(id,title,context,state,started,finished) VALUES(?1,'Reading',?2,'done',?3,?4)").unwrap();
+    for n in 0..40_000_i64 {
+        add.execute(params![
+            ResourceId::generate().to_string(),
+            context,
+            n * hour,
+            (n + 1) * hour
+        ])
+        .unwrap();
+    }
+    let long = ResourceId::generate();
+    add.execute(params![long.to_string(), context, 0, now + hour * 48])
+        .unwrap();
+    drop(add);
+    tx.commit().unwrap();
+    let start = std::time::Instant::now();
+    for _ in 0..100 {
+        let page = store
+            .edit_with_records(|db| db.work_time(s, now, now + hour))
+            .unwrap();
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.rows[0].source, Proof::Run(long));
+    }
+    eprintln!(
+        "100 one-hour reads over 40,001 runs took {:?}",
+        start.elapsed()
+    );
+    assert!(store
+        .edit_with_records(|db| db.work_time(s, now, now))
+        .is_err());
+    let other = Scope {
+        space: SpaceId::generate(),
+        ..s
+    };
+    assert!(store
+        .edit_with_records(|db| db.work_time(other, now, now + hour))
+        .unwrap()
+        .rows
+        .is_empty());
+}
+
+#[test]
+fn full_database_preserves_the_last_agent_turn_and_retry_is_atomic() {
+    let (_dir, mut store, _) = setup();
+    let run = ResourceId::generate();
+    store
+        .with_records(true, |tx| tx.save_agent_item(run, 1, "{}"))
+        .unwrap();
+    let n: i64 = store
+        .db
+        .query_row("PRAGMA page_count", [], |row| row.get(0))
+        .unwrap();
+    store
+        .db
+        .execute_batch(&format!("PRAGMA max_page_count={n}"))
+        .unwrap();
+    let append = |s: &mut ProductStore| {
+        s.with_records(true, |tx| {
+            tx.settle_agent_turn(run, 1, "true")?;
+            tx.save_agent_item(
+                run,
+                2,
+                &format!(r#"{{"detail":"{}"}}"#, "x".repeat(256 * 1024)),
+            )
+        })
+    };
+    assert!(matches!(append(&mut store), Err(Error::Capacity)));
+    store
+        .edit_with_records(|tx| {
+            assert_eq!(tx.agent_entry(run, 1)?, "{}");
+            assert_eq!(tx.agent_items(run, None, 50)?.len(), 1);
+            Ok(())
+        })
+        .unwrap();
+    store
+        .db
+        .execute_batch("PRAGMA max_page_count=100000")
+        .unwrap();
+    append(&mut store).unwrap();
+    store
+        .edit_with_records(|tx| {
+            assert_eq!(tx.agent_items(run, None, 50)?.len(), 2);
+            Ok(())
+        })
+        .unwrap();
 }
