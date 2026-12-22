@@ -72,8 +72,9 @@ pub enum CanvasEdit {
         note: Option<ResourceId>,
         text: String,
     },
-    /// A note an agent put there; its origin is that agent's card.
+    /// Direct typing in a note already open on the canvas.
     TypedNote(ResourceId, String),
+    /// A note an agent put there, originating from that agent's card.
     NoteBy(CardId, String),
     Reorder {
         workspace: WorkspaceId,
