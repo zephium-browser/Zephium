@@ -120,7 +120,7 @@ impl Host {
         let url = page_url(&url);
         // Pages the run opened are brought into view one after another.
         let _turn = match mode {
-            ReadMode::Public => Some(self.web.turn().await),
+            ReadMode::Public | ReadMode::Personal => Some(self.web.turn().await),
             ReadMode::Workspace => None,
         };
         self.web.held.until_answered(s.card).await;
@@ -148,6 +148,11 @@ impl Host {
             }
             if let Some(page) = current() {
                 if mode == ReadMode::Public && !page.anonymous {
+                    return Err(Error::Invalid);
+                }
+                // Opened as the person, or not at all: the same address
+                // without their session is another page.
+                if mode == ReadMode::Personal && page.anonymous {
                     return Err(Error::Invalid);
                 }
                 if page_reader::readable(page.item)
@@ -219,7 +224,9 @@ impl Host {
                 pages::Banner::None | pages::Banner::Refused => {}
             }
         }
-        let armed = self.runs.untouched(page).await;
+        // A site opened as the person is read. Acting on it needs a page
+        // they gave the run themselves.
+        let armed = mode != ReadMode::Personal && self.runs.untouched(page).await;
         let read = self.runs.observe(page).await?;
         let mut passages = Vec::new();
         if question.is_some() {
@@ -248,7 +255,7 @@ impl Host {
         // what it offers belongs to the card as it is now read, which is the
         // revision the run records for this source.
         let changed = match mode {
-            ReadMode::Public => {
+            ReadMode::Public | ReadMode::Personal => {
                 let View::Card(Some(item)) = self
                     .runs
                     .product
@@ -336,6 +343,19 @@ impl Host {
                     text.push('\n');
                 }
                 text.push_str(&passage.text);
+                // What the page leads to is worth naming only where the
+                // person may want to go on from it.
+                if mode == ReadMode::Personal
+                    && passage.region < 2
+                    && matches!(passage.role, PageRole::Link { same_site: true })
+                    && let Some(href) = passage
+                        .href
+                        .as_deref()
+                        .filter(|h| h.len() < 512 && page_reader::public_target(h))
+                {
+                    text.push(' ');
+                    text.push_str(href);
+                }
             }
             let verb = match passage.role {
                 PageRole::Button => Verb::Click,
@@ -578,7 +598,7 @@ impl Runs {
     fn access(&self, effect: Effect) -> crate::settings::rules::Access {
         use crate::settings::rules::Action as A;
         self.rules().action(match effect {
-            Effect::Local => A::Local,
+            Effect::Local | Effect::Enter => A::Local,
             Effect::Pay => A::Pay,
             Effect::Delete => A::Delete,
             Effect::Publish => A::Publish,
@@ -612,6 +632,53 @@ impl w::Host for Host {
         (visible.window.scope == Some(key.scope()))
             .then(|| visible.shown.keys().copied().take(8).collect())
     }
+    async fn familiar_sites(&self, key: Key) -> Vec<String> {
+        use zephium_core::{ports::store::Store, preferences::Preference};
+        let allowed = || {
+            self.runs.check(key).is_ok()
+                && matches!(self.runs.partition, Partition::Persistent(_))
+                && self.uses_memory()
+                && self
+                    .runs
+                    .jobs
+                    .settings
+                    .borrow()
+                    .value
+                    .enabled(Preference::History)
+        };
+        if !allowed() {
+            return vec![];
+        }
+        let store = self.runs.store.clone();
+        let mut sites = tokio::task::spawn_blocking(move || {
+            let visits = store.history_page(key.profile, "", None, None, 128);
+            let mut once = HashSet::new();
+            let mut frequent = Vec::new();
+            for visit in visits {
+                let Ok(url) = url::Url::parse(&visit.url) else {
+                    continue;
+                };
+                let Some(host) = url.domain().filter(|_| url.scheme() == "https") else {
+                    continue;
+                };
+                let site = host.trim_start_matches("www.").to_owned();
+                if !once.insert(site.clone()) && !frequent.contains(&site) {
+                    frequent.push(site);
+                    if frequent.len() == 16 {
+                        break;
+                    }
+                }
+            }
+            frequent
+        })
+        .await
+        .unwrap_or_default();
+        if !allowed() {
+            return vec![];
+        }
+        sites.retain(|host| self.runs.allowed_site(&format!("https://{host}/")));
+        sites
+    }
     fn responding(&self) {
         let _ = self.events.try_send(Update::Responding);
     }
@@ -637,17 +704,6 @@ impl w::Host for Host {
         self.runs.check(key)?;
         Ok(found)
     }
-    async fn picture(&self, key: Key, url: String) -> Result<Vec<u8>> {
-        self.runs.check(key)?;
-        let address = url::Url::parse(&url).map_err(|_| Error::Invalid)?;
-        if !self.runs.allowed_site(address.as_str()) || !pages::public_page(&address) {
-            return Err(Error::Invalid);
-        }
-        if !self.runs.rules().unrestricted() {
-            return Err(Error::Unavailable);
-        }
-        self.web.picture(address).await
-    }
     fn present(&self, key: Key, card: CardId) -> impl Future<Output = w::Shown> + Send + 'static {
         let (runs, events) = (self.runs.clone(), self.events.clone());
         let (watched, wanted) = (self.web.watched.clone(), self.web.wanted.clone());
@@ -659,6 +715,18 @@ impl w::Host for Host {
     }
     async fn read(&self, key: Key, mode: ReadMode, s: Selection) -> Result<Reading> {
         self.offers.lock().map_err(|_| Error::Unavailable)?.clear();
+        let mut s = s;
+        if mode == ReadMode::Personal {
+            // It names itself anew while it loads.
+            if let View::Card(Some(now)) = self
+                .runs
+                .product
+                .read(key.scope(), Query::Card(s.card))
+                .await?
+            {
+                s.changed = now.changed;
+            }
+        }
         let item = self.card(key, s.card, s.changed).await?;
         let get = |q| self.runs.product.read(key.scope(), q);
         match item.kind {
@@ -671,7 +739,7 @@ impl w::Host for Host {
                 // A page the run opened is not waited for once it has died.
                 let read = tokio::select! {
                     read = read => read,
-                    _ = self.runs.visible.until_stopped(card), if mode == ReadMode::Public => {
+                    _ = self.runs.visible.until_stopped(card), if mode != ReadMode::Workspace => {
                         Err(Error::Unavailable)
                     }
                 };

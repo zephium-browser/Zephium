@@ -17,6 +17,15 @@ enum Replay {
     LeaveAtPermission,
 }
 
+/// Where the paused run uses the second page.
+const USE_SECOND: usize = 9;
+const RESOLUTION: &str = "The body has a resolution of 33 MP [1].";
+const PAGE: &str = "# Take the A7C II\n\nIts 33 MP leave more to crop than the 24 MP of the A7 III [1][2]. It costs 2199 USD, the other 1499 USD.\n\n| Body | Price | Resolution |\n|---|---|---|\n| **A7C II** [1] | 2199 USD | 33 MP |\n| A7 III [2] | 1499 USD | 24 MP |\n";
+
+pub const LEFT: [&str; 2] = ["$201", "$901"];
+/// With a budget of 1600.
+pub const LEFT_LESS: [&str; 2] = ["−$599", "$101"];
+
 struct Script(AtomicUsize, Replay);
 impl WorkModelClient for Script {
     fn call<'a>(
@@ -26,108 +35,73 @@ impl WorkModelClient for Script {
     ) -> WorkModelFuture<'a> {
         Box::pin(async move {
             let i = self.0.fetch_add(1, Ordering::SeqCst);
-            let publish = |id: u16, part| ("publish", json!({"block":{"id":id,"part":part}}));
-            let option = |source: u16, text: &str| {
-                json!({
-                    "name":{"text":text,"source":source},
-                    "eligible":[{"field":"price"},{"control":2},"le"],
-                    "score":[{"field":"resolution"}]
+            let end = |assistant| {
+                Ok(WorkModelOutcome {
+                    stop: WorkModelStop::EndTurn,
+                    usage: WorkModelUsage::default(),
+                    assistant,
                 })
             };
-            let point = |source: u16, text: &str, number: i64| {
-                json!({
-                    "label":{"text":text,"source":source},
-                    "value":[{"control":2},{"value":{"source":source,"number":number}},"sub"]
-                })
+            let say = |words: &str| {
+                events(WorkModelEvent::Text(words.into()));
+                end(vec![WorkModelPart::Text(words.into())])
             };
-            let turn = match (self.1 == Replay::Pause, i) {
-                (true, 4) => 9,
-                (true, 5) => return std::future::pending().await,
-                (true, n) if n >= 6 => n - 2,
+            let turn = match (self.1, i) {
+                (Replay::Pause, 4) => USE_SECOND,
+                (Replay::Pause, 5) => return std::future::pending().await,
+                (Replay::Pause, n) if n >= 6 => n - 2,
                 _ => i,
             };
-            if self.1 == Replay::Talk && matches!(turn, 3 | 7) {
-                events(WorkModelEvent::Text("The body has".into()));
-                if turn == 7 {
-                    return std::future::pending().await;
+            let (name, arguments) = match (self.1, turn) {
+                (Replay::Talk, 1) => return say(RESOLUTION),
+                (Replay::Talk, 2) => {
+                    events(WorkModelEvent::Text("The body has".into()));
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                    events(WorkModelEvent::Text(
+                        RESOLUTION["The body has".len()..].into(),
+                    ));
+                    return end(vec![WorkModelPart::Text(RESOLUTION.into())]);
                 }
-                tokio::time::sleep(Duration::from_millis(600)).await;
-            }
-            let (name, arguments) = match turn {
-                5 if self.1 == Replay::Talk => {
+                (Replay::Talk, 3) => {
                     let Some(WorkModelMessage::User(parts)) = request.messages.first() else {
                         return Err(WorkModelError::Protocol);
                     };
                     if !parts.iter().any(|p| matches!(p, WorkModelPart::Text(t) if t.contains("earlier_answer") && t.contains("33 MP"))) {
                         return Err(WorkModelError::BadRequest);
                     }
-                    publish(
-                        1,
-                        json!({"kind":"text","sources":[2],"text":"The body costs 2199 USD."}),
-                    )
+                    return say("The body costs 2199 USD [2].");
                 }
-                1 | 3 if self.1 == Replay::Talk => publish(
-                    1,
-                    json!({"kind":"text","sources":[1],"text":"The body has a resolution of 33 MP."}),
-                ),
-                2 | 4 | 6 if self.1 == Replay::Talk => ("finish", json!({})),
-                9 => ("use", json!({"source":2,"index":0})),
-                0 => (
+                (Replay::Talk, 4) => {
+                    events(WorkModelEvent::Text("The body has".into()));
+                    return std::future::pending().await;
+                }
+                (_, 0) => (
                     "web_fetch",
                     json!({"url":"https://cameras.example.org/a7c-ii"}),
                 ),
-                1 => ("use", json!({"source":1,"index":0})),
-                2 => publish(
-                    1,
-                    json!({"kind":"text","sources":[1],"text":"A7C II gives 33 MP for cropping. Checking a lower-cost body."}),
+                (_, 1) => ("use", json!({"source":1,"index":0})),
+                (_, 2) => (
+                    "show_control",
+                    json!({"id":2,"label":"Body budget (USD)","input":{"range":{"min":1000,"max":3000,"step":100}},"value":2400}),
                 ),
-                3 => (
+                (_, 3) => (
                     "web_fetch",
                     json!({"url":"https://cameras.example.org/a7-iii"}),
                 ),
-                4 => publish(
-                    2,
-                    json!({"kind":"control","label":"Body budget (USD)","input":{"range":{"min":1000,"max":3000,"step":100}},"value":2400}),
-                ),
-                5 => publish(
-                    3,
-                    json!({"kind":"comparison","fields":["price","resolution"],"options":[option(1,"A7C II"),option(2,"A7 III")]}),
-                ),
-                6 => publish(
-                    4,
-                    json!({"kind":"chart","unit":"USD left","points":[point(1,"A7C II",2199),point(2,"A7 III",1499)]}),
-                ),
-                7 => publish(
-                    1,
-                    json!({"kind":"text","sources":[1,2],
-                        "text":"For cropping, the A7C II adds {1} for {2} more. The A7 III leaves that money for a lens.",
-                        "values":[{"value":"s1('33 MP') - s2('24 MP')","unit":"MP"},
-                                  {"value":"s1('2199 USD') - s2('1499 USD')","unit":"USD"}]}),
-                ),
-                8 => ("finish", json!({})),
+                (_, 4) => {
+                    let left = |n: u16, price: &str| json!({"calculated":format!("c2 - s{n}('{price}')"),"unit":"USD"});
+                    (
+                        "show_table",
+                        json!({"id":3,"title":"Left of the budget","columns":["","A7C II","A7 III"],
+                            "rows":[[{"label":"For a lens"},left(1,"2199 USD"),left(2,"1499 USD")]],
+                            "pick":"most"}),
+                    )
+                }
+                (_, 5) => return say(PAGE),
+                (_, USE_SECOND) => ("use", json!({"source":2,"index":0})),
                 _ => return Err(WorkModelError::Protocol),
             };
-            if name == "finish" {
-                return Ok(WorkModelOutcome {
-                    stop: WorkModelStop::EndTurn,
-                    usage: WorkModelUsage::default(),
-                    assistant: vec![],
-                });
-            }
-            let (name, arguments) = if name == "publish" {
-                let mut part = arguments["block"]["part"].clone();
-                let name = format!(
-                    "show_{}",
-                    part["kind"].as_str().ok_or(WorkModelError::Protocol)?
-                );
-                part["id"] = arguments["block"]["id"].clone();
-                part.as_object_mut()
-                    .ok_or(WorkModelError::Protocol)?
-                    .remove("kind");
-                (name, part)
-            } else {
-                (name.to_owned(), arguments)
-            };
+            let name = name.to_owned();
             if !request.tools.iter().any(|t| t.name == name) {
                 return Err(WorkModelError::BadRequest);
             }
@@ -246,6 +220,17 @@ pub async fn run(runs: Runs) -> Result<()> {
     }
 }
 
+/// What the budget leaves for a lens, with the first body and the second.
+pub fn left(outputs: &std::collections::BTreeMap<u16, w::Output>) -> Option<[&str; 2]> {
+    match outputs.get(&3)? {
+        w::Output::Table(rows, _) => match rows.first()?.as_slice() {
+            [_, first, second] => Some([first, second]),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 async fn compare(runs: Runs) -> Result<()> {
     let script = Arc::new(Script(AtomicUsize::new(0), Replay::Complete));
     let request = Request {
@@ -284,29 +269,12 @@ async fn compare(runs: Runs) -> Result<()> {
     }
     let id = answer.ok_or(Error::Missing)?;
     let before = runs.document(id).await?;
-    if !allowed
-        || !used
-        || !matches!(
-            before.outputs.get(&3),
-            Some(w::Output::Comparison {
-                recommended: Some(1),
-                ..
-            })
-        )
-    {
+    if !allowed || !used || left(&before.outputs) != Some(LEFT) {
         return Err(Error::Invalid);
     }
     runs.adjust(session.key, 2, 1600).await?;
     let after = runs.document(id).await?;
-    if !matches!(
-        after.outputs.get(&3),
-        Some(w::Output::Comparison {
-            recommended: Some(2),
-            ..
-        })
-    ) || !matches!(after.outputs.get(&4),Some(w::Output::Chart(v)) if v==&[-599,101])
-        || script.0.load(Ordering::SeqCst) != 9
-    {
+    if left(&after.outputs) != Some(LEFT_LESS) || script.0.load(Ordering::SeqCst) != 7 {
         return Err(Error::Invalid);
     }
     Ok(())
