@@ -631,6 +631,7 @@ numbers! {
         menu_pad: Pixels,
         menu_choices: Pixels,
         menu_wide: Pixels,
+        tool: Pixels,
         peek: Pixels,
         indent: Pixels,
         pad_s: (Pixels, Pixels),

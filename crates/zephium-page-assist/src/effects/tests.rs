@@ -454,3 +454,36 @@ fn location_buttons_with_unknown_handlers_require_confirmation() {
         SiteEffect::Draft | SiteEffect::Read
     ));
 }
+
+#[test]
+fn only_specific_browsing_controls_can_skip_confirmation() {
+    let click = |label: &str| {
+        let look = page(vec![
+            json!({"k":1,"r":"document","o":16}),
+            json!({"k":2,"p":0,"r":"button","n":label,"o":9,"ak":1,"fc":true,
+                "b":{"x":1,"y":1,"w":100,"h":30}}),
+        ]);
+        let snapshot = look.frames().first().unwrap();
+        classify_for(
+            SemanticActionKind::Click,
+            None,
+            &snapshot.nodes()[1],
+            snapshot,
+            true,
+        )
+    };
+    for label in ["Menu", "Apply filters", "Next page", "Load more"] {
+        assert_eq!(click(label), SiteEffect::Read, "{label}");
+    }
+    for label in [
+        "Menu and buy",
+        "Download",
+        "Register",
+        "Accept terms",
+        "Send",
+        "Post",
+        "Continue",
+    ] {
+        assert!(matches!(click(label), SiteEffect::Commit(_)), "{label}");
+    }
+}

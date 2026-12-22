@@ -13,7 +13,7 @@ use super::slide::{paint_slab, slide, Piece};
 use super::{held, Changed, Handler, Held, Pointer, Touch, Typed, Warm};
 use crate::material::{focus_ring, Edge, Lit};
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{line, opacity, radius, size, space, text, ActiveLook, Near};
+use crate::tokens::{line, opacity, radius, size, space, text, ActiveLook, Depth, Near};
 
 /// One of a few options.
 #[derive(Clone)]
@@ -486,6 +486,7 @@ pub struct Chip {
     picture: Option<gpui::AnyElement>,
     count: Option<SharedString>,
     on: bool,
+    flat: bool,
     removable: bool,
     held: Held,
     press: Option<Handler>,
@@ -502,6 +503,7 @@ impl Chip {
             picture: None,
             count: None,
             on: false,
+            flat: false,
             removable: false,
             held: Held::default(),
             press: None,
@@ -524,6 +526,11 @@ impl Chip {
         self.on = on;
         self
     }
+    /// One of several in a row, which lies in the surface.
+    pub fn flat(mut self) -> Self {
+        self.flat = true;
+        self
+    }
     pub fn removable(mut self) -> Self {
         self.removable = true;
         self
@@ -539,7 +546,13 @@ impl RenderOnce for Chip {
         let look = cx.look();
         let touch = Touch::new(&self.id, self.held, window, cx);
         let warm = touch.warm(window, cx);
-        let ground = ground(warm, self.on, &look);
+        let mut ground = ground(warm, self.on, &look);
+        if self.flat {
+            let fill = &look.fill;
+            ground.tone = warm.tone(fill.quiet, fill.quiet_hover, fill.quiet_pressed);
+            ground.edge = None;
+            ground.depth = Depth::Level;
+        }
         let ink = &look.ink;
         let words = if self.on { ink.primary } else { ink.secondary };
         let words = warm.tone(words, ink.primary, ink.primary);

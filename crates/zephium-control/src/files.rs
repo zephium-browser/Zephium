@@ -159,23 +159,31 @@ impl ControlFiles {
             Err(_) => Err(Error::Unauthorized),
         }
     }
+    /// Avoid automatically selecting another launcher's credential merely
+    /// because its display name matches. This is a lookup hint only. The
+    /// server authenticates the token, never a process or display name.
     pub fn key(kind: ClientKind, name: &str, profile: &str) -> String {
+        Self::peer_key(kind, name, profile, std::process::id())
+    }
+
+    pub(crate) fn peer_key(kind: ClientKind, name: &str, profile: &str, pid: u32) -> String {
+        let parent = crate::transport::parent_process_name(pid);
+        Self::lookup(kind, name, profile, parent.as_deref())
+    }
+
+    fn lookup(kind: ClientKind, name: &str, profile: &str, parent: Option<&str>) -> String {
+        use sha2::{Digest, Sha256};
         let door = match kind {
             ClientKind::Cli => "cli",
             ClientKind::Mcp => "mcp",
             ClientKind::Session => "session",
         };
-        let slug = name
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() {
-                    c.to_lowercase().collect()
-                } else {
-                    "-".to_owned()
-                }
-            })
-            .collect::<String>();
-        format!("{door}:{slug}:{profile}")
+        let mut key = Sha256::new();
+        for field in [parent.unwrap_or_default(), name, profile] {
+            key.update((field.len() as u64).to_le_bytes());
+            key.update(field.as_bytes());
+        }
+        format!("{door}:2:{:x}", key.finalize())
     }
     fn existing_child(&self, name: &str) -> Result<Option<PathBuf>, Error> {
         native::directory(&self.dir, false).map_err(|_| Error::Unauthorized)?;
@@ -299,6 +307,15 @@ fn remove(path: &Path) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_display_name_in_another_launcher_does_not_pick_up_the_saved_pairing() {
+        let key =
+            |name, launcher| ControlFiles::lookup(ClientKind::Mcp, name, "profile", Some(launcher));
+        let own = key("A B", "first");
+        assert_ne!(own, key("A B", "second"));
+        assert_ne!(own, key("A-B", "first"));
+    }
 
     #[test]
     fn startup_removes_dead_grants_and_preserves_paired_tokens() {

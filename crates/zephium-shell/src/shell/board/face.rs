@@ -726,7 +726,7 @@ fn task_face(
     let state = match pin.state {
         TaskState::Inbox | TaskState::Ready => "",
         TaskState::Done => "Done",
-        TaskState::Cancelled => "Removed",
+        TaskState::Cancelled => "Won’t do",
         TaskState::Running => "Working",
         TaskState::NeedsYou => "Needs you",
         TaskState::Waiting => "Waiting",

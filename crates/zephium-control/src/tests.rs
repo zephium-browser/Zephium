@@ -242,7 +242,7 @@ async fn a_yes_is_kept_and_the_same_name_takes_its_place() {
         ids.push(access.client);
     }
     assert!(!f.registry.contains(&ids[0]) && f.registry.contains(&ids[1]));
-    let key = ControlFiles::key(ClientKind::Cli, "Helper", "profile");
+    let key = ControlFiles::peer_key(ClientKind::Cli, "Helper", "profile", 42);
     let token = f.files.paired_token(&key).unwrap().unwrap();
     assert!(f.files.token_by_id(&ids[0]).unwrap().is_none());
 
@@ -722,4 +722,28 @@ async fn the_tool_server_offers_what_is_allowed_and_comes_back_by_itself() {
     assert_eq!(text(&cut), Error::Unauthorized.to_string());
     mcp.cancel().await.unwrap();
     serving.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn twenty_calls_cannot_displace_a_pending_change() {
+    let f = Fixture::new(caller(true));
+    let client = f.connect().await;
+    let (hold, held) = oneshot::channel();
+    *f.host.hold.lock().unwrap() = Some(hold);
+    let work = tokio::spawn({
+        let client = client.clone();
+        async move { client.call(Name::Put, json!({"text":"Once"})).await }
+    });
+    let (execution, _) = held.await.unwrap();
+    let mut calls = tokio::task::JoinSet::new();
+    for _ in 1..20 {
+        let client = client.clone();
+        calls.spawn(async move { client.call(Name::Look, json!({})).await });
+    }
+    f.registry.let_work(CLIENT, false);
+    assert_eq!(work.await.unwrap(), Err(Error::Scope));
+    assert!(execution.step::<()>(|_| panic!("downgraded")).is_err());
+    while let Some(result) = calls.join_next().await {
+        assert!(matches!(result.unwrap(), Ok(_) | Err(Error::Busy)));
+    }
 }

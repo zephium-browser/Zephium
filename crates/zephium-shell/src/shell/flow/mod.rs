@@ -311,11 +311,11 @@ impl Consequence {
     /// What doing it means, said once, plainly.
     pub fn means(self) -> &'static str {
         match self {
-            Self::Send => "Once sent, it can’t be called back.",
+            Self::Send => "This sends information to the site.",
             Self::Publish => "Others will see it as soon as it is up.",
             Self::Pay => "Money leaves your account.",
-            Self::Delete => "It can’t be brought back.",
-            Self::Irreversible => "This can’t be undone.",
+            Self::Delete => "This removes the selected item.",
+            Self::Irreversible => "The site may make a change when you continue.",
             Self::Enter => "It only reads. What it finds there goes to the model that answers you.",
             Self::LetRead => {
                 "It sees what you see there, until you remove it in Settings. What it reads goes to the service behind it."

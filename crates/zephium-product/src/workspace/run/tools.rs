@@ -1396,22 +1396,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     ) -> Result<()> {
         if self.state.card.is_none() {
             let title = truncate(&self.state.request.words, 160).0;
-            let draft = ResourceDraft {
-                title: title.clone(),
-                pinned: false,
-                related: vec![],
-                content: ResourceContent::Object {
-                    object: WorkObjectV1 {
-                        version: 1,
-                        provenance: None,
-                        evidence: vec![],
-                        data: WorkArtifactDataV1::Document {
-                            paragraphs: vec![title.clone()],
-                            formatted: None,
-                        },
-                    },
-                },
-            };
+            let draft = answer_resource(&title);
             // The product resource gives the card its stable identity. The
             // revisioned document is resolved through RunService::document.
             let op = self.submit(Intent::CreateObject(Box::new(draft))).await?;
@@ -1449,5 +1434,24 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         self.log(Activity::Part(changed));
         Ok(())
+    }
+}
+
+pub(super) fn answer_resource(title: &str) -> ResourceDraft {
+    ResourceDraft {
+        title: title.to_owned(),
+        pinned: false,
+        related: vec![],
+        content: ResourceContent::Object {
+            object: WorkObjectV1 {
+                version: 1,
+                provenance: None,
+                evidence: vec![],
+                data: WorkArtifactDataV1::Document {
+                    paragraphs: vec![title.to_owned()],
+                    formatted: None,
+                },
+            },
+        },
     }
 }

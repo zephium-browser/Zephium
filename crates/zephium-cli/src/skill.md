@@ -9,6 +9,8 @@ description: Work in the person's own browser and workspace, Zephium. Use it to 
 
 Set your name once, so they know who works there: `export ZEPHIUM_AS="Your name"`. The first command asks them to let you in. Wait for it.
 
+For a tool server, use the stdio command `zephium mcp --as "Your name"`. Use the same name every time.
+
 ## The usual way
 
 ```sh
@@ -35,7 +37,13 @@ zephium arrange remove m3xd                # only what you added
 zephium task "Order desk B" --due 2026-12-24 --step "Measure the room" --about 9fbm
 zephium use 9fbm                           # what can be pressed on a page you opened
 zephium use 9fbm 4                         # press number 4 of that list
+zephium use 9fbm 3 --value "oak"           # fill field 3 without submitting
+zephium ask "How do I compare two warranties?"
+zephium time                               # today in this space
+zephium put "The oak desk costs 40 USD [1]." --pages 9fbm
 ```
+
+For a whole answer, pipe Markdown to `zephium put - --pages 9fbm,7k2q`. Give up to eight signed-out page ids in order. Read them in this workspace before you submit the answer. A saved answer ends this run. Cite facts with [1] or [2]. In a comparison table, cite each price and put the page number by each name. Use ![Oak desk](1) for the picture from page 1. Never supply an image address.
 
 Your own pages are signed out. A page the person has open is read as they see it, and only when they allow that site. They are asked before anything that sends, pays, publishes or deletes.
 

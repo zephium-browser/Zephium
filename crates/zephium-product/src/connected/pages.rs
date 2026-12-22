@@ -320,9 +320,14 @@ impl WorkspaceControl {
         if text.trim().is_empty() {
             return Err(unread(workspace::Error::Unavailable));
         }
-        web.tell(key.run, Event::Step(Activity::Read(card.id, 0)));
+        visit.step(web.as_ref(), Activity::Read(card.id, 0));
         let text: Arc<str> = text.into();
-        visit.keep_text(card.id, url.to_owned(), text.clone());
+        let picture = plain
+            .ok()
+            .and_then(|found| found.picture)
+            .filter(|url| safe(url, 4096))
+            .and_then(|url| web.address(&url));
+        visit.keep_text(card.id, url.to_owned(), text.clone(), picture);
         Ok(text)
     }
 
@@ -407,9 +412,19 @@ impl WorkspaceControl {
                 return Err(Refusal::Declined);
             }
             at.still(Right::Change)?;
+            let (scope, id) = (at.scope, card.id);
+            let (now, latest) = at
+                .step(Right::Change, move |w| shown_at(w, scope, id))
+                .await?;
+            if now.changed != card.changed || latest != url {
+                return Err(Refusal::say("The page changed. Read it again."));
+            }
             let mut grants = self.grants.lock().map_err(|_| Refusal::Unavailable)?;
             let key = (at.caller.client.clone(), at.scope.space);
             let live = grants.get_mut(&key).ok_or(Refusal::Unauthorized)?;
+            if *at.revoked.borrow() {
+                return Err(Refusal::Scope);
+            }
             if live.grant.sites.len() < 256 {
                 live.grant.sites.push(site.clone());
             }
@@ -447,20 +462,20 @@ impl WorkspaceControl {
             Refusal::say("The page is not on the person's screen, and it is read only from there. Ask them to open it.")
         })??;
         at.still(Right::Change)?;
-        web.tell(visit.session.run, Event::Step(Activity::Read(card.id, 0)));
+        visit.step(web.as_ref(), Activity::Read(card.id, 0));
         Ok(read.text.into())
     }
 
     pub(super) async fn press(&self, at: Place, p: catalog::Use) -> Told<Reply> {
         let web = self.web()?.clone();
-        let (scope, id, label) = (at.scope, p.id.clone(), at.caller.label.clone());
+        let (scope, id, caller) = (at.scope, p.id.clone(), at.caller.clone());
         let (scope, card, url) = at
             .step(Right::Change, move |w| {
                 let (scope, card) = find(w, scope, &id)?;
                 let CardKind::Page(page) = card.kind else {
                     return Err(Refusal::say("use works on a page you opened."));
                 };
-                if !w.made_by(scope, &card, &label) {
+                if !w.made_by(scope, &card, &caller) {
                     return Err(Refusal::say(
                         "That page is the person's. open its address to have one of your own.",
                     ));
@@ -478,7 +493,10 @@ impl WorkspaceControl {
         let work = async {
             let pressed = match p.press {
                 Some(number) => {
-                    let (changed, action) = visit.take_offer(card.id, number)?;
+                    let (changed, mut action) = visit.take_offer(card.id, number)?;
+                    web.bind_value(key, &mut action, p.value).map_err(|_| {
+                        Refusal::say("List controls again. Only an ordinary field takes a value.")
+                    })?;
                     let effect = action.effect;
                     let approved = match web.decide(key, effect) {
                         authority::Decision::Refused(_) => {
@@ -487,7 +505,7 @@ impl WorkspaceControl {
                         authority::Decision::Allowed => false,
                         authority::Decision::NeedsYou(effect) => {
                             let target = action.target.clone();
-                            let preview = action.preview.clone();
+                            let preview = line(&action.preview, 512);
                             if !self
                                 .ask(
                                     at.execution.name(),
@@ -505,8 +523,19 @@ impl WorkspaceControl {
                         }
                     };
                     at.still(Right::Change)?;
+                    let (scope, id) = (at.scope, card.id);
+                    let (now, latest) = at
+                        .step(Right::Change, move |w| shown_at(w, scope, id))
+                        .await?;
+                    if now.changed != changed || latest != url {
+                        return Err(Refusal::Conflict);
+                    }
+                    kept_private(web.as_ref(), &latest)?;
+                    visit.forget_text(card.id);
                     let done = web.press(key, card.id, changed, action, approved).await;
-                    web.tell(key.run, Event::Step(Activity::Used(card.id, effect)));
+                    if matches!(done, Ok(()) | Err(workspace::Error::Unknown)) {
+                        web.tell(key.run, Event::Step(Activity::Used(card.id, effect)));
+                    }
                     match done {
                         Ok(()) => Some("Pressed. The page now:"),
                         // It was pressed; what came of it cannot be told.
@@ -528,8 +557,9 @@ impl WorkspaceControl {
             let list = read.actions.iter().enumerate();
             let list = list.map(|(i, a)| Item {
                 id: (i + 1).to_string(),
-                kind: match a.effect {
-                    Effect::Local => "free",
+                kind: match web.decide(key, a.effect) {
+                    authority::Decision::Allowed => "free",
+                    authority::Decision::Refused(_) => "blocked",
                     _ => "asks the person",
                 }
                 .into(),

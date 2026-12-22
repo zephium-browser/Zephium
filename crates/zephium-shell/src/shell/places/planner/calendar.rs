@@ -316,7 +316,7 @@ impl Shell {
             if day != date || end <= start {
                 return;
             }
-            Change::Duration(u32::from(end - start))
+            Change::Duration(Some(u32::from(end - start)))
         } else {
             Change::Schedule(Some(date), Some(clock(end.min(1425))))
         };
@@ -432,9 +432,9 @@ impl Shell {
                         cal.day = day;
                         Change::Schedule(Some(day), t.time.clone())
                     }
-                    _ if k.modifiers.shift => Change::Duration(
+                    _ if k.modifiers.shift => Change::Duration(Some(
                         (t.minutes.unwrap_or(60) as i32 + delta * 15).clamp(15, 1440) as u32,
-                    ),
+                    )),
                     _ => {
                         let m = start
                             .map_or(540, |v| (i32::from(v) + delta * 60).clamp(0, 1439) as u16);

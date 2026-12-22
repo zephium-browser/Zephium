@@ -28,6 +28,7 @@ pub(super) struct Visit {
     pub session: outside::Session,
     pub client: String,
     pub label: String,
+    revoked: watch::Receiver<bool>,
     /// Started by the person inside Zephium, with a session of its own.
     launched: bool,
     state: Mutex<State>,
@@ -35,19 +36,30 @@ pub(super) struct Visit {
     asking: tokio::sync::Mutex<()>,
 }
 
+struct ReadPage {
+    card: CardId,
+    url: String,
+    text: Arc<str>,
+    picture: Option<String>,
+    read_ms: i64,
+}
+
 struct State {
+    read: std::collections::HashSet<CardId>,
+    notes: usize,
+    answer: bool,
     used: Instant,
     busy: usize,
     said: Vec<String>,
     asks: HashMap<ResourceId, oneshot::Sender<bool>>,
-    texts: Vec<(CardId, String, Arc<str>)>,
+    texts: Vec<ReadPage>,
     offers: Option<(CardId, Revision, Vec<Action>)>,
     /// What searches found, with more than is kept on the canvas.
     subjects: Vec<(CardId, Arc<zephium_search::Subject>)>,
 }
 
 /// Counts a command of the visit while it runs.
-pub(super) struct Turn(Arc<Visit>);
+pub(super) struct Turn(pub(super) Arc<Visit>);
 impl std::ops::Deref for Turn {
     type Target = Visit;
     fn deref(&self) -> &Visit {
@@ -99,16 +111,61 @@ impl Visit {
     }
     pub fn text(&self, card: CardId, url: &str) -> Option<Arc<str>> {
         let state = self.state();
-        let row = state.texts.iter().find(|t| t.0 == card && t.1 == url)?;
-        Some(row.2.clone())
+        let row = state
+            .texts
+            .iter()
+            .find(|t| t.card == card && t.url == url)?;
+        Some(row.text.clone())
     }
-    pub fn keep_text(&self, card: CardId, url: String, text: Arc<str>) {
+    pub fn forget_text(&self, card: CardId) {
+        self.state().texts.retain(|t| t.card != card);
+    }
+    pub fn source(&self, card: &Card, url: &str) -> Told<workspace::Source> {
+        let state = self.state();
+        let row = state
+            .texts
+            .iter()
+            .find(|t| t.card == card.id && t.url == url)
+            .ok_or_else(|| {
+                Refusal::say(
+                    "Read every cited page again in this workspace before putting the answer.",
+                )
+            })?;
+        Ok(workspace::Source::guest(
+            card,
+            url.to_owned(),
+            &row.text,
+            row.picture.clone(),
+            row.read_ms,
+        ))
+    }
+    pub fn keep_text(&self, card: CardId, url: String, text: Arc<str>, picture: Option<String>) {
         let mut state = self.state();
-        state.texts.retain(|t| t.0 != card);
+        state.texts.retain(|t| t.card != card);
         if state.texts.len() == 8 {
             state.texts.remove(0);
         }
-        state.texts.push((card, url, text));
+        state.texts.push(ReadPage {
+            card,
+            url,
+            text,
+            picture,
+            read_ms: jiff::Timestamp::now().as_millisecond(),
+        });
+    }
+    pub fn step(&self, web: &dyn Web, step: Activity) {
+        {
+            let mut state = self.state();
+            match step {
+                Activity::Read(id, _) => {
+                    state.read.insert(id);
+                }
+                Activity::Note(_) => state.notes += 1,
+                Activity::Answer(_) => state.answer = true,
+                _ => {}
+            }
+        }
+        web.tell(self.session.run, Event::Step(step));
     }
     pub fn keep_subject(&self, card: CardId, subject: Arc<zephium_search::Subject>) {
         let mut state = self.state();
@@ -184,7 +241,7 @@ impl WorkspaceControl {
             .filter(|v| !*v.over.borrow())
             .cloned();
         if let Some(visit) = found {
-            if visit.session.scope == at.scope {
+            if visit.session.scope == at.scope && !*visit.revoked.borrow() {
                 return Ok(visit.turn());
             }
             // It moved on to another workspace. The work here is done.
@@ -192,15 +249,25 @@ impl WorkspaceControl {
         }
         let label = at.caller.label.clone();
         let title = format!("{label}: {}", zephium_control::reply::line(words, 120));
+        let owner = ResourceId::parse(client).ok_or(Refusal::Scope)?;
         let launched = at.caller.session.as_deref().and_then(ResourceId::parse);
         let session = {
             let (scope, label, title) = (at.scope, label.clone(), title.clone());
             at.step(Right::Change, move |w| {
                 if let Some(run) = launched {
                     let record = w.records.sessions.get(&run).ok_or(Refusal::NotFound)?;
+                    if record.session.scope != scope {
+                        return Err(Refusal::Bound);
+                    }
                     return Ok(record.session);
                 }
-                w.begin_visit(scope, title, label).map_err(refusal)
+                let session = w.begin_visit(scope, title, label).map_err(refusal)?;
+                w.records
+                    .sessions
+                    .get_mut(&session.run)
+                    .ok_or(Refusal::Unavailable)?
+                    .client = Some(owner);
+                Ok(session)
             })
             .await?
         };
@@ -208,8 +275,12 @@ impl WorkspaceControl {
             session,
             client: client.clone(),
             label,
+            revoked: at.revoked.clone(),
             launched: launched.is_some(),
             state: Mutex::new(State {
+                read: Default::default(),
+                notes: 0,
+                answer: false,
                 used: Instant::now(),
                 busy: 0,
                 said: vec![],
@@ -221,7 +292,7 @@ impl WorkspaceControl {
             over: watch::channel(false).0,
             asking: Default::default(),
         });
-        let asks = match web.begin(visit.key(), &visit.label, &title) {
+        let asks = match web.begin(visit.key(), owner, &visit.label, &title) {
             Ok(asks) => asks,
             Err(error) => {
                 self.leave(&visit, TaskState::Cancelled).await;
@@ -304,8 +375,11 @@ impl WorkspaceControl {
         }
         if !visit.launched {
             let step = match state {
-                TaskState::Done => "Finished work",
-                _ => "Stopped",
+                TaskState::Done => {
+                    let s = visit.state();
+                    work_summary(s.read.len(), s.notes, s.answer, false)
+                }
+                _ => "Stopped".to_owned(),
             };
             let _ = self.product.status(visit.session, state, step).await;
         }
@@ -338,6 +412,17 @@ impl WorkspaceControl {
         let _one = visit.asking.lock().await;
         let id = ResourceId::generate();
         let (send, answer) = oneshot::channel();
+        // Dropping a cancelled call also withdraws its live question.
+        struct Question<'a>(&'a Visit, ResourceId, &'a dyn Web);
+        impl Drop for Question<'_> {
+            fn drop(&mut self) {
+                if self.0.state().asks.remove(&self.1).is_some() {
+                    self.2
+                        .tell(self.0.session.run, Event::Step(Activity::Declined));
+                }
+            }
+        }
+        let _question = Question(visit, id, web.as_ref());
         visit.state().asks.insert(id, send);
         let run = visit.session.run;
         let step = |s| web.tell(run, Event::Step(s));
@@ -394,23 +479,22 @@ impl Worker<'_> {
         }
     }
     /// Whether this program put the card there itself.
-    pub(super) fn made_by(&self, mut scope: Scope, card: &Card, label: &str) -> bool {
-        let mut at = card.clone();
-        for _ in 0..4 {
-            if let CardKind::AgentSession(run) = at.kind {
-                let record = self.records.sessions.get(&run);
-                return record.is_some_and(|r| r.provider == provider(label));
-            }
-            let (Origin::Agent(up) | Origin::Card(up) | Origin::Search(up)) = at.origin else {
-                return false;
-            };
-            // It may have been moved away from the work it came from.
-            let Ok((of, card)) = find(self, scope, &up.to_string()) else {
-                return false;
-            };
-            (scope, at) = (of, card);
-        }
-        false
+    pub(super) fn made_by(&self, scope: Scope, card: &Card, caller: &Caller) -> bool {
+        // Following a link from a program's page does not give it the person's new card.
+        let parent = match (card.kind.clone(), card.origin) {
+            (CardKind::AgentSession(_), _) => card.id,
+            (_, Origin::Agent(id)) => id,
+            _ => return false,
+        };
+        self.records.sessions.values().any(|r| {
+            r.session.card == parent
+                && r.session.scope.space == scope.space
+                && r.session.scope.profile == scope.profile
+                && match caller.session.as_deref() {
+                    Some(run) => ResourceId::parse(run) == Some(r.session.run),
+                    None => r.client.is_some_and(|id| id.to_string() == caller.client),
+                }
+        })
     }
     /// The work reads left to right: the program, its searches, then the
     /// pages it opened and what it wrote.

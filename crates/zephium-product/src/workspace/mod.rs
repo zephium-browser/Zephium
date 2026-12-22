@@ -556,3 +556,52 @@ pub enum Event {
     Permission(Permission),
     Step(Activity),
 }
+
+impl LeadModel {
+    /// A guest question has no implicit access to the person's pages,
+    /// workflows, history or memories. Use one answer turn with no tools.
+    pub async fn guest_answer(&self, words: String) -> Result<String> {
+        use zephium_core::work::model::{WorkModelMessage, WorkModelPart};
+        let messages = vec![WorkModelMessage::User(vec![WorkModelPart::Text(
+            words.clone(),
+        )])];
+        let request = Request {
+            words,
+            selected: vec![],
+            beside: false,
+            workspace: false,
+            workflows: vec![],
+        };
+        request.validate()?;
+        let offered = model::Offered {
+            pages: 0,
+            results: false,
+            unnamed: false,
+            memories: false,
+            acts: false,
+            last: true,
+            stronger: false,
+        };
+        let (lead, request) = model::turn(self, messages, &offered, &request);
+        let mut turn = model::start(&lead, request, || {});
+        let end = turn
+            .end
+            .join_next()
+            .await
+            .ok_or(Error::Unavailable)?
+            .map_err(|_| Error::Unavailable)??;
+        require(!end.cut && turn.calls.try_recv().is_err())?;
+        let mut text = String::new();
+        for part in end.assistant {
+            if let WorkModelPart::Text(words) = part {
+                require(text.len() + words.len() <= 32768)?;
+                text.push_str(&words);
+            }
+        }
+        if text.is_empty() {
+            text = turn.text.borrow().clone();
+        }
+        require(safe(&text, 32768))?;
+        Ok(text)
+    }
+}
