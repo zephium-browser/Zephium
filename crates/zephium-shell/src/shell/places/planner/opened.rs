@@ -11,8 +11,8 @@ use zephium_core::tasks::TaskStep;
 use zephium_ui::{
     material::{Lit as _, Reach, Relief},
     parts::{
-        inline, Button, ButtonKind, ButtonSize, Check, Checked, Chip, RunMark, RunState,
-        StandButton, StandMark, Typed as _, Weight,
+        inline, Button, ButtonKind, ButtonSize, Check, Checked, Chip, RunState, StandButton,
+        StandMark, Typed as _, Weight,
     },
     sign::{Glyph, Sign},
     tokens::{motion, radius, size, space, text, ActiveLook as _, Depth},
@@ -766,7 +766,7 @@ impl Shell {
             };
             about.push(
                 plate("about-run".into())
-                    .child(RunMark::new(mark))
+                    .child(crate::shell::creature::at_work(mark))
                     .child(words(doing, go.into()))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.fold_task(cx);

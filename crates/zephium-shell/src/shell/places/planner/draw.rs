@@ -4,7 +4,7 @@ use super::super::{
 };
 use super::lines::{day, works};
 use super::*;
-use crate::shell::menu::Subject;
+use crate::shell::{creature::at_work, menu::Subject};
 use gpui::{
     canvas, div, prelude::FluentBuilder as _, Animation, AnimationExt as _, AnyElement, Bounds,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderImage, SharedString,
@@ -17,8 +17,8 @@ use zephium_ui::{
         answer::{site_mark, Scale},
         place::{self, Empty, GroupHead},
         sidebar::Carry,
-        Button, ButtonKind, ButtonSize, ListRow, RunMark, RunState, Segment, Segmented, Stand,
-        StandButton, StandMark, Typed as _, Weight,
+        Button, ButtonKind, ButtonSize, ListRow, RunState, Segment, Segmented, Stand, StandButton,
+        StandMark, Typed as _, Weight,
     },
     sign::{Glyph, Sign},
     tokens::{motion, radius, size, space, text, ActiveLook as _, Depth},
@@ -773,7 +773,7 @@ impl Shell {
             .text_color(ink)
             .cursor_pointer()
             .hover(|el| el.text_color(look.ink.primary))
-            .when(mark, |el| el.child(RunMark::new(at).size(size::icon_s())))
+            .when(mark, |el| el.child(at_work(at)))
             .child(div().min_w_0().one_line().child(words))
             .on_click(move |_, w, cx| {
                 cx.stop_propagation();
@@ -979,7 +979,7 @@ impl Shell {
                 .id(key("run"))
                 .flex_none()
                 .cursor_pointer()
-                .child(RunMark::new(self.say_work(run, state).0))
+                .child(at_work(self.say_work(run, state).0))
                 .on_click(move |_, w, cx| {
                     cx.stop_propagation();
                     open(w, cx)
@@ -993,13 +993,7 @@ impl Shell {
             .items_center()
             .gap(space::s8())
             .children(known)
-            .when(waits, |el| {
-                el.child(
-                    Glyph::new(Sign::Agent)
-                        .size(size::icon_s())
-                        .color(look.ink.tertiary),
-                )
-            })
+            .when(waits, |el| el.child(at_work(RunState::Starting)))
             .children(run)
             .when(list == List::Trash, |el| {
                 el.child(
