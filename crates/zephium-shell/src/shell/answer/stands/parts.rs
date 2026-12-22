@@ -18,6 +18,11 @@ const OPENS: f32 = 1.7;
 /// How high the place of the one that is written next is, at least.
 const NEXT: f32 = 160.;
 
+/// From here on two stand side by side where each has its picture beside it.
+const PAIRED: f32 = 860.;
+/// Longer words show how they begin, and all of them where they are written.
+const LINES: usize = 7;
+
 fn most(width: f32) -> usize {
     (((width + GAP) / (LEAST + GAP)) as usize).clamp(1, 5)
 }
@@ -60,13 +65,18 @@ impl AnswerLayer {
             .as_ref()
             .is_some_and(|(_, now)| matches!(now, Now::Starting | Now::Working(_)))
             && on.doc.blocks.last().map(|b| b.id) == block;
+        // A script says what is heard and what is seen, side by side.
+        let paired = parts.iter().any(|part| !part.seen.is_empty());
+        let seen = seen || paired;
         let across = match writing {
+            _ if paired => 1 + usize::from(on.width >= PAIRED && parts.len() > 1),
             true => most(on.width),
             false => rows(parts.len(), on.width),
         };
         let free = on.width - GAP * (across as f32 - 1.);
         let room = (free / (across as f32 + OPENS - 1.)).floor() + GAP >= LEAST;
-        let opens = across > 2
+        let opens = !paired
+            && across > 2
             && room
             && parts.len() <= across
             && looks.first().is_some_and(|look| !look.is_none());
@@ -83,6 +93,7 @@ impl AnswerLayer {
                 _ if !part.yours.is_empty() => Shown::Yours,
                 _ => Shown::Number(i + 1),
             });
+            let shown = shown.map(|shown| (shown, paired));
             let leaf = self.chapter(i, part, shown, block, on.wide(width), cx);
             if i % across == 0 {
                 lines.push(vec![]);
@@ -138,7 +149,7 @@ impl AnswerLayer {
         &mut self,
         i: usize,
         part: &Chapter,
-        shown: Option<Shown>,
+        shown: Option<(Shown, bool)>,
         block: Option<u16>,
         on: On,
         cx: &mut Context<Self>,
@@ -177,7 +188,7 @@ impl AnswerLayer {
             runs,
             step,
             ink,
-            lines: None,
+            lines: Some(LINES),
             trace: on.trace.clone(),
             open: self.follows(cx),
             scale: s,
@@ -192,8 +203,34 @@ impl AnswerLayer {
             }
             None => (named.into_any_element(), drawn.into_any_element()),
         };
+        let (shown, paired) = shown.unzip();
+        let pictured = matches!(shown, Some(Shown::Still(_)));
+        let seen = (paired == Some(true)).then(|| {
+            let (step, ink) = match pictured {
+                true => (text::small(), look.ink.tertiary),
+                false => (text::body(), look.ink.secondary),
+            };
+            let ink = match part.seen.is_empty() {
+                true => look.ink.tertiary,
+                false => ink,
+            };
+            let words = match part.seen.is_empty() {
+                true if pictured => SharedString::default(),
+                true => "Nothing to see yet".into(),
+                false => capital_of(&part.seen),
+            };
+            let words = (on.trace).words(words, step, if pictured { 2 } else { 5 }, ink, s);
+            match block {
+                Some(_) => {
+                    let to = place("seen", part.seen.clone());
+                    self.open_to(on.doc, to, words, (step, look.ink.secondary), on.sight, cx)
+                }
+                None => words.into_any_element(),
+            }
+        });
         let leaf = Leaf {
             shown,
+            seen,
             at: part.at.clone().into(),
             name,
             said: words,

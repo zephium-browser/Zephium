@@ -77,8 +77,9 @@ const ALONE: f32 = 616.;
 /// From here on they stand beside what was held against each other.
 pub(super) const ABREAST: f32 = 1000.;
 const GAP: f32 = 16.;
-/// A place for something to come.
+/// A place for something to come, and how many of them stand at once.
 const PLACE: f32 = 220.;
+const COMING: usize = 4;
 
 /// How wide what stands before the steps is, where they are beside it.
 pub(super) fn before(width: f32) -> f32 {
@@ -188,11 +189,17 @@ impl AnswerLayer {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let (s, look) = (sight.scale, sight.look);
-        let made: Vec<_> = road
-            .legs
-            .iter()
-            .enumerate()
-            .filter(|(_, leg)| !leg.makes.is_empty() || leg.made.is_some())
+        // What is there, and what somebody else is to make. Of what only the
+        // person can do, the very next thing has a place; a line says the rest.
+        let next = road.legs.iter().position(|leg| !leg.stand.closed());
+        let mut room = COMING;
+        let made: Vec<_> = (road.legs.iter().enumerate())
+            .filter(|(i, leg)| {
+                let theirs = matches!(leg.by, By::You(..));
+                let comes = !leg.makes.is_empty() && (!theirs || next == Some(*i)) && room > 0;
+                room -= usize::from(leg.made.is_none() && comes);
+                leg.made.is_some() || comes
+            })
             .collect();
         if made.is_empty() {
             return None;

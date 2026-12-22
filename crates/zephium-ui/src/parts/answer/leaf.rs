@@ -1,5 +1,6 @@
-//! One part of something made of several that follow one another: what is
-//! seen in it, when it comes, what it is called and its words.
+//! One part of something made of several that follow one another: when it
+//! comes, what it is called, its words, and what is seen meanwhile. What is
+//! seen stands beside what is said, or over it.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -28,6 +29,8 @@ pub struct Leaf {
     pub at: SharedString,
     pub name: AnyElement,
     pub said: AnyElement,
+    /// What is seen while that is said, in words. It stands beside them.
+    pub seen: Option<AnyElement>,
     pub width: f32,
     pub scale: Scale,
 }
@@ -35,6 +38,8 @@ pub struct Leaf {
 /// How tall what is seen stands to its width.
 const FRAME: f32 = 0.5625;
 const IN: f32 = 6.;
+/// How much of the width it takes beside the words.
+const BESIDE: f32 = 0.42;
 
 /// A picture of about the frame's own shape fills it.
 fn filling(still: Still) -> Still {
@@ -70,8 +75,16 @@ impl RenderOnce for Leaf {
                 .bg(look.fill.quiet)
                 .child(el)
         };
+        let beside = self.seen.is_some();
+        let across = match beside {
+            true => (self.width * BESIDE).round(),
+            false => self.width - IN * 2.,
+        };
+        let mut pictured = false;
+        let mut said_there = self.seen;
         let frame = self.shown.map(|shown| {
-            let high = ((self.width - IN * 2.) * FRAME).round();
+            let high = (across * FRAME).round();
+            pictured = matches!(shown, Shown::Still(_));
             let seen = match shown {
                 Shown::Still(still) => Plate {
                     still: filling(still),
@@ -80,6 +93,16 @@ impl RenderOnce for Leaf {
                     scale: s,
                 }
                 .into_any_element(),
+                // Words say what is to be seen there.
+                Shown::Number(_) if beside => div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .px(s.of(space::s16()))
+                    .rounded(s.of(inner))
+                    .bg(look.fill.quiet)
+                    .children(said_there.take())
+                    .into_any_element(),
                 Shown::Number(n) => empty(
                     words(n.to_string(), text::heading(), 1, look.ink.faint, s)
                         .figures()
@@ -94,20 +117,45 @@ impl RenderOnce for Leaf {
                 )
                 .into_any_element(),
             };
-            div()
-                .p(s.at(IN))
-                .pb_0()
-                .child(div().h(s.at(high)).child(seen))
+            let frame = div().h(s.at(high)).child(seen);
+            match beside {
+                // The frame grows with the words where nothing has a shape.
+                true => div()
+                    .flex_none()
+                    .w(s.at(across))
+                    .p(s.at(IN))
+                    .pl_0()
+                    .flex()
+                    .flex_col()
+                    .child(match pictured {
+                        true => frame.flex_none(),
+                        false => frame.flex_1(),
+                    }),
+                false => div().p(s.at(IN)).pb_0().child(frame),
+            }
         });
+        let under = said_there.filter(|_| pictured).map(|seen| {
+            div()
+                .px(s.of(space::s4()))
+                .pt(s.of(space::s4()))
+                .pb(s.of(space::s8()))
+                .child(seen)
+        });
+        let frame = frame.map(|frame| frame.children(under));
+        let (over, aside) = match beside {
+            true => (None, frame),
+            false => (frame, None),
+        };
         let timed = !self.at.is_empty();
         div().size_full().child(
             lifted(corner, &look)
                 .flex()
-                .flex_col()
-                .children(frame)
+                .when(!beside, |el| el.flex_col())
+                .children(over)
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .px(s.of(space::s16()))
                         .pt(s.of(space::s12()))
                         .pb(s.of(space::s16()))
@@ -130,7 +178,8 @@ impl RenderOnce for Leaf {
                                 .child(div().flex_1().min_w_0().child(self.name)),
                         )
                         .child(self.said),
-                ),
+                )
+                .children(aside),
         )
     }
 }

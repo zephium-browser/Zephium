@@ -14,6 +14,8 @@ pub struct Chapter {
     pub picture: Citation,
     /// What only the person can put here. Its place stays empty for them.
     pub yours: String,
+    /// What is seen meanwhile, in a few words.
+    pub seen: String,
 }
 
 const MOST: usize = 16;
@@ -57,9 +59,13 @@ pub(super) fn read(body: &str, pages: &Pages) -> Vec<Chapter> {
             }
             parts.push((part, vec![]));
         } else if let Some((part, said)) = parts.last_mut() {
-            match raw.get(..6).filter(|l| l.eq_ignore_ascii_case("yours:")) {
-                Some(_) => part.yours = truncate(raw[6..].trim(), 240).0,
-                None => said.push(unmarked(raw)),
+            let raw = unmarked(raw);
+            let (key, rest) = raw.split_once(':').unwrap_or_default();
+            match key.trim().trim_matches('*').to_ascii_lowercase().as_str() {
+                "yours" => part.yours = truncate(rest.trim(), 240).0,
+                "seen" => part.seen = spoken(&line(&truncate(rest.trim(), 240).0, pages)),
+                "said" => said.push(rest.trim()),
+                _ => said.push(raw),
             }
         }
     }
@@ -79,6 +85,7 @@ pub(super) fn hold(parts: &[Chapter], pages: &Pages) -> bool {
                 && safe(&p.name, 320)
                 && (p.words.is_empty() || super::written::holds_line(&p.words, pages))
                 && maybe(&p.yours, 1024)
+                && maybe(&p.seen, 1024)
                 && (p.picture == 0 || pages.get(p.picture).is_some())
         })
 }
@@ -87,7 +94,11 @@ impl Chapter {
     pub(super) fn plain(&self) -> String {
         let said = plainly(&self.words);
         let said = if said.is_empty() { &self.yours } else { &said };
-        format!("{} {}\n{said}", self.at, self.name)
+        let seen = match self.seen.is_empty() {
+            true => String::new(),
+            false => format!("\n[{}]", self.seen),
+        };
+        format!("{} {}\n{said}{seen}", self.at, self.name)
     }
 }
 
@@ -100,7 +111,7 @@ mod tests {
     fn a_script_is_read_scene_by_scene_and_what_only_they_can_say_stays_theirs() {
         let pages = [page("https://zed.dev/blog", "Zed draws like a game.", true)];
         let pages = Pages::new(&pages, "a video about it");
-        let body = "0:00 | Opening | [1]\nThis is one frame.\nIt has eight milliseconds.\n\n0:20-1:10 | Why now | [9]\nPeople leave web views. [1]\n| Would I take it\nyours: what speaks for it\n";
+        let body = "0:00 | Opening | [1]\nsaid: This is one frame.\nIt has eight milliseconds.\nseen: a frame, taken apart\n\n0:20-1:10 | Why now | [9]\nPeople leave web views. [1]\n| Would I take it\nyours: what speaks for it\n";
         let parts = read(body, &pages);
         assert!(hold(&parts, &pages));
         let of = |i: usize| {
@@ -115,6 +126,7 @@ mod tests {
         assert_eq!(of(1), ("0:20–1:10", "Why now", 0));
         assert_eq!(of(2), ("", "Would I take it", 0));
         let said = "This is one frame. It has eight milliseconds.";
+        assert_eq!(parts[0].seen, "a frame, taken apart");
         assert_eq!(spoken(&parts[0].words), said);
         assert!(parts[2].words.is_empty());
         assert_eq!(parts[2].yours, "what speaks for it");

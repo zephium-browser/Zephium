@@ -197,6 +197,10 @@ impl Section {
                         part.name = to.to_owned();
                     }
                     "words" => part.words = plain(to),
+                    "seen" => {
+                        require(to.chars().count() <= 240)?;
+                        part.seen = to.to_owned();
+                    }
                     _ => return Err(Error::Invalid),
                 }
                 return Ok(());
