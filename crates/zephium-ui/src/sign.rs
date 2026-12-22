@@ -72,6 +72,7 @@ signs! {
     Download => "download-minimalistic",
     Drop => "drop",
     File => "file",
+    Extensions => "widget-add",
     Film => "clapperboard-play",
     Fog => "fog",
     Folder => "folder-2",
