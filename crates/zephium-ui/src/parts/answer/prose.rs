@@ -142,8 +142,10 @@ impl Prose {
             marks: Vec::new(),
             codes: Vec::new(),
         };
+        let mut strong = false;
         for run in set(std::mem::take(&mut self.runs)) {
             let from = laid.words.len();
+            let stood = std::mem::replace(&mut strong, matches!(run, Run::Strong(_)));
             let mut put = |words: &str| {
                 laid.words.push_str(words);
                 from..from + words.len()
@@ -151,7 +153,18 @@ impl Prose {
             match run {
                 Run::Plain(s) => {
                     let at = put(&s);
-                    laid.styles.push((at, faded));
+                    // What ends strong words is as dark as they are.
+                    let ends = |c: char| matches!(c, '.' | ',' | ':' | ';' | '!' | '?');
+                    let end = match s.chars().next() {
+                        Some(c) if stood && ends(c) => at.start + c.len_utf8(),
+                        _ => at.start,
+                    };
+                    if end > at.start {
+                        laid.styles.push((at.start..end, HighlightStyle::default()));
+                    }
+                    if end < at.end {
+                        laid.styles.push((end..at.end, faded));
+                    }
                 }
                 Run::Strong(s) => {
                     let at = put(&s);
