@@ -18,6 +18,8 @@ function answerSnapshot(find, listed, sized) {
   const photo = (image) => {
     const source = prop(image, "data-src") || prop(image, "src");
     if (source && apply(test, /^https:\/\//i, [source])) return source;
+    // The page gives it a moment later. In its lists it already is.
+    return listed(prop(image, "id", 128)) || listed(prop(image, "data-iid", 128)) || undefined;
   };
   const rows = noPrototype([], null);
   const add = (value) => {
@@ -386,7 +388,7 @@ function answerSnapshot(find, listed, sized) {
     add({
       kind: "story", title: read(a, "[role=heading],h3,[itemprop=headline]", 512), publisher: read(a, ".CEMjEf,.MgUUmf,[itemprop=publisher]"),
       url: prop(a, "href"), published: read(a, "time,.OSrXXb", 80),
-      picture: image && image !== mark ? photo(image) || listed(prop(image, "id", 128)) || undefined : undefined,
+      picture: image && image !== mark ? photo(image) : undefined,
       text: read(a, ".UqSP2b,.GI74Re", 1024),
     });
   });
@@ -397,7 +399,7 @@ function answerSnapshot(find, listed, sized) {
       if (apply(test, /\d:\d\d/, [parts(tile, 160)])) return;
       const image = select(tile, "img");
       const known = sized(prop(tile, "data-docid", 32)) || {};
-      const url = known.url || photo(image) || listed(prop(image, "id", 128));
+      const url = known.url || photo(image);
       if (url) return {
         name: prop(image, "alt", 300), picture: url, width: known.width, height: known.height,
         url: prop(tile, "data-lpage"),

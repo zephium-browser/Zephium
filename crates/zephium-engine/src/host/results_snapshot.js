@@ -426,10 +426,10 @@ function results(engine, tileLimit) {
           apply(test, /(?:^|[\s;])(?:width|height):\s*[1-4]?\dpx/, [attribute(img, "style")])) continue;
       // What is drawn lags behind what the page just gave it.
       const told = [attribute(img, "src"), apply(currentSrc, img, []), attribute(img, "data-src"),
-        listed(attribute(img, "id"))];
-      for (let j = 0; j < 4; j++)
+        listed(attribute(img, "id")), listed(attribute(img, "data-iid"))];
+      for (let j = 0; j < 5; j++)
         if (told[j].length <= 2048 && apply(test, far, [told[j]])) return told[j];
-      for (let j = 0; j < 4; j++)
+      for (let j = 0; j < 5; j++)
         if (told[j].length <= 24576 && apply(test, near, [told[j]])) return told[j];
       return "";
     }
