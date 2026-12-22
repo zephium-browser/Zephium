@@ -185,7 +185,7 @@ function context(kind, declared = [], globals = {}) {
       updateContentScripts: () => Promise.resolve(),
     },
     webNavigation: { onCommitted: event() },
-    tabs: { onUpdated: event(), onRemoved: event(), sendMessage() {}, query: globals.query || (() => Promise.resolve([{ id: 1, windowId: 1 }])), getCurrent: () => Promise.resolve({ id: 1 }) },
+    tabs: { onUpdated: globals.onUpdated || event(), onRemoved: event(), sendMessage() {}, query: globals.query || (() => Promise.resolve([{ id: 1, windowId: 1 }])), getCurrent: () => Promise.resolve({ id: 1 }) },
     extension: { popups: [], getViews({ type }) { return type === "popup" ? this.popups : []; } },
   };
   const g = {
@@ -639,7 +639,9 @@ test("an extension with tabs reads every address, one without reads none", async
     { id: 72, windowId: 1, width: mark(4000000001), url: "", title: "" },
   ];
   for (const permissions of [["tabs"], ["storage"]]) {
-    const { chrome } = context("worker", [], { query, permissions, URL });
+    let updated;
+    const onUpdated = { ...event(), addListener: (listener) => void (updated = listener) };
+    const { chrome } = context("worker", [], { query, permissions, URL, onUpdated });
     const all = await chrome.tabs.query({});
     assert.equal(JSON.stringify(all.map((tab) => tab.width)), "[1200,1200]");
     assert.equal(all[1].url, permissions[0] === "tabs" ? "https://b.example/x?y" : "");
@@ -650,5 +652,11 @@ test("an extension with tabs reads every address, one without reads none", async
     assert.equal(await some({ url: "*://b.example/*" }), "72");
     assert.equal(await some({ url: ["https://a.example/", "https://c.example/*"] }), "71");
     assert.equal(await some({ title: "B" }), "72");
+
+    const heard = [];
+    chrome.tabs.onUpdated.addListener((id, change, tab) => heard.push([id, change.status, tab.url, tab.width]));
+    updated(72, { status: "complete" }, { id: 72, windowId: 1, width: mark(4000000001), url: "", title: "" });
+    await new Promise((done) => setTimeout(done, 5));
+    assert.equal(JSON.stringify(heard), JSON.stringify([[72, "complete", "https://b.example/x?y", 1200]]));
   }
 });

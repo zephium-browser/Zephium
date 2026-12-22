@@ -214,7 +214,9 @@ impl Shell {
             (Open::Extension { url, title }, Origin::Field)
         } else {
             let title = String::new();
-            let origin = opener.map_or(Origin::External, Origin::Card);
+            // As one opened beside a page, it has the person's session. From
+            // outside it would load without, and the extension not see it.
+            let origin = opener.map_or(Origin::Field, Origin::Card);
             (Open::Page { url, title }, origin)
         };
         self.then(

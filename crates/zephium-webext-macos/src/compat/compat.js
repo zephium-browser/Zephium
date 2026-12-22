@@ -1541,7 +1541,7 @@
       const inner = Array.isArray(value.tabs) ? value.tabs.flatMap(unnamed) : [];
       return marks.has(value) && !value.url ? [value, ...inner] : inner;
     };
-    const name = async (value) => {
+    const addressed = async (value) => {
       complete(value);
       const tabs = declares("tabs") ? unnamed(value) : [];
       if (!tabs.length) return value;
@@ -1556,7 +1556,7 @@
         if (!info || (info.url === undefined && info.title === undefined)) return find.apply(this, arguments);
         const { url, title, ...rest } = info;
         const urls = url === undefined ? null : [].concat(url);
-        const found = Promise.resolve(find.call(this, rest)).then(name).then((tabs) =>
+        const found = Promise.resolve(find.call(this, rest)).then(addressed).then((tabs) =>
           tabs.filter(
             (tab) =>
               (!urls || urls.some((pattern) => covers(pattern, tab.url || ""))) &&
@@ -1579,10 +1579,10 @@
           if (typeof callback === "function") args[args.length - 1] = (value) => {
             complete(value);
             if (!declares("tabs") || !unnamed(value).length) callback(value);
-            else name(value).then(callback);
+            else addressed(value).then(callback);
           };
           const answer = original.apply(api, args);
-          return answer && typeof answer.then === "function" ? answer.then(name) : answer;
+          return answer && typeof answer.then === "function" ? answer.then(addressed) : answer;
         });
       }
     }
@@ -1605,7 +1605,7 @@
         if (typeof listener !== "function") return listener;
         // A press is told at once: what follows it needs the person's gesture.
         const told = (...args) => listener(...args.map(complete));
-        const named = (...args) => void Promise.all(args.map(name)).then(() => listener(...args));
+        const named = (...args) => void Promise.all(args.map(addressed)).then(() => listener(...args));
         if (!completing.has(listener)) completing.set(listener, /^(tabs|windows)$/.test(area) && declares("tabs") ? named : told);
         return completing.get(listener);
       };
