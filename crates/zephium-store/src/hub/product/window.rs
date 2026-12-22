@@ -73,6 +73,7 @@ pub enum CanvasEdit {
         text: String,
     },
     /// A note an agent put there; its origin is that agent's card.
+    TypedNote(ResourceId, String),
     NoteBy(CardId, String),
     Reorder {
         workspace: WorkspaceId,
@@ -89,7 +90,7 @@ impl CanvasEdit {
     pub(super) fn metadata(&self, scope: Scope) -> Option<String> {
         match self {
             Self::Intent(intent) => edits::metadata(scope, intent),
-            Self::FileNote(id, ..) | Self::Note { note: Some(id), .. } => {
+            Self::TypedNote(id, _) | Self::FileNote(id, ..) | Self::Note { note: Some(id), .. } => {
                 Some(format!("note:{id}"))
             }
             Self::Reorder { .. } => Some(format!("order:{}", scope.space)),
@@ -158,7 +159,12 @@ impl CanvasEdit {
         if edits::conflicts(db, scope, base, &Intent::Enter)? {
             return Ok(true);
         }
-        match self.metadata(scope) {
+        // Typing can supersede an automatic change but never another editor.
+        let key = match self {
+            Self::TypedNote(..) => self.metadata(scope).map(|key| format!("typing:{key}")),
+            _ => self.metadata(scope),
+        };
+        match key {
             Some(key) => db
                 .prepare_cached("SELECT 1 FROM edit_revisions WHERE key=?1 AND changed>?2")?
                 .exists(params![key, base]),
@@ -743,6 +749,7 @@ impl Edit<'_> {
                 }
                 Ok(())
             }
+            CanvasEdit::TypedNote(id, text) => self.note(w, Some(id), text, None, Origin::Field),
             CanvasEdit::Note { note, text } => self.note(w, note, text, None, Origin::Field),
             CanvasEdit::NoteBy(agent, text) => self.note(w, None, text, None, Origin::Agent(agent)),
             CanvasEdit::KeepNote(answer, text) => {

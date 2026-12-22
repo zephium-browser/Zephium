@@ -270,6 +270,7 @@ impl Window {
                 drafts,
             },
             Writer {
+                recovery: (!profile.private).then(|| profile.product()),
                 queue,
                 task,
                 _slot: slot,
@@ -678,6 +679,10 @@ impl Worker {
                     Ask::Edit(intent) => CanvasEdit::Intent(intent),
                     Ask::DropText(text, bounds) => CanvasEdit::DropText(text, bounds),
                     Ask::KeepNote(answer, text) => CanvasEdit::KeepNote(answer, text),
+                    Ask::Note {
+                        note: Some(id),
+                        text,
+                    } => CanvasEdit::TypedNote(id, text.to_string()),
                     Ask::Note { note, text } => CanvasEdit::Note {
                         note,
                         text: text.to_string(),
@@ -833,6 +838,7 @@ impl Worker {
                     && retryable
                     && (matches!(error, Error::Capacity | Error::Unavailable)
                         || error == Error::Conflict
+                            && cmd.base.is_none()
                             && (cmd.ask.replaceable() || matches!(cmd.ask, Ask::External(_))))
                 {
                     if error == Error::Conflict

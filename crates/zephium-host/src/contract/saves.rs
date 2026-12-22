@@ -26,6 +26,7 @@ struct State {
     refused: bool,
     draining: bool,
     settings: usize,
+    last_note: Option<(ResourceId, Revision)>,
     closed: bool,
 }
 #[derive(Clone)]
@@ -323,6 +324,13 @@ impl Queue {
             self.update(&q);
             return asked;
         }
+        // A receipt can beat the next frame and the next keystroke.
+        let base = match (&ask, q.last_note) {
+            (Ask::Note { note: Some(id), .. }, Some((prior, revision))) if prior == *id => {
+                base.map(|v| v.max(revision))
+            }
+            _ => base,
+        };
         q.rejected.retain(|(s, _, a)| *s != scope || !ask.same(a));
         if ask.replaceable()
             && let Some(i) = q
@@ -437,6 +445,9 @@ impl Queue {
         q.writing = None;
         q.failures = 0;
         if let Outcome::Done(done) = &outcome {
+            if let Ask::Note { note: Some(id), .. } = cmd.ask {
+                q.last_note = Some((id, done.revision));
+            }
             // Ordered renames in this queue build on each other. A different
             // writer's intervening change still conflicts at the store.
             if cmd.base.is_some() {
@@ -515,7 +526,17 @@ impl Queue {
             }
         }
     }
-    pub async fn save(self) -> bool {
+    pub fn rejected_notes(&self) -> Vec<(Scope, ropey::Rope)> {
+        self.lock()
+            .rejected
+            .iter()
+            .filter_map(|(scope, _, ask)| match ask {
+                Ask::Note { text, .. } => Some((*scope, text.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+    pub async fn save(&self) -> bool {
         let mut changed = self.changed.subscribe();
         {
             let mut q = self.lock();

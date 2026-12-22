@@ -413,6 +413,7 @@ pub struct Window {
     pub temporary: bool,
 }
 pub struct Writer {
+    recovery: Option<Product>,
     _slot: Slot,
     queue: Queue,
     task: tokio::task::JoinHandle<bool>,
@@ -429,7 +430,24 @@ impl Writer {
     /// Settle workspace edits and settings before native teardown. Position
     /// replies still need this queue until the pages have closed.
     pub fn save_before_close(&self) -> impl Future<Output = bool> + use<> {
-        self.queue.clone().save()
+        let queue = self.queue.clone();
+        let recovery = self.recovery.clone();
+        async move {
+            let clean = queue.save().await;
+            if !clean && let Some(service) = recovery {
+                // Keep both versions. The failed edit still prevents installation.
+                for (scope, text) in queue.rejected_notes() {
+                    let copy = zephium_product::Book::Draft(Box::new(move || {
+                        zephium_core::notes::NoteCall::Create {
+                            request_id: ResourceId::generate().to_string(),
+                            markdown: text.to_string(),
+                        }
+                    }));
+                    let _ = service.book(scope, copy).await;
+                }
+            }
+            clean
+        }
     }
 
     pub async fn finish(mut self) -> bool {
@@ -592,7 +610,8 @@ impl Window {
         }
         let base = matches!(
             ask,
-            Ask::App(AppAction::Make(_) | AppAction::Keep(..) | AppAction::Reorder(..))
+            Ask::Note { note: Some(_), .. }
+                | Ask::App(AppAction::Make(_) | AppAction::Keep(..) | AppAction::Reorder(..))
                 | Ask::ReorderRows(..)
                 | Ask::RenameRow(..)
                 | Ask::ReorderRow { .. }
