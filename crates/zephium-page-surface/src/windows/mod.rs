@@ -28,7 +28,9 @@ use windows_numerics::Matrix3x2;
 mod accessibility;
 mod drag;
 mod input;
+mod overlay;
 mod pointer;
+pub use overlay::EdgeSlide;
 
 pub(super) struct Host {
     hwnd: HWND,
@@ -720,6 +722,7 @@ impl Host {
                 move |_, hitbox, window, _| {
                     if let Some(hitbox) = hitbox {
                         window.paint_composition_cutout(&page.portal, &hitbox);
+                        input::observe_entry(window, hitbox, page.hover.get());
                     }
                 },
             )
