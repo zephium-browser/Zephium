@@ -211,7 +211,8 @@ class NativePackagingTests(unittest.TestCase):
             subprocess.run(['tar', *args], cwd=bundle.ROOT, check=True, timeout=30)
 
         with tempfile.TemporaryDirectory() as work, patch.object(bundle, 'run', native_tar):
-            root = Path(work)
+            # macOS reaches its temporary folder through a symbolic link.
+            root = Path(work).resolve()
             app = root / 'macos/Zephium.app'
             for name in ['Info.plist', 'MacOS/zephium-shell', 'MacOS/zephium-cli',
                          'Resources/licenses/THIRD_PARTY_NOTICES.txt']:
