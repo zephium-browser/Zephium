@@ -59,6 +59,29 @@ describe("preference observation lifecycle", () => {
       preferences.dispose();
     },
   );
+  it("keeps links from other apps in tabs until a mini window is chosen, and back", async () => {
+    const key = "tabs.external-position";
+    let stored: string | null = null;
+    native.get.mockImplementation(async (name: string) => (name === key ? stored : null));
+    native.set.mockImplementation(async (name: string, next: string) => {
+      if (name === key) stored = next;
+      return { accepted: true, operation_id: "0000000000000001" };
+    });
+    const preferences = await import("../preferences.svelte");
+    await preferences.init();
+    expect(preferences.value(key)).toBe("new-tab");
+
+    for (const choice of ["mini", "new-tab", "mini"]) {
+      await preferences.set(key, choice);
+      expect(stored).toBe(choice);
+      expect(preferences.value(key)).toBe(choice);
+    }
+    expect(await preferences.resetAll()).toBe(true);
+    expect(stored).toBe("new-tab");
+    expect(preferences.value(key)).toBe("new-tab");
+    expect(preferences.saveFailed()).toBe(false);
+    preferences.dispose();
+  });
   it("initializes once and keeps a live update ahead of an older startup read", async () => {
     const preferences = await import("../preferences.svelte");
     let finish!: (value: string) => void;

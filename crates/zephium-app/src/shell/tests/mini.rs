@@ -48,7 +48,18 @@ struct Mini {
     store: Arc<FakeStore>,
 }
 
+/// A shell whose person chose mini windows for links from other apps.
 fn mini(hosts: bool) -> Mini {
+    let mut mini = unchosen(hosts);
+    mini.shell.handle(Command::SetAppSetting {
+        key: "tabs.external-position".into(),
+        value: "mini".into(),
+    });
+    mini
+}
+
+/// The same with no choice stored about links from other apps.
+fn unchosen(hosts: bool) -> Mini {
     let store = Arc::new(FakeStore::default());
     let engine = Arc::new(FakeEngine::default());
     engine
@@ -80,10 +91,6 @@ fn mini(hosts: bool) -> Mini {
     );
     shell.handle(Command::SetWindowSize(Size::new(1200.0, 800.0)));
     shell.handle(Command::Bootstrap);
-    shell.handle(Command::SetAppSetting {
-        key: "tabs.external-position".into(),
-        value: "mini".into(),
-    });
     Mini {
         shell,
         engine,
@@ -233,6 +240,64 @@ fn a_link_from_another_app_opens_in_a_mini_window_outside_the_sidebar() {
     assert_eq!(last(&mini.screen).tabs.len(), tabs_before);
     assert_eq!(last(&mini.screen).active, active_before);
     assert!(!mini.external_tabs_opened());
+}
+
+#[test]
+fn a_link_from_another_app_opens_as_a_tab_until_a_mini_window_is_chosen() {
+    let mut mini = unchosen(true);
+    let before = last(&mini.screen);
+
+    mini.shell
+        .handle(Command::OpenExternal(vec!["https://example.com/".into()]));
+
+    assert!(mini.opened().is_empty());
+    assert!(mini.external_tabs_opened());
+    let after = last(&mini.screen);
+    assert_ne!(after.active, before.active);
+    assert_eq!(after.active_space_id, before.active_space_id);
+    let page = active_id(&mini.screen);
+    assert!(matches!(
+        mini.shell.items.get(page).map(|item| item.placement),
+        Some(Placement::Space { .. })
+    ));
+
+    // Choosing mini windows, then going back, each takes effect at once.
+    for (value, windows) in [("mini", 1), ("new-tab", 1), ("mini", 2)] {
+        mini.shell.handle(Command::SetAppSetting {
+            key: "tabs.external-position".into(),
+            value: value.into(),
+        });
+        mini.shell.handle(Command::OpenExternal(vec![format!(
+            "https://{value}{windows}.example/"
+        )]));
+        assert_eq!(mini.opened().len(), windows, "{value}");
+    }
+}
+
+#[test]
+fn a_link_from_another_app_takes_the_whole_viewport_over_a_split() {
+    let mut mini = unchosen(true);
+    let mut open = |url: &str| {
+        mini.shell.handle(Command::OpenExternal(vec![url.into()]));
+        let page = active_id(&mini.screen);
+        commit_url(&mut mini.shell, page, url);
+        present_committed(&mut mini.shell, page, url);
+        page
+    };
+    let first = open("https://one.example/");
+    let second = open("https://two.example/");
+    mini.shell.handle(Command::SplitWith {
+        other: first,
+        axis: Axis::Row,
+    });
+    assert_eq!(mini.engine.last_layout().len(), 2);
+
+    mini.shell
+        .handle(Command::OpenExternal(vec!["https://three.example/".into()]));
+
+    let page = active_id(&mini.screen);
+    assert!(page != first && page != second);
+    assert_eq!(mini.engine.last_layout(), [page.to_string()]);
 }
 
 #[test]

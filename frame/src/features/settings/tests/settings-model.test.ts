@@ -31,6 +31,18 @@ it("finds the agent destinations without exposing unimplemented controls", async
   );
 });
 
+it("shows links from other apps opening in tabs, as the browser does by default", async () => {
+  const { fields } = await import("../lib/catalog");
+  const field = fields["tabs.external"];
+  expect(field.initial).toBe("new-tab");
+  expect(field.options.map((option) => option.value)).toEqual([
+    "mini",
+    "new-tab",
+    "end",
+    "after-current",
+  ]);
+});
+
 it("finds the extension manager in search", async () => {
   const { EXTENSIONS_TARGET, searchSettings } = await import("../lib/settings-model");
   for (const query of ["extensions", "favorite tools"]) {

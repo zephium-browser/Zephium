@@ -78,7 +78,8 @@ and lifetime requirements. Keep platform-specific operations in the appropriate
 `platform/` and `host/` modules, with application policy expressed through ports.
 
 **Mini windows.** A mini window holds one page outside the sidebar. Links
-from other apps open in one by default (`tabs.external-position = mini`);
+from other apps open as ordinary tabs by default and in a mini window only when
+the person chooses it (`tabs.external-position = mini`);
 `window.newMini` opens the launcher in mini mode, which offers only sites, and
 a link a mini page opens gets its own mini window of the same profile. The
 page is `Placement::Mini`: never saved, kept awake while its window is open.

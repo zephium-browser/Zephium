@@ -189,7 +189,9 @@ fn edit_address(app: &tauri::AppHandle, window: u64) -> bool {
     crate::overlay::request(app, move |panel| panel.edit(tab.id, url, true))
 }
 
-/// The size of a window's content area in logical points.
+/// The size of a window's content area in layout points: the toolbar's CSS
+/// pixels. On Windows those carry the system text scale on top of the
+/// monitor's, as the stage that places the page does.
 fn content_size(window: &WebviewWindow) -> Option<Size> {
     #[cfg(target_os = "macos")]
     {
@@ -199,12 +201,48 @@ fn content_size(window: &WebviewWindow) -> Option<Size> {
     {
         let size = window.inner_size().ok()?;
         let scale = window.scale_factor().ok()?;
-        (scale.is_finite() && scale > 0.0).then(|| {
-            Size::new(
-                f64::from(size.width) / scale,
-                f64::from(size.height) / scale,
-            )
-        })
+        layout_size(
+            (size.width, size.height),
+            scale,
+            zephium_engine::chrome_text_scale(),
+        )
+    }
+}
+
+/// Physical pixels as layout points. `None` for a scale no window has.
+#[cfg(any(not(target_os = "macos"), test))]
+fn layout_size((width, height): (u32, u32), monitor: f64, text: f64) -> Option<Size> {
+    let scale = monitor * text;
+    (scale.is_finite() && scale > 0.0)
+        .then(|| Size::new(f64::from(width) / scale, f64::from(height) / scale))
+}
+
+/// The sizes a window is built with, wanted then smallest, in the logical
+/// units Tauri takes. Tauri applies the monitor's scale alone, so the text
+/// scale `layout_size` takes out goes back in here; otherwise each window
+/// would open smaller than the last.
+fn build_sizes(wanted: Size, min: Size, text: f64) -> (Size, Size) {
+    let scaled = |size: Size| Size::new(size.width * text, size.height * text);
+    (
+        scaled(Size::new(
+            wanted.width.max(min.width),
+            wanted.height.max(min.height),
+        )),
+        scaled(min),
+    )
+}
+
+/// The system text scale changed. No window was resized, but each open mini
+/// window now holds a different number of layout points.
+#[cfg(target_os = "windows")]
+pub(crate) fn scale_changed(app: &tauri::AppHandle) {
+    let Some(shell) = app.try_state::<Handle>() else {
+        return;
+    };
+    for (label, open) in app.webview_windows() {
+        if let (Some(window), Some(size)) = (window_of(&label), content_size(&open)) {
+            let _ = shell.dispatch(Command::MiniResized { window, size });
+        }
     }
 }
 
@@ -336,7 +374,11 @@ fn build(app: &tauri::AppHandle, opened: MiniOpenedView) -> bool {
     let Some(size) = zephium_app::admitted_mini_size(Size::new(opened.width, opened.height)) else {
         return false;
     };
-    let min = zephium_app::MINI_WINDOW_MIN_SIZE;
+    let (size, min) = build_sizes(
+        size,
+        zephium_app::MINI_WINDOW_MIN_SIZE,
+        zephium_engine::chrome_text_scale(),
+    );
     let builder =
         tauri::WebviewWindowBuilder::new(app, &label, tauri::WebviewUrl::External(bootstrap))
             .title("Zephium")
@@ -349,7 +391,7 @@ fn build(app: &tauri::AppHandle, opened: MiniOpenedView) -> bool {
             .on_web_resource_request(|_, response| {
                 crate::harden_privileged_headers(response.headers_mut())
             })
-            .inner_size(size.width.max(min.width), size.height.max(min.height))
+            .inner_size(size.width, size.height)
             .min_inner_size(min.width, min.height)
             .maximizable(false)
             .fullscreen(false)
@@ -796,6 +838,77 @@ mod tests {
         assert!(!take_reload(&mut reloads, 4));
         // Each window has its own share.
         assert!(take_reload(&mut reloads, 5));
+    }
+
+    /// Every monitor scale and text scale a window is checked at.
+    fn scales() -> impl Iterator<Item = (f64, f64)> {
+        [1.0, 1.25, 1.5]
+            .into_iter()
+            .flat_map(|monitor| [1.0, 1.25].map(|text| (monitor, text)))
+    }
+
+    /// What Tauri makes of a logical size on a monitor.
+    fn native(size: Size, monitor: f64) -> (u32, u32) {
+        (
+            (size.width * monitor).round() as u32,
+            (size.height * monitor).round() as u32,
+        )
+    }
+
+    #[test]
+    fn a_page_ends_inside_its_window_at_every_scale() {
+        for (monitor, text) in scales() {
+            for window in [(760, 640), (951, 801), (1187, 999)] {
+                let size = layout_size(window, monitor, text).unwrap();
+                // As the stage places it: layout points times both scales.
+                let edge = |points: f64| (points * monitor * text).round() as u32;
+                let inset = zephium_app::MINI_PAGE_INSET;
+                assert_eq!((edge(size.width), edge(size.height)), window);
+                assert!(edge(size.width - inset) <= window.0);
+                assert!(edge(size.height - inset) <= window.1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_remembered_size_survives_closing_and_reopening_at_every_scale() {
+        let min = zephium_app::MINI_WINDOW_MIN_SIZE;
+        for (monitor, text) in scales() {
+            for start in [zephium_app::MINI_WINDOW_SIZE, Size::new(733.0, 517.0), min] {
+                let first = native(build_sizes(start, min, text).0, monitor);
+                let mut window = first;
+                for _ in 0..20 {
+                    let remembered = layout_size(window, monitor, text).unwrap();
+                    window = native(build_sizes(remembered, min, text).0, monitor);
+                }
+                assert_eq!(window, first, "{start:?} at {monitor} x {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_never_opens_below_its_smallest_size() {
+        let min = zephium_app::MINI_WINDOW_MIN_SIZE;
+        let (size, smallest) = build_sizes(Size::new(10.0, 10.0), min, 1.25);
+        assert_eq!((size.width, size.height), (smallest.width, smallest.height));
+        assert_eq!(smallest.width, min.width * 1.25);
+    }
+
+    #[test]
+    fn a_scale_no_window_has_gives_no_size() {
+        for scale in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(layout_size((760, 640), scale, 1.0).is_none());
+        }
+    }
+
+    #[test]
+    fn the_toolbar_row_is_as_tall_as_the_strip_above_the_page() {
+        let row = crate::frame_sources::SRC_FEATURES_MINI_MINITOOLBAR_SVELTE
+            .split_once("\n  .mini-toolbar {")
+            .and_then(|(_, rest)| rest.split_once('}'))
+            .map(|(rule, _)| rule)
+            .unwrap();
+        assert!(row.contains(&format!("height: {}px;", zephium_app::MINI_TOOLBAR_HEIGHT)));
     }
 
     #[test]

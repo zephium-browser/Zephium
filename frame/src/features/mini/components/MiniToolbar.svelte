@@ -139,12 +139,16 @@
 </header>
 
 <style>
+  /* The strip native keeps clear above the page, `MINI_TOOLBAR_HEIGHT` in
+     zephium-app. Windows gives this WebView the whole window with the page
+     over the rest, so a row as tall as the window would centre its controls
+     behind the page. */
   .mini-toolbar {
     position: relative;
     display: flex;
     align-items: center;
     gap: 6px;
-    height: 100%;
+    height: 40px;
     padding-inline: 8px;
   }
 

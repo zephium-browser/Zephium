@@ -8415,6 +8415,7 @@ fn finish_browser_setup(
         let shell = shell.clone();
         let window = window.clone();
         move || {
+            mini::scale_changed(window.app_handle());
             let size =
                 platform::imp::content_size(&window).unwrap_or_else(|| inner_logical(&window));
             shell.dispatch(Command::SetWindowSize(size));
@@ -8893,8 +8894,7 @@ pub fn run() {
         // stale instance holding the global hotkey and the profile dbs)
         // focuses the running window and exits.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            external_links::bring_forward(app);
-            external_links::hand_off(app, argv.into_iter().skip(1), true);
+            external_links::second_launch(app, argv.into_iter().skip(1));
         }));
     // global-hotkey is X11-only on Linux. Initializing its Tauri plugin on a
     // native Wayland session can report success while receiving no keys (or
