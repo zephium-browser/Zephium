@@ -17,6 +17,7 @@
 //! - `{"eval": "<async function body>", "in": "page" | "tab", "timeout": 5000,
 //!   "as": "<label>"}` prints `RESULT <label> <value>` when labelled
 //! - `{"keys": "<text>", "in": "tab" | "page"}` types real key presses
+//! - `{"picture": "<file.png>", "in": "tab" | "page"}` draws what is showing
 //! - `{"sleep": <ms>}`; `{"mark": "<name>"}` prints `MARK <name>`
 //! - `{"close": "tabs" | "popup"}` closes every tab but the first, or the popup
 //! - `{"auth": "<url>"}` offers a sign-in challenge for `url` to extensions
@@ -24,6 +25,10 @@
 //!   unloads it and erases its stored data
 //!
 //! Every eval result and every extension log line is printed.
+//!
+//! The lab's windows are there for WebKit but not for the person at the Mac:
+//! they are see-through, let clicks pass and never take the keyboard, so a
+//! suite can run while someone works. `LAB_SHOW=1` shows them.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -34,7 +39,7 @@ use std::rc::Rc;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, AnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSWindow, NSWindowStyleMask,
 };
@@ -50,6 +55,85 @@ use zephium_webext_macos::{
 mod data;
 
 const WINDOW: u64 = 1;
+
+fn shown() -> bool {
+    std::env::var_os("LAB_SHOW").is_some()
+}
+
+define_class!(
+    // Pages behave as in the window a person works in, whichever app is in front.
+    #[unsafe(super(NSWindow))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "WebextLabWindow"]
+    struct LabWindow;
+
+    impl LabWindow {
+        #[unsafe(method(isKeyWindow))]
+        fn is_key(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(isMainWindow))]
+        fn is_main(&self) -> bool {
+            true
+        }
+    }
+);
+
+/// See-through, out of the way of clicks, and above everything, because
+/// WebKit pauses pages in a covered window.
+fn hide(window: &NSWindow) {
+    if shown() {
+        return;
+    }
+    window.setOpaque(false);
+    window.setHasShadow(false);
+    window.setAlphaValue(0.004);
+    window.setIgnoresMouseEvents(true);
+    window.setLevel(objc2_app_kit::NSFloatingWindowLevel);
+    window.setCollectionBehavior(
+        objc2_app_kit::NSWindowCollectionBehavior::CanJoinAllSpaces
+            | objc2_app_kit::NSWindowCollectionBehavior::Stationary
+            | objc2_app_kit::NSWindowCollectionBehavior::IgnoresCycle
+            | objc2_app_kit::NSWindowCollectionBehavior::FullScreenAuxiliary,
+    );
+}
+
+/// Pages that keep an encryption key need one from the app, and WebKit's own
+/// default is an item in the login keychain. The lab is a new program at every
+/// build, so that would ask the person for their password. It hands over a key
+/// of its own instead.
+fn own_key() {
+    use objc2::{ffi, runtime::AnyClass, sel};
+    extern "C-unwind" fn key(
+        _: *mut AnyObject,
+        _: objc2::runtime::Sel,
+        _: *mut AnyObject,
+    ) -> *mut objc2_foundation::NSData {
+        eprintln!("[lab] a page asked for its encryption key");
+        Retained::autorelease_return(objc2_foundation::NSData::with_bytes(&[7; 16]))
+    }
+    for name in [
+        c"_WKWebExtensionContextDelegate",
+        c"_WKWebExtensionActionWebViewDelegate",
+    ] {
+        let Some(class) = AnyClass::get(name) else {
+            eprintln!("[lab] {name:?} is gone; keys it stores will fail");
+            continue;
+        };
+        let added = unsafe {
+            ffi::class_addMethod(
+                std::ptr::from_ref(class).cast_mut(),
+                sel!(_webCryptoMasterKeyForWebView:),
+                std::mem::transmute::<*const (), objc2::runtime::Imp>(key as *const ()),
+                c"@24@0:8@16".as_ptr(),
+            )
+        };
+        if !added.as_bool() {
+            eprintln!("[lab] {name:?} already answers for keys");
+        }
+    }
+}
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -70,8 +154,11 @@ fn main() {
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
 
-    #[allow(deprecated)]
-    app.activateIgnoringOtherApps(true);
+    if shown() {
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+    }
+    own_key();
     let lab = Lab::new(mtm, persist);
     lab.steps.borrow_mut().extend(steps);
     Lab::advance(&lab);
@@ -125,6 +212,9 @@ impl Host for LabHost {
             &content,
             objc2_foundation::NSRectEdge::MinY,
         );
+        if let Some(window) = view.window() {
+            hide(&window);
+        }
         *lab.popover.borrow_mut() = Some(popover);
         lab.page.borrow_mut().replace(view);
         true
@@ -261,17 +351,23 @@ struct Lab {
 impl Lab {
     fn new(mtm: MainThreadMarker, persist: Option<PathBuf>) -> Rc<Self> {
         let window = unsafe {
-            NSWindow::initWithContentRect_styleMask_backing_defer(
-                NSWindow::alloc(mtm),
-                NSRect::new(NSPoint::new(80.0, 80.0), NSSize::new(1400.0, 800.0)),
-                NSWindowStyleMask::Titled | NSWindowStyleMask::Resizable,
-                NSBackingStoreType::Buffered,
-                false,
-            )
+            let window: Retained<LabWindow> = msg_send![
+                LabWindow::alloc(mtm),
+                initWithContentRect: NSRect::new(NSPoint::new(80.0, 80.0), NSSize::new(1400.0, 800.0)),
+                styleMask: NSWindowStyleMask::Titled | NSWindowStyleMask::Resizable,
+                backing: NSBackingStoreType::Buffered,
+                defer: false,
+            ];
+            window.into_super()
         };
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(&NSString::from_str("webext-lab"));
-        window.makeKeyAndOrderFront(None);
+        hide(&window);
+        if shown() {
+            window.makeKeyAndOrderFront(None);
+        } else {
+            window.orderFrontRegardless();
+        }
 
         let host = Rc::new(LabHost {
             lab: RefCell::new(std::rc::Weak::new()),
@@ -546,6 +642,22 @@ impl Lab {
                 }
             }
             after(300, next);
+        } else if let Some(path) = step.get("picture").and_then(Value::as_str) {
+            let view = match step.get("in").and_then(Value::as_str) {
+                Some("tab") => this.tab_view(this.active.get()),
+                _ => this.page.borrow().clone(),
+            };
+            // A popup WebKit has not shown has no window, and draws nothing.
+            if let Some(view) = view.as_ref().filter(|v| v.window().is_none())
+                && let Some(content) = this.window.contentView()
+            {
+                view.setFrameOrigin(NSPoint::new(900.0, 0.0));
+                content.addSubview(view);
+            }
+            match view {
+                Some(view) => picture(&view, PathBuf::from(path), next),
+                None => next(),
+            }
         } else if step.get("errors").is_some() {
             let id = this.extension.borrow().clone().unwrap_or_default();
             if let Some(context) = this.runtime.context(&id) {
@@ -680,6 +792,8 @@ impl Lab {
         self.tabs.borrow_mut().push((id, view.clone()));
         if active || self.active.get() == 0 {
             self.active.set(id);
+            // Password managers act only on a page that has the keyboard.
+            self.window.makeFirstResponder(Some(&view));
         }
         self.publish();
         self.runtime.bind_view(id, Some(&view));
@@ -756,6 +870,46 @@ fn load(view: &WKWebView, url: &str) {
     if let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) {
         unsafe { view.loadRequest(&NSURLRequest::requestWithURL(&url)) };
     }
+}
+
+fn picture(view: &WKWebView, path: PathBuf, next: impl FnOnce() + 'static) {
+    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
+    let next = Rc::new(RefCell::new(Some(next)));
+    let late = next.clone();
+    after(4000, move || {
+        if let Some(next) = late.take() {
+            println!("NO PICTURE");
+            next();
+        }
+    });
+    let done = RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
+        let Some(next) = next.take() else { return };
+        if let Some(error) = unsafe { error.as_ref() } {
+            println!("[lab] picture: {}", error.localizedDescription());
+        }
+        let png = unsafe { image.as_ref() }
+            .and_then(|image| unsafe {
+                image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None)
+            })
+            .map(|image| NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &image))
+            .and_then(|bitmap| unsafe {
+                bitmap.representationUsingType_properties(
+                    NSBitmapImageFileType::PNG,
+                    &objc2_foundation::NSDictionary::new(),
+                )
+            });
+        match png.map(|png| std::fs::write(&path, png.to_vec())) {
+            Some(Ok(())) => {}
+            _ => println!("NO PICTURE"),
+        }
+        next();
+    });
+    // A popup that keeps drawing never reaches the update a default waits for.
+    unsafe {
+        let now = objc2_web_kit::WKSnapshotConfiguration::new(view.mtm());
+        now.setAfterScreenUpdates(false);
+        view.takeSnapshotWithConfiguration_completionHandler(Some(&now), &done)
+    };
 }
 
 fn wait_loaded(view: Retained<WKWebView>, next: impl FnOnce() + 'static) {

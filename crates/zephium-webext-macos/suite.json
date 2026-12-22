@@ -70,7 +70,7 @@
       "connectNative"
     ],
     "popup_has": [
-      "default password manager"
+      "bitwarden"
     ],
     "logs": [
       {
@@ -246,13 +246,13 @@
     "popup": false
   },
   {
-    "name": "JSON Formatter",
-    "id": "bcjindcccaagfpapjjmafapmmgkkhgoa",
+    "name": "JSONVue",
+    "id": "chklaanhfefbnpoihckbnefhakgolnmc",
     "popup": false,
     "check": [
       {
         "url": "/data.json",
-        "eval": "return document.getElementById('jsonFormatterParsed') !== null"
+        "eval": "return document.querySelector('.collapser') !== null"
       }
     ]
   },
@@ -555,6 +555,16 @@
   {
     "name": "Zotero Connector",
     "id": "ekhagklcjbdpajgpjgmbionohlpdbjgc",
+    "popup": false
+  },
+  {
+    "name": "GoFullPage",
+    "id": "fdpohaocaechififmbbbbbknoalclacl",
+    "popup": true
+  },
+  {
+    "name": "Keepa",
+    "id": "neebplgakaahbhdphmkckjjcegoiijjo",
     "popup": false
   }
 ]

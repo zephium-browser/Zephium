@@ -29,6 +29,10 @@ const CHROME_VERSION: &str = "152.0.0.0";
 const START_TIMEOUT: Duration = Duration::from_secs(90);
 /// The longest any one step runs, so a longer silence means the lab is stuck.
 const STALL: Duration = Duration::from_secs(90);
+const KEYCHAIN_REFUSED: &str = r#"(version 1) (allow default) (deny mach-lookup
+    (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd")
+    (global-name "com.apple.securityd.xpc") (global-name "com.apple.securityd.general")
+    (global-name "com.apple.secd") (global-name "com.apple.authd"))"#;
 const REFRESH_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const PARALLEL: usize = 4;
 const IDLE: Duration = Duration::from_secs(15);
@@ -146,6 +150,11 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         .filter(|entry| only.is_empty() || only.contains(&entry.name.to_lowercase()))
         .collect();
     let soak = arguments.iter().any(|argument| argument == "--soak");
+    let jobs_at_once = arguments
+        .windows(2)
+        .find(|pair| pair[0] == "--jobs")
+        .and_then(|pair| pair[1].parse::<usize>().ok())
+        .map_or(PARALLEL, |jobs| jobs.clamp(1, PARALLEL));
 
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
@@ -180,7 +189,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         .collect::<VecDeque<_>>();
     let queue = Arc::new(Mutex::new(jobs));
     let outcomes = Arc::new(Mutex::new(Vec::new()));
-    let workers: Vec<_> = (0..PARALLEL)
+    let workers: Vec<_> = (0..jobs_at_once)
         .map(|_| {
             let (queue, outcomes, lab, cache, origin) = (
                 queue.clone(),
@@ -502,6 +511,7 @@ fn steps(entry: &Expectation, crx: &Path, origin: &str, soak: bool) -> Vec<serde
             "as": format!("check{index}")
         }));
         steps.push(serde_json::json!({ "sleep": check.settle }));
+        steps.push(serde_json::json!({ "picture": crx.with_extension(format!("page{index}.png")), "in": "tab" }));
         steps.push(serde_json::json!({ "close": "tabs" }));
     }
     if soak {
@@ -652,7 +662,11 @@ fn launch(
     let log = cache.join(format!("{stem}.log"));
     let file = std::fs::File::create(&log).map_err(|e| e.to_string())?;
     let started = Instant::now();
-    let mut child = Command::new(lab)
+    // The system itself keeps the lab from the login keychain: see `own_key`
+    // in the lab for what a stored key would ask of the person at the Mac.
+    let mut child = Command::new("sandbox-exec")
+        .args(["-p", KEYCHAIN_REFUSED])
+        .arg(lab)
         .arg(&scenario)
         .stdout(file.try_clone().map_err(|e| e.to_string())?)
         .stderr(file)
