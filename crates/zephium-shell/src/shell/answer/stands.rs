@@ -14,7 +14,7 @@ use super::*;
 use gpui::canvas;
 
 mod choice;
-mod comes;
+pub(super) mod comes;
 mod days;
 mod fact;
 mod foot;
@@ -122,6 +122,23 @@ impl AnswerLayer {
             spots: self.spots.clone(),
             sight: sight.frame(),
             still: sight.look.reduce_motion,
+            rides: false,
+            child: el.size_full().into_any_element(),
+        }
+        .into_any_element()
+    }
+
+    /// The same for something that is moved by what it stands in. Where it is
+    /// gets noted, so that it can go on from there.
+    fn rides(&self, key: u64, wide: f32, high: f32, el: Div, sight: &Sight) -> AnyElement {
+        let size = gpui::size(sight.scale.at(wide), sight.scale.at(high));
+        Glide {
+            key,
+            size,
+            spots: self.spots.clone(),
+            sight: sight.frame(),
+            still: true,
+            rides: true,
             child: el.size_full().into_any_element(),
         }
         .into_any_element()
@@ -184,14 +201,11 @@ impl AnswerLayer {
             width,
             free: true,
         };
-        let (large, small) = match layout.stands {
-            Stands::Coming => {
-                let (large, small) = self.pages_read(sight, cx);
-                (large, Some(small))
-            }
-            _ => (vec![], self.later(layout, on)),
+        self.reads.went.clear();
+        let (reads, small) = match layout.stands {
+            Stands::Coming => (self.still_reads(width, sight, cx), Some(vec![])),
+            _ => (None, self.later(layout, on)),
         };
-        let large = self.large(large, width, (sight, &trace), cx);
         // What they moved stands last, and what it changes right under it.
         let again = window.is_some().then(|| self.again(doc, sight, cx));
         let again = again.flatten().map(|again| {
@@ -203,9 +217,15 @@ impl AnswerLayer {
             Stands::Fact(_) | Stands::Said => self.small_foot(on, window, cx),
             _ => self.foot_of(small, on, window, cx),
         };
-        self.stand(layout, on, large, cx)
+        let gone = match layout.stands {
+            Stands::Coming => None,
+            _ => self.reads_gone(width, sight, cx),
+        };
+        self.stand(layout, on, reads, cx)
+            .relative()
             .children(again)
             .child(div().pt(sight.scale.at(APART)).child(foot))
+            .children(gone)
             .into_any_element()
     }
 

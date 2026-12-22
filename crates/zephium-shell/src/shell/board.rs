@@ -36,6 +36,8 @@ const STILL_READABLE: f32 = 0.39;
 /// The same while an agent works on it: what happens there is followed from
 /// farther off.
 pub const FOLLOWED: f32 = 0.22;
+/// How wide a page is laid out that is read in a small place.
+pub const READ_WIDE: f32 = 840.;
 /// The height of a page nobody sees, as a share of its width.
 const NEEDED_HIGH: f32 = 0.7;
 
@@ -124,8 +126,8 @@ pub struct Board {
     pub look: Look,
     /// Width a page is laid out at: the open card's width.
     pub doc_width: f32,
-    /// A page that is laid out for its own place on the canvas instead.
-    pub seated: Option<(CardId, f32)>,
+    /// Pages that are laid out for their own place on the canvas instead.
+    pub seated: Vec<(CardId, f32)>,
     /// Centre of the canvas, in window pixels.
     pub center: gpui::Point<Pixels>,
     /// The card filling the view, once it has arrived.
@@ -157,7 +159,7 @@ pub struct Board {
     /// How the first of them is laid out while they are on their way.
     pub first_laid: Option<FirstLaid>,
     /// Where words stand on the ground itself, which has no dots there.
-    pub clear: Option<Rect>,
+    pub clear: Vec<Rect>,
     /// Live pages that reach beyond the canvas, from back to front.
     beyond: Vec<AnyElement>,
 }
@@ -165,8 +167,8 @@ pub struct Board {
 impl Board {
     /// How wide a page on the canvas is laid out before it is made smaller.
     pub(super) fn width_of(&self, card: CardId) -> f32 {
-        let seated = self.seated.filter(|(id, _)| *id == card);
-        seated.map_or(self.doc_width, |(_, wide)| wide)
+        let seated = self.seated.iter().find(|(id, _)| *id == card);
+        seated.map_or(self.doc_width, |(_, wide)| *wide)
     }
 
     /// A card in the hand uses the canvas face without attaching a live page.
@@ -205,7 +207,7 @@ impl Board {
             media: Media::default(),
             look,
             doc_width: 1000.,
-            seated: None,
+            seated: Vec::new(),
             center: point(px(600.), px(400.)),
             open: None,
             opening: None,
@@ -225,7 +227,7 @@ impl Board {
             tiles: Vec::new(),
             beside: None,
             first_laid: None,
-            clear: None,
+            clear: Vec::new(),
             beyond: Vec::new(),
         }
     }
@@ -352,7 +354,7 @@ impl Cards for Painter {
         }
         window.paint_quad(gpui::fill(area, look.tone.well).corner_radii(corner));
         paint_dots(area, pan, zoom, window, cx);
-        if let Some(clear) = self.board.borrow().clear {
+        for clear in &self.board.borrow().clear {
             let at = Rect {
                 origin: clear.origin.scaled(zoom) + origin,
                 size: clear.size.scaled(zoom),

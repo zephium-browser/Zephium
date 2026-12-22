@@ -295,7 +295,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if let Some((url, title)) = &page
             && !own
         {
-            let line = evidence::finding(&text, &self.state.request.words);
+            let queries = self.queries.iter().map(String::as_str);
+            let words = std::iter::once(self.state.request.words.as_str());
+            let line = evidence::finding(&text, &evidence::Terms::new(words.chain(queries)));
             self.events
                 .push(Event::Finding(item.id, url.clone(), title.clone(), line));
         }

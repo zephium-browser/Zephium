@@ -45,8 +45,9 @@ impl RunAsk {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Fate {
+    #[default]
     Found,
     Reading,
     Read,
@@ -494,6 +495,9 @@ impl Book {
                             runs.product.read(row.key.scope(), Query::Page(page)).await
                     {
                         row.page(url);
+                    }
+                    if let Update::Agent(Event::Finding(card, _, _, words)) = &other {
+                        runs.point_out(row.key.scope(), *card, words);
                     }
                     if let Update::Agent(Event::Permission(q)) = &other
                         && let Ok(mut drivers) = self.drivers.lock()

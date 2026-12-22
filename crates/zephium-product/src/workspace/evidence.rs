@@ -189,19 +189,21 @@ fn ranked(passages: &[Passage], terms: &Terms, room: usize, mut remaining: usize
     )
 }
 
-pub(super) fn finding(text: &str, question: &str) -> String {
-    let terms = Terms::new(std::iter::once(question));
+/// The one sentence of a page that says most about what was looked for.
+pub(super) fn finding(text: &str, terms: &Terms) -> String {
     let best = text
         .lines()
         .flat_map(|line| line.split_inclusive(". "))
         .map(str::trim)
         .filter(|l| !l.contains("://") && l.len() >= 8)
         .max_by_key(|l| {
-            (
-                terms.within(l).len(),
-                l.contains(|c: char| c.is_ascii_digit()),
-                l.len().min(120),
-            )
+            let says = 2 * terms.within(l).len();
+            let counts = l.bytes().any(|b| b.is_ascii_digit());
+            // A heading or a button names a thing and says nothing of it.
+            let whole = l.split_whitespace().count() >= 5;
+            let score =
+                says + usize::from(counts) + usize::from(priced(l)) + 2 * usize::from(whole);
+            (score, l.len().min(120))
         });
     let line = best.unwrap_or_default();
     if line.len() <= 240 {

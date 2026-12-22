@@ -655,6 +655,11 @@ impl Shell {
                 }
             },
         ));
+        subs.push(cx.subscribe_in(
+            &answer_layer,
+            window,
+            |this: &mut Self, _, _: &answer::Seats, window, cx| this.seat_pages(window, cx),
+        ));
         let day_layer = {
             let (shell, canvas) = (cx.weak_entity(), canvas.clone());
             cx.new(|cx| day::DayLayer::new(shell, canvas, cx))
@@ -967,16 +972,24 @@ impl Shell {
 
     /// Lays the pages of the searches where the column has room for them.
     fn seat_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let clear = self.search.read(cx).clearing();
-        if std::mem::replace(&mut self.board.borrow_mut().clear, clear) != clear {
+        let read: Vec<(CardId, Rect)> = self.answer_layer.read(cx).seats().to_vec();
+        self.answer_layer.update(cx, |l, cx| l.have_seats(cx));
+        let clear: Vec<Rect> = (self.search.read(cx).clearing().into_iter())
+            .chain(self.answer_layer.read(cx).clearing())
+            .collect();
+        if self.board.borrow().clear != clear {
+            self.board.borrow_mut().clear = clear;
             self.canvas.update(cx, |_, cx| cx.notify());
         }
-        self.board.borrow_mut().seated = self.search.read(cx).seated();
+        self.board.borrow_mut().seated = (self.search.read(cx).seated().into_iter())
+            .chain(read.iter().map(|(card, _)| (*card, board::READ_WIDE)))
+            .collect();
         let seats: HashMap<CardId, Bounds> = self
             .search
             .read(cx)
             .seats()
             .into_iter()
+            .chain(read)
             .map(|(card, r)| (card, Bounds::from_rect(r)))
             .collect();
         if seats == self.store.seats {

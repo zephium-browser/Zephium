@@ -722,7 +722,12 @@ impl Shell {
             });
             Some((id, page, all))
         });
-        if let Some((id, page, all)) = seen
+        // What it reads itself comes to where the person asked.
+        let comes = row.by.is_none() && {
+            let layer = self.answer_layer.read(cx);
+            layer.question.is_some() && layer.doc.is_none()
+        };
+        if let Some((id, page, all)) = seen.filter(|_| !comes)
             && self.connected.agent.shown != Some((id, all))
         {
             let asked = self.answer_layer.read(cx).paper();
@@ -756,7 +761,7 @@ impl Shell {
                 c.origin == p::Origin::Agent(parent) && matches!(c.kind, p::CardKind::Answer(_))
             })
             .map(|c| c.id);
-        let open: Vec<(CardId, Option<String>)> = self
+        let open: Vec<(CardId, Option<String>, Origin)> = self
             .cards()
             .iter()
             .filter(|c| {
@@ -769,9 +774,31 @@ impl Shell {
                 })
             })
             .filter(|c| matches!(c.kind, CardKind::Page(_)))
-            .map(|c| (c.id, self.card_url(c.id)))
+            .map(|c| (c.id, self.card_url(c.id), c.origin))
             .collect();
         let agent = &self.connected.agent;
+        // Each search looks for one thing: the step of the plan it serves, or
+        // simply what it was asked.
+        let mut threads: Vec<SharedString> = Vec::new();
+        let mut thread_of: HashMap<CardId, usize> = HashMap::new();
+        for step in &row.activity {
+            let Activity::Search(id) = step else { continue };
+            let planned = row.serves.get(id).and_then(|n| row.plan.get(*n));
+            let name = planned.cloned().or_else(|| {
+                let subject = self.store.search_results(*id)?;
+                Some(subject.request().query.clone())
+            });
+            let name = SharedString::from(name.unwrap_or_default());
+            let at = threads.iter().position(|t| *t == name);
+            let at = at.unwrap_or_else(|| {
+                threads.push(name);
+                threads.len() - 1
+            });
+            thread_of.insert(*id, at);
+        }
+        // A page that no search led to stands with the first of them.
+        let thread = |id: Option<CardId>| id.and_then(|id| thread_of.get(&id));
+        let thread = |id| thread(id).copied().unwrap_or_default();
         let hits: Vec<_> = {
             let board = self.board.borrow();
             let media = &board.media;
@@ -779,11 +806,15 @@ impl Shell {
             for (url, (id, title, found)) in &row.findings {
                 let live = open
                     .iter()
-                    .find(|(_, at)| at.as_ref() == Some(url))
-                    .map(|(card, _)| *card);
+                    .find(|(card, at, _)| card == id || at.as_ref() == Some(url));
+                let from = live.map_or(Some(*id), |(.., origin)| origin.parent());
+                let live = live.map(|(card, ..)| *card);
                 let host = media::site(url);
                 hits.push(answer::Hit {
                     url: url.clone(),
+                    card: live,
+                    thread: thread(from),
+                    says: SharedString::default(),
                     title: title.clone().into(),
                     found: found.clone().into(),
                     site: media::site_name(url).unwrap_or_default().into(),
@@ -801,10 +832,37 @@ impl Shell {
                     )),
                 });
             }
+            // Open, and still being read.
+            for (card, url, origin) in &open {
+                let there = |h: &answer::Hit| h.card == Some(*card);
+                let Some(url) = url.as_ref().filter(|_| !hits.iter().any(there)) else {
+                    continue;
+                };
+                let host = media::site(url);
+                hits.push(answer::Hit {
+                    url: url.clone(),
+                    card: Some(*card),
+                    thread: thread(origin.parent()),
+                    title: self
+                        .card(*card)
+                        .map(|c| c.title.clone())
+                        .unwrap_or_default()
+                        .into(),
+                    site: media::site_name(url).unwrap_or_default().into(),
+                    icon: media.icon(*card, host.as_deref()),
+                    picture: media.picture(*card),
+                    fate: match row.live {
+                        true => answer::Fate::Reading,
+                        false => answer::Fate::Failed,
+                    },
+                    open: Some(AnswerIntent::OpenSource(*card)),
+                    ..Default::default()
+                });
+            }
             for (id, results) in &row.results {
                 let subject = self.store.search_results(*id);
                 for (url, fate) in results {
-                    if *fate != answer::Fate::Failed || hits.iter().any(|h| h.url == *url) {
+                    if hits.iter().any(|h| h.url == *url) {
                         continue;
                     }
                     let hit = subject
@@ -812,18 +870,30 @@ impl Shell {
                         .flat_map(|s| s.hits())
                         .find(|h| h.first.item.url.as_str() == url);
                     let site = media::site_name(url).unwrap_or_default();
+                    let host = media::site(url);
+                    let icon = host.as_deref().and_then(|h| {
+                        let known = media.site_icon(h);
+                        known.or_else(|| board.icons.bundled(h))
+                    });
+                    let says = hit.as_ref().and_then(|h| h.first.item.text.clone());
                     hits.push(answer::Hit {
                         url: url.clone(),
+                        thread: thread(Some(*id)),
+                        says: says.unwrap_or_default().into(),
                         title: hit
                             .as_ref()
                             .map_or_else(|| site.clone(), |h| h.first.item.title.clone())
                             .into(),
                         site: site.into(),
-                        icon: None,
-                        picture: None,
-                        found: SharedString::default(),
-                        fate: *fate,
+                        icon,
+                        // One that is still to be read when the run ends
+                        // was not read.
+                        fate: match fate {
+                            answer::Fate::Reading if !row.live => answer::Fate::Failed,
+                            fate => *fate,
+                        },
                         open: hit.map(|h| AnswerIntent::Result(*id, h.first.item.id.clone())),
+                        ..Default::default()
                     });
                 }
             }
@@ -831,12 +901,13 @@ impl Shell {
         };
         let missing = hits
             .iter()
-            .filter(|h| h.fate == answer::Fate::Read && h.icon.is_none())
+            .filter(|h| h.fate != answer::Fate::Failed && h.icon.is_none())
             .map(|h| h.url.clone())
             .collect();
         let question = answer::QuestionCard {
             hits,
-            pages: open,
+            threads,
+            pages: open.into_iter().map(|(id, url, _)| (id, url)).collect(),
             at: self
                 .answer_layer
                 .read(cx)

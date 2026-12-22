@@ -94,6 +94,8 @@ pub struct AnswerLayer {
     pub(super) fold_high: std::rc::Rc<std::cell::Cell<f32>>,
     /// When each page was first opened.
     pub(super) landed: HashMap<String, Instant>,
+    /// The search as it branches out while it is read.
+    pub(super) reads: super::stands::comes::Reads,
     /// The person has had the finished answer before them.
     seen: bool,
     pub(super) further: Option<(Entity<InputState>, gpui::Subscription)>,
@@ -297,6 +299,7 @@ impl AnswerLayer {
             far: Opening::fold(),
             fold_high: Default::default(),
             landed: HashMap::new(),
+            reads: Default::default(),
             seen: false,
             further: None,
             turning: zephium_ui::parts::Turning::Going,
@@ -334,6 +337,7 @@ impl AnswerLayer {
             self.further = None;
             let next = QuestionCard {
                 hits: vec![],
+                threads: vec![],
                 pages: vec![],
                 at,
                 words: asked.clone(),
@@ -436,6 +440,7 @@ impl AnswerLayer {
             Some(q) => self.note_landed(q, q.done || cx.look().reduce_motion),
             None => {
                 self.landed.clear();
+                self.forget_reads(cx);
                 self.history.clear();
             }
         }
@@ -453,6 +458,7 @@ impl AnswerLayer {
             self.unfolded = false;
             self.failures = false;
             self.landed.clear();
+            self.forget_reads(cx);
             self.fold = Opening::fold();
             self.seen = false;
         }
@@ -688,7 +694,8 @@ impl AnswerLayer {
             || self.came.values().any(|at| at.elapsed() < open)
             || self.spots.borrow().moving()
             || self.fresh.values().any(|at| at.elapsed() < motion::fresh())
-            || self.landed.values().any(|at| at.elapsed() < open)
+            || self.landed.values().any(|at| at.elapsed() < motion::pen())
+            || self.reads.moving()
             || self
                 .wide
                 .is_some_and(|(from, to, at)| from != to && at.elapsed() < open)

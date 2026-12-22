@@ -424,6 +424,24 @@ impl Runs {
         Shown::Clear
     }
 
+    /// Shows on the page itself what was taken from it, where the run opened
+    /// that page and nobody else has it.
+    pub(super) fn point_out(&self, scope: Scope, card: CardId, words: &str) {
+        let page = self.visible.page(scope, card, None);
+        let Some(page) = page.filter(|page| page.anonymous) else {
+            return;
+        };
+        let words = words.trim_end_matches('…').to_owned();
+        let visible = self.visible.clone();
+        let done = move |found| {
+            if found {
+                visible.outdate(card);
+            }
+        };
+        self.engine
+            .page_highlight(page.item, page.epoch, words, true, done);
+    }
+
     async fn shown(&self, key: Key, card: CardId) -> Result<View> {
         let View::Card(Some(item)) = self.product.read(key.scope(), Query::Card(card)).await?
         else {

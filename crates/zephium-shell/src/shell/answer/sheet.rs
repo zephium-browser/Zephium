@@ -287,7 +287,10 @@ impl AnswerLayer {
             Some(doc) => doc.name(),
             None => "A question being answered".into(),
         };
+        // Over pages that lie on the canvas itself there is no ground.
         let bare = doc.as_ref().is_none_or(|doc| doc.stands.is_some());
+        let bare = bare && self.clearing().is_none();
+        self.settle_seats(window, cx);
         let sheet = self.laid(paper.origin, width, bare, sheet, sight);
         kids.push(
             self.holds(sheet, cx)

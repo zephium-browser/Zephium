@@ -2,9 +2,11 @@
 //!
 //! `ZEPHIUM_ANSWERS` names a directory with one directory for each answer:
 //! `asked.txt`, `answer.json` (its blocks) and `pages.json` (what was read),
-//! and `N.img` for what page N looks like. `ZEPHIUM_ANSWER` keeps those whose
+//! `N.img` for what page N looks like and, for the way to it, `run.json`: what
+//! was looked for and what was taken from each page. `ZEPHIUM_ANSWER` keeps those whose
 //! name contains it, and `film:writing` draws one while it is made.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -20,6 +22,7 @@ use gpui::SharedString;
 struct Kept {
     name: String,
     view: AnswerView,
+    threads: Vec<SharedString>,
     hits: Vec<Hit>,
     looks: Vec<(String, Arc<gpui::RenderImage>)>,
     blocks: Vec<Block>,
@@ -63,13 +66,12 @@ fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
         if let Some(url) = &url {
             hits.push(Hit {
                 url: url.clone(),
-                open: None,
-                found: SharedString::default(),
                 title: title.clone(),
                 site: site.clone(),
                 icon: icon.clone(),
                 picture: picture.clone(),
                 fate: Fate::Read,
+                ..Default::default()
             });
         }
         sources.push(answer::Source {
@@ -82,6 +84,26 @@ fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
             entered: page.entered,
             picture: None,
         });
+    }
+    let mut threads = Vec::new();
+    if let Ok(run) = read("run.json") {
+        let run: serde_json::Value = serde_json::from_slice(&run)?;
+        let said =
+            |v: &serde_json::Value| SharedString::from(v.as_str().unwrap_or_default().to_owned());
+        threads.extend(run["threads"].as_array().into_iter().flatten().map(said));
+        let was = std::mem::take(&mut hits);
+        for page in run["pages"].as_array().into_iter().flatten() {
+            let n = page["page"].as_u64().unwrap_or(1) as usize;
+            let url = pages[n - 1].page.as_ref().map(|p| &p.0);
+            if let Some(hit) = was.iter().find(|h| Some(&h.url) == url) {
+                hits.push(Hit {
+                    thread: page["thread"].as_u64().unwrap_or_default() as usize,
+                    found: said(&page["found"]),
+                    says: said(&page["says"]),
+                    ..hit.clone()
+                });
+            }
+        }
     }
     // A film is seen by a picture of it, which the recording has not.
     for block in &blocks {
@@ -133,6 +155,7 @@ fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
             next: None,
             stands: answer::stands_as(Layout::of(&blocks, &pages, &asked)),
         },
+        threads,
         hits,
         looks,
         blocks,
@@ -156,13 +179,19 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
     s.set_travel(Duration::ZERO, cx);
     let mut hits = kept.hits.clone();
     if at == At::Reading {
-        hits.truncate(hits.len().div_ceil(2));
+        // Every other one is still being read.
+        for hit in hits.iter_mut().skip(1).step_by(2) {
+            hit.fate = Fate::Reading;
+        }
     }
+    let read = hits.iter().find(|h| h.fate == Fate::Reading);
+    let read = format!("Reading {}", read.map_or("the pages", |h| h.site.as_ref()));
     if at == At::Asking {
         hits.clear();
     }
     let question = QuestionCard {
         hits,
+        threads: kept.threads.clone(),
         pages: vec![],
         at: zephium_canvas::model::Point::new(0., 0.),
         words: kept.view.asked.clone(),
@@ -173,7 +202,7 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
     let doing: SharedString = match at {
         At::Writing => "Writing the answer".into(),
         At::Asking => "Waiting for you".into(),
-        _ => "Reading Rotten Tomatoes".into(),
+        _ => read.into(),
     };
     let now = match at {
         At::Done => Now::Done("The answer is on the canvas".into()),
@@ -252,10 +281,39 @@ fn beside(shots: &mut Shots, mut view: AnswerView, name: &str) -> anyhow::Result
 /// From the question to the answer, frame by frame, as it comes in.
 fn comes(shots: &mut Shots, kept: &mut Kept) -> anyhow::Result<()> {
     let name = kept.name.clone();
+    let all = kept.hits.clone();
+    // First one page for each thing that is looked for, then all of them,
+    // and then what they gave.
+    let mut threads = HashSet::new();
+    kept.hits.retain(|h| threads.insert(h.thread));
     shots.bench.update(|s, w, cx| {
         put(s, kept, At::Reading, w, cx);
     })?;
-    shots.take(&format!("{name}-comes-0"))?;
+    shots.film(&format!("{name}-comes-0"), 3)?;
+    kept.hits = all;
+    for (n, read) in [(0, 2), (1, usize::MAX)] {
+        let mut hits = kept.hits.clone();
+        for hit in hits.iter_mut().skip(read) {
+            hit.fate = Fate::Reading;
+        }
+        let threads = kept.threads.clone();
+        let words = kept.view.asked.clone();
+        shots.bench.update(|s, _, cx| {
+            let question = QuestionCard {
+                hits,
+                threads,
+                pages: vec![],
+                at: zephium_canvas::model::Point::new(0., 0.),
+                words,
+                plan: vec![],
+                kept: SharedString::default(),
+                done: false,
+            };
+            s.answer_layer
+                .update(cx, |l, cx| l.set_question(Some(question), cx));
+        })?;
+        shots.film(&format!("{name}-comes-0{n}"), 4)?;
+    }
     let mut view = kept.view.clone();
     view.blocks.truncate(WRITTEN);
     view.next = Some("Writing the answer".into());

@@ -37,6 +37,7 @@ pub use layer::AnswerLayer;
 pub(in crate::shell) use layer::TURN;
 pub use read::{short, shown};
 pub use run::{Now, Remedy, RunIntent, RunView, Running};
+pub(in crate::shell) use stands::comes::Seats;
 pub(in crate::shell) use stands::{stands_as, BROAD as WIDE};
 pub use world::{Listing, Twofold};
 
@@ -367,10 +368,17 @@ impl AnswerIntent {
 
 pub use zephium_host::cards::runs::Fate;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Hit {
     pub url: String,
     pub open: Option<AnswerIntent>,
+    /// The card it is open in, on the canvas.
+    pub card: Option<CardId>,
+    /// Which of the things that are looked for it is about.
+    pub thread: usize,
+    /// What the search said of it, before it is read.
+    pub says: SharedString,
+    /// What was taken from it.
     pub found: SharedString,
     pub title: SharedString,
     pub site: SharedString,
@@ -380,9 +388,18 @@ pub struct Hit {
     pub fate: Fate,
 }
 
+impl Hit {
+    /// What it is known by, before its address is settled too.
+    pub fn id(&self) -> String {
+        (self.card).map_or_else(|| self.url.clone(), |card| card.to_string())
+    }
+}
+
 /// What was asked, and the lines of work that came out of it.
 pub struct QuestionCard {
     pub hits: Vec<Hit>,
+    /// What is looked for, each in a search of its own.
+    pub threads: Vec<SharedString>,
     /// Pages the run opened on the canvas, by their addresses.
     pub pages: Vec<(CardId, Option<String>)>,
     pub at: Point,

@@ -40,6 +40,8 @@ water = { solid = "#4b82ad", text = "#7fb2d8", wash = 0.16 }
 # The ring of keyboard focus, and the ground of marked words.
 focus = "grey 120"
 marked = "white 0.2"
+# The ground of words taken from a page, as they are marked on the page.
+taken = "#facc15 0.3"
 # The light on the main button.
 main_edge = { near = 1, far = 0, base = 0 }
 
@@ -153,6 +155,7 @@ accent = { solid = "#1670d6", text = "#0f5fb8", wash = 0.1 }
 water = { solid = "#7fb0d6", text = "#2f6f9f", wash = 0.1 }
 focus = "grey 92"
 marked = "black 0.13"
+taken = "#ffd666 0.62"
 main_edge = { near = 0.4, far = 0, base = 0 }
 
 [light.tone]
@@ -464,6 +467,8 @@ menu_light = 1.1
 menu_next = 160
 # How long something that has just changed stays marked.
 fresh = 1100
+# How long the pen takes along the words that are taken from a page.
+pen = 620
 # How long the pointer rests on a workspace before a quick look at it opens.
 peek = 500
 # The hidden card comes for a pointer that rests on the line of tools: this
