@@ -771,6 +771,18 @@ pub(crate) struct HitTest {
     pub(crate) hover_hitbox_count: usize,
 }
 
+/// Windows draws the frame, while the app draws the caption buttons.
+#[cfg(windows)]
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct CaptionState {
+    /// Button under the pointer, if any.
+    pub hot: Option<WindowControlArea>,
+    /// Button holding capture.
+    pub pressed: Option<WindowControlArea>,
+    /// Normal and highlighted (background, foreground) system colour pairs.
+    pub contrast: Option<[(Hsla, Hsla); 2]>,
+}
+
 /// A type of window control area that corresponds to the platform window.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WindowControlArea {
@@ -3839,6 +3851,18 @@ impl Window {
             .set_background_appearance(background_appearance);
     }
 
+    /// The current non-client button feedback and system colours.
+    #[cfg(windows)]
+    pub fn caption_state(&self) -> CaptionState {
+        self.platform_window.caption_state()
+    }
+
+    /// Invoke a caption control through the normal system command path.
+    #[cfg(windows)]
+    pub fn invoke_caption(&self, area: WindowControlArea) {
+        self.platform_window.invoke_caption(area);
+    }
+
     /// Mark the window as dirty at the platform level.
     pub fn set_window_edited(&mut self, edited: bool) {
         self.platform_window.set_edited(edited);
@@ -4688,6 +4712,8 @@ impl Window {
                 paint: self.window_profiler.now().duration_since(paint_start),
             });
 
+        #[cfg(windows)]
+        crate::fast::composition::publish_caption(self);
         // a11y may have been activated/deactivated halfway through the frame
         let a11y_active_start_of_frame = self.a11y.is_active();
         self.a11y.sync_active_flag();

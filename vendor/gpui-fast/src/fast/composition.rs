@@ -705,6 +705,50 @@ pub(crate) fn finish_input(window: &mut Window) {
     }
 }
 
+/// Keep a synchronous hit map even when a nested window message arrives
+/// during layout. Use the same stacking and clipping as pointer dispatch.
+#[cfg(windows)]
+pub(crate) fn publish_caption(window: &Window) {
+    let frame = &window.next_frame;
+    let controls = &frame.window_control_hitboxes;
+    if controls.is_empty() {
+        window
+            .platform_window
+            .set_caption_regions(&mut std::iter::empty());
+        return;
+    }
+    let input = &frame.fast_composition_input;
+    let region = |hitbox: &Hitbox| {
+        let area = controls
+            .iter()
+            .find(|(_, h)| h.id == hitbox.id)
+            .map(|(area, _)| *area);
+        let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
+        (!bounds.is_empty()
+            && (area.is_some() || controls.iter().any(|(_, h)| h.bounds.intersects(&bounds))))
+        .then_some((bounds, area))
+    };
+    if input.order.is_empty() {
+        window
+            .platform_window
+            .set_caption_regions(&mut frame.hitboxes.iter().rev().filter_map(region));
+    } else {
+        window
+            .platform_window
+            .set_caption_regions(&mut input.order.iter().rev().flat_map(|(id, native)| {
+                native.iter().map(|bounds| (*bounds, None)).chain(
+                    input
+                        .hitboxes
+                        .get(id)
+                        .into_iter()
+                        .flatten()
+                        .rev()
+                        .filter_map(region),
+                )
+            }));
+    }
+}
+
 /// Native content blocks GPUI hover and click targets behind it, while keeping
 /// the existing GPUI scroll blockers and capture dispatch unchanged.
 pub(crate) fn hit_test(
@@ -958,6 +1002,44 @@ impl WindowCompositionSurface {
 }
 
 impl Window {
+    /// Expose the system material through the already painted base, without
+    /// registering a native input target. A page directly below the base
+    /// must never show through a window control.
+    #[cfg(windows)]
+    pub fn paint_caption_backdrop(&mut self, hitbox: &Hitbox, solid: crate::Hsla) {
+        if !matches!(
+            self.platform_window.background_appearance(),
+            crate::WindowBackgroundAppearance::MicaBackdrop
+                | crate::WindowBackgroundAppearance::MicaAltBackdrop
+                | crate::WindowBackgroundAppearance::Blurred
+        ) {
+            self.paint_quad(crate::fill(hitbox.bounds, solid));
+            return;
+        }
+        let bounds = self.snap_bounds(hitbox.bounds);
+        let content_mask = self.snapped_content_mask();
+        self.next_frame
+            .scene
+            .insert_primitive(crate::PaintNativeView {
+                order: 0,
+                id: crate::NativeViewId::BACKDROP,
+                hitbox_id: hitbox.id,
+                bounds,
+                content_mask,
+                background: crate::Hsla::transparent_black(),
+            });
+        // Only the intersection needs an opaque backing. The rest of the
+        // strip still sees DWM even if one page corner crosses its bounds.
+        for index in 0..self.next_frame.fast_composition_input.order.len() {
+            if let Some(page) = self.next_frame.fast_composition_input.order[index].1 {
+                let overlap = page.intersect(&hitbox.bounds);
+                if !overlap.is_empty() {
+                    self.paint_quad(crate::fill(overlap, solid));
+                }
+            }
+        }
+    }
+
     /// Shows a native `surface` placed below the base surface (see
     /// [`WindowComposition::place_below`]) through the window's content, as a
     /// [`NativeView`](crate::NativeView) shows: what was painted so far within

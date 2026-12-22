@@ -23,9 +23,8 @@
 //! - input is queued in arrival order and dispatched on a later main-thread
 //!   turn; the platform gets the default result, as it did when the borrow
 //!   failed;
-//! - the window-control hit test must answer synchronously and only reads
-//!   last frame's hitboxes, so it answers `None` (client area) for that one
-//!   message; the next mouse message asks again.
+//! - Windows reads the published caption rectangles without borrowing
+//!   the app. Platforms using the hover callback get `None` while borrowed.
 
 use std::{
     cell::{Cell, RefCell},
@@ -130,6 +129,11 @@ pub(crate) fn register(
     handle: AnyWindowHandle,
     cx: AsyncApp,
 ) {
+    #[cfg(windows)]
+    platform_window.on_caption_changed(Box::new({
+        let cx = cx.clone();
+        move || refresh_when_free(handle, cx.clone())
+    }));
     let this = Rc::new(ReentrantWindowCallbacks {
         handle,
         cx,

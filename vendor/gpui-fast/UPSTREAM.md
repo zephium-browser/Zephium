@@ -70,3 +70,10 @@ paint order decides what covers a page on both platforms.
 Re-copy both crates from the new release, re-apply the patch (search for
 "cutout" and `commit_geometry`), and run the Windows page composition check.
 The change is shaped to be offered upstream.
+
+## Windows caption regions
+
+On Windows the composition input order and clipped control hitboxes are
+published together after paint. The frame can answer non-client messages
+during nested updates without borrowing the app. A caption backdrop cutout
+uses the existing eraser without attaching a page or an input handler.

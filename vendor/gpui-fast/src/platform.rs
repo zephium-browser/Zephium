@@ -1288,6 +1288,28 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// outside of any window update.
     fn on_display_changed(&self, callback: Box<dyn FnMut()>);
     fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>);
+    /// Publish the clipped controls and intervening occluders, front first.
+    #[cfg(windows)]
+    fn set_caption_regions(
+        &self,
+        _regions: &mut dyn Iterator<Item = (Bounds<Pixels>, Option<WindowControlArea>)>,
+    ) {
+    }
+
+    /// Repaint on native hover, capture or palette transitions.
+    #[cfg(windows)]
+    fn on_caption_changed(&self, _callback: Box<dyn FnMut()>) {}
+
+    /// Current native caption feedback.
+    #[cfg(windows)]
+    fn caption_state(&self) -> crate::CaptionState {
+        crate::CaptionState::default()
+    }
+
+    /// Request the same system command as a caption click.
+    #[cfg(windows)]
+    fn invoke_caption(&self, _area: WindowControlArea) {}
+
     fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>);
     fn on_close(&self, callback: Box<dyn FnOnce()>);
 
