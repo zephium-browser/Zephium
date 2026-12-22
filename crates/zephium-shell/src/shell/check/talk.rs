@@ -1,6 +1,7 @@
 use super::*;
 use crate::pages::runs::replay::Scripted;
 use zephium_host::page_tools::PassageResult;
+use zephium_ui::tokens::space;
 
 pub(super) const FIRST: &str = "What resolution does it have?";
 pub(super) const SECOND: &str = "And how much does it cost?";
@@ -110,7 +111,7 @@ impl<H: Capture> Check<'_, H> {
             .update(|s, _, _| s.front.talk.as_ref()?.keep.get())?
             .context("answer")?;
         let right = self.cx.update(|w, _| w.viewport_size().width)?;
-        let mut at = gpui::point(keep.x, gpui::px(48.));
+        let mut at = gpui::point(keep.x, size::field_bar() + space::s8());
         while at.y < keep.y {
             self.cx.update(|w, cx| {
                 w.dispatch_event(
@@ -126,9 +127,10 @@ impl<H: Capture> Check<'_, H> {
             if let Some(at) = on {
                 return Ok(at);
             }
-            at.x += gpui::px(6.);
+            // Closer steps than a mark is wide or high.
+            at.x += space::s6();
             if at.x >= right {
-                at = gpui::point(keep.x, at.y + gpui::px(6.));
+                at = gpui::point(keep.x, at.y + space::s6());
             }
         }
         anyhow::bail!("no mark of the page in the answer")
