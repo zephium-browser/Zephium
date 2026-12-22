@@ -201,6 +201,34 @@ class NativePackagingTests(unittest.TestCase):
         ci = job((ROOT / '.github/workflows/ci.yml').read_text(), 'bundle')
         self.assertLess(ci.index('scripts/release/bundle.py'), ci.index('scripts/release/smoke.py'))
 
+    def test_release_requires_both_prepared_files_in_the_executable(self):
+        from build_shell import verify_embedded
+        with tempfile.TemporaryDirectory() as work:
+            app, cache, native = [Path(work) / name for name in ("shell", "blocker.gz", "rule-list.gz")]
+            cache.write_bytes(b"compiled")
+            native.write_bytes(b"native")
+            app.write_bytes(b"prefix-compiled-suffix")
+            with self.assertRaisesRegex(RuntimeError, "rule-list.gz"):
+                verify_embedded(app, [cache, native])
+            app.write_bytes(b"prefix-compiled-native-suffix")
+            verify_embedded(app, [cache, native])
+
+    def test_release_refuses_missing_lists_even_with_an_inherited_bundle(self):
+        from build_shell import build_shell
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as target, patch.object(subprocess, "run") as run:
+            env = {"CARGO_TARGET_DIR": target, "ZEPHIUM_BLOCKER_BUNDLE": "stale"}
+            with self.assertRaisesRegex(RuntimeError, "Missing prepared protection"):
+                build_shell(["cargo", "build", "--release", "--target", "aarch64-apple-darwin"],
+                            env=env)
+            run.assert_called_once()
+            tool = run.call_args.args[0]
+            self.assertIn("package_blocker", tool)
+            self.assertIn("--release", tool)
+            self.assertEqual(tool[tool.index("--target") + 1], "aarch64-apple-darwin")
+            self.assertNotIn("ZEPHIUM_BLOCKER_BUNDLE", run.call_args.kwargs["env"])
+
     def test_unsigned_archive_is_separate_and_requires_a_complete_app(self):
         import bundle
         import tarfile
