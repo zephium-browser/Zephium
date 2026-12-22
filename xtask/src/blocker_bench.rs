@@ -15,6 +15,7 @@
 //! Build the app with release code generation (the `protection-qa` profile),
 //! or numbers against other browsers and absolute startup times are unfair.
 
+pub(crate) mod lab;
 mod measure;
 mod protocol;
 mod results;
