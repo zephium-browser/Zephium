@@ -121,7 +121,7 @@ impl WorkModelClient for Meter {
                 .filter(|p| p.entry.model == request.model);
             let chosen = page.map_or(&self.lead, |p| p.as_ref());
             let started = self.began.get().unwrap().elapsed().as_millis();
-            let review = request.tools.iter().any(|t| t.name == "check_answer");
+            let review = request.tools.iter().any(|t| t.name == "correct");
             let result = chosen
                 .client
                 .call(request, &|e| {
@@ -258,6 +258,7 @@ async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Pa
             read_ms: None,
             dated: None,
             picture: None,
+            entered: false,
             extraction: WorkArtifactId::generate(),
         });
         run.state.earlier.sources = 1;
@@ -386,6 +387,21 @@ async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Pa
         "refused": refused,
         "blocks": blocks,
     });
+    // The same answer as the shell's pictures read it.
+    if let Some(folder) = std::env::var_os("AGENT_DRAW") {
+        let folder = std::path::PathBuf::from(folder).join(format!("{index:02}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let write = |name: &str, bytes: Vec<u8>| std::fs::write(folder.join(name), bytes).unwrap();
+        write("asked.txt", words.into());
+        write(
+            "answer.json",
+            serde_json::to_vec(run.answer().blocks()).unwrap(),
+        );
+        write(
+            "pages.json",
+            serde_json::to_vec(&run.state.sources).unwrap(),
+        );
+    }
     service.product.close().await.unwrap();
     result
 }

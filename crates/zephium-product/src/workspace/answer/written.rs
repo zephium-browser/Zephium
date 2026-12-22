@@ -1,0 +1,1462 @@
+//! The answer as the lead writes it: one page of Markdown from top to bottom,
+//! with a few fenced blocks for what plain Markdown cannot say. Only its
+//! structure is taken over. A citation has to name a page that was read, a
+//! link an address that stood in one, and a number the page it is cited to.
+use super::*;
+use pulldown_cmark::{
+    CodeBlockKind, Event as Mark, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
+};
+
+/// A run of words in one style.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Span {
+    Plain(String),
+    Strong(String),
+    Soft(String),
+    Code(String),
+    /// The number of a page that was read.
+    Cite(Citation),
+    Link {
+        words: String,
+        url: String,
+    },
+}
+
+/// One line or paragraph.
+pub type Words = Vec<Span>;
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Named {
+    pub label: String,
+    pub value: Words,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Row {
+    pub cells: Vec<Words>,
+    /// The page that speaks for the thing this row is about, or 0.
+    pub source: Citation,
+    /// The one the answer settles on.
+    pub picked: bool,
+}
+
+/// Something that opens: a pull request, a message, an article.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Item {
+    pub name: String,
+    pub url: String,
+    pub detail: Words,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bar {
+    pub label: String,
+    /// In millionths.
+    pub value: i64,
+    pub source: Citation,
+    /// The one the answer is about.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub picked: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Style {
+    Points,
+    Steps,
+    Tasks,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(tag = "is", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Section {
+    /// What the whole answer comes to.
+    Title {
+        text: String,
+    },
+    Heading {
+        text: String,
+    },
+    Text {
+        words: Words,
+    },
+    List {
+        style: Style,
+        items: Vec<Words>,
+    },
+    Facts {
+        items: Vec<Named>,
+    },
+    Grid {
+        columns: Vec<String>,
+        rows: Vec<Row>,
+        /// The column the answer settles on, where the things stand across.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pick: Option<u8>,
+    },
+    Items {
+        items: Vec<Item>,
+    },
+    /// The pictures of pages that were read, side by side.
+    Pictures {
+        items: Vec<Fact>,
+    },
+    Video {
+        url: String,
+        title: String,
+    },
+    Chart {
+        unit: String,
+        points: Vec<Bar>,
+        /// A course over time instead of amounts beside each other.
+        course: bool,
+    },
+    Quote {
+        text: String,
+        source: Citation,
+    },
+    Code {
+        language: String,
+        text: String,
+    },
+    /// What could be done next, in the person's own words.
+    Next {
+        items: Vec<String>,
+    },
+}
+
+const PIECES: usize = 48;
+const WORDS: usize = 4096;
+
+/// What an answer may point at.
+pub(crate) struct Pages<'a> {
+    pub sources: &'a [Source],
+    pub request: &'a str,
+}
+
+impl Pages<'_> {
+    fn get(&self, n: Citation) -> Option<&Source> {
+        self.sources
+            .get(usize::from(n).wrapping_sub(1))
+            .filter(|s| {
+                s.page.is_some() || !matches!(s.kind, CardKind::Search(_) | CardKind::Answer(_))
+            })
+    }
+
+    /// The page at an address, when it was read.
+    fn at(&self, url: &url::Url) -> Option<Citation> {
+        self.sources
+            .iter()
+            .position(|s| {
+                s.page.as_ref().is_some_and(|(address, _)| {
+                    url::Url::parse(address).is_ok_and(|read| {
+                        read.origin() == url.origin()
+                            && crate::workspace::evidence::same_page(&read, url)
+                    })
+                })
+            })
+            .and_then(|i| Citation::try_from(i + 1).ok())
+    }
+
+    /// An address the person may be sent to: it stood in something that was
+    /// read. One made up on the way could carry off what the run knows.
+    fn known(&self, address: &str) -> Option<String> {
+        if let Ok(n) = address.trim_start_matches('#').parse::<Citation>() {
+            return Some(self.get(n)?.page.as_ref()?.0.clone());
+        }
+        let url = url::Url::parse(address).ok()?;
+        if url.scheme() != "https" || !safe(address, 2048) {
+            return None;
+        }
+        if let Some(n) = self.at(&url) {
+            return Some(self.get(n)?.page.as_ref()?.0.clone());
+        }
+        let stands = |text: &str| {
+            text.match_indices(address).any(|(at, _)| {
+                text[at + address.len()..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"' | '|'))
+            })
+        };
+        (self.sources.iter().any(|s| stands(&s.text)) || stands(self.request))
+            .then(|| address.to_owned())
+    }
+
+    /// The page that carries a sentence cited to `n`, or none. An amount of
+    /// money that page does not state is looked for on the others.
+    fn carries(&self, n: Citation, sentence: &str) -> Option<Citation> {
+        let holds = |s: &Source| unsourced_amount(sentence, [s], self.request).is_none();
+        if self.get(n).is_some_and(holds) {
+            return Some(n);
+        }
+        (1..=self.sources.len())
+            .filter_map(|i| Citation::try_from(i).ok())
+            .find(|i| self.get(*i).is_some_and(|s| s.page.is_some() && holds(s)))
+            .filter(|_| self.get(n).is_some())
+    }
+}
+
+/// The words of a line without their style, citations as `[n]`.
+pub fn plainly(words: &[Span]) -> String {
+    let mut out = String::new();
+    for span in words {
+        match span {
+            Span::Plain(t) | Span::Strong(t) | Span::Soft(t) | Span::Code(t) => out.push_str(t),
+            Span::Link { words, .. } => out.push_str(words),
+            Span::Cite(n) => out.push_str(&format!(" [{n}]")),
+        }
+    }
+    out.trim().to_owned()
+}
+
+/// The same without the citations, as a person would read it out.
+pub fn spoken(words: &[Span]) -> String {
+    words
+        .iter()
+        .filter(|s| !matches!(s, Span::Cite(_)))
+        .map(|s| match s {
+            Span::Plain(t) | Span::Strong(t) | Span::Soft(t) | Span::Code(t) => t.as_str(),
+            Span::Link { words, .. } => words,
+            Span::Cite(_) => "",
+        })
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+fn cited(words: &[Span]) -> impl Iterator<Item = Citation> + '_ {
+    words.iter().filter_map(|s| match s {
+        Span::Cite(n) => Some(*n),
+        _ => None,
+    })
+}
+
+/// Builds one line. Text is kept until its style changes, so a citation
+/// split over several events is still one.
+#[derive(Default)]
+struct Line {
+    out: Words,
+    text: String,
+    strong: usize,
+    soft: usize,
+    link: Option<(String, usize)>,
+}
+
+impl Line {
+    fn flush(&mut self, pages: &Pages) {
+        let text = std::mem::take(&mut self.text);
+        let mut tail = text.as_str();
+        while let Some(at) = tail.find('[') {
+            let Some((inside, rest)) = tail[at + 1..].split_once(']') else {
+                break;
+            };
+            let numbers: Option<Vec<Citation>> = inside
+                .split([',', ';'])
+                .map(|n| n.trim().trim_start_matches('#').parse().ok())
+                .collect();
+            match numbers {
+                Some(numbers) if !inside.trim().is_empty() => {
+                    self.push(&tail[..at]);
+                    for n in numbers {
+                        self.cite(n, pages);
+                    }
+                    tail = rest;
+                }
+                _ => {
+                    self.push(&tail[..at + 1]);
+                    tail = &tail[at + 1..];
+                }
+            }
+        }
+        self.push(tail);
+    }
+
+    fn cite(&mut self, n: Citation, pages: &Pages) {
+        // Only what was said since the last page answers for this one.
+        let from = self.out.iter().rposition(|s| matches!(s, Span::Cite(_)));
+        let run = self.out.len() - from.map_or(0, |at| at + 1);
+        let before = match run {
+            0 => plainly(&self.out),
+            run => plainly(&self.out[self.out.len() - run..]),
+        };
+        let sentence = before.rsplit(". ").next().unwrap_or(&before);
+        let Some(n) = pages.carries(n, sentence) else {
+            if let Some(Span::Plain(t) | Span::Strong(t)) = self.out.last_mut() {
+                t.truncate(t.trim_end().len());
+            }
+            return;
+        };
+        if let Some(Span::Plain(t) | Span::Strong(t)) = self.out.last_mut() {
+            t.truncate(t.trim_end().len());
+        }
+        let run = self
+            .out
+            .iter()
+            .rev()
+            .take_while(|s| matches!(s, Span::Cite(_)));
+        if !run.into_iter().any(|s| *s == Span::Cite(n)) {
+            self.out.push(Span::Cite(n));
+        }
+    }
+
+    fn push(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let same = match self.out.last_mut() {
+            Some(Span::Strong(t)) if self.strong > 0 => Some(t),
+            Some(Span::Soft(t)) if self.strong == 0 && self.soft > 0 => Some(t),
+            Some(Span::Plain(t)) if self.strong == 0 && self.soft == 0 => Some(t),
+            _ => None,
+        };
+        match same {
+            Some(t) => t.push_str(text),
+            None => self.out.push(if self.strong > 0 {
+                Span::Strong(text.to_owned())
+            } else if self.soft > 0 {
+                Span::Soft(text.to_owned())
+            } else {
+                Span::Plain(text.to_owned())
+            }),
+        }
+    }
+
+    fn mark(&mut self, event: Mark, pages: &Pages) {
+        match event {
+            Mark::Text(t) => self.text.push_str(&t),
+            Mark::SoftBreak | Mark::HardBreak => self.text.push(' '),
+            Mark::Code(t) => {
+                self.flush(pages);
+                self.out.push(Span::Code(t.into_string()));
+            }
+            Mark::Start(Tag::Strong) => {
+                self.flush(pages);
+                self.strong += 1;
+            }
+            Mark::End(TagEnd::Strong) => {
+                self.flush(pages);
+                self.strong = self.strong.saturating_sub(1);
+            }
+            Mark::Start(Tag::Emphasis) => {
+                self.flush(pages);
+                self.soft += 1;
+            }
+            Mark::End(TagEnd::Emphasis) => {
+                self.flush(pages);
+                self.soft = self.soft.saturating_sub(1);
+            }
+            Mark::Start(Tag::Link {
+                dest_url,
+                link_type,
+                ..
+            }) => {
+                self.flush(pages);
+                // An address on its own reads as the site it is on.
+                let url = if matches!(link_type, LinkType::Email) {
+                    String::new()
+                } else {
+                    dest_url.into_string()
+                };
+                self.link = Some((url, self.out.len()));
+            }
+            Mark::End(TagEnd::Link) => {
+                self.flush(pages);
+                let Some((address, from)) = self.link.take() else {
+                    return;
+                };
+                let words = spoken(&self.out[from.min(self.out.len())..]);
+                let Some(url) = pages.known(&address) else {
+                    return;
+                };
+                self.out.truncate(from);
+                let bare = words.contains("://") || words.is_empty();
+                self.out.push(Span::Link {
+                    words: if bare { site_of(&url) } else { words },
+                    url,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn end(&mut self, pages: &Pages) -> Words {
+        self.flush(pages);
+        let mut out = std::mem::take(self).out;
+        if let Some(Span::Plain(t)) = out.first_mut() {
+            *t = t.trim_start().to_owned();
+        }
+        if let Some(Span::Plain(t)) = out.last_mut() {
+            t.truncate(t.trim_end().len());
+        }
+        out.retain(
+            |s| !matches!(s, Span::Plain(t) | Span::Strong(t) | Span::Soft(t) if t.is_empty()),
+        );
+        out
+    }
+}
+
+fn site_of(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| Some(u.host_str()?.trim_start_matches("www.").to_owned()))
+        .unwrap_or_default()
+}
+
+fn options() -> Options {
+    Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
+}
+
+/// One line on its own, as the fenced blocks hold them.
+fn line(text: &str, pages: &Pages) -> Words {
+    let mut line = Line::default();
+    for event in Parser::new_ext(text.trim(), options()) {
+        line.mark(event, pages);
+    }
+    line.end(pages)
+}
+
+/// A label and what follows it. The first colon that is not inside a time or
+/// an address parts them.
+fn named(text: &str) -> Option<(&str, &str)> {
+    let at = text
+        .match_indices(':')
+        .find(|(at, _)| text[at + 1..].starts_with(char::is_whitespace))
+        .map(|(at, _)| at)?;
+    let (label, value) = (text[..at].trim(), text[at + 1..].trim());
+    (!label.is_empty() && !value.is_empty()).then_some((label, value))
+}
+
+fn unmarked(text: &str) -> &str {
+    let text = text.trim();
+    let mark = ["- ", "* ", "• "].iter().find_map(|m| text.strip_prefix(m));
+    mark.unwrap_or(text).trim()
+}
+
+/// The number a page writes, in millionths.
+fn number(text: &str) -> Option<i64> {
+    let start = text.find(|c: char| c.is_ascii_digit() || matches!(c, '-' | '−'))?;
+    let rest = &text[start..];
+    let end = rest
+        .char_indices()
+        .find(|(i, c)| {
+            !(c.is_ascii_digit() || matches!(c, '.' | ',') || *i == 0 && matches!(c, '-' | '−'))
+        })
+        .map_or(rest.len(), |(i, _)| i);
+    let n = rest[..end].trim_end_matches(['.', ',']).replace('−', "-");
+    let value = formula::amount(&n)?;
+    i64::try_from(value).ok()
+}
+
+fn fenced(info: &str, body: &str, pages: &Pages) -> Vec<Part> {
+    let (kind, rest) = info
+        .trim()
+        .split_once(char::is_whitespace)
+        .unwrap_or((info.trim(), ""));
+    let lines = || body.lines().map(unmarked).filter(|l| !l.is_empty());
+    let piece = match kind.to_ascii_lowercase().as_str() {
+        "facts" => {
+            let items: Vec<_> = lines()
+                .filter_map(|l| {
+                    let (label, value) = named(l)?;
+                    Some(Named {
+                        label: spoken(&line(label, pages)),
+                        value: line(value, pages),
+                    })
+                })
+                .take(24)
+                .collect();
+            (!items.is_empty()).then_some(Section::Facts { items })
+        }
+        "chart" | "line" => {
+            let points: Vec<_> = lines()
+                .filter_map(|l| {
+                    let (label, value) = named(l)?;
+                    let value = line(value, pages);
+                    let label = line(label, pages);
+                    Some(Bar {
+                        picked: label.iter().any(|s| matches!(s, Span::Strong(_))),
+                        label: spoken(&label),
+                        value: number(&spoken(&value))?,
+                        source: cited(&value).next().unwrap_or(0),
+                    })
+                })
+                .take(48)
+                .collect();
+            (points.len() > 1).then(|| Section::Chart {
+                unit: truncate(rest.trim(), 40).0,
+                points,
+                course: kind.eq_ignore_ascii_case("line"),
+            })
+        }
+        "next" => {
+            let items: Vec<_> = lines()
+                .map(|l| spoken(&line(l, pages)))
+                .filter(|l| safe(l, 160))
+                .take(4)
+                .collect();
+            (!items.is_empty()).then_some(Section::Next { items })
+        }
+        "message" => return message(body),
+        "day" => return day(rest, body, pages),
+        "diagram" => return diagram(rest, body),
+        _ => {
+            let text = body.trim_end().to_owned();
+            (!text.trim().is_empty()).then(|| Section::Code {
+                language: truncate(kind, 24).0,
+                text: truncate(&text, 12 * 1024).0,
+            })
+        }
+    };
+    piece
+        .map(|section| Part::Written { section })
+        .into_iter()
+        .collect()
+}
+
+fn message(body: &str) -> Vec<Part> {
+    let (mut to, mut subject) = (String::new(), String::new());
+    let mut rest = body.trim_start();
+    for _ in 0..2 {
+        let (first, after) = rest.split_once('\n').unwrap_or((rest, ""));
+        let Some((label, value)) = named(first) else {
+            break;
+        };
+        match label.to_lowercase().as_str() {
+            "to" => to = truncate(value, 256).0,
+            "subject" => subject = truncate(value, 256).0,
+            _ => break,
+        }
+        rest = after;
+    }
+    let body = rest.trim();
+    if body.is_empty() {
+        return vec![];
+    }
+    vec![Part::MessageDraft {
+        to,
+        subject,
+        body: truncate(body, 8192).0,
+        source: 0,
+    }]
+}
+
+/// A day with hours. One that overlaps itself is shown as it was written.
+fn day(date: &str, body: &str, pages: &Pages) -> Vec<Part> {
+    let mut events = vec![];
+    let mut words = vec![];
+    for l in body.lines().map(unmarked).filter(|l| !l.is_empty()) {
+        words.push(line(l, pages));
+        let Some((hours, title)) = l.split_once(char::is_whitespace) else {
+            continue;
+        };
+        let Some((start, end)) = hours.split_once(['-', '–']) else {
+            continue;
+        };
+        let title = line(title, pages);
+        events.push(Appointment {
+            start: start.trim().to_owned(),
+            end: end.trim().to_owned(),
+            source: cited(&title).next().unwrap_or(0),
+            title: truncate(&spoken(&title), 250).0,
+        });
+    }
+    let whole = events.len() == words.len() && !events.is_empty();
+    let day = Part::DayPlan {
+        date: date.trim().to_owned(),
+        events,
+    };
+    let ctx = Context {
+        request: pages.request,
+        sources: pages.sources,
+        controls: BTreeMap::new(),
+        left: 0,
+    };
+    if whole && ctx.world(&day).is_ok() {
+        return vec![day];
+    }
+    take_why();
+    if words.is_empty() {
+        return vec![];
+    }
+    vec![Part::Written {
+        section: Section::List {
+            style: Style::Points,
+            items: words,
+        },
+    }]
+}
+
+/// `One -> Another: what goes between them`, a line for each arrow.
+fn diagram(title: &str, body: &str) -> Vec<Part> {
+    let mut nodes: Vec<Node> = vec![];
+    let mut edges = vec![];
+    let mut node = |name: &str| {
+        let label = truncate(name.trim(), 48).0;
+        match nodes.iter().find(|n| n.label == label) {
+            Some(n) => n.id.clone(),
+            None => {
+                let id = format!("n{}", nodes.len() + 1);
+                nodes.push(Node {
+                    id: id.clone(),
+                    label,
+                    note: String::new(),
+                    source: None,
+                });
+                id
+            }
+        }
+    };
+    for l in body.lines().map(unmarked) {
+        let Some((from, rest)) = l.split_once("->").or_else(|| l.split_once('→')) else {
+            continue;
+        };
+        let (to, label) = named(rest).unwrap_or((rest.trim(), ""));
+        if from.trim().is_empty() || to.is_empty() {
+            continue;
+        }
+        let (from, to) = (node(from), node(to));
+        if from != to {
+            edges.push(Edge {
+                from,
+                to,
+                label: truncate(label, 32).0,
+            });
+        }
+    }
+    edges.truncate(32);
+    if !(2..=16).contains(&nodes.len()) || edges.is_empty() {
+        return vec![];
+    }
+    vec![Part::Diagram {
+        title: truncate(title.trim(), 80).0,
+        nodes,
+        edges,
+    }]
+}
+
+/// A list whose every line starts with a link is a list of things to open.
+fn openable(items: &[Words]) -> Option<Vec<Item>> {
+    items
+        .iter()
+        .map(|item| {
+            let (first, rest) = item.split_first()?;
+            let Span::Link { words, url } = first else {
+                return None;
+            };
+            let mut detail = rest.to_vec();
+            if let Some(Span::Plain(t)) = detail.first_mut() {
+                *t = t
+                    .trim_start_matches([' ', ':', ',', '-', '–', '—', '·'])
+                    .to_owned();
+            }
+            detail.retain(|s| !matches!(s, Span::Plain(t) if t.is_empty()));
+            Some(Item {
+                name: words.clone(),
+                url: url.clone(),
+                detail,
+            })
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct Page {
+    parts: Vec<Part>,
+    line: Line,
+    items: Vec<Words>,
+    tasks: bool,
+    lists: Vec<bool>,
+    columns: Vec<String>,
+    across: Option<u8>,
+    cells: Vec<Words>,
+    rows: Vec<Row>,
+    quote: bool,
+    fence: Option<(String, String)>,
+    picture: Option<(String, String)>,
+}
+
+impl Page {
+    fn piece(&mut self, section: Section) {
+        // Pictures written one after another stand side by side.
+        if let (
+            Section::Pictures { items },
+            Some(Part::Written {
+                section: Section::Pictures { items: before },
+            }),
+        ) = (&section, self.parts.last_mut())
+        {
+            before.extend(items.iter().cloned());
+            before.truncate(6);
+            return;
+        }
+        self.parts.push(Part::Written { section });
+    }
+
+    fn paragraph(&mut self, pages: &Pages) {
+        let words = self.line.end(pages);
+        if words.is_empty() {
+            return;
+        }
+        if self.quote {
+            let source = cited(&words).next().unwrap_or(0);
+            let text = spoken(&words)
+                .trim_matches(['"', '“', '”', '„', '«', '»'])
+                .to_owned();
+            // Only what a page really says stands as its words.
+            if pages
+                .get(source)
+                .is_some_and(|s| contains_value(&s.text, &text))
+            {
+                self.piece(Section::Quote { text, source });
+                return;
+            }
+        }
+        self.piece(Section::Text { words });
+    }
+
+    fn row(&mut self) {
+        let mut cells = std::mem::take(&mut self.cells);
+        cells.truncate(self.columns.len());
+        cells.resize(self.columns.len(), vec![]);
+        let Some(first) = cells.first_mut() else {
+            return;
+        };
+        let source = cited(first).next().unwrap_or(0);
+        let picked = first
+            .iter()
+            .all(|s| matches!(s, Span::Strong(_) | Span::Cite(_)))
+            && !first.is_empty();
+        first.retain(|s| !matches!(s, Span::Cite(_)));
+        if picked {
+            for s in first.iter_mut() {
+                if let Span::Strong(t) = s {
+                    *s = Span::Plain(std::mem::take(t));
+                }
+            }
+        }
+        self.rows.push(Row {
+            cells,
+            source,
+            picked,
+        });
+    }
+
+    fn mark(&mut self, event: Mark, pages: &Pages) {
+        if let Some((_, body)) = &mut self.fence {
+            match event {
+                Mark::Text(t) => body.push_str(&t),
+                Mark::End(TagEnd::CodeBlock) => {
+                    let (info, body) = self.fence.take().unwrap_or_default();
+                    self.parts.extend(fenced(&info, &body, pages));
+                }
+                _ => {}
+            }
+            return;
+        }
+        if let Some((_, alt)) = &mut self.picture {
+            match event {
+                Mark::Text(t) | Mark::Code(t) => alt.push_str(&t),
+                Mark::End(TagEnd::Image) => {
+                    let (address, alt) = self.picture.take().unwrap_or_default();
+                    self.pictured(&address, alt, pages);
+                }
+                _ => {}
+            }
+            return;
+        }
+        match event {
+            Mark::Start(Tag::CodeBlock(kind)) => {
+                self.paragraph(pages);
+                let info = match kind {
+                    CodeBlockKind::Fenced(info) => info.into_string(),
+                    CodeBlockKind::Indented => String::new(),
+                };
+                self.fence = Some((info, String::new()));
+            }
+            Mark::Start(Tag::Image { dest_url, .. }) => {
+                self.line.flush(pages);
+                self.picture = Some((dest_url.into_string(), String::new()));
+            }
+            Mark::Start(Tag::BlockQuote(_)) => self.quote = true,
+            Mark::End(TagEnd::BlockQuote(_)) => {
+                self.paragraph(pages);
+                self.quote = false;
+            }
+            Mark::Start(Tag::List(first)) => {
+                // Words above a list inside an item belong to that item.
+                if !self.lists.is_empty() {
+                    self.item(pages);
+                }
+                self.lists.push(first.is_some());
+            }
+            Mark::TaskListMarker(_) => self.tasks = true,
+            Mark::End(TagEnd::Item) => self.item(pages),
+            Mark::End(TagEnd::List(_)) => {
+                let steps = self.lists.pop().unwrap_or(false);
+                if self.lists.is_empty() {
+                    let items = std::mem::take(&mut self.items);
+                    let style = if std::mem::take(&mut self.tasks) {
+                        Style::Tasks
+                    } else if steps {
+                        Style::Steps
+                    } else {
+                        Style::Points
+                    };
+                    if let Some(items) = openable(&items).filter(|_| style == Style::Points) {
+                        self.piece(Section::Items { items });
+                    } else if !items.is_empty() {
+                        self.piece(Section::List { style, items });
+                    }
+                }
+            }
+            Mark::End(TagEnd::Heading(level)) => {
+                let text = spoken(&self.line.end(pages));
+                if text.is_empty() {
+                } else if level == HeadingLevel::H1 && self.parts.is_empty() {
+                    self.piece(Section::Title { text });
+                } else {
+                    self.piece(Section::Heading { text });
+                }
+            }
+            Mark::End(TagEnd::Paragraph) => {
+                if self.lists.is_empty() {
+                    self.paragraph(pages);
+                } else {
+                    self.line.text.push(' ');
+                }
+            }
+            Mark::End(TagEnd::TableCell) => {
+                let words = self.line.end(pages);
+                self.cells.push(words);
+            }
+            Mark::End(TagEnd::TableHead) => {
+                let heads = std::mem::take(&mut self.cells);
+                let bold =
+                    |c: &Words| !c.is_empty() && c.iter().all(|s| matches!(s, Span::Strong(_)));
+                let mut picks = heads.iter().enumerate().skip(1).filter(|(_, c)| bold(c));
+                self.across = match (picks.next(), picks.next()) {
+                    (Some((i, _)), None) => u8::try_from(i).ok(),
+                    _ => None,
+                };
+                self.columns = heads
+                    .iter()
+                    .map(|c| truncate(&spoken(c), 64).0)
+                    .take(8)
+                    .collect();
+            }
+            Mark::End(TagEnd::TableRow) => self.row(),
+            Mark::End(TagEnd::Table) => {
+                let mut rows = std::mem::take(&mut self.rows);
+                let columns = std::mem::take(&mut self.columns);
+                let pick = self
+                    .across
+                    .take()
+                    .filter(|i| usize::from(*i) < columns.len());
+                rows.truncate(40);
+                // Bold in every row is a habit, not a choice.
+                if rows.iter().filter(|r| r.picked).count() > 1 {
+                    rows.iter_mut().for_each(|r| r.picked = false);
+                }
+                if !rows.is_empty() {
+                    self.piece(Section::Grid {
+                        columns,
+                        rows,
+                        pick,
+                    });
+                }
+            }
+            other => self.line.mark(other, pages),
+        }
+    }
+
+    fn item(&mut self, pages: &Pages) {
+        let words = self.line.end(pages);
+        if !words.is_empty() && self.items.len() < 64 {
+            self.items.push(words);
+        }
+    }
+
+    fn pictured(&mut self, address: &str, alt: String, pages: &Pages) {
+        let source = address
+            .trim_start_matches('#')
+            .parse::<Citation>()
+            .ok()
+            .or_else(|| pages.at(&url::Url::parse(address).ok()?));
+        let alt = truncate(alt.trim(), 200).0;
+        let shown = |n: &Citation| pages.get(*n).is_some_and(Source::pictured);
+        if let Some(source) = source.filter(shown) {
+            self.piece(Section::Pictures {
+                items: vec![Fact { source, text: alt }],
+            });
+            return;
+        }
+        let Some(url) = pages.known(address) else {
+            return;
+        };
+        if film(&url) {
+            self.piece(Section::Video { url, title: alt });
+        }
+    }
+}
+
+/// An address whose page is a film.
+fn film(url: &str) -> bool {
+    let Ok(url) = url::Url::parse(url) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or("").trim_start_matches("www.");
+    match host {
+        "youtube.com" | "m.youtube.com" => {
+            url.path() == "/watch" && url.query_pairs().any(|(k, _)| k == "v")
+        }
+        "youtu.be" | "vimeo.com" => url.path().len() > 1,
+        _ => false,
+    }
+}
+
+/// Everything written so far that is finished: up to the last blank line
+/// outside a fence. The rest is still being written.
+pub(crate) fn settled(words: &str) -> usize {
+    let (mut at, mut end, mut fence) = (0, 0, false);
+    for line in words.split_inclusive('\n') {
+        at += line.len();
+        let text = line.trim();
+        if text.starts_with("```") {
+            fence = !fence;
+            if !fence {
+                end = at;
+            }
+        } else if !fence && line.ends_with('\n') && (text.is_empty() || text.starts_with('#')) {
+            end = at;
+        }
+    }
+    end
+}
+
+/// The line being written, as far as it reads as words. A table, a block or
+/// a picture shows once it is whole.
+pub(crate) fn growing(words: &str, pages: &Pages) -> String {
+    let text = words.trim_start();
+    if text.starts_with(['|', '`', '!']) || text.contains("```") {
+        return String::new();
+    }
+    let mut text = text.trim_start_matches(['#', '>', ' ']);
+    if let Some(at) = text.rfind('[').filter(|at| !text[*at..].contains(']')) {
+        text = &text[..at];
+    }
+    let mut line = Line::default();
+    for event in Parser::new_ext(text, options()) {
+        match event {
+            Mark::Text(_) | Mark::Code(_) | Mark::SoftBreak | Mark::HardBreak => {
+                line.mark(event, pages)
+            }
+            Mark::End(TagEnd::Item | TagEnd::Paragraph) => line.text.push(' '),
+            _ => {}
+        }
+    }
+    let mut said = spoken(&line.end(pages)).replace(['*', '`'], "");
+    if said.len() > 2000 {
+        said.truncate(said.floor_char_boundary(2000));
+    }
+    said
+}
+
+/// As much of the words as fits, never half a line.
+pub(crate) fn whole(words: &str, limit: usize) -> &str {
+    if words.len() <= limit {
+        return words;
+    }
+    let cut = &words[..words.floor_char_boundary(limit)];
+    &cut[..cut.rfind('\n').unwrap_or(cut.len())]
+}
+
+/// A pipe inside code parts no columns.
+fn guarded(words: &str) -> std::borrow::Cow<'_, str> {
+    if !words
+        .lines()
+        .any(|l| l.trim_start().starts_with('|') && l.contains('`'))
+    {
+        return words.into();
+    }
+    let mut out = String::with_capacity(words.len() + 8);
+    for line in words.split_inclusive('\n') {
+        let table = line.trim_start().starts_with('|');
+        let mut code = false;
+        let mut last = ' ';
+        for c in line.chars() {
+            if c == '`' {
+                code = !code;
+            }
+            if table && code && c == '|' && last != '\\' {
+                out.push('\\');
+            }
+            out.push(c);
+            last = c;
+        }
+    }
+    out.into()
+}
+
+pub(crate) fn read(words: &str, pages: &Pages) -> Vec<Part> {
+    let words = guarded(words);
+    let mut page = Page::default();
+    for event in Parser::new_ext(&words, options()) {
+        page.mark(event, pages);
+        if page.parts.len() >= PIECES {
+            break;
+        }
+    }
+    // A line that was cut off still counts.
+    page.paragraph(pages);
+    let mut parts = page.parts;
+    parts.retain(|p| match p {
+        Part::Written { section } => section.holds(pages),
+        _ => true,
+    });
+    parts.truncate(PIECES);
+    parts
+}
+
+impl Section {
+    /// Whether every line fits and every number names a page.
+    fn holds(&self, pages: &Pages) -> bool {
+        let line = |w: &Words| {
+            !w.is_empty()
+                && w.len() <= 128
+                && safe(&plainly(w), WORDS)
+                && cited(w).all(|n| pages.get(n).is_some())
+        };
+        let local = |n: Citation| n == 0 || pages.get(n).is_some();
+        match self {
+            Self::Title { text } | Self::Heading { text } => safe(text, 240),
+            Self::Text { words } => line(words),
+            Self::List { items, .. } => (1..=64).contains(&items.len()) && items.iter().all(line),
+            Self::Facts { items } => {
+                (1..=24).contains(&items.len())
+                    && items.iter().all(|f| safe(&f.label, 96) && line(&f.value))
+            }
+            Self::Grid {
+                columns,
+                rows,
+                pick,
+            } => {
+                (1..=8).contains(&columns.len())
+                    && pick.is_none_or(|i| (1..columns.len()).contains(&usize::from(i)))
+                    && columns.iter().all(|c| maybe(c, 64))
+                    && (1..=40).contains(&rows.len())
+                    && rows.iter().all(|r| {
+                        local(r.source)
+                            && r.cells.len() == columns.len()
+                            && r.cells.iter().all(|c| c.is_empty() || line(c))
+                    })
+            }
+            Self::Items { items } => {
+                (1..=64).contains(&items.len())
+                    && items.iter().all(|i| {
+                        safe(&i.name, 512)
+                            && valid_url(&i.url)
+                            && (i.detail.is_empty() || line(&i.detail))
+                    })
+            }
+            Self::Pictures { items } => {
+                (1..=6).contains(&items.len())
+                    && items
+                        .iter()
+                        .all(|p| maybe(&p.text, 256) && pages.get(p.source).is_some())
+            }
+            Self::Video { url, title } => valid_url(url) && maybe(title, 256),
+            Self::Chart { unit, points, .. } => {
+                maybe(unit, 48)
+                    && (2..=48).contains(&points.len())
+                    && points.iter().all(|p| safe(&p.label, 96) && local(p.source))
+            }
+            Self::Quote { text, source } => safe(text, 2048) && pages.get(*source).is_some(),
+            Self::Code { language, text } => maybe(language, 24) && safe(text, 16 * 1024),
+            Self::Next { items } => {
+                (1..=4).contains(&items.len()) && items.iter().all(|i| safe(i, 200))
+            }
+        }
+    }
+
+    pub(super) fn check(&self, sources: &[Source], request: &str) -> Result<()> {
+        require(self.holds(&Pages { sources, request }))
+    }
+
+    /// The piece as plain lines, for the next question and for reading out.
+    pub(super) fn plain(&self) -> String {
+        let lines = |items: &[Words]| items.iter().map(|w| plainly(w)).collect::<Vec<_>>();
+        match self {
+            Self::Title { text } | Self::Heading { text } => text.clone(),
+            Self::Text { words } => plainly(words),
+            Self::List { items, .. } => lines(items).join("\n"),
+            Self::Facts { items } => items
+                .iter()
+                .map(|f| format!("{}: {}", f.label, plainly(&f.value)))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Self::Grid {
+                columns,
+                rows,
+                pick,
+            } => std::iter::once(columns.join(" | "))
+                .chain(rows.iter().map(|r| {
+                    let mut row = lines(&r.cells).join(" | ");
+                    if r.source > 0 {
+                        row.push_str(&format!(" [{}]", r.source));
+                    }
+                    if r.picked {
+                        row.push_str(" (recommended)");
+                    }
+                    row
+                }))
+                .chain(
+                    pick.and_then(|i| columns.get(usize::from(i)))
+                        .map(|name| format!("Recommended: {name}")),
+                )
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Self::Items { items } => items
+                .iter()
+                .map(|i| format!("{} {} {}", i.name, i.url, plainly(&i.detail)))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Self::Pictures { items } => items
+                .iter()
+                .map(|p| p.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Self::Video { url, title } => format!("{title} {url}"),
+            Self::Chart { unit, points, .. } => points
+                .iter()
+                .map(|p| {
+                    let n = formula::exact(i128::from(p.value)).unwrap_or_default();
+                    format!("{}: {n} {unit}", p.label)
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Self::Quote { text, source } => format!("“{text}” [{source}]"),
+            Self::Code { text, .. } => text.clone(),
+            Self::Next { .. } => String::new(),
+        }
+    }
+}
+
+/// Figures that no page and not the person gave, each with the words around
+/// it, for a second look. A sum worked out on the way is among them.
+pub(crate) fn doubtful(words: &str, pages: &Pages) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let texts = pages.sources.iter().map(|s| s.text.as_str());
+    let given: std::collections::HashSet<String> =
+        texts.chain([pages.request]).flat_map(numbers).collect();
+    // What could be done next says nothing about the world yet.
+    let mut next = false;
+    let lines = words.lines().filter(|l| {
+        let fence = l.trim_start().strip_prefix("```");
+        if let Some(kind) = fence {
+            next = kind.trim() == "next";
+        }
+        fence.is_none() && !next
+    });
+    for sentence in lines.flat_map(|l| l.split('|')).flat_map(|l| l.split(". ")) {
+        if out.len() >= 12 {
+            break;
+        }
+        let bare = sentence.trim().trim_matches(['*', '`', '-', ' ']);
+        for word in bare.split_whitespace() {
+            if word.contains(['[', ']', '(', '#', ':', '/']) {
+                continue;
+            }
+            let known = |number: &String| {
+                given.contains(number)
+                    || number.parse::<u32>().is_ok_and(|n| {
+                        // Small counts are the lead's own, and "$830" for a
+                        // price of $829.99 is how people say it.
+                        let below = format!("{}.9", n.saturating_sub(1));
+                        n <= 12 || given.iter().any(|g| g.starts_with(&below))
+                    })
+            };
+            if !numbers(word).all(|n| known(&n)) {
+                out.push(truncate(bare, 160).0);
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Every number in a text, written one way: 160.000 and 160,000 are the same,
+/// and so are 829,99 and 829.99.
+fn numbers(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')))
+        .map(|n| n.trim_matches(['.', ',']))
+        .filter(|n| !n.is_empty())
+        .map(|n| {
+            let mut parts = n.split(['.', ',']);
+            let mut out = parts.next().unwrap_or_default().to_owned();
+            for part in parts {
+                if part.len() != 3 {
+                    out.push('.');
+                }
+                out.push_str(part);
+            }
+            out
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(url: &str, text: &str, picture: bool) -> Source {
+        Source {
+            card: CardId::generate(),
+            changed: 1,
+            kind: CardKind::Page(zephium_core::ids::ItemId::generate()),
+            detail: None,
+            text: text.into(),
+            page: Some((url.into(), "Page".into())),
+            read_ms: None,
+            dated: None,
+            picture: picture.then(|| "https://example.org/a.jpg".into()),
+            entered: false,
+            extraction: WorkArtifactId::generate(),
+        }
+    }
+
+    fn pieces(words: &str, sources: &[Source]) -> Vec<Section> {
+        read(
+            words,
+            &Pages {
+                sources,
+                request: "",
+            },
+        )
+        .into_iter()
+        .filter_map(|p| match p {
+            Part::Written { section } => Some(section),
+            _ => None,
+        })
+        .collect()
+    }
+
+    #[test]
+    fn an_answer_is_read_from_top_to_bottom() {
+        let sources = [
+            page(
+                "https://shop.example/sony",
+                "The WH-1000XM6 costs $449.99",
+                true,
+            ),
+            page(
+                "https://bose.example/ultra",
+                "QuietComfort Ultra, $449.00",
+                true,
+            ),
+        ];
+        let got = pieces(
+            "# Take the Sony\n\nIt **folds** and keeps `ANC` on [1].\n\n| Two that fit | Price |\n|---|---|\n| **Sony WH-1000XM6** [1] | $449.99 |\n| Bose Ultra [2] | $449.00 |\n\n![The Sony](1)\n![The Bose](2)\n\n```facts\nWeight: 254 g [1]\n```\n\n```next\nPut it in my basket\n```",
+            &sources,
+        );
+        assert_eq!(
+            got[0],
+            Section::Title {
+                text: "Take the Sony".into()
+            }
+        );
+        assert!(
+            matches!(&got[1], Section::Text { words } if words.contains(&Span::Strong("folds".into()))
+            && words.contains(&Span::Code("ANC".into())) && words.contains(&Span::Cite(1)))
+        );
+        let Section::Grid { rows, .. } = &got[2] else {
+            panic!("{got:?}")
+        };
+        assert_eq!((rows[0].source, rows[0].picked), (1, true));
+        assert_eq!((rows[1].source, rows[1].picked), (2, false));
+        assert!(matches!(&got[3], Section::Pictures { items } if items.len() == 2));
+        assert!(matches!(&got[4], Section::Facts { items } if items[0].label == "Weight"));
+        assert!(matches!(&got[5], Section::Next { items } if items.len() == 1));
+    }
+
+    #[test]
+    fn the_column_in_bold_is_the_choice() {
+        let grid = |heads: &str| {
+            let words = format!("{heads}\n|---|---|---|\n| Zoom | 2x | 8x |");
+            match pieces(&words, &[]).remove(0) {
+                Section::Grid { columns, pick, .. } => (columns.join(","), pick),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(grid("| What | **A** | B |"), ("What,A,B".into(), Some(1)));
+        assert_eq!(grid("| What | **A** | **B** |").1, None);
+        assert_eq!(grid("| **What** | A | B |").1, None);
+    }
+
+    /// Reads answers that were written for recorded pages, so that they can
+    /// be drawn: `asked.txt`, `page.md` and `pages.json` of every directory
+    /// in `ZEPHIUM_ANSWERS` become its `answer.json`.
+    #[test]
+    #[ignore = "prepares recorded answers for pictures"]
+    fn recorded() {
+        let dir = std::env::var("ZEPHIUM_ANSWERS").expect("a directory");
+        for entry in std::fs::read_dir(dir).expect("answers") {
+            let at = entry.expect("an answer").path();
+            let file = |name: &str| std::fs::read_to_string(at.join(name));
+            let (Ok(words), Ok(request)) = (file("page.md"), file("asked.txt")) else {
+                continue;
+            };
+            let sources: Vec<Source> =
+                serde_json::from_str(&file("pages.json").expect("pages")).expect("sources");
+            let pages = Pages {
+                sources: &sources,
+                request: &request,
+            };
+            let parts = read(&words, &pages);
+            println!("{}: {} parts", at.display(), parts.len());
+            for line in doubtful(&words, &pages) {
+                println!("  no page says: {line}");
+            }
+            let blocks: Vec<Block> = (100..)
+                .zip(parts)
+                .map(|(id, part)| Block { id, part })
+                .collect();
+            let answer = serde_json::to_string(&blocks).expect("json");
+            std::fs::write(at.join("answer.json"), answer).expect("written");
+        }
+    }
+
+    #[test]
+    fn a_link_leads_only_where_a_page_led() {
+        let sources = [page(
+            "https://github.com/notifications",
+            "Fix the split view https://github.com/acme/app/pull/448 review requested",
+            false,
+        )];
+        let list = pieces(
+            "- [Fix the split view](https://github.com/acme/app/pull/448): wants your review",
+            &sources,
+        );
+        assert!(
+            matches!(&list[0], Section::Items { items } if items[0].url.ends_with("/pull/448")
+                && plainly(&items[0].detail) == "wants your review")
+        );
+        // An address nobody showed the run could carry off what it read.
+        let made_up = pieces(
+            "See [the list](https://evil.example/?q=split-view) and [more](https://github.com/acme/app/pull/4).",
+            &sources,
+        );
+        assert!(
+            matches!(&made_up[0], Section::Text { words } if !words.iter().any(|s| matches!(s, Span::Link { .. }))),
+            "{made_up:?}"
+        );
+    }
+
+    #[test]
+    fn a_price_is_cited_only_to_a_page_that_states_it() {
+        let sources = [
+            page("https://a.example/", "The card costs $829.99 today", false),
+            page("https://b.example/", "A review without prices", false),
+        ];
+        let got = pieces(
+            "It costs $829.99 [2]. It is quiet [2]. It costs $700.00 [1].",
+            &sources,
+        );
+        let Section::Text { words } = &got[0] else {
+            panic!()
+        };
+        assert_eq!(cited(words).collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[test]
+    fn half_an_answer_shows_only_what_is_finished() {
+        let words = "# Take it\n\nBecause it lasts.\n\n```facts\nWeight: 2";
+        assert_eq!(
+            &words[..settled(words)],
+            "# Take it\n\nBecause it lasts.\n\n"
+        );
+        assert_eq!(settled("Only one line"), 0);
+    }
+
+    #[test]
+    fn code_keeps_its_pipes_and_a_quote_its_exact_words() {
+        let sources = [page("https://a.example/", "She said it folds flat.", false)];
+        let got = pieces(
+            "| Form | Means |\n|---|---|\n| `|x| x + 1` | a closure |\n",
+            &sources,
+        );
+        assert!(
+            matches!(&got[0], Section::Grid { rows, .. } if rows[0].cells[0] == [Span::Code("|x| x + 1".into())])
+        );
+        let got = pieces("> it folds flat [1]\n\n> it is the best [1]", &sources);
+        assert!(matches!(&got[0], Section::Quote { source: 1, .. }));
+        assert!(matches!(&got[1], Section::Text { .. }));
+    }
+
+    #[test]
+    fn a_day_and_a_message_become_what_they_are() {
+        let all = read(
+            "```day 2026-12-22\n09:00-10:30 Write the plan\n10:30–11:00 Walk\n```\n\n```message\nTo: Anna\nSubject: Friday\n\nHello Anna,\ncan we move it?\n```\n\n```diagram How it works\nPage -> Engine: asks\nEngine -> Page: draws\n```",
+            &Pages { sources: &[], request: "" },
+        );
+        assert!(
+            matches!(&all[0], Part::DayPlan { events, .. } if events.len() == 2 && events[1].start == "10:30")
+        );
+        assert!(
+            matches!(&all[1], Part::MessageDraft { to, body, .. } if to == "Anna" && body.starts_with("Hello"))
+        );
+        assert!(
+            matches!(&all[2], Part::Diagram { nodes, edges, .. } if nodes.len() == 2 && edges.len() == 2)
+        );
+    }
+
+    #[test]
+    fn a_chart_of_the_persons_own_numbers_needs_no_page() {
+        let got = pieces(
+            "```line MB\nSpoczynek: 214\nPrzesuwanie: 306\nPo chwili: 228\n```",
+            &[],
+        );
+        let [Section::Chart {
+            unit,
+            points,
+            course: true,
+        }] = got.as_slice()
+        else {
+            panic!("{got:?}")
+        };
+        assert_eq!(
+            (unit.as_str(), points.len(), points[1].value),
+            ("MB", 3, 306_000_000)
+        );
+    }
+
+    #[test]
+    fn a_figure_nobody_gave_is_looked_at_again() {
+        let sources = [page(
+            "https://a.example/",
+            "It weighs 254 g and costs $449",
+            false,
+        )];
+        let pages = Pages {
+            sources: &sources,
+            request: "under 500",
+        };
+        assert!(doubtful("It weighs 254 g [1]. Under 500 it is the one of 3.", &pages).is_empty());
+        assert_eq!(doubtful("It weighs 264 g [1].", &pages).len(), 1);
+        let sources = [page(
+            "https://a.example/",
+            "160,000 km for $1,829.99",
+            false,
+        )];
+        let pages = Pages {
+            sources: &sources,
+            request: "",
+        };
+        assert!(doubtful("Nach 160.000 km, 1.829,99 $ oder rund 1.830 $.", &pages).is_empty());
+        assert_eq!(doubtful("Nach 160.500 km.", &pages).len(), 1);
+    }
+}

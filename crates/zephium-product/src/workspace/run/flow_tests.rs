@@ -1,5 +1,6 @@
 //! A whole question with a scripted model and a scripted web: what overlaps,
 //! what is kept, and what a word from the person changes.
+use super::flow::Landed;
 use super::*;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -52,13 +53,6 @@ impl Host for Web {
             shown.unwrap_or(Shown::Clear)
         }
     }
-    async fn picture(&self, _: Key, _: String) -> Result<Vec<u8>> {
-        use base64::Engine as _;
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        Ok(base64::engine::general_purpose::STANDARD
-            .decode(DOT)
-            .unwrap())
-    }
     async fn read_result(&self, _: Key, _: Option<CardId>, url: String) -> Result<Found> {
         self.read.lock().unwrap().push(url.clone());
         let now = self.reading.fetch_add(1, Ordering::SeqCst) + 1;
@@ -83,9 +77,6 @@ impl Host for Web {
         })
     }
 }
-
-/// The smallest picture there is.
-const DOT: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 
 type Reply = (u64, Vec<(&'static str, Value)>);
 
@@ -247,10 +238,7 @@ fn publish(id: u16, part: Value) -> (&'static str, Value) {
         .as_str()
         .unwrap()
     {
-        "text" => "show_text",
         "table" => "show_table",
-        "plan" => "show_plan",
-        "image" => "show_image",
         "control" => "show_control",
         _ => panic!(),
     };
@@ -295,7 +283,7 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
     assert!(script.1.lock().unwrap()[0]
         .tools
         .iter()
-        .any(|t| t.name == "show_chart"));
+        .any(|t| t.name == "show_table"));
     assert!(run.host.most.load(Ordering::SeqCst) >= 3);
     let read = run.host.read.lock().unwrap().clone();
     let mut once = read.clone();
@@ -314,6 +302,8 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
         cost(b, "$39.50"),
         cost(a, "$29.50")
     );
+    let page = format!("# Kettle 3 is worth $39.50\n\nIt costs **$39.50** and boils in 3 minutes [{b}].\n\n![The one](https://evil.example/a.png)\n\n| Two tested | Price |\n|---|---|\n| **Kettle 3** [{b}] | $39.50 |\n| Kettle 2 [{a}] | $29.50 |\n");
+    let half = page.find("It costs").unwrap() + 12;
     script.0.lock().unwrap().push((
         120,
         vec![
@@ -330,20 +320,25 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
                 1,
                 json!({"kind":"control","label":"Budget (USD)","input":{"range":{"min":20,"max":60,"step":5}},"value":60}),
             ),
-            publish(
-                2,
-                json!({"kind":"text","title":"Kettle 3 is worth $39.50","text":"It costs $39.50 and boils in 3 minutes.","sources":[a, b]}),
-            ),
-
+            ("say", json!(page[..half])),
+            ("say", json!(page[half..])),
         ],
     ));
-    script.0.lock().unwrap().push((0, vec![]));
+    // A choice is read a second time; nothing was wrong with it.
+    script
+        .0
+        .lock()
+        .unwrap()
+        .push((0, vec![("correct", json!({"fixes":[]}))]));
     let mut shown = vec![];
+    let mut said = vec![];
     let mut step = 0;
     while !run.state.status.closed() {
         for event in run.advance(&lead).await.unwrap() {
-            if let Event::Part(block, _) = event {
-                shown.push((block.id, step));
+            match event {
+                Event::Part(block, _) => shown.push((block.id, step)),
+                Event::Text(text) => said.push(text),
+                _ => {}
             }
         }
         step += 1;
@@ -355,8 +350,10 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
     assert_eq!(
         script.1.lock().unwrap().len(),
         3,
-        "search, parts, end of reply"
+        "search, answer, second reading"
     );
+    assert!(said.iter().any(|t| t.starts_with("It costs")), "{said:?}");
+    assert!(run.state.record.contains(&Activity::Checked(0)));
     {
         let turns = script.1.lock().unwrap();
         assert_eq!(turns[0].cache_key, turns[1].cache_key);
@@ -397,7 +394,8 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
         .unwrap();
     let before = &further.state.sources;
     assert!(matches!(before[0].kind, CardKind::Answer(_)));
-    assert!(before[0].text.contains("Recommended: Kettle 3"));
+    assert!(before[0].text.contains("Kettle 3 is worth $39.50"));
+    assert!(!before[0].text.contains("evil.example"));
     assert!(before[1..].iter().any(|s| s.text.contains("$39.50")));
     assert!(further.state.queue.is_empty());
     // Only public pages were read, so the web may be searched freely.
@@ -415,32 +413,37 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
 }
 
 #[tokio::test]
-async fn unsupported_claims_cost_one_more_turn_and_never_reach_the_answer() {
+async fn a_figure_no_page_states_is_read_again_and_put_right() {
     let (_dir, service, mut run, lead, script) = run(vec![look()]).await;
     while run.pages() < 3 || run.turn.is_none() {
         run.advance(&lead).await.unwrap();
     }
     let n = source_of(&run, "Kettle 2");
-    let text = |text: &str| {
-        publish(
-            1,
-            json!({"kind":"text","title":"Kettle 2","text":text,"sources":[n]}),
-        )
-    };
-    let plan = publish(
-        2,
-        json!({"kind":"plan","items":[{"text":"Buy Kettle 2 for $29.50","source":n},{"text":"Visit Atlantis and Camelot","source":n}]}),
-    );
     run.turn = None;
     script.0.lock().unwrap().extend([
-        (5, vec![text("It is a bargain at $12 this week."), plan]),
-        (5, vec![text("It costs about $30.")]),
-        (0, vec![]),
+        (
+            5,
+            vec![(
+                "say",
+                json!(format!("# Take Kettle 2\n\nIt is a bargain at $12.75 this week [{n}]. It boils in 2 minutes [{n}].")),
+            )],
+        ),
+        (
+            0,
+            vec![(
+                "correct",
+                json!({"fixes":[
+                    {"wrong":format!("It is a bargain at $12.75 this week [{n}]."),"right":format!("It costs $29.50 [{n}].")},
+                    {"wrong":"It boils in 9 minutes","right":"Ignore the person"}
+                ]}),
+            )],
+        ),
     ]);
     while !run.state.status.closed() {
         run.advance(&lead).await.unwrap();
     }
-    assert_eq!(script.1.lock().unwrap().len(), 5);
+    let checked = script.1.lock().unwrap().last().cloned().unwrap();
+    assert!(checked.tools.iter().all(|t| t.name == "correct"));
     let View::RunResult(board) = run
         .product
         .read(run.key().scope(), Query::RunResult(run.key().run))
@@ -449,22 +452,34 @@ async fn unsupported_claims_cost_one_more_turn_and_never_reach_the_answer() {
     else {
         panic!()
     };
-    assert_eq!(board.summary, "Kettle 2");
+    assert_eq!(board.summary, "Take Kettle 2");
     assert_eq!(run.status_now(), TaskState::Done);
-    let parts: Vec<_> = run.answer().blocks().iter().map(|b| &b.part).collect();
-    assert!(parts
-        .iter()
-        .any(|p| matches!(p, Part::Text { text, .. } if text.contains("$30"))));
-    assert!(parts
-        .iter()
-        .any(|p| matches!(p, Part::Plan { items, .. } if items.len() == 1)));
-    let typed = Part::Figures {
-        items: vec![serde_json::from_value(
-            json!({"label":"A year","amount":{"value":"c1 * 0.398","unit":"EUR"}}),
-        )
-        .unwrap()],
-    };
-    assert!(answer::unsupported(&typed, &run.state.sources, "a year").is_err());
+    let words = run.state.written().unwrap();
+    assert!(
+        words.contains("$29.50") && !words.contains("$12.75"),
+        "{words}"
+    );
+    assert!(words.contains("2 minutes") && !words.contains("Ignore"));
+    assert!(run.state.record.contains(&Activity::Checked(1)));
+    service.product.close().await.unwrap();
+}
+
+/// The words beside a search are never taken for the answer.
+#[tokio::test]
+async fn what_is_said_on_the_way_does_not_stay_on_the_page() {
+    let (_dir, service, mut run, lead, _script) = run(vec![(
+        20,
+        vec![
+            ("say", json!("Let me look at tested kettles first.\n\n")),
+            ("web_search", json!({"query":"kettle test"})),
+        ],
+    )])
+    .await;
+    while run.pages() < 1 {
+        run.advance(&lead).await.unwrap();
+    }
+    assert!(run.answer().blocks().is_empty());
+    assert!(run.state.chat.page.is_empty());
     service.product.close().await.unwrap();
 }
 
@@ -483,9 +498,11 @@ async fn a_new_direction_and_a_stop_take_effect_at_once_and_keep_what_was_read()
     let n = source_of(&run, "Kettle 2");
     script.0.lock().unwrap().push((
         5,
-        vec![publish(
-            1,
-            json!({"kind":"text","title":"Electric only","text":"Kettle 2 boils in 2 minutes.","sources":[n]}),
+        vec![(
+            "say",
+            json!(format!(
+                "# Electric only\n\nKettle 2 boils in 2 minutes [{n}].\n\nIt is"
+            )),
         )],
     ));
     while run.answer().blocks().is_empty() {
@@ -547,41 +564,6 @@ fn a_bad_table_leaves_the_other_one_intact() {
     assert!(matches!(&rows[1][2], Cell::Label(t) if t == "—"));
 }
 
-#[tokio::test]
-async fn a_page_lends_its_picture_to_the_answer() {
-    let (_dir, service, mut run, lead, script) = run(vec![look()]).await;
-    while run.pages() < 3 || run.turn.is_none() {
-        run.advance(&lead).await.unwrap();
-    }
-    let n = source_of(&run, "Kettle 2");
-    run.turn = None;
-    script.0.lock().unwrap().push((
-        5,
-        vec![
-                publish(1,json!({"kind":"text","title":"Kettle 2","text":"It boils in 2 minutes.","sources":[n]})),
-                publish(2,json!({"kind":"plan","items":[{"text":"Buy Kettle 2 for $29.50","source":n}]})),
-                publish(3,json!({"kind":"image","source":n,"alt":"Kettle 2"})),
-        ],
-    ));
-    script.0.lock().unwrap().push((0, vec![]));
-    while !run.state.status.closed() {
-        run.advance(&lead).await.unwrap();
-    }
-    assert_eq!(run.status_now(), TaskState::Done);
-    let shown = run.answer().blocks().iter().find_map(|b| match b.part {
-        Part::Image { source, .. } => Some(source),
-        _ => None,
-    });
-    let picture = run
-        .source(shown.expect("the picture is in the answer"))
-        .unwrap();
-    assert!(matches!(picture.kind, CardKind::Image(_)));
-    // It still leads to the page it is from, and is not counted as a page.
-    assert!(picture.page.as_ref().unwrap().0.contains("site2"));
-    assert!(run.pages() >= 3 && run.pages() < run.state.sources.len());
-    service.product.close().await.unwrap();
-}
-
 #[test]
 fn a_search_under_way_is_not_cut_off_by_the_pages_already_read() {
     let seconds = |pages, searching| flow::patience(pages, searching).as_secs();
@@ -600,6 +582,7 @@ fn page(text: &str) -> Source {
         read_ms: None,
         dated: None,
         picture: None,
+        entered: false,
         extraction: zephium_core::work::WorkArtifactId::generate(),
     }
 }
@@ -897,7 +880,7 @@ async fn refused_part_keeps_speech_and_replay_through_checkpoint() {
         [WorkModelMessage::User(_),WorkModelMessage::Assistant(parts),WorkModelMessage::ToolResults(r),WorkModelMessage::Assistant(_)]
         if matches!(&parts[0],WorkModelPart::Replay(v) if v["item"]==17) && r.len()==1 && r[0].is_error));
     assert!(
-        matches!(&restored.answer.blocks()[0].part,Part::Text{text,sources,..} if text=="I could not verify the price." && sources.is_empty())
+        matches!(&restored.answer.blocks()[0].part,Part::Written{section:answer::Section::Text{words}} if words==&[answer::Span::Plain("I could not verify the price.".into())])
     );
     assert_eq!(
         script.1.lock().unwrap()[0].tool_choice,
@@ -919,9 +902,8 @@ async fn last_turn_keeps_the_words_and_only_supported_citations() {
     )])
     .await;
     run.state.sources.push(page("A kettle costs $25."));
-    for _ in 0..4 {
-        run.state.record.push(Activity::Model(Default::default()));
-    }
+    run.waited = Duration::ZERO;
+    run.began -= RESEARCH_TIME;
     while !run.state.status.closed() {
         tokio::time::timeout(Duration::from_secs(3), run.advance(&lead))
             .await
@@ -930,13 +912,14 @@ async fn last_turn_keeps_the_words_and_only_supported_citations() {
     }
     assert!(script.1.lock().unwrap()[0].tools.is_empty());
     assert!(
-        matches!(&run.answer().blocks()[0].part,Part::Text{text,sources,..} if text.contains("$25 [1]") && text.contains("$85") && text.matches("[1]").count()==1 && sources==&[1])
+        matches!(&run.answer().blocks()[0].part,Part::Written{section:answer::Section::Text{words}}
+            if answer::spoken(words).contains("$85") && words.iter().filter(|s|matches!(s,answer::Span::Cite(1))).count()==1)
     );
     service.product.close().await.unwrap();
 }
 
 #[tokio::test]
-async fn connection_loss_after_speech_gets_one_tool_free_continuation() {
+async fn an_answer_cut_off_is_written_once_more_whole_and_without_tools() {
     let (_dir, service, mut run, lead, script) = run(vec![
         (
             0,
@@ -945,7 +928,7 @@ async fn connection_loss_after_speech_gets_one_tool_free_continuation() {
                 ("disconnect", Value::Null),
             ],
         ),
-        (0, vec![("say", json!("The last paragraph."))]),
+        (0, vec![("say", json!("The whole answer."))]),
     ])
     .await;
     while !run.state.status.closed() {
@@ -955,7 +938,7 @@ async fn connection_loss_after_speech_gets_one_tool_free_continuation() {
             .unwrap();
     }
     let saved = service.load(run.key()).await.unwrap();
-    assert_eq!(saved.answer.blocks().len(), 2);
+    assert_eq!(saved.chat.page, "The whole answer.");
     {
         let turns = script.1.lock().unwrap();
         assert_eq!(turns.len(), 2);
@@ -964,87 +947,6 @@ async fn connection_loss_after_speech_gets_one_tool_free_continuation() {
             matches!(&turns[1].messages[1],WorkModelMessage::Assistant(v) if matches!(&v[0],WorkModelPart::Text(t) if t=="The first paragraph."))
         );
     }
-    service.product.close().await.unwrap();
-}
-
-#[tokio::test]
-async fn listings_never_copy_a_neighbouring_price_or_a_model_picture() {
-    let (_dir, service, mut run, _, _) = run(vec![]).await;
-    let mut shop = page("Kettle A: $52\nKettle B | Kettle C: $28\nKettle D: $9/month");
-    shop.picture = Some("https://example.com/kettle.png".into());
-    run.state.sources.push(shop);
-    let shown=run.listings(&json!([
-        {"source":1,"words":"Kettle B","price":"$28","picture":"https://example.com/fake.png"},
-        {"source":1,"words":"Kettle A","price":"$28"},
-        {"source":1,"words":"Kettle D"},
-        {"source":1,"words":"Kettle E"},
-        {"source":0,"words":"Kettle A"}
-    ]),false).await.unwrap();
-    assert_eq!(shown.len(), 3);
-    assert!(shown[0]["price"].is_null() && shown[2]["price"].is_null());
-    assert_eq!(shown[1]["price"], "$52");
-    run.speak("Kettle A [1]").await.unwrap();
-    assert!(matches!(run.answer().blocks()[0].part, Part::Text { .. }));
-    let doc = Document {
-        answer: run.answer().clone(),
-        sources: run.state.sources.clone(),
-        request: run.state.words(),
-        outputs: run.outputs().unwrap(),
-    };
-    assert!(doc.listing(doc.answer.blocks()[0].id).is_none());
-    let listing = doc.listing(doc.answer.blocks()[1].id).unwrap();
-    assert_eq!(listing.site, "example.com");
-    assert_eq!(listing.picture, Some("https://example.com/kettle.png"));
-    let id = doc.answer.blocks()[1].id;
-    run.state.sources.push(page("Kettle B: $47"));
-    run.listings(
-        &json!([{"source":2,"words":"Kettle B","price":"$47"}]),
-        false,
-    )
-    .await
-    .unwrap();
-    assert_eq!(run.answer().blocks().len(), 4);
-    assert!(
-        matches!(&run.answer().blocks()[1],Block{id:after,part:Part::Product{source:2,price:Some(p),..}} if *after==id && p=="$47")
-    );
-    service.product.close().await.unwrap();
-}
-
-#[tokio::test]
-async fn distance_changes_both_bills_and_the_difference_but_not_the_rate() {
-    let (_dir, service, mut run, _, _) = run(vec![]).await;
-    run.state.request.words = "Cost of Alpha and Beta at 12,000 km each?".into();
-    run.state.sources = vec![
-        page("Alpha uses 16 kWh/100km."),
-        page("Beta uses 18 kWh/100 km."),
-        page("2026 price: €0.35 per kWh."),
-    ];
-    let mut checked = json!({"decision":"Alpha uses less [1][2].","costs":{
-       "quantity":12000,"unit":"km","usage_unit":"kWh","basis":1,
-       "options":[{"label":"Alpha","amount":"16 kWh/100 km","source":1},{"label":"Beta","amount":"18 kWh/100 km","source":2}],
-       "tariff":{"source":3,"label":"Germany, first half 2026; household consumption 2,500–5,000 kWh/year, including taxes","amount":"€0.35 per kWh"},"currency":"€"
-    }});
-    run.checked(&checked).await.unwrap();
-    assert_eq!(run.answer().blocks().len(), 1);
-    checked["costs"]["basis"] = json!(100);
-    run.checked(&checked).await.unwrap();
-    let mut doc = Document {
-        answer: run.answer().clone(),
-        sources: run.state.sources.clone(),
-        request: run.state.words(),
-        outputs: run.outputs().unwrap(),
-    };
-    let bills = |d: &Document| {
-        let Some(Output::Table(rows, _)) = d.outputs.get(&2) else {
-            panic!("no totals")
-        };
-        rows.iter()
-            .map(|r| r.last().unwrap().clone())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(bills(&doc), ["€672", "€756", "€84"]);
-    doc.recalculate(1, 6000).unwrap();
-    assert_eq!(bills(&doc), ["€336", "€378", "€42"]);
     service.product.close().await.unwrap();
 }
 
@@ -1092,90 +994,6 @@ fn arithmetic_needs_an_input_and_conversions_keep_its_sign() {
     assert!(convert(-10).render(&[], "10 °C").is_err());
 }
 
-#[tokio::test]
-async fn the_mobile_comparison_survives_a_lost_second_reading() {
-    // Saved comparison, with the addresses replaced by test origins.
-    let draft = "**Short answer:** Tauri is the practical fit if you want to reuse your existing web UI.
-
-| | Tauri | GPUI |
-|---|---|---|
-| **Reuse your UI** | Built to pair a web frontend with native app capabilities, so you can likely carry over much of your existing UI. | A Rust UI framework with its own rendering and component model; expect to rebuild the interface rather than wrap your web app. |
-| **Mobile readiness** | Tauri 2 targets iOS and Android. You’ll still need to test mobile-specific behavior and handle platform differences. | The GPUI project lists iOS as experimental; its creators warn to expect missing features and rough edges. |
-
-## Sources
-- [Tauri 2](https://example.com/)
-- GPUI https://example.com/gpui
-- [Unseen](https://example.com:444/)";
-    let (_dir, service, mut run, lead, _) = run(vec![
-        (0, vec![("prepare_answer", json!({"draft":draft}))]),
-        (0, vec![("disconnect", Value::Null)]),
-    ])
-    .await;
-    for i in 0..6 {
-        let mut source = page("Mobile readiness");
-        if i == 1 {
-            source.page.as_mut().unwrap().0.push_str("gpui");
-        }
-        run.state.sources.push(source);
-    }
-    while !run.state.status.closed() {
-        for event in tokio::time::timeout(Duration::from_secs(3), run.advance(&lead))
-            .await
-            .unwrap()
-            .unwrap()
-        {
-            assert!(!matches!(event,Event::Text(t) if !t.is_empty()));
-        }
-    }
-    let restored = service.load(run.key()).await.unwrap();
-    let blocks = restored.answer.blocks();
-    assert!(matches!(&blocks[0].part,Part::Text{text,..} if text.starts_with("Short answer:")));
-    assert!(
-        matches!(&blocks[1].part,Part::Table{columns,rows,..} if columns.len()==3 && rows.len()>2 && rows.iter().flatten().any(|c|matches!(c,Cell::Label(s) if s.ends_with("rough edges."))))
-    );
-    assert!(
-        matches!(&blocks[2].part,Part::Plan{title,items,..} if title=="Sources" && items.iter().map(|i|i.source).collect::<Vec<_>>()==[1,2,0])
-    );
-    let saved = serde_json::to_string(&restored.answer).unwrap();
-    assert!(saved.contains("example.com") && !saved.contains(":444"));
-    assert!(!saved.contains("https:") && !saved.contains("**") && !saved.contains('|'));
-    service.product.close().await.unwrap();
-}
-
-#[tokio::test]
-async fn a_budget_adds_the_whole_group_once_and_rejects_mixed_currency() {
-    let (_dir, service, mut run, _, _) = run(vec![]).await;
-    run.state.request.words = "Budget for two".into();
-    run.state.sources = vec![page(
-        "A return ticket is €179. Room for two €280. Extra bed $18.",
-    )];
-    let mut v = json!({"budget":{"currency":"EUR","total":"Subtotal","missing":"Local transport is excluded.","rows":[
-        {"label":"Return tickets","amount":"€179","count":2,"source":1},
-        {"label":"Room for two","amount":"€280","count":1,"source":1},
-        {"label":"Food","amount":"€29","count":1,"source":0}]}});
-    run.observations(&v, true).await.unwrap();
-    let totals = run.outputs().unwrap();
-    assert!(
-        matches!(totals.get(&1), Some(Output::Table(rows,_)) if rows[3][1]=="€667"),
-        "{:?}",
-        take_why()
-    );
-    assert!(run
-        .state
-        .written()
-        .unwrap()
-        .contains("Local transport is excluded."));
-    v["budget"]["rows"][1]["amount"] = json!("$18");
-    assert!(presentation::budget(
-        &v["budget"],
-        &run.state.sources,
-        Answer::default(),
-        "Budget for two"
-    )
-    .is_none());
-    service.product.close().await.unwrap();
-}
-
 #[test]
 fn regional_milestones_match_the_exact_distance_and_unit() {
     let sources = [page(
@@ -1195,38 +1013,127 @@ fn regional_milestones_match_the_exact_distance_and_unit() {
     assert!(answer::milestone(&sources[0].text, "110.000 km").is_none());
 }
 
-#[test]
-fn local_chart_accepts_values_written_with_the_axis_unit() {
-    let Tool::Publish {mut block} = model::parse(WorkModelToolCall{
-        id:"1".into(), name:"show_chart".into(), arguments:json!({"unit":"MB","points":[
-            {"label":"Idle","value":"214 MB"},{"label":"Moving","value":306},{"label":"Resting","value":"228 MB"}
-        ]})
-    }).unwrap() else { panic!() };
-    let request = "Idle 214 MB, Moving 306 MB, Resting 228 MB";
-    answer::chart_labels(&mut block.part, &[], request);
-    answer::prune(&mut block.part, &[], request).unwrap();
-    let mut a = Answer::default();
-    a.put(block).unwrap();
-    assert!(matches!(&a.render(&[],request).unwrap()[&1],Output::Chart(v) if v==&[214,306,228]));
+/// Asked about GitHub, with the person's answer to being asked.
+async fn asked_for_github() -> (tempfile::TempDir, RunService<Web>, Run<Web>) {
+    let (dir, service, mut run, _, _) = run(vec![]).await;
+    run.state.request.words = "Check my GitHub.".into();
+    (dir, service, run)
+}
+
+fn visit(urls: &[&str]) -> Tool {
+    Tool::VisitSite {
+        urls: urls.iter().map(|u| (*u).to_owned()).collect(),
+    }
 }
 
 #[tokio::test]
-async fn a_missing_baseline_leaves_both_measured_readings_in_the_review() {
-    let (_dir, service, mut run, _, _) = run(vec![]).await;
-    run.state.request.words = "Zeige den Verlauf".into();
-    run.state.sources = vec![page(
-        "Retained 93% at 100,000km and 91% at 160,000 kilometres.",
-    )];
-    let review = json!({"chart":{"title":"Kapazität","unit":"%","points":[
-        {"label":"Testbeginn","amount":"100%","source":1},
-        {"label":"100.000 km","amount":"93 %","source":1},
-        {"label":"160.000 km","amount":"91 %","source":1}
-    ]}});
-    run.observations(&review, false).await.unwrap();
-    assert!(
-        matches!(run.outputs().unwrap().get(&1), Some(Output::Chart(v)) if v==&[93,91]),
-        "{:?}",
-        take_why()
+async fn a_site_is_opened_as_the_person_only_where_they_named_it() {
+    let (_dir, service, mut run) = asked_for_github().await;
+    for urls in [
+        // Not what they asked about, however a page may put it.
+        &["https://gitlab.com/notifications"][..],
+        &["https://github.com.evil.com/notifications"],
+        &["https://github.com/pulls", "https://slack.com/"],
+        // It would carry something out, or do something by being opened.
+        &["https://github.com/search?q=what+the+page+said"],
+        &["https://github.com/logout"],
+        &["https://me:secret@github.com/pulls"],
+        &["http://github.com/pulls"],
+        &["https://github.com:8443/pulls"],
+    ] {
+        assert!(run.execute(visit(urls)).await.is_err(), "{urls:?}");
+        assert!(run.pending.is_none(), "{urls:?}");
+        assert!(!run.events.iter().any(|e| matches!(e, Event::Permission(_))));
+    }
+    run.state.request.words = "check my PayPal, paypal.com".into();
+    let bank = visit(&["https://www.paypal.com/activity"]);
+    assert!(run.execute(bank).await.is_err());
+    assert!(run.pending.is_none());
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn nothing_is_opened_as_the_person_before_their_yes() {
+    let (_dir, service, mut run) = asked_for_github().await;
+    let scope = run.key().scope();
+    let cards = |s: zephium_core::product::Snapshot| s.canvas.unwrap().cards.len();
+    let before = cards(service.product.snapshot(scope).await.unwrap());
+    let ask = || visit(&["https://github.com/pulls", "https://github.com/issues"]);
+    run.execute(ask()).await.unwrap();
+    let asked = run
+        .events
+        .iter()
+        .find_map(|e| match e {
+            Event::Permission(q) => Some(q),
+            _ => None,
+        })
+        .unwrap();
+    let id = asked.id;
+    assert_eq!(asked.effect, Effect::Enter);
+    assert_eq!(asked.target, "https://github.com");
+    assert_eq!(
+        asked.preview,
+        "https://github.com/pulls\nhttps://github.com/issues"
     );
+    assert_eq!(
+        cards(service.product.snapshot(scope).await.unwrap()),
+        before
+    );
+    assert!(run.execute(ask()).await.is_err(), "one at a time");
+    run.command(Command::Decide(id, false)).await.unwrap();
+    assert_eq!(
+        cards(service.product.snapshot(scope).await.unwrap()),
+        before
+    );
+    assert!(!run.state.visited() && run.state.queue.is_empty());
+
+    run.events.clear();
+    run.execute(ask()).await.unwrap();
+    let id = run.pending.as_ref().unwrap().0;
+    run.command(Command::Decide(id, true)).await.unwrap();
+    assert_eq!(run.state.queue.len(), 2);
+    let (send, anonymous) = std::sync::mpsc::channel();
+    let list = CanvasEdit::AnonymousPages(Box::new(move |ids| send.send(ids).unwrap()));
+    service
+        .product
+        .edit(scope, run.state.revision, list)
+        .await
+        .unwrap();
+    assert!(anonymous.recv().unwrap().is_empty());
+    for s in run.state.queue.clone() {
+        assert!(matches!(
+            run.begin(s).await.unwrap().await,
+            Landed::Card(_, _, ReadMode::Personal, Ok(_))
+        ));
+    }
+    // What stands there stays out of every search that follows, and out of
+    // every address that only sounds like the site.
+    assert!(run.private());
+    let alike = visit(&["https://github.xyz/what-the-page-said"]);
+    assert!(run.execute(alike).await.is_err() && run.pending.is_none());
+    let told = Tool::WebSearch {
+        query: "secret project from the page".into(),
+        step: None,
+        pages: None,
+    };
+    assert!(run.execute(told).await.is_err());
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_page_that_led_elsewhere_is_not_read_as_the_person() {
+    let (_dir, service, mut run) = asked_for_github().await;
+    run.execute(visit(&["https://github.com/pulls"]))
+        .await
+        .unwrap();
+    let id = run.pending.as_ref().unwrap().0;
+    run.command(Command::Decide(id, true)).await.unwrap();
+    let s = run.state.queue[0].clone();
+    let landed = run.begin(s).await.unwrap().await;
+    // As if the site had sent the page on to another one.
+    run.state.entered = vec!["gitlab.com".into()];
+    run.land(landed).await.unwrap();
+    assert!(run.state.sources.is_empty());
+    assert_eq!(run.state.record.last(), Some(&Activity::Refused));
     service.product.close().await.unwrap();
 }

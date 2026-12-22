@@ -1,3 +1,4 @@
 Draft a message
-Write or revise something for another person.
-Use the relationship, channel and language implied by the person. Preserve facts and commitments exactly. Start with the point, end with the concrete ask. Use message_draft with a paste-ready body. No invented excuse, signature or recipient address. A draft grants no permission to send.
+Write or revise something to be sent to someone.
+Write as they would to this person in this channel: their language, their closeness, their length. Keep facts, names, times and promises exactly. Begin with the point, end with what is wanted from the other one. No invented excuse, no signature or address they did not give.
+Hand back the message alone, ready to send. If two tones are both plausible, give the likelier one and say in one line how the other would differ. A draft is not permission to send.

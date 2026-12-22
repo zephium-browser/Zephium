@@ -1,5 +1,4 @@
 mod conversation;
-mod presentation;
 mod query;
 mod speech;
 use super::model::Tool;
@@ -32,6 +31,12 @@ pub(super) struct State {
     /// Search results to read without opening them: search card, address.
     #[serde(default)]
     fetches: Vec<(CardId, String)>,
+    /// How many of its results each search asked for.
+    #[serde(default)]
+    depth: Vec<(CardId, u8)>,
+    /// Sites the person let this run open as them.
+    #[serde(default)]
+    entered: Vec<String>,
     /// Results already asked for, read or not.
     #[serde(default)]
     tried: Vec<String>,
@@ -79,9 +84,10 @@ const MAX_EARLIER_WORDS: usize = 8 * 1024;
 
 pub(super) const MAX_SOURCES: usize = 32;
 pub(super) const MAX_FETCHES: usize = 12;
-/// Searches a question may take, and each change of direction after it.
-const MAX_SEARCHES: usize = 8;
-const MORE_SEARCHES: usize = 2;
+/// How long a question is worth looking into, and what that may cost, in
+/// millionths of a dollar. The answer is written after it.
+const RESEARCH_TIME: Duration = Duration::from_secs(100);
+const RESEARCH_COST: u32 = 200_000;
 pub(super) const MAX_EVIDENCE: usize = 96 * 1024;
 /// What one page may keep, so the run can read several.
 const MAX_PAGE_EVIDENCE: usize = 20 * 1024;
@@ -93,10 +99,18 @@ impl State {
             .filter(|a| matches!(a, Activity::Search(_)))
             .count()
     }
-    /// Searches the run has left.
-    pub(super) fn searches_left(&self) -> usize {
-        let made = self.searches();
-        (MAX_SEARCHES + MORE_SEARCHES * self.corrections.len()).saturating_sub(made)
+    /// Pages there is still room for.
+    pub(super) fn evidence_room(&self) -> usize {
+        let bytes = self.sources.iter().map(|s| s.text.len()).sum::<usize>();
+        MAX_SOURCES
+            .saturating_sub(self.sources.len())
+            .min(MAX_EVIDENCE.saturating_sub(bytes) / 2048)
+    }
+    /// Whether the run read something in the person's own session.
+    pub(super) fn visited(&self) -> bool {
+        self.record
+            .iter()
+            .any(|a| matches!(a, Activity::Visited(_)))
     }
     /// The question and the answer as plain lines.
     fn written(&self) -> Result<String> {
@@ -177,7 +191,7 @@ impl State {
         } else {
             (self.request.workspace && self.issued.is_some_and(|r| card.changed <= r))
                 || self.record.iter().any(|a| {
-                    matches!(a, Activity::Opened(id) | Activity::Search(id) | Activity::Note(id) if *id == card.id)
+                    matches!(a, Activity::Opened(id) | Activity::Visited(id) | Activity::Search(id) | Activity::Note(id) if *id == card.id)
                 })
         };
         authority::admit(
@@ -214,6 +228,10 @@ impl State {
                 && self.queue.len() <= MAX_CONTEXT_ITEMS
                 && self.fetches.len() <= MAX_FETCHES
                 && self.tried.len() <= 64
+                && self.depth.len() <= 64
+                && self.entered.len() <= 8
+                && self.entered.iter().all(|s| safe(s, 256))
+                && self.chat.page.len() <= 32 * 1024
                 && self.serves.len() <= 64
                 && self.learned.len() <= 16
                 && self.corrections.iter().all(|c| safe(c, 2048)),
@@ -334,8 +352,23 @@ impl Document {
     /// Text as read, with the current case, amounts and units.
     pub fn paragraphs(&self) -> impl Iterator<Item = String> + '_ {
         self.answer.blocks().iter().filter_map(|block| {
-            if !matches!(block.part, Part::Text { .. }) {
-                return None;
+            match &block.part {
+                Part::Text { .. } => {}
+                Part::Written { section } => {
+                    return match section {
+                        Section::Title { text } | Section::Heading { text } => Some(text.clone()),
+                        Section::Text { words } => Some(answer::spoken(words)),
+                        Section::List { items, .. } => Some(
+                            items
+                                .iter()
+                                .map(|w| answer::spoken(w))
+                                .collect::<Vec<_>>()
+                                .join("\n"),
+                        ),
+                        _ => None,
+                    }
+                }
+                _ => return None,
             }
             answer::plain(
                 &block.part,
@@ -524,6 +557,8 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
                     .cloned()
                     .collect(),
                 fetches: vec![],
+                depth: vec![],
+                entered: vec![],
                 request,
                 agent,
                 record: vec![Activity::Started(agent)],
@@ -588,10 +623,13 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             told: false,
             written: false,
             closing: false,
+            settled: 0,
             turn: None,
             work: flow::Work::default(),
             queries: vec![],
+            familiar: None,
             began: std::time::Instant::now(),
+            waited: Duration::ZERO,
         }
     }
 
@@ -654,7 +692,8 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             || state.request.workspace
             || state.chosen().next().is_some()
             || !state.request.workflows.is_empty()
-            || state.earlier.private;
+            || state.earlier.private
+            || state.visited();
         let words = state.written()?;
         if !safe(&words, MAX_EARLIER_WORDS) {
             return Ok(());
@@ -669,6 +708,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             read_ms: None,
             dated: None,
             picture: None,
+            entered: false,
             extraction: WorkArtifactId::generate(),
         });
         let mut room = MAX_EARLIER.saturating_sub(sources.iter().map(|s| s.text.len()).sum());
@@ -826,12 +866,19 @@ struct Offer {
     action: Action,
 }
 
+/// What waits for the person's yes.
+enum Pending {
+    Offer(Offer),
+    /// Pages to open in their own session.
+    Pages(Vec<String>),
+}
+
 pub struct Run<H> {
     state: State,
     host: Arc<H>,
     product: ProductService,
     actions: Vec<Offer>,
-    pending: Option<(ResourceId, Offer)>,
+    pending: Option<(ResourceId, Pending)>,
     events: Vec<Event>,
     send: mpsc::Sender<Command>,
     recv: mpsc::Receiver<Command>,
@@ -843,13 +890,17 @@ pub struct Run<H> {
     noted: std::collections::HashSet<u16>,
     told: bool,
     written: bool,
-    /// The answer is written; only a picture is still on its way.
+    /// The answer is written; only a second look at it is still on its way.
     closing: bool,
+    /// How much of the reply being written is on the page already.
+    settled: usize,
     turn: Option<flow::Turn>,
     work: flow::Work,
     /// What was searched for, which also says what matters on a page.
     queries: Vec<String>,
+    familiar: Option<Vec<String>>,
     began: std::time::Instant,
+    waited: Duration,
 }
 
 impl<H: Host + Checkpoints + 'static> Run<H> {
@@ -934,6 +985,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             return None;
                         }
                     }
+                    Part::Written { section } => match section {
+                        Section::Title { text } => text.clone(),
+                        Section::Text { words } => {
+                            first.get_or_insert_with(|| answer::spoken(words));
+                            return None;
+                        }
+                        _ => return None,
+                    },
                     Part::Plan { title, .. }
                     | Part::Table { title, .. }
                     | Part::Chart { title, .. }
@@ -1080,6 +1139,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             if !self.state.dispatching
                 && matches!(e, Error::Model(_) | Error::Capacity | Error::Unavailable)
             {
+                self.settled = 0;
                 if !self.state.acts()
                     && self.host.reads_results()
                     && self.pages() > 0
@@ -1121,7 +1181,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 if (selection.is_some() || open) != priority
                     || c.id == self.state.agent
                     || self.state.record.iter().any(|a| {
-                        matches!(a, Activity::Opened(id) | Activity::Search(id) | Activity::Answer(id) if *id == c.id)
+                        matches!(a, Activity::Opened(id) | Activity::Visited(id) | Activity::Search(id) | Activity::Answer(id) if *id == c.id)
                     })
                 {
                     continue;
@@ -1244,6 +1304,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(outline)
     }
 
+    /// Whether looking further is over: what is known now has to do.
+    fn spent(&self) -> bool {
+        let cost = self.state.record.iter().fold(0u32, |sum, a| match a {
+            Activity::Model(usage) => sum.saturating_add(usage.cost_micro_usd),
+            _ => sum,
+        });
+        // Time the person took to answer is not time spent looking.
+        self.began.elapsed().saturating_sub(self.waited) >= RESEARCH_TIME || cost >= RESEARCH_COST
+    }
+
     fn budget(&self) -> Result<bool> {
         let mut calls = 0;
         let mut tokens = 0u32;
@@ -1262,7 +1332,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         {
             return Err(Error::Capacity);
         }
-        Ok(calls + 1 >= LIMITS.operations
+        Ok(self.spent()
+            || calls + 1 >= LIMITS.operations
             || tokens >= LIMITS.model_tokens * 4 / 5
             || cost >= LIMITS.cost_micro_usd * 4 / 5
             || self.state.record.len() >= 200)

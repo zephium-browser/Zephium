@@ -10,6 +10,27 @@ use zephium_core::{
 };
 
 const MAX_PAGES_PER_SITE: usize = 3;
+/// Pages of a site one run opens as the person.
+const MAX_VISITS: usize = 6;
+
+/// An address of a public site that can be opened as the person: it does
+/// nothing by being opened and names no one.
+fn personal_address(url: &str) -> Result<url::Url> {
+    require(safe(url, 2048) && valid_url(url))?;
+    let target =
+        zephium_agentic::ContextNavigationTarget::parse(url).map_err(|_| Error::Invalid)?;
+    let parsed = target.as_url().clone();
+    require(
+        parsed.scheme() == "https"
+            && parsed.host_str().is_some_and(public_host)
+            && parsed.port().is_none()
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.fragment().is_none()
+            && path_class(url) != WorkPathClass::Action,
+    )?;
+    Ok(parsed)
+}
 
 impl<H: Host + Checkpoints + 'static> Run<H> {
     /// Takes in a card read as it stands on the canvas.
@@ -30,6 +51,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 return Ok(());
             }
             // A page the run opened may move on while it is read.
+            Err(Error::Stale) if mode == ReadMode::Personal => {
+                self.log(Activity::Refused);
+                return Ok(());
+            }
             Err(Error::Stale) if mode == ReadMode::Public => {
                 self.close_unread(s.card).await;
                 return Ok(());
@@ -37,6 +62,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             Err(Error::Missing | Error::Invalid | Error::Unavailable) => {
                 if mode == ReadMode::Public {
                     self.close_unread(s.card).await;
+                } else if mode == ReadMode::Personal {
+                    self.dropped = Some("that page could not be read".into());
+                    self.log(Activity::Refused);
                 } else {
                     self.log(Activity::Refused);
                 }
@@ -55,6 +83,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             else {
                 return Err(Error::Missing);
             };
+            // A page opened as the person counts only on the site they
+            // allowed, wherever it sent them.
+            if mode == ReadMode::Personal
+                && !crate::sites::site_of(&url).is_some_and(|s| self.state.entered.contains(&s))
+            {
+                self.log(Activity::Refused);
+                return Ok(());
+            }
             let tab = WorkContextTabV1::from_page(&title, &url).ok_or(Error::Invalid)?;
             require(
                 safe(&tab.title, MAX_CONTEXT_TAB_TITLE_BYTES)
@@ -75,7 +111,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         };
         let after = card(&self.product, key.scope(), s.card).await?;
         require(
-            after.kind == item.kind && (after.changed == s.changed || mode == ReadMode::Public),
+            after.kind == item.kind && (after.changed == s.changed || mode != ReadMode::Workspace),
         )?;
         let item = Card {
             changed: after.changed,
@@ -121,6 +157,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             other => other?,
         };
+        if mode == ReadMode::Personal
+            && let Some(read) = self.state.sources.last_mut()
+        {
+            read.entered = true;
+        }
         if beside {
             for line in lines.take(12) {
                 if self
@@ -269,6 +310,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 .and_then(|d| d.as_millis().try_into().ok()),
             dated: None,
             picture: None,
+            entered: false,
             extraction: WorkArtifactId::generate(),
         });
         Ok(source)
@@ -315,13 +357,18 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     self.log(Activity::Refused);
                     return Ok(());
                 }
-                let (_, offer) = self.pending.take().ok_or(Error::Stale)?;
+                let (_, pending) = self.pending.take().ok_or(Error::Stale)?;
                 self.status(TaskState::Running).await?;
-                if allow {
-                    self.log(Activity::Approved);
-                    self.use_action(offer, true).await?;
+                self.log(if allow {
+                    Activity::Approved
                 } else {
-                    self.log(Activity::Declined);
+                    Activity::Declined
+                });
+                match pending {
+                    Pending::Offer(offer) if allow => self.use_action(offer, true).await?,
+                    Pending::Offer(_) => {}
+                    Pending::Pages(pages) if allow => self.enter(pages).await?,
+                    Pending::Pages(_) => {}
                 }
             }
         }
@@ -485,7 +532,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let key = self.key();
         if matches!(
             tool,
-            Tool::Read { .. } | Tool::WebSearch { .. } | Tool::WebFetch { .. }
+            Tool::Read { .. }
+                | Tool::WebSearch { .. }
+                | Tool::WebFetch { .. }
+                | Tool::VisitSite { .. }
         ) && self.state.queue.len() >= MAX_CONTEXT_ITEMS
         {
             return Err(why("Wait for the current reads to finish".into()));
@@ -629,6 +679,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
                 self.queue(item);
             }
+            Tool::VisitSite { urls } => self.visit(urls).await?,
             Tool::ReadResults { urls } => {
                 require(self.host.reads_results())?;
                 let opened = self.opened_pages().await?;
@@ -661,7 +712,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     ));
                 }
             }
-            Tool::WebSearch { query, step } => {
+            Tool::WebSearch { query, step, pages } => {
                 if self
                     .queries
                     .iter()
@@ -672,23 +723,27 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     ));
                 }
                 // Searching again and again is a loop, not research.
-                if self.state.searches_left() == 0 {
+                if self.spent() || self.state.evidence_room() == 0 {
                     return Err(why(
-                        "no searches left; write the answer from the pages that were read".into(),
+                        "Enough was gathered. Write the answer from the pages that were read."
+                            .into(),
                     ));
                 }
-                require(
-                    validate_public_search_query(&query).is_ok()
-                        && super::query::public_query_allowed(
-                            &query,
-                            &self.state.words(),
-                            self.private(),
-                        ),
-                )?;
+                require(validate_public_search_query(&query).is_ok())?;
+                if !super::query::public_query_allowed(&query, &self.state.words(), self.private())
+                {
+                    return Err(why(
+                        "A search leaves the browser. After reading something of the person's own it may hold only words from their question.".into(),
+                    ));
+                }
                 self.queries.push(query.trim().to_owned());
                 let item = self.open(Open::Search(query), None).await?;
                 let item = self.lay_out(item).await;
                 self.log(Activity::Search(item.id));
+                require(self.state.depth.len() < 64)?;
+                self.state
+                    .depth
+                    .push((item.id, pages.unwrap_or(4).clamp(1, 8)));
                 let label = step.filter(|s| safe(s, 80)).unwrap_or_else(|| {
                     truncate(self.queries.last().map_or("", String::as_str), 80).0
                 });
@@ -815,7 +870,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                         let preview = offer.action.preview.clone();
                         let target = offer.action.target.clone();
                         self.status(TaskState::NeedsYou).await?;
-                        self.pending = Some((id, offer));
+                        self.pending = Some((id, Pending::Offer(offer)));
                         self.events.push(Event::Permission(Permission {
                             id,
                             card,
@@ -928,7 +983,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let scope = self.key().scope();
         let mut pages = Vec::new();
         for a in &self.state.record {
-            let Activity::Opened(id) = *a else {
+            let (Activity::Opened(id) | Activity::Visited(id)) = *a else {
                 continue;
             };
             let Ok(item) = card(&self.product, scope, id).await else {
@@ -989,7 +1044,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         };
         let mut bottom = None::<i32>;
         let opened = self.state.record.iter().filter_map(|a| match a {
-            Activity::Opened(id) | Activity::Search(id) => Some(*id),
+            Activity::Opened(id) | Activity::Visited(id) | Activity::Search(id) => Some(*id),
             _ => None,
         });
         let pictures = self
@@ -1047,7 +1102,160 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             || self.state.request.workspace
             || self.state.chosen().next().is_some()
             || self.state.earlier.private
+            || self.state.visited()
             || !self.state.request.workflows.is_empty()
+    }
+
+    /// Asks to open pages of one site as the person: only a site they named
+    /// or gave the run themselves, never a bank, a password manager or a
+    /// health record, and only addresses that carry nothing out. Nothing is
+    /// opened before their yes, which is for exactly these pages.
+    async fn visit(&mut self, urls: Vec<String>) -> Result<()> {
+        use crate::sites;
+        let refused = |words: &str| Err(why(words.to_owned()));
+        require(!self.state.request.beside && (1..=4).contains(&urls.len()))?;
+        if self.pending.is_some() {
+            return refused("One question at a time. Ask for the pages of a site together.");
+        }
+        let words = self.state.words();
+        let seen = |text: &str, url: &str| text.split_whitespace().any(|w| w == url);
+        let mut opened: Vec<url::Url> = self
+            .opened_pages()
+            .await?
+            .iter()
+            .filter_map(|(_, u)| url::Url::parse(u).ok())
+            .collect();
+        let mut site = None::<String>;
+        let mut pages = vec![];
+        for url in urls {
+            // A bare site starts where a person would: GitHub at what is new.
+            let url = sites::entry_url(&url).map_or(url, str::to_owned);
+            let parsed = personal_address(&url)?;
+            // The person decides on what they can read in full.
+            require(url.len() <= 240)?;
+            let this = sites::site_of(&url).ok_or(Error::Invalid)?;
+            if sites::is_sensitive(&this) || !self.host.allows_page(&url) {
+                return refused("Zephium never opens this site for a person. They can open it themselves and ask about the page.");
+            }
+            if site.get_or_insert_with(|| this.clone()) != &this {
+                return refused("One site at a time.");
+            }
+            if parsed.query().is_some()
+                && !seen(&words, &url)
+                && !self.state.sources.iter().any(|s| {
+                    s.page
+                        .as_ref()
+                        .is_some_and(|(u, _)| sites::site_of(u).as_ref() == Some(&this))
+                        && seen(&s.text, &url)
+                })
+            {
+                return refused("Use an address without a query, or one that stood on the site.");
+            }
+            if !opened.iter().any(|u| same_page(u, &parsed)) {
+                opened.push(parsed);
+                pages.push(url);
+            }
+        }
+        let site = site.ok_or(Error::Invalid)?;
+        // A bare name fits every address that begins with it. Once something
+        // of theirs was read, only the site itself will do, so that no page
+        // can send what stood there to a look-alike.
+        let named = sites::named_services(&words).contains(&site)
+            || sites::gives_address(&words, &site)
+            || self.given_site(&site).await?
+            || !self.private() && sites::names_site(&words, &site);
+        if !named {
+            return refused("Only a site the person named or attached is opened as them. Use web_fetch for a public page.");
+        }
+        if pages.is_empty() {
+            return refused("Already opened.");
+        }
+        let visited = self
+            .state
+            .record
+            .iter()
+            .filter(|a| matches!(a, Activity::Visited(_)))
+            .count();
+        if visited + pages.len() > MAX_VISITS {
+            return refused("Enough pages of this site were opened. Answer from them.");
+        }
+        let id = ResourceId::generate();
+        let card = self.state.agent;
+        self.status(TaskState::NeedsYou).await?;
+        self.events.push(Event::Permission(Permission {
+            id,
+            card,
+            effect: Effect::Enter,
+            target: format!("https://{site}"),
+            preview: pages.join("\n"),
+        }));
+        self.pending = Some((id, Pending::Pages(pages)));
+        self.log(Activity::Asked(card, Effect::Enter));
+        Ok(())
+    }
+
+    /// Opens the pages the person said yes to, each in their own session
+    /// from the moment it exists, so nothing else can take its place.
+    async fn enter(&mut self, pages: Vec<String>) -> Result<()> {
+        let scope = self.key().scope();
+        for url in pages {
+            let title = crate::sites::site_of(&url)
+                .map(|s| crate::sites::site_name(&s))
+                .ok_or(Error::Invalid)?;
+            let item = self
+                .open(
+                    Open::Page {
+                        title,
+                        url: url.clone(),
+                    },
+                    None,
+                )
+                .await?;
+            let CardKind::Page(page) = item.kind else {
+                return Err(Error::Invalid);
+            };
+            let View::Page { url: now, .. } = self.product.read(scope, Query::Page(page)).await?
+            else {
+                return Err(Error::Missing);
+            };
+            require(now == url)?;
+            let site = crate::sites::site_of(&url).ok_or(Error::Invalid)?;
+            if !self.state.entered.contains(&site) {
+                self.state.entered.push(site);
+            }
+            let op = self
+                .product
+                .edit(
+                    scope,
+                    self.state.revision,
+                    CanvasEdit::Visit {
+                        card: item.id,
+                        changed: item.changed,
+                    },
+                )
+                .await?;
+            self.state.revision = op.revision;
+            self.log(Activity::Visited(item.id));
+            let item = card(&self.product, scope, item.id).await?;
+            let item = self.lay_out(item).await;
+            self.queue(item);
+        }
+        Ok(())
+    }
+
+    /// Whether the person gave the run a page of this site.
+    async fn given_site(&self, site: &str) -> Result<bool> {
+        let scope = self.key().scope();
+        let given: Vec<_> = self.state.chosen().map(|s| s.card).collect();
+        for id in given {
+            if let CardKind::Page(page) = card(&self.product, scope, id).await?.kind
+                && let View::Page { url, .. } = self.product.read(scope, Query::Page(page)).await?
+                && crate::sites::site_of(&url).as_deref() == Some(site)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn queue(&mut self, item: Card) {
@@ -1098,11 +1306,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     }
 
     pub(super) async fn publish_checked(&mut self, mut block: Block) -> Result<()> {
-        if let Part::Image { source, .. } = block.part
-            && !matches!(self.state.source(source)?.kind, CardKind::Image(_))
-        {
-            return self.picture(block, source);
-        }
         answer::fit(&mut block.part);
         answer::chart_labels(
             &mut block.part,

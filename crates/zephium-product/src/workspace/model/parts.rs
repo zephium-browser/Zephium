@@ -1,11 +1,12 @@
 use super::*;
 
+/// What a page of words cannot do: work something out, and let the person
+/// change what it was worked out from.
 pub(super) fn tools() -> Vec<WorkModelTool> {
     let string = json!({"type":"string"});
     let number = json!({"type":"number"});
     let integer = json!({"type":"integer","minimum":0});
-    let source =
-        json!({"type":"integer","minimum":0,"description":"Page number or 0 for local input"});
+    let source = json!({"type":"integer","minimum":0,"description":"Page number, or 0 for the person's own"});
     let array = |items: &Value| json!({"type":"array","items":items});
     let object = |props: Value, required: &str| {
         json!({
@@ -13,12 +14,14 @@ pub(super) fn tools() -> Vec<WorkModelTool> {
             "required":required.split_whitespace().collect::<Vec<_>>()
         })
     };
-    let fact = object(json!({"text":string,"source":source}), "text source");
-    let formula = json!({"type":"string","description":"Arithmetic with question numbers, c1 for control 1, s2('18 kg') for a page quote"});
-    let amount = object(json!({"value":formula,"unit":string}), "value unit");
+    let formula = json!({"type":"string","description":"Arithmetic over the person's numbers, c1 for control 1 and s2('18 kg') for a figure copied from page 2"});
     let mut tools = vec![];
     let mut add = |name: &str, description: &str, mut props: Value, required: &str| {
-        props["id"] = json!({"type":"integer","minimum":1,"maximum":99,"description":"Optional small block ID"});
+        if matches!(name, "time" | "calculation" | "conversion") {
+            props["complete"] =
+                json!({"type":"boolean","description":"True when this alone is the answer"});
+        }
+        props["id"] = json!({"type":"integer","minimum":1,"maximum":99});
         tools.push(WorkModelTool {
             name: format!("show_{name}"),
             description: description.into(),
@@ -26,132 +29,38 @@ pub(super) fn tools() -> Vec<WorkModelTool> {
             strict: false,
         });
     };
-    add("calculation","Calculate from this question or an earlier answer. A price for a group is a total. Use group size as a multiplier only for an explicitly per-unit price. Include the output unit and a short label when known. Use the original figures in an expression such as (80 + 80 * 15%) / 4.",json!({"label":string,"formula":formula,"unit":string}),"formula");
+    add(
+        "calculation",
+        "Work out one sum from the person's own figures, such as (80 + 80 * 15%) / 4. A price for a group is its total already.",
+        json!({"label":string,"formula":formula,"unit":string}),
+        "formula",
+    );
     add(
         "time",
-        "Convert local YYYY-MM-DDTHH:MM between IANA time zones. For a follow-up use ONE call with the original at and shift_minutes. Show only the new instant.",
-        json!({"at":string,"from":string,"to":string,"source":source,"shift_minutes":{"type":"integer","description":"Elapsed minutes after the original time, negative for earlier"}}),
+        "The time somewhere: at \"now\" from \"UTC\" to an IANA zone, or a local YYYY-MM-DDTHH:MM from one zone to another. shift_minutes moves it on.",
+        json!({"at":string,"from":string,"to":string,"source":source,"shift_minutes":{"type":"integer"}}),
         "at from to",
     );
     add(
         "conversion",
-        "Convert a signed number. Use mi km m cm ft in kg lb g oz C F K L or US gal. Omit source for the person’s own input.",
+        "Convert a number between mi km m cm ft in, kg lb g oz, C F K, L US gal.",
         json!({"value":number,"from":string,"to":string,"source":source}),
         "value from to",
     );
-    add(
-        "message_draft",
-        "Show a ready-to-send draft without sending.",
-        json!({"to":string,"subject":string,"body":string,"source":source}),
-        "body source",
-    );
-    let event = object(
-        json!({"start":string,"end":string,"title":string,"source":source}),
-        "start end title source",
-    );
-    add(
-        "day_plan",
-        "Schedule non-overlapping HH:MM intervals for YYYY-MM-DD.",
-        json!({"date":string,"events":array(&event)}),
-        "date events",
-    );
-    add(
-        "products",
-        "Compare several real choices in one call. The page supplies picture, price and site.",
-        json!({"items":review::references()}),
-        "items",
-    );
-    add(
-        "stays",
-        "Show accommodation options from named listings. Dates and prices must match the request.",
-        json!({"items":review::references()}),
-        "items",
-    );
-    add(
-        "place",
-        "Show a place named on a page.",
-        json!({"name":string,"address":string,"source":integer}),
-        "name source",
-    );
-    add(
-        "flight",
-        "Copy a verified flight and its times from one page.",
-        json!({"carrier":string,"from":string,"to":string,"depart":string,"arrive":string,"price":string,"source":integer}),
-        "carrier from to depart arrive source",
-    );
-    let point = object(
-        json!({"label":fact,"value":{"anyOf":[number,formula]}}),
-        "label value",
-    );
-    add(
-        "chart",
-        "Chart two or more values. Put the unit only on the axis. Give each point a label {text, source} and value. For local inputs use source 0 and bare numbers. For page inputs use formulas quoting pages.",
-        json!({"title":string,"unit":string,"points":array(&point)}),
-        "unit points",
-    );
-    let cell = json!({"anyOf":[string,object(json!({"observed":fact}),"observed"),object(json!({"calculated":formula,"unit":string}),"calculated unit")]});
-    add("table","Calculate or compare values. Use plain strings for headings, least or most to rank the last row.",json!({"title":string,"rows":array(&array(&cell)),"columns":array(&string),"pick":{"type":"string","enum":["least","most"]}}),"columns rows");
     let bounds = object(json!({"min":number,"max":number}), "min max");
     add(
         "control",
-        "Make an editable input with units like km. Reference its ID in a calculation.",
+        "A number the person can move, when the answer depends on one they know better, such as km a year. A show_table has to use it as c1.",
         json!({"label":string,"unit":string,"decimals":integer,"value":number,"input":object(json!({"number":bounds}),"number")}),
         "label value input",
     );
-    let item = object(json!({"label":string,"fact":fact,"amount":amount}), "label");
+    let fact = object(json!({"text":string,"source":source}), "text source");
+    let cell = json!({"anyOf":[string,object(json!({"observed":fact}),"observed"),object(json!({"calculated":formula,"unit":string}),"calculated unit")]});
     add(
-        "figures",
-        "Highlight whole numbers, each from a fact or a calculated amount.",
-        json!({"items":array(&item)}),
-        "items",
-    );
-    add(
-        "excerpt",
-        "Quote an exact passage.",
-        json!({"quote":fact}),
-        "quote",
-    );
-    add(
-        "image",
-        "Show the picture from a page marked picture.",
-        json!({"source":integer,"alt":string}),
-        "source alt",
-    );
-    add(
-        "plan",
-        "Show a sourced sequence of tasks.",
-        json!({"title":string,"items":array(&fact),"tasks":{"type":"boolean"}}),
-        "items",
-    );
-    let node = object(
-        json!({"id":string,"label":string,"source":integer}),
-        "id label",
-    );
-    let edge = object(json!({"from":string,"to":string,"label":string}), "from to");
-    add(
-        "diagram",
-        "Explain a relationship between named nodes.",
-        json!({"title":string,"nodes":array(&node),"edges":array(&edge)}),
-        "title nodes edges",
-    );
-    add(
-        "text",
-        "Only for a dynamic sentence containing calculated {1}, {2} placeholders.",
-        json!({"text":string,"values":array(&amount),"sources":array(&integer)}),
-        "text values sources",
-    );
-    let op = json!({"anyOf":[object(json!({"field":string}),"field"),
-        object(json!({"control":integer}),"control"),object(json!({"constant":{"type":"integer"}}),"constant"),
-        {"type":"string","enum":["add","sub","mul","div","le","eq","if"]}]});
-    let option = object(
-        json!({"name":fact,"eligible":array(&op),"score":array(&op)}),
-        "name eligible score",
-    );
-    add(
-        "comparison",
-        "Rank options with fields from cited pages and an eligibility and score formula.",
-        json!({"fields":array(&string),"options":array(&option)}),
-        "fields options",
+        "table",
+        "A table whose cells are worked out, best together with a control. pick marks the least or most of its last row. For anything only compared, write a table.",
+        json!({"title":string,"rows":array(&array(&cell)),"columns":array(&string),"pick":{"type":"string","enum":["least","most"]}}),
+        "columns rows",
     );
     tools
 }
