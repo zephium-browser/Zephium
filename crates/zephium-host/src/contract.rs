@@ -175,7 +175,6 @@ pub struct CanvasView {
     pub run_cards: Arc<IndexMap<CardId, Card>>,
     pub boards: Arc<IndexMap<CardId, ResultBoard>>,
     pub pieces: Arc<IndexMap<CardId, Piece>>,
-    pub search_places: Arc<BTreeMap<CardId, crate::cards::SearchPlaces>>,
     pub searches: Arc<BTreeMap<CardId, Arc<zephium_search::Subject>>>,
 }
 impl CanvasView {
@@ -183,7 +182,6 @@ impl CanvasView {
         Some(crate::cards::SearchView {
             card,
             subject: self.searches.get(&card)?,
-            places: self.search_places.get(&card)?.clone(),
         })
     }
     pub fn kept(&self, search: CardId) -> impl Iterator<Item = (u64, CardId)> + '_ {

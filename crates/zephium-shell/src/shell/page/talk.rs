@@ -269,8 +269,8 @@ impl Shell {
         {
             return self.notice("Finish the current run first.", cx);
         }
-        if words.len() > 8192 {
-            return self.notice("Shorten the question and try again.", cx);
+        if words.len() > zephium_host::cards::runs::MOST_WORDS {
+            return self.notice(super::super::connect::agent::TOO_LONG, cx);
         }
         let original = words.clone();
         let state = &self.store.state;

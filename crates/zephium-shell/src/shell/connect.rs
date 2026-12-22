@@ -46,8 +46,8 @@ impl Shell {
             cx.subscribe_in(&shell, window, |s, _, i: &places::PlaceIntent, w, cx| {
                 s.handle_place(i, w, cx)
             }),
-            cx.subscribe_in(&shell, window, |s, _, i: &SearchAsked, w, cx| {
-                s.search_map(i, w, cx)
+            cx.subscribe_in(&shell, window, |s, _, i: &SearchAsked, _, cx| {
+                s.search_map(i, cx)
             }),
             cx.subscribe(&shell, |s, _, i: &DownloadProgress, cx| {
                 s.receive_downloads(&i.0, cx)
@@ -118,7 +118,7 @@ impl Shell {
         self.project_places(cx);
         self.project_pieces(cx);
         self.restore_agent(window, cx);
-        self.restore_map(window, cx);
+        self.restore_map(cx);
         self.project_workflow(window, cx);
         if let Some(id) = self.connected.open_task
             && {

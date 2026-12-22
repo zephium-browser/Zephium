@@ -115,7 +115,7 @@ impl<H: Capture> Check<'_, H> {
 
         // Removing the profile closes both, and it is gone.
         self.update(|s, w, cx| {
-            s.show_settings(places::SettingsGroup::Profiles, cx);
+            s.show_settings(places::SettingsGroup::Account, cx);
             s.ask_about_profile(1, true, w, cx);
         })?;
         self.picture("34-remove-profile", None).await?;

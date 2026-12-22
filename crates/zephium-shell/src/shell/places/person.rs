@@ -101,14 +101,6 @@ impl Shell {
                     })),
             );
         }
-        about_zephium.push(
-            MenuItem::new("person-about", "About Zephium")
-                .sign(Sign::Info)
-                .on_press(act(cx, |this, _, cx| this.show_about(cx))),
-        );
-        let bring = MenuItem::new("person-bring", "Bring from another browser")
-            .sign(Sign::Inbox)
-            .on_press(act(cx, |this, _, cx| this.show_bringing(cx)));
         menu.head(head, name, about)
             .group(first)
             .group(vec![
@@ -123,7 +115,7 @@ impl Shell {
                 .on_press(place(Panel::Bookmarks)),
                 downloads,
             ])
-            .group(vec![private, bring])
+            .group(vec![private])
             .group(about_zephium)
     }
 }

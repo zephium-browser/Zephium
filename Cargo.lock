@@ -10505,6 +10505,7 @@ dependencies = [
 name = "zephium-search"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "jiff 0.2.39",
  "regex",
  "reqwest",

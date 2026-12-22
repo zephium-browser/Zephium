@@ -231,7 +231,7 @@ impl Shell {
                     MenuItem::new("person-edit-profiles", "Edit profiles")
                         .sign(Sign::Rename)
                         .on_press(act(cx, |this, _, cx| {
-                            this.show_settings(Group::Profiles, cx)
+                            this.show_settings(Group::Account, cx)
                         })),
                 ]),
         )
@@ -402,7 +402,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.show_settings(Group::Profiles, cx);
+        self.show_settings(Group::Account, cx);
         // The sheet's field has the keys, not the place it opens over.
         self.places.arriving = false;
         let name = name.to_owned();

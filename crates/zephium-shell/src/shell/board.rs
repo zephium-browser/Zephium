@@ -124,6 +124,8 @@ pub struct Board {
     pub look: Look,
     /// Width a page is laid out at: the open card's width.
     pub doc_width: f32,
+    /// A page that is laid out for its own place on the canvas instead.
+    pub seated: Option<(CardId, f32)>,
     /// Centre of the canvas, in window pixels.
     pub center: gpui::Point<Pixels>,
     /// The card filling the view, once it has arrived.
@@ -154,11 +156,19 @@ pub struct Board {
     pub beside: Option<Beside>,
     /// How the first of them is laid out while they are on their way.
     pub first_laid: Option<FirstLaid>,
+    /// Where words stand on the ground itself, which has no dots there.
+    pub clear: Option<Rect>,
     /// Live pages that reach beyond the canvas, from back to front.
     beyond: Vec<AnyElement>,
 }
 
 impl Board {
+    /// How wide a page on the canvas is laid out before it is made smaller.
+    pub(super) fn width_of(&self, card: CardId) -> f32 {
+        let seated = self.seated.filter(|(id, _)| *id == card);
+        seated.map_or(self.doc_width, |(_, wide)| wide)
+    }
+
     /// A card in the hand uses the canvas face without attaching a live page.
     pub(super) fn lifted(
         &self,
@@ -195,6 +205,7 @@ impl Board {
             media: Media::default(),
             look,
             doc_width: 1000.,
+            seated: None,
             center: point(px(600.), px(400.)),
             open: None,
             opening: None,
@@ -214,6 +225,7 @@ impl Board {
             tiles: Vec::new(),
             beside: None,
             first_laid: None,
+            clear: None,
             beyond: Vec::new(),
         }
     }
@@ -320,7 +332,7 @@ impl Cards for Painter {
             _ if board.reveals.contains_key(&id) => STILL_READABLE,
             _ => READABLE,
         };
-        (slot.size.x / board.doc_width >= least).then_some(slot)
+        (slot.size.x / board.width_of(id) >= least).then_some(slot)
     }
 
     fn ground(
@@ -340,6 +352,14 @@ impl Cards for Painter {
         }
         window.paint_quad(gpui::fill(area, look.tone.well).corner_radii(corner));
         paint_dots(area, pan, zoom, window, cx);
+        if let Some(clear) = self.board.borrow().clear {
+            let at = Rect {
+                origin: clear.origin.scaled(zoom) + origin,
+                size: clear.size.scaled(zoom),
+            };
+            let at = bounds(at).intersect(&area);
+            window.paint_quad(gpui::fill(at, look.tone.well));
+        }
         true
     }
 
@@ -490,7 +510,7 @@ impl Cards for Painter {
             let scale = if second {
                 1.
             } else {
-                (f32::from(at.size.width) / board.doc_width).clamp(0.05, 1.)
+                (f32::from(at.size.width) / board.width_of(id)).clamp(0.05, 1.)
             };
             if pages.start(id, at, scale) {
                 wanted.push(id);
@@ -529,7 +549,7 @@ impl Cards for Painter {
             };
             let scale = match entered {
                 Some(_) => 1.,
-                None => (p.bounds.size.x / board.doc_width).clamp(0.05, 1.),
+                None => (p.bounds.size.x / board.width_of(id)).clamp(0.05, 1.),
             };
             let high = match board.highest {
                 Some((on, high)) if on == id && entered.is_some() => high,

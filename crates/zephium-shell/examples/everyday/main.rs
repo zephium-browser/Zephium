@@ -1083,7 +1083,7 @@ fn render(
             s.show_panel(Some(Panel::Downloads), cx)
         })?,
         Shot::Profiles(which @ ("new" | "change" | "remove" | "list" | "one")) => {
-            act(&mut cx, &|s, _, cx| s.show_settings(Group::Profiles, cx))?;
+            act(&mut cx, &|s, _, cx| s.show_settings(Group::Account, cx))?;
             pass(&mut cx, 6)?;
             act(&mut cx, &|s, w, cx| match which {
                 "new" => s.new_profile(w, cx),

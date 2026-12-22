@@ -9,6 +9,9 @@ pub(super) struct Bench {
     pub(super) cx: HeadlessAppContext,
     pub(super) shell: Entity<Shell>,
     pub(super) window: AnyWindowHandle,
+    /// Puts things in the store that a window may not ask for.
+    #[cfg(all(test, target_os = "macos"))]
+    pub(super) product: zephium_host::product::Fixture,
 }
 
 impl Bench {
@@ -99,6 +102,10 @@ pub(super) fn run_on(
     let (product, writer) = runtime
         .block_on(Product::connect(&profile))
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    #[cfg(all(test, target_os = "macos"))]
+    let fixture = profile
+        .fixture()
+        .ok_or_else(|| anyhow::anyhow!("no throwaway profile"))?;
     let mut cx = HeadlessAppContext::with_platform(
         gpui_platform::current_text_system(),
         std::sync::Arc::new(zephium_ui::Assets),
@@ -123,7 +130,13 @@ pub(super) fn run_on(
     let shell = made.ok_or_else(|| anyhow::anyhow!("no shell"))?;
     cx.update_window(window, |_, w, _| w.activate_window())?;
     cx.run_until_parked();
-    let mut bench = Bench { cx, shell, window };
+    let mut bench = Bench {
+        cx,
+        shell,
+        window,
+        #[cfg(all(test, target_os = "macos"))]
+        product: fixture,
+    };
     let result = test(&mut bench);
     drop(bench);
     let saved = runtime.block_on(writer.finish());

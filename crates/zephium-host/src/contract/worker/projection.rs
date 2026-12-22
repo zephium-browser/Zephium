@@ -120,7 +120,6 @@ impl Worker {
             boards: Default::default(),
             pieces: Default::default(),
             searches: Default::default(),
-            search_places: Default::default(),
         };
         let mut cards = Vec::with_capacity(raw.cards.len());
         for mut c in raw.cards {
@@ -323,10 +322,8 @@ impl Worker {
                     );
                 }
                 if let Some(subject) = subject {
-                    Arc::make_mut(&mut v.search_places).entry(c.id).or_default();
                     Arc::make_mut(&mut v.searches).insert(c.id, subject);
                 } else {
-                    Arc::make_mut(&mut v.search_places).remove(&c.id);
                     Arc::make_mut(&mut v.searches).remove(&c.id);
                 }
             }
@@ -509,7 +506,6 @@ impl Worker {
                             Arc::make_mut(&mut v.files).remove(&id);
                         }
                         if v.searches.contains_key(&id) {
-                            Arc::make_mut(&mut v.search_places).remove(&id);
                             Arc::make_mut(&mut v.searches).remove(&id);
                         }
                         if v.pieces.contains_key(&id) {
@@ -685,7 +681,6 @@ impl Worker {
         let v = Arc::make_mut(&mut state.canvas);
         v.visible = None;
         Arc::make_mut(&mut v.searches).retain(|id, _| wanted.contains(id));
-        Arc::make_mut(&mut v.search_places).retain(|id, _| wanted.contains(id));
         Arc::make_mut(&mut v.pins).retain(|id, _| wanted.contains(id));
         Arc::make_mut(&mut v.files).retain(|id, _| wanted.contains(id));
         Arc::make_mut(&mut v.pieces).retain(|id, _| wanted.contains(id));
