@@ -4,6 +4,7 @@ use super::{items, text, Value};
 use crate::person::read_clock;
 use crate::Person;
 
+mod days;
 mod sky;
 pub use sky::Sky;
 
@@ -142,9 +143,31 @@ impl Weather {
         })
     }
 
+    /// In the words the app has for the sky and the days where the page is in
+    /// another language than the app.
+    fn in_words(&mut self) {
+        let own = |name: &str| days::called(name).filter(|own| *own != name);
+        if !self.days.iter().any(|day| own(&day.name).is_some()) {
+            return;
+        }
+        let plain = |words: &mut String| {
+            if let Some(sky) = Sky::read(words) {
+                *words = sky.name().to_owned();
+            }
+        };
+        plain(&mut self.condition);
+        for day in &mut self.days {
+            day.condition.iter_mut().for_each(plain);
+            if let Some(own) = own(&day.name) {
+                day.name = own.to_owned();
+            }
+        }
+    }
+
     /// The same in the measures of who asked.
     pub fn told_to(&self, person: Person) -> Self {
         let mut told = self.clone();
+        told.in_words();
         let hot = self.unit == TemperatureUnit::Fahrenheit;
         let degrees = |value: i16| person.degrees(value, hot);
         told.unit = match person.fahrenheit {
@@ -431,5 +454,22 @@ mod tests {
         let again = us.told_to(Person::of("de-DE"));
         assert_eq!((again.temperature, &*again.hourly[0].at), (9, "18:00"));
         assert_eq!(w.told_to(Person::of("de-DE")), w);
+        // A page in another language is told in the words of the app.
+        let mut w = w;
+        w.condition = "Forte pluie".into();
+        w.days = ["mardi", "mercredi"]
+            .map(|name| Day {
+                name: name.into(),
+                condition: Some("Éclaircies".into()),
+                low: 1,
+                high: 2,
+            })
+            .into();
+        let told = w.told_to(Person::of("fr-FR"));
+        assert_eq!(
+            (&*told.condition, &*told.days[1].name),
+            ("Rain", "Wednesday")
+        );
+        assert_eq!(told.days[0].condition.as_deref(), Some("Partly cloudy"));
     }
 }

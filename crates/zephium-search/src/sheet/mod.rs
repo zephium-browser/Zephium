@@ -618,7 +618,13 @@ impl Sheet {
                             .map_or_else(|| "Rating".to_owned(), good::raters),
                         of: None,
                     });
-                    let facts = p.facts.iter().map(|f| (f.label.clone(), f.value.clone()));
+                    let label = |label: &str| {
+                        // "First episode date": the day beside it says so.
+                        let long = label.split(' ').count() > 2;
+                        let short = label.strip_suffix(" date").filter(|_| long);
+                        short.unwrap_or(label).to_owned()
+                    };
+                    let facts = p.facts.iter().map(|f| (label(&f.label), f.value.clone()));
                     let mut facts: Vec<_> = facts.collect();
                     let people = p.people.iter().map(|one| one.name.clone());
                     self.people = people.collect();

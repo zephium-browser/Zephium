@@ -104,6 +104,19 @@ const WORDS: [(Sky, &[&str]); 8] = [
 ];
 
 impl Sky {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Clear => "Clear",
+            Self::Partly => "Partly cloudy",
+            Self::Cloudy => "Cloudy",
+            Self::Fog => "Fog",
+            Self::Rain => "Rain",
+            Self::Snow => "Snow",
+            Self::Storm => "Thunderstorms",
+            Self::Wind => "Windy",
+        }
+    }
+
     pub fn read(words: &str) -> Option<Self> {
         // "Without clouds" is clear.
         let words = words.to_lowercase().replace("bezchmurn", "klar");

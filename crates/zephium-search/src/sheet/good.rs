@@ -332,7 +332,7 @@ fn a_bare_row_and_a_shop_that_comes_again_wait_behind_the_others() {
     );
     assert_eq!((sheet.behind, sheet.first_pages()), (2, 3));
     // An engine that says nothing of any page keeps its order.
-    sheet.pages.truncate(0);
+    sheet.pages.clear();
     sheet.behind = 0;
     sheet.pages = ["a", "b", "c"].map(|title| row(title, title, None)).into();
     sheet.pages[2].price = Some("$1".into());

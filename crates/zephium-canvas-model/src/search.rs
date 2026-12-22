@@ -463,12 +463,18 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
         spread(plan, cards, y, &mut place);
         return place;
     }
+    // Beside a page it stays right under its answer, unless the pages do.
+    let first = open && plan.pages.is_empty();
+    let top = y;
+    if first {
+        y = course(plan, y, true, &mut place);
+    }
     let mut left = y + if plan.pages.is_empty() {
         0.
     } else {
         APART - PAD
     };
-    let top = left;
+    let top = if first { top } else { left };
     let list = if open { SLIM } else { breadth.list };
     for (i, height) in plan.pages.iter().enumerate() {
         place.pages.push(row(0., left, list, *height));
@@ -491,7 +497,9 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
         let at = Point::new(SLIM + BESIDE, top);
         place.beside = Rect::new(at.x, at.y, plan.beside.x, plan.beside.y);
         left = thing_under(plan, left, &mut place);
-        left = course(plan, left, true, &mut place);
+        if !first {
+            left = course(plan, left, true, &mut place);
+        }
     }
     let under = breadth.is_one() || open;
     let mut right = if under { left + APART } else { top };

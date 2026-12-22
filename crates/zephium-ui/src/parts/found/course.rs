@@ -62,6 +62,8 @@ const TOLD: f32 = 0.2;
 const WORD: f32 = 56.;
 const STEPS: [usize; 7] = [1, 2, 3, 4, 6, 8, 12];
 const SIGN: f32 = 14.;
+/// The room of what is said over a bar.
+const SAID: f32 = 34.;
 /// Over the line stand its values.
 const VALUE: f32 = 24.;
 
@@ -97,7 +99,8 @@ impl Course {
         let wind = hours - if blows { BLOWS } else { 0. };
         let ground = wind - 6.;
         let floor = if falls { ground - FALLS } else { ground } - 10.;
-        let line = eased(self.moments.iter().map(|m| m.value).collect(), self.rounded);
+        let told: Vec<f32> = self.moments.iter().map(|m| m.value).collect();
+        let line = eased(&told, self.rounded);
         let (top, values) = (TOP + VALUE, line.iter().copied());
         let low = values.clone().fold(f32::INFINITY, f32::min);
         let high = values.fold(f32::NEG_INFINITY, f32::max);
@@ -131,15 +134,31 @@ impl Course {
     }
 }
 
-/// The same values without the steps that rounding them left.
-fn eased(told: Vec<f32>, rounded: f32) -> Vec<f32> {
-    let mut line = told.clone();
-    for _ in 0..12 {
-        let before = line.clone();
-        for (i, three) in before.windows(3).enumerate() {
-            let mean = (three[0] + 2. * three[1] + three[2]) / 4.;
-            let told = told[i + 1];
-            line[i + 1] = mean.clamp(told - rounded, told + rounded);
+/// The same values without the steps that rounding them left: of all lines
+/// that are as true as they are, about the one that bends least.
+fn eased(told: &[f32], rounded: f32) -> Vec<f32> {
+    const TURNS: usize = 240;
+    let mut line = told.to_vec();
+    let count = line.len();
+    if count < 3 || rounded <= 0. {
+        return line;
+    }
+    for _ in 0..TURNS {
+        for i in 0..count {
+            // Past an end it goes on as straight as it came.
+            let at = |j: isize| match j {
+                j if j < 0 => line[0] + j as f32 * (line[1] - line[0]),
+                j if j as usize >= count => {
+                    let past = (j as usize + 1 - count) as f32;
+                    line[count - 1] + past * (line[count - 1] - line[count - 2])
+                }
+                j => line[j as usize],
+            };
+            let i = i as isize;
+            let near = at(i - 1) + at(i + 1);
+            let far = at(i - 2) + at(i + 2);
+            let i = i as usize;
+            line[i] = ((4. * near - far) / 6.).clamp(told[i] - rounded, told[i] + rounded);
         }
     }
     line
@@ -214,7 +233,7 @@ fn pointed_at(i: usize, moment: &Moment, laid: &Laid, wide: f32, look: &Look, s:
             .invisible()
             .group_hover(group, |el| el.visible())
     };
-    let (dot, middle) = (line::dot(), laid.column / 2.);
+    let (dot, middle) = (line::dot() * 2., laid.column / 2.);
     let left = x - middle;
     div()
         .group(group.clone())
@@ -228,7 +247,7 @@ fn pointed_at(i: usize, moment: &Moment, laid: &Laid, wide: f32, look: &Look, s:
                 .left(s.at(middle) - line::edge() / 2.)
                 .top_0()
                 .w(line::edge())
-                .h(s.at(laid.hours - TOP))
+                .h(s.at(laid.ground - TOP))
                 .bg(look.link),
         )
         .child(
@@ -275,6 +294,15 @@ impl RenderOnce for Course {
                 }
             },
         );
+        // The most that falls is always said, the others where they do not
+        // touch it.
+        let sure = |m: &Moment| m.falls.unwrap_or_default();
+        let most = self.moments.iter().map(sure).fold(0., f32::max);
+        let most = self.moments.iter().position(|m| sure(m) >= most);
+        let most = most.unwrap_or_default();
+        let says = |i: usize, sure: f32| {
+            sure >= TOLD && (i == most || named(i) && i.abs_diff(most) as f32 * laid.column >= SAID)
+        };
         let falls = self.moments.iter().zip(&laid.points).enumerate();
         let falls = falls.filter_map(|(i, (moment, (x, _)))| {
             let sure = moment.falls.filter(|f| laid.falls && *f >= SOME)?;
@@ -289,7 +317,7 @@ impl RenderOnce for Course {
                 .h(s.at(high))
                 .rounded_t(corner)
                 .bg(look.water.solid);
-            let words = (named(i) && sure >= TOLD).then(|| {
+            let words = says(i, sure).then(|| {
                 let words = format!("{:.0}%", sure * 100.);
                 let words = say(words, text::caption(), 1, look.water.text, s).figures();
                 over(*x, laid.ground - high - 17., 14., s).child(words)
@@ -331,7 +359,7 @@ impl RenderOnce for Course {
                 .left(s.at(x - laid.column / 2.))
                 .top(s.at(TOP))
                 .w(line::edge())
-                .h(s.at(laid.hours - TOP))
+                .h(s.at(laid.ground - TOP))
                 .bg(look.guide)
         });
         let begins: Vec<Div> = begins.collect();
@@ -373,13 +401,13 @@ fn the_line_never_leaves_what_it_joins() {
 #[test]
 fn a_line_is_smooth_and_as_true_as_what_was_rounded() {
     let told = vec![4., 4., 4., 5., 6., 7., 8., 8., 8., 8., 7., 6., 5., 5., 4.];
-    let line = eased(told.clone(), 0.5);
+    let line = eased(&told, 0.5);
     let near = |(a, b): (&f32, &f32)| (a - b).abs() <= 0.5;
     assert!(line.iter().zip(&told).all(near));
     // No two steps are level any more where it rises.
     assert!(line[1..7].windows(2).all(|two| two[1] > two[0]));
-    assert_eq!(eased(told.clone(), 0.), told);
-    assert_eq!(eased(vec![3., 4.], 0.5), [3., 4.]);
+    assert_eq!(eased(&told, 0.), told);
+    assert_eq!(eased(&[3., 4.], 0.5), [3., 4.]);
 }
 
 #[test]
