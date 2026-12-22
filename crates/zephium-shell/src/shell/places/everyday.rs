@@ -39,6 +39,9 @@ struct Said {
 #[derive(Default)]
 pub(in crate::shell) struct Everyday {
     pub view: Option<std::sync::Arc<Frame>>,
+    /// What the last frame brought. `view` runs ahead of it once a change is
+    /// answered, and still has to be told as news.
+    told: Option<std::sync::Arc<Frame>>,
     /// What the open list was last asked for.
     pub(super) asked: Option<String>,
     /// The next part of a long list is on its way.
@@ -94,7 +97,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let old = self.everyday.view.replace(view.clone());
+        self.everyday.view = Some(view.clone());
+        let old = self.everyday.told.replace(view.clone());
         let title = self.window_title();
         if self.titled != title {
             window.set_window_title(&title);
