@@ -60,6 +60,8 @@ pub(in crate::shell) struct Agent {
     /// Sites whose icons were asked for.
     icons: std::collections::HashSet<String>,
     pub(in crate::shell) done: bool,
+    /// They just let another program read a page. It is read from the screen.
+    pub(in crate::shell) let_read: bool,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) script: Option<runs::replay::Scripted>,
 }
@@ -493,7 +495,14 @@ impl Shell {
                 })
             });
         drop(pages);
-        if self.board.borrow().needed != needed {
+        let previous = self.board.borrow().needed;
+        if previous != needed {
+            if let Some(id) = previous
+                && state.canvas.bindings.anonymous.contains(&id)
+                && self.pages.borrow().presented(id)
+            {
+                self.pages.borrow().capture(id);
+            }
             self.board.borrow_mut().needed = needed;
             self.canvas.update(cx, |_, cx| cx.notify());
             cx.notify();
@@ -540,6 +549,18 @@ impl Shell {
         else {
             return;
         };
+        // A program from outside that went away and came back works in a new
+        // run. The person sees that one, and it is the one they stop.
+        if !row.live
+            && row.client.is_some()
+            && let Some(next) = state
+                .runs
+                .entries
+                .values()
+                .find(|r| r.live && r.client == row.client && r.key.scope() == key.scope())
+        {
+            return self.select_agent(next.key.run, w, cx);
+        }
         if self.connected.agent.page.is_none() && self.connected.agent.projected.is_none() {
             self.connected.agent.page = self.thread_page(key.run);
         }
@@ -566,7 +587,7 @@ impl Shell {
             if agent.permission != permission {
                 agent.permission = permission;
                 self.connected.workflow.waiting = false;
-                let view = row.permission.as_ref().and_then(|q| {
+                let view = row.permission.as_ref().map(|q| {
                     use flow::Consequence as C;
                     use runs::Effect as E;
                     let kind = match q.effect {
@@ -576,36 +597,59 @@ impl Shell {
                         E::Delete => C::Delete,
                         E::Irreversible => C::Irreversible,
                         E::Enter => C::Enter,
-                        E::Local => return None,
+                        E::Local => C::Irreversible,
                     };
                     let site = media::site_name(&q.target).unwrap_or_else(|| "this site".into());
+                    if kind == C::Enter
+                        && let Some(by) = &row.by
+                    {
+                        return flow::StopView {
+                            command: "".into(),
+                            step: format!("Let {by} read {site} as you?").into(),
+                            site: "".into(),
+                            target: None,
+                            kind: C::LetRead,
+                        };
+                    }
                     if kind == C::Enter {
                         let pages = q.preview.lines();
                         let pages = pages.map(|p| p.trim_start_matches("https://"));
-                        return Some(flow::StopView {
+                        return flow::StopView {
                             command: "".into(),
                             step: format!("Open {site} signed in as you?").into(),
                             site: "".into(),
                             target: Some(pages.collect::<Vec<_>>().join("\n").into()),
                             kind,
-                        });
+                        };
                     }
-                    Some(flow::StopView {
+                    flow::StopView {
                         command: "".into(),
                         site: site.into(),
                         target: None,
                         kind,
-                        step: q.preview.clone().into(),
-                    })
+                        step: match &row.by {
+                            Some(by) => format!("{by}: {}", q.preview).into(),
+                            None => q.preview.clone().into(),
+                        },
+                    }
                 });
                 self.stop_before(view, cx);
             }
             let now = if let Some(e) = row.error {
                 self.stopped_at_limit(e).unwrap_or_else(|| failure(e))
             } else if let Some(id) = row.needs_page {
+                if std::mem::take(&mut self.connected.agent.let_read) && self.place == Place::Canvas
+                {
+                    cx.defer_in(w, move |this, w, cx| this.open_card(id, w, cx));
+                }
                 Now::NeedsPage(id)
             } else if row.live {
-                Now::Working(doing(row))
+                Now::Working(match &row.by {
+                    Some(by) => format!("{by} · {}", doing(row)).into(),
+                    None => doing(row),
+                })
+            } else if let Some(by) = row.by.as_ref().filter(|_| row.state == p::TaskState::Done) {
+                Now::Done(format!("{by} · {}", row.status).into())
             } else if row.state == p::TaskState::Done {
                 Now::Done(match self.pages_read() {
                     0 if self.connected.agent.page.is_some() => "Answer ready".into(),
@@ -1174,6 +1218,29 @@ fn failure(error: runs::Error) -> Now {
         what: what.into(),
         remedies: vec![answer::Remedy::TryAgain],
     }
+}
+
+/// What a run waits for the person to allow.
+pub(in crate::shell) fn asks(row: &runs::RunView) -> Option<gpui::SharedString> {
+    use runs::Effect as E;
+    let q = row.permission.as_ref()?;
+    let site = media::site_name(&q.target);
+    let on = site
+        .as_ref()
+        .map(|s| format!(" on {s}"))
+        .unwrap_or_default();
+    Some(match q.effect {
+        E::Send => format!("Needs your OK to send{on}").into(),
+        E::Pay => format!("Needs your OK to pay{on}").into(),
+        E::Publish => format!("Needs your OK to publish{on}").into(),
+        E::Delete => format!("Needs your OK to delete{on}").into(),
+        E::Enter => match site {
+            Some(site) => format!("Needs your OK to open {site} as you").into(),
+            None => "Needs your OK to open a page as you".into(),
+        },
+        E::Local | E::Irreversible if q.preview.is_empty() => "Needs your OK".into(),
+        E::Local | E::Irreversible => format!("Needs your OK: {}", q.preview).into(),
+    })
 }
 
 /// What a run is at, in a few words: what goes on, not what was logged last.

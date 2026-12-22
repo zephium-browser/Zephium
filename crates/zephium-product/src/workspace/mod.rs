@@ -8,6 +8,8 @@ mod formula;
 mod model;
 mod money;
 mod run;
+#[cfg(test)]
+mod shared;
 mod skills;
 use crate::*;
 pub use answer::*;
@@ -15,11 +17,12 @@ pub use call::LeadModel;
 pub use evidence::{access_challenge, page_passages, Passage};
 pub(crate) use money::prices;
 pub use money::regional;
-pub use run::{Control, Document, Listing, Run, RunService, ATTACHED_PAGE, MOST_WORDS};
+pub use run::{Command, Control, Document, Listing, Run, RunService, ATTACHED_PAGE, MOST_WORDS};
 use serde::{Deserialize, Serialize};
 pub use skills::{describe, SkillInfo};
 use std::future::Future;
 use tokio::sync::watch;
+use zephium_control::catalog::Reach;
 use zephium_core::work::{
     artifact::{WorkEvidenceLink, WorkEvidencePreviewV1, WorkEvidenceSourceV1},
     model::WorkModelError,
@@ -143,6 +146,19 @@ pub enum Effect {
     Pay,
     Delete,
     Irreversible,
+}
+
+impl Effect {
+    /// How far it goes, by the list that every agent shares.
+    pub fn reach(self) -> Reach {
+        match self {
+            Self::Local => Reach::Changes,
+            Self::Enter => Reach::AsThem,
+            Self::Send | Self::Publish | Self::Pay | Self::Delete | Self::Irreversible => {
+                Reach::Leaves
+            }
+        }
+    }
 }
 
 /// The host derives this from its own policy and a fresh semantic observation.
@@ -530,4 +546,53 @@ pub enum Event {
     Learned(Learned),
     Permission(Permission),
     Step(Activity),
+}
+
+impl LeadModel {
+    /// A guest question has no implicit access to the person's pages,
+    /// workflows, history or memories. Use one answer turn with no tools.
+    pub async fn guest_answer(&self, words: String) -> Result<String> {
+        use zephium_core::work::model::{WorkModelMessage, WorkModelPart};
+        let messages = vec![WorkModelMessage::User(vec![WorkModelPart::Text(
+            words.clone(),
+        )])];
+        let request = Request {
+            words,
+            selected: vec![],
+            beside: false,
+            workspace: false,
+            workflows: vec![],
+        };
+        request.validate()?;
+        let offered = model::Offered {
+            pages: 0,
+            results: false,
+            unnamed: false,
+            memories: false,
+            acts: false,
+            last: true,
+            stronger: false,
+        };
+        let (lead, request) = model::turn(self, messages, &offered, &request);
+        let mut turn = model::start(&lead, request, || {});
+        let end = turn
+            .end
+            .join_next()
+            .await
+            .ok_or(Error::Unavailable)?
+            .map_err(|_| Error::Unavailable)??;
+        require(!end.cut && turn.calls.try_recv().is_err())?;
+        let mut text = String::new();
+        for part in end.assistant {
+            if let WorkModelPart::Text(words) = part {
+                require(text.len() + words.len() <= 32768)?;
+                text.push_str(&words);
+            }
+        }
+        if text.is_empty() {
+            text = turn.text.borrow().clone();
+        }
+        require(safe(&text, 32768))?;
+        Ok(text)
+    }
 }

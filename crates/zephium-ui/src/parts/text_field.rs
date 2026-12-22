@@ -20,6 +20,7 @@ pub struct TextField {
     keys: Option<SharedString>,
     error: Option<SharedString>,
     width: Pixels,
+    quiet: bool,
     held: Held,
 }
 
@@ -35,8 +36,15 @@ impl TextField {
             keys: None,
             error: None,
             width,
+            quiet: false,
             held: Held::default(),
         }
+    }
+    /// Has the keys without anybody having asked for them: it is ready, and
+    /// does not call for attention.
+    pub fn quiet(mut self, quiet: bool) -> Self {
+        self.quiet = quiet;
+        self
     }
     /// What is wrong and how to put it right, in words.
     pub fn error(mut self, error: impl Into<SharedString>) -> Self {
@@ -61,6 +69,8 @@ impl RenderOnce for TextField {
                 look.status.bad.wash,
                 Edge::closed(look.status.bad.solid, line::edge()),
             )
+        } else if typing && self.quiet {
+            (look.fill.paper, level)
         } else if typing {
             (look.fill.paper, Edge::closed(look.focus, line::focus()))
         } else {

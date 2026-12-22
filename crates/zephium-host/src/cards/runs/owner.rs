@@ -61,6 +61,9 @@ pub struct DecisionView {
 pub struct RunView {
     pub key: Key,
     pub words: String,
+    /// The program from outside that works here, by the name it gave.
+    pub by: Option<String>,
+    pub client: Option<ResourceId>,
     pub state: TaskState,
     pub live: bool,
     pub error: Option<Error>,
@@ -151,6 +154,51 @@ fn refusal(error: Error) -> Refusal {
 impl Book {
     pub(crate) fn install(&self, runs: Runs, ready: Arc<AtomicBool>) {
         let _ = self.services.set((runs, ready));
+    }
+    pub(super) fn template(&self) -> Result<Runs> {
+        let (runs, ready) = self.services.get().ok_or(Error::Unavailable)?;
+        if ready.load(Ordering::Acquire) {
+            Ok(runs.clone())
+        } else {
+            Err(Error::Unavailable)
+        }
+    }
+    /// Shows work that is driven from outside, like a run of our own.
+    pub(super) fn attend(
+        self: &Arc<Self>,
+        runs: Runs,
+        session: Session,
+        client: ResourceId,
+        by: String,
+        words: String,
+    ) -> Result<()> {
+        let mut row = RunView::new(session.key, words);
+        row.by = Some(by);
+        row.client = Some(client);
+        row.live = true;
+        let driver = Driver {
+            control: session.control.clone(),
+            adjustments: session.adjustments(),
+            approval: None,
+            workflow: None,
+        };
+        let run = session.key.run;
+        self.drivers
+            .lock()
+            .map_err(|_| Error::Unavailable)?
+            .insert(run, driver);
+        let (book, jobs) = (self.clone(), runs.jobs.clone());
+        let shown = row.clone();
+        let driving = jobs.spawn(async move { book.drive(runs, session, row).await });
+        if driving.is_err() {
+            if let Ok(mut drivers) = self.drivers.lock() {
+                drivers.remove(&run);
+            }
+            return Err(Error::Capacity);
+        }
+        // The first event may already have been folded.
+        self.insert(shown, true);
+        Ok(())
     }
     fn publish(&self, row: RunView) {
         self.insert(row, false)
@@ -562,6 +610,8 @@ impl RunView {
         Self {
             key,
             words,
+            by: None,
+            client: None,
             state: TaskState::Running,
             live: false,
             error: None,
@@ -588,6 +638,31 @@ impl RunView {
         let View::Task(task) = runs.product.read(key.scope(), Query::Task(key.run)).await? else {
             return Err(Error::Missing);
         };
+        if matches!(task.context.owner, p::Owner::OutsideAgent(_)) {
+            // A completed answer has a checkpoint. Other visits keep a summary.
+            let mut row = Self::new(key, task.title);
+            row.by = row.words.split_once(": ").map(|(by, _)| by.to_owned());
+            row.state = task.state;
+            if let Ok(history) = runs.history(key).await {
+                row.answer = history.iter().find_map(|step| match step {
+                    Activity::Answer(id) => Some(*id),
+                    _ => None,
+                });
+                if let Some(id) = row.answer {
+                    row.document = Some(Arc::new(runs.document(id).await?));
+                }
+                row.activity = history;
+            }
+            row.status = match runs
+                .product
+                .read(key.scope(), Query::RunResult(key.run))
+                .await
+            {
+                Ok(View::RunResult(board)) => board.summary,
+                _ => row.guest_summary(),
+            };
+            return Ok(row);
+        }
         let (plan, history) = runs.progress(key).await?;
         let mut row = Self::new(key, task.title);
         row.plan = plan;
@@ -644,9 +719,27 @@ impl RunView {
             self.pages.truncate(8);
         }
     }
+    fn guest_summary(&self) -> String {
+        let pages = self
+            .activity
+            .iter()
+            .filter(|a| matches!(a, Activity::Read(..)))
+            .count();
+        let notes = self
+            .activity
+            .iter()
+            .filter(|a| matches!(a, Activity::Note(_)))
+            .count();
+        p::connected::work_summary(pages, notes, self.answer.is_some(), self.live)
+    }
     fn fold(&mut self, update: Update) {
         match update {
             Update::Responding => self.status = "Working".into(),
+            Update::Resting => {
+                if self.permission.is_none() && self.reading.is_none() {
+                    self.status = self.guest_summary();
+                }
+            }
             Update::Show(id) => self.show = Some(id),
             Update::NeedsPage(card, needs) => {
                 self.waiting.retain(|c| *c != card);
@@ -700,6 +793,12 @@ impl RunView {
                 {
                     return;
                 }
+                // What a program from outside leaves is what it came for.
+                if let Note(card) = step
+                    && self.by.is_some()
+                {
+                    self.show = Some(card);
+                }
                 self.activity.push(step);
                 if !matches!(step, Model(_)) {
                     self.status = step.words().into()
@@ -749,6 +848,9 @@ impl RunView {
                 self.show = None;
                 self.error = result.err();
                 self.state = result.unwrap_or(TaskState::Waiting);
+                if self.by.is_some() && self.state == TaskState::Done {
+                    self.status = self.guest_summary();
+                }
             }
         }
     }
@@ -774,8 +876,13 @@ pub(in crate::cards) async fn recover(
             let Some(last) = tasks.last() else { break };
             after = Some(last.id);
             for task in tasks {
+                let state = match task.context.owner {
+                    p::Owner::Agent => TaskState::Waiting,
+                    // Its program is gone. It begins anew when it comes back.
+                    p::Owner::OutsideAgent(_) => TaskState::Cancelled,
+                    p::Owner::Person | p::Owner::Workflow(_) => continue,
+                };
                 if task.run
-                    && task.context.owner == p::Owner::Agent
                     && matches!(task.state, TaskState::Running | TaskState::NeedsYou)
                     && let Some(ws) = task.context.workspace
                     && snapshot.active.iter().any(|w| w.id == ws)
@@ -789,7 +896,7 @@ pub(in crate::cards) async fn recover(
                             revision,
                             p::Intent::SetRun {
                                 run: task.id,
-                                state: TaskState::Waiting,
+                                state,
                                 result: None,
                             },
                         )

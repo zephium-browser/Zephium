@@ -74,6 +74,11 @@ impl Jobs {
         settings.value.enabled(Preference::Work)
             && (!agent || settings.value.enabled(Preference::Agents))
     }
+    /// Programs from outside have their own switch, whatever our agent's says.
+    pub(super) fn guests(&self) -> bool {
+        use zephium_core::preferences::Preference;
+        self.enabled(false) && self.settings.borrow().value.enabled(Preference::Outside)
+    }
     pub(super) fn until_disabled(
         &self,
         agent: bool,

@@ -11,3 +11,6 @@ serde_json.workspace = true
 tempfile.workspace = true
 url.workspace = true
 plist = { version = "1.10", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

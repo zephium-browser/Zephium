@@ -2035,7 +2035,7 @@ fn planner_upgrades_65_and_rolls_back_whole_selections() {
     change(&mut store, PlannerEdit::Undo).unwrap();
     assert_eq!(list(&store, TaskList::Someday), order);
     let id = order[0];
-    assert!(list(&store, TaskList::Board).contains(&id));
+    assert!(list(&store, TaskList::All).contains(&id));
     change(
         &mut store,
         PlannerEdit::Change(vec![id], TaskChange::MoveTo(TaskState::Running)),
@@ -2055,14 +2055,34 @@ fn planner_upgrades_65_and_rolls_back_whole_selections() {
     let trash = list(&store, TaskList::Trash);
     assert_eq!(trash.len(), 2);
     assert!(trash.contains(&id) && trash.contains(&inserted.id));
-    assert!(!list(&store, TaskList::Board).contains(&id));
+    assert!(!list(&store, TaskList::All).contains(&id));
     change(
         &mut store,
         PlannerEdit::Change(vec![id], TaskChange::Restore),
     )
     .unwrap();
     assert_eq!(list(&store, TaskList::Trash), vec![inserted.id]);
+    // It comes back as it was, and giving up on it is not removing it.
+    assert_eq!(
+        planner::detail(&store.db, s.space, id).unwrap().state,
+        TaskState::Running
+    );
+    change(
+        &mut store,
+        PlannerEdit::Change(vec![id], TaskChange::MoveTo(TaskState::Cancelled)),
+    )
+    .unwrap();
+    assert_eq!(list(&store, TaskList::Done), vec![id]);
+    assert!(list(&store, TaskList::All).contains(&id));
+    change(&mut store, PlannerEdit::Undo).unwrap();
     assert_eq!(list(&store, TaskList::Someday), order);
+    // It is the end of what has no day.
+    let free = personal(ResourceId::generate());
+    change(&mut store, PlannerEdit::Add(vec![free.clone()], None)).unwrap();
+    assert_eq!(
+        list(&store, TaskList::Anytime),
+        [&[free.id], &order[..]].concat()
+    );
 }
 
 #[test]
@@ -2231,6 +2251,25 @@ fn from_66_notes_keep_their_identity_and_hours_follow_the_workspace() {
         (w.to_string(), task.to_string())
     );
     assert_eq!(report.workspaces[0].1, report.report.sites[0].spent_ms);
+    store
+        .edit_with_records(|tx| {
+            let own = tx.today_by_workspace(s, 4 * HOUR_MS)?;
+            assert_eq!(own.len(), 1);
+            assert_eq!(own[0].1, 5000);
+            let other = Scope {
+                space: SpaceId::generate(),
+                ..s
+            };
+            assert!(tx.today_by_workspace(other, 4 * HOUR_MS)?.is_empty());
+            let foreign = Scope {
+                profile: ProfileId::generate(),
+                ..s
+            };
+            assert!(tx.today_by_workspace(foreign, 4 * HOUR_MS).is_err());
+            assert!(tx.today_by_workspace(s, 24 * HOUR_MS)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
     assert!(store
         .overview(q.clone(), Some(4), 4 * HOUR_MS)
         .unwrap()
@@ -2278,12 +2317,12 @@ fn calendar_edits_keep_the_deadline_and_the_week_is_half_open() {
     .unwrap();
     edit(
         &mut store,
-        PlannerEdit::Change(vec![id], TaskChange::Duration(45)),
+        PlannerEdit::Change(vec![id], TaskChange::Duration(Some(45))),
     )
     .unwrap();
     assert!(edit(
         &mut store,
-        PlannerEdit::Change(vec![id], TaskChange::Duration(0))
+        PlannerEdit::Change(vec![id], TaskChange::Duration(Some(0)))
     )
     .is_err());
     let midnight = i64::from(day().epoch_days()) * 86_400_000;
@@ -2310,4 +2349,73 @@ fn calendar_edits_keep_the_deadline_and_the_week_is_half_open() {
         .unwrap()
         .tasks
         .is_empty());
+}
+
+#[test]
+fn expired_undo_releases_open_history_but_keeps_the_cards() {
+    let (_dir, mut store, s) = setup();
+    let first = search(&mut store, s, "first");
+    for _ in 0..65 {
+        search(&mut store, s, "another");
+    }
+    assert_eq!(
+        store
+            .db
+            .query_row("SELECT count(*) FROM opened_cards", [], |r| r
+                .get::<_, usize>(0))
+            .unwrap(),
+        64
+    );
+    edit(&mut store, s, CanvasEdit::Undo);
+    let canvas = snapshot(&store, s, day()).canvas.unwrap();
+    assert_eq!(canvas.cards.len(), 65);
+    assert!(canvas.cards.iter().any(|c| c.id == first));
+}
+
+#[test]
+fn a_newer_product_is_refused_byte_for_byte() {
+    let (dir, store, s) = setup();
+    let path = dir.path().join(format!("product-{}.sqlite", s.profile));
+    store
+        .db
+        .execute_batch("PRAGMA journal_mode=DELETE; PRAGMA user_version=999;")
+        .unwrap();
+    drop(store);
+    let before = std::fs::read(&path).unwrap();
+    assert!(ProductStore::open(dir.path(), s.profile, None).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn full_database_rolls_back_the_note_and_can_retry_at_the_same_revision() {
+    let (_dir, mut store, s) = setup();
+    let base = revision(&store.db, s.profile).unwrap();
+    let limit = |db: &Connection, value: &str| {
+        db.query_row(&format!("PRAGMA max_page_count={value}"), [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    let pages: i64 = store
+        .db
+        .query_row("PRAGMA page_count", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(limit(&store.db, &pages.to_string()), pages);
+    let save = |store: &mut ProductStore| {
+        store.edit(
+            s,
+            base,
+            day(),
+            123,
+            CanvasEdit::Note {
+                note: None,
+                text: "a".repeat(60_000),
+            },
+        )
+    };
+    assert!(matches!(save(&mut store), Err(Error::Capacity)));
+    assert_eq!(revision(&store.db, s.profile).unwrap(), base);
+    limit(&store.db, "100000");
+    save(&mut store).unwrap();
+    assert_eq!(snapshot(&store, s, day()).canvas.unwrap().cards.len(), 1);
 }

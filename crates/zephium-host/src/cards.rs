@@ -1155,16 +1155,8 @@ impl CardHost {
             template.ready.clone(),
             admission.subscribe(),
         );
-        let outside = (primary && !profile.dir.temporary).then(|| {
-            outside::Owner::start(
-                &profile,
-                engine.clone(),
-                visible,
-                search.clone(),
-                public,
-                tx.clone(),
-            )
-        });
+        let outside = (primary && !profile.private)
+            .then(|| outside::Owner::start(&profile, engine.clone(), visible, tx.clone()));
         let schedules = (!profile.private)
             .then(|| schedules::start(&profile, engine.clone(), template.ready.clone()));
         let updates = (!profile.private && !profile.dir.temporary)
@@ -1310,11 +1302,12 @@ impl CardHost {
         let _ = self.stop.send(());
         self.profile.searches.shutdown().await;
         self.search.stop();
-        let jobs = self.profile.jobs.shutdown().await;
-        let outside = match self.outside {
-            Some(owner) => owner.join().await,
-            None => true,
-        };
+        let (jobs, outside) = tokio::join!(self.profile.jobs.shutdown(), async {
+            match self.outside {
+                Some(owner) => owner.join().await,
+                None => true,
+            }
+        });
         drop(self.downloads);
         if self.primary {
             self.engine.set_page_reader(None);
@@ -1478,7 +1471,6 @@ mod tests {
         assert!(marker.finish().await);
     }
 
-    #[cfg(windows)]
     #[tokio::test]
     async fn store_cleanup_does_not_hide_an_unfinished_history_drain() {
         let (dir, _temp) = ProfileDirectory::throwaway().unwrap();

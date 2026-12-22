@@ -6,13 +6,14 @@ use gpui::{
     StatefulInteractiveElement as _, Styled,
 };
 use zephium_ui::parts::place::{Empty, PlaceHead};
-use zephium_ui::parts::{Ask, Button, ButtonKind, Tone};
+use zephium_ui::parts::{Ask, Button, ButtonKind, RunState, Tone, Turning};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::space;
 
 use super::{act, Panel, PlaceIntent, TaskState};
 use crate::model::{CardId, ResourceId};
 use crate::shell::ask::{self, Question};
+use crate::shell::connect::agent;
 use crate::shell::downloads::{DownloadIntent, Got};
 use crate::shell::flow::FlowIntent;
 use crate::shell::Shell;
@@ -130,6 +131,73 @@ impl Shell {
     /// Whether the question of this run can be answered without opening it.
     pub(super) fn answers_here(&self, run: ResourceId) -> bool {
         self.flow.stop.is_some() && self.asking_run() == Some(run)
+    }
+
+    /// What an agent does right now or needs from the person, in one line.
+    pub(super) fn say_work(
+        &self,
+        run: ResourceId,
+        state: zephium_core::product::TaskState,
+    ) -> (RunState, SharedString) {
+        use zephium_core::product::TaskState as T;
+        #[cfg(test)]
+        if let Some((_, doing)) = self.places.planner.pretends.iter().find(|p| p.0 == run) {
+            let at = match state {
+                T::NeedsYou => RunState::Waiting,
+                _ => RunState::Working(Turning::Going),
+            };
+            return (at, doing.clone());
+        }
+        let runs = &self.store.state.runs;
+        if let Some((_, card)) = runs.waiting.iter().find(|(key, _)| key.run == run) {
+            let board = self.board.borrow();
+            let title = board.faces.get(card).map(|f| f.title.clone());
+            return (
+                RunState::Waiting,
+                match title.filter(|t| !t.is_empty()) {
+                    Some(title) => format!("Needs to see “{title}”").into(),
+                    None => "Needs to see a page".into(),
+                },
+            );
+        }
+        let row = runs.entries.get(&run);
+        if let Some(asks) = row.and_then(|row| agent::asks(row)) {
+            return (RunState::Waiting, asks);
+        }
+        match state {
+            T::NeedsYou => (RunState::Waiting, "Needs your answer".into()),
+            T::Done => (RunState::Done, "Ready to look at".into()),
+            T::Cancelled => (RunState::Stopped, "The agent stopped".into()),
+            T::Waiting => (RunState::Stopped, "The agent is paused".into()),
+            _ => match row.filter(|row| row.live) {
+                Some(row) => (RunState::Working(Turning::Going), agent::doing(row)),
+                None if state == T::Running => (
+                    RunState::Working(Turning::Going),
+                    "The agent is on it".into(),
+                ),
+                None => (RunState::Starting, "About to start".into()),
+            },
+        }
+    }
+
+    /// Goes to an agent's work: to its question where it has one.
+    pub(super) fn open_work(
+        &mut self,
+        run: ResourceId,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let waiting = self.store.state.runs.waiting.iter();
+        let mut page = waiting
+            .filter(|(key, _)| key.run == run && key.scope().workspace == self.workspace())
+            .map(|(_, card)| *card);
+        if let Some(card) = page.next() {
+            self.need_act(&Act::Page(card), window, cx);
+        } else if self.answers_here(run) {
+            self.show_panel(Some(Panel::Needs), cx);
+        } else {
+            self.place_intent(PlaceIntent::OpenTask(run), window, cx);
+        }
     }
 
     /// The run whose question stands in the window now.
@@ -272,7 +340,10 @@ impl Shell {
                 ),
                 asks: task.title.clone(),
                 means: if task.detail.is_empty() {
-                    "It stopped at a step only you can allow. Open it to see the step.".into()
+                    let run = self.store.state.runs.entries.get(&task.id);
+                    run.and_then(|run| agent::asks(run)).unwrap_or_else(|| {
+                        "It stopped at a step only you can allow. Open it to see the step.".into()
+                    })
                 } else {
                     task.detail.clone()
                 },

@@ -1,36 +1,40 @@
 use crate::{
-    catalog::{types::Profile, Name},
-    ports::ClientKind,
-    ScopeSet,
+    catalog::Name,
+    ports::{ClientKind, Profile},
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::io::{self, Write};
+use std::{
+    borrow::Cow,
+    io::{self, Write},
+};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 pub const REQUEST_BYTES: usize = 1024 * 1024;
 pub const RESPONSE_BYTES: usize = 4 * 1024 * 1024;
-pub const MCP_TEXT: usize = 64 * 1024;
-pub const MCP_STRUCTURED: usize = 256 * 1024;
 
+/// Why a command did not happen, and what to do next. These words go to
+/// another model as they are, so nothing a page or a person wrote belongs here.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "reason", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Error {
     Unauthorized,
     Scope,
     Bound,
-    #[serde(rename = "bound", skip_deserializing)]
-    TaskDone,
-    ConfirmDeclined,
-    ConfirmTimeout,
+    Declined,
+    Unanswered,
     NotFound,
+    /// More than one thing ends in these letters.
     Ambiguous {
-        candidates: Vec<String>,
+        ids: Vec<String>,
     },
     Invalid,
+    Say {
+        words: String,
+    },
     Conflict,
-    TakenOver,
+    Stopped,
     RateLimited {
         retry_ms: u64,
     },
@@ -42,47 +46,82 @@ pub enum Error {
     Upgrade,
 }
 impl Error {
-    pub fn message(&self) -> &'static str {
+    pub fn say(words: impl Into<String>) -> Self {
+        Self::Say {
+            words: words.into(),
+        }
+    }
+    pub fn message(&self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
+            Self::Unauthorized => {
+                "The person took this program's access away. Tell them if you still need it."
+            }
+            Self::Scope => {
+                "The person lets you look here, not work. They can change that in Zephium's Settings, under Connections."
+            }
+            Self::Bound => "That is outside what you were let into.",
+            Self::Declined => "The person said no. Don't ask again. Go on without it or tell them what you need.",
+            Self::Unanswered => "Nobody answered in Zephium. Tell the person a question is waiting there, then try again.",
+            Self::NotFound => "Nothing here has that id. look shows what there is.",
+            Self::Ambiguous { ids } => {
+                return format!(
+                    "More than one thing here ends like that. Use one of these: {}.",
+                    ids.join(", ")
+                )
+                .into()
+            }
+            Self::Invalid => "Zephium can't use that. Check the command's help.",
+            Self::Say { words } => return words.clone().into(),
+            Self::Conflict => "That changed while you worked on it. Read it again, then try again.",
+            Self::Stopped => "The person stopped this. Don't start it again unless they ask you to.",
+            Self::RateLimited { retry_ms } => {
+                return format!(
+                    "Too fast. Try again in {} s.",
+                    retry_ms.div_ceil(1000).max(1)
+                )
+                .into()
+            }
+            Self::TooLarge => "That is too much at once. Ask for less.",
+            Self::Busy => "Zephium is busy. Try again in a moment.",
+            Self::Unavailable => "That didn't work. Try again once; if it fails again, tell the person.",
+            Self::Private => "Zephium keeps that to itself: it holds something private.",
+            Self::ProfileClosed => "That profile isn't open in Zephium. Ask the person to open it.",
+            Self::Upgrade => "The app and this command are from different versions. Ask the person to update Zephium.",
+        })
+    }
+    /// One word for the record. Never what was asked for.
+    pub fn code(&self) -> &'static str {
         match self {
-            Self::Unauthorized => "Unauthorized.",
-            Self::Scope => "The client lacks the required scope.",
-            Self::TaskDone => "Only you can mark a task done",
-            Self::Bound => "Outside the session grant.",
-            Self::ConfirmDeclined => "Declined in Zephium",
-            Self::ConfirmTimeout => "The request expired.",
-            Self::NotFound => "Not found.",
-            Self::Ambiguous { .. } => "The identifier is ambiguous.",
-            Self::Invalid => "Invalid request.",
-            Self::Conflict => "The revision has changed.",
-            Self::TakenOver => "The person took over this tab.",
-            Self::RateLimited { .. } => "Rate limited.",
-            Self::TooLarge => "The message is too large.",
-            Self::Busy => "Zephium is busy.",
-            Self::Unavailable => "Unavailable.",
-            Self::Private => "Private profile.",
-            Self::ProfileClosed => "The profile is closed.",
-            Self::Upgrade => "Unsupported protocol version.",
+            Self::Unauthorized => "unauthorized",
+            Self::Scope => "scope",
+            Self::Bound => "bound",
+            Self::Declined => "declined",
+            Self::Unanswered => "unanswered",
+            Self::NotFound => "not_found",
+            Self::Ambiguous { .. } => "ambiguous",
+            Self::Invalid | Self::Say { .. } => "invalid",
+            Self::Conflict => "conflict",
+            Self::Stopped => "stopped",
+            Self::RateLimited { .. } => "rate_limited",
+            Self::TooLarge => "too_large",
+            Self::Busy => "busy",
+            Self::Unavailable => "unavailable",
+            Self::Private => "private",
+            Self::ProfileClosed => "profile_closed",
+            Self::Upgrade => "upgrade",
         }
     }
     pub fn reply(&self, id: Option<u64>) -> Value {
-        let data = match self {
-            Self::TaskDone => json!(Self::Bound),
-            Self::Ambiguous { candidates } => {
-                let ids: Vec<_> = candidates
-                    .iter()
-                    .filter(|id| id.len() == 26 && ulid::Ulid::from_string(id).is_ok())
-                    .take(100)
-                    .collect();
-                json!({"reason":"ambiguous","candidates":ids})
-            }
-            _ => json!(self),
-        };
-        json!({"jsonrpc":"2.0","id":id,"error":{"code": if *self==Self::Invalid {-32602} else {-32000},"message":self.message(),"data":data}})
+        json!({"jsonrpc":"2.0","id":id,"error":{
+            "code": if self.code() == "invalid" { -32602 } else { -32000 },
+            "message": self.message(),
+            "data": self,
+        }})
     }
 }
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.message())
+        f.write_str(&self.message())
     }
 }
 impl std::error::Error for Error {}
@@ -132,16 +171,10 @@ pub struct ClientInfo {
     pub name: String,
     pub version: String,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PairKind {
-    Cli,
-    Mcp,
-}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pair {
-    pub kind: PairKind,
+    /// The name the person sees in the question.
     pub name: String,
 }
 #[derive(Serialize, Deserialize)]
@@ -156,43 +189,13 @@ pub struct Hello {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pair: Option<Pair>,
 }
-#[derive(Clone, Serialize, Deserialize)]
+/// Who this program is here and what it may do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct HelloResult {
+pub struct Welcome {
     pub client: String,
     pub profile: Profile,
-    pub scopes: ScopeSet,
-    #[serde(default)]
-    pub permission_tool: bool,
-    pub limits: Limits,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub workspace: bool,
-}
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Limits {
-    pub request_bytes: usize,
-    pub response_bytes: usize,
-    pub in_flight: u32,
-    pub calls_per_second: u32,
-    pub writes_per_second: u32,
-    pub burst: u32,
-    pub search_per_minute: u32,
-    pub pages_per_minute: u32,
-}
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            request_bytes: REQUEST_BYTES,
-            response_bytes: RESPONSE_BYTES,
-            in_flight: 8,
-            calls_per_second: 20,
-            writes_per_second: 5,
-            burst: 40,
-            search_per_minute: 6,
-            pages_per_minute: 30,
-        }
-    }
+    pub work: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -200,26 +203,6 @@ pub struct Call {
     pub action: Name,
     pub params: Value,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Topic {
-    Tasks,
-    Agents,
-    Needs,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Subscribe {
-    pub topics: Vec<Topic>,
-}
-#[derive(Clone, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Permission {
-    pub tool_name: crate::catalog::types::Title,
-    pub input: serde_json::Map<String, Value>,
-    pub tool_use_id: Option<crate::catalog::types::Title>,
-}
-
 pub fn decode<T: DeserializeOwned>(v: Value) -> Result<T, Error> {
     serde_json::from_value(v).map_err(|_| Error::Invalid)
 }

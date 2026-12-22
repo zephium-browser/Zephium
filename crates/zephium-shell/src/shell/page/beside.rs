@@ -200,18 +200,18 @@ impl Shell {
         let id = self.front.talk.as_ref()?.compare?;
         (self.card(id).is_some()
             && self.place.card() != Some(id)
-            && wide >= Self::task_width() + size::find())
+            && wide >= Self::talk_width() + size::find())
         .then_some(id)
     }
 
     /// How wide the canvas is, which the first page fills.
     pub(in crate::shell) fn first_width(&self, wide: Pixels) -> Pixels {
-        if (self.panel_beside() || self.front.talk.is_some())
+        if self.front.talk.is_some()
             && matches!(self.place, Place::Open(_))
             && self.front.sides.card.is_none()
-            && wide >= Self::task_width() + size::find()
+            && wide >= Self::talk_width() + size::find()
         {
-            let room = wide - Self::task_width();
+            let room = wide - Self::talk_width();
             return if self.comparison_page(wide).is_some() {
                 ((room - gap()) / 2.).round()
             } else {
@@ -246,7 +246,7 @@ impl Shell {
                 second,
                 Bounds::new(
                     point(at, top),
-                    gpui::size(wide - Self::task_width() - at, high),
+                    gpui::size(wide - Self::talk_width() - at, high),
                 ),
             ));
         } else if let Some(second) = self.front.sides.card.filter(|_| first < wide) {

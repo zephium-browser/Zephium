@@ -9,6 +9,7 @@ mod look;
 #[cfg(feature = "measure")]
 mod memory;
 mod morning;
+mod outside;
 mod pages;
 mod passwords;
 mod profiles;
@@ -1263,7 +1264,7 @@ pub async fn run<H: Capture>(
         return Ok(());
     }
     // One part alone, for work on it.
-    if let Ok(only @ ("browse" | "workflow" | "agent" | "morning" | "places")) =
+    if let Ok(only @ ("browse" | "workflow" | "agent" | "morning" | "places" | "outside")) =
         std::env::var("ZEPHIUM_CHECK_ONLY").as_deref()
     {
         let part = match only {
@@ -1271,6 +1272,7 @@ pub async fn run<H: Capture>(
             "morning" => check.morning().await,
             "browse" => check.browse(false).await,
             "agent" => check.agent(port, today).await,
+            "outside" => check.outside(port).await,
             _ => check.workflow().await,
         };
         if let Err(why) = part {

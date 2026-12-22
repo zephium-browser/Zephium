@@ -22,6 +22,7 @@ pub type BoxStream = Box<dyn Stream>;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Identity(std::borrow::Cow<'static, str>);
 
+const TEMPORARY: &str = ".temporary";
 impl Identity {
     pub const STABLE: Self = Self(std::borrow::Cow::Borrowed("app.zephium.two"));
     pub const DEV: Self = Self(std::borrow::Cow::Borrowed("app.zephium.two-dev"));
@@ -52,7 +53,15 @@ impl Identity {
         &self.0
     }
 
+    /// A window that keeps nothing listens beside the ordinary app, never for it.
+    pub fn temporary(&self) -> Self {
+        Self(format!("{}{TEMPORARY}", self.0).into())
+    }
+
     pub fn control_dir(&self) -> io::Result<PathBuf> {
+        if self.0.ends_with(TEMPORARY) {
+            return Ok(std::env::temp_dir().join(format!("{}.control", self.0)));
+        }
         #[cfg(target_os = "macos")]
         let base =
             std::env::var_os("HOME").map(|s| PathBuf::from(s).join("Library/Application Support"));
@@ -128,7 +137,7 @@ fn parent_label(name: &str) -> Option<&str> {
 }
 
 pub async fn connect(id: Identity, d: &Discovery) -> io::Result<BoxStream> {
-    if d.protocol != 1 || native::address(id)? != d.endpoint {
+    if d.protocol != crate::wire::PROTOCOL || native::address(id)? != d.endpoint {
         return Err(untrusted());
     }
     native::connect(d).await
@@ -238,7 +247,7 @@ mod tests {
     fn peer_checks_refuse_foreign_users_pid_reuse_and_unexpected_images() {
         let exe = std::env::current_exe().unwrap().canonicalize().unwrap();
         let d = Discovery {
-            protocol: 1,
+            protocol: crate::wire::PROTOCOL,
             endpoint: "unused".into(),
             pid: 1,
             exe: exe.clone(),

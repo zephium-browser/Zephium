@@ -1,0 +1,119 @@
+//! One list of abilities, for our agent and for programs from outside. What
+//! one side can do and the other can't has its reason written here.
+use super::{model, LeadModel, Request};
+use zephium_control::catalog::Name;
+use zephium_core::work::model::*;
+
+struct Silent;
+impl WorkModelClient for Silent {
+    fn call<'a>(
+        &'a self,
+        _: WorkModelRequest,
+        _: &'a (dyn Fn(WorkModelEvent) + Send + Sync),
+    ) -> WorkModelFuture<'a> {
+        Box::pin(async { Err(WorkModelError::Protocol) })
+    }
+}
+
+/// A tool of our agent, and the ability it is.
+const SAME: &[(&str, Name)] = &[
+    ("web_search", Name::Search),
+    ("web_fetch", Name::Open),
+    ("read_results", Name::Open),
+    ("read", Name::Read),
+    ("recall", Name::Read),
+    ("skill", Name::Read),
+    ("visit_site", Name::Read),
+    ("use", Name::Use),
+    ("note", Name::Put),
+    ("learned", Name::Put),
+    ("arrange", Name::Arrange),
+    ("name_workspace", Name::Arrange),
+    ("workflow", Name::Run),
+];
+const ONLY_OURS: &[(&str, &str)] = &[
+    (
+        "propose_watch",
+        "a check needs a schedule the person sees; another program asks our agent for it",
+    ),
+    (
+        "show_",
+        "a part of an answer, which another program will hand over whole",
+    ),
+];
+const ONLY_THEIRS: &[(Name, &str)] = &[
+    (
+        Name::Look,
+        "our agent is given the outline of the workspace with the question",
+    ),
+    (Name::Ask, "the lead answers directly"),
+    (
+        Name::Time,
+        "only explicitly connected programs request time",
+    ),
+    (Name::Task, "our agent has no tool for tasks yet"),
+];
+
+#[test]
+fn both_sides_have_each_ability_or_a_reason() {
+    let lead = LeadModel {
+        page: None,
+        client: std::sync::Arc::new(Silent),
+        entry: WorkModelEntry {
+            id: "none".into(),
+            display_name: "None".into(),
+            model: WorkModelRef {
+                provider: WorkModelProvider::Cloud,
+                wire: WorkModelWire::ChatCompletions,
+                model: "none".into(),
+            },
+            roles: vec![WorkModelRole::Lead],
+            recommended: false,
+            context_window: 128_000,
+            max_output: 4096,
+            price: None,
+            supports: WorkModelSupports {
+                tools: true,
+                vision: false,
+                prompt_cache: false,
+                reasoning: false,
+                native_search: false,
+            },
+        },
+    };
+    let everything = model::Offered {
+        pages: 1,
+        results: true,
+        unnamed: true,
+        memories: true,
+        acts: true,
+        last: false,
+        stronger: false,
+    };
+    let request = Request {
+        words: "Buy it".into(),
+        selected: vec![],
+        beside: false,
+        workspace: true,
+        workflows: vec![zephium_core::ids::ResourceId::generate()],
+    };
+    let (_, turn) = model::turn(&lead, vec![], &everything, &request);
+    let ours: Vec<_> = turn.tools.iter().map(|t| t.name.as_str()).collect();
+    for tool in &ours {
+        assert!(
+            SAME.iter().any(|(name, _)| name == tool)
+                || ONLY_OURS.iter().any(|(name, _)| tool.starts_with(name)),
+            "{tool} is new for our agent. Say which ability it is, or why others don't have it."
+        );
+    }
+    for (tool, _) in SAME {
+        assert!(ours.contains(tool), "our agent lost {tool}");
+    }
+    for name in Name::ALL {
+        assert_ne!(
+            SAME.iter().any(|(_, ability)| ability == name),
+            ONLY_THEIRS.iter().any(|(ability, _)| ability == name),
+            "{name:?}: one side has it, or there is a reason. Not both."
+        );
+    }
+}

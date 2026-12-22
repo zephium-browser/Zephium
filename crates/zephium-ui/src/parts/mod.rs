@@ -18,6 +18,7 @@ pub mod inline;
 pub mod island;
 mod marks;
 mod menu;
+mod month;
 mod name;
 mod notice;
 mod person;
@@ -30,6 +31,7 @@ mod slide;
 mod slip;
 mod statement;
 mod text_field;
+mod todo;
 
 pub use ask::{Ask, AskFact};
 pub use button::{Button, ButtonKind, ButtonSize, MenuButton, SplitButton};
@@ -44,16 +46,18 @@ pub use marks::{
     RunState, Tone, Turning,
 };
 pub use menu::{Menu, MenuItem, Tooltip};
+pub use month::{Month, MonthDay};
 pub use name::{whole_words, Name};
 pub use notice::Notice;
 pub use person::{Avatar, Face, FaceChoice};
 pub use row::{Fold, ListRow, TabRow};
-pub use scene::{Scene, SceneCard, Swatch};
+pub use scene::{PictureTile, Scene, SceneCard, Swatch, Word};
 pub use setting::{KeyPlate, SettingRow};
 pub use slide::{Slider, Switch};
 pub use slip::{Ground, Place, Slip};
 pub use statement::Statement;
 pub use text_field::{SearchField, TextField};
+pub use todo::{Stand, StandButton, StandMark, Weight};
 
 use std::rc::Rc;
 use std::sync::LazyLock;

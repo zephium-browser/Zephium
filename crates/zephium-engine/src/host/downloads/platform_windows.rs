@@ -362,9 +362,10 @@ fn interrupt_error(reason: COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON) -> DownloadEr
         | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CROSS_ORIGIN_REDIRECT => {
             DownloadError::Server
         }
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CONTENT_LENGTH_MISMATCH => {
-            DownloadError::Integrity
-        }
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_NO_RANGE => DownloadError::Server,
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CONTENT_LENGTH_MISMATCH
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_HASH_MISMATCH
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TOO_SHORT => DownloadError::Integrity,
         COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_DOWNLOAD_PROCESS_CRASHED
         | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_SHUTDOWN => DownloadError::Runtime,
         COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED => DownloadError::Cancelled,
@@ -402,6 +403,48 @@ fn automatically_restarting(reason: COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON) -> b
 }
 
 impl Downloads {
+    /// Whether the engine may begin this transfer again by itself.
+    fn may_restart(&self, id: DownloadId) -> bool {
+        self.active
+            .borrow_mut()
+            .get_mut(&id)
+            .is_none_or(|transfer| transfer.restarts.stopped(Instant::now()))
+    }
+
+    /// Fails what stopped to begin again and never did.
+    pub(super) fn end_stuck(self: &Rc<Self>) {
+        let now = Instant::now();
+        let stuck: Vec<_> = self
+            .active
+            .borrow()
+            .iter()
+            .filter(|(_, transfer)| !transfer.cancelling && transfer.restarts.stuck(now))
+            .map(|(id, transfer)| (*id, transfer.native.clone()))
+            .collect();
+        for (id, native) in stuck {
+            let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+            let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
+            let read = unsafe {
+                native
+                    .operation
+                    .State(&mut state)
+                    .and_then(|_| native.operation.InterruptReason(&mut reason))
+            };
+            if read.is_ok() && state != COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
+                if let Some(transfer) = self.active.borrow_mut().get_mut(&id) {
+                    transfer.restarts.moves();
+                }
+                continue;
+            }
+            let error = interrupt_error(reason);
+            self.note_native_error(id, error);
+            unsafe {
+                let _ = native.operation.Cancel();
+            }
+            self.native_failed_with_error(id, error);
+        }
+    }
+
     pub(super) fn ensure_timer(self: &Rc<Self>) {
         let (mut period, slow) = self.tick_period();
         if slow {
@@ -564,7 +607,11 @@ impl Downloads {
             };
             let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
             unsafe { operation.State(&mut state) }?;
-            if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
+            if state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
+                if let Some(transfer) = manager.active.borrow_mut().get_mut(&id) {
+                    transfer.restarts.moves();
+                }
+            } else if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
                 manager.native_finished(id);
             } else if state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
                 let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
@@ -586,8 +633,11 @@ impl Downloads {
                         unsafe {
                             let _ = operation.Cancel();
                         }
+                        return Ok(());
                     }
-                    return Ok(());
+                    if manager.may_restart(id) {
+                        return Ok(());
+                    }
                 }
                 let mut can_resume = windows::core::BOOL::default();
                 if resumable_reason(reason)
@@ -669,6 +719,7 @@ impl Downloads {
                 persisting_terminal: false,
                 kept: false,
                 user_pausing: false,
+                restarts: Restarts::default(),
                 site,
                 confirmed: clicked,
                 deadline: DecisionDeadline::new(DecisionPhase::Admission, Instant::now()),

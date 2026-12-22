@@ -13,11 +13,12 @@ the weight of the words beside it.
 Not part of the set, but drawn for Zephium in its manner: `agent.svg`,
 `arrow-up-right.svg`, `bell.svg`, `bookmark.svg`, `clock.svg`,
 `cloud-moon.svg`, `cloud-sun.svg`, `code.svg`, `cursor.svg`, `drop.svg`,
-`fog.svg`, `hand.svg`, `home.svg`, `info.svg`, `keyboard.svg`, `map-point.svg`,
+`fog.svg`, `hand.svg`, `heading.svg`, `home.svg`, `info.svg`, `keyboard.svg`, `map-point.svg`,
 `monitor.svg`, `moon.svg`, `more.svg`, `needs-you.svg`, `pause.svg`,
 `picture-in-picture.svg`, `print.svg`, `private.svg`, `rain.svg`, `return.svg`,
 `search.svg`, `server.svg`, `shield.svg`, `snow.svg`, `sound.svg`,
-`sound-off.svg`, `speak.svg`, `storm.svg`, `sunrise.svg`, `tune.svg`,
+`sound-off.svg`, `speak.svg`, `storm.svg`, `sunrise.svg`, `text-bold.svg`, `text-italic.svg`,
+`text-strike.svg`, `tune.svg`,
 `wind.svg`, `window-fill.svg` and `window-restore.svg`.
 
 Credit line for About:

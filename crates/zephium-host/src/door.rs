@@ -132,7 +132,7 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
                     .any(|v| v.kind == CardKind::AgentSession(k.run))
                 && frame.attention.tasks.get(&k.run).is_some_and(|(t, _)| {
                     t.run
-                        && t.context.owner == Owner::Agent
+                        && matches!(t.context.owner, Owner::Agent | Owner::OutsideAgent(_))
                         && t.context.workspace == c.scope.workspace
                 })
         }),
@@ -264,6 +264,7 @@ use zephium_page_assist::{
 };
 
 pub(crate) fn plan(
+    anonymous: bool,
     item: zephium_core::ids::ItemId,
     epoch: u64,
     step: &StepRequest,
@@ -275,10 +276,11 @@ pub(crate) fn plan(
         Some(id) => Some(read.reference(id).ok_or(RunError::Invalid)?),
         None => None,
     };
-    let plan = steps::plan(read.observation(), read.frame(), target, step)
+    let plan = steps::plan_for(read.observation(), read.frame(), target, step, anonymous)
         .map_err(|_| RunError::Invalid)?;
-    // A site can attach arbitrary effects even to a navigation-looking control.
+    // Only a signed-out page can offer uncommitted changes without a question.
     let effect = match plan.resolved.effect {
+        StepEffect::Read | StepEffect::Draft if anonymous => Effect::Local,
         StepEffect::Read if step.verb == Verb::Scroll => Effect::Local,
         StepEffect::Commit(Category::Communication)
             if plan
@@ -447,7 +449,7 @@ impl zephium_workflows::Actions for Native {
             direction: None,
             value: None,
         };
-        let Ok((plan, effect)) = plan(shown.item, shown.epoch, &step) else {
+        let Ok((plan, effect)) = plan(false, shown.item, shown.epoch, &step) else {
             let _ = done.send(Err(Reason::ButtonChanged.into()));
             return;
         };

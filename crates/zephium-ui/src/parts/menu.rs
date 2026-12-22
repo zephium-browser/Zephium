@@ -27,6 +27,10 @@ pub struct MenuItem {
     avatar: Option<Avatar>,
     /// The picture of the site it stands for.
     picture: Option<std::sync::Arc<gpui::RenderImage>>,
+    /// A mark of its own, in place of a sign.
+    lead: Option<gpui::AnyElement>,
+    /// What it comes to, like the day a word stands for.
+    end: Option<SharedString>,
     keys: Option<SharedString>,
     ticked: bool,
     submenu: bool,
@@ -50,6 +54,8 @@ impl MenuItem {
             sign: None,
             avatar: None,
             picture: None,
+            lead: None,
+            end: None,
             keys: None,
             ticked: false,
             submenu: false,
@@ -73,6 +79,14 @@ impl MenuItem {
     /// A site's own picture, in place of a sign.
     pub fn picture(mut self, picture: Option<std::sync::Arc<gpui::RenderImage>>) -> Self {
         self.picture = picture;
+        self
+    }
+    pub fn lead(mut self, lead: impl IntoElement) -> Self {
+        self.lead = Some(lead.into_any_element());
+        self
+    }
+    pub fn end(mut self, end: impl Into<SharedString>) -> Self {
+        self.end = Some(end.into());
         self
     }
     pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
@@ -167,8 +181,22 @@ impl RenderOnce for MenuItem {
                     .w(size::icon_m())
                     .child(super::marks::site(picture))
             }))
-            .child(self.name)
+            .children(self.lead.map(|lead| {
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_center()
+                    .w(size::icon_m())
+                    .child(lead)
+            }))
+            .child(div().min_w_0().one_line().child(self.name))
             .child(div().flex_1().min_w(space::s16()))
+            .children(self.end.map(|end| {
+                div()
+                    .step(text::small())
+                    .text_color(look.ink.tertiary)
+                    .child(end)
+            }))
             .when(self.ticked, |el| {
                 el.child(
                     Glyph::new(Sign::Tick)
@@ -200,6 +228,8 @@ pub struct Menu {
     /// Whose menu it is.
     head: Option<Box<(Avatar, SharedString, SharedString)>>,
     groups: Vec<Lines>,
+    /// Something of its own under the lines, and how high it is.
+    foot: Option<(Pixels, gpui::AnyElement)>,
     shown: Shown,
     from: From,
     guide: Option<Guide>,
@@ -224,6 +254,7 @@ impl Menu {
             width,
             head: None,
             groups: Vec::new(),
+            foot: None,
             shown: Shown::WHOLE,
             from: From::default(),
             guide: None,
@@ -260,6 +291,12 @@ impl Menu {
         items: Vec<MenuItem>,
     ) -> Self {
         self.groups.push((Some((title.into(), Some(lead))), items));
+        self
+    }
+    /// Under its lines, `height` high. What is pressed in it does not close
+    /// the menu.
+    pub fn foot(mut self, height: Pixels, foot: impl IntoElement) -> Self {
+        self.foot = Some((height, foot.into_any_element()));
         self
     }
     /// How far it has come out of its button.
@@ -342,14 +379,19 @@ impl Menu {
             }
             height += size::menu_row() * items.len() as f32;
         }
+        if let Some((foot, _)) = &self.foot {
+            height += space::s8() + *foot;
+        }
         height
     }
 }
 
 impl RenderOnce for Menu {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
-        let whole = area(self.width, self.height());
+        // A long one scrolls inside the window.
+        let most = window.viewport_size().height - space::s8() * 2.;
+        let whole = area(self.width, self.height().min(most));
         let place = Place::default();
         let danger = self.guide.as_ref().is_some_and(|guide| {
             let mut lines = self.groups.iter().flat_map(|(_, items)| items);
@@ -460,6 +502,7 @@ impl RenderOnce for Menu {
                         el.role(Role::Group).aria_label(label.clone())
                     })
                     .flex()
+                    .flex_none()
                     .flex_col()
                     .when(i > 0, |el| el.pt(space::s8()))
                     .when_some(title, |el, (title, lead)| {
@@ -482,6 +525,8 @@ impl RenderOnce for Menu {
             })
             .collect();
         let lines = div()
+            .id("menu-lines")
+            .overflow_y_scroll()
             .relative()
             .flex()
             .flex_col()
@@ -489,7 +534,14 @@ impl RenderOnce for Menu {
             .p(size::menu_pad())
             .children(slip)
             .children(head)
-            .children(groups);
+            .children(groups)
+            .children(self.foot.map(|(height, foot)| {
+                div()
+                    .flex_none()
+                    .pt(space::s8())
+                    .h(space::s8() + height)
+                    .child(foot)
+            }));
         panel(whole, self.shown, self.from, lines, cx)
             .id(self.id)
             .role(Role::Menu)

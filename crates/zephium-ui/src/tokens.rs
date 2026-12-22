@@ -512,9 +512,18 @@ pub(crate) fn recipe() -> crate::recipe::Recipe {
 }
 
 macro_rules! adjusted {
-    (text, family, $value:expr) => {
-        $value
-    };
+    (text, family, $value:expr) => {{
+        use crate::recipe::Face;
+        let mac = cfg!(target_os = "macos");
+        match recipe().face {
+            Face::Geist => $value,
+            Face::System => ".SystemUIFont",
+            // Both systems have it.
+            Face::Serif => "Georgia",
+            Face::Mono if mac => "Menlo",
+            Face::Mono => "Consolas",
+        }
+    }};
     (text, $name:ident, $value:expr) => {{
         use crate::recipe::Type;
         let mut step = $value;
@@ -622,6 +631,7 @@ numbers! {
         menu_pad: Pixels,
         menu_choices: Pixels,
         menu_wide: Pixels,
+        tool: Pixels,
         peek: Pixels,
         indent: Pixels,
         pad_s: (Pixels, Pixels),
@@ -667,6 +677,7 @@ numbers! {
         grid: Pixels,
         drag: Pixels,
         kept: Pixels,
+        creature: Pixels,
     }
     line: Lines {
         edge: Pixels,
@@ -686,6 +697,7 @@ numbers! {
         close: Duration,
         menu_open: Duration,
         menu_seen: Duration,
+        to_rest: Duration,
         menu_close: Duration,
         menu_rise: Pixels,
         menu_light: f32,
@@ -794,6 +806,16 @@ impl File {
         NOW.set(Some(file));
         file
     }
+}
+
+/// A colour by its place on the wheel, from 0 to 1.
+pub fn shade(hue: f32, saturation: f32, lightness: f32) -> Hsla {
+    gpui::hsla(hue.min(0.999), saturation, lightness, 1.)
+}
+
+/// Where a colour is on the wheel.
+pub fn hue_of([r, g, b]: [u8; 3]) -> f32 {
+    Hsla::from(gpui::rgb(u32::from_be_bytes([0, r, g, b]))).h
 }
 
 pub(crate) fn accent_colour(
