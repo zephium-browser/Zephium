@@ -69,6 +69,15 @@ def errands(z):
     z("use", one, number)
     z.check("outside presses with a yes", True)
 
+    # A press invalidates the page we read. Read it again before citing it.
+    z("read", one)
+    table = ("# Camera prices\n\n| Camera | Price |\n| --- | --- |\n"
+             "| A7C II [1] | 2199 USD [1] |\n| A7 III [2] | 1499 USD [2] |")
+    answer = z("put", table, "--pages", f"{one},{two}")
+    answer_id = re.search(r"Put answer (\w+)", answer)[1]
+    z.check("outside leaves a cited comparison", f"{answer_id}  answer" in z("look"))
+    z.check("outside sees only today's workspace time", "this space" in z("time"))
+
     # What is not its own to take or to see.
     today = z("look", "workspaces")
     z.check("outside sees workspaces", "Which camera" in today.split(BELOW)[1])
