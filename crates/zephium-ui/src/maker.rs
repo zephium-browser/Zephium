@@ -6,12 +6,12 @@
 use std::borrow::Cow;
 
 use gpui::{
-    div, svg, App, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, Rgba, SharedString,
-    Styled, Window,
+    div, svg, App, Hsla, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled,
+    Window,
 };
 
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{size, ActiveLook};
+use crate::tokens::{size, ActiveLook, Makers};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Maker {
@@ -30,7 +30,7 @@ pub enum Maker {
 }
 
 /// A layer: its ink, or the ink around it.
-type Layer = Option<u32>;
+type Layer = Option<fn(&Makers) -> Hsla>;
 
 macro_rules! drawings {
     ($($file:literal),* $(,)?) => {
@@ -69,31 +69,31 @@ impl Maker {
     fn layers(self) -> (&'static str, &'static [Layer]) {
         match self {
             Self::Zephium => ("zephium", &[None]),
-            Self::Anthropic => ("anthropic", &[Some(0xd97757)]),
+            Self::Anthropic => ("anthropic", &[Some(|m| m.anthropic)]),
             Self::OpenAi => ("openai", &[None]),
             Self::Google => (
                 "google",
                 &[
-                    Some(0x3186ff),
-                    Some(0x08b962),
-                    Some(0xf94543),
-                    Some(0xfabc12),
+                    Some(|m| m.google_blue),
+                    Some(|m| m.google_green),
+                    Some(|m| m.google_red),
+                    Some(|m| m.google_yellow),
                 ],
             ),
             Self::XAi => ("xai", &[None]),
             Self::Mistral => (
                 "mistral",
                 &[
-                    Some(0xffd700),
-                    Some(0xffaf00),
-                    Some(0xff8205),
-                    Some(0xfa500f),
-                    Some(0xe10500),
+                    Some(|m| m.mistral_gold),
+                    Some(|m| m.mistral_amber),
+                    Some(|m| m.mistral_orange),
+                    Some(|m| m.mistral_flame),
+                    Some(|m| m.mistral_red),
                 ],
             ),
-            Self::DeepSeek => ("deepseek", &[Some(0x4d6bfe)]),
-            Self::Groq => ("groq", &[Some(0xf55036)]),
-            Self::Cerebras => ("cerebras", &[Some(0xf15a29), None]),
+            Self::DeepSeek => ("deepseek", &[Some(|m| m.deepseek)]),
+            Self::Groq => ("groq", &[Some(|m| m.groq)]),
+            Self::Cerebras => ("cerebras", &[Some(|m| m.cerebras), None]),
             Self::OpenRouter => ("openrouter", &[None]),
             Self::Own => ("", &[]),
         }
@@ -142,7 +142,7 @@ impl RenderOnce for MakerMark {
             return mark.child(Glyph::new(Sign::Server).size(self.size).color(ink));
         }
         mark.children(layers.iter().enumerate().map(|(i, own)| {
-            let own = own.map(|rgb| Hsla::from(Rgba::from(gpui::rgb(rgb))));
+            let own = own.map(|of| of(Makers::marks()));
             svg()
                 .path(SharedString::from(format!("makers/{name}-{i}.svg")))
                 .absolute()
