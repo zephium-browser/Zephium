@@ -161,6 +161,22 @@ fn answer(a: &Answer) -> Option<Item> {
                 .collect::<Vec<_>>()
                 .join(", "),
         ),
-        Answer::Video(_) | Answer::TopStory(_) | Answer::RelatedQuestion(_) => None,
+        Answer::Meets(all) => {
+            let one = |m: &zephium_search::answers::Meet| {
+                let side = |i: usize| {
+                    let side = &m.sides[i];
+                    format!("{} {}", side.name, side.score.as_deref().unwrap_or_default())
+                };
+                let when = [&m.day, &m.time, &m.state, &m.cup].into_iter().flatten();
+                let when = when.cloned().collect::<Vec<_>>().join(", ");
+                format!("{} - {} ({when})", side(0).trim_end(), side(1).trim_end())
+            };
+            let title = all.first().map(&one)?;
+            item(title, all.iter().skip(1).map(one).collect::<Vec<_>>().join("; "))
+        }
+        Answer::Video(_)
+        | Answer::TopStory(_)
+        | Answer::Pictures(_)
+        | Answer::RelatedQuestion(_) => None,
     }
 }

@@ -451,6 +451,54 @@ fn a_shop_is_told_by_what_it_is_not_by_its_reviews() {
 }
 
 #[test]
+fn pictures_of_the_thing_come_with_their_size_and_films_stay_out() {
+    let read = answers(&fixtures(ROWS)["pictures"]);
+    let [Answer::Pictures(all)] = &read[..] else {
+        panic!("missing pictures in {read:?}")
+    };
+    let [first, near] = &all[..] else {
+        panic!("{} pictures", all.len())
+    };
+    assert_eq!(first.name.as_deref(), Some("The sisters on the shore"));
+    assert_eq!(first.size, Some((1200, 800)));
+    let page = first.page.as_ref().map(url::Url::as_str);
+    assert_eq!(page, Some("https://films.example.org/stills"));
+    assert!(near.size.is_none() && near.page.is_none());
+}
+
+#[test]
+fn a_shop_says_where_it_is_and_when_it_is_open() {
+    let read = answers(&fixtures(ROWS)["spot"]);
+    let [Answer::Panel(shop)] = &read[..] else {
+        panic!("missing panel in {read:?}")
+    };
+    let Some(spot) = &shop.spot else {
+        panic!("missing spot")
+    };
+    assert_eq!(spot.address.as_deref(), Some("1 Pier Street, Harbour City"));
+    assert_eq!(spot.phone.as_deref(), Some("+48 000 000 000"));
+    assert!(spot.hours.is_some());
+}
+
+#[test]
+fn a_match_has_two_sides_and_badges_of_the_engine_alone() {
+    let read = answers(&fixtures(ROWS)["match"]);
+    let [Answer::Meets(all)] = &read[..] else {
+        panic!("missing match in {read:?}")
+    };
+    let [last, next] = &all[..] else {
+        panic!("{} matches", all.len())
+    };
+    assert!(last.has_begun() && last.won(0) && !last.won(1));
+    assert!(last.sides[0].badge.is_some());
+    // Nobody else learns what is searched for.
+    assert!(last.sides[1].badge.is_none());
+    assert_eq!(last.stands(), "Full time");
+    assert!(!next.has_begun());
+    assert_eq!(next.day.as_deref(), Some("May 9, 2027"));
+}
+
+#[test]
 fn what_is_told_of_a_thing_most_says_what_it_is() {
     let fact = |id: &str, n: usize| {
         format!(r#"{{"id":"kc:/{id}:{n}","label":"Fact {n}","value":"Something"}}"#)

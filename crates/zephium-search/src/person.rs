@@ -18,6 +18,8 @@ pub struct Person {
     pub twelve: bool,
     /// "July 13" for "13 July".
     pub month_first: bool,
+    /// The country they live in, by its two letters.
+    pub country: Option<[u8; 2]>,
 }
 
 static HERE: RwLock<Option<Person>> = RwLock::new(None);
@@ -34,6 +36,7 @@ impl Person {
             (_, country) => country,
         };
         let us = country == "US";
+        let named = <[u8; 2]>::try_from(country.as_bytes());
         Self {
             fahrenheit: matches!(country, "US" | "BS" | "BZ" | "KY" | "LR" | "PW"),
             feet: matches!(country, "US" | "LR"),
@@ -41,6 +44,7 @@ impl Person {
             twelve: us
                 || matches!(country, "AU" | "CA" | "IN" | "NZ" | "PH" | "PK") && language != "fr",
             month_first: us || country == "PH",
+            country: named.ok(),
         }
     }
 
@@ -56,12 +60,31 @@ impl Person {
         HERE.read().ok().and_then(|here| *here)
     }
 
+    /// The country set on this computer, which its language does not tell:
+    /// many who live in Poland have it speak English.
+    pub(crate) fn lives_in() -> Option<String> {
+        let country = Self::here()?.country?;
+        let is_one = country.iter().all(u8::is_ascii_alphabetic);
+        is_one.then(|| {
+            country
+                .iter()
+                .map(|b| char::from(*b).to_ascii_uppercase())
+                .collect()
+        })
+    }
+
     /// "6:00 AM" is "06:00" and the other way round. Full hours of a clock
     /// with halves are short.
     pub fn clock(self, clock: &str) -> String {
         let Some((hour, minute)) = read_clock(clock) else {
             return clock.to_owned();
         };
+        self.minutes(u16::from(hour) * 60 + u16::from(minute))
+    }
+
+    /// The same of a minute of the day.
+    pub(crate) fn minutes(self, minute: u16) -> String {
+        let (hour, minute) = (minute / 60 % 24, minute % 60);
         if !self.twelve {
             return format!("{hour:02}:{minute:02}");
         }
@@ -117,8 +140,12 @@ impl Person {
         static SECOND: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(&format!(r"\b(\d{{1,2}}) {MONTH} (\d{{4}})\b")).expect("a pattern")
         });
+        static SHORT: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(&format!(r"^{MONTH} (\d{{1,2}})$")).expect("a pattern"));
         let told = if self.month_first {
             SECOND.replace_all(raw, "$2 $1, $3")
+        } else if SHORT.is_match(raw) {
+            SHORT.replace(raw, "$2 $1")
         } else {
             FIRST.replace_all(raw, "$2 $1 $3")
         };
