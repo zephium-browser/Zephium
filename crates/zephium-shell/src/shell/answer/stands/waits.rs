@@ -4,7 +4,7 @@
 
 use gpui::prelude::FluentBuilder as _;
 use zephium_host::cards::runs::{spoken, Wait};
-use zephium_ui::parts::answer::{Act, Offered, Passed, Run, Then, Waiting};
+use zephium_ui::parts::answer::{Act, Offered, Passed, Run, Then, There, Waiting};
 use zephium_ui::parts::found::{PageCard, Shelf, Still, Whose};
 use zephium_ui::tokens::space;
 
@@ -25,6 +25,23 @@ pub(super) const LATER: usize = 4;
 struct All<'a> {
     items: &'a [Wait],
     lead: Option<usize>,
+    /// All of it is there, which is said above them once.
+    one: bool,
+}
+
+/// Where all of it is, if that is one place.
+pub(super) fn place_of(items: &[Wait]) -> Option<String> {
+    let mut sites = items
+        .iter()
+        .filter_map(|i| crate::media::site_name(&i.url))
+        .filter(|s| !s.is_empty());
+    let first = sites.next()?;
+    let (mut n, mut one) = (1, true);
+    for site in sites {
+        n += 1;
+        one &= site == first;
+    }
+    (n > 1 && one).then_some(first)
 }
 
 fn asks(item: &Wait) -> bool {
@@ -37,8 +54,10 @@ impl AnswerLayer {
             return div().into_any_element();
         };
         let s = on.sight.scale;
+        let place = place_of(items);
         let all = All {
             items,
+            one: place.is_some(),
             lead: (items.iter())
                 .any(|i| asks(i) || !i.reply.is_empty() || !i.press.is_empty())
                 .then(|| items.iter().position(|i| !i.url.is_empty()))
@@ -50,6 +69,16 @@ impl AnswerLayer {
             .filter(|i| !chain.contains(i) && Some(*i) != asked && !items[*i].later)
             .collect();
         let mut rows: Vec<AnyElement> = vec![];
+        let place = place.map(|site| {
+            let icon = self.site_mark_of(&site, on);
+            There {
+                whose: Whose {
+                    name: site.into(),
+                    icon,
+                },
+                scale: s,
+            }
+        });
         if !chain.is_empty() {
             rows.push(self.one_by_one(all, chain, on, cx));
         }
@@ -105,8 +134,8 @@ impl AnswerLayer {
         div()
             .flex()
             .flex_col()
-            .gap(s.at(APART))
-            .children(rows)
+            .children(place.map(|place| div().pb(s.of(space::s12())).child(place)))
+            .child(div().flex().flex_col().gap(s.at(APART)).children(rows))
             .into_any_element()
     }
 
@@ -211,10 +240,10 @@ impl AnswerLayer {
             id: format!("waits-{i}").into(),
             name: item.name.clone().into(),
             who: item.who.clone().into(),
-            whose: Whose {
+            whose: (!all.one).then(|| Whose {
                 name: site.into(),
                 icon,
-            },
+            }),
             when: super::super::parts::capital(&spoken(&item.when)).into(),
             why,
             says: super::super::parts::capital(&item.says).into(),
@@ -313,24 +342,33 @@ impl AnswerLayer {
         let later: Vec<usize> = (0..items.len())
             .filter(|i| items[*i].later && !chain.contains(i))
             .collect();
+        let one = place_of(items).is_some();
         (!later.is_empty()).then(|| match later.len() > LATER {
             true => vec![],
-            false => later.iter().map(|i| self.leaf_of(&items[*i], on)).collect(),
+            false => {
+                let leaves = later.iter().map(|i| self.leaf_of(&items[*i], one, on));
+                leaves.collect()
+            }
         })
     }
 
-    fn leaf_of(&mut self, item: &Wait, on: On) -> Leaf {
+    fn leaf_of(&mut self, item: &Wait, one: bool, on: On) -> Leaf {
         let site = crate::media::site_name(&item.url).unwrap_or_default();
         let icon = self.site_mark_of(&site, on);
         let when = super::super::parts::capital(&spoken(&item.when));
+        let site = if one { String::new() } else { site };
         let name = [when, item.who.clone(), site];
-        let name = name.into_iter().find(|s| !s.is_empty()).unwrap_or_default();
+        let name = name.into_iter().find(|s| !s.is_empty());
+        let (name, title) = match name {
+            Some(name) => (name, item.name.clone()),
+            None => (item.name.clone(), String::new()),
+        };
         let words = super::super::parts::capital(&spoken(&item.why));
         let page = page_of(item, on);
         Leaf {
             key: key(("later", &item.name)),
             card: PageCard {
-                title: item.name.clone().into(),
+                title: title.into(),
                 whose: Whose {
                     name: name.into(),
                     icon,
@@ -367,7 +405,7 @@ impl AnswerLayer {
         for these in later.chunks(across) {
             let leaves: Vec<Leaf> = these
                 .iter()
-                .map(|i| self.leaf_of(&all.items[*i], on))
+                .map(|i| self.leaf_of(&all.items[*i], all.one, on))
                 .collect();
             let high = leaves.iter().map(|l| l.card.height(wide, cx));
             let high = high.fold(0., f32::max);

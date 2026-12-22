@@ -196,15 +196,27 @@ impl AnswerLayer {
     fn page_leaf(&mut self, n: Cite, seen: bool, on: On, cx: &mut Context<Self>) -> Option<Leaf> {
         let source = on.doc.source(n)?.clone();
         let words = self.plan_of(on.doc).found.get(&n).cloned();
+        // Where all of it is one place, that was said already.
+        let one = match on.doc.stands.as_deref() {
+            Some(Layout {
+                stands: Stands::Waits { items, .. },
+                ..
+            }) => waits::place_of(items).is_some_and(|site| site == source.site.as_ref()),
+            _ => false,
+        };
+        let (title, name) = match (titled(&source), one) {
+            (title, true) if !title.is_empty() => (SharedString::default(), title),
+            (title, _) => (title, source.site.clone()),
+        };
         let card = PageCard {
-            title: titled(&source),
+            title,
             picture: match seen {
                 true => Still::None,
                 false => self.page_look(Some(&source), cx),
             },
             whose: Whose {
                 icon: self.tuned(&source.icon, &on.sight.look),
-                name: source.site,
+                name,
             },
             words: words.unwrap_or_default(),
             price: SharedString::default(),

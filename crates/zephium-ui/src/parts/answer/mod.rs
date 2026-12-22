@@ -52,7 +52,7 @@ pub use shelf::{Shelf, Thing};
 pub use stop::{Led, Stop};
 pub use strip::{Shot, Strip};
 pub use table::{Grid, GridCell};
-pub use waits::{Passed, Then, Waiting};
+pub use waits::{Passed, Then, There, Waiting};
 pub use work::{Folded, State, WorkLine};
 
 pub use super::found::Scale;
