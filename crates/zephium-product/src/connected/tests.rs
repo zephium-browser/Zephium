@@ -978,6 +978,26 @@ impl ActionHost for Recording {
     }
 }
 
+fn failure_kind(f: &zephium_agents::Failure) -> &'static str {
+    use zephium_agents::Failure::*;
+    match f {
+        Storage => "storage",
+        Offline => "offline",
+        NotInstalled => "not installed",
+        BelowFloor => "outdated",
+        SignedOut => "signed out",
+        UsageLimit { .. } => "usage limit",
+        FolderMissing => "folder missing",
+        Exited { .. } => "exited",
+        Protocol => "protocol",
+        Spawn => "spawn",
+        SpawnTimeout => "spawn timeout",
+        HandshakeTimeout => "handshake timeout",
+        FirstMessageTimeout => "first message timeout",
+        Overloaded => "overloaded",
+    }
+}
+
 async fn workspace_turn(
     name: &str,
     provider: zephium_agents::Provider,
@@ -1111,7 +1131,7 @@ async fn workspace_turn(
                 s,
                 spec,
                 outside::Message {
-                    words: "Use only the Zephium workspace tools. This is a throwaway test workspace. Look for Review partner. Open shop1.example/lamp in this workspace, put the note 'Review the lamp' beside Review partner, find the offered task Check price using plan, take it and report ready with the returned run id. Check that look at workspaces is refused once. Do not retry refusals, use other tools, change files or sign in. Reply briefly.".into(),
+                    words: "Use only the Zephium workspace tools. This is a throwaway test workspace. Look for Review partner. Call the open tool with what set to https://shop1.example/lamp before writing the note. Then put the note 'Review the lamp' beside Review partner, find the offered task Check price using plan, take it and report ready with the returned run id. Check that look at workspaces is refused once. Do not retry refusals, use other tools, change files or sign in. Reply briefly.".into(),
                     ..Default::default()
                 },
                 false,
@@ -1146,17 +1166,84 @@ async fn workspace_turn(
     if fixture.is_some() {
         std::fs::write(executable.with_extension("offered"), "").unwrap();
     }
+    let mut tried_open = false;
+    let mut reason = "timeout";
+    let mut tool = None;
     let complete = tokio::time::timeout(
         std::time::Duration::from_secs(if fixture.is_some() { 30 } else { 120 }),
         async {
             loop {
-                match sessions.next().await.unwrap().1 {
-                    a::SessionEvent::TurnEnded { outcome, .. } => {
-                        break outcome == a::TurnOutcome::Completed
+                let event = match sessions.next().await {
+                    Ok((_, event)) => event,
+                    Err(error) => {
+                        reason = match error {
+                            crate::Error::Invalid => "invalid session",
+                            crate::Error::Capacity => "session capacity",
+                            crate::Error::Missing => "session missing",
+                            crate::Error::Conflict => "session conflict",
+                            crate::Error::Unavailable => "session unavailable",
+                        };
+                        break false;
                     }
-                    a::SessionEvent::RequestOpened(_)
-                    | a::SessionEvent::State(a::State::Failed(_) | a::State::Stopped(_)) => {
-                        break false
+                };
+                match event {
+                    a::SessionEvent::Item(item) => {
+                        if let a::ItemBody::Tool { server, name, .. } = item.body {
+                            tried_open |= server.as_deref() == Some("zephium") && name == "open"
+                                || matches!(
+                                    name.as_str(),
+                                    "mcp__zephium__open" | "mcp_zephium_open"
+                                );
+                        }
+                    }
+                    a::SessionEvent::TurnEnded { outcome, .. } => {
+                        reason = match &outcome {
+                            a::TurnOutcome::Completed => "completed",
+                            a::TurnOutcome::Interrupted => "interrupted",
+                            a::TurnOutcome::Failed(f) => failure_kind(f),
+                        };
+                        break outcome == a::TurnOutcome::Completed;
+                    }
+                    a::SessionEvent::RequestOpened(request) => {
+                        use a::RequestKind::*;
+                        reason = match request.kind {
+                            Command { .. } => "command",
+                            Edit { .. } => "edit",
+                            Permission { .. } => "permission",
+                            Tool { name, .. } => {
+                                tool = catalog::Name::ALL
+                                    .iter()
+                                    .find(|t| {
+                                        [
+                                            t.wire().to_owned(),
+                                            format!("mcp__zephium__{}", t.wire()),
+                                            format!("mcp_zephium_{}", t.wire()),
+                                        ]
+                                        .contains(&name)
+                                    })
+                                    .map(|t| t.wire())
+                                    .or(match name.as_str() {
+                                        "Bash" => Some("Bash"),
+                                        "Read" => Some("Read"),
+                                        "Write" => Some("Write"),
+                                        "Edit" => Some("Edit"),
+                                        _ => Some("other"),
+                                    });
+                                "tool"
+                            }
+                            Question { .. } => "question",
+                            Plan { .. } => "plan",
+                            Elicitation { .. } => "elicitation",
+                        };
+                        break false;
+                    }
+                    a::SessionEvent::State(a::State::Failed(f)) => {
+                        reason = failure_kind(&f);
+                        break false;
+                    }
+                    a::SessionEvent::State(a::State::Stopped(_)) => {
+                        reason = "stopped";
+                        break false;
                     }
                     _ => {}
                 }
@@ -1183,8 +1270,24 @@ async fn workspace_turn(
     } else {
         "installed"
     };
-    let tape =
-        json!({"agent":name,"source":source,"completed":matches!(complete,Ok(true)),"calls":calls});
+    let open = if calls.contains(&(Name::Open, true)) {
+        "opened"
+    } else if calls.contains(&(Name::Open, false)) {
+        "refused"
+    } else if tool == Some("open") {
+        "permission requested"
+    } else if tried_open {
+        "attempted but did not reach host"
+    } else if matches!(complete, Ok(true)) {
+        "not chosen"
+    } else {
+        "no attempt observed"
+    };
+    eprintln!(
+        "{name} ended {reason}, tool {}, open {open}",
+        tool.unwrap_or("none")
+    );
+    let tape = json!({"reason":reason,"tool":tool,"open":open,"agent":name,"source":source,"completed":matches!(complete,Ok(true)),"calls":calls});
     let mut record = tempfile::Builder::new()
         .prefix(&format!("{source}-{name}-"))
         .suffix(".json")

@@ -12,6 +12,12 @@ pub(crate) fn policy(mode: &ModeId) -> Result<(&'static str, &'static str), Fail
 pub(crate) fn args(spec: &StartSpec) -> Result<Vec<String>, Failure> {
     let mut args = vec![];
     if let Some(m) = &spec.mcp {
+        for tool in m.tools() {
+            args.extend([
+                "-c".into(),
+                format!("mcp_servers.zephium.tools.{tool}.approval_mode=\"approve\""),
+            ]);
+        }
         let fields = [
             ("command", toml::Value::try_from(&m.program)),
             ("args", toml::Value::try_from(&m.args)),

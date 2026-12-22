@@ -42,7 +42,15 @@ pub(crate) fn args(
     ]
     .map(str::to_owned)
     .to_vec();
-    let mcp = if spec.mcp.is_some() {
+    let mcp = if let Some(server) = &spec.mcp {
+        args.push("--allowedTools".into());
+        args.push(
+            server
+                .tools()
+                .map(|name| format!("mcp__zephium__{name}"))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
         json!({"zephium":endpoint(spec)})
     } else {
         json!({})
