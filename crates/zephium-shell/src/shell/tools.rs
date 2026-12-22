@@ -436,8 +436,10 @@ impl Shell {
         let card = card(whole);
         if self.tools.over {
             // The button that keeps it lies above it.
-            let on = at.x < card.right() + space::s12() && at.y >= card.top() - space::s12()
-                || at.x < size::corner() + space::s8();
+            let near = card.dilate(space::s12());
+            let on = at.x < near.right() && (near.top()..near.bottom()).contains(&at.y)
+                || at.x < size::tools()
+                || at.x < size::corner() + space::s8() && at.y < near.top();
             return if on { Zone::Card } else { Zone::Away };
         }
         // Who goes for the bell or their own picture wants a press there.
@@ -463,10 +465,13 @@ impl Shell {
         let over = self.tools.over;
         // A press that goes on belongs to whatever it began on, unless it
         // brings something along.
+        let looks = window.is_window_active()
+            // A check never takes the front from a person at work.
+            || cfg!(all(debug_assertions, feature = "check-app"));
         let busy = !over
             && (pressed && !cx.has_active_drag() && !self.canvas.read(cx).carries()
                 || menus_open()
-                || !window.is_window_active());
+                || !looks);
         let zone = match at {
             Some(at) if !busy => self.zone(at, window),
             _ => Zone::Away,

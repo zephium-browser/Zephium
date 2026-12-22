@@ -2,7 +2,7 @@
 //! pointer and by keys, and how evenly it moves.
 use super::*;
 use crate::shell::tools::{card, Tool};
-use gpui::{point, px, Pixels, Point};
+use gpui::{point, Pixels, Point};
 use places::Panel;
 use zephium_ui::tokens::{size, space};
 
