@@ -1,0 +1,117 @@
+//! Settings, every group of them.
+
+use super::*;
+use crate::shell::places::SettingsGroup as Group;
+
+pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
+    shots
+        .bench
+        .update(|s, _, cx| s.set_travel(Duration::ZERO, cx))?;
+    for (name, group) in [
+        ("general", Group::General),
+        ("account", Group::Account),
+        ("look", Group::Look),
+        ("passwords", Group::Passwords),
+        ("search", Group::Search),
+        ("privacy", Group::Privacy),
+        ("sites", Group::Sites),
+        ("agent", Group::Agent),
+        ("connections", Group::Connections),
+        ("extensions", Group::Extensions),
+        ("keys", Group::Keys),
+        ("about", Group::About),
+    ] {
+        shots.bench.update(|s, _, cx| s.show_settings(group, cx))?;
+        shots.rest()?;
+        // Nothing downloads here, and that says so.
+        shots.bench.update(|s, _, cx| s.unsay(cx))?;
+        shots.take(name)?;
+    }
+    sites(shots)?;
+    for (name, words) in [
+        ("find-sleep", "sleep"),
+        ("find-many", "history"),
+        ("find-none", "sandwich"),
+    ] {
+        shots
+            .bench
+            .update(|s, w, cx| s.find_setting(words, w, cx))?;
+        shots.take(name)?;
+    }
+    shots.bench.update(|s, w, cx| {
+        s.find_setting("", w, cx);
+        s.show_settings(Group::Keys, cx);
+        s.change_keys("tab.new", w, cx);
+    })?;
+    shots.take("keys-listening")?;
+    shots.bench.update(|s, w, cx| {
+        s.land_setting(
+            Group::General,
+            "sleep after minutes time performance",
+            w,
+            cx,
+        )
+    })?;
+    shots.film("landed", 6)?;
+    shots.take("landed")?;
+    Ok(())
+}
+
+/// Sites that were asked about before, and one of them unfolded.
+fn sites(shots: &mut Shots) -> anyhow::Result<()> {
+    use zephium_core::blocker::BlockerSite;
+    use zephium_core::browsing_data::EngineSite;
+    use zephium_core::permissions::{
+        PageOrigin, RememberedPagePermission as Decision, SitePermission,
+        SitePermissionKind as Kind,
+    };
+    shots.bench.update(|s, _, cx| {
+        s.show_settings(Group::Sites, cx);
+        s.pretend(
+            |frame| {
+                let mut sites = (*frame.sites.value).clone();
+                let given = |site: &str, kind, decision, scheme: Option<&str>| SitePermission {
+                    origin: PageOrigin::parse_exact(&format!("https://{site}")).unwrap(),
+                    kind,
+                    decision,
+                    scheme: scheme.map(str::to_owned),
+                };
+                sites.grants = vec![
+                    given("meet.google.com", Kind::Camera, Decision::Allow, None),
+                    given("meet.google.com", Kind::Microphone, Decision::Allow, None),
+                    given("www.theguardian.com", Kind::Notifications, Decision::Deny, None),
+                    given("maps.apple.com", Kind::Geolocation, Decision::Allow, None),
+                    given("zoom.us", Kind::AppLinks, Decision::Allow, Some("zoommtg")),
+                    given(
+                        "a-very-long-name-for-a-booking-portal.city-of-frankfurt-am-main.example.com",
+                        Kind::Popups,
+                        Decision::Allow,
+                        None,
+                    ),
+                ]
+                .into();
+                sites.exceptions = ["www.theguardian.com", "arstechnica.com"]
+                    .map(|site| BlockerSite::from_url(&format!("https://{site}/")).unwrap())
+                    .into();
+                let stored = ["figma.com", "github.com", "news.ycombinator.com"];
+                let stored = stored.map(|name| EngineSite {
+                    name: name.into(),
+                    cookies: true,
+                    storage: true,
+                });
+                sites.stored = Some((stored.into(), false));
+                frame.sites = std::sync::Arc::new(zephium_host::owner::State {
+                    revision: frame.sites.revision,
+                    value: std::sync::Arc::new(sites),
+                    error: None,
+                });
+            },
+            cx,
+        );
+    })?;
+    shots.take("sites-many")?;
+    shots
+        .bench
+        .update(|s, _, cx| s.look_at_one_site("meet.google.com", cx))?;
+    shots.take("sites-one")
+}

@@ -144,24 +144,6 @@ impl<H: Capture> Check<'_, H> {
                     end.duration_since(start).as_millis()
                 );
             }
-            for (name, kind) in [
-                ("pictures", zephium_search::Kind::Image),
-                ("videos", zephium_search::Kind::Video),
-            ] {
-                let (ready, (found, drawn)) = self.update(|s, _, cx| {
-                    let layer = s.search.read(cx);
-                    let ready = s.tab_ready(kind).or_else(|| {
-                        let subject = layer.subject()?;
-                        (subject.request().parts == [kind]).then_some(layer.first_results)?
-                    });
-                    (ready, layer.media_counts(kind))
-                })?;
-                let ready = ready.map_or_else(
-                    || "unavailable".to_owned(),
-                    |t| t.duration_since(start).as_millis().to_string(),
-                );
-                println!("SEARCH_MEDIA {n} {name} found {found} drawn {drawn} ready_ms {ready}");
-            }
             record(
                 &format!("search {n} stays off the sidebar"),
                 self.update(|s, w, cx| {
@@ -201,26 +183,31 @@ impl<H: Capture> Check<'_, H> {
 
             let map = self.update(|s, _, cx| s.search.read(cx).focus())?;
             self.cx.update(|w, cx| map.focus(w, cx))?;
-            for key in ["right", "right", "down", "space"] {
-                self.key(key)?;
-                self.pause(160).await;
-            }
-            self.picture(&name("e-look"), None).await?;
-            self.key("escape")?;
-            let closed = self.until(2, |s, cx| !s.search.read(cx).peeking()).await;
-            record(&format!("search {n} look closed"), closed);
-            self.key("escape")?;
-            self.cx.update(|w, cx| map.focus(w, cx))?;
-            // Open the subject, or the first page answering a question.
+            // The first page of the list comes to lie beside it.
+            self.key("down")?;
+            self.pause(160).await;
             self.key("enter")?;
             let opened = self
+                .until(15, |s, cx| {
+                    let seated = s.search.read(cx).seated();
+                    seated.is_some_and(|(id, _)| s.pages.borrow().presented(id))
+                })
+                .await;
+            record(&format!("search {n} page beside"), opened);
+            if opened {
+                self.pause(1500).await;
+                self.picture(&name("e-beside"), None).await?;
+            }
+            self.cx.update(|w, cx| map.focus(w, cx))?;
+            self.key("shift-enter")?;
+            let whole = self
                 .until(
                     15,
                     |s, _| matches!(s.place, Place::Open(id) if s.pages.borrow().presented(id)),
                 )
                 .await;
-            record(&format!("search {n} page opened"), opened);
-            if opened {
+            record(&format!("search {n} page whole"), whole);
+            if whole {
                 self.pause(1500).await;
                 self.picture(&name("f-page"), None).await?;
                 self.back().await?;

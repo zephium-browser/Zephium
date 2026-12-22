@@ -55,17 +55,10 @@ impl AnswerLayer {
     ) -> Vec<AnyElement> {
         let (s, look) = (sight.scale, sight.look);
         let mut out = Vec::new();
-        if doc.is_none() {
-            let step = match self.now.as_ref().map(|n| &n.1) {
-                Some(Now::Working(s)) => Some(s.clone()),
-                Some(Now::Starting) => Some("Getting started".into()),
-                Some(Now::Stopping) => Some("Stopping".into()),
-                Some(Now::NeedsPage(_)) => Some("Waiting for a page to open".into()),
-                _ => None,
-            };
-            if let Some(step) = step {
-                out.push(words(step, text::body(), 1, look.ink.secondary, s).into_any_element());
-            }
+        if doc.is_none()
+            && let Some(step) = self.step_now()
+        {
+            out.push(words(step, text::body(), 1, look.ink.secondary, s).into_any_element());
         }
         let mut seen = HashSet::new();
         let mut rows: Vec<_> = q

@@ -140,10 +140,7 @@ pub fn save(subject: &Subject, query: &str) -> Option<Vec<u8>> {
         return None;
     }
     let engine = subject.engine()?;
-    let before = summary(&Story::new(
-        &rebuild(query, engine, rows.clone()).ok()?,
-        &Details::default(),
-    ));
+    let before = summary(&Sheet::new(&rebuild(query, engine, rows.clone()).ok()?));
     serde_json::to_vec(&Page {
         query: query.into(),
         engine,
@@ -152,9 +149,9 @@ pub fn save(subject: &Subject, query: &str) -> Option<Vec<u8>> {
     })
     .ok()
 }
-pub fn replay_page(bytes: &[u8], query: &str) -> Result<(String, Story)> {
+pub fn replay_page(bytes: &[u8], query: &str) -> Result<(String, Sheet)> {
     let (before, subject) = replay_subject(bytes, query)?;
-    Ok((before, Story::new(&subject, &Details::default())))
+    Ok((before, Sheet::new(&subject)))
 }
 
 pub fn replay_subject(bytes: &[u8], query: &str) -> Result<(String, Subject)> {
@@ -174,31 +171,17 @@ fn rebuild(query: &str, engine: SearchEngine, rows: Vec<Record>) -> Result<Subje
     Ok(subject)
 }
 
-pub fn summary(s: &Story) -> String {
-    let domain = s
-        .about
-        .url
-        .as_ref()
-        .and_then(|url| url.domain())
-        .unwrap_or("—");
-    let labels = s
-        .about
-        .parts
-        .iter()
-        .chain(&s.about.places)
-        .map(|p| p.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let topics = s
-        .topics()
-        .map(|(topic, n)| format!("{topic:?} {n}"))
-        .collect::<Vec<_>>()
-        .join(", ");
+pub fn summary(s: &Sheet) -> String {
+    let first = s.pages.first().and_then(|p| p.url.domain());
+    let ways: Vec<&str> = s.jumps.iter().map(|j| j.name.as_str()).collect();
     let after = format!(
-        "{domain} (official {}) · {labels} · {topics} · {} subject pictures · compact {}",
-        s.about.official,
-        s.about.pictures.len(),
-        s.compact()
+        "{} (official {}) · {} · {} pages, {} pictures, {} videos",
+        first.unwrap_or("—"),
+        s.official,
+        ways.join(", "),
+        s.pages.len(),
+        s.shots.len(),
+        s.clips.len()
     );
     after.replace(char::is_control, " ")
 }

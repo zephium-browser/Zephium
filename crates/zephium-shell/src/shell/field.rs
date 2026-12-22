@@ -95,6 +95,8 @@ pub struct FieldState {
     local: Option<(zephium_search::ProfileId, u64, zephium_search::Field)>,
     notes: Option<gpui::Task<()>>,
     pub(super) suggestions: Option<gpui::Task<()>>,
+    /// What the last amount of money typed here comes to.
+    pub(super) rate: Option<(String, zephium_search::InstantAnswer)>,
     pub highlight: usize,
     /// The keyboard chose the row, not the pointer.
     by_keys: bool,
@@ -150,6 +152,7 @@ impl FieldState {
             local: None,
             notes: None,
             suggestions: None,
+            rate: None,
             highlight: 0,
             by_keys: false,
             other: None,

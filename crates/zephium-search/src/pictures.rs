@@ -4,8 +4,8 @@ use zephium_core::{home::picture_revision, product::Open};
 use zephium_map_driver::{media, PublicIo};
 use zephium_public_fetch::PublicReader;
 
-/// One bounded read session per search, for pictures and for what a result's
-/// page says about itself. No account and no cookies go with it.
+/// One bounded read session per search, for its pictures. No account and no
+/// cookies go with it.
 pub struct Pictures {
     pub(crate) io: PublicIo,
     pub(crate) robots: media::RobotsBook,
@@ -41,16 +41,25 @@ impl Pictures {
         }
     }
 
-    /// What the page at `url` says about itself.
-    pub async fn detail(&self, url: &url::Url) -> Result<crate::Detail> {
+    /// The picture the page at `url` names as its own.
+    pub async fn of_page(&self, url: &url::Url) -> Result<Picture> {
         if crate::is_result_redirect(url) {
             return Err(Error::Refused);
         }
-        media::read_destination(&self.io, &self.robots, url, crate::detail::LIMITS, |doc| {
-            Ok(crate::detail::detail(doc))
+        let limits = crate::watching::LIMITS;
+        media::read_destination(&self.io, &self.robots, url, limits, |doc| {
+            Ok(zephium_map::glance::result(doc).picture)
         })
         .await
-        .map_err(|_| Error::Unavailable)
+        .ok()
+        .flatten()
+        .map(|url| Picture {
+            url,
+            width: None,
+            height: None,
+            shape: None,
+        })
+        .ok_or(Error::Unavailable)
     }
 
     pub async fn fetch(&self, picture: &Picture) -> Result<Fetched> {

@@ -43,6 +43,15 @@ impl Looks {
     pub fn arriving(&self) -> bool {
         self.ready.values().any(|r| r.at.elapsed() < motion::open())
     }
+    /// All of it for a layer of its own. What comes next begins anew.
+    pub fn hand_over(&mut self) -> Self {
+        let mut next = Self::default();
+        next.share_reader(self);
+        std::mem::replace(self, next)
+    }
+    pub fn share_reader(&mut self, of: &Self) {
+        self.reader = of.reader.clone();
+    }
     pub fn frame(&mut self) {
         self.used.clear();
     }
@@ -63,11 +72,14 @@ impl Looks {
             self.previous
                 .leave(id, &mut self.ready, &self.used, |v| v.image.clone(), cx);
         }
-        self.used.clear();
-        self.coming.clear();
-        self.failed.clear();
-        for old in self.ready.drain() {
-            cx.drop_image(old.image, None);
+        // What was seen while the pages were read is what the answer shows.
+        if old.is_some() || next.is_none() {
+            self.used.clear();
+            self.coming.clear();
+            self.failed.clear();
+            for old in self.ready.drain() {
+                cx.drop_image(old.image, None);
+            }
         }
         if let Some(id) = next {
             self.previous.restore(id, &mut self.ready);
@@ -142,7 +154,7 @@ impl AnswerLayer {
         let key = url.to_owned();
         let task = cx.spawn(async move |this, cx| {
             let found = beside(TIME, async move {
-                let picture = reader.detail(&page).await.ok()?.picture?;
+                let picture = reader.of_page(&page).await.ok()?;
                 let bytes = reader.fetch(&picture).await.ok()?.image().bytes;
                 tokio::task::spawn_blocking(move || {
                     let image = crate::media::decode(&bytes, SIDE)?;

@@ -1,0 +1,356 @@
+//! Titles, sites and passages the way a person would write them. A results
+//! page glues names together, repeats the site and cuts in the middle.
+
+use crate::words::{clipped, joined, tidy};
+
+/// The longest name of a site that is shown as it is.
+const SITE: usize = 28;
+const BETWEEN: [&str; 7] = [" | ", " - ", " – ", " — ", " · ", " : ", " • "];
+
+/// Places where people post, rather than pages about something.
+const POSTS: [&str; 10] = [
+    "Facebook",
+    "Instagram",
+    "LinkedIn",
+    "Pinterest",
+    "Snapchat",
+    "Threads",
+    "TikTok",
+    "X",
+    "X (Twitter)",
+    "YouTube",
+];
+
+/// Places where people talk about something.
+const TALK: [&str; 3] = ["Hacker News", "Quora", "Reddit"];
+
+pub fn is_talk(site: &str) -> bool {
+    TALK.contains(&site) || is_posts(site)
+}
+
+pub fn is_posts(site: &str) -> bool {
+    POSTS.contains(&site)
+}
+
+fn emoji(c: char) -> bool {
+    matches!(c, '\u{1F000}'..='\u{1FAFF}' | '\u{2600}'..='\u{27BF}' | '\u{FE0E}' | '\u{FE0F}' | '\u{200D}' | '\u{20E3}')
+}
+
+/// Some engines only give the address of a site: "stackoverflow.com" is
+/// Stack Overflow.
+fn of_host(raw: &str) -> Option<String> {
+    if raw.contains(' ') || !raw.contains('.') {
+        return None;
+    }
+    let raw = raw.to_lowercase();
+    // "en.wikipedia.org" is Wikipedia, in one of its languages.
+    let raw = match raw.split_once('.') {
+        Some((language, rest)) if language.len() == 2 && rest.contains('.') => rest,
+        _ => &raw,
+    };
+    let url = url::Url::parse(&format!("https://{raw}/")).ok()?;
+    let host = url.host_str()?.trim_start_matches("www.");
+    // Written as more than one word, or known by another name.
+    let known = match host {
+        "apps.apple.com" => Some("App Store"),
+        "developer.mozilla.org" => Some("MDN"),
+        "news.ycombinator.com" => Some("Hacker News"),
+        "play.google.com" => Some("Google Play"),
+        "stackexchange.com" => Some("Stack Exchange"),
+        "stackoverflow.com" => Some("Stack Overflow"),
+        _ => {
+            let known = crate::catalog::exact(crate::words::label(&url));
+            let known = known.iter().find(|site| {
+                let home = site.url();
+                home.is_some_and(|home| crate::matches_site(&url, &home))
+            });
+            known.map(|site| site.name)
+        }
+    };
+    Some(known.unwrap_or(host).to_owned())
+}
+
+/// The name of a site, and who writes there: "YouTube · Lofi Girl" is
+/// YouTube, by Lofi Girl.
+pub fn site(raw: &str) -> (String, Option<String>) {
+    let raw = tidy(raw);
+    let raw = raw.replace(" (.gov)", "");
+    let raw = raw.trim_matches(|c: char| c.is_whitespace() || matches!(c, '|' | '-' | '·'));
+    if let Some((site, by)) = raw.split_once(" · ")
+        && !site.is_empty()
+        && !by.is_empty()
+    {
+        return (site.trim().into(), Some(by.trim().into()));
+    }
+    if let Some(name) = of_host(raw) {
+        return (name, None);
+    }
+    if raw.chars().count() <= SITE {
+        return (raw.into(), None);
+    }
+    // A whole motto stands where the name should be. The name ends it after
+    // a bar, or begins it.
+    let last = raw.rsplit(" | ").next().unwrap_or(raw);
+    let short = if last.chars().count() <= SITE {
+        last
+    } else {
+        let end = [" - ", " – ", " — ", ": ", ", "]
+            .iter()
+            .filter_map(|b| raw.find(b))
+            .min();
+        &raw[..end.unwrap_or(raw.len())]
+    };
+    (short.trim().into(), None)
+}
+
+/// A title without its site, which stands beside it, and without decoration.
+pub fn title(raw: &str, site: &str) -> String {
+    let mut title = tidy(&raw.chars().filter(|c| !emoji(*c)).collect::<String>());
+    while let Some(at) = title.rfind(" #") {
+        if title[at + 2..].contains(' ') {
+            break;
+        }
+        title.truncate(at);
+    }
+    let own = joined(site);
+    let says_site = |part: &str| {
+        let part_joined = joined(part);
+        let (words, of_site) = (part.split(' ').count(), site.split(' ').count());
+        !part_joined.is_empty()
+            && (part_joined == own
+                || part_joined.len() > 3 && own.contains(&part_joined)
+                || own.len() > 3 && part_joined.contains(&own) && words <= of_site + 3)
+    };
+    while let Some((at, between)) = BETWEEN
+        .iter()
+        .filter_map(|b| title.rfind(b).map(|at| (at, *b)))
+        .max()
+    {
+        if at < 3 || !says_site(&title[at + between.len()..]) {
+            break;
+        }
+        title.truncate(at);
+    }
+    // Questions on some sites begin with their subject: "rust - Why does…".
+    if joined(site).contains("stack")
+        && let Some((tag, rest)) = title.split_once(" - ")
+        && !tag.contains(' ')
+    {
+        title = rest.to_owned();
+    }
+    if clipped(&title) {
+        format!(
+            "{}…",
+            title.trim_end_matches(['…', '.', ' ', ',', ':', '-', '|'])
+        )
+    } else {
+        title
+            .trim_matches(|c: char| c.is_whitespace() || matches!(c, '|' | '•'))
+            .to_owned()
+    }
+}
+
+/// What a page says of itself, where it says something: a list of codes or
+/// figures is nothing to read.
+pub fn passage(raw: &str) -> Option<String> {
+    let text = tidy(&raw.chars().filter(|c| !emoji(*c)).collect::<String>());
+    let text = text.trim_start_matches(['•', '·', '-', ' ', '—']);
+    let (mut all, mut read) = (0, 0);
+    for word in text.split(' ') {
+        all += 1;
+        read += usize::from(word.chars().filter(|c| c.is_lowercase()).count() > 1);
+    }
+    // A figure that a word runs into was in a table: "AT&T$799.00Includes".
+    static TABLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\p{L}[$€£][0-9]|[$€£][0-9.,]*[0-9]\p{L}").expect("a pattern")
+    });
+    // Many ends and little between them are the cells of a table as well.
+    let ends = text.matches(". ").count();
+    let cells = ends >= 4 && all < 5 * ends;
+    (all >= 5 && read * 2 >= all && !cells && !TABLE.is_match(text)).then(|| {
+        if clipped(text) {
+            format!("{}…", text.trim_end_matches(['…', '.', ' ', ',']))
+        } else {
+            text.to_owned()
+        }
+    })
+}
+
+const MONTHS: [&str; 41] = [
+    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec", "fév",
+    "avr", "mai", "jui", "aoû", "déc", "mär", "okt", "dez", "ene", "abr", "ago", "dic", "gen",
+    "mag", "giu", "lug", "set", "ott", "out", "fev", "sty", "lut", "kwi", "maj", "cze", "sie",
+    "wrz", "paź",
+];
+
+fn is_date(text: &str) -> bool {
+    let words: Vec<&str> = text.split(' ').collect();
+    let number = |w: &str, most: usize| {
+        let w = w.trim_end_matches(',');
+        (1..=most).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_digit())
+    };
+    let month = |w: &str| {
+        let w = w.trim_end_matches(['.', ',']).to_lowercase();
+        w.chars().count() <= 10 && MONTHS.iter().any(|m| w.starts_with(m))
+    };
+    // A capital inside a word is the end of a name: "MarkJul 4, 2014".
+    let glued = |w: &&str| w.chars().skip(1).any(char::is_uppercase);
+    if words.iter().any(glued) {
+        return false;
+    }
+    match words.as_slice() {
+        [a, b, year] if number(year, 4) && year.len() == 4 => {
+            month(a) && number(b, 2) || number(a, 2) && month(b)
+        }
+        [n, _, "ago"] => number(n, 2),
+        ["Il", "y", "a", n, _] => number(n, 2),
+        _ => false,
+    }
+}
+
+/// What a video says of itself, where all of it came as one line:
+/// "How to…YouTube Good HousekeepingMar 3, 2026".
+pub struct Glued {
+    pub title: String,
+    pub by: String,
+    pub when: String,
+}
+
+pub fn glued(raw: &str) -> Option<Glued> {
+    const SITES: [&str; 4] = ["YouTube", "TikTok", "Vimeo", "Dailymotion"];
+    let (at, site) = SITES
+        .iter()
+        .filter_map(|site| {
+            let at = raw.rfind(&format!("{site} "))?;
+            let before = raw[..at].chars().next_back()?;
+            (!before.is_whitespace()).then_some((at, *site))
+        })
+        .max()?;
+    let rest = &raw[at + site.len() + 1..];
+    let date = rest
+        .char_indices()
+        .filter(|(_, c)| c.is_ascii_digit() || c.is_uppercase())
+        .map(|(i, _)| i)
+        .find(|i| *i > 0 && is_date(rest[*i..].trim_end()))?;
+    Some(Glued {
+        title: title(&raw[..at], site),
+        by: rest[..date].trim().into(),
+        when: rest[date..].trim().into(),
+    })
+}
+
+#[test]
+fn what_a_results_page_glued_together_comes_apart() {
+    for (raw, by, when) in [
+        (
+            "The Simplest Way to Clean & Descale a Kettle + TINECO S5 ...YouTube GoCleanCoSep 26, 2025",
+            "GoCleanCo",
+            "Sep 26, 2025",
+        ),
+        (
+            "INCEPTION - Bande Annonce Officielle (VF)YouTube Warner Bros. France6 janv. 2010",
+            "Warner Bros. France",
+            "6 janv. 2010",
+        ),
+        (
+            "Percentage Trick: 15% of 80 in Your Head (No Calculator)YouTube VisualFractions1 month ago",
+            "VisualFractions",
+            "1 month ago",
+        ),
+        (
+            "How To Convert Between Miles And Kilometres Using 5 ...YouTube Maths MarkJul 4, 2014",
+            "Maths Mark",
+            "Jul 4, 2014",
+        ),
+        (
+            "What Is a 5K in Miles? (5 km to mi)YouTube MagnetsAndMotorsIl y a 1 mois",
+            "MagnetsAndMotors",
+            "Il y a 1 mois",
+        ),
+    ] {
+        let found = glued(raw).expect(raw);
+        assert_eq!((found.by.as_str(), found.when.as_str()), (by, when));
+        assert!(!found.title.contains("YouTube"));
+    }
+    for raw in [
+        "How to watch YouTube on a TV",
+        "Inception - Regarder le film completARTE.tvil y a 9 heures",
+        "YouTube ",
+        "",
+    ] {
+        assert!(glued(raw).is_none(), "{raw}");
+    }
+}
+
+#[test]
+fn a_title_does_not_repeat_its_site() {
+    for (raw, by, want) in [
+        ("Inception (2010) - IMDb", "IMDb", "Inception (2010)"),
+        (
+            "Définitions : sérendipité - Dictionnaire de français Larousse",
+            "Larousse",
+            "Définitions : sérendipité",
+        ),
+        (
+            "rust - Erronous mutable borrow (E0502) when trying to remove and insert ...",
+            "stackoverflow.com",
+            "Erronous mutable borrow (E0502) when trying to remove and insert…",
+        ),
+        (
+            "What time is it in Tokyo, Japan right now? 🕒",
+            "24 timezones",
+            "What time is it in Tokyo, Japan right now?",
+        ),
+        (
+            "17 × 23 = ? Solve in SECONDS! #maths #shorts",
+            "YouTube",
+            "17 × 23 = ? Solve in SECONDS!",
+        ),
+        ("X", "X", "X"),
+    ] {
+        assert_eq!(title(raw, by), want);
+    }
+}
+
+#[test]
+fn an_address_gets_its_name() {
+    let name = |raw| site(raw).0;
+    assert_eq!(name("stackoverflow.com"), "Stack Overflow");
+    assert_eq!(name("www.github.com"), "GitHub");
+    assert_eq!(name("www.rustfaq.org"), "rustfaq.org");
+    assert_eq!(name("doc.rust-lang.org"), "doc.rust-lang.org");
+}
+
+#[test]
+fn a_motto_is_not_a_name() {
+    for (raw, want) in [
+        (
+            "Bon Appétit: Recipes, Cooking, Entertaining, Restaurants | Bon Appétit",
+            "Bon Appétit",
+        ),
+        ("Futura, le média qui explore le monde", "Futura"),
+        ("Paris Je t'aime - Office de Tourisme", "Paris Je t'aime"),
+        ("NASA (.gov)", "NASA"),
+        ("Académie française |", "Académie française"),
+    ] {
+        assert_eq!(site(raw).0, want);
+    }
+    assert_eq!(
+        site("Reddit · r/ColinAndSamir"),
+        ("Reddit".into(), Some("r/ColinAndSamir".into()))
+    );
+}
+
+#[test]
+fn codes_and_figures_are_not_a_passage() {
+    assert!(passage("E0502 E0503 E0504 E0505 E0506 E0507 E0508 ...").is_none());
+    assert!(passage("iPhone 16, iPhone 16 Plus · 1 019,99 € · 699 € · 699 €").is_none());
+    let cells =
+        "for 36 months at a rate of 8.16%. Price to buy. Fixed rate. Rate. Interest in all.";
+    assert!(passage(cells).is_none());
+    assert_eq!(
+        passage("E0502 means you changed a value while a reference to it was still in use.")
+            .as_deref(),
+        Some("E0502 means you changed a value while a reference to it was still in use.")
+    );
+}

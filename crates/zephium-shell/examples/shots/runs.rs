@@ -268,6 +268,7 @@ impl Run {
             })
             .collect();
         AnswerView {
+            stands: None,
             card: 2.into(),
             asked: self.asked.clone().into(),
             blocks,

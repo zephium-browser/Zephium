@@ -653,10 +653,7 @@ pub struct WorkspaceSearch {
 pub struct SearchView<'a> {
     pub card: product::CardId,
     pub subject: &'a Subject,
-    pub places: SearchPlaces,
 }
-
-pub use zephium_search::SearchPlaces;
 
 impl WorkspaceSearch {
     /// Called only on an explicit open. The temporary view never
@@ -771,7 +768,6 @@ impl WorkspaceSearch {
                 publish(SearchView {
                     card,
                     subject: &subject,
-                    places: row.places,
                 });
                 last = Some(subject);
             }

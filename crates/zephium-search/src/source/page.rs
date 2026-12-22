@@ -103,8 +103,8 @@ fn media_tab(engine: SearchEngine, url: &Url) -> Option<Kind> {
 /// instead of appearing in the gallery. A dedicated grid opens in full.
 pub fn tile_limit(engine: SearchEngine, url: &Url, continuation: bool) -> usize {
     match media_tab(engine, url) {
-        Some(Kind::Video) if continuation => Topic::Videos.first(),
-        Some(Kind::Image) if continuation => Topic::Pictures.first() + 1,
+        Some(Kind::Video) if continuation => 2,
+        Some(Kind::Image) if continuation => 6,
         Some(_) => 12,
         None => 0,
     }
@@ -112,6 +112,7 @@ pub fn tile_limit(engine: SearchEngine, url: &Url, continuation: bool) -> usize 
 
 struct Loaded {
     layer: FirstLayer,
+    shown: Vec<Shown>,
     tiles: Vec<PageTile>,
     answers: Vec<answers::Answer>,
 }
@@ -148,17 +149,18 @@ impl HiddenPage<'_> {
             } else {
                 Vec::new()
             };
-            let mut layer = match extract(page, engine, query) {
+            let (mut layer, shown) = match extract(page, engine, query) {
                 Err(Error::Wall(Wall::Unreadable))
                     if answers.iter().any(answers::Answer::stands_alone) =>
                 {
-                    FirstLayer::default()
+                    Default::default()
                 }
                 result => result?,
             };
             super::languages::prefer(&mut layer, &language);
             Ok(Loaded {
                 layer,
+                shown,
                 tiles,
                 answers,
             })
@@ -277,17 +279,21 @@ fn failure(f: PageFailure) -> Error {
     }
 }
 
-fn extract(page: ResultsPage, engine: SearchEngine, query: String) -> Result<FirstLayer> {
+fn extract(
+    page: ResultsPage,
+    engine: SearchEngine,
+    query: String,
+) -> Result<(FirstLayer, Vec<Shown>)> {
     if page.html.len() > MAX_RESULTS_SOURCE_BYTES {
         return Err(Error::Limit);
     }
     let doc = parse_results_page(&page).map_err(|_| Error::Protocol)?;
     let words = read_query(&query).map_err(|_| Error::Invalid)?;
     match read_results(engine, page.url.host_str(), &words, &doc) {
-        ResultsRead::FirstLayer { layer } => Ok(layer),
+        ResultsRead::FirstLayer { layer } => Ok((layer, super::shown::read(engine, &doc))),
         ResultsRead::Wall {
             wall: Wall::NoResults,
-        } => Ok(FirstLayer::default()),
+        } => Ok(Default::default()),
         ResultsRead::Wall { wall } => {
             #[cfg(feature = "check-pages")]
             if wall == Wall::Unreadable {
@@ -566,6 +572,7 @@ impl Source for HiddenPage<'_> {
         // a media tab or a page which has already published rows.
         let Loaded {
             layer,
+            shown,
             tiles,
             answers,
         } = tokio::time::timeout(Duration::from_secs(21), async {
@@ -582,6 +589,7 @@ impl Source for HiddenPage<'_> {
         .await
         .map_err(|_| Error::Unavailable)??;
         subject.answers = answers.into();
+        subject.shown = shown.into();
         subject.tiles = tiles.into_iter().map(std::sync::Arc::new).collect();
         subject.expected.clear();
         collect(&mut subject, layer, None, publish)?;

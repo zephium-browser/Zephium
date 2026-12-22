@@ -18,7 +18,6 @@ use crate::tokens::{line, radius, size, space, text, ActiveLook, Depth, Look, Mo
 pub enum Scene {
     Theme(Recipe),
     Pattern(Pattern),
-    New,
 }
 
 #[derive(IntoElement)]
@@ -180,26 +179,10 @@ impl RenderOnce for SceneCard {
         let scene = match self.scene {
             Scene::Theme(r) => window(r, look, cx),
             Scene::Pattern(p) => canvas(p, look).rounded(radius::groove()),
-            Scene::New => div()
-                .size_full()
-                .rounded(radius::groove())
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(look.fill.quiet)
-                .child(
-                    Glyph::new(Sign::Add)
-                        .size(size::icon_m())
-                        .color(look.ink.secondary),
-                ),
         };
         let el = div()
             .id(self.id)
-            .role(if self.scene == Scene::New {
-                Role::Button
-            } else {
-                Role::RadioButton
-            })
+            .role(Role::RadioButton)
             .aria_label(self.name.clone())
             .aria_selected(self.chosen)
             .flex()

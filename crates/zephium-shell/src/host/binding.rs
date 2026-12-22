@@ -496,7 +496,8 @@ impl Shell {
                 cx.notify();
             }
         }
-        if !self.store.placing.is_empty() && !canvas && !rollback {
+        let placed = !self.store.placing.is_empty() || !self.store.seats.is_empty();
+        if placed && !canvas && !rollback {
             Arc::make_mut(&mut self.store.state).canvas = old.canvas.clone();
         } else {
             self.store.show_placing();
@@ -694,7 +695,7 @@ impl Shell {
     pub(super) fn result_saved(
         &mut self,
         search: CardId,
-        keep: bool,
+        wish: search::Wish,
         done: Option<Done>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -704,9 +705,7 @@ impl Shell {
             && self.current_search(search)
         {
             self.link_search(cx);
-            if !keep {
-                self.open_card(id, window, cx)
-            }
+            self.show_result(id, wish, window, cx);
         }
     }
     pub(super) fn page_saved(

@@ -747,6 +747,7 @@ impl Shell {
                 }
                 if panel == Panel::Settings {
                     this.ask_system(cx);
+                    this.focus_find(window, cx);
                 }
                 if this.places.cursor.is_none()
                     && !this.places.planner.in_calendar()

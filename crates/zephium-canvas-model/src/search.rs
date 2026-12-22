@@ -1,207 +1,498 @@
-//! Where everything on a search's map stands. The subject is at the origin;
-//! what there is to see about it grows to its right in columns, and what was
-//! searched before lies in a row over it.
-//!
-//! Pure: sizes come in, places go out. An arm's place depends only on those
-//! before it in its own column, so adding one never moves another.
+//! Where what a search found stands: its name over one list of pages, with
+//! what else there is beside them. Searches lie under each other in one
+//! column, the oldest first, and all but one are folded to a line.
+//! Coordinates begin at the column's top left corner.
 
-use super::{Point, Rect};
+use crate::{Point, Rect};
 
-pub const SUBJECT: f32 = 368.;
-pub const QUESTION: f32 = 232.;
-pub const COLUMN: f32 = 340.;
-/// The room a cable has beside a column.
-pub const GUTTER: f32 = 60.;
-/// How far a cable stands off what it leads to.
-const OFF: f32 = 10.;
-/// Over the first arm, for the cables that pass it.
-const RAIL: f32 = 22.;
-/// Between two arms in a column, and between a heading and what it heads.
-const APART: f32 = 34.;
-const UNDER: f32 = 12.;
-pub const HEAD: f32 = 20.;
-pub const MORE: f32 = 26.;
-pub const CELL_GAP: f32 = 12.;
-/// Between the pictures of a mosaic.
-pub const SEAM: f32 = 6.;
-/// A card that stands for an earlier search.
-pub const PAST: Point = Point::new(196., 52.);
-const PAST_GAP: f32 = 24.;
-/// Between the row of earlier searches and the cables under it.
-const PAST_OVER: f32 = 14.;
-/// How high the row of earlier searches reaches over the subject.
-pub const PAST_REACH: f32 = RAIL + PAST_OVER + PAST.y;
+/// How wide a search is at most. Wider lines are harder to read.
+const WIDE: f32 = 1028.;
+/// The pages, in one column with one edge for the eye to follow.
+const LIST: f32 = 664.;
+/// A narrower search has no room for anything beside its pages.
+const BOTH: f32 = 820.;
+const LEAST: f32 = 420.;
+/// The most a card is wide, and the least before a row holds fewer.
+const CARD: f32 = 334.;
+const THIN: f32 = 180.;
+/// How far the ground of a row reaches past its words.
+pub const PAD: f32 = 12.;
+/// The mark of a site, and the words after it.
+pub const MARK: f32 = 36.;
 
-/// What an arm holds.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Body {
-    /// One under the other, each with its own height.
-    Rows(Vec<f32>),
-    /// Pictures in their own proportions, width over height, each row as near
-    /// to `wish` high as it can be.
-    Mosaic { ratios: Vec<f32>, wish: f32 },
-    /// Equal places side by side.
-    Tiles {
-        across: usize,
-        height: f32,
-        count: usize,
-    },
+/// A picture's height in the band, and the least and most it may be.
+const BAND: f32 = 190.;
+const LOW: f32 = 150.;
+const HIGH: f32 = 236.;
+const NEAR: f32 = 12.;
+const APART: f32 = 28.;
+/// Between two columns, and between the pages and what is beside them.
+const COLUMN: f32 = 34.;
+const NEXT: f32 = 44.;
+const HEAD: f32 = 18.;
+const JUMP: f32 = 28.;
+const FIGURE: f32 = 36.;
+const FIGURES: f32 = 32.;
+const FOOT: f32 = 32.;
+/// Between the list and a page open beside it.
+pub const BESIDE: f32 = 40.;
+/// How wide the list still is then. Its rows keep their places and heights,
+/// and only their lines end earlier.
+pub const SLIM: f32 = 400.;
+/// Around the search that is open.
+const AROUND: f32 = 32.;
+
+/// How wide the parts of a search are. All searches share it, so each lies
+/// exactly under the last, and all stand whole at their natural size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Breadth {
+    pub whole: f32,
+    pub list: f32,
+    /// What stands beside the pages, or under the cards in columns.
+    pub side: f32,
+    /// How many of those columns there are.
+    columns: usize,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Arm {
-    /// In the second column instead of the first.
-    pub far: bool,
-    /// Over both columns.
-    pub wide: bool,
-    /// Fold a media group into the subject links when no row fits.
-    pub media: bool,
-    pub body: Body,
-    /// There is more than is shown.
-    pub more: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ArmPlace {
-    pub head: Rect,
-    pub cells: Vec<Rect>,
-    pub more: Option<Rect>,
-    /// From the subject to the heading.
-    pub cable: Vec<Point>,
-}
-
-impl ArmPlace {
-    pub fn bounds(&self) -> Rect {
-        self.cells
-            .iter()
-            .chain(&self.more)
-            .fold(self.head, |all, r| all.union(*r))
+impl Default for Breadth {
+    fn default() -> Self {
+        Self::of(WIDE)
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SearchMap {
-    pub subject: Rect,
-    /// What its results are chosen by, under it.
-    pub needs: Option<Rect>,
-    /// The subject's own parts, under it.
-    pub parts: Vec<Rect>,
-    /// The line that holds them together.
-    pub stem: Option<(Point, Point)>,
-    pub arms: Vec<ArmPlace>,
-    /// Earlier searches, the latest first, with the cable to what came after.
-    pub past: Vec<(Rect, Vec<Point>)>,
+fn share(whole: f32, n: usize) -> f32 {
+    ((whole - COLUMN * (n as f32 - 1.)) / n as f32).floor()
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SearchPlan {
-    /// The height of the subject's card.
-    pub subject: f32,
-    /// Only a question, with nothing beneath it. Share its spare width.
-    pub compact: bool,
-    /// Independent branches can flank the official home.
-    pub centered: bool,
-    /// Local links come before account links, on separate rows.
-    pub local: usize,
-    /// The height of what its results are chosen by, or nothing.
-    pub needs: f32,
-    /// How many parts it has, and the height of one.
-    pub parts: usize,
-    pub part: f32,
-    pub arms: Vec<Arm>,
-    /// One column only, for a narrow window.
-    pub narrow: bool,
-    /// Last unobscured coordinate on a folded map.
-    pub bottom: Option<f32>,
-    /// Keep a fixed allowance until both media groups have arrived.
-    pub arriving: bool,
-    /// How many earlier searches stand as cards.
-    pub past: usize,
-    /// How many more are listed over those.
-    pub listed: usize,
-}
-
-/// Rows of pictures that all fill `width`, as near as they can to `wish`
-/// high, in order. Returns each picture's place from the top left.
-pub fn mosaic(ratios: &[f32], width: f32, wish: f32) -> Vec<Rect> {
-    let ratios: Vec<f32> = ratios
-        .iter()
-        .map(|r| if r.is_finite() { r.clamp(0.6, 2.4) } else { 1. })
-        .collect();
-    let height = |row: &[f32]| {
-        let seams = SEAM * row.len().saturating_sub(1) as f32;
-        (width - seams) / row.iter().sum::<f32>()
-    };
-    // The cheapest way to break the first n into rows.
-    let mut best = vec![(0f32, 0usize)];
-    for end in 1..=ratios.len() {
-        let choice = (end.saturating_sub(5)..end)
-            .map(|start| {
-                let h = height(&ratios[start..end]);
-                let off = (h / wish).ln();
-                (best[start].0 + off * off, start)
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        best.push(choice.unwrap_or_default());
-    }
-    let mut breaks = Vec::new();
-    let mut at = ratios.len();
-    while at > 0 {
-        breaks.push((best[at].1, at));
-        at = best[at].1;
-    }
-    let mut out = Vec::with_capacity(ratios.len());
-    let mut y = 0.;
-    for (start, end) in breaks.into_iter().rev() {
-        let row = &ratios[start..end];
-        // Limit the height without giving the last picture all the excess width.
-        let fit = height(row);
-        let h = fit.min(wish * if ratios.len() > 1 { 2. } else { 1.7 });
-        let mut x = 0.;
-        for (i, ratio) in row.iter().enumerate() {
-            let w = if i + 1 == row.len() {
-                width - x
-            } else {
-                fit * ratio
+impl Breadth {
+    pub fn of(room: f32) -> Self {
+        if room < BOTH {
+            let whole = room.clamp(LEAST, LIST).floor();
+            return Self {
+                whole,
+                list: whole,
+                side: share(whole, 2),
+                columns: 2,
             };
-            out.push(Rect::new(x, y, w, h));
-            x += w + SEAM;
         }
-        y += h + SEAM;
+        let whole = room.min(WIDE).floor();
+        let side = share(whole, 3);
+        Self {
+            whole,
+            list: whole - side - NEXT,
+            side,
+            columns: 3,
+        }
+    }
+
+    /// How wide each of `groups` is when they stand in columns. One alone lays
+    /// its rows across them.
+    pub fn column(self, groups: usize) -> f32 {
+        match groups {
+            0 | 1 => self.side,
+            n => share(self.whole, n.min(self.columns)),
+        }
+    }
+
+    /// Nothing stands beside the pages.
+    pub fn is_one(self) -> bool {
+        self.columns == 2
+    }
+
+    /// How many cards stand in a row, and how wide each is, when there are
+    /// `first` of them.
+    pub fn cards(self, first: usize) -> (usize, f32) {
+        let first = first.max(1);
+        let wide = |n: usize| (self.whole - NEAR * (n as f32 - 1.)) / n as f32;
+        let most = (1..=first).take_while(|n| *n == 1 || wide(*n) >= THIN);
+        let most = most.last().unwrap_or(1);
+        // Two rows are as full as they can be.
+        let rows = first.div_ceil(most);
+        let across = first.div_ceil(rows);
+        (across, wide(across).min(CARD))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Group {
+    /// The heights of its rows.
+    pub rows: Vec<f32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SheetPlan {
+    pub name: f32,
+    /// What is known of it, in a line of figures under its name.
+    pub facts: f32,
+    /// What it is in a few lines. It stands under the pictures, and what is
+    /// known at its side.
+    pub words: f32,
+    /// The width of each picture over its height.
+    pub shots: Vec<f32>,
+    /// Pictures are what was searched for, so they fill the sheet.
+    pub wall: bool,
+    /// The widths of the ways into it.
+    pub jumps: Vec<f32>,
+    /// They belong to the first page.
+    pub own: bool,
+    pub pages: Vec<f32>,
+    /// The pages are cards in rows, for the thing itself is what is looked
+    /// at. What else there is stands in columns under them.
+    pub cards: Option<Cards>,
+    /// How wide the name is, and each figure at the end of its line.
+    pub named: f32,
+    pub marks: Vec<f32>,
+    /// The widths of what stands under the pages.
+    pub foot: Vec<f32>,
+    pub side: Vec<Group>,
+    /// The size of an open page beside the list. What else stands there goes
+    /// under it, so the list does not move.
+    pub beside: Point,
+    pub breadth: Breadth,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Cards {
+    /// How many there are before more are asked for, which says how wide
+    /// each is.
+    pub first: usize,
+    /// How wide the way to its own page is, which is the first of the pages.
+    pub own: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SheetPlace {
+    pub name: Rect,
+    pub marks: Vec<Rect>,
+    pub facts: Rect,
+    pub words: Rect,
+    pub shots: Vec<Rect>,
+    pub jumps: Vec<Rect>,
+    pub pages: Vec<Rect>,
+    pub foot: Vec<Rect>,
+    /// The name of each group and its rows.
+    pub side: Vec<(Rect, Vec<Rect>)>,
+    pub beside: Rect,
+    pub size: Point,
+}
+
+fn row(x: f32, y: f32, width: f32, height: f32) -> Rect {
+    Rect::new(x - PAD, y, width + 2. * PAD, height)
+}
+
+/// Lays pictures in rows as wide as the sheet, each as high as fits it, so
+/// none is cut. At most `most` rows, and only the last may end early.
+pub fn band(ratios: &[f32], width: f32, most: usize) -> Vec<Rect> {
+    let mut out: Vec<Rect> = Vec::new();
+    let mut y = 0.;
+    let mut rest: Vec<f32> = ratios.iter().map(|r| r.clamp(0.4, 2.6)).collect();
+    for _ in 0..most {
+        if rest.is_empty() {
+            break;
+        }
+        let high = |n: usize| {
+            let wide: f32 = rest[..n].iter().sum();
+            (width - NEAR * (n as f32 - 1.)) / wide
+        };
+        let off = |n: &usize| (high(*n) - BAND).abs();
+        let n = (1..=rest.len())
+            .min_by(|a, b| off(a).total_cmp(&off(b)))
+            .unwrap_or(1);
+        let height = high(n).clamp(LOW, HIGH);
+        let mut x = 0.;
+        for ratio in rest.drain(..n) {
+            let wide = (ratio * height).min(width - x);
+            out.push(Rect::new(x, y, wide, height));
+            x += wide + NEAR;
+        }
+        y += height + NEAR;
     }
     out
 }
 
-fn cells(body: &Body, width: f32) -> Vec<Rect> {
-    match body {
-        Body::Rows(heights) => {
-            let mut y = 0.;
-            heights
-                .iter()
-                .map(|h| {
-                    let r = Rect::new(0., y, width, *h);
-                    y += h + CELL_GAP;
-                    r
-                })
-                .collect()
+fn line(widths: &[f32], x: f32, y: f32, end: f32, gap: f32, high: f32) -> Vec<Rect> {
+    let (mut at, mut top) = (x, y);
+    widths
+        .iter()
+        .map(|w| {
+            if at > x && at + w > end {
+                at = x;
+                top += high + 8.;
+            }
+            let rect = Rect::new(at, top, *w, high);
+            at += w + gap;
+            rect
+        })
+        .collect()
+}
+
+/// Figures stand at the end of the name's line, or under it where that has no
+/// room for them.
+fn marks(plan: &SheetPlan, width: f32) -> (Vec<Rect>, f32) {
+    let all = plan.marks.iter().sum::<f32>() + FIGURES * (plan.marks.len() as f32 - 1.);
+    if plan.marks.is_empty() {
+        (Vec::new(), 0.)
+    } else if plan.named + 2. * FIGURES + all <= width {
+        let y = 4.;
+        (
+            line(&plan.marks, width - all, y, width + 1., FIGURES, FIGURE),
+            0.,
+        )
+    } else {
+        let y = plan.name + 16.;
+        let rects = line(&plan.marks, 0., y, width, FIGURES, FIGURE);
+        let end = rects.last().map_or(y, |r| r.end().y);
+        (rects, end - plan.name)
+    }
+}
+
+/// The pages as cards, what stands under them, and what else there is in
+/// columns.
+fn spread(plan: &SheetPlan, of: Cards, mut y: f32, place: &mut SheetPlace) {
+    let width = place.name.size.x;
+    let own = usize::from(of.own > 0.);
+    let (across, wide) = plan.breadth.cards(of.first);
+    if plan.pages.len() > own {
+        y += APART;
+        for row in plan.pages[own..].chunks(across) {
+            let high = row.iter().copied().fold(0., f32::max);
+            let at = |i| Rect::new((wide + NEAR) * i as f32, y, wide, high);
+            place.pages.extend((0..row.len()).map(at));
+            y += high + NEAR;
         }
-        Body::Mosaic { ratios, wish } => mosaic(ratios, width, *wish),
-        Body::Tiles {
-            across,
-            height,
-            count,
-        } => {
-            let across = (*across).max(1);
-            let gap = CELL_GAP;
-            let w = (width - gap * (across - 1) as f32) / across as f32;
-            (0..*count)
-                .map(|i| {
-                    let (column, row) = ((i % across) as f32, (i / across) as f32);
-                    Rect::new(column * (w + gap), row * (height + gap), w, *height)
-                })
-                .collect()
+        y -= NEAR;
+    }
+    if !plan.foot.is_empty() {
+        y += 8.;
+        place.foot = line(&plan.foot, -PAD, y, width, 4., FOOT);
+        y += FOOT;
+    }
+    let Breadth { side, columns, .. } = plan.breadth;
+    let mut ends = vec![y + APART - PAD; columns];
+    if let [group] = &plan.side[..] {
+        // One alone uses the width.
+        let head = Rect::new(0., ends[0] + PAD, side, HEAD);
+        let mut y = head.end().y + 6.;
+        let mut rows = Vec::new();
+        for line in group.rows.chunks(columns) {
+            let high = line.iter().copied().fold(0., f32::max);
+            let x = |i| (side + COLUMN) * i as f32;
+            rows.extend(line.iter().enumerate().map(|(i, h)| row(x(i), y, side, *h)));
+            y += high;
+        }
+        place.side.push((head, rows));
+        place.size = Point::new(width, y);
+        return;
+    }
+    let side = plan.breadth.column(plan.side.len());
+    ends.truncate(plan.side.len().max(1));
+    for group in &plan.side {
+        // Where there is the most room, the first of them if it is the same.
+        let (column, top) = ends
+            .iter()
+            .copied()
+            .enumerate()
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap_or_default();
+        let x = (side + COLUMN) * column as f32;
+        let end = stand(group, x, top, side, place);
+        ends[column] = end + APART - PAD;
+        y = y.max(end);
+    }
+    place.size = Point::new(width, y);
+}
+
+/// A name over its rows. Returns where they end.
+fn stand(group: &Group, x: f32, top: f32, wide: f32, place: &mut SheetPlace) -> f32 {
+    // Its name lines up with the first page's own words.
+    let head = Rect::new(x, top + PAD, wide, HEAD);
+    let mut y = head.end().y + 6.;
+    let rows = group.rows.iter().map(|high| {
+        let rect = row(x, y, wide, *high);
+        y += high;
+        rect
+    });
+    let rows = rows.collect();
+    place.side.push((head, rows));
+    y
+}
+
+/// The ways into a thing, its pictures and what it is, between its name and
+/// its pages.
+fn thing(plan: &SheetPlan, mut y: f32, place: &mut SheetPlace) -> f32 {
+    let breadth = plan.breadth;
+    let width = breadth.whole;
+    if plan.facts > 0. && plan.words == 0. {
+        y += 14.;
+        place.facts = Rect::new(0., y, width, plan.facts);
+        y += plan.facts;
+    }
+    let lead = plan.cards.map_or(0., |cards| cards.own);
+    if (plan.cards.is_some() || !plan.own) && (lead > 0. || !plan.jumps.is_empty()) {
+        y += 16.;
+        let own = (lead > 0.).then_some(lead);
+        let all: Vec<f32> = own.into_iter().chain(plan.jumps.iter().copied()).collect();
+        let mut ways = line(&all, 0., y, width, 8., JUMP);
+        y = ways.last().map_or(y, |r| r.end().y);
+        if own.is_some() {
+            place.pages.push(ways.remove(0));
+        }
+        place.jumps = ways;
+    }
+    if !plan.shots.is_empty() {
+        y += if plan.name > 0. { 20. } else { 0. };
+        y = shots(plan, y, width, if plan.wall { 12 } else { 1 }, place);
+    }
+    if plan.words > 0. {
+        y += 20.;
+        place.words = Rect::new(0., y, breadth.list, plan.words);
+        let end = y + plan.words;
+        let (x, top, wide) = if breadth.is_one() {
+            (0., end + 14., width)
+        } else {
+            (width - breadth.side, y, breadth.side)
+        };
+        y = end;
+        if plan.facts > 0. {
+            place.facts = Rect::new(x, top, wide, plan.facts);
+            y = y.max(top + plan.facts);
         }
     }
+    y
+}
+
+fn shots(plan: &SheetPlan, y: f32, width: f32, rows: usize, place: &mut SheetPlace) -> f32 {
+    let band = band(&plan.shots, width, rows).into_iter();
+    place.shots = band.map(|r| r.translated(Point::new(0., y))).collect();
+    place.shots.last().map_or(y, |r| r.end().y)
+}
+
+/// The same under its pages, beside one of them that is open.
+fn thing_under(plan: &SheetPlan, mut y: f32, place: &mut SheetPlace) -> f32 {
+    if !plan.shots.is_empty() {
+        y = shots(plan, y + APART, SLIM, 2, place);
+    }
+    if plan.words > 0. {
+        y += 20.;
+        place.words = Rect::new(0., y, SLIM, plan.words);
+        y += plan.words;
+    }
+    if plan.facts > 0. {
+        y += 14.;
+        place.facts = Rect::new(0., y, SLIM, plan.facts);
+        y += plan.facts;
+    }
+    y
+}
+
+pub fn sheet(plan: &SheetPlan) -> SheetPlace {
+    let breadth = plan.breadth;
+    let width = breadth.whole;
+    let open = plan.beside.y > 0.;
+    let mut place = SheetPlace {
+        name: Rect::new(0., 0., width, plan.name),
+        ..SheetPlace::default()
+    };
+    let (figures, more) = marks(plan, width);
+    place.marks = figures;
+    let mut y = plan.name + more;
+    if !open {
+        y = thing(plan, y, &mut place);
+    }
+    if let Some(cards) = plan.cards {
+        spread(plan, cards, y, &mut place);
+        return place;
+    }
+    let mut left = y + if plan.pages.is_empty() {
+        0.
+    } else {
+        APART - PAD
+    };
+    let top = left;
+    let list = if open { SLIM } else { breadth.list };
+    for (i, height) in plan.pages.iter().enumerate() {
+        place.pages.push(row(0., left, list, *height));
+        left += height;
+        if i == 0 && plan.own && !plan.jumps.is_empty() {
+            place.jumps = line(&plan.jumps, MARK, left + 2., breadth.list, 8., JUMP);
+            left = place.jumps.last().map_or(left, |r| r.end().y) + PAD;
+            let fits = |r: &Rect| r.end().x <= list;
+            let fit = place.jumps.iter().take_while(|r| fits(r)).count();
+            place.jumps.truncate(fit);
+        }
+    }
+    if !plan.foot.is_empty() {
+        left += 8.;
+        let x = if plan.pages.is_empty() { 0. } else { MARK } - PAD;
+        place.foot = line(&plan.foot, x, left, breadth.list, 4., FOOT);
+        left += FOOT;
+    }
+    if open {
+        let at = Point::new(SLIM + BESIDE, top);
+        place.beside = Rect::new(at.x, at.y, plan.beside.x, plan.beside.y);
+        left = thing_under(plan, left, &mut place);
+    }
+    let under = breadth.is_one() || open;
+    let mut right = if under { left + APART } else { top };
+    let (x, wide) = if under {
+        (0., list)
+    } else {
+        (width - breadth.side, breadth.side)
+    };
+    for group in &plan.side {
+        right = stand(group, x, right, wide, &mut place) + APART - PAD;
+    }
+    place.size = Point::new(
+        width,
+        if plan.side.is_empty() {
+            left
+        } else {
+            left.max(right)
+        }
+        .max(place.beside.end().y),
+    );
+    place
+}
+
+/// One search in the column.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Line {
+    pub height: f32,
+    pub open: bool,
+    /// It continues the one over it.
+    pub follows: bool,
+}
+
+/// Where each search begins, under the one before it and clear of what
+/// already lies in the column.
+pub fn stack(lines: &[Line], width: f32, taken: &[Rect]) -> Vec<f32> {
+    let mut y = 0.;
+    let mut before: Option<&Line> = None;
+    lines
+        .iter()
+        .map(|line| {
+            y += match before {
+                None => 0.,
+                Some(b) if b.open || line.open => AROUND,
+                Some(_) if line.follows => 0.,
+                Some(_) => 6.,
+            };
+            // What the person laid here keeps its place, and the column goes
+            // on under it.
+            while let Some(end) = taken
+                .iter()
+                .filter(|t| t.overlaps(Rect::new(-PAD, y, width + 2. * PAD, line.height)))
+                .map(|t| t.end().y + AROUND)
+                .reduce(f32::max)
+            {
+                y = end;
+            }
+            let at = y;
+            y += line.height;
+            before = Some(line);
+            at
+        })
+        .collect()
 }
 
 /// The place nearest to `wanted` that covers none of `taken`, with `gap`
@@ -236,339 +527,18 @@ pub fn free_place(wanted: Rect, taken: &[Rect], gap: f32) -> Rect {
         .unwrap_or(wanted)
 }
 
-/// How much of a column an arm takes, with the room after it.
-pub fn arm_height(arm: &Arm) -> f32 {
-    let cells = cells(&arm.body, COLUMN);
-    let mut end = cells.iter().map(|r| r.end().y).fold(0., f32::max);
-    if arm.more {
-        end += MORE + if cells.is_empty() { 0. } else { CELL_GAP };
-    }
-    HEAD + UNDER + end + APART
-}
-
-pub fn column_width(compact: bool, narrow: bool) -> f32 {
-    let spare = if compact { SUBJECT - QUESTION } else { 0. };
-    COLUMN + spare / if narrow { 1. } else { 2. }
-}
-
-pub fn search_map(plan: &SearchPlan) -> SearchMap {
-    let width = if plan.compact { QUESTION } else { SUBJECT };
-    let column = column_width(plan.compact, plan.narrow);
-    let flanked = plan.centered && !plan.narrow && !plan.arms.iter().any(|a| a.wide);
-    let offset = if flanked { column + GUTTER } else { 0. };
-    let subject = Rect::new(offset, 0., width, plan.subject);
-    let indent = 26.;
-    let needs =
-        (plan.needs > 0.).then(|| Rect::new(offset, subject.end().y + CELL_GAP, width, plan.needs));
-    let above = needs.unwrap_or(subject).end().y;
-    let top = above + UNDER;
-    let across = if plan.parts > 3 { 2 } else { 1 };
-    let wide = (width - indent) / across as f32;
-    let parts: Vec<Rect> = (0..plan.parts)
-        .map(|i| {
-            let account = plan.local > 0 && i >= plan.local;
-            let index = if account { i + plan.local % across } else { i };
-            let (x, y) = ((index % across) as f32, (index / across) as f32);
-            let gap = if across > 1 { CELL_GAP } else { 0. };
-            Rect::new(
-                offset + indent + x * wide,
-                top + y * plan.part + if account { UNDER } else { 0. },
-                wide - gap,
-                plan.part,
-            )
-        })
-        .collect();
-    let stem = parts.last().map(|last| {
-        let x = offset + indent / 2.;
-        (Point::new(x, above), Point::new(x, last.center().y))
-    });
-    // A compact gallery can also use the space beneath the subject.
-    let mut below = parts.last().map_or(above, |r| r.end().y) + APART;
-    let first = subject.end().x + GUTTER;
-    let second = first + column + GUTTER;
-    // Where every cable leaves the subject: level with the first heading.
-    let level = HEAD / 2.;
-    let rail = -RAIL;
-    let mut ends = [0f32; 2];
-    // Cables to the second column pass over what is in their way: the first
-    // arms, or the last one that takes both columns.
-    let mut pass = rail;
-    let mut arms = Vec::with_capacity(plan.arms.len());
-    for (index, arm) in plan.arms.iter().enumerate() {
-        let wide = arm.wide && !plan.narrow;
-        let gallery = !plan.compact && !arm.wide && matches!(arm.body, Body::Mosaic { .. });
-        let far = arm.far && !plan.narrow && !wide;
-        let under = gallery && below <= ends[usize::from(far)];
-        let y = if under {
-            below
-        } else if wide {
-            ends[0].max(ends[1])
-        } else {
-            ends[usize::from(far)]
-        };
-        let x = if under {
-            subject.end().x - COLUMN
-        } else if far && flanked {
-            0.
-        } else if far {
-            second
-        } else {
-            first
-        };
-        let width = if wide { column * 2. + GUTTER } else { column };
-        let from = Point::new(x, y + HEAD + UNDER);
-        let mut cells: Vec<Rect> = cells(&arm.body, width)
-            .into_iter()
-            .map(|r| r.translated(from))
-            .collect();
-        let mut more = arm.more;
-        if let Some(bottom) = plan.bottom {
-            // Reserve a single line for each following collapsed group.
-            let following = if plan.arriving {
-                2
-            } else {
-                plan.arms[index + 1..]
-                    .iter()
-                    .filter(|next| !under && (plan.narrow || next.far == far || next.wide))
-                    .count()
-            };
-            let limit = bottom - following as f32 * (CELL_GAP + MORE);
-            let room = if more { CELL_GAP + MORE } else { 0. };
-            if cells.last().is_some_and(|r| r.end().y + room > limit) {
-                more = true;
-                // All cells in a mosaic row share the same lower edge.
-                cells.retain(|r| r.end().y + CELL_GAP + MORE <= limit);
-            }
-        }
-        // A folded group is a continuation of the column, without a
-        // second heading or a cable of its own.
-        if cells.is_empty() && more {
-            // A whole group can fit as a single link, even when its first
-            // picture is too tall. Keep the same More target for keyboard use.
-            let link_y = below - APART + CELL_GAP;
-            if arm.media && plan.bottom.is_some_and(|end| link_y + MORE <= end) {
-                let line = Rect::new(
-                    offset + indent,
-                    link_y,
-                    width.min(subject.size.x - indent),
-                    MORE,
-                );
-                let stem_x = offset + indent / 2.;
-                let cable = vec![
-                    Point::new(stem_x, above),
-                    Point::new(stem_x, line.center().y),
-                    Point::new(line.origin.x - OFF, line.center().y),
-                ];
-                below = line.end().y + APART;
-                arms.push(ArmPlace {
-                    head: line,
-                    cells,
-                    more: Some(line),
-                    cable,
-                });
-                continue;
-            }
-            let at = if y > 0. { y - APART + CELL_GAP } else { y };
-            let line = Rect::new(x, at, width, MORE);
-            arms.push(ArmPlace {
-                head: line,
-                cells,
-                more: Some(line),
-                cable: Vec::new(),
-            });
-            let next = line.end().y + APART;
-            if under {
-                below = next;
-            } else if wide {
-                ends = [next; 2];
-            } else {
-                ends[usize::from(far)] = next;
-            }
-            continue;
-        }
-        let mut end = cells.iter().map(|r| r.end().y).fold(from.y, f32::max);
-        let more = more.then(|| {
-            let gap = if cells.is_empty() { 0. } else { CELL_GAP };
-            let r = Rect::new(x, end + gap, width, MORE);
-            end = r.end().y;
-            r
-        });
-        let at = y + level;
-        let trunk = subject.end().x + GUTTER / 2.;
-        let mut cable = vec![Point::new(subject.end().x, level)];
-        if under {
-            let stem_x = offset + indent / 2.;
-            cable = vec![Point::new(stem_x, above), Point::new(stem_x, at)];
-        } else if far && flanked {
-            let elbow = offset - GUTTER / 2.;
-            cable = vec![Point::new(offset, level)];
-            if at != level {
-                cable.extend([Point::new(elbow, level), Point::new(elbow, at)]);
-            }
-        } else if far {
-            let over = second - GUTTER / 2.;
-            cable.extend([
-                Point::new(trunk, level),
-                Point::new(trunk, pass),
-                Point::new(over, pass),
-                Point::new(over, at),
-            ]);
-        } else if at != level {
-            cable.extend([Point::new(trunk, level), Point::new(trunk, at)]);
-        }
-        cable.push(Point::new(
-            if flanked && far && !under {
-                x + width + OFF
-            } else {
-                x - OFF
-            },
-            at,
-        ));
-        arms.push(ArmPlace {
-            head: Rect::new(x, y, width, HEAD),
-            cells,
-            more,
-            cable,
-        });
-        if under {
-            below = end + APART;
-        } else {
-            ends[usize::from(far)] = end + APART;
-        }
-        if wide {
-            ends = [end + APART; 2];
-            pass = end + OFF;
-        }
-    }
-    // Newest first along the row, each tied to the one that came after it.
-    let row = -(RAIL + PAST_OVER + PAST.y);
-    let step = PAST.x + PAST_GAP;
-    let down = offset + indent / 2. + CELL_GAP;
-    let mut past: Vec<(Rect, Vec<Point>)> = (0..plan.past)
-        .map(|i| {
-            let r = Rect::new(i as f32 * step, row, PAST.x, PAST.y);
-            let cable = if i == 0 {
-                let start = indent / 2. + CELL_GAP;
-                vec![
-                    Point::new(start, r.end().y),
-                    Point::new(start, rail),
-                    Point::new(down, rail),
-                    Point::new(down, 0.),
-                ]
-            } else {
-                let y = r.center().y;
-                vec![
-                    Point::new(r.origin.x, y),
-                    Point::new(r.origin.x - PAST_GAP, y),
-                ]
-            };
-            (r, cable)
-        })
-        .collect();
-    let across = plan.past.max(1);
-    past.extend((0..plan.listed).map(|i| {
-        let up = (i / across + 1) as f32 * (PAST.y + CELL_GAP);
-        let r = Rect::new((i % across) as f32 * step, row - up, PAST.x, PAST.y);
-        (r, Vec::new())
-    }));
-    SearchMap {
-        subject,
-        needs,
-        parts,
-        stem,
-        arms,
-        past,
-    }
-}
-
-impl SearchMap {
-    /// Everything but the earlier searches.
-    pub fn bounds(&self) -> Rect {
-        let top = Rect::new(0., -RAIL, SUBJECT, RAIL);
-        self.parts
-            .iter()
-            .copied()
-            .chain(self.needs)
-            .chain(self.arms.iter().map(ArmPlace::bounds))
-            .fold(self.subject.union(top), Rect::union)
-    }
-
-    pub fn rect(&self, spot: Spot) -> Option<Rect> {
-        match spot {
-            Spot::Subject => Some(self.subject),
-            Spot::Part(i) => self.parts.get(i).copied(),
-            Spot::Cell(arm, i) => self.arms.get(arm)?.cells.get(i).copied(),
-            Spot::More(arm) => self.arms.get(arm)?.more,
-            Spot::Past(i) => self.past.get(i).map(|(r, _)| *r),
-        }
-    }
-
-    fn spots(&self) -> impl Iterator<Item = (Spot, Rect)> + '_ {
-        let arms = self.arms.iter().enumerate().flat_map(|(a, arm)| {
-            let cells = arm.cells.iter().enumerate();
-            cells
-                .map(move |(i, r)| (Spot::Cell(a, i), *r))
-                .chain(arm.more.map(|r| (Spot::More(a), r)))
-        });
-        let parts = self.parts.iter().enumerate();
-        let past = self.past.iter().enumerate();
-        std::iter::once((Spot::Subject, self.subject))
-            .chain(parts.map(|(i, r)| (Spot::Part(i), *r)))
-            .chain(past.map(|(i, (r, _))| (Spot::Past(i), *r)))
-            .chain(arms)
-    }
-
-    /// What an arrow key leads to: the nearest thing that way, along the
-    /// cables. Nothing that way stays where it is.
-    pub fn next(&self, from: Spot, way: Way) -> Spot {
-        let Some(at) = self.rect(from) else {
-            return Spot::Subject;
-        };
-        let (a, b) = (at.center(), at);
-        // Sideways from the subject goes to the start of what is there.
-        let level = match (from, way) {
-            (Spot::Subject, Way::Right | Way::Left) => HEAD,
-            (_, Way::Right | Way::Left) if at.size.y > 120. => at.origin.y + HEAD,
-            _ => a.y,
-        };
-        let reach = |r: Rect| {
-            let (gap, aside) = match way {
-                Way::Right => (
-                    r.origin.x - b.end().x,
-                    level.clamp(r.origin.y, r.end().y) - level,
-                ),
-                Way::Left => (
-                    b.origin.x - r.end().x,
-                    level.clamp(r.origin.y, r.end().y) - level,
-                ),
-                Way::Down => (
-                    r.origin.y - b.end().y,
-                    a.x.clamp(r.origin.x, r.end().x) - a.x,
-                ),
-                Way::Up => (
-                    b.origin.y - r.end().y,
-                    a.x.clamp(r.origin.x, r.end().x) - a.x,
-                ),
-            };
-            // Up and down stay in their column.
-            let strays = matches!(way, Way::Up | Way::Down) && aside.abs() > GUTTER / 2.;
-            (gap > -1. && !strays).then(|| gap + aside.abs() * 2.)
-        };
-        self.spots()
-            .filter(|(spot, _)| *spot != from)
-            .filter_map(|(spot, r)| Some((spot, reach(r)?)))
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map_or(from, |(spot, _)| spot)
-    }
-}
-
-/// One thing on the map that can be pointed at.
+/// One thing that can be pointed at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Spot {
-    Subject,
-    Part(usize),
-    Cell(usize, usize),
-    More(usize),
+    /// Try again, or whatever else the name asks for.
+    Name,
+    Shot(usize),
+    Page(usize),
+    Jump(usize),
+    /// A row of a group beside the pages.
+    Side(usize, usize),
+    Foot(usize),
+    /// An earlier search.
     Past(usize),
 }
 
@@ -578,4 +548,240 @@ pub enum Way {
     Right,
     Up,
     Down,
+}
+
+/// What an arrow key leads to: the nearest thing that way. Nothing that way
+/// stays where it is.
+pub fn next(spots: &[(Spot, Rect)], from: Spot, way: Way) -> Spot {
+    let Some((_, at)) = spots.iter().find(|(s, _)| *s == from) else {
+        return from;
+    };
+    let reach = |r: Rect| {
+        let (gap, aside) = match way {
+            Way::Right => (r.origin.x - at.end().x, apart(at, &r, false)),
+            Way::Left => (at.origin.x - r.end().x, apart(at, &r, false)),
+            Way::Down => (r.origin.y - at.end().y, apart(at, &r, true)),
+            Way::Up => (at.origin.y - r.end().y, apart(at, &r, true)),
+        };
+        // Up and down stay in their column, sideways goes to what is level.
+        let near = matches!(way, Way::Left | Way::Right) || aside < 1.;
+        (gap > -2. * PAD - 1. && near).then_some(gap.max(0.) + aside * 2.)
+    };
+    let ahead = |r: Rect| {
+        let (a, b) = (at.center(), r.center());
+        match way {
+            Way::Right => b.x > a.x,
+            Way::Left => b.x < a.x,
+            Way::Down => b.y > a.y,
+            Way::Up => b.y < a.y,
+        }
+    };
+    spots
+        .iter()
+        .filter(|(spot, r)| *spot != from && ahead(*r))
+        .filter_map(|(spot, r)| Some((*spot, reach(*r)?)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(from, |(spot, _)| spot)
+}
+
+/// How far two are from sharing a column, or a line.
+fn apart(a: &Rect, b: &Rect, column: bool) -> f32 {
+    let (a, b) = if column {
+        ((a.origin.x, a.end().x), (b.origin.x, b.end().x))
+    } else {
+        ((a.origin.y, a.end().y), (b.origin.y, b.end().y))
+    };
+    (b.0 - a.1).max(a.0 - b.1).max(0.)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan() -> SheetPlan {
+        SheetPlan {
+            name: 44.,
+            pages: vec![110., 74., 60., 60., 74.],
+            foot: vec![80., 90.],
+            side: vec![Group { rows: vec![60.; 3] }, Group { rows: vec![34.; 4] }],
+            ..SheetPlan::default()
+        }
+    }
+
+    fn all(place: &SheetPlace) -> Vec<(Spot, Rect)> {
+        let each = |rects: &[Rect], spot: fn(usize) -> Spot| {
+            rects
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (spot(i), *r))
+                .collect::<Vec<_>>()
+        };
+        let mut out = each(&place.shots, Spot::Shot);
+        out.extend(each(&place.pages, Spot::Page));
+        out.extend(each(&place.jumps, Spot::Jump));
+        out.extend(each(&place.foot, Spot::Foot));
+        for (g, (_, rows)) in place.side.iter().enumerate() {
+            out.extend(rows.iter().enumerate().map(|(i, r)| (Spot::Side(g, i), *r)));
+        }
+        out
+    }
+
+    #[test]
+    fn nothing_covers_anything_else() {
+        for (room, own, shots) in [(1200., true, 0), (500., true, 0), (900., false, 12)] {
+            let place = sheet(&SheetPlan {
+                breadth: Breadth::of(room),
+                own,
+                jumps: vec![90.; 6],
+                facts: 40.,
+                shots: vec![0.67, 1.5, 1.78, 0.7, 1.33, 1., 1.5, 0.7][..shots.min(8)].to_vec(),
+                ..plan()
+            });
+            let all = all(&place);
+            for (i, (a, ar)) in all.iter().enumerate() {
+                assert!(ar.end().y <= place.size.y + 0.01, "{a:?} hangs out");
+                assert!(ar.end().x <= place.size.x + PAD + 0.01, "{a:?} hangs out");
+                for (b, br) in &all[i + 1..] {
+                    assert!(!ar.overlaps(*br), "{a:?} covers {b:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_search_fills_the_room_it_has() {
+        for room in 420..1400 {
+            let breadth = Breadth::of(room as f32);
+            assert!(breadth.whole <= room as f32);
+            assert!(breadth.list <= LIST && breadth.side >= 190.);
+            let (across, wide) = breadth.cards(5);
+            assert!(across as f32 * (wide + NEAR) - NEAR <= breadth.whole + 0.01);
+        }
+        // Side by side when it can be, and never one card alone in a row.
+        assert_eq!(Breadth::of(1028.).cards(5).0, 5);
+        assert_eq!(Breadth::of(850.).cards(5).0, 3);
+        assert_eq!(Breadth::of(664.).list, 664.);
+    }
+
+    #[test]
+    fn a_thing_stands_over_its_pages_in_a_row() {
+        for (room, first) in [(1200., 5), (850., 5), (850., 3), (600., 5), (600., 1)] {
+            let breadth = Breadth::of(room);
+            let of = |pages: usize| {
+                sheet(&SheetPlan {
+                    breadth,
+                    own: true,
+                    jumps: vec![90.; 6],
+                    shots: vec![0.7, 1.5, 1.5, 1.8],
+                    named: 200.,
+                    marks: vec![80.; 3],
+                    cards: Some(Cards { first, own: 110. }),
+                    pages: [vec![0.], (0..pages).map(|i| 64. + i as f32).collect()].concat(),
+                    side: vec![Group { rows: vec![40.; 3] }, Group { rows: vec![40.] }],
+                    ..plan()
+                })
+            };
+            let (few, many) = (of(first), of(first + 4));
+            let all: Vec<Rect> = all(&few).into_iter().map(|(_, r)| r).collect();
+            for (i, a) in all.iter().chain(&few.marks).enumerate() {
+                assert!(a.end().x <= few.size.x + PAD && a.end().y <= few.size.y);
+                assert!(all[(i + 1).min(all.len())..]
+                    .iter()
+                    .all(|b| !a.overlaps(*b)));
+            }
+            // More of them keep the first ones as wide as they were.
+            let (across, wide) = breadth.cards(first);
+            assert!(few.pages[1..].iter().all(|r| r.size.x == wide));
+            let kept = 1 + first - first % across;
+            assert_eq!(few.pages[..kept], many.pages[..kept]);
+        }
+    }
+
+    #[test]
+    fn more_pages_push_only_what_is_below_them() {
+        let first = sheet(&plan());
+        let mut more = plan();
+        more.pages.extend([60.; 5]);
+        let more = sheet(&more);
+        assert_eq!(first.pages, more.pages[..5]);
+        assert_eq!(first.side, more.side);
+        assert_eq!(more.foot[0].origin.y - first.foot[0].origin.y, 300.);
+    }
+
+    #[test]
+    fn a_page_opened_beside_the_list_does_not_move_it() {
+        let shut = sheet(&plan());
+        let open = sheet(&SheetPlan {
+            beside: Point::new(928., 696.),
+            ..plan()
+        });
+        // Its rows are cut shorter, and stay where they were.
+        let rows = |sheet: &SheetPlace| {
+            let rows = sheet.pages.iter().chain(&sheet.foot);
+            rows.map(|r| (r.origin, r.size.y)).collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&shut), rows(&open));
+        // Pictures and words go under it, and leave the name where it was.
+        let seen = sheet(&SheetPlan {
+            beside: Point::new(928., 696.),
+            shots: vec![1.5; 5],
+            words: 60.,
+            facts: 40.,
+            ..plan()
+        });
+        assert_eq!(rows(&seen), rows(&open));
+        let foot = seen.foot[0].end().y;
+        let under = seen.shots.iter().chain([&seen.words, &seen.facts]);
+        assert!(under.clone().all(|r| r.origin.y > foot && r.size.x <= SLIM));
+        for sheet in [&open, &seen] {
+            let rects = all(sheet).into_iter().map(|(_, r)| r);
+            for rect in rects.chain([sheet.words, sheet.facts]) {
+                assert!(!rect.overlaps(sheet.beside));
+            }
+        }
+    }
+
+    #[test]
+    fn a_band_is_as_wide_as_the_sheet_and_cuts_nothing() {
+        let ratios = [0.67, 1.5, 1.78, 0.7, 1.33, 1., 1.5, 0.7];
+        let band = super::band(&ratios, WIDE, 1);
+        assert!((3..=8).contains(&band.len()));
+        assert!((band.last().unwrap().end().x - WIDE).abs() < 1.);
+        for (r, ratio) in band.iter().zip(ratios) {
+            assert!((r.size.x / r.size.y - ratio).abs() < 0.01);
+            assert!((LOW..=HIGH).contains(&r.size.y));
+        }
+        let wall = super::band(&[1.4; 24], WIDE, 12);
+        assert_eq!(wall.len(), 24);
+    }
+
+    #[test]
+    fn a_column_goes_around_what_lies_in_it() {
+        let line = |open| Line {
+            height: if open { 500. } else { 40. },
+            open,
+            follows: false,
+        };
+        let lines = [line(false), line(false), line(true), line(false)];
+        let free = stack(&lines, WIDE, &[]);
+        assert_eq!(free, [0., 46., 118., 650.]);
+        let card = Rect::new(300., 300., 200., 100.);
+        let around = stack(&lines, WIDE, &[card]);
+        assert_eq!(around[..2], free[..2]);
+        assert_eq!(around[2], 432.);
+    }
+
+    #[test]
+    fn arrows_follow_the_eye() {
+        let place = sheet(&plan());
+        let all = all(&place);
+        let go = |from, way| next(&all, from, way);
+        assert_eq!(go(Spot::Page(0), Way::Down), Spot::Page(1));
+        assert_eq!(go(Spot::Page(4), Way::Down), Spot::Foot(0));
+        assert_eq!(go(Spot::Foot(0), Way::Right), Spot::Foot(1));
+        assert_eq!(go(Spot::Page(0), Way::Right), Spot::Side(0, 0));
+        assert_eq!(go(Spot::Side(0, 2), Way::Down), Spot::Side(1, 0));
+        assert_eq!(go(Spot::Side(0, 0), Way::Left), Spot::Page(0));
+        assert_eq!(go(Spot::Page(0), Way::Up), Spot::Page(0));
+    }
 }

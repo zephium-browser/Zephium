@@ -5,29 +5,27 @@
 //! out before anything on it is drawn, and fills whatever place it is given.
 
 mod cable;
-mod entry;
-mod figures;
-mod goods;
-mod needs;
 mod picture;
-mod subject;
+mod sheet;
+mod things;
 
 pub use cable::{cables, paint_cable, Cable};
-pub use entry::{Film, Line, Past, Plate, Remark, Shelf, View, ViewKind};
-pub use figures::{Paper, Series};
-pub use goods::{Offer, Product};
-pub use needs::{Budget, Choice, Needs};
 pub use picture::{ground_for, Pane, Still};
-pub use subject::{PartRow, SubjectCard};
-
-use gpui::{
-    div, px, App, Div, Hsla, IntoElement, ParentElement, Pixels, RenderImage, SharedString, Styled,
-    TextRun, WindowTextSystem,
+pub use sheet::{
+    heading, width, ClipRow, Facts, Foot, Head, PageRow, Shelf, Short, Shot, Strip, Told, MARGIN,
 };
+pub use things::{Mark, PageCard, Way, Whose};
+
 use std::sync::Arc;
 
+use gpui::{
+    div, px, App, Div, Hsla, ParentElement, Pixels, RenderImage, SharedString, Styled, TextRun,
+    WindowTextSystem,
+};
+
 use super::Typed as _;
-use crate::tokens::{radius, space, text, Look, Step};
+use crate::material::{Lit as _, Reach, Relief};
+use crate::tokens::{text, Depth, Look, Step};
 
 /// How large the canvas is drawn. 1 is its natural size.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -121,68 +119,49 @@ fn high(step: Step, lines: usize) -> f32 {
     f32::from(step.line) * lines as f32
 }
 
-/// Where something comes from, with its mark, and what else is worth a word.
-#[derive(Clone, Default)]
-pub struct Source {
-    pub icon: Option<Arc<RenderImage>>,
-    pub name: SharedString,
-    /// Such as a date.
-    pub end: SharedString,
-}
-
-impl Source {
-    fn is_empty(&self) -> bool {
-        self.name.is_empty() && self.end.is_empty()
-    }
-
-    fn draw(self, look: &Look, scale: Scale) -> Div {
-        let words = match (self.name.is_empty(), self.end.is_empty()) {
-            (false, false) => format!("{}  ·  {}", self.name, self.end).into(),
-            (true, _) => self.end,
-            (_, true) => self.name,
-        };
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(scale.of(space::s6()))
-            .children(self.icon.map(|icon| mark(icon, scale)))
-            .child(say(words, text::small(), 1, look.ink.tertiary, scale).flex_1())
-    }
-}
-
-/// The side of a site's mark here.
-const MARK: f32 = 13.;
-
-fn mark(icon: Arc<RenderImage>, scale: Scale) -> impl IntoElement {
-    gpui::img(icon)
-        .flex_none()
-        .size(scale.at(MARK))
-        .rounded(scale.of(radius::mark() * 0.6))
-}
-
-/// The name over what hangs together on the map.
-pub fn heading(name: &'static str, count: Option<usize>, look: &Look, scale: Scale) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(scale.of(space::s6()))
-        .child(say(name, text::label(), 1, look.ink.secondary, scale))
-        .children(
-            count.map(|n| say(n.to_string(), text::label(), 1, look.ink.tertiary, scale).figures()),
-        )
-}
-
-/// Unfolds the rest of an arm, or folds it again.
-pub fn more(words: impl Into<SharedString>, lit: bool, look: &Look, scale: Scale) -> Div {
-    let ink = if lit {
-        look.ink.primary
-    } else {
-        look.ink.tertiary
-    };
+/// A piece that lies on the canvas, lifted a little.
+pub(crate) fn lifted(corner: Pixels, look: &Look) -> Div {
     div()
         .size_full()
+        .bg(look.tone.raised)
+        .shadow(look.shadow(Depth::Control))
+        .lit(corner, look.edge(Relief::Raised, Reach::Control))
+}
+
+/// A site's own mark, or the first letter of its name.
+pub fn site_mark(
+    icon: Option<Arc<RenderImage>>,
+    site: &str,
+    side: f32,
+    look: &Look,
+    scale: Scale,
+) -> Div {
+    let at = scale.at(side);
+    let corner = at * 0.24;
+    let place = div()
         .flex()
+        .flex_none()
         .items_center()
-        .child(say(words, text::small(), 1, ink, scale))
+        .justify_center()
+        .size(at)
+        .rounded(corner);
+    match icon {
+        Some(icon) => place.child(gpui::img(icon).size(at).rounded(corner)),
+        None => {
+            let letter: String = site
+                .chars()
+                .find(|c| c.is_alphanumeric())
+                .map(|c| c.to_uppercase().collect())
+                .unwrap_or_default();
+            place.bg(look.fill.quiet_on).child(
+                div()
+                    .font_family(text::family())
+                    .text_size((at * 0.64 * 2.).round() / 2.)
+                    .line_height(at)
+                    .font_weight(gpui::FontWeight(text::label().weight))
+                    .text_color(look.ink.secondary)
+                    .child(letter),
+            )
+        }
+    }
 }

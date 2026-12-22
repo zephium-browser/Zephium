@@ -31,6 +31,8 @@ fn least_line() -> Pixels {
 }
 /// The least a card measures, in heights of its name, to show one.
 const NAMED: (f32, f32) = (3.2, 2.6);
+/// The same in heights of the line with it. A smaller page is all picture.
+const BODY: f32 = 3.5;
 /// The most lines of a note that are drawn from afar.
 const LINES: usize = 6;
 
@@ -118,7 +120,9 @@ impl Plan {
     pub(super) fn at(at: Bounds<Pixels>, near: f32, open: f32, pixel: f32) -> Self {
         let at = whole(at, pixel);
         let least = size::badge();
-        let named = at.size.width > least * NAMED.0 && at.size.height > least * NAMED.1;
+        let named = at.size.width > least * NAMED.0
+            && at.size.height > least * NAMED.1
+            && at.size.height > card::head() * near * BODY;
         let rim = card::frame() * near;
         let head = if named {
             (card::head() * near).max(least)

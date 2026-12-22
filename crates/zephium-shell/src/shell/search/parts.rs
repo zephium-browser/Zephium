@@ -1,0 +1,349 @@
+//! What stands for each thing that was found: its values, put into the parts
+//! any answer is made of.
+
+use super::place::{Below, Beside};
+use super::*;
+use url::Url;
+use zephium_search::{Clip, Jump, Page};
+use zephium_ui::parts::found::{
+    ClipRow, Facts, Foot, Head, Mark, PageCard, PageRow, Scale, Shelf, Short, Still, Told, Way,
+    Whose,
+};
+use zephium_ui::sign::Sign;
+
+impl SearchLayer {
+    pub(super) fn wall(&self) -> Option<&'static str> {
+        use zephium_search::Wall;
+        let State::Failed(Error::Wall(wall)) = self.now.as_ref()?.state else {
+            return None;
+        };
+        Some(match wall {
+            Wall::Challenge => "Your search engine needs to check that you’re human.",
+            Wall::Consent => "Your search engine needs your consent before showing results.",
+            Wall::LoginRequired => "Your search engine asks you to sign in.",
+            Wall::Denied => "Your search engine blocked this search.",
+            Wall::Unreadable => "Zephium couldn’t read the results. You can open them directly.",
+            Wall::NoResults => return None,
+        })
+    }
+
+    /// What a search says of itself while there is nothing to see.
+    fn state(&self) -> &'static str {
+        let Some(now) = &self.now else { return "" };
+        if let Some(wall) = self.wall() {
+            return wall;
+        }
+        match now.state {
+            _ if now.shown.is_some() => "",
+            State::Queued => "Waiting for another search to finish…",
+            State::Slow => "This takes longer than usual…",
+            State::Looking => "Looking…",
+            _ if now.found() => "Looking…",
+            State::Failed(Error::Offline) => "You’re offline. Connect and search again.",
+            State::Failed(Error::Invalid) => "These words can’t be searched. Try fewer.",
+            State::Failed(_) => "The search didn’t go through.",
+            State::Done => "Nothing found for these words. Try fewer, or other ones.",
+        }
+    }
+
+    /// Everything it found is there to be seen.
+    pub(super) fn sheet(&self) -> Option<&Arc<Sheet>> {
+        let now = self.now.as_ref()?;
+        now.shown.map(|_| &now.row.sheet)
+    }
+
+    pub(super) fn head(&self, shelf: Shelf, scale: Scale) -> Option<Head> {
+        let now = self.now.as_ref()?;
+        let state = self.state().into();
+        let Some(sheet) = self.sheet() else {
+            return Some(Head {
+                name: now.row.name(),
+                grand: false,
+                icon: None,
+                about: SharedString::default(),
+                words: SharedString::default(),
+                said: None,
+                meanings: Vec::new(),
+                state,
+                time: now.row.time(),
+                shelf,
+                scale,
+            });
+        };
+        let (said, meanings, note) = match &sheet.said {
+            Some(said) => (
+                (!said.said.is_empty())
+                    .then(|| (said.asked.clone().into(), said.said.clone().into())),
+                said.meanings.iter().map(|m| m.clone().into()).collect(),
+                said.note.clone(),
+            ),
+            None => (None, Vec::new(), String::new()),
+        };
+        // Beside a page only the name stays over the list.
+        let about = sheet.about.clone().filter(|a| !a.is_empty());
+        let about = about.filter(|_| !sheet.thing || !self.is_beside());
+        let words = sheet.words.clone();
+        let words = words.filter(|_| sheet.thing && self.told(scale).is_none());
+        Some(Head {
+            name: now.row.name(),
+            grand: sheet.thing,
+            icon: self.own_icon(sheet),
+            about: about.unwrap_or(note).into(),
+            words: words.unwrap_or_default().into(),
+            said,
+            meanings,
+            state,
+            time: now.row.time(),
+            shelf,
+            scale,
+        })
+    }
+
+    /// The mark of the place that was searched for stands before its name.
+    fn own_icon(&self, sheet: &Sheet) -> Option<Arc<RenderImage>> {
+        let page = sheet
+            .pages
+            .first()
+            .filter(|_| sheet.official && sheet.thing)?;
+        let home = sheet
+            .home
+            .as_ref()
+            .and_then(|home| self.site_icon(home, None));
+        home.or_else(|| self.site_icon(&page.url, page.icon.as_ref()))
+    }
+
+    pub(super) fn marks(&self, scale: Scale) -> Vec<Mark> {
+        let figures = self.sheet().map_or(&[][..], |sheet| &sheet.figures);
+        let mark = |figure: &zephium_search::Figure| Mark {
+            value: figure.value.clone().into(),
+            note: figure.note.clone().into(),
+            whose: Whose {
+                name: figure.note.clone().into(),
+                icon: figure.of.as_ref().and_then(|url| self.site_icon(url, None)),
+            },
+            scale,
+        };
+        figures.iter().map(mark).collect()
+    }
+
+    /// The way to its own page, by its address.
+    pub(super) fn own_way(&self, sheet: &Sheet, shelf: Shelf, scale: Scale) -> Option<Way> {
+        let page = sheet.pages.first().filter(|_| sheet.official)?;
+        let home = page.at.as_ref().or(sheet.home.as_ref());
+        let host = home.and_then(Url::host_str);
+        let name = host.map_or(&*page.site, |host| host.trim_start_matches("www."));
+        Some(Way {
+            name: name.to_owned().into(),
+            icon: None,
+            main: true,
+            shelf,
+            scale,
+        })
+    }
+
+    pub(super) fn way(&self, jump: &Jump, shelf: Shelf, scale: Scale) -> Way {
+        Way {
+            name: jump.name.clone().into(),
+            // Another site is known by its mark, a part of this one by its name.
+            icon: jump.at.as_ref().and_then(|at| self.site_icon(at, None)),
+            main: false,
+            shelf,
+            scale,
+        }
+    }
+
+    /// The pages around a thing, where each has something to show. A row in
+    /// which most have nothing but a name is kept low.
+    pub(super) fn page_card(
+        &self,
+        page: &Page,
+        icon: Option<Arc<RenderImage>>,
+        shelf: Shelf,
+        scale: Scale,
+    ) -> PageCard {
+        let full = self.sheet().is_some_and(|sheet| {
+            let own = usize::from(sheet.official);
+            let row = &sheet.pages[own..sheet.first_pages().max(own)];
+            let says = |p: &&Page| self.says(sheet, p).is_some() || p.picture.is_some();
+            row.iter().filter(says).count() * 2 > row.len()
+        });
+        let words = self.sheet().and_then(|sheet| self.says(sheet, page));
+        PageCard {
+            title: page.title.clone().into(),
+            whose: Whose {
+                name: page.site.clone().into(),
+                icon,
+            },
+            words: words.filter(|_| full).unwrap_or_default().into(),
+            price: page.price.clone().unwrap_or_default().into(),
+            picture: match full {
+                true => self.picture(page.picture.as_ref()),
+                false => Still::None,
+            },
+            shelf,
+            scale,
+        }
+    }
+
+    /// What a page says that is not said under the name already.
+    fn says(&self, sheet: &Sheet, page: &Page) -> Option<String> {
+        page.text.clone().filter(|_| page.text != sheet.words)
+    }
+
+    pub(super) fn voice_row(voice: &Page, shelf: Shelf, scale: Scale) -> ClipRow {
+        let place = match &voice.by {
+            Some(by) if !by.is_empty() => format!("{}, {by}", voice.site),
+            _ => voice.site.clone(),
+        };
+        let when = voice.when.iter().map(String::as_str);
+        let by: Vec<&str> = std::iter::once(&*place).chain(when).collect();
+        ClipRow {
+            title: voice.title.clone().into(),
+            by: by.join("  ·  ").into(),
+            length: SharedString::default(),
+            picture: Still::None,
+            shelf,
+            scale,
+        }
+    }
+
+    /// What a thing is, where it stands under its pictures or its pages.
+    pub(super) fn told(&self, scale: Scale) -> Option<Told> {
+        let sheet = self.sheet().filter(|sheet| sheet.thing)?;
+        let under = self.is_beside() || !self.shots().is_empty();
+        let words = sheet.words.clone().filter(|_| under)?;
+        Some(Told {
+            words: words.into(),
+            scale,
+        })
+    }
+
+    pub(super) fn facts(&self, scale: Scale) -> Option<Facts> {
+        let facts = &self.sheet()?.facts;
+        (!facts.is_empty()).then(|| Facts {
+            rows: self.is_beside() || self.told(scale).is_some(),
+            facts: facts
+                .iter()
+                .map(|(name, value)| (name.clone().into(), value.clone().into()))
+                .collect(),
+            scale,
+        })
+    }
+
+    pub(super) fn foot(&self, below: Below, shelf: Shelf, scale: Scale) -> Foot {
+        let sheet = self.sheet();
+        let answered = sheet.is_some_and(|s| s.first_pages() == 0 && !s.pages.is_empty());
+        let mut mark = None;
+        let (words, sign) = match below {
+            Below::More(1) if answered => ("1 page".to_owned(), Some(Sign::Down)),
+            Below::More(n) if answered => (format!("{n} pages"), Some(Sign::Down)),
+            Below::More(n) => (format!("{n} more"), Some(Sign::Down)),
+            Below::Fewer => ("Fewer".to_owned(), Some(Sign::Up)),
+            Below::Again => ("Try again".to_owned(), Some(Sign::Reload)),
+            Below::Deeper => ("Look deeper".to_owned(), Some(Sign::Search)),
+            Below::Engine => {
+                let engine = self.subject().and_then(|s| s.engine());
+                mark = self
+                    .engine_page()
+                    .and_then(|page| self.site_icon(&page, None));
+                let name = engine.map_or("The search page", |e| e.name());
+                (
+                    if self.wall().is_some() {
+                        format!("Open {name}")
+                    } else {
+                        name.to_owned()
+                    },
+                    mark.is_none().then_some(Sign::Outside),
+                )
+            }
+        };
+        Foot {
+            words: words.into(),
+            sign,
+            mark,
+            shelf,
+            scale,
+        }
+    }
+
+    pub(super) fn page_row(
+        &self,
+        i: usize,
+        page: &Page,
+        icon: Option<Arc<RenderImage>>,
+        picture: Still,
+        shelf: Shelf,
+        scale: Scale,
+    ) -> PageRow {
+        let site = match &page.by {
+            Some(by) if !by.is_empty() => format!("{}, {by}", page.site),
+            _ => page.site.clone(),
+        };
+        // Under the name of a thing, what tells its pages apart is the site.
+        let of_name = |now: &Now| zephium_search::same(&page.title, &now.row.name());
+        let (title, site, words) = if !site.is_empty() && self.now.as_ref().is_some_and(of_name) {
+            let words = page.text.as_ref().unwrap_or(&page.title);
+            (site, String::new(), words.clone())
+        } else {
+            (
+                page.title.clone(),
+                site,
+                page.text.clone().unwrap_or_default(),
+            )
+        };
+        PageRow {
+            first: i == 0 && !(site.is_empty() && page.site.is_empty()),
+            title: title.into(),
+            site: site.into(),
+            aside: page.when.clone().unwrap_or_default().into(),
+            price: page.price.clone().unwrap_or_default().into(),
+            words: words.into(),
+            icon,
+            picture,
+            slim_from: self.is_beside().then_some(self.breadth.list),
+            shelf,
+            scale,
+        }
+    }
+
+    pub(super) fn clip_row(clip: &Clip, picture: Still, shelf: Shelf, scale: Scale) -> ClipRow {
+        ClipRow {
+            title: clip.title.clone().into(),
+            by: [Some(&clip.by), clip.when.as_ref()]
+                .into_iter()
+                .flatten()
+                .filter(|w| !w.is_empty())
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("  ·  ")
+                .into(),
+            length: clip.length.clone().unwrap_or_default().into(),
+            picture,
+            shelf,
+            scale,
+        }
+    }
+
+    pub(super) fn short(
+        sheet: &Sheet,
+        kind: Beside,
+        i: usize,
+        shelf: Shelf,
+        scale: Scale,
+    ) -> Option<Short> {
+        let (words, end) = match kind {
+            Beside::Asks => (sheet.asks.get(i)?.clone(), String::new()),
+            Beside::Offers => {
+                let offer = sheet.offers.get(i)?;
+                (offer.shop.clone(), offer.price.clone())
+            }
+            Beside::Clips | Beside::Voices => return None,
+        };
+        Some(Short {
+            words: words.into(),
+            end: end.into(),
+            shelf,
+            scale,
+        })
+    }
+}
