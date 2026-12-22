@@ -28,13 +28,16 @@ mod pictures;
 pub(super) mod read;
 mod run;
 mod sheet;
+mod stands;
 mod work;
 mod world;
 mod written;
 
 pub use layer::AnswerLayer;
+pub(in crate::shell) use layer::TURN;
 pub use read::{short, shown};
 pub use run::{Now, Remedy, RunIntent, RunView, Running};
+pub(in crate::shell) use stands::{stands_as, BROAD as WIDE};
 pub use world::{Listing, Twofold};
 
 /// A citation: the place of a source in [`AnswerView::sources`], from 1.
@@ -189,6 +192,8 @@ pub struct AnswerView {
     pub sources: Vec<Source>,
     /// What the run is making next, while it works.
     pub next: Option<SharedString>,
+    /// How it stands on the canvas, where it is more than a page.
+    pub stands: Option<Arc<zephium_host::cards::runs::Layout>>,
 }
 
 impl Block {

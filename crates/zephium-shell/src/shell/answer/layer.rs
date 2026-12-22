@@ -8,6 +8,9 @@ use zephium_ui::tokens::{motion, Look};
 use super::pictures::Looks;
 use super::*;
 
+/// Between an answer and the next, which stands to its right.
+pub(in crate::shell) const TURN: f32 = 140.;
+
 /// The answer and its run, drawn over the canvas in world space.
 pub struct AnswerLayer {
     pub(in crate::shell) question: Option<QuestionCard>,
@@ -22,6 +25,23 @@ pub struct AnswerLayer {
     pub(super) picks: HashMap<u16, Option<Cite>>,
     pub(super) cards: HashMap<CardId, Rect>,
     pub(super) arrived: HashMap<u16, Instant>,
+    /// When each thing of it was first there, by what it is.
+    pub(super) came: HashMap<u64, Instant>,
+    /// All of it was there before it was first drawn, so nothing comes in.
+    pub(super) settled: bool,
+    /// The thing the pointer is on, and the one that is asked about.
+    pub(super) at: Option<usize>,
+    pub(super) about: Option<(usize, SharedString)>,
+    /// Where its things stand, so that one put elsewhere goes there.
+    pub(super) spots: std::rc::Rc<std::cell::RefCell<super::stands::glide::Spots>>,
+    /// The page whose picture stands large in it.
+    pub(super) large: Option<Cite>,
+    /// What was asked on from this answer, once it is an earlier one, and
+    /// the thing it was about.
+    pub(super) followed: Option<SharedString>,
+    pub(super) led: Option<usize>,
+    /// It was asked on another day, and stands before what came of it.
+    restored: bool,
     /// Comparison rows on their way from an earlier place: block, option, from.
     moving: HashMap<(u16, usize), (f32, Instant)>,
     /// Chart values on their way from earlier ones.
@@ -96,6 +116,9 @@ impl Sight {
         let p = self.camera.screen(Point::new(x, y), self.view) - self.view.origin;
         gpui::point(px(p.x), px(p.y))
     }
+    pub fn frame(&self) -> (Camera, Rect) {
+        (self.camera, self.view)
+    }
     /// How wide the canvas is in the window.
     pub fn wide(&self) -> f32 {
         self.view.size.x
@@ -112,10 +135,23 @@ impl Sight {
             .well
             .blend(if lit { look.ink.secondary } else { look.link })
     }
-    /// A line through these places on the canvas.
-    pub fn cable(&self, points: &[(f32, f32)], lit: bool) -> (bool, Cable) {
+    /// A line that leaves one place level and comes level to the other.
+    pub fn cable(&self, from: Point, to: Point, lit: bool) -> (bool, Cable) {
+        // Enough of them that no step is seen.
+        const STEPS: usize = 24;
+        let steps = if (from.y - to.y).abs() > 1. { STEPS } else { 1 };
+        let at = |i: usize| {
+            let t = i as f32 / steps as f32;
+            // A curve whose ends are pulled level to halfway across.
+            let across = 1.5 * t * (1. - t) + t * t * t;
+            let down = t * t * (3. - 2. * t);
+            self.point(
+                from.x + (to.x - from.x) * across,
+                from.y + (to.y - from.y) * down,
+            )
+        };
         let line = Cable {
-            points: points.iter().map(|p| self.point(p.0, p.1)).collect(),
+            points: (0..=steps).map(at).collect(),
             ink: self.ink(lit),
             dot: true,
         };
@@ -142,6 +178,9 @@ impl AnswerLayer {
             scale: Scale(1.),
             look: cx.look(),
         };
+        if let Some(layout) = &doc.stands {
+            return vec![self.column(doc, layout, width, (&sight, &trace), cx)];
+        }
         if doc.written() {
             return vec![self.paper_of(doc, width, (&sight, &trace), (false, false), cx)];
         }
@@ -206,6 +245,15 @@ impl AnswerLayer {
             picks: Default::default(),
             cards: HashMap::new(),
             arrived: HashMap::new(),
+            came: HashMap::new(),
+            settled: false,
+            at: None,
+            about: None,
+            spots: Default::default(),
+            large: None,
+            followed: None,
+            led: None,
+            restored: false,
             moving: HashMap::new(),
             bars: HashMap::new(),
             left: HashMap::new(),
@@ -261,16 +309,35 @@ impl AnswerLayer {
         cx.notify();
     }
 
-    /// Keep each turn's control IDs and source numbers in its own layer.
-    pub fn extend_answer(&mut self, cx: &mut Context<Self>) {
+    /// Goes on from the answer. It stays where it stands, with its own pages
+    /// and what was `asked` of it, and what comes next is to stand at `at`.
+    pub fn extend_answer(&mut self, asked: SharedString, at: Point, cx: &mut Context<Self>) {
         if let Some(doc) = self.doc.take() {
             self.further = None;
-            let previous = cx.new(|_| {
-                let mut layer = Self::with_frame(self.frame.clone());
-                layer.doc = Some(doc);
-                layer.written = self.written.clone();
-                layer.picks = self.picks.clone();
-                layer
+            let next = QuestionCard {
+                hits: vec![],
+                pages: vec![],
+                at,
+                words: asked.clone(),
+                plan: vec![],
+                kept: SharedString::default(),
+                done: false,
+            };
+            let question = self.question.replace(next);
+            let previous = cx.new(|_| Self {
+                doc: Some(doc),
+                question,
+                written: self.written.clone(),
+                picks: self.picks.clone(),
+                looks: self.looks.hand_over(),
+                came: std::mem::take(&mut self.came),
+                spots: std::mem::take(&mut self.spots),
+                extent: std::mem::take(&mut self.extent),
+                wide: self.wide.take(),
+                cards: self.cards.clone(),
+                followed: Some(asked),
+                led: self.about.take().map(|(i, _)| i),
+                ..Self::with_frame(self.frame.clone())
             });
             self.listen_to(&previous, cx);
             self.history.push(previous);
@@ -280,17 +347,54 @@ impl AnswerLayer {
         }
     }
 
-    pub(in crate::shell) fn prepend_answer(&mut self, view: AnswerView, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn prepend_answer(
+        &mut self,
+        view: AnswerView,
+        asked: SharedString,
+        cx: &mut Context<Self>,
+    ) {
         let previous = cx.new(|cx| {
             let mut l = Self::with_frame(self.frame.clone());
             l.set_answer(Some((view, Point::new(0., 0.))), cx);
+            l.looks.share_reader(&self.looks);
+            l.followed = Some(asked);
+            l.restored = true;
             l
         });
         self.listen_to(&previous, cx);
         self.history.insert(0, previous);
     }
 
+    /// The earlier answers stand to the left, each where it was asked, or in
+    /// a row before the first of them that is known.
+    pub(super) fn line_up(&self, first: Point, cx: &mut Context<Self>) {
+        let mut next = first;
+        for turn in self.history.iter().rev() {
+            turn.update(cx, |turn, _| {
+                let Some((view, at)) = &mut turn.doc else {
+                    return;
+                };
+                if turn.restored {
+                    *at = next - Point::new(super::sheet::wide(view) + TURN, 0.);
+                }
+                next = *at;
+            });
+        }
+    }
+
+    /// Where all of it stands, with what was asked before.
+    pub fn span(&self, cx: &gpui::App) -> Option<Rect> {
+        let earlier = self.history.iter().filter_map(|t| t.read(cx).bounds());
+        earlier.chain(self.paper()).reduce(crate::model::union)
+    }
+
+    /// Whether anything of it, now or earlier, is on its way.
+    fn moves(&self, cx: &gpui::App) -> bool {
+        self.busy() || self.history.iter().any(|t| t.read(cx).busy())
+    }
+
     fn listen_to(&self, previous: &Entity<Self>, cx: &mut Context<Self>) {
+        cx.observe(previous, |_, _, cx| cx.notify()).detach();
         let events = cx.subscribe(previous, |_, _, intent: &AnswerIntent, cx| {
             if matches!(
                 intent,
@@ -371,6 +475,10 @@ impl AnswerLayer {
             self.hover = None;
             self.over = None;
             self.arrived.clear();
+            self.came.clear();
+            self.at = None;
+            self.about = None;
+            self.spots.borrow_mut().clear();
             self.moving.clear();
             self.bars.clear();
             self.left.clear();
@@ -558,6 +666,8 @@ impl AnswerLayer {
             || self.bars.values().any(|m| m.1.elapsed() < open)
             || self.left.values().any(|m| m.1.elapsed() < open)
             || self.arrived.values().any(|at| at.elapsed() < open)
+            || self.came.values().any(|at| at.elapsed() < open)
+            || self.spots.borrow().moving()
             || self.fresh.values().any(|at| at.elapsed() < motion::fresh())
             || self.landed.values().any(|at| at.elapsed() < open)
             || self
@@ -594,7 +704,10 @@ impl AnswerLayer {
 
     /// Opens the page a source is, on the canvas or as it was read.
     pub(super) fn open_source(&mut self, n: Cite, cx: &mut Context<Self>) {
-        let Some(source) = self.doc.as_ref().and_then(|(d, _)| d.source(n)) else {
+        let Some((doc, _)) = &self.doc else {
+            return;
+        };
+        let (answer, Some(source)) = (doc.card, doc.source(n)) else {
             return;
         };
         match (source.card, source.live, &source.url) {
@@ -603,6 +716,7 @@ impl AnswerLayer {
                 cx.emit(i)
             }
             (Some(card), true, _) => cx.emit(AnswerIntent::OpenSource(card)),
+            (None, _, Some(url)) => cx.emit(AnswerIntent::OpenLink(answer, url.to_string())),
             _ => {}
         }
     }
@@ -713,7 +827,7 @@ impl Render for AnswerLayer {
             self.seen = true;
             cx.emit(AnswerIntent::Seen);
         }
-        if folds || turns || self.busy() {
+        if folds || turns || self.moves(cx) {
             window.request_animation_frame();
         }
         // The bright ones lie over the rest.
@@ -731,6 +845,7 @@ pub(super) fn test_answer(card: u128) -> AnswerView {
         blocks: vec![],
         sources: vec![],
         next: None,
+        stands: None,
     }
 }
 

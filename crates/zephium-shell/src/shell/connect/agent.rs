@@ -121,7 +121,12 @@ impl Shell {
                     .answer
                     .is_some_and(|id| selected.iter().any(|s| s.card == id))
             {
-                self.answer_layer.update(cx, |l, cx| l.extend_answer(cx));
+                let at = self.next_turn(cx).unwrap_or_default();
+                self.answer_layer
+                    .update(cx, |l, cx| l.extend_answer(words.clone().into(), at, cx));
+                // They asked for it, so the view goes along.
+                self.canvas.update(cx, |c, _| c.untouch());
+                self.face(Rect::new(at.x, at.y, answer::WIDE, 420.), cx);
             } else {
                 self.answer_layer
                     .update(cx, |l, cx| l.set_question(None, cx));
@@ -653,7 +658,6 @@ impl Shell {
             if self.place == Place::Canvas
                 && !self.canvas.read(cx).touched()
                 && !self.answer_in_sight(cx)
-                && self.answer_layer.read(cx).history.is_empty()
             {
                 match asked {
                     Some(asked) => self.follow(crate::model::union(asked, page), 0.55, cx),
@@ -783,7 +787,8 @@ impl Shell {
             && agent.shown.is_none()
             && self.place == Place::Canvas
         {
-            self.follow(Rect::new(question.at.x, question.at.y, 640., 420.), 0.8, cx);
+            let at = question.at;
+            self.face(Rect::new(at.x, at.y, answer::WIDE, 420.), cx);
         }
         let reader = self.pages.borrow().search_pictures();
         self.answer_layer.update(cx, |l, cx| {
@@ -824,11 +829,7 @@ impl Shell {
         }
         if answer.is_some() && answer == row.answer {
             self.draw_answer(cx);
-            if frame_answer
-                && self.answer_layer.read(cx).history.is_empty()
-                && !self.canvas.read(cx).touched()
-                && self.place == Place::Canvas
-            {
+            if frame_answer && !self.canvas.read(cx).touched() && self.place == Place::Canvas {
                 self.face_answer(cx);
                 if self.connected.place.review == Some(key.run) && self.connected.agent.done {
                     self.connected.place.review = None;
@@ -883,6 +884,9 @@ impl Shell {
             None => "Working on it".into(),
         };
         view.next = agent.live.then_some(next);
+        if agent.live {
+            view.stands = answer::stands_as(doc.layout_so_far());
+        }
         let written = doc
             .answer
             .written_for()
@@ -971,10 +975,11 @@ impl Shell {
                         .find(|h| h.first.item.url.as_str() == url)
                         .map(|h| h.first.item.id.clone())
                 });
-                if let Some(hit) = hit {
-                    self.handle_answer(&AnswerIntent::Result(*id, hit), w, cx)
-                }
-                return;
+                return match hit {
+                    Some(hit) => self.handle_answer(&AnswerIntent::Result(*id, hit), w, cx),
+                    // The search it came from has gone; its address has not.
+                    None => self.open_page(url.clone(), Origin::Card(*id)),
+                };
             }
             AnswerIntent::OpenLink(card, url) => {
                 return self.open_page(url.clone(), Origin::Card(*card))
@@ -1093,11 +1098,6 @@ impl Shell {
     }
 }
 
-fn failure(error: runs::Error) -> Now {
-    use runs::Error::*;
-    use zephium_core::work::model::WorkModelError as M;
-    let what = match error {
-        Model(M::Network) => "Can’t reach the answer service. Check your connection.",
 #[test]
 fn a_late_reply_never_lands_in_another_conversation() -> anyhow::Result<()> {
     super::super::bench::run(|b| {
@@ -1141,6 +1141,11 @@ fn a_late_reply_never_lands_in_another_conversation() -> anyhow::Result<()> {
 pub(in crate::shell) const TOO_LONG: &str =
     "This is too long to read at once. Shorten it, or ask about a part of it.";
 
+fn failure(error: runs::Error) -> Now {
+    use runs::Error::*;
+    use zephium_core::work::model::WorkModelError as M;
+    let what = match error {
+        Model(M::Network) => "Can’t reach the answer service. Check your connection.",
         Model(M::Unauthorized | M::MissingKey) => "The answer service needs a new session.",
         Model(M::RateLimited { .. } | M::Overloaded) => {
             "The answer service is busy. Try again shortly."

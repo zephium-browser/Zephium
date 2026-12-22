@@ -237,14 +237,14 @@ impl AnswerLayer {
         }
     }
 
-    fn follows(&self, cx: &mut Context<Self>) -> Hears<SharedString> {
+    pub(super) fn follows(&self, cx: &mut Context<Self>) -> Hears<SharedString> {
         let layer = cx.weak_entity();
         std::rc::Rc::new(move |url, _, cx| {
             let _ = layer.update(cx, |this, cx| this.open_link(&url, cx));
         })
     }
 
-    fn runs(&self, doc: &AnswerView, words: &[Span], sight: &Sight) -> Vec<Run> {
+    pub(super) fn runs(&self, doc: &AnswerView, words: &[Span], sight: &Sight) -> Vec<Run> {
         words
             .iter()
             .enumerate()
@@ -329,6 +329,19 @@ impl AnswerLayer {
             }
         }
         page.into_any_element()
+    }
+
+    /// One part of the page where it stands by itself.
+    pub(super) fn said(
+        &mut self,
+        doc: &AnswerView,
+        block: &Block,
+        width: f32,
+        from: (&Sight, &Trace),
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.piece(doc, block, width, Voice::Goes, from, live, cx)
     }
 
     /// One part of the page.

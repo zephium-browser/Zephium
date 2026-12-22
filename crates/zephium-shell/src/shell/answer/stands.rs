@@ -1,0 +1,307 @@
+//! An answer as things on the canvas, with no card around it: what it comes
+//! to, as large as the name of what a search is for, the things themselves,
+//! and at their foot the pages they are from and the way on.
+
+use std::hash::{Hash, Hasher};
+
+use zephium_host::cards::runs::{Layout, Stands, Words};
+use zephium_ui::parts::answer::{self as look, Hears, Prose, Trace};
+use zephium_ui::tokens::{motion, space, text};
+
+use super::layer::{eased, AnswerLayer, Sight};
+use super::*;
+use gpui::canvas;
+
+mod choice;
+mod comes;
+mod foot;
+pub(super) mod glide;
+mod see;
+
+use glide::Glide;
+
+/// As wide as it stands where there is room, and from where on its things
+/// stand side by side.
+pub(in crate::shell) const BROAD: f32 = 1108.;
+const BOTH: f32 = 720.;
+/// Words are read in lines no longer than this.
+const LINE: f32 = 800.;
+/// Between its regions, and between things of one kind.
+const APART: f32 = 28.;
+const NEAR: f32 = 12.;
+/// How much higher than it is a picture may be drawn, to end where the words
+/// beside it end. No more of it is cut than this.
+const STRETCH: f32 = 1.07;
+/// How far a thing rises as it comes.
+const RISE: f32 = 10.;
+
+/// What everything in one answer is drawn with.
+#[derive(Clone, Copy)]
+struct On<'a> {
+    doc: &'a AnswerView,
+    sight: &'a Sight,
+    trace: &'a Trace,
+    width: f32,
+    /// It lies on the canvas, and not in a column beside a page.
+    free: bool,
+}
+
+impl On<'_> {
+    fn both(&self) -> bool {
+        self.width >= BOTH
+    }
+    fn wide(self, width: f32) -> Self {
+        Self { width, ..self }
+    }
+}
+
+/// The way it stands, where that is more than a page.
+pub(in crate::shell) fn stands_as(layout: Layout) -> Option<Arc<Layout>> {
+    let own = match layout.stands {
+        Stands::Choice { .. } | Stands::Work { .. } | Stands::Coming => true,
+        Stands::Page => layout.head.is_some() && layout.rest.is_empty(),
+        _ => false,
+    };
+    own.then(|| Arc::new(layout))
+}
+
+/// What a thing is known by from one frame to the next.
+fn key(what: impl Hash) -> u64 {
+    let mut key = std::collections::hash_map::DefaultHasher::new();
+    what.hash(&mut key);
+    key.finish()
+}
+
+/// Where a line leaves an answer: at the thing that was asked about, or at
+/// the words themselves.
+pub(super) fn asked_at(thing: Option<usize>) -> Option<u64> {
+    Some(thing.map_or_else(foot::own_key, choice::key_of))
+}
+
+impl AnswerLayer {
+    /// How far something has come since it was first there.
+    fn came(&mut self, what: impl Hash) -> f32 {
+        let now = Instant::now();
+        let still = self.settled;
+        let at = self.came.entry(key(what)).or_insert_with(|| {
+            if still {
+                now.checked_sub(motion::open()).unwrap_or(now)
+            } else {
+                now
+            }
+        });
+        eased(*at)
+    }
+
+    /// `el` as it comes in where it stays.
+    fn coming(&mut self, what: impl Hash, el: impl IntoElement, sight: &Sight) -> Div {
+        let part = self.came(what);
+        div()
+            .relative()
+            .top(sight.scale.at(RISE * (1. - part)))
+            .opacity(part)
+            .child(el)
+    }
+
+    /// `el` in a place of this size, on its way there if it stood elsewhere.
+    fn glide(&self, key: u64, wide: f32, high: f32, el: Div, sight: &Sight) -> AnyElement {
+        let size = gpui::size(sight.scale.at(wide), sight.scale.at(high));
+        Glide {
+            key,
+            size,
+            spots: self.spots.clone(),
+            sight: sight.frame(),
+            still: sight.look.reduce_motion,
+            child: el.size_full().into_any_element(),
+        }
+        .into_any_element()
+    }
+
+    /// Notes where the thing around it stands, for a line that leaves it.
+    fn stood(&self, key: u64, sight: &Sight) -> impl IntoElement {
+        let (spots, (camera, view)) = (self.spots.clone(), sight.frame());
+        canvas(
+            move |b, _, _| {
+                let at = Point::new(b.origin.x.into(), b.origin.y.into());
+                let size = Point::new(b.size.width.into(), b.size.height.into());
+                let size = size.scaled(camera.zoom().recip());
+                let origin = camera.world(at, view);
+                spots.borrow_mut().note(key, Rect { origin, size });
+            },
+            |_, _, _, _| (),
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
+    /// The same in a column beside a page, which has its own way to ask on.
+    pub(super) fn column(
+        &mut self,
+        doc: &AnswerView,
+        layout: &Layout,
+        width: f32,
+        (sight, trace): (&Sight, &Trace),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.settled = true;
+        let on = On {
+            doc,
+            sight,
+            trace,
+            width,
+            free: false,
+        };
+        self.stand(layout, on, None, cx).into_any_element()
+    }
+
+    pub(super) fn composed(
+        &mut self,
+        doc: &AnswerView,
+        layout: &Layout,
+        width: f32,
+        sight: &Sight,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let trace = self.trace(cx);
+        self.settled = self.came.is_empty() || sight.look.reduce_motion;
+        let on = On {
+            doc,
+            sight,
+            trace: &trace,
+            width,
+            free: true,
+        };
+        let (large, small) = match layout.stands {
+            Stands::Coming => {
+                let (large, small) = self.pages_read(sight, cx);
+                (large, Some(small))
+            }
+            _ => (vec![], None),
+        };
+        let large = self.large(large, width, (sight, &trace), cx);
+        let foot = self.foot_of(small, on, window, cx);
+        self.stand(layout, on, large, cx)
+            .child(div().pt(sight.scale.at(APART)).child(foot))
+            .into_any_element()
+    }
+
+    /// What it comes to, its things, and what is said after them.
+    fn stand(
+        &mut self,
+        layout: &Layout,
+        on: On,
+        coming: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let s = on.sight.scale;
+        let (head, main) = match &layout.stands {
+            Stands::Work { .. } => {
+                let (head, main) = self.see(layout, on, cx);
+                (head, Some(main))
+            }
+            Stands::Choice { .. } => {
+                let main = self.choice(layout, on, cx);
+                (self.verdict(layout, on, cx), Some(main))
+            }
+            _ => (self.verdict(layout, on, cx), coming),
+        };
+        let rest = self.others(layout, on, cx);
+        let below = |el: AnyElement| div().pt(s.at(APART)).child(el);
+        div()
+            .w(s.at(on.width))
+            .flex()
+            .flex_col()
+            .child(head)
+            .children(main.map(below))
+            .children(rest.map(|rest| below(rest.into_any_element())))
+    }
+
+    /// What it comes to, and the few words that decide.
+    fn verdict(&mut self, layout: &Layout, on: On, cx: &mut Context<Self>) -> AnyElement {
+        let (s, ink) = (on.sight.scale, on.sight.look.ink);
+        let step = if on.both() {
+            text::display()
+        } else {
+            text::heading()
+        };
+        let head = layout
+            .head
+            .clone()
+            .unwrap_or_else(|| on.doc.asked.to_string());
+        let head = look::words(head, step, 4, ink.primary, s).max_w(s.at(BROAD));
+        let head = self.coming("head", head, on.sight);
+        let words = self.told(&layout.words, on, cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(s.of(space::s8()))
+            .child(head)
+            .children(words)
+            .into_any_element()
+    }
+
+    /// The words that carry it.
+    fn told(&mut self, words: &[Words], on: On, cx: &mut Context<Self>) -> Option<Div> {
+        let s = on.sight.scale;
+        if words.is_empty() {
+            return None;
+        }
+        let step = if on.both() {
+            text::lead()
+        } else {
+            text::reading()
+        };
+        let told: Vec<_> = words
+            .iter()
+            .enumerate()
+            .map(|(i, words)| Prose {
+                id: format!("told-{i}").into(),
+                runs: self.runs(on.doc, words, on.sight),
+                step,
+                ink: on.sight.look.ink.secondary,
+                lines: None,
+                trace: on.trace.clone(),
+                open: self.follows(cx),
+                scale: s,
+            })
+            .collect();
+        let told = div()
+            .max_w(s.at(LINE))
+            .flex()
+            .flex_col()
+            .gap(s.of(space::s8()))
+            .children(told);
+        Some(self.coming("told", told, on.sight))
+    }
+
+    /// What the way it stands has no place for, below it, as it was written.
+    fn others(&mut self, layout: &Layout, on: On, cx: &mut Context<Self>) -> Option<Div> {
+        let ids = &layout.rest;
+        let blocks: Vec<&Block> = on
+            .doc
+            .blocks
+            .iter()
+            .filter(|b| ids.contains(&b.id))
+            .collect();
+        let width = on.width.min(super::written::MEASURE);
+        let drawn: Vec<AnyElement> = blocks
+            .into_iter()
+            .filter_map(|b| self.said(on.doc, b, width, (on.sight, on.trace), true, cx))
+            .collect();
+        (!drawn.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(on.sight.scale.of(space::s16()))
+                .children(drawn)
+        })
+    }
+
+    fn lead_to(&self, url: String, cx: &mut Context<Self>) -> zephium_ui::parts::Handler {
+        let open: Hears<SharedString> = self.follows(cx);
+        std::rc::Rc::new(move |window, cx| open(url.clone().into(), window, cx))
+    }
+}

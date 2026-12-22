@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use zephium_canvas::model::Rect;
-use zephium_host::cards::runs::{Block, Fate, Output, Source};
+use zephium_host::cards::runs::{Block, Fate, Layout, Output, Source};
 
 use super::super::answer::{self, AnswerView, Hit, Now, QuestionCard, RunView};
 use super::super::*;
@@ -22,7 +22,12 @@ struct Kept {
     view: AnswerView,
     hits: Vec<Hit>,
     looks: Vec<(String, Arc<gpui::RenderImage>)>,
+    blocks: Vec<Block>,
+    pages: Vec<Source>,
 }
+
+/// How many of its blocks there are while it is written.
+const WRITTEN: usize = 3;
 
 fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
     let read = |name: &str| std::fs::read(dir.join(name));
@@ -89,6 +94,7 @@ fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
             looks.push((url.clone(), picture));
         }
     }
+    let asked = String::from_utf8(read("asked.txt")?)?.trim().to_owned();
     Ok(Kept {
         name: dir
             .file_name()
@@ -97,19 +103,19 @@ fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
             .into_owned(),
         view: AnswerView {
             card: CardId::generate(),
-            asked: String::from_utf8(read("asked.txt")?)?
-                .trim()
-                .to_owned()
-                .into(),
+            asked: asked.clone().into(),
             blocks: blocks
                 .iter()
                 .filter_map(|b| answer::read::shown(b, &Output::Static))
                 .collect(),
             sources,
             next: None,
+            stands: answer::stands_as(Layout::of(&blocks, &pages, &asked)),
         },
         hits,
         looks,
+        blocks,
+        pages,
     })
 }
 
@@ -158,8 +164,10 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
     };
     let mut view = kept.view.clone();
     if at == At::Writing {
-        view.blocks.truncate(5);
+        view.blocks.truncate(WRITTEN);
         view.next = Some(doing);
+        let there = &kept.blocks[..kept.blocks.len().min(WRITTEN)];
+        view.stands = answer::stands_as(Layout::so_far(there, &kept.pages, &view.asked));
     }
     s.answer_layer.update(cx, |l, cx| {
         l.set_answer(None, cx);
@@ -187,7 +195,7 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
     s.show_answer(said.then_some(view), cx);
     if !said {
         // As the product does with a question's first pages.
-        s.follow(Rect::new(0., 0., 640., 420.), 1., cx);
+        s.face(Rect::new(0., 0., answer::WIDE, 420.), cx);
     }
     let looks = kept.looks.clone();
     s.answer_layer.update(cx, |l, _| l.show_looks(looks));
@@ -216,6 +224,54 @@ fn beside(shots: &mut Shots, mut view: AnswerView, name: &str) -> anyhow::Result
         cx.notify();
     })?;
     shots.take(&format!("{name}-beside"))
+}
+
+/// From the question to the answer, frame by frame, as it comes in.
+fn comes(shots: &mut Shots, kept: &mut Kept) -> anyhow::Result<()> {
+    let name = kept.name.clone();
+    shots.bench.update(|s, w, cx| {
+        put(s, kept, At::Reading, w, cx);
+    })?;
+    shots.take(&format!("{name}-comes-0"))?;
+    let mut view = kept.view.clone();
+    view.blocks.truncate(WRITTEN);
+    view.next = Some("Writing the answer".into());
+    let there = &kept.blocks[..kept.blocks.len().min(WRITTEN)];
+    view.stands = answer::stands_as(Layout::so_far(there, &kept.pages, &view.asked));
+    shots
+        .bench
+        .update(|s, _, cx| s.show_answer(Some(view), cx))?;
+    shots.film(&format!("{name}-comes-1"), 4)?;
+    shots.take(&format!("{name}-comes-2"))?;
+    let done = kept.view.clone();
+    shots
+        .bench
+        .update(|s, _, cx| s.show_answer(Some(done), cx))?;
+    shots.film(&format!("{name}-comes-3"), 4)
+}
+
+/// Asked on from: the answer stays, and what comes of it stands beside it.
+fn goes_on(shots: &mut Shots, kept: &mut Kept, next: &mut Kept) -> anyhow::Result<()> {
+    let name = kept.name.clone();
+    shots
+        .bench
+        .update(|s, w, cx| put(s, kept, At::Done, w, cx))?;
+    shots.rest()?;
+    shots.bench.update(|s, _, cx| {
+        let at = s.next_turn(cx).unwrap_or_default();
+        let asked = next.view.asked.clone();
+        s.answer_layer
+            .update(cx, |l, cx| l.extend_answer(asked, at, cx));
+        s.show_answer(None, cx);
+        let looks = next.looks.clone();
+        s.answer_layer.update(cx, |l, _| l.show_looks(looks));
+        s.show_answer(Some(next.view.clone()), cx);
+    })?;
+    shots.rest()?;
+    shots.bench.update(|s, _, cx| s.face_answer(cx))?;
+    shots.take(&format!("{name}-on"))?;
+    shots.bench.update(|s, _, cx| s.show_all(cx))?;
+    shots.take(&format!("{name}-on-all"))
 }
 
 pub(super) fn answers(shots: &mut Shots) -> anyhow::Result<()> {
@@ -255,6 +311,15 @@ pub(super) fn answers(shots: &mut Shots) -> anyhow::Result<()> {
             shots.rest()?;
             shots.bench.update(|s, _, cx| s.face_answer(cx))?;
             shots.take(&name)?;
+        }
+        if state == "comes" {
+            comes(shots, &mut kept)?;
+        }
+        if state == "on" {
+            let next = std::env::var("ZEPHIUM_NEXT").unwrap_or_default();
+            let dir = dir.with_file_name(next);
+            let mut next = shots.bench.read(|s| self::kept(&dir, s))?;
+            goes_on(shots, &mut kept, &mut next)?;
         }
         if state == "beside" {
             beside(shots, kept.view.clone(), &kept.name)?;

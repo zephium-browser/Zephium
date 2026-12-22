@@ -289,7 +289,9 @@ impl Shell {
             return;
         }
         let extras = self
-            .answer_bounds(cx)
+            .answer_layer
+            .read(cx)
+            .span(cx)
             .into_iter()
             .chain(self.connected.workflow.rect)
             .chain(self.search.read(cx).bounds())

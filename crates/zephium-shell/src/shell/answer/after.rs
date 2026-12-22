@@ -18,7 +18,7 @@ const COPIED: std::time::Duration = std::time::Duration::from_secs(2);
 const FURTHER_LABEL: &str = "Ask further about this answer";
 
 impl AnswerLayer {
-    fn act(
+    pub(super) fn act(
         &self,
         cx: &mut Context<Self>,
         act: impl Fn(&mut Self, &mut Context<Self>) + 'static,
@@ -37,6 +37,33 @@ impl AnswerLayer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let s = sight.scale;
+        let (field, acts) = self.asking(doc, sight, window, cx);
+        let next = self.next_of(doc, sight, cx);
+        let further = div()
+            .flex()
+            .items_center()
+            .gap(s.of(space::s8()))
+            .min_h(s.of(size::control_s() + space::s2()))
+            .child(field)
+            .children(acts);
+        div()
+            .flex()
+            .flex_col()
+            .gap(s.of(space::s12()))
+            .children(next)
+            .child(further)
+            .into_any_element()
+    }
+
+    /// Where one asks on, and what else can be done with all of it.
+    pub(super) fn asking(
+        &mut self,
+        doc: &AnswerView,
+        sight: &Sight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Vec<AnyElement>) {
         let (s, look) = (sight.scale, sight.look);
         let card = doc.card;
         let title = doc.name();
@@ -48,6 +75,15 @@ impl AnswerLayer {
         {
             let ask_state = state.clone();
             let layer = cx.weak_entity();
+            let about = self.about.clone().map(|(_, name)| {
+                let drop = self.act(cx, |this, cx| {
+                    this.about = None;
+                    cx.notify();
+                });
+                Act::new(name, drop)
+                    .sign(Sign::Close)
+                    .draw("about", &look, s)
+            });
             acts.push(
                 Act::new(
                     "Ask",
@@ -59,12 +95,17 @@ impl AnswerLayer {
                 )
                 .sign(Sign::Send)
                 .bare()
-                .draw("answer-ask", &look, s),
+                .draw("answer-ask", &look, s)
+                .into_any_element(),
             );
             div()
                 .id("answer-further")
                 .flex_1()
                 .min_w_0()
+                .flex()
+                .items_center()
+                .gap(s.of(space::s8()))
+                .children(about)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .text_color(look.ink.primary)
                 .child(
@@ -96,7 +137,7 @@ impl AnswerLayer {
                 true => Act::done("Copied"),
                 false => Act::new("Copy", copy).sign(Sign::Copy).bare(),
             };
-            acts.push(copy.draw("answer-copy", &look, s));
+            acts.push(copy.draw("answer-copy", &look, s).into_any_element());
             let keep = self.act(cx, move |layer, cx| {
                 if let Some((doc, _)) = &layer.doc
                     && doc.card == card
@@ -108,7 +149,8 @@ impl AnswerLayer {
                 Act::new("Keep as a note", keep)
                     .sign(Sign::Note)
                     .bare()
-                    .draw("answer-keep", &look, s),
+                    .draw("answer-keep", &look, s)
+                    .into_any_element(),
             );
             let task = if self.tasked {
                 Act::done("In Tasks")
@@ -120,7 +162,7 @@ impl AnswerLayer {
                 });
                 Act::new("Make it a task", make).sign(Sign::Task).bare()
             };
-            acts.push(task.draw("answer-task", &look, s));
+            acts.push(task.draw("answer-task", &look, s).into_any_element());
             div()
                 .id("answer-further")
                 .role(Role::Button)
@@ -154,24 +196,28 @@ impl AnswerLayer {
                 }))
                 .child("Ask further")
         };
-        let next = self.next_of(doc, sight, cx);
-        let further = div()
-            .flex()
-            .items_center()
-            .gap(s.of(space::s8()))
-            .min_h(s.of(size::control_s() + space::s2()))
-            .child(field)
-            .children(acts);
-        div()
-            .flex()
-            .flex_col()
-            .gap(s.of(space::s12()))
-            .children(next)
-            .child(further)
-            .into_any_element()
+        (field.into_any_element(), acts)
     }
 
-    fn focus_further(&mut self, card: CardId, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks on about one thing of it.
+    pub(super) fn ask_about(
+        &mut self,
+        card: CardId,
+        at: usize,
+        name: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.about = Some((at, name));
+        self.focus_further(card, window, cx);
+    }
+
+    pub(super) fn focus_further(
+        &mut self,
+        card: CardId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self
             .doc
             .as_ref()
@@ -205,7 +251,7 @@ impl AnswerLayer {
     }
 
     fn submit_further(
-        &self,
+        &mut self,
         state: &Entity<InputState>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -467,7 +513,9 @@ fn extending_answer_retires_draft_and_refuses_stale_ask() -> anyhow::Result<()> 
         old.update(cx, |state, cx| state.set_value("Old draft", w, cx));
         w.draw(cx).clear(cx);
         assert!(old.focus_handle(cx).is_focused(w));
-        layer.update(cx, |answer, cx| answer.extend_answer(cx));
+        layer.update(cx, |answer, cx| {
+            answer.extend_answer("And then?".into(), Point::default(), cx)
+        });
         let answer = layer.read(cx);
         assert!(answer.doc.is_none());
         assert!(answer.further.is_none());

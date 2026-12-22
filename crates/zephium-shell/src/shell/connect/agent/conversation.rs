@@ -51,21 +51,25 @@ impl Shell {
         if older.len() <= kept {
             return;
         }
+        // What was asked of each is what the one after it answers.
+        let asked = std::iter::once(self.connected.agent.words.clone())
+            .chain(older.iter().map(|(_, doc)| doc.request().to_owned()));
         let previous = older
-            .into_iter()
+            .iter()
+            .zip(asked)
             .skip(kept)
-            .map(|(card, doc)| self.answer_view(card, doc))
+            .map(|((card, doc), asked)| (self.answer_view(*card, doc), asked))
             .collect::<Vec<_>>();
         let icons = previous
             .iter()
-            .flat_map(|v| v.sources.iter())
+            .flat_map(|(v, _)| v.sources.iter())
             .filter(|s| s.icon.is_none())
             .filter_map(|s| s.url.as_ref().map(ToString::to_string))
             .collect();
         self.ask_icons(icons);
         self.answer_layer.update(cx, |l, cx| {
-            for doc in previous {
-                l.prepend_answer(doc, cx);
+            for (doc, asked) in previous {
+                l.prepend_answer(doc, asked.into(), cx);
             }
         });
     }
@@ -175,6 +179,7 @@ impl Shell {
             blocks,
             sources,
             next: None,
+            stands: answer::stands_as(doc.layout()),
         }
     }
 }
