@@ -2644,6 +2644,9 @@ impl EngineHost {
                     } else {
                         settings.SetAreDefaultScriptDialogsEnabled(true)?;
                     }
+                    // Wry hides WebView2's link preview. Keep it inside the page
+                    // view and let a tab load even if the preview is unavailable.
+                    let _ = settings.SetIsStatusBarEnabled(true);
                     settings.SetIsBuiltInErrorPageEnabled(false)
                 })
                 .is_err()

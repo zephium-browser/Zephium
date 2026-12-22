@@ -654,20 +654,7 @@ impl Shell {
                 }) {
                     return;
                 }
-                if scope.space != this.store.state.places.space {
-                    this.leave_space(w, cx);
-                    this.then(
-                        crate::model::Ask::Today(scope.space),
-                        move |this, done, w, cx| {
-                            this.switched(done, w, cx);
-                            if this.store.state.places.space == scope.space {
-                                this.jump_to_media(card, scope, app, w, cx)
-                            }
-                        },
-                    );
-                } else {
-                    this.jump_to_media(card, scope, app, w, cx)
-                }
+                this.jump_to_media(card, scope, app, w, cx)
             }));
             let site = crate::media::site(&p.url);
             let lead = self
@@ -724,6 +711,27 @@ impl Shell {
         Some(controls.into_any_element())
     }
 
+    /// The video left its own window by its button back to the page, so the
+    /// page comes to the front and the browser with it.
+    pub(super) fn media_returned(
+        &mut self,
+        card: crate::model::CardId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = self
+            .pages
+            .borrow()
+            .main
+            .as_ref()
+            .and_then(|main| main.borrow().page_location(card));
+        if let Some((scope, app)) = at {
+            cx.activate(true);
+            window.activate_window();
+            self.jump_to_media(card, scope, app, window, cx);
+        }
+    }
+
     pub(super) fn jump_to_media(
         &mut self,
         card: crate::model::CardId,
@@ -732,7 +740,18 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(app) = app {
+        if scope.space != self.store.state.places.space {
+            self.leave_space(window, cx);
+            self.then(
+                crate::model::Ask::Today(scope.space),
+                move |this, done, w, cx| {
+                    this.switched(done, w, cx);
+                    if this.store.state.places.space == scope.space {
+                        this.jump_to_media(card, scope, app, w, cx)
+                    }
+                },
+            );
+        } else if let Some(app) = app {
             self.open_app(app, window, cx)
         } else if scope.workspace == self.workspace() {
             self.open_card(card, window, cx)

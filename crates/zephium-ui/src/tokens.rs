@@ -636,6 +636,7 @@ numbers! {
         switch_slab: Pixels,
         switch_stretch: Pixels,
         switch_h: Pixels,
+        switch_mark: Pixels,
         groove_inset: Pixels,
         track_inset: Pixels,
         segment_pad: (Pixels, Pixels),

@@ -113,6 +113,32 @@ known! {
 struct Bound(HashMap<&'static str, String>);
 impl Global for Bound {}
 
+/// The sign a key writes together with Shift. The system reports that sign
+/// and no Shift; an accelerator names the key and Shift.
+const SHIFTED: [(&str, &str); 21] = [
+    ("1", "!"),
+    ("2", "@"),
+    ("3", "#"),
+    ("4", "$"),
+    ("5", "%"),
+    ("6", "^"),
+    ("7", "&"),
+    ("8", "*"),
+    ("9", "("),
+    ("0", ")"),
+    ("-", "_"),
+    ("=", "+"),
+    ("[", "{"),
+    ("]", "}"),
+    (";", ":"),
+    ("'", "\""),
+    ("/", "?"),
+    ("\\", "|"),
+    ("`", "~"),
+    (",", "<"),
+    (".", ">"),
+];
+
 /// An accelerator as the window's keymap writes it.
 fn written(accelerator: &str) -> Option<String> {
     let a = Accelerator::parse(accelerator, Platform::CURRENT)?;
@@ -122,18 +148,25 @@ fn written(accelerator: &str) -> Option<String> {
         Some((_, key)) if !key.is_empty() => key,
         _ => text.as_str(),
     };
+    // Windows turns a key and Shift into the sign of the layout by itself.
+    let sign = (cfg!(target_os = "macos") && a.shift)
+        .then(|| SHIFTED.iter().find(|(plain, _)| *plain == key))
+        .flatten();
     let mut out = String::new();
     for (held, name) in [
         (a.ctrl, "ctrl-"),
         (a.alt, "alt-"),
-        (a.shift, "shift-"),
+        (a.shift && sign.is_none(), "shift-"),
         (a.meta, "cmd-"),
     ] {
         if held {
             out.push_str(name);
         }
     }
-    out.push_str(&key.to_lowercase());
+    match sign {
+        Some((_, sign)) => out.push_str(sign),
+        None => out.push_str(&key.to_lowercase()),
+    }
     Some(out)
 }
 
@@ -177,10 +210,15 @@ pub(super) fn shown(accelerator: &str) -> SharedString {
     out.into()
 }
 
-/// What was pressed, as the keymap stores it. None for keys it can't name.
-pub(super) fn pressed(k: &gpui::Keystroke) -> Option<String> {
+/// What was pressed, as the keymap stores it. None for keys it can't name,
+/// or that would not be heard again under that name.
+pub(super) fn pressed(k: &gpui::Keystroke, cx: &App) -> Option<String> {
     let mut text = String::new();
-    let m = k.modifiers;
+    let mut m = k.modifiers;
+    let mut key = k.key.as_str();
+    if let Some((plain, _)) = SHIFTED.iter().find(|(_, sign)| *sign == key) {
+        (m.shift, key) = (true, plain);
+    }
     for (held, name) in [
         (m.platform, "Cmd+"),
         (m.control, "Ctrl+"),
@@ -191,8 +229,10 @@ pub(super) fn pressed(k: &gpui::Keystroke) -> Option<String> {
             text.push_str(name);
         }
     }
-    text.push_str(&k.key);
-    Accelerator::parse(&text, Platform::CURRENT).map(|a| a.format(Platform::CURRENT))
+    text.push_str(key);
+    let text = Accelerator::parse(&text, Platform::CURRENT)?.format(Platform::CURRENT);
+    let heard = binding(&written(&text)?, Box::new(NoAction), cx)?;
+    (heard.match_keystrokes(std::slice::from_ref(k)) == Some(false)).then_some(text)
 }
 
 /// Keys for the whole window. None when the window can't read them.
@@ -399,12 +439,14 @@ pub(in crate::shell) fn wire(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stat
     .on_action(cx.listener(|this, _: &OpenHistory, _, cx| this.turn_to(Panel::History, cx)))
     .on_action(cx.listener(|this, _: &OpenBookmarks, _, cx| this.turn_to(Panel::Bookmarks, cx)))
     .on_action(cx.listener(|this, _: &OpenDownloads, _, cx| this.turn_to(Panel::Downloads, cx)))
-    .on_action(cx.listener(|this, _: &About, _, cx| this.show_about(cx)))
+    .on_action(
+        cx.listener(|this, _: &About, _, cx| this.show_settings(super::SettingsGroup::About, cx)),
+    )
     .on_action(cx.listener(|this, _: &KeepPage, _, cx| this.keep_page(cx)))
     .on_action(cx.listener(|this, _: &ShowPersonMenu, _, cx| this.ask_person(cx)))
     .on_action(cx.listener(|this, _: &NewProfile, window, cx| this.new_profile(window, cx)))
     .on_action(cx.listener(|this, _: &Profiles, _, cx| {
-        this.show_settings(super::SettingsGroup::Profiles, cx)
+        this.show_settings(super::SettingsGroup::Account, cx)
     }))
     .on_action(cx.listener(|this, _: &FindWords, window, cx| this.find_words(window, cx)))
     .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_next(true, cx)))
@@ -445,19 +487,45 @@ mod tests {
         assert_eq!(ids, zephium_host::keymap::IN_USE);
     }
 
+    fn stroke(keys: &str) -> gpui::Keystroke {
+        gpui::Keystroke::parse(Box::leak(keys.to_owned().into_boxed_str())).expect("a keystroke")
+    }
+
     #[test]
-    fn every_listed_command_has_keys_the_window_understands() {
-        for k in KNOWN {
-            let spec = commands::get(k.id).expect(k.id);
-            if let Some(keys) = spec.default_accelerator() {
-                let written = written(keys).expect(keys);
-                let stroke = gpui::Keystroke::parse(Box::leak(written.into_boxed_str()))
-                    .expect("a keystroke");
-                let canonical = Accelerator::parse(keys, Platform::CURRENT)
-                    .map(|a| a.format(Platform::CURRENT));
-                // What is pressed is stored as the same keys.
-                assert_eq!(pressed(&stroke), canonical, "{}", k.id);
-            }
-        }
+    fn every_listed_command_has_keys_the_window_understands() -> anyhow::Result<()> {
+        crate::shell::bench::run(|b| {
+            b.update(|_, _, cx| {
+                for k in KNOWN {
+                    let spec = commands::get(k.id).expect(k.id);
+                    if let Some(keys) = spec.default_accelerator() {
+                        let written = written(keys).expect(keys);
+                        let canonical = Accelerator::parse(keys, Platform::CURRENT)
+                            .map(|a| a.format(Platform::CURRENT));
+                        // What is pressed is stored as the same keys.
+                        assert_eq!(pressed(&stroke(&written), cx), canonical, "{}", k.id);
+                    }
+                }
+            })
+        })
+    }
+
+    // The system reports the sign a key writes with Shift, and no Shift.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_key_with_shift_is_heard_again_and_a_foreign_one_is_refused() -> anyhow::Result<()> {
+        crate::shell::bench::run(|b| {
+            b.update(|_, _, cx| {
+                assert_eq!(
+                    pressed(&stroke("cmd-}"), cx).as_deref(),
+                    Some("Cmd+Shift+]")
+                );
+                assert_eq!(written("Cmd+Shift+]").as_deref(), Some("cmd-}"));
+                assert_eq!(
+                    pressed(&stroke("ctrl-enter"), cx).as_deref(),
+                    Some("Ctrl+Enter")
+                );
+                assert_eq!(pressed(&stroke("ctrl-ф"), cx), None);
+            })
+        })
     }
 }

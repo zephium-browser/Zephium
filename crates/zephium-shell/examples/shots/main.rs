@@ -1166,6 +1166,7 @@ fn render(
                         picture: None,
                     };
                     let view = answer::AnswerView {
+                        stands: None,
                         card: id,
                         asked: "Why does the lower town have such straight streets?".into(),
                         next: None,
@@ -2249,7 +2250,7 @@ fn settings(runtime: &tokio::runtime::Runtime, dir: &Path) -> anyhow::Result<()>
                 ("agent", G::Agent, false),
                 ("account", G::Account, false),
                 ("connections", G::Connections, false),
-                ("languages", G::Languages, false),
+                ("languages", G::General, false),
                 ("rules", G::Agent, true),
                 ("subscription", G::General, true),
             ] {
@@ -2258,7 +2259,7 @@ fn settings(runtime: &tokio::runtime::Runtime, dir: &Path) -> anyhow::Result<()>
             }
         }
         WIDTH.with(|w| w.set(900.));
-        for group in [G::Agent, G::Languages] {
+        for group in [G::Agent, G::General] {
             draw(
                 Shot::Start,
                 Some((group, false)),
@@ -2458,7 +2459,7 @@ impl Replay {
                         let mut view = prior.view(usize::MAX, &Default::default(), &self.cards);
                         view.card = 3.into();
                         l.set_answer(Some((view, self.from)), cx);
-                        l.extend_answer(cx);
+                        l.extend_answer(run.asked.clone().into(), self.from, cx);
                     }
                     l.set_choices(run.written(), Default::default());
                     if parts > 0 {
@@ -3058,6 +3059,7 @@ fn espresso_answer(
         ))))
     };
     answer::AnswerView {
+        stands: None,
         card: 0.into(),
         asked: s("Which espresso machine should I get for under $300?"),
         blocks,

@@ -271,8 +271,6 @@ impl Shell {
                     cx,
                 )
             })),
-            MenuItem::new(("import-theme", i), "Import…")
-                .on_press(act(cx, |this, _, cx| this.import_theme(cx))),
         ];
         if i >= THEMES.len() {
             let name = name.to_owned();
@@ -361,12 +359,12 @@ impl Shell {
             )
     }
 
-    pub(super) fn look_rows(
+    pub(super) fn look_parts(
         &mut self,
         columns: u16,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<(String, AnyElement)> {
+    ) -> Vec<Part> {
         let (book, id) = self.library();
         let current = book.current(&id).recipe;
         let (name, base) = book.source(&id);
@@ -385,12 +383,6 @@ impl Shell {
             words.push(' ');
             picks = picks.child(self.tile(i, n, r, name == n, cx).min_w_0());
         }
-        picks = picks.child(
-            div().flex().min_w_0().child(
-                SceneCard::new("new-theme", Scene::New, "New theme", false)
-                    .on_press(act(cx, |this, w, cx| this.edit_theme(true, w, cx))),
-            ),
-        );
         let adjust = Button::new("adjust-theme", "Adjust")
             .sign(Sign::Tune)
             .size(ButtonSize::Small)
@@ -425,9 +417,28 @@ impl Shell {
                             .on_press(act(cx, |this, w, cx| this.edit_theme(true, w, cx))),
                     );
             }
-            heading = heading.control(controls.child(adjust));
+            let new = Menu::new("new-theme-menu", size::kept() * 1.5).group(vec![
+                MenuItem::new("new-theme", "From this one…")
+                    .on_press(act(cx, |this, w, cx| this.edit_theme(true, w, cx))),
+                MenuItem::new("import-theme", "From a file…")
+                    .on_press(act(cx, |this, _, cx| this.import_theme(cx))),
+            ]);
+            let new = Opens::new(
+                "new-theme-open",
+                |open, press| {
+                    Button::new("new-theme-button", "New")
+                        .sign(Sign::Add)
+                        .size(ButtonSize::Small)
+                        .on(open)
+                        .on_press(move |w, cx| press(w, cx))
+                },
+                Body::Menu(new),
+            )
+            .anchor(gpui::Anchor::TopRight);
+            heading = heading.control(controls.child(new).child(adjust));
         }
-        let mut rows = vec![(words, heading.under(picks).into_any_element())];
+        let themes = vec![(words, heading.under(picks).into_any_element())];
+        let mut rows = Vec::new();
         let places = &self.store.state.places;
         let space_name = places
             .spaces
@@ -458,22 +469,20 @@ impl Shell {
                 ))
                 .into_any_element(),
         ));
-        let mut appearance = SettingRow::new("appearance", self.tr("Appearance")).under(segments(
+        let appearance = SettingRow::new("appearance", self.tr("Appearance")).control(segments(
             "appearance-choice",
             Light::ALL.iter().map(|v| v.label()),
             current.appearance as usize,
             cx,
             |r, i| r.appearance = Light::ALL[i],
         ));
-        if current.appearance != base.appearance {
-            appearance = appearance.control(reset("appearance", cx, move |r| {
-                r.appearance = base.appearance
-            }));
-        }
-        rows.push((
-            "appearance dark light system mode".into(),
-            appearance.into_any_element(),
-        ));
+        rows.insert(
+            0,
+            (
+                "appearance dark light system mode".into(),
+                appearance.into_any_element(),
+            ),
+        );
         rows.push((
             "less movement animation reduce motion accessibility".into(),
             self.switch(
@@ -488,6 +497,8 @@ impl Shell {
                 cx,
             ),
         ));
+        let light = rows;
+        let mut rows = Vec::new();
         let mode = self.word(P::Sidebar, "default");
         rows.push((
             "sidebar show hide collapse expanded narrow icons".into(),
@@ -517,7 +528,11 @@ impl Shell {
         {
             rows.extend(self.tuning(current, base, window, cx));
         }
-        rows
+        vec![
+            Part::new("", themes).bare(),
+            Part::new("", light),
+            Part::new("Window", rows),
+        ]
     }
 
     pub(super) fn adjustments(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {

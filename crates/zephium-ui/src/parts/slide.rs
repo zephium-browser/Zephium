@@ -251,6 +251,24 @@ impl RenderOnce for Switch {
                                     .edge(Relief::Raised, Reach::Control)
                                     .gain(1. + warm.heat * 0.3);
                                 Outline::rounded(piece, end).paint(&edge.turned(at.lean()), window);
+                                // A ring that closes to a line on its way: off and
+                                // on, for an eye that can't tell the inks apart.
+                                let ground = if tone.l > 0.5 {
+                                    gpui::black()
+                                } else {
+                                    gpui::white()
+                                };
+                                let side = size::switch_mark();
+                                let thin = line::focus();
+                                let mark = area(side + (thin - side) * part, side);
+                                window.paint_quad(gpui::quad(
+                                    Bounds::centered_at(piece.center(), mark),
+                                    mark.width / 2.,
+                                    gpui::transparent_black(),
+                                    thin.min(mark.width / 2.),
+                                    ground.opacity(0.4 + 0.45 * part),
+                                    gpui::BorderStyle::Solid,
+                                ));
                             },
                         )
                         .size_full(),

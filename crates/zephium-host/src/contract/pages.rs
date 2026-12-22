@@ -79,6 +79,10 @@ pub enum PageEvent {
     Passwords {
         id: CardId,
     },
+    /// The video's own window was asked to go back to its page.
+    MediaReturn {
+        id: CardId,
+    },
     /// The site's icon, decoded.
     Icon {
         url: String,
@@ -487,6 +491,13 @@ impl MainThread {
     /// shown. The engine attaches a stage once, so its surface stays with it.
     pub fn holds(&self, id: CardId, stage: WindowId) -> bool {
         self.pages.get(&id).is_some_and(|p| p.stage == stage)
+    }
+    /// Where a live page belongs, whichever space is on screen.
+    pub fn page_location(
+        &self,
+        id: CardId,
+    ) -> Option<(zephium_core::product::Scope, Option<super::ResourceId>)> {
+        self.pages.get(&id).map(Page::location)
     }
     pub fn media_pages(&self) -> impl Iterator<Item = (CardId, &Page)> {
         self.pages

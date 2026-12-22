@@ -1679,6 +1679,7 @@ impl Shell {
                 }
             }
             PageEvent::Passwords { id } => self.choose_password(id, window, cx),
+            PageEvent::MediaReturn { id } => self.media_returned(id, window, cx),
             PageEvent::Icon { id, icon, url } => {
                 if !self.pages.borrow().matches_icon(id, &url) {
                     return;
