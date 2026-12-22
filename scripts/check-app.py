@@ -592,8 +592,8 @@ def environment(out, *, camera=True, quit_kind=None):
             env["ZEPHIUM_SEARCH_ORIGIN"] = f"http://127.0.0.1:{site.server_port}"
         else:
             env["ZEPHIUM_SEARCH_ORIGIN"] = local[0]
-        # Errands on the real web go the way an ordinary window goes.
-        if "ZEPHIUM_CHECK_ERRANDS" in env:
+        # What asks the real web goes the way an ordinary window goes.
+        if "ZEPHIUM_CHECK_ERRANDS" in env or env.get("ZEPHIUM_CHECK_ONLY") == "live":
             env.pop("ZEPHIUM_SEARCH_ORIGIN")
         for server in (other, site):
             threading.Thread(target=server.serve_forever, args=(0.05 if quit_kind else 0.5,), daemon=True).start()
