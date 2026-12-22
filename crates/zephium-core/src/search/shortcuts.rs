@@ -458,10 +458,7 @@ mod tests {
         let saved = serde_json::to_string(&entries).unwrap();
         let registry = ShortcutRegistry::from_setting(&saved).unwrap();
         assert_eq!(registry.parse("gv coast").shortcut, Some("custom:example"));
-        assert_eq!(
-            registry.parse("coast !videos").shortcut,
-            Some("videos")
-        );
+        assert_eq!(registry.parse("coast !videos").shortcut, Some("videos"));
         assert!(!registry.entries()[0].enabled);
 
         let mut updated = registry.0;

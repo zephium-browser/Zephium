@@ -99,9 +99,40 @@ fn column() -> Pixels {
 #[derive(Clone, Debug)]
 enum Bringing {
     Bookmarks,
-    History { bookmarks: u32 },
-    Done { bookmarks: u32, visits: u32 },
+    History {
+        bookmarks: u32,
+    },
+    Done {
+        bookmarks: u32,
+        visits: u32,
+    },
+    /// Its bookmarks came over and its history did not.
+    Partly {
+        bookmarks: u32,
+        why: &'static str,
+    },
     Failed(&'static str),
+}
+
+/// What one browser is said to have brought. A part the profile has and that
+/// could not be read is never counted as done.
+fn brought_outcome(
+    (has_bookmarks, has_history): (bool, bool),
+    bookmarks: Result<u32, &'static str>,
+    visits: Result<u32, &'static str>,
+) -> Bringing {
+    match (bookmarks, visits) {
+        (Err(why), _) if has_bookmarks => Bringing::Failed(why),
+        (Ok(bookmarks), Err(why)) if has_history && has_bookmarks => {
+            Bringing::Partly { bookmarks, why }
+        }
+        (_, Err(why)) if has_history => Bringing::Failed(why),
+        (Err(why), Err(_)) => Bringing::Failed(why),
+        (bookmarks, visits) => Bringing::Done {
+            bookmarks: bookmarks.unwrap_or(0),
+            visits: visits.unwrap_or(0),
+        },
+    }
 }
 
 pub(in crate::shell) struct Start {
@@ -327,6 +358,16 @@ impl Shell {
 
     /// Bookmarks first, then the pages, each counted as it arrives.
     pub fn bring_from(&mut self, browser: Browser, profile: String, cx: &mut Context<Self>) {
+        let has = self
+            .everyday
+            .view
+            .as_ref()
+            .and_then(|v| {
+                let sources = &v.bookmarks.value.sources;
+                sources.iter().find(|s| s.browser == browser)
+            })
+            .and_then(|s| s.profiles.iter().find(|p| p.id == profile))
+            .map_or((true, true), |p| (p.bookmarks, p.history));
         self.brought(browser, Bringing::Bookmarks, cx);
         let next = profile.clone();
         self.browse_then(
@@ -352,20 +393,15 @@ impl Shell {
                         profile: next,
                     }),
                     move |this, read, cx| {
-                        let visits = this
-                            .everyday
-                            .view
-                            .as_ref()
-                            .and_then(|v| v.history.value.imported)
-                            .unwrap_or(0);
-                        let now = match (done, read) {
-                            (Err(why), Err(_)) => Bringing::Failed(why),
-                            (_, Err(_)) => Bringing::Done {
-                                bookmarks,
-                                visits: 0,
-                            },
-                            _ => Bringing::Done { bookmarks, visits },
-                        };
+                        // A refused read leaves the last browser's count behind.
+                        let visits = read.map(|()| {
+                            this.everyday
+                                .view
+                                .as_ref()
+                                .and_then(|v| v.history.value.imported)
+                                .unwrap_or(0)
+                        });
+                        let now = brought_outcome(has, done.map(|()| bookmarks), visits);
                         this.brought(browser, now, cx);
                         this.offer_often_seen(cx);
                     },
@@ -645,7 +681,13 @@ impl Shell {
                         many(n.extensions_to_reinstall, "extension", "extensions")
                     ));
                 }
-                help.push_str("Passwords and passkeys stay with the system.");
+                // Version 1.0 kept its web data apart, and on Windows the
+                // saved passwords were inside it.
+                help.push_str(if cfg!(windows) {
+                    "Sites will ask you to sign in again. Passwords saved in Zephium 1.0 are not copied."
+                } else {
+                    "Sites will ask you to sign in again. Passwords and passkeys stay with the system."
+                });
                 (details.join(" · "), ImportStatus::Done(help))
             }
         })
@@ -714,6 +756,10 @@ impl Shell {
                     "{} · {}",
                     many(*bookmarks as usize, "bookmark", "bookmarks"),
                     many(*visits as usize, "visit", "visits")
+                ),
+                Some(Bringing::Partly { bookmarks, why }) => format!(
+                    "{} · history didn’t come over. {why}",
+                    many(*bookmarks as usize, "bookmark", "bookmarks")
                 ),
                 Some(Bringing::Failed(why)) => (*why).to_owned(),
             };
@@ -1108,7 +1154,7 @@ impl Shell {
             || start
                 .brought
                 .iter()
-                .any(|(_, s)| matches!(s, Bringing::Done { .. }));
+                .any(|(_, s)| matches!(s, Bringing::Done { .. } | Bringing::Partly { .. }));
         let look = cx.look();
         let marks = (!alone).then(|| {
             div()
@@ -1372,9 +1418,43 @@ fn first_start_guidance_distinguishes_retry_from_a_completed_copy() {
             && !here.contains("choose Profiles")
             && !here.contains("Reinstall")
     );
+    assert!(here.contains("sign in again"));
+    assert_eq!(here.contains("are not copied"), cfg!(windows));
     assert!(help(other, false, 0).contains("choose Profiles"));
     assert!(help(current, false, 1).contains("Reinstall 1 extension"));
     let stale = help(other, true, 2);
     assert!(stale.contains("Reopen") && !stale.contains("choose Profiles"));
     assert!(stale.contains("Reinstall 2 extensions"));
+}
+
+#[test]
+fn a_part_that_could_not_be_read_is_never_counted_as_done() {
+    let why = "Close the other browser and try again.";
+    assert!(matches!(
+        brought_outcome((true, true), Ok(5), Err(why)),
+        Bringing::Partly { bookmarks: 5, .. }
+    ));
+    assert!(matches!(
+        brought_outcome((true, true), Err(why), Ok(9)),
+        Bringing::Failed(_)
+    ));
+    assert!(matches!(
+        brought_outcome((false, true), Err(why), Err(why)),
+        Bringing::Failed(_)
+    ));
+    // A browser may have pages but no bookmarks, or the other way round.
+    assert!(matches!(
+        brought_outcome((false, true), Err(why), Ok(9)),
+        Bringing::Done {
+            bookmarks: 0,
+            visits: 9
+        }
+    ));
+    assert!(matches!(
+        brought_outcome((true, false), Ok(5), Err(why)),
+        Bringing::Done {
+            bookmarks: 5,
+            visits: 0
+        }
+    ));
 }
