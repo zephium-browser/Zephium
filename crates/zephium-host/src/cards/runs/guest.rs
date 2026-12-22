@@ -139,19 +139,20 @@ impl Web for Guests {
     }
     async fn read(&self, key: Key, card: &Card, mode: ReadMode) -> Result<Reading> {
         let guest = self.guest(key.run)?;
-        // A page names itself anew while it loads.
-        let View::Card(Some(now)) = guest
-            .host
-            .runs
-            .product
-            .read(key.scope(), Query::Card(card.id))
-            .await?
-        else {
-            return Err(Error::Missing);
-        };
+        let mut changed = card.changed;
+        if mode != ReadMode::Workspace {
+            // A page of its own names itself anew while it loads. The
+            // person's page is read as it was allowed, or not at all.
+            let now = Query::Card(card.id);
+            let View::Card(Some(now)) = guest.host.runs.product.read(key.scope(), now).await?
+            else {
+                return Err(Error::Missing);
+            };
+            changed = now.changed;
+        }
         let selection = Selection {
             card: card.id,
-            changed: now.changed,
+            changed,
             quote: None,
         };
         guest.host.read(key, mode, selection).await

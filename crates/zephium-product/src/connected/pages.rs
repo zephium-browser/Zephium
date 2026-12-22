@@ -307,7 +307,7 @@ impl WorkspaceControl {
             Err(_) => String::new(),
         };
         if text.len() < LITTLE {
-            match web.read(key, card, ReadMode::Public).await {
+            match shown_page(web.as_ref(), key, card).await {
                 Ok(read) if read.text.len() > text.len() => text = read.text,
                 Err(e) if text.is_empty() => return Err(unread(e)),
                 _ => {}
@@ -413,8 +413,28 @@ impl WorkspaceControl {
             web.site_allowed(&at.caller.client, &site);
             self.notify_access();
         }
-        let read = web.read(visit.key(), card, ReadMode::Workspace);
-        let read = tokio::time::timeout(std::time::Duration::from_secs(60), read)
+        // The person may have gone elsewhere in it while they were asked. The
+        // yes was for this site: read this revision of the card or nothing.
+        let (scope, id) = (at.scope, card.id);
+        let (card, now) = at
+            .step(Right::Change, move |w| {
+                let card = w.card(scope, id).map_err(refusal)?;
+                let CardKind::Page(page) = card.kind else {
+                    return Err(Refusal::NotFound);
+                };
+                match w.read(scope, Query::Page(page)).map_err(refusal)? {
+                    View::Page { url, .. } => Ok((card, url)),
+                    _ => Err(Refusal::NotFound),
+                }
+            })
+            .await?;
+        if sites::site_of(&now).as_ref() != Some(&site) {
+            return Err(Refusal::say(
+                "The page is on another site now. Read it again if you still need it.",
+            ));
+        }
+        let read = web.read(visit.key(), &card, ReadMode::Workspace);
+        let read = tokio::time::timeout(ON_SCREEN, read)
             .await
             .map_err(|_| {
                 Refusal::say("The page is not on the person's screen, and it is read only from there. Ask them to open it.")
@@ -482,10 +502,7 @@ impl WorkspaceControl {
                 }
                 None => None,
             };
-            let read = web
-                .read(key, &card, ReadMode::Public)
-                .await
-                .map_err(unread)?;
+            let read = shown_page(web.as_ref(), key, &card).await.map_err(unread)?;
             at.still(Right::Change)?;
             let (scope, id) = (at.scope, card.id);
             let changed = at
@@ -524,6 +541,15 @@ impl WorkspaceControl {
         let result = visit.unless_stopped(work).await;
         self.last_words(&at, &visit, result)
     }
+}
+
+/// How long a page may take to come on screen, where alone it is run.
+const ON_SCREEN: std::time::Duration = std::time::Duration::from_secs(60);
+
+async fn shown_page(web: &dyn Web, key: Key, card: &Card) -> workspace::Result<workspace::Reading> {
+    tokio::time::timeout(ON_SCREEN, web.read(key, card, ReadMode::Public))
+        .await
+        .unwrap_or(Err(workspace::Error::Unavailable))
 }
 
 fn line_part(text: &str) -> String {

@@ -105,6 +105,7 @@ fields!(Look {
 });
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(inline)]
 pub enum At {
     #[default]
     Cards,
@@ -129,6 +130,7 @@ fields!(Put {
 });
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(inline)]
 pub enum Do {
     New,
     Name,
@@ -154,6 +156,7 @@ fields!(Arrange {
 });
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(inline)]
 pub enum Priority {
     Low,
     Medium,
@@ -206,6 +209,15 @@ fn plain(schema: Value) -> Map<String, Value> {
                 {
                     let kind = kind.clone();
                     map.insert("type".into(), kind);
+                }
+                // A field left out is all that null could say.
+                if let Some(Value::Array(kinds)) = map.get_mut("anyOf")
+                    && kinds.len() == 2
+                    && kinds[1]["type"] == "null"
+                    && let Value::Object(kind) = kinds[0].take()
+                {
+                    map.remove("anyOf");
+                    map.extend(kind);
                 }
                 if map.get("default").is_some_and(Value::is_null) {
                     map.remove("default");

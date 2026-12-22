@@ -23,6 +23,7 @@ struct Screen {
     /// How the person answers the next questions.
     answers: Mutex<Vec<bool>>,
     asked: Mutex<Vec<(Effect, String)>>,
+    last: Mutex<Option<ResourceId>>,
     pressed: AtomicUsize,
     sites: Mutex<Vec<String>>,
     ended: Mutex<Vec<TaskState>>,
@@ -46,6 +47,7 @@ impl Web for Screen {
     }
     fn tell(&self, _: ResourceId, event: Event) {
         if let Event::Permission(q) = event {
+            *self.last.lock().unwrap() = Some(q.id);
             self.asked.lock().unwrap().push((q.effect, q.target));
             let mut answers = self.answers.lock().unwrap();
             if !answers.is_empty() {
@@ -371,6 +373,38 @@ async fn a_signed_in_page_is_read_only_after_a_yes_for_its_site() {
         .call(Name::Use, json!({"id":cards.items[0].id,"press":1}))
         .await;
     assert!(matches!(used, Err(Refusal::Say { .. })));
+}
+
+#[tokio::test]
+async fn a_yes_for_one_site_never_reads_the_next_one() {
+    let f = Fixture::new().await;
+    f.page("https://shop.example/orders", "Orders").await;
+    let works = f.program("Helper", f.grant(true), None).await;
+    let cards = call(&works, Name::Look, json!({})).await;
+    let read = works.call(Name::Read, json!({"id":cards.items[0].id}));
+    // The person goes to their mail in the same page before they answer.
+    let person = async {
+        while f.screen.asked.lock().unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let now = f.product.snapshot(f.scope).await.unwrap();
+        let card = now.canvas.unwrap().cards.into_iter();
+        let card = card
+            .filter(|c| c.origin == Origin::Field)
+            .find(|c| matches!(c.kind, CardKind::Page(_)))
+            .unwrap()
+            .id;
+        let gone = Intent::PageChanged {
+            card,
+            url: "https://mail.example/inbox".into(),
+            title: "Inbox".into(),
+        };
+        f.product.submit(f.scope, now.revision, gone).await.unwrap();
+        let id = f.screen.last.lock().unwrap().unwrap();
+        f.screen.say(Command::Decide(id, true));
+    };
+    let (read, ()) = tokio::join!(read, person);
+    assert!(matches!(read, Err(Refusal::Say { .. })), "{read:?}");
 }
 
 #[tokio::test]
