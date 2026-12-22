@@ -1,6 +1,6 @@
 //! The generated file stays in read-only pages. Only matching rows are decoded.
 //! Each sorted pair points to a lowercase key and a record in popularity order.
-use crate::Part;
+use crate::Jump;
 use url::Url;
 
 static DATA: &[u8] = include_bytes!("../catalog/sites.bin");
@@ -53,7 +53,7 @@ impl SiteMatch {
         let url = Url::parse(&format!("https://{}", self.address)).ok()?;
         crate::address(&url).then_some(url)
     }
-    pub fn accounts(self) -> impl Iterator<Item = Part> {
+    pub fn accounts(self) -> impl Iterator<Item = Jump> {
         self.profiles.split_ascii_whitespace().filter_map(|s| {
             let (code, handle) = s.split_at(1);
             let (name, base) = match code {
@@ -67,8 +67,10 @@ impl SiteMatch {
                 _ => return None,
             };
             let url = Url::parse(&format!("https://{base}{handle}")).ok()?;
-            crate::address(&url).then(|| Part {
+            crate::address(&url).then(|| Jump {
+                id: format!("own-{code}"),
                 name: name.into(),
+                at: Some(url.clone()),
                 url,
             })
         })
@@ -132,6 +134,14 @@ impl Locale {
             };
         }
         site
+    }
+}
+
+/// Where a site of this name is at home, if only one has it.
+pub(crate) fn home(name: &str) -> Option<Url> {
+    match exact(name)[..] {
+        [site] => site.url(),
+        _ => None,
     }
 }
 

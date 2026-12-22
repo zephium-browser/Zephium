@@ -56,9 +56,10 @@ use gpui::{
     Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
 };
 
-use super::{Handler, Typed as _};
-use crate::material::{mix, Lit as _, Reach, Relief};
-use crate::tokens::{radius, space, text, Depth, Look, Step};
+pub use super::found::site_mark;
+use super::{found::lifted, Handler, Typed as _};
+use crate::material::mix;
+use crate::tokens::{radius, space, text, Look, Step};
 
 /// The place of a source in the answer, from 1.
 pub type Cite = u16;
@@ -122,15 +123,6 @@ fn wide(words: &str, step: Step, cx: &App) -> f32 {
     let system = gpui::WindowTextSystem::new(cx.text_system().clone());
     let line = system.shape_line(words.to_owned().into(), step.size, &[run], None);
     f32::from(line.width())
-}
-
-/// The ground of what fits best: a piece of the sheet, lifted a little.
-pub(super) fn lifted(corner: Pixels, look: &Look) -> Div {
-    div()
-        .size_full()
-        .bg(look.tone.raised)
-        .shadow(look.shadow(Depth::Control))
-        .lit(corner, look.edge(Relief::Raised, Reach::Control))
 }
 
 /// The name of a part, where its line ends.
@@ -257,44 +249,6 @@ fn sites(list: Vec<Origin>, named: bool, trace: &Trace, look: &Look, scale: Scal
                 look,
             )
         }))
-}
-
-/// A site's own mark, or the first letter of its name.
-pub fn site_mark(
-    icon: Option<Arc<RenderImage>>,
-    site: &str,
-    side: f32,
-    look: &Look,
-    scale: Scale,
-) -> Div {
-    let at = scale.at(side);
-    let corner = at * 0.24;
-    let place = div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(at)
-        .rounded(corner);
-    match icon {
-        Some(icon) => place.child(gpui::img(icon).size(at).rounded(corner)),
-        None => {
-            let letter: String = site
-                .chars()
-                .find(|c| c.is_alphanumeric())
-                .map(|c| c.to_uppercase().collect())
-                .unwrap_or_default();
-            place.bg(look.fill.quiet_on).child(
-                div()
-                    .font_family(text::family())
-                    .text_size((at * 0.64 * 2.).round() / 2.)
-                    .line_height(at)
-                    .font_weight(gpui::FontWeight(text::label().weight))
-                    .text_color(look.ink.secondary)
-                    .child(letter),
-            )
-        }
-    }
 }
 
 /// A button that grows with the canvas.

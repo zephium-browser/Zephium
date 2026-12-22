@@ -94,7 +94,7 @@ impl Shell {
                 self.pages.borrow_mut().focus(id, window, cx);
                 let at = self.card(id).map(|card| card.bounds.rect());
                 let zoom = self.canvas.read(cx).camera().zoom();
-                let page = self.board.borrow().doc_width;
+                let page = self.board.borrow().width_of(id);
                 if let Some(at) = at.filter(|at| at.size.x * zoom < READABLE * page) {
                     self.look_near(at, READABLE, cx);
                 }
@@ -293,6 +293,7 @@ impl Shell {
             .into_iter()
             .chain(self.connected.workflow.rect)
             .chain(self.search.read(cx).bounds())
+            .chain(self.search.read(cx).open_bounds())
             .chain(self.day_rect())
             .reduce(join);
         if let Some(rect) = extras {
