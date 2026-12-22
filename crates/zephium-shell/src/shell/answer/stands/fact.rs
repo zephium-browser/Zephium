@@ -237,7 +237,7 @@ impl AnswerLayer {
                             this.focus_further(card, window, cx);
                         }),
                     )
-                    .child(self.face(on))
+                    .child(self.face(crate::shell::creature::State::Rests, on))
                     .child(field)
                     .children(self.how(on, cx))
                     .child(div().flex().children(acts))

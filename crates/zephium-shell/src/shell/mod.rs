@@ -12,6 +12,7 @@ mod captions;
 #[path = "../host/canvas.rs"]
 mod cards;
 mod connect;
+pub mod creature;
 mod day;
 pub mod downloads;
 mod extension_page;

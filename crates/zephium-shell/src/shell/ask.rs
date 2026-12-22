@@ -805,7 +805,13 @@ impl Shell {
     pub(super) fn answer_outside(&mut self, id: u64, allow: bool, cx: &mut Context<Self>) {
         self.choose_access(id, allow, false, cx)
     }
-    fn choose_access(&mut self, id: u64, allow: bool, change: bool, cx: &mut Context<Self>) {
+    pub(super) fn choose_access(
+        &mut self,
+        id: u64,
+        allow: bool,
+        change: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.prune_outside();
         if let Some((key, req)) = self.outside.front_mut()
             && *key == id
@@ -849,42 +855,44 @@ impl Shell {
                     let _ = weak.update(cx, |s, cx| s.choose_access(id, allow, change, cx));
                 })
         };
-        let name = self
-            .places_task(req.run)
-            .map(|task| format!("{}, an agent from outside,", task.title))
-            .unwrap_or_else(|| "An agent from outside".into());
-        let mut sheet = Ask::new(
-            ("outside-permission", id as usize),
-            Sign::Agent,
-            format!("{name} asks for permission"),
-        )
-        .tone(Tone::Wait)
-        .width(width)
-        .means(if req.pairing {
-            "Until you cut access or close Zephium. Only allow a connection you started."
-        } else if req.can_allow {
-            "This once. Allow it only if you asked for exactly this."
-        } else {
-            "It can’t be allowed from here."
-        })
-        .inside(
-            div()
-                .id(("outside-details", id))
-                .max_h(px(ch) / 3.)
-                .overflow_y_scroll()
-                .overflow_x_scroll()
-                .px(space::s12())
-                .py(space::s8())
-                .rounded(radius::groove())
-                .bg(look.fill.quiet)
-                .step(text::small())
-                .text_color(look.ink.primary)
-                .child(req.detail.clone()),
-        );
-        if req.pairing {
+        let title = match &req.who {
+            Some(who) => format!("“{who}” wants to join you in Zephium"),
+            None => {
+                let task = self.places_task(req.run);
+                let name = task.map_or("An agent from outside".into(), |task| {
+                    format!("{}, an agent from outside,", task.title)
+                });
+                format!("{name} asks for permission")
+            }
+        };
+        let mut sheet = Ask::new(("outside-permission", id as usize), Sign::Agent, title)
+            .tone(Tone::Wait)
+            .width(width)
+            .means(if req.who.is_some() {
+                "Allow it only if you started it. It stays connected until you remove it in Settings."
+            } else if req.can_allow {
+                "This once. Allow it only if you asked for exactly this."
+            } else {
+                "It can’t be allowed from here."
+            })
+            .inside(
+                div()
+                    .id(("outside-details", id))
+                    .max_h(px(ch) / 3.)
+                    .overflow_y_scroll()
+                    .overflow_x_scroll()
+                    .px(space::s12())
+                    .py(space::s8())
+                    .rounded(radius::groove())
+                    .bg(look.fill.quiet)
+                    .step(text::small())
+                    .text_color(look.ink.primary)
+                    .child(req.detail.clone()),
+            );
+        if req.who.is_some() {
             sheet = sheet
-                .answer(button("allow-read", "Read only", true, false))
-                .answer(button("allow-change", "Read and change", true, true));
+                .answer(button("allow-read", "Let it look", true, false))
+                .answer(button("allow-change", "Let it work", true, true));
         } else if req.can_allow {
             sheet = sheet.answer(button("allow-once", "Allow once", true, false));
         }

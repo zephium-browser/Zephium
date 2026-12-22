@@ -7,6 +7,9 @@ if [ "${1:-}" = watch ]; then
     unset ZEPHIUM_MODEL_ORIGIN ZEPHIUM_CHECK_LIVE_ONLY ZEPHIUM_CHECK_SAVE_SEARCHES ZEPHIUM_CHECK_SEARCHES
     export ZEPHIUM_CHECK_ONLY=watch ZEPHIUM_CHECK_ROOT="$PWD/target/w1"
     jobs=2
+elif [ "${1:-}" = outside ]; then
+    unset ZEPHIUM_MODEL_ORIGIN ZEPHIUM_CHECK_LIVE_ONLY ZEPHIUM_CHECK_SAVE_SEARCHES ZEPHIUM_CHECK_SEARCHES
+    export ZEPHIUM_CHECK_ONLY=outside
 elif [ "${1:-}" = services ] || [ "${1:-}" = pages ] || [ "${1:-}" = places ] || [ "${1:-}" = morning ] || [ "${1:-}" = talk ] || [ "${1:-}" = voice ] || [ "${1:-}" = migration ]; then
     unset ZEPHIUM_MODEL_ORIGIN ZEPHIUM_CHECK_LIVE_ONLY ZEPHIUM_CHECK_SAVE_SEARCHES ZEPHIUM_CHECK_SEARCHES
     export ZEPHIUM_CHECK_ONLY="$1"
@@ -21,6 +24,10 @@ elif [ "${1:-}" = services ] || [ "${1:-}" = pages ] || [ "${1:-}" = places ] ||
     jobs=2
 fi
 if [ "${ZEPHIUM_CHECK_SAVE_SEARCHES:-}" = 1 ]; then jobs=2; fi
+if [ "${ZEPHIUM_CHECK_ONLY:-}" = outside ]; then
+    export ZEPHIUM_CHECK_ROOT="${ZEPHIUM_CHECK_ROOT:-$PWD/target/outside-check}"
+    cargo build --locked -j "$jobs" --profile app -p zephium-cli
+fi
 cargo build --locked -j "$jobs" --profile app -p zephium-shell --features check-app --bin zephium-shell
 if command -v python3 >/dev/null 2>&1; then
     exec python3 scripts/check-app.py

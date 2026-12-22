@@ -13,7 +13,6 @@ use super::{lifted, rule, site_mark, under, words, Hears, Prose, Run, Scale, Tra
 use crate::material::edge_layer;
 use crate::parts::card::pane_edge;
 use crate::parts::found::{Pane, Still};
-use crate::parts::Typed as _;
 use crate::tokens::{line, radius, space, text, ActiveLook, Look, Step};
 
 /// What is known of a thing, before the words about it.

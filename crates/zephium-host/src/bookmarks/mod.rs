@@ -251,6 +251,9 @@ pub(crate) fn unread(error: ImportError) -> &'static str {
         ImportError::Missing => "That browser profile is no longer available.",
         ImportError::Busy => "Close the other browser and try again.",
         ImportError::Permission => "Allow access to that browser’s files first.",
+        ImportError::Sealed => {
+            "That browser locks its bookmarks. Export them there and choose the file here."
+        }
         ImportError::Unreadable => "Couldn’t read that browser’s files.",
     }
 }

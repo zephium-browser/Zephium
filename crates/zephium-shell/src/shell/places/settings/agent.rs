@@ -422,7 +422,10 @@ impl Shell {
     pub(super) fn agent_parts(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Vec<Part> {
         let rules = self.rules();
         let mut general = self.agent_rows(cx).into_iter();
-        let mut parts = vec![Part::new("", general.next().into_iter().collect())];
+        let mut parts = vec![
+            self.character_part(w, cx),
+            Part::new("", general.next().into_iter().collect()),
+        ];
         if !(self.is_on(P::Agents, true) && self.is_on(P::Work, true)) {
             return parts;
         }

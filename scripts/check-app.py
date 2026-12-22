@@ -13,6 +13,7 @@ import time
 
 # Other scripts run this file by its path, without its folder to import from.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_outside
 import check_windows
 import check_quit
 
@@ -284,6 +285,124 @@ def search_time(line):
         return f"Search {run} {kind} {ready}, {found} found, {drawn} drawn"
 
 
+WORKFLOW = ("recording", "grab preview", "workflow review", "workflow saved", "workflow run",
+            "download refused")
+AGENT = ("agent refused", "agent allowed", "agent paused", "agent replay", "budget changed",
+         "asked again for the new budget", "agent page runs on Today", "agent page released on Today")
+# What each part has to have done when it is walked alone.
+PARTS = {
+    "talk": (
+        "camera ready", "open page", "margin opened", "local questions", "composer retained focus",
+        "answer streaming", "page answer", "passage lit", "passage clicked", "passage scrolled",
+        "follow up", "answer pending", "answer stopped", "navigation accepted", "page changed",
+        "margin closed", "page thread restored", "note on canvas", "note kept", "kept opens note",
+    ),
+    "migration": (
+        "previous profile found", "previous profile imported",
+    ),
+    "services": (
+        "review local extension", "extension installed", "pinned action", "native popup", "popup dismissed",
+        "site ready", "selected item", "hidden item", "restored item", "playing recording",
+        "playing in other workspace", "capture indicator", "capture ended", "playback menu",
+        "playback menu closed", "paused from other workspace", "resumed from other workspace",
+        "recording paused", "returned to recording", "list stop", "stopped page hidden",
+        "continued on site",
+    ),
+    "pages": (
+        "previous page", "next page", "return after close", "recently closed in field", "reopened in place",
+        "edit address", "second document", "reopened scroll and zoom", "reopened back", "reopened forward",
+        "background field", "background open", "switcher opened", "switcher arrow", "switcher return",
+        "switcher close", "second reopen", "notes key", "tasks key", "time key", "ask key",
+        "blank note key", "three page previews", "four live pages",
+    ),
+    "extensions": (
+        "each extension alone", "popup in the second window", "popup in the first window again",
+        "the other profile has none", "popup after off and on", "gathered every page into its own",
+        "one undo brings them back",
+    ),
+    "browse": (
+        "loopback address", "address card", "typed address went straight to the page", "document ready",
+        "page kept the canvas", "open page", "same page from address and card", "link", "window",
+        "grouped children",
+    ),
+    "front": (
+        "new page has the keyboard before a press", "find closed alone", "second page in use",
+        "press in the second page", "a press moves the field", "the field comes back",
+        "reader closed alone", "pages put away",
+    ),
+    "workflow": (
+        "workflow page", "download permission", "picker ready", "piece captured", *WORKFLOW,
+    ),
+    "agent": (
+        "host permission", "model waiting", "answer complete", "adjustment settled", *AGENT,
+    ),
+    "press": (
+        "confirm", "Discarded", "Kept", "prompt", "Skipped", "Cliffs", "link", "window", "grouped children",
+        "two pages", "second page in use", "press in the second page", "a press moves the field",
+    ),
+    "outside": (
+        "outside listening", "outside asked to join",
+    ),
+    "watch": (
+        "watch saved", "watch baseline", "watch changed", "watch seen",
+    ),
+    "places": (
+        "blank notebook", "slash quote", "undo note text", "redo note text", "heading shortcut",
+        "saved board task", "board opened", "moved to active", "second board task", "two tasks today",
+        "reordered by keyboard", "formatted note", "matching task count", "board columns",
+        "time recorded today", "earlier time report", "saved typed bookmark",
+    ),
+    "morning": (
+        "captured a task for today", "calendar loaded the task", "placed on the nine row",
+        "extended the block", "calendar saved on the canvas",
+    ),
+    "voice": (
+        "voice scripted only", "voice listening", "voice released", "voice words", "voice inserted",
+        "voice tapped", "voice discarded", "voice draft kept", "voice device lost", "voice dismissed",
+        "voice settings", "voice asked", "page answer", "voice follow up", "voice composer kept",
+        "voice no system prompts",
+    ),
+    "profiles": (
+        "profile made", "profile of its own", "one window for it", "window is private",
+        "its windows closed", "profile removed",
+    ),
+    "passwords": (),
+}
+WINDOWS_VOICE = (
+    "voice page releases", "voice repeat", "voice deactivated", "voice minimised", "voice page closed",
+    "voice missing microphone", "voice microphone access", "voice microphone busy",
+)
+
+
+def required_steps(only):
+    """A part answers for its own steps, the whole journey for all of them."""
+    asked = "ZEPHIUM_MODEL_ORIGIN" in os.environ
+    windows = os.name == "nt"
+    done = ("clean quit", "journey complete")
+    if only == "quit":
+        return check_quit.required(os.getenv("ZEPHIUM_QUIT_WITH", "nothing"))
+    if only:
+        steps = PARTS[only]
+        if only == "agent" and not asked:
+            steps += ("not set up",)
+        if only == "voice" and windows:
+            steps += WINDOWS_VOICE
+        if only == "outside" and "ZEPHIUM_CHECK_ERRANDS" not in os.environ:
+            steps += ("outside asked before a press", "outside work stopped", "outside stays stopped")
+        if not windows:
+            steps += {"passwords": ("saved passwords",), "profiles": ("private sign in",)}.get(only, ())
+        return done + steps
+    if "ZEPHIUM_CHECK_SEARCHES" in os.environ:
+        return done
+    live = ("live agent", "live adjustment")
+    if asked and "ZEPHIUM_CHECK_LIVE_ONLY" in os.environ:
+        return done + live
+    return (*done, *(() if windows else ("saved passwords", "private sign in")), "Today", *AGENT,
+            *(live if asked else ("not set up",)), *WORKFLOW,
+            "tasks", "knowledge corrected", "knowledge forgotten", "search map",
+            "page place kept", "page stopped", "page reloaded", "page place restored")
+
+
 def report(out, log, status, samples, windows, *, camera=True):
     searches = []
     failures, passes, errors, steps = [], [], [], {}
@@ -309,107 +428,27 @@ def report(out, log, status, samples, windows, *, camera=True):
     if status != 0:
         failures.append(f"process exit {status}")
     only = os.getenv("ZEPHIUM_CHECK_ONLY")
-    agent = ("agent refused", "agent allowed", "agent paused", "agent replay", "budget changed",
-             "asked again for the new budget", "agent page runs on Today", "agent page released on Today")
-    if "ZEPHIUM_MODEL_ORIGIN" not in os.environ:
-        agent += ("not set up",)
-    elif only != "agent":
-        # The scripted agent part ends before the full journey asks live questions.
-        agent += ("live agent", "live adjustment")
-    workflow = ("recording", "grab preview", "workflow review", "workflow saved", "workflow run",
-                "download refused")
-    passwords = ("saved passwords", "private sign in") if os.name != "nt" else ()
-    talk = only == "talk"
-    required_steps = (
-        "clean quit", "journey complete", "camera ready", "open page", "margin opened", "local questions",
-        "composer retained focus", "answer streaming",
-        "page answer", "passage lit", "passage clicked", "passage scrolled", "follow up",
-        "answer pending", "answer stopped", "navigation accepted",
-        "page changed", "margin closed", "page thread restored", "note on canvas", "note kept", "kept opens note",
-    ) if talk else (*passwords, "clean quit", "journey complete", "Today", *agent, *workflow,
-                     "tasks", "knowledge corrected", "knowledge forgotten", "search map",
-                     "page place kept", "page stopped", "page reloaded",
-                     "page place restored")
-    if only == "migration":
-        required_steps = ("clean quit", "journey complete", "previous profile found", "previous profile imported")
-        for stage in ("retry", "imported"):
-            for theme in ("light", "dark"):
-                if not (out / f"migration-{stage}-{theme}.png").is_file():
-                    failures.append(f"missing migration {stage} {theme}")
-    if only == "services":
-        required_steps = ("clean quit", "journey complete", "review local extension", "extension installed",
-                          "pinned action", "native popup", "popup dismissed", "site ready", "selected item", "hidden item",
-                          "restored item", "playing recording", "playing in other workspace",
-                          "capture indicator", "capture ended", "playback menu", "playback menu closed",
-                          "paused from other workspace", "resumed from other workspace", "recording paused",
-                          "returned to recording", "list stop", "stopped page hidden", "continued on site")
-    if only == "pages":
-        required_steps = ("clean quit", "journey complete", "previous page", "next page",
-                          "return after close", "recently closed in field", "reopened in place",
-                          "edit address", "second document", "reopened scroll and zoom",
-                          "reopened back", "reopened forward", "background field", "background open",
-                          "switcher opened", "switcher arrow", "switcher return", "switcher close",
-                          "second reopen", "notes key", "tasks key", "time key", "ask key",
-                          "blank note key", "three page previews", "four live pages")
-    if only == "extensions":
-        required_steps = ("clean quit", "journey complete", "each extension alone", "popup in the second window",
-                          "popup in the first window again", "the other profile has none", "popup after off and on",
-                          "gathered every page into its own", "one undo brings them back")
-    if only == "browse":
-        required_steps = ("clean quit", "journey complete", "loopback address", "address card",
-                          "typed address went straight to the page", "document ready", "page kept the canvas",
-                          "open page", "same page from address and card", "link", "window", "grouped children")
-    if only == "workflow":
-        required_steps = ("clean quit", "journey complete", "workflow page", "download permission",
-                          "picker ready", "piece captured", *workflow)
-    if only == "agent":
-        required_steps = ("clean quit", "journey complete", "host permission", "model waiting",
-                          "answer complete", "adjustment settled", *agent)
-    press = only == "press"
-    if press:
-        required_steps = ("clean quit", "journey complete", "confirm", "Discarded", "Kept",
-                          "prompt", "Skipped", "Cliffs", "link", "window", "grouped children",
-                          "two pages", "second page in use", "press in the second page",
-                          "a press moves the field")
-    watch = only == "watch"
-    if watch:
-        required_steps = ("clean quit", "journey complete", "watch saved", "watch baseline", "watch changed", "watch seen")
-    if only == "places":
-        required_steps = ("clean quit", "journey complete", "blank notebook", "slash quote", "undo note text",
-                          "redo note text", "heading shortcut", "saved board task", "board opened",
-                          "moved to active", "second board task", "two tasks today", "reordered by keyboard",
-                          "formatted note", "matching task count", "board columns",
-                          "time recorded today", "earlier time report", "saved typed bookmark")
-    morning = only == "morning"
-    if morning:
-        required_steps = ("clean quit", "journey complete", "captured a task for today", "calendar loaded the task",
-                          "placed on the nine row", "extended the block", "calendar saved on the canvas")
-    voice = only == "voice"
-    if voice:
-        required_steps = ("clean quit", "journey complete", "voice scripted only", "voice listening", "voice released",
-                          "voice words", "voice inserted", "voice tapped", "voice discarded",
-                          "voice draft kept", "voice device lost", "voice dismissed", "voice settings",
-                          "voice asked", "page answer", "voice follow up", "voice composer kept",
-                          "voice no system prompts")
-        if os.name == "nt":
-            required_steps += ("voice page releases", "voice repeat", "voice deactivated",
-                               "voice minimised", "voice page closed", "voice missing microphone",
-                               "voice microphone access", "voice microphone busy")
-        for scene in ("listening", "words", "device", "settings", "asked"):
-            if not (out / f"voice-{scene}-light.png").is_file():
-                failures.append(f"missing voice {scene}")
-    quitting = os.getenv("ZEPHIUM_CHECK_ONLY") == "quit"
-    if quitting:
-        required_steps = check_quit.required(os.getenv("ZEPHIUM_QUIT_WITH", "nothing"))
-    for required in required_steps:
-        if required not in passes and required not in failures:
-            failures.append(f"missing {required}")
+    if only and only != "quit" and only not in PARTS:
+        failures.append("no such part")
+        required = ()
+    else:
+        required = required_steps(only)
+    pictures_of = {
+        "migration": [f"migration-{stage}-{theme}" for stage in ("retry", "imported")
+                      for theme in ("light", "dark")],
+        "voice": [f"voice-{scene}-light" for scene in ("listening", "words", "device", "settings", "asked")],
+    }
+    failures.extend(f"missing {name}" for name in pictures_of.get(only, ())
+                    if not (out / f"{name}.png").is_file())
+    quitting = only == "quit"
+    failures.extend(f"missing {step}" for step in required
+                    if step not in passes and step not in failures)
     if windows is not None:
         walked, broken = check_windows.verdict(windows)
         passes += walked
         failures += broken
-    full = not (talk or voice or watch or morning or press or quitting
-                or only in ("browse", "workflow", "agent", "pages", "places", "services", "extensions", "migration"))
+    full = not only and not any(name in os.environ for name in (
+        "ZEPHIUM_CHECK_SEARCHES", "ZEPHIUM_CHECK_LIVE_ONLY"))
     if (full and not {5, 60} <= set(samples)) or ((full or only == "browse") and elapsed == "missing"):
         failures.append("missing measurements")
     if errors:
@@ -545,6 +584,9 @@ def environment(out, *, camera=True, quit_kind=None):
             env["ZEPHIUM_SEARCH_ORIGIN"] = f"http://127.0.0.1:{site.server_port}"
         else:
             env["ZEPHIUM_SEARCH_ORIGIN"] = local[0]
+        # Errands on the real web go the way an ordinary window goes.
+        if "ZEPHIUM_CHECK_ERRANDS" in env:
+            env.pop("ZEPHIUM_SEARCH_ORIGIN")
         for server in (other, site):
             threading.Thread(target=server.serve_forever, args=(0.05 if quit_kind else 0.5,), daemon=True).start()
         try:
@@ -595,7 +637,7 @@ def run(binary, out, sample=None, windows=False, *, camera=True):
                         # Only the check's own pages and the extensions' are open.
                         if only_extensions and line.startswith("extension"):
                             print(line.rstrip()[:400], flush=True)
-                        if line.startswith("SEEN "):
+                        if line.startswith(("SEEN ", "Browser shutdown", "Temporary storage", "Cannot", "Could not")):
                             print(line.rstrip()[:600], flush=True)
                         if sample and scenes.is_set() and line.startswith(("MEASURE ", "PASS ", "FAIL ")):
                             sample(app, line.rstrip())
@@ -616,6 +658,11 @@ def run(binary, out, sample=None, windows=False, *, camera=True):
                             threading.Thread(target=rest, daemon=True).start()
             reader = threading.Thread(target=drain, daemon=True)
             reader.start()
+            if os.getenv("ZEPHIUM_CHECK_ONLY") == "outside":
+                def errands():
+                    for label, passed in check_outside.drive(out):
+                        log.append(f"{'PASS' if passed else 'FAIL'} {label}\n")
+                threading.Thread(target=errands, daemon=True).start()
             try:
                 for second in (5, 60):
                     if wait(app, lambda: started + second, sample, scenes):

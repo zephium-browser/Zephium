@@ -1,6 +1,6 @@
 use crate::{
-    auth::Token,
-    ports::ClientRegistry,
+    auth::{Token, TokenHash},
+    ports::{Caller, ClientKind},
     transport::{native, Discovery},
     wire::{self, Error},
 };
@@ -25,6 +25,17 @@ pub struct GrantFile {
     pub token: Token,
 }
 type Index = BTreeMap<String, String>;
+
+/// A connection the person said yes to, kept until they take it back.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Known {
+    pub caller: Caller,
+    pub digest: TokenHash,
+    /// Sites it may read as the person.
+    #[serde(default)]
+    pub sites: Vec<String>,
+}
 
 fn valid_id(id: &str) -> Result<(), Error> {
     if Ulid::from_string(id).is_ok() && id.len() == 26 {
@@ -148,23 +159,23 @@ impl ControlFiles {
             Err(_) => Err(Error::Unauthorized),
         }
     }
-    pub fn key(name: Option<&str>, profile: &str) -> String {
-        match name {
-            None => format!("cli:{profile}"),
-            Some(name) => {
-                let slug = name
-                    .chars()
-                    .map(|c| {
-                        if c.is_ascii_alphanumeric() {
-                            c.to_ascii_lowercase()
-                        } else {
-                            '-'
-                        }
-                    })
-                    .collect::<String>();
-                format!("mcp:{slug}:{profile}")
-            }
-        }
+    pub fn key(kind: ClientKind, name: &str, profile: &str) -> String {
+        let door = match kind {
+            ClientKind::Cli => "cli",
+            ClientKind::Mcp => "mcp",
+            ClientKind::Session => "session",
+        };
+        let slug = name
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() {
+                    c.to_lowercase().collect()
+                } else {
+                    "-".to_owned()
+                }
+            })
+            .collect::<String>();
+        format!("{door}:{slug}:{profile}")
     }
     fn existing_child(&self, name: &str) -> Result<Option<PathBuf>, Error> {
         native::directory(&self.dir, false).map_err(|_| Error::Unauthorized)?;
@@ -197,25 +208,18 @@ impl ControlFiles {
             .try_into()
             .map(Some)
     }
+    /// Keep the key for a name. Returns the connection that had it before.
     pub(crate) fn write_token(
         &self,
-        registry: &dyn ClientRegistry,
         key: String,
         id: &str,
         token: &Token,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<String>, Error> {
         valid_id(id)?;
-        let _guard = self.index_lock.lock().unwrap();
+        let _guard = self.index_lock.lock().map_err(|_| Error::Unavailable)?;
         let path = self.child("tokens", true)?;
         let mut index = Self::index(&path)?;
-        if let Some(old) = index.get(&key) {
-            valid_id(old)?;
-            if registry.is_registered(old)? {
-                return Err(Error::Conflict);
-            }
-            remove(&path.join(old))?;
-        }
-        index.insert(key, id.to_owned());
+        let old = index.insert(key, id.to_owned());
         let bytes = wire::encode(&index, wire::REQUEST_BYTES)?;
         let dest = path.join(id);
         atomic(&dest, token.bytes()).map_err(|_| Error::Unavailable)?;
@@ -223,11 +227,55 @@ impl ControlFiles {
             let _ = remove(&dest);
             return Err(Error::Unavailable);
         }
-        Ok(())
+        if let Some(old) = &old {
+            valid_id(old)?;
+            remove(&path.join(old))?;
+        }
+        Ok(old)
+    }
+    fn read_known(&self) -> Result<Vec<Known>, Error> {
+        native::directory(&self.dir, false).map_err(|_| Error::Unauthorized)?;
+        match read(&self.dir.join("clients.json"), wire::REQUEST_BYTES) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| Error::Invalid),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(_) => Err(Error::Unauthorized),
+        }
+    }
+    fn change_known(&self, change: impl FnOnce(&mut Vec<Known>)) -> Result<(), Error> {
+        let _guard = self.index_lock.lock().map_err(|_| Error::Unavailable)?;
+        // A damaged list is no reason to keep a door open: it starts again empty.
+        let mut rows = self.read_known().unwrap_or_default();
+        change(&mut rows);
+        atomic(
+            &self.dir.join("clients.json"),
+            &wire::encode(&rows, wire::REQUEST_BYTES)?,
+        )
+        .map_err(|_| Error::Unavailable)
+    }
+    /// What the person allowed in this profile.
+    pub fn known(&self, profile: &str) -> Vec<Known> {
+        let mut rows = self.read_known().unwrap_or_default();
+        rows.retain(|k| {
+            k.caller.profile.id == profile
+                && k.caller.kind != ClientKind::Session
+                && valid_id(&k.caller.client).is_ok()
+        });
+        rows
+    }
+    pub fn remember(&self, known: Known) -> Result<(), Error> {
+        self.change_known(|rows| {
+            rows.retain(|k| k.caller.client != known.caller.client);
+            rows.push(known);
+        })
+    }
+    /// Forget a connection and its key.
+    pub fn forget(&self, id: &str) -> Result<(), Error> {
+        self.change_known(|rows| rows.retain(|k| k.caller.client != id))?;
+        self.delete_token(id)
     }
     pub fn delete_token(&self, id: &str) -> Result<(), Error> {
         valid_id(id)?;
-        let _guard = self.index_lock.lock().unwrap();
+        let _guard = self.index_lock.lock().map_err(|_| Error::Unavailable)?;
         let Some(path) = self.existing_child("tokens")? else {
             return Ok(());
         };
