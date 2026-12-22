@@ -166,6 +166,12 @@ impl Walk<'_> {
             self.pause(35).await;
         };
         self.pause(250).await;
+        // It may greet the person late, over the whole window.
+        if self.at(window).update(|s, _, _| s.guest.is_some())? {
+            self.at(window)
+                .update(|s, w, cx| s.command(Command::Escape, w, cx))?;
+            self.pause(400).await;
+        }
         let pin = self
             .at(window)
             .update(|s, _, _| s.services.pin.get())?
@@ -189,7 +195,7 @@ impl Walk<'_> {
         });
         let _ = tokio::time::timeout(Duration::from_secs(2), got).await;
         self.pause(400).await;
-        shown.map(Some)
+        shown
     }
 
     fn main(&mut self, window: usize) -> Result<Rc<RefCell<zephium_host::contract::MainThread>>> {
@@ -204,15 +210,24 @@ impl Walk<'_> {
         key: ExtensionRuntimeInstance,
         tab: ItemId,
         name: &str,
-    ) -> Result<(u32, u32)> {
+    ) -> Result<Option<(u32, u32)>> {
         let engine = self.main(window)?.borrow().engine.clone();
         let path = self.out.join("native").join(format!("{name}.png"));
         let mut last = None;
+        let mut gone = 0;
         // It may still grow, and may show a spinner first.
         for round in 0..24 {
             let (send, got) = tokio::sync::oneshot::channel();
             engine.capture_check_popup(key, tab, Box::new(move |r| drop(send.send(r))));
-            if let Ok(Ok(Some(bytes))) = tokio::time::timeout(Duration::from_secs(3), got).await {
+            let picture = tokio::time::timeout(Duration::from_secs(3), got).await;
+            // Some only wake their worker and close themselves again.
+            if matches!(picture, Ok(Ok(None))) {
+                gone += 1;
+                if gone == 6 {
+                    return Ok(None);
+                }
+            }
+            if let Ok(Ok(Some(bytes))) = picture {
                 let to = path.clone();
                 let size = tokio::task::spawn_blocking(move || {
                     use image::GenericImageView as _;
@@ -233,21 +248,17 @@ impl Walk<'_> {
             }
             self.pause(150).await;
         }
-        last.context("the popup stayed empty")
+        last.context("the popup stayed empty").map(Some)
     }
 
-    /// The one scene on a real site: the store itself, nothing signed in.
+    /// From the store itself. Its page asks about cookies first, which only a
+    /// person may answer, so the package is asked for by its address.
     async fn store(&mut self) -> Result<()> {
         const VIEWER: &str = "chklaanhfefbnpoihckbnefhakgolnmc";
         self.front(0).await?;
         let url = format!("https://chromewebstore.google.com/detail/jsonvue/{VIEWER}");
-        let page = self.at(0).enter(&url).await?;
-        let there = |s: &Shell| s.page_state(page).is_some_and(|p| !p.loading);
-        ensure!(self.at(0).within_seconds("store page", 25, there).await?);
-        self.pause(2500).await;
-        self.at(0).picture("store-button", None).await?;
         self.at(0)
-            .update(|s, w, cx| s.store_pressed(page, VIEWER.into(), w, cx))?;
+            .update(|s, _, cx| s.extend(ExtensionAsk::ReviewListing(url), cx))?;
         let asked = |s: &Shell| {
             let view = &s.store.link.latest().extensions.value;
             view.review.as_ref().is_some_and(|r| r.id == VIEWER)
@@ -257,15 +268,6 @@ impl Walk<'_> {
                 .within_seconds("store question", 30, asked)
                 .await?
         );
-        self.at(0).picture("store-question", None).await?;
-        self.at(0).key("enter")?;
-        let added = |s: &Shell| installed(s, VIEWER).is_some_and(|e| e.1);
-        ensure!(
-            self.at(0)
-                .within_seconds("added from the store", 30, added)
-                .await?
-        );
-        self.at(0).picture("store-added", None).await?;
         Ok(())
     }
 

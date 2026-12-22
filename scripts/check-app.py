@@ -569,7 +569,8 @@ def run(binary, out, sample=None, windows=False, *, camera=True):
         # A busy machine is slow but keeps reporting; only silence means a hang.
         heard = [started]
         command = [binary, "--temporary", "--check-app"]
-        if sys.platform == "darwin" and os.getenv("ZEPHIUM_CHECK_ONLY") == "extensions":
+        only_extensions = os.getenv("ZEPHIUM_CHECK_ONLY") == "extensions"
+        if sys.platform == "darwin" and only_extensions:
             # An extension that encrypts makes WebKit ask for a login key.
             command = ["/usr/bin/sandbox-exec", "-p", KEYCHAIN_REFUSED, *command]
         with subprocess.Popen(command, env=env,
@@ -589,6 +590,9 @@ def run(binary, out, sample=None, windows=False, *, camera=True):
                             print(timing, flush=True)
                         if check_quit.TIMING.fullmatch(line.rstrip()):
                             print(line.rstrip(), flush=True)
+                        # Only the check's own pages and the extensions' are open.
+                        if only_extensions and line.startswith("extension"):
+                            print(line.rstrip()[:400], flush=True)
                         if line.startswith("SEEN "):
                             print(line.rstrip()[:600], flush=True)
                         if sample and scenes.is_set() and line.startswith(("MEASURE ", "PASS ", "FAIL ")):
