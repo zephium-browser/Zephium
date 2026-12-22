@@ -738,3 +738,7 @@ fn native_protection_qualification() {
         BlockerShutdownOutcome::Clean
     );
 }
+
+#[cfg(feature = "agentic-browser")]
+#[path = "../../../examples/blocker_lab/windows.rs"]
+mod comparison;

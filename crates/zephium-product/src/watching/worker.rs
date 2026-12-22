@@ -398,6 +398,30 @@ impl Worker<'_> {
             reading.and_then(|r| row.sample(self.now, r))
         };
         let notify = row.record(self.now, sample);
+        if row.scope.workspace.is_some() && (notify || row.last_error.is_some()) {
+            let line = row
+                .last_error
+                .clone()
+                .or_else(|| row.last_value().map(|s| s.value.clone()))
+                .unwrap_or_default();
+            self.store.record_fact(
+                row.scope,
+                WorkFact {
+                    doer: None,
+                    source: Proof::Watch(key.task),
+                    state: if notify {
+                        WorkState::NeedsYou
+                    } else {
+                        WorkState::Failed
+                    },
+                    at_ms: self.now,
+                    line: format!("{} · {}", task.title, line)
+                        .chars()
+                        .take(240)
+                        .collect(),
+                },
+            )?;
+        }
         if notify && !(task.repeat.is_some() && task.due.is_some_and(|day| day > self.day)) {
             let sample = row.last_value().ok_or(Error::Invalid)?;
             if let Some(check) = check {

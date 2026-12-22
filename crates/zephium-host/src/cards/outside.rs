@@ -42,6 +42,11 @@ pub struct Granted {
     client: String,
 }
 enum Command {
+    Assigned(
+        Box<zephium_product::Dispatch>,
+        oneshot::Sender<Result<Session, Error>>,
+    ),
+    Reclaim(ResourceId, oneshot::Sender<Result<(), Error>>),
     Grants(oneshot::Sender<Vec<Granted>>),
     Cut(
         String,
@@ -101,6 +106,22 @@ impl Outside {
             .await
             .map_err(|_| Error::Unavailable)?;
         rx.await.map_err(|_| Error::Unavailable)?
+    }
+    pub(super) async fn assigned(&self, job: zephium_product::Dispatch) -> Result<Session, Error> {
+        let (send, recv) = oneshot::channel();
+        self.commands
+            .send(Command::Assigned(Box::new(job), send))
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        recv.await.map_err(|_| Error::Unavailable)?
+    }
+    pub(super) async fn reclaim(&self, run: ResourceId) -> Result<(), Error> {
+        let (send, recv) = oneshot::channel();
+        self.commands
+            .send(Command::Reclaim(run, send))
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        recv.await.map_err(|_| Error::Unavailable)?
     }
     pub async fn launch(&self, launch: Launch) -> Result<Session, Error> {
         let (send, recv) = oneshot::channel();
@@ -425,6 +446,22 @@ async fn pump(
             }
             Ok(Err(Input::Command(Command::Cut(client, space, reply)))) => {
                 let _ = reply.send(sessions.cut(&client, space));
+            }
+            Ok(Err(Input::Command(Command::Assigned(job, tx)))) => {
+                if let Err(Ok(key)) = tx.send(sessions.assigned(*job).await) {
+                    let _ = sessions.stop(key).await;
+                }
+            }
+            Ok(Err(Input::Command(Command::Reclaim(run, tx)))) => {
+                let _ = tx.send(sessions.stop_run(run).await);
+                pending.retain(|(s, _, task)| {
+                    if s.run == run {
+                        task.abort();
+                        false
+                    } else {
+                        true
+                    }
+                });
             }
             Ok(Err(Input::Command(Command::Launch(launch, tx)))) => {
                 let Launch {

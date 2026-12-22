@@ -7,7 +7,23 @@ import vm from 'node:vm';
 const library = new URL('../../crates/zephium-blocker/src/scriptlets/', import.meta.url);
 const source = (name) => readFileSync(new URL(name, library), 'utf8')
   .split('\n').filter((line) => !line.startsWith('//')).join('\n');
-const files = ['pattern.js', 'constant.js', 'set-constant.js', 'json-pruner.js', 'request-matcher.js', 'timer-booster.js', 'text-replacer.js',
+const files = [
+  'guard.js',
+  'callback.js',
+  'prevent-timer.js',
+  'node-text.js',
+  'abort-property.js',
+  'prevent-listener.js',
+  'prevent-timeout.js',
+  'prevent-interval.js',
+  'prevent-open.js',
+  'prevent-fetch.js',
+  'remove-node-text.js',
+  'replace-node-text.js',
+  'abort-read.js',
+  'abort-write.js',
+  'abort-script.js',
+  'pattern.js', 'constant.js', 'set-constant.js', 'json-pruner.js', 'request-matcher.js', 'timer-booster.js', 'text-replacer.js',
   'json-prune.js', 'json-prune-fetch-response.js', 'json-prune-xhr-response.js', 'nano-settimeout-booster.js',
   'nano-setinterval-booster.js', 'trusted-replace-fetch-response.js', 'trusted-replace-xhr-response.js',
   'trusted-prevent-dom-bypass.js', 'no-xhr-if.js', 'object-editor.js', 'trusted-edit-inbound-object.js',
@@ -1008,6 +1024,21 @@ const playerText = () => JSON.stringify({
   assert.ok(!home.finding());
   assert.equal(home.player.events[EVENT].length, 1);
 
+  // A watch page can request playback and signal the hold between polls,
+  // before DOMContentLoaded. A media event alone must never force a reload.
+  for (const event of ['emptied', 'play', 'waiting']) {
+    const direct = youtube({ readyState: 'loading' });
+    direct.fire(event);
+    assert.deepEqual(direct.player.loads, []);
+    direct.signal();
+    assert.deepEqual(direct.player.loads, [['v1', 0]], event);
+    direct.fire('play');
+    direct.fire('waiting');
+    direct.signal();
+    assert.equal(direct.player.events[EVENT].length, 1);
+    assert.equal(direct.player.loads.length, 1);
+  }
+
   // An event before watching began starts it.
   const beforeWatch = youtube({ readyState: 'loading' });
   beforeWatch.find();
@@ -1180,6 +1211,99 @@ const playerText = () => JSON.stringify({
     context.zephiumPlayerMarker(...args);
     assert.equal(Object.getOwnPropertyDescriptor(vm.runInContext('globalThis', context), 'ytcfg'), undefined, args.join(','));
   }
+}
+
+// The Fox rules contain unescaped commas in a callback. Keep the event
+// type, handler and delay tests narrow even when split into separate args.
+{
+  const c = page('{}');
+  const called = [];
+  c.EventTarget = class { addEventListener(type, handler) { called.push([type, handler]); } };
+  c.setTimeout = (fn, delay) => { called.push([delay, fn]); return 91; };
+  const split = ['', 'G=null)', 'clearTimeout(K)', '!'];
+  c.zephiumPreventListener('/load|error/', ...split);
+  c.zephiumPreventTimeout(...split);
+  const target = new c.EventTarget();
+  function wall() { return (clear(), G=null), clearTimeout(K), !active; }
+  function app() { return true; }
+  target.addEventListener('load', wall);
+  target.addEventListener('load', app);
+  target.addEventListener('click', wall);
+  assert.deepEqual(called, [['load', app], ['click', wall]]);
+  assert.equal(c.setTimeout(wall, 1), 91);
+  assert.notEqual(called.at(-1)[1], wall);
+  c.setTimeout(app, 1);
+  assert.equal(called.at(-1)[1], app);
+  c.zephiumPreventTimeout('!other', '10-20');
+  c.setTimeout(app, 20);
+  assert.notEqual(called.at(-1)[1], app);
+  c.setTimeout(app, 21);
+  assert.equal(called.at(-1)[1], app);
+  assert.equal(c.zephiumGuard('/(a+)+$/'), null);
+}
+
+{
+  const c = page('{}');
+  let observer, stopped = false, finish;
+  c.MutationObserver = class {
+    constructor(fn) { observer = fn; }
+    observe() {}
+    disconnect() { stopped = true; }
+  };
+  c.clearTimeout = () => {};
+  c.document = { addEventListener(type, fn) { if (type === 'DOMContentLoaded') finish = fn; } };
+  c.addEventListener = () => {};
+  c.zephiumRemoveNodeText('script', '__apNoHold', 'excludes', 'preserve');
+  c.zephiumReplaceNodeText('script', 'enabled=true', 'false');
+  c.zephiumReplaceNodeText('script', 'page', 'runExternalCode()');
+  c.zephiumReplaceNodeText('script', 'renderAd=', '//renderAd=');
+  const insert = data => {
+    const child = { nodeType: 3, data, length: data.length };
+    const node = { nodeName: 'SCRIPT', firstChild: child };
+    child.parentElement = node;
+    child.nodeName = '#text';
+    observer([{ addedNodes: [node] }, { addedNodes: [child] }]);
+    return child.data;
+  };
+  assert.equal(insert('page();__apNoHold()'), '');
+  assert.equal(insert('preserve __apNoHold'), 'preserve __apNoHold');
+  assert.equal(insert('enabled=true'), 'false');
+  assert.equal(insert('page'), 'page');
+  assert.equal(insert('renderAd=true'), '//renderAd=true');
+  finish();
+  assert.ok(stopped);
+  assert.equal(insert('__apNoHold'), '__apNoHold');
+}
+
+{
+  const c = page('untouched');
+  c.zephiumPreventFetch('tracking method:POST', 'emptyObj');
+  c.zephiumPreventFetch('pixel !safe', 'length:10');
+  const input = new Request('https://example.test/tracking', { method: 'POST', body: 'keep' });
+  assert.equal(await (await c.fetch(input)).text(), '{}');
+  assert.equal(input.bodyUsed, false);
+  assert.equal(await (await c.fetch(input, {method: 'GET'})).text(), 'untouched');
+  assert.equal((await (await c.fetch('/pixel')).text()).length, 10);
+  assert.equal(await (await c.fetch('/pixel/safe')).text(), 'untouched');
+  c.open = () => 42;
+  c.zephiumPreventOpen('/adserver|example\\.com/');
+  assert.equal(c.open('https://example.com/'), null);
+  assert.equal(c.open('https://example.org/'), 42);
+}
+
+{
+  const c = page('{}');
+  c.document = { currentScript: null };
+  c.zephiumAbortRead('late.ad');
+  c.late = { ad: 10, value: 42 };
+  assert.throws(() => c.late.ad, { name: 'ReferenceError' });
+  assert.equal(c.late.value, 42);
+  c.zephiumAbortWrite('tracking');
+  assert.throws(() => { c.tracking = true; }, { name: 'ReferenceError' });
+  c.zephiumAbortScript('late.value', 'check');
+  assert.equal(c.late.value, 42);
+  c.document.currentScript = { firstChild: { nodeType: 3, length: 5, data: 'check' } };
+  assert.throws(() => c.late.value, { name: 'ReferenceError' });
 }
 
 console.log('scriptlet library: all checks passed');

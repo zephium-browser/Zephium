@@ -29,7 +29,7 @@ const CHROME_VERSION: &str = "152.0.0.0";
 const START_TIMEOUT: Duration = Duration::from_secs(90);
 /// The longest any one step runs, so a longer silence means the lab is stuck.
 const STALL: Duration = Duration::from_secs(90);
-const KEYCHAIN_REFUSED: &str = r#"(version 1) (allow default) (deny mach-lookup
+pub(crate) const KEYCHAIN_REFUSED: &str = r#"(version 1) (allow default) (deny mach-lookup
     (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd")
     (global-name "com.apple.securityd.xpc") (global-name "com.apple.securityd.general")
     (global-name "com.apple.secd") (global-name "com.apple.authd"))"#;

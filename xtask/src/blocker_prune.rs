@@ -182,7 +182,7 @@ fn hosts(rules_path: &Path, output: &Path) -> Result<(), String> {
 
 /// Refuses unless this Mac's macOS and Safari meet the engine security floor
 /// the app pins: the corpus loads real pages in WebKit.
-fn host_floor() -> Result<(), String> {
+pub(crate) fn host_floor() -> Result<(), String> {
     let read = |args: &[&str]| -> Result<String, String> {
         let output = std::process::Command::new(args[0])
             .args(&args[1..])

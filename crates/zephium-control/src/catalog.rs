@@ -75,6 +75,9 @@ commands! {
     Look, "look", [Reads], "List cards or other things in this space.", "Use the ids in other commands.";
     Put, "put", [Changes], "Leave a note, suggest knowledge with keep, or give pages for a Markdown answer.", "Cite pages in order [1], ![alt](1) for pictures. Tables take prices from cited pages.";
     Arrange, "arrange", [Changes], "Create or name a workspace, connect cards, move or remove yours.", "Returns what changed.";
+    Plan, "plan", [Reads], "Read the accepted workspace plan.", "Only tasks offered to you can be taken.";
+    Take, "take", [Changes], "Take an offered task by id.", "Use the returned run id to report progress.";
+    Report, "report", [Changes], "Report working, needs, ready or failed. Start with working without a run.", "Repeat working at least every five minutes. Ready leaves review to the person.";
     Task, "task", [Changes], "Add a task.", "Returns its id.";
     Run, "run", [Changes Leaves], "Start an offered workflow.", "Returns a receipt.";
     Ask, "ask", [Changes], "Ask Zephium's agent a self-contained question.", "Returns its answer.";
@@ -201,6 +204,19 @@ pub enum Priority {
     Medium,
     High,
 }
+fields!(Plan {workspace:Option<String>});
+fields!(Take { task:String,workspace:Option<String> });
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+pub enum Progress {
+    #[default]
+    Working,
+    Needs,
+    Ready,
+    Failed,
+}
+fields!(Report { state:Progress, line:String, run:Option<String>,workspace:Option<String> });
 fields!(Task {
     /// What has to be done, in one line.
     title: String,
@@ -291,6 +307,9 @@ impl Action {
             Self::Look(p) => p.workspace.as_deref(),
             Self::Put(p) => p.workspace.as_deref(),
             Self::Arrange(p) => p.workspace.as_deref(),
+            Self::Plan(p) => p.workspace.as_deref(),
+            Self::Take(p) => p.workspace.as_deref(),
+            Self::Report(p) => p.workspace.as_deref(),
             Self::Task(p) => p.workspace.as_deref(),
             Self::Run(p) => p.workspace.as_deref(),
             Self::Ask(p) => p.workspace.as_deref(),
@@ -326,7 +345,19 @@ impl Action {
                 text("The id", &p.id, 64)?;
                 p.find.iter().try_for_each(|s| text("find", s, 400))
             }
-            Self::Time(_) => Ok(()),
+            Self::Time(_) | Self::Plan(_) => Ok(()),
+            Self::Take(p) => text("Task", &p.task, 64),
+            Self::Report(p) => {
+                text("Progress", &p.line, 512)?;
+                if p.line.chars().any(char::is_control) {
+                    return Err(Error::Invalid);
+                }
+                match &p.run {
+                    Some(run) => text("Run", run, 64),
+                    None if matches!(p.state, Progress::Working) => Ok(()),
+                    _ => Err(Error::Invalid),
+                }
+            }
             Self::Ask(p) => text("Question", &p.question, 4096),
             Self::Use(p) => {
                 text("The id", &p.id, 64)?;

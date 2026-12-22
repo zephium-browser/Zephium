@@ -34,6 +34,13 @@ zephium arrange new "Desk for the office"  # a workspace of its own for new work
 zephium arrange connect 7k2q 9fbm m3xd     # lines from the first to the others
 zephium arrange move 9fbm --to Today
 zephium arrange remove m3xd                # only what you added
+zephium plan
+zephium take TASK_ID                     # only tasks offered to this connection
+zephium report working "Checking the edit" --run RUN_ID
+zephium report needs "Which cut should I export?" --run RUN_ID
+zephium report ready "Review the second cut" --run RUN_ID
+# Start independent work with report working without --run. Use its returned
+# id in later reports. Renew active work within five minutes.
 zephium task "Order desk B" --due 2026-12-24 --step "Measure the room" --about 9fbm
 zephium use 9fbm                           # what can be pressed on a page you opened
 zephium use 9fbm 4                         # press number 4 of that list

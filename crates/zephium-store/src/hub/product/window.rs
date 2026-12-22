@@ -6,6 +6,7 @@ use zephium_core::resources::{DocumentNode, NoteDocument, ResourceContent, Resou
 pub enum CanvasEdit {
     FileNote(ResourceId, String, bool),
     Planner(PlannerEdit),
+    Drive(Drive),
     Intent(Intent),
     App(AppAction),
     SidebarScroll(u32),
@@ -102,7 +103,11 @@ impl CanvasEdit {
     pub(super) fn conflicts(&self, db: &Connection, scope: Scope, base: Revision) -> Result<bool> {
         if matches!(
             self,
-            Self::Leave | Self::LoadRun { .. } | Self::SaveRun { .. } | Self::AnonymousPages(_)
+            Self::Drive(_)
+                | Self::Leave
+                | Self::LoadRun { .. }
+                | Self::SaveRun { .. }
+                | Self::AnonymousPages(_)
         ) {
             return Ok(false);
         }
@@ -474,6 +479,7 @@ impl Edit<'_> {
                 found(db.execute("UPDATE placements SET opened=1 WHERE workspace=?1 AND card=?2 AND removed=0",params![w.to_string(),id.to_string()])?==1)?;
                 Ok(())
             }
+            CanvasEdit::Drive(action) => self.drive(action),
             CanvasEdit::Planner(action) => self.plan(action),
             CanvasEdit::App(action) => self.app(w, action),
             CanvasEdit::KeepAnswer(card, kept) => self.keep_answer(w, card, kept, true),

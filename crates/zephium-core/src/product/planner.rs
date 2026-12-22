@@ -106,6 +106,11 @@ pub enum TaskChange {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlannerEdit {
+    Assign(ResourceId, Assignment),
+    Limit(u8),
+    Accept(Vec<PlanStep>),
+    Approve(ResourceId, Vec<PlanStep>),
+    FromRun(ResourceId),
     LinkRun(ResourceId, ResourceId),
     Project(TaskProject),
     Add(Vec<Task>, Option<(TaskList, ResourceId)>),
@@ -165,4 +170,206 @@ pub struct Event {
     pub minute: u16,
     pub title: String,
     pub minutes: Option<u32>,
+}
+
+/// Only the person may choose a folder or offer work to a connected client.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Doer {
+    #[default]
+    Person,
+    Zephium,
+    Coding {
+        agent: String,
+        folder: std::path::PathBuf,
+    },
+    Workflow(ResourceId),
+    Offered(ResourceId),
+    /// A session already running when the person attached it.
+    Session(ResourceId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Assignment {
+    pub doer: Doer,
+    pub review: bool,
+    /// Absolute time, independent of the task's due date.
+    pub start_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanStep {
+    pub title: String,
+    pub assignment: Assignment,
+    /// Zero-based positions earlier in this same proposal.
+    pub after: Vec<u8>,
+}
+
+pub fn valid_plan(steps: &[PlanStep]) -> bool {
+    (1..=32).contains(&steps.len())
+        && steps.iter().enumerate().all(|(i, s)| {
+            bounded(&s.title, 1024)
+                && !s.title.chars().any(char::is_control)
+                && s.after.len() <= i
+                && s.after
+                    .iter()
+                    .enumerate()
+                    .all(|(j, &n)| usize::from(n) < i && !s.after[..j].contains(&n))
+                && s.assignment.valid()
+        })
+}
+impl Assignment {
+    pub fn valid(&self) -> bool {
+        self.start_ms
+            .is_none_or(|t| (0..=253402300799999).contains(&t))
+            && match &self.doer {
+                Doer::Coding { agent, folder } => {
+                    bounded(agent, 256)
+                        && folder.is_absolute()
+                        && folder
+                            .to_str()
+                            .is_some_and(|s| bounded(s, 4096) && !s.chars().any(char::is_control))
+                }
+                Doer::Session(_) => false,
+                _ => true,
+            }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkState {
+    Planned,
+    Working,
+    NeedsYou,
+    Review,
+    Done,
+    Failed,
+    Paused,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkItem {
+    pub task: ResourceId,
+    pub title: String,
+    pub assignment: Assignment,
+    pub after: Vec<ResourceId>,
+    pub run: Option<ResourceId>,
+    pub state: WorkState,
+    pub line: String,
+    pub at_ms: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Proof {
+    Focus(i64),
+    Task(ResourceId),
+    Run(ResourceId),
+    Decision(ResourceId),
+    Watch(ResourceId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkFact {
+    pub doer: Option<Doer>,
+    pub source: Proof,
+    pub at_ms: i64,
+    pub state: WorkState,
+    pub line: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Standing {
+    pub workspace: WorkspaceId,
+    pub happened: Vec<WorkFact>,
+    pub moves: Vec<WorkFact>,
+    pub waits: Vec<WorkFact>,
+    pub next: Vec<WorkFact>,
+    pub more: bool,
+}
+impl Standing {
+    /// A writer gets exactly the same evidence as the plain sentence.
+    pub fn sentence(&self) -> String {
+        self.waits
+            .first()
+            .or(self.moves.first())
+            .or(self.happened.first())
+            .or(self.next.first())
+            .map(|f| {
+                let mut text = f.line.trim().to_owned();
+                if !text.is_empty() && !text.ends_with(['.', '?', '!', '…']) {
+                    text.push('.');
+                }
+                text
+            })
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkSpan {
+    pub workspace: Option<WorkspaceId>,
+    pub source: Proof,
+    pub title: String,
+    pub state: WorkState,
+    pub all_day: bool,
+    pub start_ms: i64,
+    pub end_ms: Option<i64>,
+    pub doer: Doer,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkPage<T> {
+    pub rows: Vec<T>,
+    pub more: bool,
+    pub revision: Revision,
+}
+
+/// An unguessable generation issued by the profile writer, never by a model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dispatch {
+    pub scope: Scope,
+    pub token: ResourceId,
+    pub item: WorkItem,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Drive {
+    Start(ResourceId, Owner, String, Vec<CardId>),
+    Failed(ResourceId, String),
+    Report(ResourceId, WorkState, String),
+    Take(ResourceId, ResourceId),
+    Announce(ResourceId, String),
+    Say {
+        client: ResourceId,
+        run: ResourceId,
+        state: WorkState,
+        line: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct StopWork {
+    pub scope: Scope,
+    pub run: ResourceId,
+    pub workflow: Option<ResourceId>,
+}
+#[derive(Clone, Debug)]
+pub struct WorkQueue {
+    pub next: Option<Dispatch>,
+    pub stop: Vec<StopWork>,
+    pub wake_ms: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum WorkRead {
+    Plan,
+    Standing,
+    Away(i64),
+    Time(i64, i64),
+}
+#[derive(Clone, Debug)]
+pub enum WorkView {
+    Plan(WorkPage<WorkItem>, u8),
+    Standing(WorkPage<Standing>),
+    Time(WorkPage<WorkSpan>),
 }

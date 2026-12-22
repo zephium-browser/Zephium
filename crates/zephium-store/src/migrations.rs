@@ -417,6 +417,7 @@ fn schema_manifest(conn: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
         66 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 86,
         67 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 89,
         68 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 90,
+        69 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 113,
         _ => MAX_SCHEMA_OBJECTS,
     };
     if !(0..=max_objects).contains(&count) {
@@ -3246,7 +3247,7 @@ mod tests {
 
     #[test]
     fn product_schemas_answer_in_any_order_and_refuse_unknown_versions() {
-        let newest = product_manifest(68).unwrap();
+        let newest = product_manifest(LATEST).unwrap();
         let first = product_manifest(56).unwrap();
         assert_ne!(first, newest);
         for version in [56, LATEST] {
@@ -3255,9 +3256,9 @@ mod tests {
                 migrated_product_manifest(version).unwrap()
             );
         }
-        assert_eq!(product_manifest(68).unwrap(), newest);
+        assert_eq!(product_manifest(LATEST).unwrap(), newest);
         assert_eq!(product_manifest(56).unwrap(), first);
-        for version in [55, 69, -1] {
+        for version in [55, LATEST + 1, -1] {
             assert!(product_manifest(version).is_err());
         }
     }

@@ -271,6 +271,13 @@ impl Edit<'_> {
             )? == 1,
         )?;
         self.changes.push(Change::Task(id));
+        if state.closed() {
+            db.execute(
+                "UPDATE remote_work SET lease=NULL WHERE run=?1",
+                [id.to_string()],
+            )?;
+        }
+        self.follow(id, state, result.as_ref().map(|b| b.summary.as_str()))?;
         self.touch(w)
     }
 }

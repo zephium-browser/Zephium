@@ -42,6 +42,7 @@ fn main() -> ExitCode {
         let guide = format!(
             "\
 {name} <command>   Work in the open browser. Use --as NAME to connect.
+plan   Read the plan     take TASK   Accept an offer     report STATE LINE --run ID
 look [workspaces|tasks|skills|knowledge|workflows]   Get ids
 search WORDS   Find pages     open URL|RESULT   Read signed out
 read ID [--find WORDS] [--from N]   Read more

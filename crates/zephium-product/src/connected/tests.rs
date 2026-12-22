@@ -550,6 +550,7 @@ async fn a_session_the_person_started_stays_in_its_workspace() {
                 "Work".into(),
                 vec![],
                 zephium_agents::Provider::Codex,
+                None,
             )
         })
         .await
@@ -790,4 +791,98 @@ async fn another_space_in_front_changes_neither_the_inventory_nor_a_miss() {
     assert_eq!(inventory().await.unwrap(), before);
     *f.screen.front.lock().unwrap() = None;
     assert_eq!(inventory().await.unwrap(), before);
+}
+
+#[tokio::test]
+async fn offers_and_reports_are_bound_to_the_granted_client() {
+    let f = Fixture::new().await;
+    let grant = f.grant(true);
+    let id = ResourceId::parse(&grant.client).unwrap();
+    let owner = f.program("Editor", grant, None).await;
+    let another = f.program("Other", f.grant(true), None).await;
+    let reader = f.program("Reader", f.grant(false), None).await;
+    let s = f.scope;
+    let p = &f.product;
+    let step = PlanStep {
+        title: "Compare both cuts".into(),
+        assignment: Assignment {
+            doer: Doer::Offered(id),
+            review: false,
+            start_ms: None,
+        },
+        after: vec![],
+    };
+    p.edit(
+        s,
+        p.snapshot(s).await.unwrap().revision,
+        CanvasEdit::Planner(PlannerEdit::Accept(vec![step])),
+    )
+    .await
+    .unwrap();
+    let task = named(&call(&owner, Name::Plan, json!({})).await, "offered");
+    let take = json!({"task":task});
+    for other in [&reader, &another] {
+        assert!(other.call(Name::Take, take.clone()).await.is_err());
+    }
+    let run = named(&call(&owner, Name::Take, take.clone()).await, "run");
+    assert!(owner.call(Name::Take, take).await.is_err());
+    let ready = json!({"state":"ready","run":run,"line":"Review version two"});
+    assert!(another.call(Name::Report, ready.clone()).await.is_err());
+    assert!(owner
+        .call(
+            Name::Report,
+            json!({"state":"done","run":run,"line":"Checked"})
+        )
+        .await
+        .is_err());
+    call(&owner, Name::Report, ready.clone()).await;
+    assert!(owner.call(Name::Report, ready).await.is_err());
+    let WorkView::Plan(page, _) = p.work(s, WorkRead::Plan).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(page.rows[0].state, WorkState::Review);
+    let run = named(
+        &call(
+            &owner,
+            Name::Report,
+            json!({"state":"working","line":"Checking subtitles"}),
+        )
+        .await,
+        "run",
+    );
+    call(
+        &owner,
+        Name::Report,
+        json!({"state":"needs","run":run,"line":"Which language?"}),
+    )
+    .await;
+    p.edit(
+        s,
+        p.snapshot(s).await.unwrap().revision,
+        CanvasEdit::Planner(PlannerEdit::FromRun(ResourceId::parse(&run).unwrap())),
+    )
+    .await
+    .unwrap();
+    let WorkView::Plan(page, _) = p.work(s, WorkRead::Plan).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(page.rows[0].line, "Which language?");
+    call(
+        &owner,
+        Name::Report,
+        json!({"state":"needs","run":run,"line":"Which dialect?"}),
+    )
+    .await;
+    let WorkView::Plan(page, _) = p.work(s, WorkRead::Plan).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(page.rows[0].line, "Which dialect?");
+    f.control.revoke(&id.to_string(), s.space).unwrap();
+    assert!(owner
+        .call(
+            Name::Report,
+            json!({"state":"ready","run":run,"line":"Review"})
+        )
+        .await
+        .is_err());
 }
