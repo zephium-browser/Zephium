@@ -8,13 +8,36 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
 use objc2_foundation::{NSError, NSString};
-use objc2_web_kit::{WKWebExtensionContext, WKWebExtensionPermission};
+use objc2_web_kit::{
+    WKWebExtensionContext, WKWebExtensionPermission, WKWebExtensionPermissionTabs,
+};
 use serde_json::Value;
 
 use crate::runtime::Shared;
 use crate::{api, data, error, idle, json, notifications, offscreen, privacy, LogLevel};
 
 pub(crate) const APPLICATION: &str = "app.zephium.webext";
+
+/// Whether the person agreed that it knows the address of every page.
+pub(crate) fn reads_tabs(context: &WKWebExtensionContext) -> bool {
+    // SAFETY: a constant of the framework, and a live context.
+    unsafe { WKWebExtensionPermissionTabs.is_some_and(|tabs| context.hasPermission(tabs)) }
+}
+
+/// The address and title of each tab asked for, in that order.
+fn names(shared: &Shared, message: &Value) -> Value {
+    let asked = message.get("tabs").and_then(Value::as_array);
+    let graph = shared.graph.borrow();
+    asked
+        .into_iter()
+        .flatten()
+        .map(|id| {
+            let tab = id.as_u64().and_then(|id| graph.tab(id))?;
+            let url = tab.address()?.absoluteString()?.to_string();
+            Some(serde_json::json!({ "url": url, "title": tab.title() }))
+        })
+        .collect()
+}
 
 pub(crate) fn handle(
     shared: &Rc<Shared>,
@@ -122,6 +145,7 @@ pub(crate) fn handle(
     };
     let interval = message.get("interval").and_then(Value::as_u64);
     let result = match message.get("api").and_then(Value::as_str) {
+        Some("tabs.names") if reads_tabs(context) => Ok(names(shared, &message)),
         Some("permissions.state") => Ok(api::state(shared, context)),
         Some("idle.query") => gate("idle").map(|()| Value::from(idle::query(interval))),
         Some("idle.watch") => gate("idle").map(|()| {

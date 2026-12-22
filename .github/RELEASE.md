@@ -5,6 +5,8 @@ For local packaging run `python3 scripts/release/bundle.py` on macOS or
 built package with `scripts/release/smoke.py` on both hosts. The Windows check
 installs and removes per-user registrations on a disposable runner.
 
+Packaging runs the native `package_blocker` tool first and sets `ZEPHIUM_BLOCKER_BUNDLE` for the shell build, which rejects missing, stale or damaged lists.
+
 The signing template lives in [packaging/signing.yml](../packaging/signing.yml).
 Provision a restricted, ephemeral Apple Silicon runner labelled
 `zephium-signing-macos-arm64` with the Developer ID Application identity

@@ -1938,6 +1938,54 @@ fn closing_the_switcher_selection_keeps_the_front_and_reopens_the_same_page() ->
 }
 
 #[test]
+fn an_extensions_page_goes_with_it() -> anyhow::Result<()> {
+    use zephium_core::product::{Intent, Open, Origin};
+    let id = "eimadpbcbfnmbkopoojfekhnkhdbieeh";
+    let one = zephium_host::extensions::Extension {
+        id: id.into(),
+        install: zephium_core::ids::ExtensionInstallId::generate(),
+        name: "Dark".into(),
+        version: "1".into(),
+        enabled: true,
+        pinned: false,
+        options: None,
+        access: zephium_host::extensions::SiteAccess::All,
+        hosts: Vec::new(),
+        permissions: Vec::new(),
+        held: None,
+        warnings: Vec::new(),
+        limitations: Vec::new(),
+        shortcuts: Vec::new(),
+        icon: None,
+        description: String::new(),
+        sideloaded: false,
+        running: true,
+        failure: None,
+    };
+    run(|b| {
+        let (first, _) = pages(b)?;
+        b.update(|s, w, cx| {
+            s.extensions_changed(std::slice::from_ref(&one), w, cx);
+            let content = Open::Extension {
+                url: format!("chrome-extension://{id}/options.html"),
+                title: "Dark".into(),
+            };
+            let origin = Origin::Field;
+            s.enqueue(zephium_host::contract::Ask::Edit(Intent::Open {
+                content,
+                origin,
+            }));
+        })?;
+        b.settle(|_| true, |s| s.cards().len() == 3)?;
+        b.update(|s, w, cx| {
+            s.show_page(first, w, cx);
+            s.extensions_changed(&[], w, cx)
+        })?;
+        b.settle(|_| true, |s| s.cards().len() == 2)
+    })
+}
+
+#[test]
 fn a_hundred_hidden_cards_keep_a_preview_without_pinning_the_source() -> anyhow::Result<()> {
     run(|b| {
         let mut bytes = Vec::new();

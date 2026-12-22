@@ -279,6 +279,8 @@ pub(super) fn panel(
 pub(super) struct Line {
     pub press: Option<Handler>,
     pub disabled: bool,
+    /// The second thing it does.
+    pub also: Option<Handler>,
     /// The lines of its submenu.
     pub inside: Vec<Line>,
 }
@@ -388,6 +390,8 @@ fn keys(
             } else if key != "right" {
                 let inner = inner.to_vec();
                 pick(flyout, &inner, at, window, cx);
+            } else if let Some(also) = inner[at].also.clone() {
+                also(window, cx);
             }
             return;
         }

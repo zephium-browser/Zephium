@@ -1401,6 +1401,29 @@ fn the_built_in_rules_let_two_ad_recovery_sites_fetch_criteo_s_probe() {
     );
 }
 
+#[cfg(feature = "runtime-exact")]
+#[test]
+fn google_s_cookie_page_can_report_the_choice() {
+    let rules = Compiler::default()
+        .compile(
+            CompileTarget::Runtime,
+            vec![
+                source("||ads.example^\n||google.com/log^$domain=~accounts.google.com"),
+                crate::builtin::source(),
+            ],
+        )
+        .unwrap();
+    let report = "https://play.google.com/log?format=json&hasfast=true";
+    let action = |page: &str| rules.evaluate(request(report, page)).unwrap().action();
+    assert_ne!(
+        action("https://consent.google.com/m?continue=https://www.google.com/"),
+        NetworkAction::Block
+    );
+    for page in ["https://www.google.com/search", "https://news.example/"] {
+        assert_eq!(action(page), NetworkAction::Block, "{page}");
+    }
+}
+
 #[cfg(feature = "webkit")]
 fn pruned(text: String) -> &'static crate::webkit_prune::PrunedRules {
     Box::leak(Box::new(crate::webkit_prune::PrunedRules::parse(&text)))
@@ -1468,6 +1491,7 @@ fn the_built_in_rules_compile_for_webkit_after_the_lists() {
     // A trailing `^` emits a pair of rules, so each exception is judged by
     // what its rules match together.
     let (mut loader_filters, mut probe_filters) = (Vec::new(), Vec::new());
+    let mut choice_filters = Vec::new();
     for rule in emitted
         .iter()
         .filter(|rule| rule["action"]["type"] == "ignore-previous-rules")
@@ -1485,6 +1509,10 @@ fn the_built_in_rules_compile_for_webkit_after_the_lists() {
         if pattern.contains("adsbygoogle") {
             loader_filters.push(filter);
             loader_sites.extend(sites);
+        } else if pattern.contains("google") {
+            // The cookie page's report, and nothing on any other page.
+            assert_eq!(sites.collect::<Vec<_>>(), ["*consent.google.com"]);
+            choice_filters.push(filter);
         } else {
             // The probe's fetch, never the tag as a script.
             let types = rule["trigger"]["resource-type"].as_array().unwrap();
@@ -1499,6 +1527,10 @@ fn the_built_in_rules_compile_for_webkit_after_the_lists() {
     assert!(any(&loader_filters, &format!("{loader}?client=ca-pub-1")));
     assert!(!any(&loader_filters, &format!("{loader}x")));
     assert!(any(&probe_filters, probe));
+    let report = "https://play.google.com/log";
+    assert!(any(&choice_filters, report));
+    assert!(any(&choice_filters, &format!("{report}?format=json")));
+    assert!(!any(&choice_filters, &format!("{report}s")));
     assert!(!any(&probe_filters, &format!("{probe}x")));
     loader_sites.sort_unstable();
     loader_sites.dedup();

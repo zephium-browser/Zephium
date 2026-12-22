@@ -111,6 +111,8 @@ pub enum LogLevel {
 #[derive(Clone, Debug, PartialEq)]
 pub enum TabRequest {
     Create {
+        /// The extension that asks.
+        extension: String,
         window: Option<u64>,
         url: Option<String>,
         active: bool,

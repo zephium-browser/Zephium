@@ -118,7 +118,7 @@ impl Shell {
             // A page without a title goes by its site.
             let unnamed = c.title.trim().is_empty() || c.title == NO_TITLE;
             let title = match site.clone().filter(|_| unnamed) {
-                Some(site) => site.into(),
+                Some(site) => board.site_words(&site),
                 None => c.title.clone().into(),
             };
             board.faces.insert(

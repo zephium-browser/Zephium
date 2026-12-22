@@ -194,6 +194,10 @@ impl CardPages {
                 }
                 p.tools.reset();
                 p.url = url.clone();
+                p.own = navigation::extension_page(url).is_some();
+                if p.own {
+                    self.visible.stopped(card);
+                }
                 p.document = None;
                 p.visit = record(url);
                 None

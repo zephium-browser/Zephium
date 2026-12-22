@@ -30,82 +30,86 @@ use Uses::{Key, Permission};
 const GAPS: &[(&[Uses], &str, u8)] = &[
     (
         &[Permission("sidePanel"), Key("side_panel")],
-        "Can't show its side panel",
+        "Can’t show its side panel",
         BOTH,
     ),
     (
         &[Key("devtools_page")],
-        "Developer tools panels aren't available",
+        "Developer tools panels aren’t available",
         BOTH,
     ),
     (
         &[Key("chrome_url_overrides.newtab")],
-        "Can't replace the new tab page",
+        "Can’t replace the new tab page",
         BOTH,
     ),
     (
         &[Key("chrome_url_overrides.history")],
-        "Can't replace the history page",
+        "Can’t replace the history page",
         BOTH,
     ),
     (
         &[Key("chrome_url_overrides.bookmarks")],
-        "Can't replace the bookmarks page",
+        "Can’t replace the bookmarks page",
         BOTH,
     ),
     (
         &[Permission("nativeMessaging")],
-        "Can't talk to apps on your computer (native messaging)",
+        "Can’t talk to apps on your computer (native messaging)",
         WIN,
     ),
     (
         &[Permission("webRequestBlocking")],
-        "Can't block requests the old way (webRequestBlocking)",
+        "Can’t block requests the old way (webRequestBlocking)",
         MAC,
     ),
-    (&[Permission("tabGroups")], "Can't manage tab groups", MAC),
+    (&[Permission("tabGroups")], "Can’t manage tab groups", MAC),
     (
         &[Permission("readingList")],
-        "Can't use the reading list",
+        "Can’t use the reading list",
         MAC,
     ),
-    (&[Permission("userScripts")], "Can't run user scripts", MAC),
+    (
+        &[Permission("userScripts")],
+        "Scripts you add to it don’t run yet",
+        BOTH,
+    ),
     (
         &[Permission("debugger")],
-        "Can't use the page debugger",
+        "Can’t use the page debugger",
         MAC,
     ),
-    (&[Permission("proxy")], "Can't change proxy settings", MAC),
+    (&[Permission("proxy")], "Can’t change proxy settings", MAC),
     (
         &[Permission("tts"), Permission("ttsEngine")],
-        "Can't use text to speech",
+        "Can’t use text to speech",
         MAC,
     ),
     (
         &[Permission("fontSettings")],
-        "Can't change font settings",
+        "Can’t change font settings",
         MAC,
     ),
     (
         &[Permission("search")],
-        "Can't search with the browser's search engine",
+        "Can’t search with the browser's search engine",
         MAC,
     ),
     (
         &[Permission("pageCapture")],
-        "Can't save pages as MHTML",
+        "Can’t save pages as MHTML",
         MAC,
     ),
     (
         &[Permission("desktopCapture")],
-        "Can't capture your screen",
+        "Can’t capture your screen",
         MAC,
     ),
-    (&[Permission("geolocation")], "Can't use your location", MAC),
-    (&[Permission("gcm")], "Can't receive push messages", MAC),
+    (&[Permission("geolocation")], "Can’t use your location", MAC),
+    (&[Permission("gcm")], "Can’t receive push messages", MAC),
     (
         &[Permission("management")],
-        "Can't see or manage other extensions",
+        "Can’t see or manage other extensions",
         MAC,
     ),
     (
@@ -115,17 +119,17 @@ const GAPS: &[(&[Uses], &str, u8)] = &[
     ),
     (
         &[Key("oauth2")],
-        "Can't sign in with a Google account (identity.getAuthToken)",
+        "Can’t sign in with a Google account (identity.getAuthToken)",
         MAC,
     ),
     (
         &[Permission("enterprise.")],
-        "Enterprise features aren't available",
+        "Enterprise features aren’t available",
         MAC,
     ),
     (
         &[Permission("system.")],
-        "Can't read system information",
+        "Can’t read system information",
         MAC,
     ),
 ];
@@ -198,7 +202,7 @@ mod tests {
         );
         assert_eq!(
             assess(raw, Platform::Windows),
-            ["Can't talk to apps on your computer (native messaging)"]
+            ["Can’t talk to apps on your computer (native messaging)"]
         );
     }
 
@@ -213,11 +217,11 @@ mod tests {
         for platform in [Platform::Macos, Platform::Windows] {
             assert_eq!(
                 assess(both.clone(), platform),
-                ["Can't show its side panel"]
+                ["Can’t show its side panel"]
             );
             assert_eq!(
                 assess(key_only.clone(), platform),
-                ["Can't show its side panel"]
+                ["Can’t show its side panel"]
             );
         }
     }
@@ -243,18 +247,18 @@ mod tests {
         assert_eq!(
             assess(raw.clone(), Platform::Macos),
             [
-                "Developer tools panels aren't available",
-                "Can't replace the new tab page",
-                "Can't block requests the old way (webRequestBlocking)",
-                "Can't manage tab groups",
-                "Can't read system information",
+                "Developer tools panels aren’t available",
+                "Can’t replace the new tab page",
+                "Can’t block requests the old way (webRequestBlocking)",
+                "Can’t manage tab groups",
+                "Can’t read system information",
             ]
         );
         assert_eq!(
             assess(raw, Platform::Windows),
             [
-                "Developer tools panels aren't available",
-                "Can't replace the new tab page"
+                "Developer tools panels aren’t available",
+                "Can’t replace the new tab page"
             ]
         );
     }
@@ -270,7 +274,7 @@ mod tests {
         let raw = json!({"manifest_version": 3, "permissions": ["identity"], "oauth2": {"client_id": "x"}});
         assert_eq!(
             assess(raw.clone(), Platform::Macos),
-            ["Can't sign in with a Google account (identity.getAuthToken)"]
+            ["Can’t sign in with a Google account (identity.getAuthToken)"]
         );
         assert!(assess(json!({"permissions": ["identity"]}), Platform::Macos).is_empty());
         assert!(assess(raw, Platform::Windows).is_empty());

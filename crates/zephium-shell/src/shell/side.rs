@@ -411,7 +411,11 @@ impl Shell {
                     Panel::Time => Some(FootPlace::Time),
                     Panel::Knows => Some(FootPlace::System),
                     // From the person's menu, and nowhere else in the sidebar.
-                    Panel::Settings | Panel::History | Panel::Bookmarks | Panel::Downloads => None,
+                    Panel::Settings
+                    | Panel::History
+                    | Panel::Bookmarks
+                    | Panel::Downloads
+                    | Panel::Extensions => None,
                 }),
                 person,
                 face,

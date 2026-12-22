@@ -1,73 +1,93 @@
-#[path = "../zephium-host/src/blocker_bundle.rs"]
-mod bundle;
-#[cfg(target_os = "macos")]
-#[path = "../zephium-host/src/rule_seed.rs"]
-mod rule_seed;
+//! Only consume the native packaging tool's output. Ordinary Cargo builds
+//! use the authenticated source lists without any precompiled cache.
+use sha2::{Digest, Sha256};
+use std::{
+    env, fs,
+    io::{Read, Write},
+    path::Path,
+};
 
-pub(super) fn package() {
-    println!("cargo:rerun-if-changed=../zephium-host/src/blocker_bundle.rs");
-    println!("cargo:rerun-if-changed=../../assets/blocker-seed/v1");
-    println!("cargo:rustc-check-cfg=cfg(bundled_blocker)");
-    println!("cargo:rustc-check-cfg=cfg(bundled_rule_list)");
-    println!("cargo:rerun-if-changed=../zephium-host/src/rule_seed.rs");
-    // The persistent record is keyed to the compiler's OS and architecture.
-    // Cross builds and quick debug builds use the authenticated source path.
-    if std::env::var("PROFILE").as_deref() == Ok("release")
-        && std::env::var_os("HOST") == std::env::var_os("TARGET")
-    {
-        compile_bundle();
-        println!("cargo:rustc-cfg=bundled_blocker");
-    }
+fn checked_file(path: &Path, max: u64) -> fs::File {
+    let meta = path
+        .symlink_metadata()
+        .expect("missing blocker bundle file");
+    assert!(
+        meta.is_file() && (1..=max).contains(&meta.len()),
+        "invalid blocker bundle file"
+    );
+    fs::File::open(path).unwrap()
 }
 
-fn compile_bundle() {
-    use std::{fs::File, io::Write, path::PathBuf};
-    let output = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    let (record, rules) = bundle::bundled_release_seed()
-        .unwrap()
-        .compiled_record()
-        .expect("release policy compilation failed");
-    let mut gzip = flate2::write::GzEncoder::new(
-        File::create(output.join("blocker.gz")).unwrap(),
-        flate2::Compression::fast(),
+fn install(root: &Path, name: &str, digest: &serde_json::Value) {
+    const LIMIT: u64 = 100 << 20;
+    let mut input = checked_file(&root.join(name), LIMIT).take(LIMIT + 1);
+    let mut hash = Sha256::new();
+    let mut file =
+        fs::File::create(Path::new(&env::var_os("OUT_DIR").unwrap()).join(name)).unwrap();
+    let mut buffer = [0; 32 * 1024];
+    loop {
+        let n = input.read(&mut buffer).unwrap();
+        if n == 0 {
+            break;
+        }
+        assert!(input.limit() > 0, "oversized blocker bundle file");
+        hash.update(&buffer[..n]);
+        file.write_all(&buffer[..n]).unwrap();
+    }
+    assert_eq!(
+        digest,
+        &format!("{:x}", hash.finalize()),
+        "wrong digest for {name}"
     );
-    gzip.write_all(&record).unwrap();
-    gzip.finish().unwrap();
-    drop(record);
-    #[cfg(target_os = "macos")]
-    if let Some((build, name)) = package_list(&output, &rules) {
+}
+
+pub(super) fn package() {
+    println!("cargo:rustc-check-cfg=cfg(bundled_blocker)");
+    println!("cargo:rustc-check-cfg=cfg(bundled_rule_list)");
+    println!("cargo:rerun-if-env-changed=ZEPHIUM_BLOCKER_BUNDLE");
+    let Some(folder) = env::var_os("ZEPHIUM_BLOCKER_BUNDLE") else {
+        return;
+    };
+    let root = Path::new(&folder);
+    assert!(
+        root.is_absolute() && root.is_dir() && !folder.to_string_lossy().contains(['\r', '\n']),
+        "expected an absolute blocker bundle directory"
+    );
+    println!("cargo:rerun-if-changed={}", root.display());
+    println!("cargo:rerun-if-changed=../../assets/blocker-seed/v1/catalog.json");
+    let manifest: serde_json::Value =
+        serde_json::from_reader(checked_file(&root.join("bundle.json"), 4096)).unwrap();
+    let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
+    assert_eq!(manifest["os"], os);
+    assert_eq!(manifest["arch"], env::var("CARGO_CFG_TARGET_ARCH").unwrap());
+    let catalog = Sha256::digest(include_bytes!("../../assets/blocker-seed/v1/catalog.json"));
+    assert_eq!(
+        manifest["catalog"],
+        format!("{catalog:x}"),
+        "stale blocker bundle"
+    );
+    install(root, "blocker.gz", &manifest["blocker"]);
+    println!("cargo:rustc-cfg=bundled_blocker");
+    if os == "macos" {
+        let native = &manifest["native"];
+        let build = native["build"].as_str().unwrap();
+        let name = native["name"].as_str().unwrap();
+        assert!(
+            (1..=80).contains(&build.len())
+                && build.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        );
+        let id = name
+            .strip_prefix("ContentRuleList-app.zephium.rules.v1.")
+            .unwrap();
+        assert!(
+            id.len() == 64
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        );
+        install(root, "rule-list.gz", &native["digest"]);
         println!("cargo:rustc-env=ZEPHIUM_RULE_BUILD={build}");
         println!("cargo:rustc-env=ZEPHIUM_RULE_FILE={name}");
         println!("cargo:rustc-cfg=bundled_rule_list");
     }
-    drop(rules);
-}
-
-/// Package one opaque file made by the system in a new, empty store.
-/// A system that stores lists differently simply builds without this hint.
-#[cfg(target_os = "macos")]
-fn package_list(
-    output: &std::path::Path,
-    rules: &zephium_core::blocker::ContentRules,
-) -> Option<(String, String)> {
-    use std::{fs::File, io::Read};
-    let build = rule_seed::framework_build()?;
-    let name = rule_seed::file_name(rules)?;
-    let dir = tempfile::tempdir_in(output).ok()?;
-    if !zephium_engine::prepare_rule_list(dir.path(), rules) {
-        return None;
-    }
-    let path = dir.path().join("content-rules").join(&name);
-    let meta = path.symlink_metadata().ok()?;
-    if !meta.is_file() || !(1..=rule_seed::MAX_BYTES).contains(&meta.len()) {
-        return None;
-    }
-    let mut list = File::open(path).ok()?.take(rule_seed::MAX_BYTES + 1);
-    let mut gzip = flate2::write::GzEncoder::new(
-        File::create(output.join("rule-list.gz")).ok()?,
-        flate2::Compression::fast(),
-    );
-    let written = std::io::copy(&mut list, &mut gzip).ok()?;
-    gzip.finish().ok()?;
-    (written == meta.len()).then_some((build, name))
 }

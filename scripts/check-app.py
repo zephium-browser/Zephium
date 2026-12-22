@@ -318,7 +318,8 @@ PARTS = {
     "extensions": (
         "each extension alone", "popup in the second window", "popup in the first window again",
         "the other profile has none", "popup after off and on", "gathered every page into its own",
-        "one undo brings them back",
+        "its list holds every page that went", "one undo brings them back to their places",
+        "store question", "added from its page",
     ),
     "browse": (
         "loopback address", "address card", "typed address went straight to the page", "document ready",

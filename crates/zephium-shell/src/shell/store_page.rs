@@ -11,7 +11,7 @@ use zephium_core::{
     ids::ExtensionInstallId,
     ports::engine::{Engine as _, StoreButton, StoreButtonState},
 };
-use zephium_host::extensions::{listing, Extension, ExtensionAsk, Review};
+use zephium_host::extensions::{blocks_ads, listing, Extension, ExtensionAsk, Review};
 use zephium_ui::{
     parts::{Ask, Button, ButtonKind, Typed as _},
     sign::Sign,
@@ -29,9 +29,13 @@ pub(super) struct StorePage {
 }
 
 struct Pressed {
-    card: CardId,
+    /// Its page in the store, or none where it was asked for in the place of
+    /// all extensions.
+    card: Option<CardId>,
     id: String,
     step: Step,
+    /// It takes the place of one that is here.
+    renews: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -94,6 +98,52 @@ impl Shell {
         self.services.store.offered = offer;
     }
 
+    /// The package of this one is being read for its question.
+    pub(super) fn store_reads(&self, id: &str) -> bool {
+        let pressed = self.services.store.pressed.as_ref();
+        pressed.is_some_and(|p| p.id == id && matches!(p.step, Step::Reading | Step::Adding))
+    }
+
+    /// Reads a package and asks, from the place of all extensions. `id` is
+    /// empty where only the package knows it.
+    pub(super) fn review_extension(
+        &mut self,
+        id: String,
+        ask: ExtensionAsk,
+        cx: &mut Context<Self>,
+    ) {
+        if self.services.store.pressed.is_some() {
+            return;
+        }
+        self.services.store.yes = true;
+        self.services.store.pressed = Some(Pressed {
+            card: None,
+            id,
+            step: Step::Reading,
+            renews: false,
+        });
+        self.store_ask(ask, Step::Reading, cx);
+        cx.notify();
+    }
+
+    pub(super) fn ask_remove(
+        &mut self,
+        id: String,
+        install: ExtensionInstallId,
+        cx: &mut Context<Self>,
+    ) {
+        if self.services.store.pressed.is_none() {
+            self.services.store.yes = false;
+            self.services.store.pressed = Some(Pressed {
+                card: None,
+                id,
+                step: Step::Removing(install),
+                renews: false,
+            });
+            cx.notify();
+        }
+    }
+
     pub(super) fn store_pressed(
         &mut self,
         card: CardId,
@@ -111,9 +161,10 @@ impl Shell {
         let here = installed.find(|e| e.id == id).map(|e| e.install);
         self.services.store.yes = here.is_none();
         self.services.store.pressed = Some(Pressed {
-            card,
+            card: Some(card),
             id: id.clone(),
             step: here.map_or(Step::Reading, Step::Removing),
+            renews: false,
         });
         // The answer is given here, so the keyboard comes here too.
         self.pages.borrow_mut().blur(card, &self.focus, window, cx);
@@ -126,12 +177,13 @@ impl Shell {
 
     /// The question as it stands once the package was read.
     #[cfg(test)]
-    pub(super) fn store_picture_of(&mut self, card: CardId, id: &str) {
+    pub(super) fn store_picture_of(&mut self, card: Option<CardId>, id: &str) {
         self.services.store = StorePage {
             pressed: Some(Pressed {
                 card,
                 id: id.into(),
                 step: Step::Asking,
+                renews: false,
             }),
             yes: true,
             ..Default::default()
@@ -165,9 +217,12 @@ impl Shell {
                     return;
                 }
                 if during == Step::Reading {
+                    let review = view.as_ref().and_then(|v| v.review.as_ref());
                     store.pressed = Some(Pressed {
                         step: Step::Asking,
-                        ..pressed
+                        renews: review.is_some_and(|r| r.replaces),
+                        id: review.map_or(pressed.id, |r| r.id.clone()),
+                        card: pressed.card,
                     });
                     return;
                 }
@@ -182,9 +237,13 @@ impl Shell {
                     },
                 );
                 this.say(
-                    Sign::Case,
-                    format!("{} is added.", one.name),
-                    (!one.pinned).then_some(("Pin beside address", pin as _)),
+                    Sign::Extensions,
+                    if pressed.renews {
+                        format!("{} is up to date.", one.name)
+                    } else {
+                        format!("{} is added.", one.name)
+                    },
+                    (!one.pinned).then_some(("Pin to the page bar", pin as _)),
                     cx,
                 );
             },
@@ -192,7 +251,7 @@ impl Shell {
         );
     }
 
-    fn store_answer(&mut self, yes: bool, cx: &mut Context<Self>) {
+    pub(super) fn store_answer(&mut self, yes: bool, cx: &mut Context<Self>) {
         let view = self
             .everyday
             .view
@@ -265,7 +324,11 @@ impl Shell {
             }
         };
         // Leaving the page is an answer, and so is one given elsewhere.
-        let Some(asks) = asks.filter(|_| self.on_listing(card, &id)) else {
+        let here = match card {
+            Some(card) => self.on_listing(card, &id),
+            None => self.places.open == Some(super::places::Panel::Extensions),
+        };
+        let Some(asks) = asks.filter(|_| here) else {
             self.store_answer(false, cx);
             return None;
         };
@@ -283,6 +346,11 @@ impl Shell {
             .width(width);
         let top = f32::from(super::head::bar());
         Some(self.hang(sheet, width, self.well().center().x, top).0)
+    }
+
+    fn blocks_ads(&self) -> bool {
+        let view = self.everyday.view.as_ref();
+        view.is_some_and(|v| v.sites.value.enabled)
     }
 
     fn store_picture(&mut self, id: &str, path: Option<&Path>) -> Option<Arc<gpui::RenderImage>> {
@@ -316,10 +384,11 @@ impl Shell {
                 .on_press(self.on_shell(cx, move |s, _, cx| s.store_answer(answer, cx)))
         };
         let title = match asks {
+            StoreAsks::Add(r) if r.replaces => format!("Update {} to {}?", r.name, r.version),
             StoreAsks::Add(r) => format!("Add {}?", r.name),
             StoreAsks::Remove(e) => format!("Remove {}?", e.name),
         };
-        let mut sheet = Ask::new("store-question", Sign::Case, title);
+        let mut sheet = Ask::new("store-question", Sign::Extensions, title);
         if let Some(picture) = picture {
             sheet = sheet.picture(picture);
         }
@@ -337,21 +406,38 @@ impl Shell {
                 .gap(space::s4())
                 .children(words.map(|w| div().child(w)))
         };
-        sheet = if review.warnings.is_empty() {
+        // Of an update, what is new; all of it where the words stay the same.
+        let (says, may) = if review.replaces && !review.added.is_empty() {
+            ("It would now also be able to:", &review.added)
+        } else {
+            ("It would be able to:", &review.warnings)
+        };
+        sheet = if may.is_empty() {
             sheet.means("It asks for nothing of yours.")
         } else {
-            sheet.means("It would be able to:").inside(
+            sheet.means(says).inside(
                 div()
                     .id("store-may")
                     .max_h(tallest)
                     .overflow_y_scroll()
                     .step(text::body())
                     .text_color(look.ink.primary)
-                    .child(lines(&review.warnings)),
+                    .child(lines(may)),
             )
         };
-        if !review.limitations.is_empty() {
-            let here: Vec<_> = review.limitations.iter().map(|w| in_zephium(w)).collect();
+        let mut here: Vec<_> = review.limitations.iter().map(|w| in_zephium(w)).collect();
+        if review.replaces {
+            here.clear();
+        } else if blocks_ads(&review.id, &review.name) && self.blocks_ads() {
+            here.push(
+                "Zephium already blocks ads and trackers. A second blocker costs memory and speed."
+                    .into(),
+            );
+        }
+        if !review.signed {
+            here.push("Nobody signed this file. Add it only if you trust where it is from.".into());
+        }
+        if !here.is_empty() {
             sheet = sheet.inside(
                 div()
                     .step(text::small())
@@ -359,8 +445,13 @@ impl Shell {
                     .child(lines(&here)),
             );
         }
+        let (yes, no) = if review.replaces {
+            ("Update", "Keep the old one")
+        } else {
+            ("Add", "Not now")
+        };
         sheet
-            .answer(button("store-yes", "Add", true))
-            .answer(button("store-no", "Not now", false))
+            .answer(button("store-yes", yes, true))
+            .answer(button("store-no", no, false))
     }
 }

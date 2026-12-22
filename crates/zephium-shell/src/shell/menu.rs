@@ -18,6 +18,8 @@ pub(super) enum Subject {
     /// A row of the sidebar.
     Row(RowKey),
     App(crate::model::ResourceId),
+    /// One pinned to the page bar.
+    Extension(zephium_core::ids::ExtensionInstallId),
     Note(crate::model::ResourceId),
     /// All of the notes.
     Notes,
@@ -122,6 +124,7 @@ impl Shell {
             Subject::Canvas => self.canvas_menu(&menu.selected, cx),
             Subject::Row(key) => self.row_menu(key, cx),
             Subject::App(id) => self.app_menu(id, cx),
+            Subject::Extension(id) => self.extension_menu(id, cx),
             Subject::Note(id) => self.render_note_menu(id, cx),
             Subject::Notes => self.render_notes_menu(cx),
             Subject::Task(menu) => self.render_task_menu(menu, cx),

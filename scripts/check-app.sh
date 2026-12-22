@@ -33,8 +33,7 @@ if [ "${ZEPHIUM_CHECK_ONLY:-}" = outside ]; then
     export ZEPHIUM_CHECK_ROOT="${ZEPHIUM_CHECK_ROOT:-$PWD/target/outside-check}"
     cargo build --locked -j "$jobs" --profile app -p zephium-cli
 fi
-cargo build --locked -j "$jobs" --profile app -p zephium-shell --features "$features" --bin zephium-shell
-if command -v python3 >/dev/null 2>&1; then
-    exec python3 scripts/check-app.py
-fi
-exec python scripts/check-app.py
+python=python3
+if ! command -v python3 >/dev/null 2>&1; then python=python; fi
+"$python" scripts/release/build_shell.py cargo build --locked -j "$jobs" --profile app -p zephium-shell --features "$features" --bin zephium-shell
+exec "$python" scripts/check-app.py

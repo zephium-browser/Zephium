@@ -176,6 +176,9 @@ impl EngineHost {
             self.windows_extensions
                 .navigation_grants(partition.profile()),
         );
+        #[cfg(target_os = "macos")]
+        let event_permit =
+            event_permit.of_extension(zephium_core::navigation::extension_page(url).map(Arc::from));
         // Restored and explicitly opened tabs need the same live profile grant
         // as native child adoption, before either fresh or spare construction.
         if !event_permit.allows_navigation(url) {
@@ -213,6 +216,10 @@ impl EngineHost {
         if let Some(mut spare) = self.spare.take_if(|s| {
             #[cfg(target_os = "windows")]
             if self.chrome.places(id) {
+                return false;
+            }
+            #[cfg(target_os = "macos")]
+            if event_permit.extension().is_some() {
                 return false;
             }
             s.partition == partition
@@ -990,7 +997,18 @@ impl EngineHost {
             }
         };
         let (title_id, load_id) = (id.clone(), id.clone());
-        let scripts = self.scripts_for(partition);
+        // An extension's own page is no site: nothing of ours runs in it.
+        #[cfg(target_os = "macos")]
+        let extension = event_permit.extension().cloned();
+        #[cfg(target_os = "macos")]
+        let page_of_site = extension.is_none();
+        #[cfg(not(target_os = "macos"))]
+        let page_of_site = true;
+        let scripts = if page_of_site {
+            self.scripts_for(partition)
+        } else {
+            Vec::new()
+        };
         #[cfg(target_os = "windows")]
         let mut cached_environment = self.environments.get(&partition.profile()).cloned();
         #[cfg(target_os = "windows")]
@@ -1265,6 +1283,26 @@ impl EngineHost {
                 config.setUserContentController(&objc2_web_kit::WKUserContentController::new(mtm));
             }
             builder.with_webview_configuration(config)
+        } else if let Some(extension) = &extension {
+            use wry::WebViewBuilderExtMacos;
+            let configuration = self
+                .webext
+                .page_configuration(partition.profile(), extension)
+                .filter(|_| crate::store_allows_extensions(partition))
+                .filter(|configuration| {
+                    matches!(partition, Partition::Ephemeral(_))
+                        || crate::network::for_profile(partition.profile()).is_ok_and(|route| {
+                            crate::platform::imp::proxy::apply(configuration, route.as_ref())
+                                .is_ok()
+                        })
+                });
+            let Some(configuration) = configuration else {
+                if report_failure {
+                    event_permit.emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
+                }
+                return None;
+            };
+            builder.with_webview_configuration(configuration)
         } else {
             builder
         };
@@ -1463,7 +1501,16 @@ impl EngineHost {
             let auth_tab = id.clone();
             let action_app_link = app_link.clone();
             let action_refused = navigation_refused.clone();
+            let beside = extension.clone();
             builder = builder.with_apple_navigation_action_handler(move |target, action| {
+                if action.target_is_main_frame == Some(true) && !frame_permit.is_home_of(&target) {
+                    if let Some(extension) = &beside
+                        && frame_permit.active_token().is_some()
+                    {
+                        open_beside(partition.profile(), extension.clone(), target);
+                    }
+                    return false;
+                }
                 if action.target_is_main_frame != Some(false)
                     && (!public_target(&target)
                         || (workflow && !zephium_core::navigation::is_allowed_str(&target)))
@@ -1548,7 +1595,7 @@ impl EngineHost {
 
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
-            if native_popup || cfg!(target_os = "windows") {
+            if native_popup || !page_of_site || cfg!(target_os = "windows") {
                 let closing_item = id.clone();
                 let closing_permit = event_permit.clone();
                 let closing_sink = self.sink.clone();
@@ -1581,8 +1628,17 @@ impl EngineHost {
             let popup_sink = self.sink.clone();
             let popup_app_link = app_link.clone();
             let popup_policy = popup_policy.clone();
+            #[cfg(target_os = "macos")]
+            let from_extension = extension.clone();
             builder = builder.with_new_window_req_handler(move |url, mut features| {
                 if workflow || public_card {
+                    return wry::NewWindowResponse::Deny;
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(extension) = &from_extension {
+                    if permit.active_token().is_some() {
+                        open_beside(partition.profile(), extension.clone(), url);
+                    }
                     return wry::NewWindowResponse::Deny;
                 }
                 let url = super::popup_sites::new_window_target(url);
@@ -1683,7 +1739,7 @@ impl EngineHost {
             builder = builder.with_initialization_script_for_main_only(source, true);
         }
         #[cfg(target_os = "macos")]
-        {
+        if page_of_site {
             builder = builder.with_user_agent(crate::platform::imp::safari_user_agent());
         }
 
@@ -2425,17 +2481,21 @@ impl EngineHost {
         {
             let committed = navigation.clone();
             let settled = navigation.clone();
-            *page_reader.borrow_mut() = crate::platform::macos::browse_reader::BrowseReader::new(
-                &crate::platform::imp::native_webview(&view),
-                id.clone(),
-                super::page_reader::enabled(),
-                Rc::new(move || {
-                    committed
-                        .shareable()
-                        .map(|epoch| epoch.presentation_id().into_raw())
-                }),
-                Rc::new(move || settled.current() == settled.current_committed()),
-            );
+            // An extension's own page is never read.
+            if page_of_site {
+                *page_reader.borrow_mut() =
+                    crate::platform::macos::browse_reader::BrowseReader::new(
+                        &crate::platform::imp::native_webview(&view),
+                        id.clone(),
+                        super::page_reader::enabled(),
+                        Rc::new(move || {
+                            committed
+                                .shareable()
+                                .map(|epoch| epoch.presentation_id().into_raw())
+                        }),
+                        Rc::new(move || settled.current() == settled.current_committed()),
+                    );
+            }
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
@@ -2691,7 +2751,7 @@ impl EngineHost {
             return None;
         }
         #[cfg(target_os = "macos")]
-        if !workflow && !public_card {
+        if !workflow && !public_card && page_of_site {
             crate::platform::macos::autofill::show_key_in_sign_in_fields(
                 &crate::platform::imp::native_webview(&view),
                 partition.profile(),
@@ -2700,6 +2760,7 @@ impl EngineHost {
         #[cfg(target_os = "macos")]
         let sign_in = (!workflow
             && !public_card
+            && page_of_site
             && crate::platform::macos::sign_in::keeps(partition.profile()))
         .then(|| {
             let tab = id.clone();
@@ -2719,7 +2780,7 @@ impl EngineHost {
             .flatten();
         // Private windows run no extensions, so their pages carry no button.
         #[cfg(target_os = "macos")]
-        let store_button = if matches!(partition, Partition::Ephemeral(_)) {
+        let store_button = if !crate::store_allows_extensions(partition) || !page_of_site {
             super::store_button::StoreButtonSlot::default()
         } else {
             let tab = id.clone();
@@ -3607,6 +3668,14 @@ impl EngineHost {
         }
         Ok(None)
     }
+}
+
+/// Asked from inside WebKit's callback, so it runs once the host is free.
+#[cfg(target_os = "macos")]
+fn open_beside(profile: zephium_core::ids::ProfileId, extension: Arc<str>, url: String) {
+    super::dispatch::best_effort_with(move |host| {
+        host.webext.open_beside(profile, extension, &url);
+    });
 }
 
 fn wry_document_start_scripts(scripts: &[UserScript]) -> impl Iterator<Item = &UserScript> {

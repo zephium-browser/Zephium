@@ -444,6 +444,8 @@ impl Shell {
             let url = self
                 .page_state(id)
                 .map(|i| i.url.clone())
+                // An extension's own address says nothing to a person.
+                .filter(|url| zephium_core::navigation::extension_page(url).is_none())
                 .unwrap_or_default();
             self.recall();
             if !self.field.open {

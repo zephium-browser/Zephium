@@ -12,6 +12,7 @@ mod extensions;
 mod leaving;
 mod private;
 mod profiles;
+mod store;
 mod system;
 pub(super) use system::foreground;
 mod two;

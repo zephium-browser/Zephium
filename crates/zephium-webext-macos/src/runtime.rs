@@ -232,6 +232,11 @@ impl Runtime {
             .map(|loaded| loaded.context.clone())
     }
 
+    /// The hidden page an extension works in, while it is awake.
+    pub fn background_page(&self, id: &str) -> Option<Retained<objc2_web_kit::WKWebView>> {
+        crate::background::view(&*self.context(id)?)
+    }
+
     pub fn loaded_ids(&self) -> Vec<String> {
         self.shared.loaded.borrow().keys().cloned().collect()
     }

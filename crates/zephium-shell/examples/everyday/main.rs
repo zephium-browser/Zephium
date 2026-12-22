@@ -691,7 +691,7 @@ fn extensions() -> zephium_host::extensions::Extensions {
     use zephium_host::extensions::{Extension, Extensions, SiteAccess};
     let one = |name: &str, version: &str, enabled, hosts: &[&str], update: bool| Extension {
         id: name.to_owned(),
-        has_options: true,
+        options: Some("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/options.html".into()),
         install: zephium_core::ids::ExtensionInstallId::generate(),
         name: name.into(),
         version: version.into(),
@@ -703,6 +703,7 @@ fn extensions() -> zephium_host::extensions::Extensions {
         held: update.then(|| "1.1.0".into()),
         warnings: Vec::new(),
         limitations: Vec::new(),
+        shortcuts: Vec::new(),
         icon: None,
         description: String::new(),
         sideloaded: false,

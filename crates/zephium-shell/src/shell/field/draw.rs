@@ -416,7 +416,11 @@ impl Shell {
             .icon(id, site.as_deref())
             .map_or(Lead::Sign(card_sign(&card.kind)), Lead::Picture);
         let address = info.filter(|_| page).and_then(|i| view::pretty_url(&i.url));
+        let own = info
+            .filter(|_| page)
+            .and_then(|i| zephium_core::navigation::extension_page(&i.url));
         let (words, detail) = match address {
+            _ if own.is_some() => (board.site_words(&own.unwrap_or_default()).to_string(), None),
             Some(address) => {
                 let cut = address.find('/').unwrap_or(address.len());
                 let (host, rest) = address.split_at(cut);
