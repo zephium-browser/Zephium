@@ -52,12 +52,18 @@ function fixture() {
     getAttribute(name) {
       return this.attributes.get(name) ?? null;
     }
+    get shadowRoot() { return this.root ?? null; }
     attachShadow() {
-      return new Element('#shadow-root');
+      this.root = new Element('#shadow-root');
+      return this.root;
     }
+    removeAttribute(name) { this.attributes.delete(name); }
+    contains(other) { return this === other; }
+    matches(selector) { return selector === '#' + this.getAttribute('id'); }
     remove() {
       this.connected = false;
     }
+    getRootNode() { return this.nodeType === 11 ? this : document; }
     get isConnected() {
       return this.connected;
     }
@@ -82,6 +88,10 @@ function fixture() {
     activeElement = null;
     sheets = [];
     listeners = new Map();
+    createTreeWalker(root) {
+      let i = 0;
+      return { root, currentNode: root, nextNode() { return root.children[i++] ?? null; } };
+    }
     createElement(tag) {
       return new HTMLElement(tag);
     }
@@ -113,9 +123,12 @@ function fixture() {
       return index;
     }
   }
+  let mutate;
+  const idle = new Map();
   class MutationObserver {
-    observe() {}
-    disconnect() {}
+    constructor(callback) { this.callback = callback; }
+    observe() { mutate = this.callback; }
+    disconnect() { mutate = undefined; }
   }
   const document = new Document();
   const victim = new HTMLElement('div');
@@ -130,6 +143,10 @@ function fixture() {
     HTMLElement,
     SVGElement,
     MutationObserver,
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3, DOCUMENT_FRAGMENT_NODE: 11 },
+    NodeFilter: { SHOW_ELEMENT: 1 },
+    requestIdleCallback(callback) { idle.set(callback, callback); return callback; },
+    cancelIdleCallback(callback) { idle.delete(callback); },
     crypto: webcrypto,
     performance,
     setTimeout,
@@ -143,7 +160,14 @@ function fixture() {
   };
   context.globalThis = context;
   runInNewContext(`${source('picker_kit.js')}\n${source('content_style.js')}`, context);
-  return { api: context.__zephium_content_style_v1__, victim, listeners };
+  return { api: context.__zephium_content_style_v1__, victim, listeners, document, idle,
+    mutate: record => mutate?.([record]),
+    flush() {
+      const jobs = [...idle.keys()];
+      idle.clear();
+      for (const job of jobs) job(null);
+    },
+  };
 }
 
 test('ending a picking session restores an element hidden only for it', () => {
@@ -165,4 +189,81 @@ test('ending a picking session restores an element hidden only for it', () => {
     '',
     'a temporary hide must not outlive its picking session'
   );
+});
+
+test('removal works with generic hiding off and queued work respects pause', () => {
+  for (const pause of [false, true]) {
+    const { api, victim, mutate, flush, idle } = fixture();
+    const { token, url } = api.inspect();
+    assert.ok(api.subscription(token, url, '0000000000000001', 'a'.repeat(64), '', false, '',
+      JSON.stringify([['#victim', 'remove']])));
+    flush();
+    mutate({ type: 'attributes', target: victim });
+    if (pause) assert.ok(api.subscription(token, url, '0000000000000002', 'b'.repeat(64), '', false, ''));
+    flush();
+    assert.equal(victim.isConnected, pause);
+    assert.equal(idle.size, 0);
+  }
+});
+
+test('late text, recycled boxes, visibility and mutation floods share one idle walk', () => {
+  const { api, document, victim, mutate, flush, idle } = fixture();
+  const { token, url } = api.inspect();
+  const text = { nodeType: 3, parentElement: victim, data: 'Advertisement', get length() { return this.data.length; } };
+  victim.append(text);
+  const actions = [['#victim', { filter: { steps: [{ text: 'Advertisement' }], remove: false, style: null } }]];
+  assert.ok(api.subscription(token, url, '0000000000000001', 'a'.repeat(64), '', false, '', JSON.stringify(actions)));
+  flush();
+  const edit = () => mutate({ type: 'characterData', target: text });
+  for (let n = 0; n < 10000; n++) edit();
+  assert.equal(idle.size, 1);
+  flush();
+  const marker = [...victim.attributes.keys()].find(name => name.startsWith('data-'));
+  assert.ok(marker && document.sheets[0].cssRules.some(rule => rule.includes(marker)));
+  text.data = 'Forecast';
+  edit();
+  flush();
+  assert.ok(!victim.attributes.has(marker));
+  text.data = 'Advertisement' + 'x'.repeat(8192);
+  edit();
+  flush();
+  assert.ok(!victim.attributes.has(marker));
+  document.hidden = true;
+  document.listeners.get('visibilitychange')();
+  edit();
+  assert.equal(idle.size, 0);
+});
+
+test('open roots share only scoped hides and pause clears even detached roots', () => {
+  const { api, document, victim, flush, idle, mutate } = fixture();
+  const { token, url } = api.inspect();
+  const root = host => Object.assign(host.attachShadow(), {
+    nodeType: 11, adoptedStyleSheets: ['page'], firstElementChild: true,
+  });
+  const first = root(victim);
+  // A custom element can override the property to point at its own parent.
+  // Discovery must use only the browser's real open root.
+  Object.defineProperty(victim, 'shadowRoot', { value: document.documentElement });
+  document.documentElement.append(victim);
+  document.documentElement.firstElementChild = victim;
+  const inner = document.createElement('card');
+  root(inner);
+  first.append(inner);
+  const actions = JSON.stringify([['.sponsored', 'shadow']]);
+  assert.ok(api.subscription(token, url, '0000000000000001', 'a'.repeat(64), '.ordinary{}', false, '', actions));
+  for (let i = 0; i < 10 && idle.size; i++) flush();
+  const sheet = first.adoptedStyleSheets[1];
+  assert.ok(sheet?.text.includes('.sponsored{display:none!important}'));
+  assert.ok(!sheet.text.includes('.ordinary'));
+  assert.deepEqual([...inner.shadowRoot.adoptedStyleSheets], ['page', sheet]);
+  const late = document.createElement('card');
+  late.nodeType = 1;
+  root(late);
+  mutate({ type: 'childList', target: first, addedNodes: [late] });
+  flush();
+  assert.equal(late.shadowRoot.adoptedStyleSheets[1], sheet);
+  victim.connected = false;
+  assert.ok(api.subscription(token, url, '0000000000000002', 'b'.repeat(64), '', false, ''));
+  assert.equal(sheet.text, '');
+  assert.equal(idle.size, 0);
 });

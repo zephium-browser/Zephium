@@ -175,11 +175,14 @@ impl Shell {
         let weeks = cal.weeks();
         let (name, about) = if side {
             let name = say_day(cal.day, today);
-            let near = (-1..7).any(|n| today.add_days(n) == Some(cal.day));
-            let about = near.then(|| words::say_date(cal.day));
+            // On another day the way back takes that room, and the days under
+            // it say the date.
+            let about = cal.shows(today).then(|| words::say_date(cal.day));
             (name, about)
         } else if weeks {
-            (say_month(cal.start()), None)
+            let first = cal.start();
+            let last = first.add_days(6).unwrap_or(first);
+            (words::say_week(first, last, today), None)
         } else {
             (say_whole_day(cal.day), None)
         };
@@ -377,6 +380,18 @@ impl Shell {
         let Some(cal) = &self.places.planner.calendar else {
             return div().into_any_element();
         };
+        let list = div()
+            .flex()
+            .flex_col()
+            .gap(if side { space::s8() } else { space::s16() })
+            .when(side, |el| el.flex_none())
+            .when(!side, |el| el.h_full())
+            .child(self.pick_days(cal, side, cx))
+            .child(focus);
+        // The circle takes their room in the card, and the hours keep theirs.
+        if side && self.places.hours.dial_out() {
+            return list.into_any_element();
+        }
         let empty = vec![];
         let tasks = cal.agenda.as_ref().map_or(&empty, |a| &a.tasks);
         // The middle has a line of its own for them over the hours.
@@ -421,16 +436,7 @@ impl Shell {
             .children(here)
             .children(head)
             .children(rows);
-        div()
-            .flex()
-            .flex_col()
-            .gap(if side { space::s8() } else { space::s16() })
-            .when(side, |el| el.flex_none())
-            .when(!side, |el| el.h_full())
-            .child(self.pick_days(cal, side, cx))
-            .child(focus)
-            .child(lists)
-            .into_any_element()
+        list.child(lists).into_any_element()
     }
 
     /// The names of the days over their hours, and under each what it holds

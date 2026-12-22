@@ -3,7 +3,12 @@ set -eu
 cd "$(dirname "$0")/.."
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$PWD/target"
 jobs=${CARGO_BUILD_JOBS:-4}
-if [ "${1:-}" = watch ]; then
+features=check-app
+if [ "${1:-}" = memory ]; then
+    unset ZEPHIUM_CHECK_ONLY ZEPHIUM_MODEL_ORIGIN ZEPHIUM_SEARCH_ORIGIN ZEPHIUM_CHECK_LIVE_ONLY ZEPHIUM_CHECK_SAVE_SEARCHES ZEPHIUM_CHECK_SEARCHES
+    export ZEPHIUM_CHECK_MEMORY=1 ZEPHIUM_CHECK_ROOT="$PWD/target/memory"
+    features=measure,check-app
+elif [ "${1:-}" = watch ]; then
     unset ZEPHIUM_MODEL_ORIGIN ZEPHIUM_CHECK_LIVE_ONLY ZEPHIUM_CHECK_SAVE_SEARCHES ZEPHIUM_CHECK_SEARCHES
     export ZEPHIUM_CHECK_ONLY=watch ZEPHIUM_CHECK_ROOT="$PWD/target/w1"
     jobs=2
@@ -28,7 +33,7 @@ if [ "${ZEPHIUM_CHECK_ONLY:-}" = outside ]; then
     export ZEPHIUM_CHECK_ROOT="${ZEPHIUM_CHECK_ROOT:-$PWD/target/outside-check}"
     cargo build --locked -j "$jobs" --profile app -p zephium-cli
 fi
-cargo build --locked -j "$jobs" --profile app -p zephium-shell --features check-app --bin zephium-shell
+cargo build --locked -j "$jobs" --profile app -p zephium-shell --features "$features" --bin zephium-shell
 if command -v python3 >/dev/null 2>&1; then
     exec python3 scripts/check-app.py
 fi

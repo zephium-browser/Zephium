@@ -546,7 +546,7 @@ impl Shell {
         });
         #[cfg(all(debug_assertions, feature = "check-app"))]
         let views =
-            crate::shell::check::locate_segment(views, self.places.control.clone(), 1 - current);
+            crate::shell::check::locate_segment(views, self.places.control.clone(), 1 - current, 2);
         views
     }
 

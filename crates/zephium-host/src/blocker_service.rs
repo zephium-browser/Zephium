@@ -63,15 +63,15 @@ mod tests {
     fn exact_production_release_seed_is_admitted_by_the_runtime_loader() {
         let seed = bundled_release_seed().unwrap();
         let identity = seed.identity();
-        assert_eq!(identity.revision, 202_611_172_316);
+        assert_eq!(identity.revision, 202_612_221_918);
         assert_eq!(identity.source_count, 9);
-        assert_eq!(identity.source_bytes, 6_236_712);
+        assert_eq!(identity.source_bytes, 6_412_039);
         assert_eq!(
             identity.manifest_sha256,
             [
-                0x8f, 0xe2, 0x05, 0x7e, 0x62, 0xb8, 0x58, 0xa1, 0x7d, 0xfd, 0x91, 0x59, 0x1b, 0x42,
-                0xcf, 0xb6, 0xad, 0x3d, 0xc9, 0xc7, 0xff, 0x2f, 0xd5, 0x94, 0x21, 0x14, 0x80, 0xd7,
-                0x85, 0x34, 0x74, 0xe4
+                0x54, 0x01, 0x90, 0x35, 0x0e, 0x19, 0x2e, 0x73, 0x8d, 0x1f, 0x87, 0x55, 0x09, 0x68,
+                0x21, 0x0c, 0x4e, 0x7f, 0x5c, 0x12, 0x91, 0x15, 0xd1, 0xd2, 0xc1, 0x29, 0x7c, 0x8c,
+                0x17, 0x39, 0x38, 0x33
             ]
         );
     }
@@ -99,7 +99,7 @@ mod tests {
 
         assert_eq!(snapshot.phase, BlockerCatalogPhase::Fresh);
         assert_eq!(snapshot.package_stale, Some(false));
-        assert_eq!(snapshot.package_revision, Some(202_611_172_316));
+        assert_eq!(snapshot.package_revision, Some(202_612_221_918));
         assert_eq!(
             snapshot.package_provenance,
             Some(BlockerCatalogProvenance::ReleaseBundle)
@@ -151,11 +151,11 @@ mod tests {
         let own = 8;
         let marker = 1;
         let accepted = if cfg!(target_os = "windows") {
-            117_028
+            124_150
         } else {
-            117_060
+            124_182
         };
-        assert_eq!(rules.coverage().source_rules, 168_731 + own + marker);
+        assert_eq!(rules.coverage().source_rules, 175_871 + own + marker);
         assert_eq!(rules.coverage().accepted_rules, accepted + own);
         // The quick fixes keep their trust: the marker and the edits it is
         // keyed on both reach the page.
@@ -163,7 +163,7 @@ mod tests {
             .cosmetics()
             .and_then(|cosmetics| cosmetics.scriptlet_program())
             .expect("the bundled lists have scriptlets");
-        assert!(program.contains("zephiumPlayerMarker(\"oaeb channel yahi inline\""));
+        assert!(program.contains("zephiumPlayerMarker(\"oaeb channel\""));
         assert!(program.contains("zephiumTrustedEditInboundObject(\"JSON.stringify\""));
         assert_eq!(
             service.shutdown_until(Instant::now() + Duration::from_secs(60)),

@@ -202,17 +202,22 @@ impl Shell {
             _ => return,
         };
         let mut ended = None;
+        let mut came = Vec::new();
         for d in entries.iter().rev() {
             let row = Self::download_row(d);
             let at = self.downloads.partition_point(|old| old.id > row.id);
             if let Some(old) = self.downloads.get_mut(at).filter(|old| old.id == row.id) {
                 if row.just_ended(old) {
+                    came.push(row.id.clone());
                     ended = Some(row.id.clone());
                 }
                 *old = row;
             } else {
                 self.downloads.insert(at, row);
             }
+        }
+        for id in came {
+            self.came_in(id, cx);
         }
         self.downloads_moved(ended, cx);
     }

@@ -25,6 +25,7 @@ mod json;
 mod lifetime;
 mod native;
 mod notifications;
+pub use notifications::SystemNotice;
 mod offscreen;
 mod page_script;
 mod privacy;

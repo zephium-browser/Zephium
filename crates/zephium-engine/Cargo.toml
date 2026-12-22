@@ -115,6 +115,10 @@ zeroize = "=1.9.2"
 [dev-dependencies]
 tempfile.workspace = true
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+zephium-blocker = { workspace = true, features = ["webkit", "runtime", "runtime-exact"] }
+flate2 = "=1.1.9"
+
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 wry = { workspace = true, features = ["windows-cleanup-qualification"] }
 windows = { version = "0.61", features = ["Win32_Graphics_DirectComposition", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Dxgi_Common"] }

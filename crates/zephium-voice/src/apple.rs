@@ -56,7 +56,7 @@ pub(crate) fn microphone_permission() -> Permission {
     }
 }
 
-fn ask_microphone() -> Result<(), Fault> {
+pub(crate) fn ask_microphone() -> Result<(), Fault> {
     match microphone_permission() {
         Permission::Granted => return Ok(()),
         Permission::Denied => return Err(Fault::MicrophoneDenied),
@@ -431,7 +431,7 @@ unsafe impl Send for Capture {}
 ///
 /// # Safety
 /// `buffer` must be a live float PCM buffer.
-unsafe fn mono(buffer: &AVAudioPCMBuffer, out: &mut Vec<f32>) {
+pub(crate) unsafe fn mono(buffer: &AVAudioPCMBuffer, out: &mut Vec<f32>) {
     out.clear();
     // SAFETY: the caller guarantees a live float buffer.
     let (data, frames, stride, channels) = unsafe {

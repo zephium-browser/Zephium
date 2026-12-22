@@ -250,12 +250,15 @@ pub(super) fn conflicts(
         PlannerEdit::RemoveProject(id) => stale(*id),
         PlannerEdit::Add(_, Some((_, id))) => stale(*id),
         PlannerEdit::Calendar(_) | PlannerEdit::Add(_, None) => Ok(false),
-        PlannerEdit::Undo => Ok(true),
+        PlannerEdit::Assign(id, _) | PlannerEdit::FromRun(id) => stale(*id),
+        PlannerEdit::Approve(..) | PlannerEdit::Accept(_) => Ok(false),
+        PlannerEdit::Limit(_) | PlannerEdit::Undo => Ok(true),
     }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 enum Previous {
+    Plan(Vec<ResourceId>),
     Tasks(Vec<Task>),
     Order(TaskList, Vec<(ResourceId, i64)>),
     Added(Vec<ResourceId>),
@@ -271,29 +274,39 @@ impl Edit<'_> {
         let space = self.scope.space;
         let area = space.to_string();
         let previous = match edit {
-            PlannerEdit::LinkRun(id, run) => {
-                let mut task = detail(db, space, id)?;
-                let workspace = self.scope.workspace.ok_or(DbError::InvalidQuery)?;
-                require(
-                    !task.state.closed()
-                        && task.context.workspace.is_none_or(|w| w == workspace)
-                        && matches!(task.context.owner, Owner::Person | Owner::Agent),
-                )?;
-                let session = tasks::task(db, run)?;
-                require(
-                    session.run
-                        && session.context.owner == Owner::Agent
-                        && session.context.workspace == Some(workspace),
-                )?;
-                task.context.workspace = Some(workspace);
-                task.context.owner = Owner::Agent;
-                self.save_task(task)?;
-                db.execute(
-                    "UPDATE user_resources SET task_run=?2 WHERE id=?1",
-                    params![id.to_string(), run.to_string()],
-                )?;
+            PlannerEdit::Approve(..) => return Err(DbError::InvalidQuery),
+            PlannerEdit::Limit(n) => {
+                require((1..=16).contains(&n))?;
+                db.execute("UPDATE work_limit SET slots=?1", [n])?;
+                self.changes.push(Change::Space(space));
                 return Ok(());
             }
+            PlannerEdit::Assign(id, spec) => {
+                self.assign(detail(db, space, id)?, spec, None, 0)?;
+                return Ok(());
+            }
+            PlannerEdit::Accept(steps) => {
+                require(valid_plan(&steps))?;
+                let mut ids = vec![];
+                for step in steps {
+                    let task = self.new_task(step.title)?;
+                    let deps = step
+                        .after
+                        .into_iter()
+                        .map(|n| ids[usize::from(n)])
+                        .collect();
+                    let id = task.id;
+                    self.assign(task, step.assignment, Some(deps), ids.len())?;
+                    ids.push(id);
+                }
+                Previous::Plan(ids)
+            }
+            PlannerEdit::FromRun(run) => {
+                let t = self.new_task(tasks::scoped(db, space, run)?.title)?;
+                self.link(t, run)?;
+                return Ok(());
+            }
+            PlannerEdit::LinkRun(id, run) => return self.link(detail(db, space, id)?, run),
             PlannerEdit::Project(p) => {
                 require(
                     bounded(&p.title, 1024)
@@ -583,6 +596,19 @@ impl Edit<'_> {
                     found(db.prepare_cached(&format!("SELECT 1 FROM user_resources WHERE {LIVE} AND {AREA} AND id=?2 AND task_changed=?3"))?.exists(params![area,id.to_string(),changed])?)
                 };
                 match decode(&body)? {
+                    Previous::Plan(ids) => {
+                        for id in ids {
+                            detail(db, space, id)?;
+                            found(
+                                db.prepare_cached(
+                                    "SELECT 1 FROM assignments WHERE task=?1 AND batch=?2",
+                                )?
+                                .exists(params![id.to_string(), changed])?,
+                            )?;
+                            self.detach(id)?;
+                            self.trash(id, true)?;
+                        }
+                    }
                     Previous::Tasks(tasks) => {
                         for t in tasks {
                             unchanged(t.id)?;
@@ -757,20 +783,61 @@ impl ProductEdit<'_> {
         &self,
         day: Date,
         minute: u16,
-    ) -> std::result::Result<Option<String>, Error> {
+        heard: Option<ResourceId>,
+    ) -> std::result::Result<Reminders, Error> {
         if minute >= 1440 {
             return Err(Error::Invalid);
         }
-        reminders(self.tx, day, minute).map_err(error)
+        reminders(self.tx, day, minute, heard).map_err(error)
     }
 }
 
-pub(super) fn reminders(db: &Connection, day: Date, minute: u16) -> Result<Option<String>> {
+// Seen is 0 before its hour was said, 1 after, and 2 once the person dealt
+// with it.
+pub(super) fn reminders(
+    db: &Connection,
+    day: Date,
+    minute: u16,
+    heard: Option<ResourceId>,
+) -> Result<Reminders> {
     let now = format!("{day} {:02}:{:02}", minute / 60, minute % 60);
+    if let Some(task) = heard {
+        db.prepare_cached("UPDATE task_alerts SET seen=2 WHERE task=?1 AND at<=?2")?
+            .execute([&task.to_string(), &now])?;
+    }
+    let say = say(db, &now)?;
+    let since = day.add_days(-1).unwrap_or(day).to_string();
+    let due = db
+        .prepare_cached(
+            "SELECT u.id,u.title,u.task_area,max(a.at),NOT u.task_has_reminders
+            AND u.body->>'$.content.repeat' IS NULL
+        FROM task_alerts a JOIN user_resources u ON u.id=a.task
+        WHERE a.seen=1 AND a.at<=?1 AND a.at>=?2
+        AND u.trashed=0 AND u.completed=0 AND u.task_unreadable=0
+        AND (u.task_area IS NULL OR EXISTS (SELECT 1 FROM spaces s WHERE s.id=u.task_area AND s.removed=0))
+        GROUP BY u.id ORDER BY max(a.at) DESC,u.id LIMIT 50",
+        )?
+        .query_map([&now, &since], |r| {
+            let at: String = r.get(3)?;
+            let (date, time) = at.split_once(' ').ok_or(DbError::InvalidQuery)?;
+            Ok(Due {
+                task: parse(r.get(0)?)?,
+                title: r.get(1)?,
+                space: r.get::<_, Option<String>>(2)?.map(parse).transpose()?,
+                date: parse(date.to_owned())?,
+                time: time.to_owned(),
+                moves: r.get(4)?,
+            })
+        })?
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Reminders { say, due })
+}
+
+fn say(db: &Connection, now: &str) -> Result<Option<String>> {
     let (n,title)=db.query_row("SELECT count(DISTINCT a.task),min(u.title) FROM task_alerts a INDEXED BY planner_alerts
     JOIN user_resources u ON u.id=a.task WHERE a.seen=0 AND a.at<=?1 AND u.trashed=0 AND u.completed=0 AND u.task_unreadable=0
     AND (u.task_area IS NULL OR EXISTS (SELECT 1 FROM spaces s WHERE s.id=u.task_area AND s.removed=0))",
-    [&now],|r|Ok((r.get::<_,usize>(0)?,r.get::<_,Option<String>>(1)?)))?;
+    [now],|r|Ok((r.get::<_,usize>(0)?,r.get::<_,Option<String>>(1)?)))?;
     if n == 0 {
         return Ok(None);
     }

@@ -26,6 +26,25 @@ impl MainThread {
             return out;
         }
         match event {
+            PageNotification {
+                id,
+                navigation,
+                serial,
+                notice,
+            } => {
+                if let Some(card) = self.page_of(id)
+                    && let Some(page) = self.pages.get(&card)
+                    && (notice.is_none() || page.state.navigation == Some(navigation))
+                {
+                    out.push(PageEvent::Notification {
+                        card,
+                        item: id,
+                        navigation,
+                        serial,
+                        notice,
+                    });
+                }
+            }
             UrlChanged { id, url } => {
                 if let Some(page) = self.page_of(id) {
                     if let Some(p) = self.pages.get_mut(&page) {
@@ -416,6 +435,7 @@ impl MainThread {
             | ExtensionPageChanged { id, .. }
             | ExtensionActionsSnapshotSettled { tab: id, .. }
             | StoreButtonClicked { id, .. }
+            | PageNotification { id, .. }
             | UrlChanged { id, .. }
             | TitleChanged { id, .. }
             | PresentationPending { id, .. }

@@ -1956,3 +1956,29 @@ fn closing_the_switcher_selection_keeps_the_front_and_reopens_the_same_page() ->
         b.settle(|s| s.front_card() == Some(first), |s| s.cards().len() == 3)
     })
 }
+
+#[test]
+fn a_hundred_hidden_cards_keep_a_preview_without_pinning_the_source() -> anyhow::Result<()> {
+    run(|b| {
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+            .encode_image(&image::RgbImage::new(192, 192))?;
+        let ids: Vec<_> = (0..100).map(|_| CardId::generate()).collect();
+        b.update(|s, window, cx| {
+            let media = &mut s.board.borrow_mut().media;
+            for id in &ids {
+                media.card_ready(*id, media::card_image(&bytes, 192).unwrap(), 192, cx);
+                let full = Arc::downgrade(&media.picture(*id).unwrap());
+                media.out_of_view(*id, window, cx);
+                assert!(full.upgrade().is_none());
+            }
+            for id in ids {
+                assert!(media.picture(id).is_some());
+                assert!(media.needs_picture(id, 192));
+                media.forget(id, cx);
+                assert!(media.picture(id).is_none());
+            }
+        })?;
+        Ok(())
+    })
+}

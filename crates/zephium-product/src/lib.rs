@@ -14,6 +14,7 @@ pub mod sites;
 #[cfg(test)]
 mod tests;
 pub mod watching;
+mod work;
 pub mod workspace;
 
 use persistence::Cache;
@@ -198,6 +199,7 @@ enum Request {
 
 #[derive(Clone)]
 pub struct ProductService {
+    assignment: Option<ResourceId>,
     suggest_names: bool,
     requests: mpsc::Sender<Request>,
     changes: broadcast::Sender<Operation>,
@@ -291,6 +293,17 @@ impl ProductService {
                     watches_allowed,
                     suggested: asks,
                 };
+                worker.now = jiff::Timestamp::now().as_millisecond();
+                loop {
+                    match worker.transact(true, |w| w.recover_work(true)) {
+                        Ok(true) => continue,
+                        Ok(false) => break,
+                        Err(e) => {
+                            let _ = started.send(Err(e));
+                            return;
+                        }
+                    }
+                }
                 if started.send(Ok(())).is_err() {
                     return;
                 }
@@ -338,6 +351,7 @@ impl ProductService {
             .map_err(|_| Error::Unavailable)?;
         ready.await.map_err(|_| Error::Unavailable)??;
         Ok(Self {
+            assignment: None,
             suggest_names: false,
             requests,
             changes,
@@ -411,6 +425,16 @@ impl ProductService {
         intent: Intent,
     ) -> Result<Operation, Error> {
         let edit = match intent {
+            Intent::StartRun {
+                owner,
+                title,
+                cards,
+            } if self.assignment.is_some() => CanvasEdit::Drive(Drive::Start(
+                self.assignment.ok_or(Error::Invalid)?,
+                owner,
+                title,
+                cards,
+            )),
             Intent::RenameWorkspace(name) if self.suggest_names => CanvasEdit::SuggestName(name),
             other => CanvasEdit::Intent(other),
         };
@@ -446,8 +470,14 @@ impl ProductService {
             .await
     }
 
-    pub async fn take_reminders(&self, day: Date, minute: u16) -> Result<Option<String>, Error> {
-        self.on_worker(move |w| w.store.take_reminders(day, minute))
+    /// What the clock has to say, after the one that was just dealt with.
+    pub async fn take_reminders(
+        &self,
+        day: Date,
+        minute: u16,
+        heard: Option<ResourceId>,
+    ) -> Result<zephium_core::product::Reminders, Error> {
+        self.on_worker(move |w| w.store.take_reminders(day, minute, heard))
             .await
     }
 

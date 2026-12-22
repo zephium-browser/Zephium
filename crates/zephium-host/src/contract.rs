@@ -17,9 +17,15 @@ pub struct Prompts {
     pub entries: Vec<crate::cards::Prompt>,
 }
 mod pages;
+#[cfg(target_os = "macos")]
+pub use zephium_webext_macos::SystemNotice;
+#[cfg(windows)]
+mod toast;
 pub(crate) use pages::AppViews;
 pub use pages::{Child, MainThread, PageEvent, PageHandle, PageState, PagesView, PictureBytes};
 pub use runs::{RunAsk, RunsView};
+#[cfg(windows)]
+pub use toast::SystemNotice;
 mod saves;
 mod worker;
 use saves::{Command, Queue};
@@ -647,14 +653,15 @@ impl Window {
         &self,
         day: Date,
         minute: u16,
-    ) -> impl Future<Output = Option<String>> + Send + 'static + use<> {
+        heard: Option<ResourceId>,
+    ) -> impl Future<Output = Result<Reminders>> + Send + 'static + use<> {
         let service = self.service.clone();
-        let private = self.private;
+        let allowed = crate::door::window_scope(self.queue.id, self.issued.window, !self.private);
         async move {
-            if private {
-                return None;
+            if !allowed {
+                return Err(Error::Missing);
             }
-            service.take_reminders(day, minute).await.ok().flatten()
+            service.take_reminders(day, minute, heard).await
         }
     }
 
@@ -794,6 +801,20 @@ impl Window {
         }
     }
 
+    pub fn work(
+        &self,
+        read: WorkRead,
+    ) -> impl Future<Output = Result<WorkView>> + Send + 'static + use<> {
+        let service = self.service.clone();
+        let scope = self.issued.canvas.scope;
+        let allowed = crate::door::window_scope(self.queue.id, self.issued.window, !self.private);
+        async move {
+            if !allowed {
+                return Err(Error::Missing);
+            }
+            service.work(scope, read).await
+        }
+    }
     pub fn read(&self, q: Query) -> impl Future<Output = Result<View>> + Send + 'static + use<> {
         let service = self.service.clone();
         let c = &self.issued.canvas;

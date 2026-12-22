@@ -27,6 +27,7 @@ mod navigation;
 mod note;
 mod notices;
 mod page;
+mod page_notices;
 mod paint;
 #[cfg(test)]
 mod pictures;
@@ -459,6 +460,8 @@ pub struct Shell {
     question_serial: u64,
     search: Entity<search::SearchLayer>,
     flow: flow::FlowState,
+    page_notices: Vec<page_notices::Row>,
+    silenced: Vec<zephium_core::permissions::PageOrigin>,
     downloads: Vec<downloads::Downloading>,
     downloads_place: downloads::DownloadsPlace,
     notices: notices::Notices,
@@ -676,11 +679,33 @@ impl Shell {
         let owner = cx.weak_entity();
         let window_layer = cx.new(|_| view::WindowLayer(owner));
         let side = SideState::new(cx, settings.value(Preference::SidebarRows));
-        subs.push(cx.observe(&canvas, |this: &mut Self, canvas, cx| {
-            if this.side.follow_selection(&canvas.read(cx).selection) {
-                gpui::App::notify(cx, this.side.layer.entity_id());
-            }
-        }));
+        let mut resolution = None;
+        subs.push(cx.observe_in(
+            &canvas,
+            window,
+            move |this: &mut Self, canvas, window, cx| {
+                let view = canvas.read(cx);
+                if !view.manipulating() && !view.travelling() {
+                    let next = (
+                        view.camera().zoom(),
+                        window.scale_factor(),
+                        this.place.card(),
+                    );
+                    if resolution.replace(next) != Some(next) {
+                        for id in this.visible.clone() {
+                            if this.card(id).is_some_and(|c| {
+                                matches!(c.kind, CardKind::Image(_) | CardKind::Piece(_))
+                            }) {
+                                this.read_card(id, window, cx);
+                            }
+                        }
+                    }
+                }
+                if this.side.follow_selection(&canvas.read(cx).selection) {
+                    gpui::App::notify(cx, this.side.layer.entity_id());
+                }
+            },
+        ));
         let empty = store.state.canvas.cards.is_empty();
         let mut shell = Self {
             hiding: None,
@@ -744,6 +769,8 @@ impl Shell {
             question_serial: 0,
             search,
             flow: Default::default(),
+            page_notices: Vec::new(),
+            silenced: Vec::new(),
             downloads: Vec::new(),
             downloads_place: Default::default(),
             notices: Default::default(),
@@ -1709,6 +1736,7 @@ impl Shell {
                 .then(m::Ask::ReorderRows(ids, before), move |s, done, _, _| {
                     s.answer_extension_request(request, done.is_some())
                 }),
+            event @ PageEvent::Notification { .. } => self.take_notice(event, window, cx),
             PageEvent::StorePressed(card, id) => self.store_pressed(card, id, window, cx),
             PageEvent::ExtensionShortcut(install) => self.extension_shortcut(install, window, cx),
             PageEvent::ExtensionPage(request) => {

@@ -6,7 +6,8 @@ use zephium_host::{product as p, watching::*};
 use zephium_ui::{
     parts::{
         inline::{InputEvent, InputState},
-        Body, Button, ButtonKind, ButtonSize, Menu, MenuItem, Opens, Typed as _,
+        place::GroupHead,
+        Body, Button, ButtonKind, ButtonSize, Menu, MenuItem, Opens, TellRow, Typed as _,
     },
     sign::{Glyph, Sign},
     tokens::{radius, space},
@@ -283,7 +284,8 @@ impl Shell {
                     .count()
                     >= LOCAL_LIMIT
             {
-                sheet.error = Some("All local watches are in use. Remove one in Needs you first.");
+                sheet.error =
+                    Some("All local watches are in use. Remove one under the bell first.");
                 return cx.notify();
             }
             let Some(changed) = self.store.state.canvas.bindings.cards.get(&o.card).copied() else {
@@ -351,6 +353,16 @@ impl Shell {
 
 #[cfg(debug_assertions)]
 impl Shell {
+    #[cfg(test)]
+    pub(in crate::shell) fn pretend_rows(
+        &mut self,
+        rows: Vec<(Watching, Waiting)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.connected.watch.load = None;
+        self.set_watches(rows);
+        cx.notify();
+    }
     pub fn pretend_watch(
         &mut self,
         rows: Vec<(Watching, Waiting)>,
