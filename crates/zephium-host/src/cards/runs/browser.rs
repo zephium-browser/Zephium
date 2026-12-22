@@ -837,7 +837,7 @@ impl w::Host for Host {
                         let (subject, reader) = self
                             .runs
                             .search
-                            .results(request, &mut update)
+                            .agent_results(request, &mut update)
                             .await
                             .map_err(|e| match e {
                                 // Another program can only pass on why.
