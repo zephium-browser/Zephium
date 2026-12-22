@@ -120,9 +120,10 @@ pub(super) fn cites(section: &Section) -> Vec<Cite> {
         Section::Text { words } => of(words),
         Section::List { items, .. } => items.iter().flat_map(of).collect(),
         Section::Facts { items } => items.iter().flat_map(|i| of(&i.value)).collect(),
-        Section::Grid { rows, .. } => rows
+        Section::Grid { rows, heads, .. } => rows
             .iter()
             .flat_map(|r| std::iter::once(r.source).chain(r.cells.iter().flat_map(of)))
+            .chain(heads.iter().copied())
             .collect(),
         Section::Items { items } => items.iter().flat_map(|i| of(&i.detail)).collect(),
         Section::Pictures { items } => items.iter().map(|f| f.source).collect(),
@@ -420,6 +421,7 @@ impl AnswerLayer {
                 columns,
                 rows,
                 pick,
+                ..
             } => self.grid(doc, id, (columns, rows, *pick), width, (sight, trace), cx),
             Section::Items { items } => look::Opens {
                 id,

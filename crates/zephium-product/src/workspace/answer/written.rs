@@ -2,6 +2,7 @@
 //! with a few fenced blocks for what plain Markdown cannot say. Only its
 //! structure is taken over. A citation has to name a page that was read, a
 //! link an address that stood in one, and a number the page it is cited to.
+use super::known::{figures, Figures, Place};
 use super::*;
 use pulldown_cmark::{
     CodeBlockKind, Event as Mark, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
@@ -98,6 +99,9 @@ pub enum Section {
         /// The column the answer settles on, where the things stand across.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pick: Option<u8>,
+        /// The pages of the things in the head, one for each column.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        heads: Vec<Citation>,
     },
     Items {
         items: Vec<Item>,
@@ -135,12 +139,34 @@ const WORDS: usize = 4096;
 
 /// What an answer may point at.
 pub(crate) struct Pages<'a> {
-    pub sources: &'a [Source],
-    pub request: &'a str,
+    pub(super) sources: &'a [Source],
+    pub(super) request: &'a str,
+    figures: std::cell::OnceCell<Figures>,
+    missing: std::cell::RefCell<Vec<String>>,
 }
 
-impl Pages<'_> {
-    fn get(&self, n: Citation) -> Option<&Source> {
+impl<'a> Pages<'a> {
+    pub(crate) fn new(sources: &'a [Source], request: &'a str) -> Self {
+        Self {
+            sources,
+            request,
+            figures: Default::default(),
+            missing: Default::default(),
+        }
+    }
+
+    /// What was written into a form and stays out of it, as nobody gave it.
+    pub(crate) fn missing(self) -> Vec<String> {
+        self.missing.into_inner()
+    }
+
+    /// All figures on them, gathered when the first is looked for.
+    pub(super) fn figures(&self) -> &Figures {
+        self.figures
+            .get_or_init(|| Figures::of(self.sources, self.request))
+    }
+
+    pub(super) fn get(&self, n: Citation) -> Option<&Source> {
         self.sources
             .get(usize::from(n).wrapping_sub(1))
             .filter(|s| {
@@ -230,7 +256,7 @@ pub fn spoken(words: &[Span]) -> String {
         .to_owned()
 }
 
-fn cited(words: &[Span]) -> impl Iterator<Item = Citation> + '_ {
+pub(super) fn cited(words: &[Span]) -> impl Iterator<Item = Citation> + '_ {
     words.iter().filter_map(|s| match s {
         Span::Cite(n) => Some(*n),
         _ => None,
@@ -477,7 +503,13 @@ fn fenced(info: &str, body: &str, pages: &Pages) -> Vec<Part> {
             let points: Vec<_> = lines()
                 .filter_map(|l| {
                     let (label, value) = named(l)?;
-                    let value = line(value, pages);
+                    let mut value = line(value, pages);
+                    let place = pages.place(&value, 0);
+                    // A share is measured against the whole.
+                    let whole = rest.contains('%') && spoken(&value) == "100";
+                    if !whole && !fill(&mut value, place, pages) {
+                        return None;
+                    }
                     let label = line(label, pages);
                     Some(Bar {
                         picked: label.iter().any(|s| matches!(s, Span::Strong(_))),
@@ -673,6 +705,7 @@ struct Page {
     tasks: bool,
     lists: Vec<bool>,
     columns: Vec<String>,
+    heads: Vec<Citation>,
     across: Option<u8>,
     cells: Vec<Words>,
     rows: Vec<Row>,
@@ -844,6 +877,11 @@ impl Page {
                     (Some((i, _)), None) => u8::try_from(i).ok(),
                     _ => None,
                 };
+                let own = |c: &Words| cited(c).next().unwrap_or(0);
+                self.heads = heads.iter().map(own).take(8).collect();
+                if self.heads.iter().all(|n| *n == 0) {
+                    self.heads.clear();
+                }
                 self.columns = heads
                     .iter()
                     .map(|c| truncate(&spoken(c), 64).0)
@@ -854,6 +892,7 @@ impl Page {
             Mark::End(TagEnd::Table) => {
                 let mut rows = std::mem::take(&mut self.rows);
                 let columns = std::mem::take(&mut self.columns);
+                let heads = std::mem::take(&mut self.heads);
                 let pick = self
                     .across
                     .take()
@@ -868,6 +907,7 @@ impl Page {
                         columns,
                         rows,
                         pick,
+                        heads,
                     });
                 }
             }
@@ -1014,13 +1054,78 @@ pub(crate) fn read(words: &str, pages: &Pages) -> Vec<Part> {
     }
     // A line that was cut off still counts.
     page.paragraph(pages);
-    let mut parts = page.parts;
-    parts.retain(|p| match p {
-        Part::Written { section } => section.holds(pages),
-        _ => true,
-    });
+    let mut parts: Vec<_> = page
+        .parts
+        .into_iter()
+        .filter_map(|part| match part {
+            Part::Written { section } => grounded(section, pages)
+                .filter(|s| s.holds(pages))
+                .map(|section| Part::Written { section }),
+            part => Some(part),
+        })
+        .collect();
     parts.truncate(PIECES);
     parts
+}
+
+/// A value nobody gave leaves its place empty, and a form without any goes.
+fn grounded(mut section: Section, pages: &Pages) -> Option<Section> {
+    match &mut section {
+        Section::Facts { items } => {
+            items.retain_mut(|f| {
+                let place = pages.place(&f.value, 0);
+                fill(&mut f.value, place, pages)
+            });
+            (!items.is_empty()).then_some(section)
+        }
+        Section::Grid {
+            columns,
+            rows,
+            heads,
+            pick,
+        } => {
+            if columns.len() < 2 {
+                return Some(section);
+            }
+            let places = pages.places(rows, heads);
+            let mut told = vec![false; columns.len()];
+            for (row, places) in rows.iter_mut().zip(places) {
+                for (i, place) in (1..).zip(places) {
+                    told[i] |= fill(&mut row.cells[i], place, pages);
+                }
+            }
+            if !told.contains(&true) {
+                return None;
+            }
+            // What was asked of every thing and answered for none goes. A
+            // thing stays, also when nothing is known of it.
+            if pick.is_some() || !heads.is_empty() {
+                rows.retain(|r| r.cells[1..].iter().any(|c| !c.is_empty()));
+            } else {
+                let mut kept = told.iter().enumerate().map(|(i, told)| i == 0 || *told);
+                columns.retain(|_| kept.next().unwrap_or(true));
+                for row in rows {
+                    let mut kept = told.iter().enumerate().map(|(i, told)| i == 0 || *told);
+                    row.cells.retain(|_| kept.next().unwrap_or(true));
+                }
+            }
+            Some(section)
+        }
+        _ => Some(section),
+    }
+}
+
+/// Puts what was found in its place, and says whether anything was.
+fn fill(words: &mut Words, place: Place, pages: &Pages) -> bool {
+    if place == Place::Empty && !words.is_empty() {
+        pages.missing.borrow_mut().push(plainly(words));
+    }
+    *words = match place {
+        Place::Known(known) => known.words().to_vec(),
+        Place::Said(words) => words,
+        Place::Empty => vec![],
+    };
+    !words.is_empty()
 }
 
 impl Section {
@@ -1045,8 +1150,11 @@ impl Section {
                 columns,
                 rows,
                 pick,
+                heads,
             } => {
-                (1..=8).contains(&columns.len())
+                let heads = heads.is_empty() || heads.len() == columns.len();
+                heads
+                    && (1..=8).contains(&columns.len())
                     && pick.is_none_or(|i| (1..columns.len()).contains(&usize::from(i)))
                     && columns.iter().all(|c| maybe(c, 64))
                     && (1..=40).contains(&rows.len())
@@ -1085,7 +1193,7 @@ impl Section {
     }
 
     pub(super) fn check(&self, sources: &[Source], request: &str) -> Result<()> {
-        require(self.holds(&Pages { sources, request }))
+        require(self.holds(&Pages::new(sources, request)))
     }
 
     /// The piece as plain lines, for the next question and for reading out.
@@ -1104,6 +1212,7 @@ impl Section {
                 columns,
                 rows,
                 pick,
+                ..
             } => std::iter::once(columns.join(" | "))
                 .chain(rows.iter().map(|r| {
                     let mut row = lines(&r.cells).join(" | ");
@@ -1151,9 +1260,6 @@ impl Section {
 /// it, for a second look. A sum worked out on the way is among them.
 pub(crate) fn doubtful(words: &str, pages: &Pages) -> Vec<String> {
     let mut out: Vec<String> = vec![];
-    let texts = pages.sources.iter().map(|s| s.text.as_str());
-    let given: std::collections::HashSet<String> =
-        texts.chain([pages.request]).flat_map(numbers).collect();
     // What could be done next says nothing about the world yet.
     let mut next = false;
     let lines = words.lines().filter(|l| {
@@ -1172,16 +1278,7 @@ pub(crate) fn doubtful(words: &str, pages: &Pages) -> Vec<String> {
             if word.contains(['[', ']', '(', '#', ':', '/']) {
                 continue;
             }
-            let known = |number: &String| {
-                given.contains(number)
-                    || number.parse::<u32>().is_ok_and(|n| {
-                        // Small counts are the lead's own, and "$830" for a
-                        // price of $829.99 is how people say it.
-                        let below = format!("{}.9", n.saturating_sub(1));
-                        n <= 12 || given.iter().any(|g| g.starts_with(&below))
-                    })
-            };
-            if !numbers(word).all(|n| known(&n)) {
+            if !figures(word).all(|n| pages.figures().given(&n)) {
                 out.push(truncate(bare, 160).0);
                 break;
             }
@@ -1190,30 +1287,11 @@ pub(crate) fn doubtful(words: &str, pages: &Pages) -> Vec<String> {
     out
 }
 
-/// Every number in a text, written one way: 160.000 and 160,000 are the same,
-/// and so are 829,99 and 829.99.
-fn numbers(text: &str) -> impl Iterator<Item = String> + '_ {
-    text.split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')))
-        .map(|n| n.trim_matches(['.', ',']))
-        .filter(|n| !n.is_empty())
-        .map(|n| {
-            let mut parts = n.split(['.', ',']);
-            let mut out = parts.next().unwrap_or_default().to_owned();
-            for part in parts {
-                if part.len() != 3 {
-                    out.push('.');
-                }
-                out.push_str(part);
-            }
-            out
-        })
-}
-
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn page(url: &str, text: &str, picture: bool) -> Source {
+    pub(in crate::workspace::answer) fn page(url: &str, text: &str, picture: bool) -> Source {
         Source {
             card: CardId::generate(),
             changed: 1,
@@ -1230,19 +1308,13 @@ mod tests {
     }
 
     fn pieces(words: &str, sources: &[Source]) -> Vec<Section> {
-        read(
-            words,
-            &Pages {
-                sources,
-                request: "",
-            },
-        )
-        .into_iter()
-        .filter_map(|p| match p {
-            Part::Written { section } => Some(section),
-            _ => None,
-        })
-        .collect()
+        read(words, &Pages::new(sources, ""))
+            .into_iter()
+            .filter_map(|p| match p {
+                Part::Written { section } => Some(section),
+                _ => None,
+            })
+            .collect()
     }
 
     #[test]
@@ -1250,7 +1322,7 @@ mod tests {
         let sources = [
             page(
                 "https://shop.example/sony",
-                "The WH-1000XM6 costs $449.99",
+                "The WH-1000XM6 costs $449.99 and weighs 254 g",
                 true,
             ),
             page(
@@ -1286,7 +1358,7 @@ mod tests {
     #[test]
     fn the_column_in_bold_is_the_choice() {
         let grid = |heads: &str| {
-            let words = format!("{heads}\n|---|---|---|\n| Zoom | 2x | 8x |");
+            let words = format!("{heads}\n|---|---|---|\n| Zoom | near | far |");
             match pieces(&words, &[]).remove(0) {
                 Section::Grid { columns, pick, .. } => (columns.join(","), pick),
                 other => panic!("{other:?}"),
@@ -1312,14 +1384,14 @@ mod tests {
             };
             let sources: Vec<Source> =
                 serde_json::from_str(&file("pages.json").expect("pages")).expect("sources");
-            let pages = Pages {
-                sources: &sources,
-                request: &request,
-            };
+            let pages = Pages::new(&sources, &request);
             let parts = read(&words, &pages);
             println!("{}: {} parts", at.display(), parts.len());
             for line in doubtful(&words, &pages) {
                 println!("  no page says: {line}");
+            }
+            for line in pages.missing() {
+                println!("  stays empty: {line}");
             }
             let blocks: Vec<Block> = (100..)
                 .zip(parts)
@@ -1401,7 +1473,7 @@ mod tests {
     fn a_day_and_a_message_become_what_they_are() {
         let all = read(
             "```day 2026-12-22\n09:00-10:30 Write the plan\n10:30–11:00 Walk\n```\n\n```message\nTo: Anna\nSubject: Friday\n\nHello Anna,\ncan we move it?\n```\n\n```diagram How it works\nPage -> Engine: asks\nEngine -> Page: draws\n```",
-            &Pages { sources: &[], request: "" },
+            &Pages::new(&[], ""),
         );
         assert!(
             matches!(&all[0], Part::DayPlan { events, .. } if events.len() == 2 && events[1].start == "10:30")
@@ -1416,18 +1488,23 @@ mod tests {
 
     #[test]
     fn a_chart_of_the_persons_own_numbers_needs_no_page() {
-        let got = pieces(
-            "```line MB\nSpoczynek: 214\nPrzesuwanie: 306\nPo chwili: 228\n```",
-            &[],
+        let words = "```line MB\nSpoczynek: 214\nPrzesuwanie: 306\nPo chwili: 228\nPotem: 190\n```";
+        let got = read(
+            words,
+            &Pages::new(&[], "idle 214, karty 306, po chwili 228"),
         );
-        let [Section::Chart {
-            unit,
-            points,
-            course: true,
+        let [Part::Written {
+            section:
+                Section::Chart {
+                    unit,
+                    points,
+                    course: true,
+                },
         }] = got.as_slice()
         else {
-            panic!("{got:?}")
+            panic!("no course")
         };
+        // The last one nobody gave.
         assert_eq!(
             (unit.as_str(), points.len(), points[1].value),
             ("MB", 3, 306_000_000)
@@ -1441,10 +1518,7 @@ mod tests {
             "It weighs 254 g and costs $449",
             false,
         )];
-        let pages = Pages {
-            sources: &sources,
-            request: "under 500",
-        };
+        let pages = Pages::new(&sources, "under 500");
         assert!(doubtful("It weighs 254 g [1]. Under 500 it is the one of 3.", &pages).is_empty());
         assert_eq!(doubtful("It weighs 264 g [1].", &pages).len(), 1);
         let sources = [page(
@@ -1452,10 +1526,7 @@ mod tests {
             "160,000 km for $1,829.99",
             false,
         )];
-        let pages = Pages {
-            sources: &sources,
-            request: "",
-        };
+        let pages = Pages::new(&sources, "");
         assert!(doubtful("Nach 160.000 km, 1.829,99 $ oder rund 1.830 $.", &pages).is_empty());
         assert_eq!(doubtful("Nach 160.500 km.", &pages).len(), 1);
     }

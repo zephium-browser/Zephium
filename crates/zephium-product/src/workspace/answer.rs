@@ -1,6 +1,10 @@
 //! An ordered, revisable document. A formula is a short postfix program over
 //! exact decimals, without jumps, recursion or calls.
+mod known;
+mod layout;
 mod world;
+pub use known::{Basis, Known, Place};
+pub use layout::{Layout, Shows, Stands, Thing};
 pub use world::{Appointment, Clock};
 mod sums;
 mod verdict;
