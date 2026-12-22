@@ -125,7 +125,7 @@ pub(super) fn sold(thing: &Thing, pages: &Pages, used: bool) -> bool {
 pub(super) fn wants_used(request: &str) -> bool {
     let request = request.to_lowercase();
     let says = |w: &&str| request.contains(w.trim_matches([',', ' ', '(', ')']));
-    USED.iter().any(|w| says(w)) || request.split_whitespace().any(|w| w == "used")
+    USED.iter().any(says) || request.split_whitespace().any(|w| w == "used")
 }
 
 #[cfg(test)]
