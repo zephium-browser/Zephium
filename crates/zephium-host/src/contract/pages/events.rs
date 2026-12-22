@@ -145,6 +145,11 @@ impl MainThread {
                     out.push(PageEvent::AskAbout { id });
                 }
             }
+            MediaReturnRequested { id } => {
+                if let Some(id) = self.page_of(id) {
+                    out.push(PageEvent::MediaReturn { id });
+                }
+            }
             PasswordsRequested { id } => {
                 if let Some(id) = self.page_of(id) {
                     out.push(PageEvent::Passwords { id });
@@ -438,6 +443,7 @@ impl MainThread {
             | ZoomSettled { id, .. }
             | ZoomGesture { id, .. }
             | MediaChanged { id, .. }
+            | MediaReturnRequested { id }
             | DocumentRead { id, .. }
             | MediaCaptureChanged { id, .. }
             | AudioChanged { id, .. }

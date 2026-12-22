@@ -186,7 +186,7 @@ e Edge.
 
 | Plataforma | Arquitetura | Instalador | Requisitos |
 | ---------- | ----------- | ---------- | ---------- |
-| macOS | Apple Silicon | [`Zephium-macOS-arm64.dmg`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-macOS-arm64.dmg) | macOS Sonoma 14 ou posterior |
+| macOS | Apple Silicon | [`Zephium-macOS-arm64.dmg`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-macOS-arm64.dmg) | macOS Sonoma 14 ou posterior, Safari 26 ou posterior |
 | Windows | x64 | [`Zephium-Windows-x64-setup.exe`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-Windows-x64-setup.exe) | Windows 10 ou 11 |
 
 As versões para Windows ainda não têm assinatura de código, então o SmartScreen

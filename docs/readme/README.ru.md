@@ -185,7 +185,7 @@ Firefox, Brave и Edge.
 
 | Платформа | Архитектура | Установщик | Требования |
 | --------- | ----------- | ---------- | ---------- |
-| macOS | Apple Silicon | [`Zephium-macOS-arm64.dmg`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-macOS-arm64.dmg) | macOS Sonoma 14 или новее |
+| macOS | Apple Silicon | [`Zephium-macOS-arm64.dmg`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-macOS-arm64.dmg) | macOS Sonoma 14 или новее, Safari 26 или новее |
 | Windows | x64 | [`Zephium-Windows-x64-setup.exe`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-Windows-x64-setup.exe) | Windows 10 или 11 |
 
 Сборки для Windows пока не подписаны цифровой подписью, поэтому SmartScreen может

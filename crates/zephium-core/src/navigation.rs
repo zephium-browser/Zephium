@@ -111,8 +111,13 @@ fn classify_input(s: &str) -> InputKind {
         return InputKind::Rejected;
     }
     if looks_like_host(s) || bare_host_with_port(s) {
-        return Url::parse(&format!("https://{s}"))
-            .ok()
+        // A server on this computer rarely has a certificate, so a bare
+        // loopback address means http. A typed https:// stays https.
+        let mut url = Url::parse(&format!("https://{s}")).ok();
+        if url.as_ref().is_some_and(is_loopback) {
+            url = Url::parse(&format!("http://{s}")).ok();
+        }
+        return url
             .filter(is_allowed)
             .map_or(InputKind::Rejected, InputKind::Direct);
     }
@@ -141,6 +146,18 @@ fn classify_input(s: &str) -> InputKind {
     }
 
     search_url(s).map_or(InputKind::Rejected, InputKind::Search)
+}
+
+fn is_loopback(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(name)) => {
+            let name = name.trim_end_matches('.');
+            name == "localhost" || name.ends_with(".localhost")
+        }
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
+    }
 }
 
 // These application names avoid ambiguity with a numeric host:port. Opaque
@@ -625,6 +642,36 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_address_of_this_computer_is_opened_over_http() {
+        for (input, expected) in [
+            ("localhost", "http://localhost/"),
+            ("localhost:3000/a?b=1#c", "http://localhost:3000/a?b=1#c"),
+            ("LOCALHOST.", "http://localhost./"),
+            ("app.localhost:8080", "http://app.localhost:8080/"),
+            ("127.0.0.1", "http://127.0.0.1/"),
+            ("127.42.7.9:8080", "http://127.42.7.9:8080/"),
+            ("[::1]", "http://[::1]/"),
+            ("localhost:443", "http://localhost:443/"),
+        ] {
+            assert_eq!(classify(input).unwrap().as_str(), expected, "{input}");
+        }
+        for input in [
+            "localhost.example.com",
+            "mylocalhost:8080",
+            "127.0.0.1.example.com",
+            "192.168.1.1:8080",
+            "router.lan",
+            "[::2]:8080",
+            "https://localhost:8080",
+        ] {
+            assert_eq!(classify(input).unwrap().scheme(), "https", "{input}");
+        }
+        for input in ["tauri.localhost", "ipc.localhost:8080/x"] {
+            assert!(classify(input).is_none(), "{input}");
+        }
+    }
+
+    #[test]
     fn opaque_prose_with_colons_searches_while_explicit_protocols_stay_refused() {
         for input in [
             "TypeError: Cannot read properties of undefined",
@@ -693,7 +740,7 @@ mod tests {
     #[test]
     fn bracketed_ipv6_input_is_a_web_address_not_a_search() {
         for (input, expected) in [
-            ("[::1]:7474/path", "https://[::1]:7474/path"),
+            ("[::1]:7474/path", "http://[::1]:7474/path"),
             ("[2001:db8::1]", "https://[2001:db8::1]/"),
         ] {
             assert!(!super::is_query(input));
