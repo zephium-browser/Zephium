@@ -159,6 +159,11 @@ impl SearchLayer {
             }
             Spot::Past(i) => self.reopen(i, cx),
             Spot::Foot(i) => self.press_foot(i, cx),
+            Spot::Missing => {
+                if let Some(now) = &self.now {
+                    cx.emit(Complete(format!("{} ", now.row.search.query).into()));
+                }
+            }
             Spot::Day(day) => {
                 if self.has_course(day)
                     && let Some(now) = &mut self.now
@@ -180,7 +185,7 @@ impl SearchLayer {
             // A picture whose page is not known leads to the engine's own.
             Spot::Shot(_) if !self.has_page(spot) => {
                 if let Some(page) = self.engine_pictures() {
-                    cx.emit(OpenEngine(page));
+                    self.open_engine(page, Wish::Open, cx);
                 }
             }
             _ => self.choose(spot, Wish::Open, cx),
@@ -192,6 +197,19 @@ impl SearchLayer {
         let mut request = subject.request().clone();
         request.parts = vec![zephium_search::Kind::Image];
         request.engine_page(subject.engine()?)
+    }
+
+    /// A page of the engine lies with the search it is opened from, as every
+    /// other page does, and is there only once.
+    fn open_engine(&self, page: Url, wish: Wish, cx: &mut Context<Self>) {
+        let Some(now) = &self.now else { return };
+        cx.emit(Chosen {
+            key: super::key(page.as_str()),
+            url: page.into(),
+            title: now.row.search.query.clone(),
+            picture: None,
+            wish,
+        });
     }
 
     fn press_foot(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -211,9 +229,15 @@ impl SearchLayer {
             Some(Below::Deeper) => {
                 cx.emit(Again(now.row.search.clone(), zephium_search::Depth::Deeper));
             }
+            Some(Below::Agent) => {
+                let words = now.row.search.query.clone();
+                if let Some(card) = self.card() {
+                    cx.emit(Handed(card, words));
+                }
+            }
             Some(Below::Engine) => {
                 if let Some(page) = self.engine_page() {
-                    cx.emit(OpenEngine(page));
+                    self.open_engine(page, Wish::Whole, cx);
                 }
             }
             None => {}
@@ -228,6 +252,18 @@ impl SearchLayer {
                 let page = sheet.pages.get(i)?;
                 (key(&page.id), &page.url, page.title.clone().into(), None)
             }
+            Spot::Meet(i) => {
+                let (url, _) = sheet.meets.get(i)?.recap.as_ref()?;
+                (key(url.as_str()), url, sheet.name.clone().into(), None)
+            }
+            Spot::Mark(i) => {
+                let figure = sheet.figures.get(i)?;
+                let url = figure.of.as_ref()?;
+                // It is the same page as its card.
+                let page = sheet.pages.iter().find(|page| page.url == *url);
+                let id = page.map_or(url.as_str(), |page| &page.id);
+                (key(id), url, figure.note.clone().into(), None)
+            }
             Spot::Jump(i) => {
                 let jump = sheet.jumps.get(i)?;
                 (key(&jump.id), &jump.url, jump.name.clone().into(), None)
@@ -238,8 +274,8 @@ impl SearchLayer {
                 (key(&shot.id), url, title.clone().into(), Some(&shot.id))
             }
             Spot::Side(g, i) => match self.laid.sides.get(g)?.0 {
-                Beside::Voices => {
-                    let voice = sheet.voices.get(i)?;
+                kind @ (Beside::Voices | Beside::About) => {
+                    let voice = kind.pages(sheet)?.get(i)?;
                     (key(&voice.id), &voice.url, voice.title.clone().into(), None)
                 }
                 Beside::Clips => {
@@ -252,7 +288,9 @@ impl SearchLayer {
                 }
                 Beside::Asks => return None,
             },
-            Spot::Name | Spot::Foot(_) | Spot::Past(_) | Spot::Day(_) => return None,
+            Spot::Name | Spot::Foot(_) | Spot::Past(_) | Spot::Day(_) | Spot::Missing => {
+                return None;
+            }
         })
     }
 

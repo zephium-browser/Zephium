@@ -581,6 +581,21 @@ impl Shell {
         subs.push(cx.subscribe_in(
             &search,
             window,
+            |this: &mut Self, _, e: &search::Complete, window, cx| {
+                this.new_field(window, cx);
+                this.write_in_field(&e.0, window, cx);
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &search,
+            window,
+            |this: &mut Self, _, e: &search::Handed, window, cx| {
+                this.ask_about(e.0, &e.1, window, cx);
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &search,
+            window,
             |this: &mut Self, _, _: &search::LaidOut, window, cx| {
                 this.seat_pages(window, cx);
                 if this.search.read(cx).unseen()
@@ -599,11 +614,6 @@ impl Shell {
                 if e.0.is_some() {
                     this.show_search(cx);
                 }
-            }),
-        );
-        subs.push(
-            cx.subscribe(&search, |this: &mut Self, _, e: &search::OpenEngine, _| {
-                this.open_page(e.0.to_string(), Origin::Field);
             }),
         );
         subs.push(

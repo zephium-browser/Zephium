@@ -3,7 +3,10 @@
 //! column, the oldest first, and all but one are folded to a line.
 //! Coordinates begin at the column's top left corner.
 
+mod stills;
+
 use crate::{Point, Rect};
+pub use stills::{stills, stills_high};
 
 /// How wide a search is at most. Wider lines are harder to read.
 const WIDE: f32 = 1028.;
@@ -131,8 +134,13 @@ pub struct SheetPlan {
     pub words: f32,
     /// The width of each picture over its height.
     pub shots: Vec<f32>,
+    /// How many of them, from the first, are sharp enough to stand alone.
+    pub large: usize,
     /// Pictures are what was searched for, so they fill the sheet.
     pub wall: bool,
+    /// Pictures of the thing are on their way, and how each is shaped is not
+    /// known before. Their place is there.
+    pub awaited: bool,
     /// The widths of the ways into it.
     pub jumps: Vec<f32>,
     /// They belong to the first page.
@@ -279,7 +287,8 @@ fn spread(plan: &SheetPlan, of: Cards, mut y: f32, place: &mut SheetPlace) {
         y -= NEAR;
     }
     if !plan.foot.is_empty() {
-        y += 8.;
+        // Under a card it is that near, and under the ways not so near.
+        y += if plan.pages.len() > own { 8. } else { PAD + 8. };
         place.foot = line(&plan.foot, -PAD, y, width, 4., FOOT);
         y += FOOT;
     }
@@ -391,9 +400,14 @@ fn thing(plan: &SheetPlan, mut y: f32, place: &mut SheetPlace) -> f32 {
         }
         place.jumps = ways;
     }
-    if !plan.shots.is_empty() {
+    if plan.wall && !plan.shots.is_empty() {
         y += if plan.name > 0. { 20. } else { 0. };
-        y = shots(plan, y, width, if plan.wall { 12 } else { 1 }, place);
+        y = shots(plan, y, width, 12, place);
+    } else if plan.awaited || !plan.shots.is_empty() {
+        y += 22.;
+        let all = stills(&plan.shots, plan.large, width).into_iter();
+        place.shots = all.map(|r| r.translated(Point::new(0., y))).collect();
+        y += stills_high(width);
     }
     let teller = plan.cards.filter(|cards| cards.tells);
     let teller = teller.and_then(|_| plan.pages.get(place.pages.len()));
@@ -604,8 +618,14 @@ pub enum Spot {
     Shot(usize),
     Page(usize),
     Jump(usize),
+    /// A figure, where a page gives it.
+    Mark(usize),
     /// One of the days something can be seen for.
     Day(usize),
+    /// One of the times two sides meet.
+    Meet(usize),
+    /// What only the person knows is missing.
+    Missing,
     /// A row of a group beside the pages.
     Side(usize, usize),
     Foot(usize),
@@ -690,6 +710,7 @@ mod tests {
         let mut out = each(&place.shots, Spot::Shot);
         out.extend(each(&place.pages, Spot::Page));
         out.extend(each(&place.jumps, Spot::Jump));
+        out.extend(each(&place.marks, Spot::Mark));
         out.extend(each(&place.foot, Spot::Foot));
         out.extend(each(&place.days.1, Spot::Day));
         for (g, (_, rows)) in place.side.iter().enumerate() {

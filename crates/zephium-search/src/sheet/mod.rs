@@ -3,11 +3,14 @@
 //! Pure: the same results always make the same sheet.
 
 mod alike;
+mod asked;
 mod good;
 mod known;
 mod names;
+mod seen;
 
 pub use alike::{alike, beyond};
+pub(crate) use alike::{asks, Asks};
 pub use good::Good;
 pub use known::{Figure, Known};
 
@@ -168,6 +171,11 @@ pub struct Page {
     pub picture: Option<Picture>,
     /// What it is good for, where it stands around a thing.
     pub good: Good,
+    /// When the place it is about is open, and whether that is now.
+    pub hours: Option<crate::hours::Hours>,
+    pub open: Option<String>,
+    /// It tells what happened, not what something is.
+    pub is_story: bool,
 }
 
 /// A way straight into a part of the place that was searched for.
@@ -244,6 +252,18 @@ pub struct Sheet {
     pub voices: Vec<Page>,
     pub offers: Vec<Offer>,
     pub asks: Vec<String>,
+    /// Two sides that met or will, the one that matters now first.
+    pub meets: Vec<crate::answers::Meet>,
+    /// When it is open.
+    pub hours: Option<crate::hours::Hours>,
+    /// It is a word, and its words say what that means.
+    pub is_word: bool,
+    /// Which of many shops is meant only the person knows.
+    pub wants_town: bool,
+    /// It has many places, and the pages are those.
+    pub is_chain: bool,
+    /// Pages about the thing itself, where what happened to it stands first.
+    pub about_it: Vec<Page>,
 }
 
 /// Pages shown before the rest is asked for.
@@ -303,8 +323,17 @@ impl Subject {
 }
 
 impl Sheet {
+    /// The marks of all who meet.
+    pub fn badges(&self) -> impl Iterator<Item = &Url> {
+        let sides = self.meets.iter().flat_map(|meet| &meet.sides);
+        sides.filter_map(|side| side.badge.as_ref())
+    }
+
+    /// As it is at this moment, for whoever sits here.
     pub fn new(subject: &Subject) -> Self {
-        Self::told_to(subject, crate::Person::here())
+        let here = crate::Person::here();
+        let person = here.unwrap_or_else(|| crate::Person::of(""));
+        Self::told_to(subject, here).at(&jiff::Zoned::now(), person)
     }
 
     /// The same for somebody with their own measures and dates.
@@ -315,6 +344,7 @@ impl Sheet {
             ..Self::default()
         };
         sheet.read_answers(subject.answers());
+        sheet.look_at(subject);
         let official = subject.hits().iter().find(|hit| {
             let role = subject.recognition(hit).map(|(role, _)| role);
             role == Some(crate::Role::Official)
@@ -339,8 +369,12 @@ impl Sheet {
             }
             _ => false,
         });
-        if !homeless {
-            sheet.lead_with_official(query, official);
+        let spot = subject.answers().iter().find_map(|answer| match answer {
+            Answer::Panel(panel) => panel.spot.as_ref(),
+            _ => None,
+        });
+        if !homeless || spot.is_some() {
+            sheet.lead_with_official(query, official, spot.is_some());
         }
         sheet.jumps.truncate(MOST_JUMPS);
         sheet.read_shown(subject, &mut nameless);
@@ -365,16 +399,48 @@ impl Sheet {
             };
             sheet.name = crate::search_name(&name, "");
         }
+        if let Some(meet) = sheet.meets.first() {
+            let [one, other] = &meet.sides;
+            let asked = words::tokens(query);
+            let named = |side: &crate::answers::Side| {
+                words::tokens(&side.name).iter().any(|w| asked.contains(w))
+            };
+            if named(one) && named(other) {
+                sheet.name = format!("{} – {}", one.name, other.name);
+            }
+        }
+        let asks = asks(query);
+        let known = person.unwrap_or_else(|| crate::Person::of(""));
+        let is_chain = asks == Some(Asks::Hours) && spot.is_none() && sheet.about.is_none();
+        if is_chain {
+            sheet.tell_chain(query, known);
+        } else if asks == Some(Asks::News) {
+            sheet.tell_news(query);
+        }
         // A price is looked for in a list of shops, not in the thing.
         let faced = sheet.official || sheet.about.is_some() || !sheet.shots.is_empty();
-        sheet.thing = faced && sheet.said.is_none() && !alike::costs(query);
-        if sheet.thing {
+        let is_told = is_chain || !sheet.meets.is_empty() || !sheet.about_it.is_empty();
+        sheet.thing = faced && !is_told && sheet.said.is_none() && !alike::costs(query);
+        let asks_word = asks == Some(Asks::Meaning) && sheet.said.is_none();
+        if asks_word && sheet.tell_word(query) {
+            sheet.thing = true;
+        } else if sheet.thing {
             sheet.tell_of_it();
         } else {
             sheet.set_behind();
+            if is_chain {
+                sheet.know_doors();
+            }
+        }
+        if let Some(spot) = spot.filter(|_| sheet.thing) {
+            sheet.tell_way(spot, asks == Some(Asks::Hours), known);
         }
         if let Some(person) = person {
             sheet.tell_to(person);
+        }
+        // A film without its picture stands beside those that have one.
+        if sheet.clips.iter().filter(|c| c.picture.is_some()).count() > 1 {
+            sheet.clips.retain(|c| c.picture.is_some());
         }
         // Where people talk, more is said than where they show themselves.
         sheet.voices.sort_by_key(|p| names::is_posts(&p.site));
@@ -390,7 +456,12 @@ impl Sheet {
             self.figures = measured(weather);
             self.said = Some(weather_of(weather));
         }
+        for meet in &mut self.meets {
+            meet.day = meet.day.take().map(|day| person.date(&day));
+            meet.time = meet.time.take().map(|time| person.clock(&time));
+        }
         let pages = self.pages.iter_mut().chain(&mut self.voices);
+        let pages = pages.chain(&mut self.about_it);
         let dates = pages.flat_map(|p| [p.when.as_mut(), Some(&mut p.good.note)]);
         let dates = dates.chain(self.clips.iter_mut().map(|c| c.when.as_mut()));
         for date in dates.flatten() {
@@ -502,6 +573,7 @@ impl Sheet {
             && self.pages.is_empty()
             && self.shots.is_empty()
             && self.clips.is_empty()
+            && self.meets.is_empty()
             && self.about.is_none()
     }
 
@@ -533,6 +605,23 @@ impl Sheet {
 
     /// The answer in one line, for a search that is folded.
     pub fn in_short(&self) -> Option<String> {
+        if let Some(meet) = self.meets.first() {
+            let score = |i: usize| meet.sides[i].score.as_deref();
+            let score = score(0).zip(score(1)).map(|(a, b)| format!("{a} : {b}"));
+            let all = [score.as_ref(), meet.day.as_ref()];
+            return Some(
+                all.into_iter()
+                    .flatten()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+        }
+        if let Some(hours) = &self.hours {
+            // It is read later, when what is open now has changed.
+            let person = crate::Person::here().unwrap_or_else(|| crate::Person::of(""));
+            return self.about.clone().or_else(|| Some(hours.week(person)));
+        }
         let said = self.said.as_ref()?;
         Some(match said.meanings.first() {
             Some(meaning) => meaning.clone(),
@@ -682,14 +771,33 @@ impl Sheet {
                         site: s.publisher.clone(),
                         by: None,
                         icon: None,
-                        text: None,
+                        text: s.text.as_deref().and_then(names::passage),
                         when: s.published.as_deref().and_then(words::when),
                         price: None,
                         rating: None,
                         offers: None,
                         picture: s.picture.as_ref().map(picture),
                         good: Good::default(),
+                        hours: None,
+                        open: None,
+                        is_story: true,
                     });
+                    continue;
+                }
+                Answer::Pictures(_) => continue,
+                Answer::Meets(all) => {
+                    self.meets.clone_from(all);
+                    // What is today or was last, then what comes, then what
+                    // was before.
+                    let at = self.meets.iter().position(|meet| {
+                        let day = meet.day.as_deref().unwrap_or_default();
+                        !meet.has_begun() && ["Today", "Tomorrow"].contains(&day)
+                    });
+                    let at = at.or_else(|| self.meets.iter().position(|m| m.has_begun()));
+                    if let Some(at) = at {
+                        self.meets[..=at].rotate_right(1);
+                        self.meets[1..].sort_by_key(|meet| meet.has_begun());
+                    }
                     continue;
                 }
                 Answer::RelatedQuestion(q) => {
@@ -822,6 +930,13 @@ impl Sheet {
                 .or_else(|| said("offers")),
             offers: said("offers"),
             good: Good::default(),
+            hours: item
+                .text
+                .as_deref()
+                .filter(|_| asks(query) == Some(Asks::Hours))
+                .and_then(crate::hours::Hours::told),
+            open: None,
+            is_story: item.kind == Kind::News,
             when,
             price: hit
                 .price()
@@ -866,14 +981,23 @@ impl Sheet {
     }
 
     /// The place that was searched for stands first, with the ways into it.
-    fn lead_with_official(&mut self, query: &str, official: Option<&str>) {
+    fn lead_with_official(&mut self, query: &str, official: Option<&str>, is_place: bool) {
         let wanted = joined(query);
+        // "ikea.com" of "IKEA Harbour City", and "harbourmuseum.org" of the
+        // "Old Harbour Museum".
+        let whole = joined(&self.name);
+        let first = self.name.split(' ').next().map(joined);
+        let is_home = |at: &Url| {
+            let label = joined(words::label(at));
+            let is_long = label.len() >= 8 && whole.contains(&label);
+            is_place && (is_long || label.len() > 2 && first.as_ref() == Some(&label))
+        };
         let at = self.pages.iter().position(|p| {
             alike(&p.site, query) && !names::is_posts(&p.site)
                 || Some(p.id.as_str()) == official
                 || p.at
                     .as_ref()
-                    .is_some_and(|at| joined(words::label(at)) == wanted)
+                    .is_some_and(|at| joined(words::label(at)) == wanted || is_home(at))
         });
         self.official = at.is_some();
         match at {
@@ -945,7 +1069,11 @@ impl Sheet {
             });
         }
         // Pictures of all sorts of things are not of this one.
-        if loose.len() >= LEAST_SHOTS && about * 2 >= loose.len() && alike::pictured(query) {
+        if self.shots.is_empty()
+            && loose.len() >= LEAST_SHOTS
+            && about * 2 >= loose.len()
+            && alike::pictured(query)
+        {
             self.shots.extend(loose);
         }
     }

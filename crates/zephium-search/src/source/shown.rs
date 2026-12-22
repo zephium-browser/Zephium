@@ -45,7 +45,7 @@ impl Still {
     }
 }
 
-fn own(engine: SearchEngine, url: &Url) -> bool {
+pub(crate) fn own(engine: SearchEngine, url: &Url) -> bool {
     let host = url.host_str().unwrap_or_default();
     let numbered = |before: &str, after: &str| {
         host.strip_prefix(before)
@@ -57,6 +57,8 @@ fn own(engine: SearchEngine, url: &Url) -> bool {
             SearchEngine::Google => {
                 numbered("encrypted-tbn", ".gstatic.com")
                     || numbered("lh", ".googleusercontent.com")
+                    || host == "ssl.gstatic.com"
+                        && url.path().starts_with("/onebox/media/sports/logos/")
             }
             // Its other addresses are the marks of the sites.
             SearchEngine::DuckDuckGo => {

@@ -37,7 +37,7 @@ pub struct Known {
 
 /// More figures than this are a table.
 const FIGURES: usize = 4;
-const FACTS: usize = 4;
+pub(super) const FACTS: usize = 4;
 
 impl Sheet {
     /// Takes what is not there yet.

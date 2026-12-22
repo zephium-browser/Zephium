@@ -307,6 +307,13 @@ impl Step {
     }
 }
 
+/// What makes all figures equally wide.
+fn tabular() -> FontFeatures {
+    static TABULAR: LazyLock<FontFeatures> =
+        LazyLock::new(|| FontFeatures::new(FontFeatureTag::new(*b"tnum").map(|tag| (tag, 1))));
+    TABULAR.clone()
+}
+
 /// Type steps on any element.
 pub trait Typed: Styled + Sized {
     fn step(self, step: Step) -> Self {
@@ -319,9 +326,7 @@ pub trait Typed: Styled + Sized {
     /// Figures that are all equally wide, so they stand under each other and
     /// a clock does not wobble.
     fn figures(self) -> Self {
-        static TABULAR: LazyLock<FontFeatures> =
-            LazyLock::new(|| FontFeatures::new(FontFeatureTag::new(*b"tnum").map(|tag| (tag, 1))));
-        self.font_features(TABULAR.clone())
+        self.font_features(tabular())
     }
 
     /// Keep a whole number of lines, with an ellipsis on the last one.

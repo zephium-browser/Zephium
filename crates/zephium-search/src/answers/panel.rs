@@ -1,4 +1,5 @@
 use super::{action, items, link, text, Url, Value};
+use crate::hours::{Hours, Row};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelKind {
@@ -31,6 +32,38 @@ pub struct Panel {
     pub profiles: Vec<Watch>,
     pub watch: Vec<Watch>,
     pub official_site: Option<Url>,
+    pub spot: Option<Spot>,
+}
+
+/// Where one goes to, and when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spot {
+    pub address: Option<String>,
+    pub phone: Option<String>,
+    pub hours: Option<Hours>,
+}
+
+fn spot(row: &Value) -> Option<Spot> {
+    let row = row.get("spot")?;
+    let all: Vec<_> = items(row, "week", 7, |day| {
+        let said = |key| text(day, key, 128);
+        Some((said("name")?, said("hours")?, said("note")))
+    });
+    let rows: Vec<_> = all
+        .iter()
+        .map(|(name, hours, note)| Row {
+            name,
+            hours,
+            note: note.as_deref(),
+        })
+        .collect();
+    let said = text(row, "now", 96);
+    let spot = Spot {
+        address: text(row, "address", 256),
+        phone: text(row, "phone", 48),
+        hours: Hours::of_days(&rows, said.as_deref(), &jiff::Zoned::now()),
+    };
+    (spot.address.is_some() || spot.hours.is_some()).then_some(spot)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -183,10 +216,12 @@ pub(super) fn read(row: &Value) -> Option<Panel> {
         official_site: link(row, "site"),
         watch: places(row, "watch"),
         profiles: places(row, "profiles"),
+        spot: spot(row),
     };
     let known = !panel.facts.is_empty()
         || panel.subtitle.is_some()
         || panel.text.is_some()
+        || panel.spot.is_some()
         || !panel.profiles.is_empty();
     known.then_some(panel)
 }

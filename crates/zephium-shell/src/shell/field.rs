@@ -493,6 +493,27 @@ impl Shell {
         self.suggest(cx);
     }
 
+    /// The field for a question about something that lies here. The words it
+    /// came from are marked: typing asks something else, Return asks them.
+    pub(super) fn ask_about(
+        &mut self,
+        card: CardId,
+        words: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.store.link.private {
+            return;
+        }
+        self.new_field(window, cx);
+        self.field.attached = vec![card];
+        self.turn_agent(true, window, cx);
+        self.write_in_field(words, window, cx);
+        self.field
+            .input
+            .update(cx, |s, cx| s.select_all(window, cx));
+    }
+
     /// Puts words in the open field, as if they were typed there.
     pub(super) fn write_in_field(
         &mut self,
