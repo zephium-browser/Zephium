@@ -127,6 +127,7 @@ impl AnswerLayer {
                     price: SharedString::default(),
                     picture,
                     wide: 0.,
+                    high: None,
                     shelf: Shelf::default(),
                     scale: sight.scale,
                 },

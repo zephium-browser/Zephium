@@ -128,13 +128,20 @@ fn sentence(text: &str, most: usize) -> Option<usize> {
         let letters = word.chars().filter(|c| c.is_alphanumeric()).count();
         (letters > 2 && !word.contains('.')).then_some(())
     };
+    // Nothing ends inside brackets, and a question alone leaves out what
+    // answers it.
+    let within = |at: usize| {
+        let count = |c: char| text[..at].matches(c).count();
+        count('(') > count(')') && !text[at + 1..].starts_with(')')
+    };
     let stops = text[..most].char_indices().rev();
     stops
         .filter(|(at, c)| match c {
             '.' => ends(*at).is_some(),
-            '!' | '?' => true,
+            '!' => true,
             _ => false,
         })
+        .filter(|(at, _)| !within(*at))
         .map(|(at, _)| {
             // A closing quote or bracket belongs to it.
             let rest = &text[at + 1..];
@@ -185,6 +192,15 @@ fn a_text_ends_with_a_sentence_or_a_whole_word() {
     let said = "He called it “the basis of all progress.” Later he went home again";
     let want = Some("He called it “the basis of all progress.”");
     assert_eq!(cut(said, end(said, "Later he"), true).as_deref(), want);
+    let inside = "The tower (from the Lat. Turris) is open every day of the year";
+    let want = Some("The tower (from the Lat. Turris) is…");
+    assert_eq!(
+        cut(inside, end(inside, "Turris) is"), true).as_deref(),
+        want
+    );
+    let asked = "How much do these cost? The maker asks for 400 dollars and more";
+    let want = Some("How much do these cost? The maker asks…");
+    assert_eq!(cut(asked, end(asked, "asks"), true).as_deref(), want);
     assert_eq!(
         cut("Donaudampfschiff", Some(5), true).as_deref(),
         Some("Donau…")

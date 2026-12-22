@@ -198,6 +198,7 @@ impl AnswerLayer {
             words: words.unwrap_or_default(),
             price: SharedString::default(),
             wide: 0.,
+            high: None,
             shelf: Shelf::default(),
             scale: on.sight.scale,
         };

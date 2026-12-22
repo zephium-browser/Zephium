@@ -8,7 +8,7 @@ use zephium_canvas::model::search::{
     self as model, Breadth, Cards, Group, Line, SheetPlace, SheetPlan,
 };
 use zephium_ui::movement::arrival;
-use zephium_ui::parts::found::{width, Course, Mark, Scale, Shelf, Span};
+use zephium_ui::parts::found::{width, Course, Mark, PageCard, Scale, Shelf, Span};
 use zephium_ui::tokens::{motion, text, ActiveLook};
 
 /// How wide the page last opened from a search is beside its list, in a
@@ -368,15 +368,22 @@ impl SearchLayer {
         if sheet.thing && !beside {
             let own = self.own_way(sheet, still, one);
             let first = sheet.first_pages().saturating_sub(sheet.apart());
-            let (_, wide) = self.breadth.cards(first);
-            let card = |(i, page): (usize, &zephium_search::Page)| {
-                if self.tells(sheet, i) {
-                    self.teller(page, None, still, one).height(list, cx)
-                } else {
-                    self.page_card(page, None, still, one).height(wide, cx)
-                }
+            let (across, wide) = self.breadth.cards(first);
+            // The way to its own page and the one that tells what it is stand
+            // over the cards.
+            let over = usize::from(own.is_some()) + usize::from(sheet.tells);
+            let (over, cards) = shown.split_at(over.min(shown.len()));
+            let tells = |(i, page): (usize, &zephium_search::Page)| match self.tells(sheet, i) {
+                true => self.teller(page, None, still, one).height(list, cx),
+                false => 0.,
             };
-            plan.pages = shown.iter().enumerate().map(card).collect();
+            plan.pages = over.iter().enumerate().map(tells).collect();
+            let card = |page| self.page_card(page, None, still, one);
+            for row in cards.chunks(across) {
+                let row: Vec<PageCard> = row.iter().map(card).collect();
+                let high = PageCard::row(&row, wide, cx);
+                plan.pages.extend(row.iter().map(|_| high));
+            }
             plan.cards = Some(Cards {
                 first,
                 own: own.map_or(0., |way| way.width(cx)),

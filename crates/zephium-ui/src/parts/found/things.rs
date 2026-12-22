@@ -76,6 +76,10 @@ impl RenderOnce for Mark {
     }
 }
 
+fn high_of_line() -> f32 {
+    high(text::body(), 1)
+}
+
 /// A page as a thing one can take: whose it is, what it is good for, and what
 /// it looks like. Everything it says stands in one column that begins the same
 /// in every card, with a picture beside it or not.
@@ -92,6 +96,8 @@ pub struct PageCard {
     pub picture: Still,
     /// How wide it stands there, so that its words can end where they should.
     pub wide: f32,
+    /// How high its row is. It says as much as fits there.
+    pub high: Option<f32>,
     pub shelf: Shelf,
     pub scale: Scale,
 }
@@ -105,12 +111,18 @@ impl PageCard {
     /// Under its site, under its title, and over what it says of itself.
     const AIR: [f32; 3] = [4., 2., 6.];
 
-    /// How many lines of words there may be beside a picture or without one.
-    fn told(&self) -> usize {
-        match self.picture.is_none() {
+    /// How many lines of words there may be beside a picture or without one,
+    /// and in the height of its row.
+    fn told(&self, wide: f32, cx: &App) -> usize {
+        let most = match self.picture.is_none() {
             true => 3,
             false => 4,
-        }
+        };
+        let Some(high) = self.high else {
+            return most;
+        };
+        let left = high - 2. * Self::IN - self.named(wide, cx) - Self::AIR[2];
+        most.min(((left + 0.5) / high_of_line()).max(0.) as usize)
     }
 
     /// How wide its words are in a card this wide.
@@ -127,15 +139,15 @@ impl PageCard {
         let inner = self.inner(wide);
         (
             fit(&self.title, text::label(), inner, Self::TITLE, cx),
-            fit_told(&self.words, text::body(), inner, self.told(), cx),
+            fit_told(&self.words, text::body(), inner, self.told(wide, cx), cx),
         )
     }
 
-    /// In a row where it is this wide.
-    pub fn height(&self, wide: f32, cx: &App) -> f32 {
-        let (title, words) = self.fitted(wide, cx);
+    /// How high its site, its title and its note are together.
+    fn named(&self, wide: f32, cx: &App) -> f32 {
         let inner = self.inner(wide);
-        let [title_air, note_air, words_air] = Self::AIR;
+        let [title_air, note_air, _] = Self::AIR;
+        let title = fit(&self.title, text::label(), inner, Self::TITLE, cx);
         let mut all = high(text::small(), 1);
         if !title.is_empty() {
             let count = lines(&title, text::label(), inner, Self::TITLE, cx);
@@ -144,14 +156,35 @@ impl PageCard {
         if !self.note.is_empty() {
             all += note_air + high(text::small(), 1);
         }
+        all
+    }
+
+    /// In a row where it is this wide.
+    pub fn height(&self, wide: f32, cx: &App) -> f32 {
+        self.with(self.told(wide, cx), wide, cx)
+    }
+
+    fn with(&self, most: usize, wide: f32, cx: &App) -> f32 {
+        let inner = self.inner(wide);
+        let words = fit_told(&self.words, text::body(), inner, most, cx);
+        let mut all = self.named(wide, cx);
         if !words.is_empty() {
-            let count = lines(&words, text::body(), inner, self.told(), cx);
-            all += words_air + high(text::body(), count);
+            let count = lines(&words, text::body(), inner, most, cx);
+            all += Self::AIR[2] + high(text::body(), count);
         }
         if !self.picture.is_none() {
             all = all.max(Self::SEEN);
         }
         2. * Self::IN + all
+    }
+
+    /// How high a row of them is. One with little to say does not stand empty
+    /// beside one with much: that one says less.
+    pub fn row(cards: &[Self], wide: f32, cx: &App) -> f32 {
+        let all = cards.iter().map(|card| card.height(wide, cx));
+        let least = all.clone().fold(f32::MAX, f32::min) + 2. * high_of_line();
+        let short = cards.iter().map(|card| card.with(2, wide, cx));
+        all.fold(0., f32::max).min(short.fold(least, f32::max))
     }
 }
 
@@ -160,7 +193,7 @@ impl RenderOnce for PageCard {
         let look = cx.look();
         let s = self.scale;
         let (title, words) = self.fitted(self.wide, cx);
-        let told = self.told();
+        let told = self.told(self.wide, cx);
         let corner = s.of(radius::card());
         let pictured = !self.picture.is_none();
         let ground = if self.shelf.open || self.shelf.over {

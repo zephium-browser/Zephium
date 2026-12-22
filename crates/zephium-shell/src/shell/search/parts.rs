@@ -192,6 +192,7 @@ impl SearchLayer {
                 _ => Still::None,
             },
             wide: 0.,
+            high: None,
             shelf,
             scale,
         }

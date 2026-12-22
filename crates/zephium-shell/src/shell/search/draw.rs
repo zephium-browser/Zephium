@@ -96,8 +96,9 @@ impl SearchLayer {
         }
     }
 
-    /// What is drawn at `spot` in a place this wide, and what it is called.
-    fn face(&self, spot: Spot, wide: f32, sight: &Sight) -> Option<(AnyElement, SharedString)> {
+    /// What is drawn at `spot` in a place this large, and what it is called.
+    fn face(&self, spot: Spot, room: Point, sight: &Sight) -> Option<(AnyElement, SharedString)> {
+        let wide = room.x;
         // The ground of a row reaches past its words.
         let words = wide - 2. * zephium_canvas::model::search::PAD;
         let shelf = self.shelf(spot);
@@ -147,6 +148,7 @@ impl SearchLayer {
                     }
                     let mut card = self.page_card(page, icon, shelf, scale);
                     card.wide = wide;
+                    card.high = Some(room.y);
                     return Some((card.into_any_element(), name));
                 }
                 let picture = self.picture(page.picture.as_ref());
@@ -256,7 +258,7 @@ impl SearchLayer {
             if !sight.seen.overlaps(rect.expand(Point::new(48., 0.))) {
                 continue;
             }
-            let Some((face, name)) = self.face(spot, to.size.x, sight) else {
+            let Some((face, name)) = self.face(spot, to.size, sight) else {
                 continue;
             };
             let seen = match spot {
