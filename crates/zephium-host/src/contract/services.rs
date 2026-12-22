@@ -211,6 +211,20 @@ impl Window {
         }
     }
 
+    /// The model servers that answer on this computer, for a window that may
+    /// keep one.
+    pub fn servers_here(
+        &self,
+    ) -> impl Future<Output = Vec<crate::settings::provider::Here>> + Send + 'static + use<> {
+        let allowed = self.persistent();
+        async move {
+            if allowed {
+                crate::settings::provider::here().await
+            } else {
+                Vec::new()
+            }
+        }
+    }
     pub fn provider(
         &self,
         edit: crate::settings::provider::Edit,

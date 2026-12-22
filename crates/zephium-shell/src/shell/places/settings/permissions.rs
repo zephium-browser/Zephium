@@ -7,7 +7,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Vec<Part> {
         let mut shield = self.blocking_rows(cx);
-        shield.push(self.protection_lists(cx));
+        shield.extend(self.protection_lists(cx));
         if P::Protection.spec().available {
             shield.push((
                 "smartscreen risky dangerous pages downloads warning".into(),
@@ -22,7 +22,7 @@ impl Shell {
         }
         shield.push((
             "each site by site permissions rules exceptions".into(),
-            SettingRow::new("each-site", "One site differently")
+            SettingRow::new("each-site", "Settings for one site")
                 .about("Camera, location, ads, cookies and the agent, for each site.")
                 .control(
                     Button::new("see-sites", "Sites…").on_press(act(cx, |this, window, cx| {
@@ -31,31 +31,31 @@ impl Shell {
                 )
                 .into_any_element(),
         ));
-        let history = SettingRow::new("history-kept", "Pages you were on")
-            .about("Kept on this computer only, so you can find them again.")
+        let history = SettingRow::new("history-kept", "History")
+            .about("The pages you were on. Kept on this computer only.")
             .control(
                 div()
                     .flex()
+                    .items_center()
                     .gap(space::s8())
                     .child(
-                        Button::new("see-history", "Look through")
+                        Button::new("see-history", "Open")
                             .kind(ButtonKind::Bare)
-                            .size(ButtonSize::Small)
                             .on_press(act(cx, |this, _, cx| {
                                 this.show_panel(Some(Panel::History), cx)
                             })),
                     )
-                    .child(self.clear_menu(cx)),
+                    .child(self.clear_menu(ButtonSize::Medium, cx)),
             );
         let mut kept = vec![(
-            "pages you were on clear history delete".into(),
+            "history pages you were on clear delete".into(),
             history.into_any_element(),
         )];
         kept.extend(self.erase_rows(cx));
         vec![
             Part::new("Protection", shield),
-            Part::new("What is kept here", kept),
-            Part::new("Connection", self.proxy_rows(window, cx)),
+            Part::new("Browsing data", kept),
+            Part::new("Network", self.proxy_rows(window, cx)),
         ]
     }
 
@@ -63,7 +63,7 @@ impl Shell {
     /// address, so choosing one asks for that first.
     fn proxy_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Row> {
         const KINDS: [(&str, &str); 3] = [
-            ("system", "As the system does"),
+            ("system", "Same as this computer"),
             ("http", "HTTP proxy"),
             ("socks5", "SOCKS5 proxy"),
         ];
@@ -93,13 +93,13 @@ impl Shell {
         let menu = Menu::new("proxy-menu", size::kept() * 1.7).group(items.collect());
         let name = KINDS[chosen].1;
         let about = match (chosen, kind) {
-            (0, _) => "Pages use the network of this computer.".to_owned(),
-            (_, Some(_)) => "Used as soon as its address is written below.".to_owned(),
+            (0, _) => "Pages go to the web the way your other apps do.".to_owned(),
+            (_, Some(_)) => "It is used once you write its address below.".to_owned(),
             _ => format!("Every page goes through {address}."),
         };
         let mut rows = vec![(
             "connection proxy network vpn".into(),
-            SettingRow::new("proxy", "Pages connect")
+            SettingRow::new("proxy", "Proxy")
                 .about(about)
                 .control(
                     Opens::new(
@@ -124,7 +124,7 @@ impl Shell {
             address,
             |this, words, cx| {
                 if words.is_empty() && this.word(P::Proxy, "system") != "system" {
-                    this.notice("Let pages connect as the system does first.", cx);
+                    this.notice("Turn the proxy off first.", cx);
                     return false;
                 }
                 if P::ProxyAddress.decode(&words).is_none() {
@@ -146,8 +146,8 @@ impl Shell {
         );
         rows.push((
             "proxy address host port".into(),
-            SettingRow::new("proxy-address", "Its address")
-                .about("The host and the port.")
+            SettingRow::new("proxy-address", "Proxy address")
+                .about("The host and the port, like 127.0.0.1:8080.")
                 .control(TextField::new(&input, "Proxy address", size::kept() * 1.7))
                 .into_any_element(),
         ));

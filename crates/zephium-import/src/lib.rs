@@ -1,4 +1,4 @@
-//! Reads bookmarks and history from other browsers on this device. Pure
+//! Reads bookmarks, history and open pages from other browsers on this device. Pure
 //! readers: they find profiles, copy what a running browser holds open, and
 //! return neutral values. Nothing here writes to Zephium's own storage.
 //!
@@ -15,11 +15,13 @@ mod icons;
 mod mozlz4;
 mod safari;
 mod snapshot;
+mod tabs;
 mod zen;
 
 use std::path::{Component, Path, PathBuf};
 
 pub use icons::{https_origin, SourceIcon, MAX_ICONS};
+pub use tabs::{OpenTab, MAX_OPEN_TABS};
 pub use zephium_core::bookmarks::ImportNode;
 pub use zephium_core::ports::store::ImportedVisit;
 
@@ -399,6 +401,37 @@ pub fn essentials(
         }
         _ => Ok((Vec::new(), false)),
     }
+}
+
+/// The pages one profile has open, in the order of its tabs, and whether
+/// there were more than are read. Never the private ones. Safari keeps its
+/// own where nobody else may look, and says so with `Missing`.
+pub fn open_tabs(
+    locations: &Locations,
+    browser: Browser,
+    profile: &str,
+) -> Result<(Vec<OpenTab>, bool), ImportError> {
+    let tabs = match browser {
+        Browser::Arc => arc::today(locations, profile)?,
+        Browser::Zen => {
+            let dir = profile_dir(locations, browser, profile)?;
+            let own = if zen::has_session(&dir) {
+                zen::open(&dir)?
+            } else {
+                Vec::new()
+            };
+            if own.is_empty() {
+                tabs::firefox(&dir)?
+            } else {
+                own
+            }
+        }
+        browser if browser.is_firefox_family() => {
+            tabs::firefox(&profile_dir(locations, browser, profile)?)?
+        }
+        browser => tabs::chromium(&profile_dir(locations, browser, profile)?)?,
+    };
+    Ok(tabs::bound(tabs))
 }
 
 /// Caps a tree's size and depth: folders past the depth limit are opened

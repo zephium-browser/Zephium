@@ -277,16 +277,15 @@ impl<H: Capture> Check<'_, H> {
         Ok(record(label, true))
     }
     fn key(&mut self, key: &'static str) -> Result<()> {
-        let key = Keystroke::parse(key)?;
+        let mut key = Keystroke::parse(key)?;
         self.cx.update(|w, cx| {
-            // Windows dispatches the layout's shifted symbol for number and
-            // punctuation keys, even when Control is down.
-            #[cfg(windows)]
-            let key = cx
-                .keyboard_mapper()
-                .map_key_equivalent(key, false)
-                .inner()
-                .clone();
+            // A shortcut arrives as the keyboard in use reports it: a digit or
+            // a sign with Shift is the sign it writes, and no Shift.
+            if key.modifiers.platform || key.modifiers.control {
+                let here = places::keyboard::here(&key.key, key.modifiers.shift);
+                key.key = here.inner().key.clone();
+                key.modifiers.shift = here.inner().modifiers.shift;
+            }
             w.dispatch_keystroke(key, cx)
         })?;
         Ok(())

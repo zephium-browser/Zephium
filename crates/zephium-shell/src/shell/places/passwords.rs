@@ -172,7 +172,7 @@ impl Shell {
                         this.password(PasswordAsk::Allow(back.clone()), cx)
                     }))
             });
-            let never = SettingRow::new("passwords-never", "Never asked about")
+            let never = SettingRow::new("passwords-never", "Never saved for")
                 .about("Take a site away, and Zephium offers to save its password again.")
                 .under(div().flex().flex_wrap().gap(space::s6()).children(chips));
             rows.push((
