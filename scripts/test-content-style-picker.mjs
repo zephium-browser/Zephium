@@ -52,8 +52,10 @@ function fixture() {
     getAttribute(name) {
       return this.attributes.get(name) ?? null;
     }
+    get shadowRoot() { return this.root ?? null; }
     attachShadow() {
-      return new Element('#shadow-root');
+      this.root = new Element('#shadow-root');
+      return this.root;
     }
     removeAttribute(name) { this.attributes.delete(name); }
     contains(other) { return this === other; }
@@ -61,7 +63,7 @@ function fixture() {
     remove() {
       this.connected = false;
     }
-    getRootNode() { return document; }
+    getRootNode() { return this.nodeType === 11 ? this : document; }
     get isConnected() {
       return this.connected;
     }
@@ -141,7 +143,7 @@ function fixture() {
     HTMLElement,
     SVGElement,
     MutationObserver,
-    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3, DOCUMENT_FRAGMENT_NODE: 11 },
     NodeFilter: { SHOW_ELEMENT: 1 },
     requestIdleCallback(callback) { idle.set(callback, callback); return callback; },
     cancelIdleCallback(callback) { idle.delete(callback); },
@@ -235,14 +237,17 @@ test('late text, recycled boxes, visibility and mutation floods share one idle w
 test('open roots share only scoped hides and pause clears even detached roots', () => {
   const { api, document, victim, flush, idle, mutate } = fixture();
   const { token, url } = api.inspect();
-  const root = () => Object.assign(document.createElement('root'), {
+  const root = host => Object.assign(host.attachShadow(), {
     nodeType: 11, adoptedStyleSheets: ['page'], firstElementChild: true,
   });
-  const first = victim.shadowRoot = root();
+  const first = root(victim);
+  // A custom element can override the property to point at its own parent.
+  // Discovery must use only the browser's real open root.
+  Object.defineProperty(victim, 'shadowRoot', { value: document.documentElement });
   document.documentElement.append(victim);
   document.documentElement.firstElementChild = victim;
   const inner = document.createElement('card');
-  inner.shadowRoot = root();
+  root(inner);
   first.append(inner);
   const actions = JSON.stringify([['.sponsored', 'shadow']]);
   assert.ok(api.subscription(token, url, '0000000000000001', 'a'.repeat(64), '.ordinary{}', false, '', actions));
@@ -253,7 +258,7 @@ test('open roots share only scoped hides and pause clears even detached roots', 
   assert.deepEqual([...inner.shadowRoot.adoptedStyleSheets], ['page', sheet]);
   const late = document.createElement('card');
   late.nodeType = 1;
-  late.shadowRoot = root();
+  root(late);
   mutate({ type: 'childList', target: first, addedNodes: [late] });
   flush();
   assert.equal(late.shadowRoot.adoptedStyleSheets[1], sheet);

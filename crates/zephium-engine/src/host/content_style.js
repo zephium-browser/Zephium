@@ -34,9 +34,11 @@
   let generic = null;
   // One sheet per document, emptied on pause even for detached components.
   // Never copy the document's other rules into a component.
+  const openRoot = Object.getOwnPropertyDescriptor(Element.prototype, "shadowRoot")?.get;
+  const treeRoot = Element.prototype.getRootNode;
   let componentSheet = null;
   function visitComponent(state, node) {
-    const root = node.shadowRoot;
+    const root = apply(openRoot, node, []);
     if (!root || state.roots.size >= 512) return;
     if (!state.components.has(root)) {
       if (state.componentCount >= 1024) return;
@@ -52,7 +54,7 @@
     // under the same idle budget to find any nested component hosts.
     state.roots.set(root, true);
   }
-  function full(state) {
+  function walkFinished(state) {
     return state.seen.size >= 2048 && !state.actions.length && !state.components;
   }
 
@@ -91,7 +93,7 @@
         // No further rule can be admitted in this document/policy. Stop
         // observing rather than scanning every later mutation forever,
         // and release the now-unused per-document lookup payload.
-        if (full(state)) stopGeneric(); state.index.clear(); state.exceptions.clear();
+        if (walkFinished(state)) stopGeneric(); state.index.clear(); state.exceptions.clear();
         return true;
       }
     }
@@ -149,7 +151,7 @@
       state.tokens.add(key); state.tokenBytes += key.length;
     }
     state.batch = null; state.blocked = false;
-    if (full(state)) stopGeneric();
+    if (walkFinished(state)) stopGeneric();
     else scheduleGeneric();
     return true;
   }
@@ -256,7 +258,7 @@
   }
   function scheduleGeneric() {
     const state = generic;
-    if (!state || full(state) || document.hidden || state.blocked || state.idle !== null || (!state.walker && !state.roots.size)) return;
+    if (!state || walkFinished(state) || document.hidden || state.blocked || state.idle !== null || (!state.walker && !state.roots.size)) return;
     const callback = deadline => {
       state.idle = null;
       if (generic !== state || document.hidden) return;
@@ -295,8 +297,10 @@
           continue;
         }
         if (state.components && !cursor.id) {
-          try { visitComponent(state, node); } catch (_) {}
-          if (node.nodeType === 11 || node.getRootNode() !== document) {
+          if (node.nodeType !== Node.DOCUMENT_FRAGMENT_NODE) {
+            try { visitComponent(state, node); } catch (_) {}
+          }
+          if (apply(treeRoot, node, []) !== document) {
             state.cursor = null; visited++; continue;
           }
         }
@@ -333,7 +337,7 @@
       : setTimeout(() => callback(null), 32);
   }
   function observeGeneric() {
-    if (!generic || full(generic) || document.hidden) return;
+    if (!generic || walkFinished(generic) || document.hidden) return;
     generic.observer.observe(document, { subtree: true, childList: true, characterData: generic.watchText, attributes: true, attributeFilter: ["id", "class"] });
     if (document.documentElement) generic.roots.set(document.documentElement, true);
     scheduleGeneric();
