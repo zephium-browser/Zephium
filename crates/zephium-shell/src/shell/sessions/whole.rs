@@ -1,13 +1,18 @@
 //! A piece of work opened in full: the talk at the left, and what came of it
 //! at the right.
 
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+
 use gpui::prelude::FluentBuilder as _;
+use gpui::{list, ListAlignment, ListState, Pixels, RenderImage, StyledImage as _};
 use zephium_ui::material::{Lit as _, Reach, Relief};
 use zephium_ui::parts::answer::{self as look, Scale};
-use zephium_ui::parts::session::{DiffLines, Head};
-use zephium_ui::parts::{Button, ButtonSize, Segment, Segmented, Typed as _};
+use zephium_ui::parts::session::{Counts, DiffLine, DiffLines, Head};
+use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Segment, Segmented, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
-use zephium_ui::tokens::{radius, size, space, text, Depth};
+use zephium_ui::tokens::{radius, size, space, text, Depth, Look};
 
 use super::layer::{SessionIntent, SessionLayer};
 use super::model::File;
@@ -20,41 +25,141 @@ pub(in crate::shell) enum Stage {
     Changes,
 }
 
+/// One row of the changes.
+#[derive(Clone)]
+enum Row {
+    File(usize),
+    Line(usize, usize),
+    Foot,
+}
+
+/// What a file changed, read once for as long as it stays the same.
+struct Read {
+    long: usize,
+    lines: Rc<Vec<DiffLine>>,
+    widest: usize,
+}
+
 pub(in crate::shell) struct Whole {
     pub card: CardId,
     pub stage: Stage,
     talk: gpui::ScrollHandle,
-    show: gpui::ScrollHandle,
-    /// The files whose lines are folded away.
-    folded: HashSet<usize>,
+    show: ListState,
+    rows: Rc<Vec<Row>>,
+    read: HashMap<SharedString, Read>,
+    /// How far the lines are moved to the left.
+    across: f32,
+    /// The files whose lines are folded, or unfolded where they are long.
+    turned: HashSet<SharedString>,
+    /// The newest words are kept in view, as long as one reads at the foot.
+    pub follows: bool,
+    /// The file to go to, once it is laid out.
+    reach: Option<usize>,
+    /// What was done between two things it said, shown one by one.
+    opened: HashSet<u64>,
+    /// So many of the last things that were said and done are shown.
+    most: usize,
+    /// Where a live page belongs, in the window.
+    pub place: Rc<Cell<Option<gpui::Bounds<Pixels>>>>,
 }
 
+/// How many things are shown of a long talk, and how many more each time.
+const SOME: usize = 60;
+/// Longer files begin folded.
+const LONG: usize = 400;
+
 impl Whole {
-    pub fn new(card: CardId) -> Self {
+    pub fn new(card: CardId, stage: Stage) -> Self {
         Self {
             card,
-            stage: Stage::Changes,
+            stage,
             talk: gpui::ScrollHandle::new(),
-            show: gpui::ScrollHandle::new(),
-            folded: HashSet::new(),
+            show: ListState::new(0, ListAlignment::Top, px(400.)),
+            rows: Rc::default(),
+            read: HashMap::new(),
+            across: 0.,
+            turned: HashSet::new(),
+            follows: true,
+            reach: None,
+            opened: HashSet::new(),
+            most: SOME,
+            place: Rc::default(),
         }
+    }
+
+    pub fn unfold(&mut self, first: u64) {
+        // What is under it moves down, and the eye stays where it is.
+        self.follows = false;
+        if !self.opened.remove(&first) {
+            self.opened.insert(first);
+        }
+    }
+
+    pub fn reach(&mut self, n: usize) {
+        self.stage = Stage::Changes;
+        self.reach = Some(n);
+    }
+
+    fn shut(&self, file: &File) -> bool {
+        let long = self
+            .read
+            .get(&file.path)
+            .is_some_and(|r| r.lines.len() > LONG);
+        long != self.turned.contains(&file.path)
+    }
+
+    /// Reads what is new and lays out the rows again where they changed.
+    fn lay(&mut self, files: &[File]) {
+        let mut new = false;
+        for file in files {
+            let known = self.read.get(&file.path);
+            if known.is_none_or(|r| r.long != file.diff.len()) {
+                let lines = super::diff::read(&file.diff);
+                let widest = lines.iter().map(|l| l.words.len()).max().unwrap_or(0);
+                self.read.insert(
+                    file.path.clone(),
+                    Read {
+                        long: file.diff.len(),
+                        lines: Rc::new(lines),
+                        widest,
+                    },
+                );
+                new = true;
+            }
+        }
+        if !new && !self.rows.is_empty() {
+            return;
+        }
+        self.set_rows(files);
+    }
+
+    fn set_rows(&mut self, files: &[File]) {
+        let mut rows = vec![];
+        for (i, file) in files.iter().enumerate() {
+            rows.push(Row::File(i));
+            if let Some(read) = self.read.get(&file.path).filter(|_| !self.shut(file)) {
+                rows.extend((0..read.lines.len()).map(|j| Row::Line(i, j)));
+                rows.push(Row::Foot);
+            }
+        }
+        // Whoever reads stays where they read.
+        let top = self.show.logical_scroll_top();
+        self.show.reset(rows.len());
+        self.show.scroll_to(top);
+        self.rows = Rc::new(rows);
     }
 }
 
 /// How much of the room the talk takes, and the least and most of it.
-fn talk(room: f32) -> f32 {
-    (room * 0.42).clamp(360., 600.)
+pub(super) fn talk(room: f32) -> f32 {
+    (room * 0.42).clamp(360., 620.)
 }
-
-/// Longer files begin folded.
-const LONG: usize = 400;
 
 impl SessionLayer {
     pub(super) fn draw_whole(
         &mut self,
-        whole: &Whole,
+        whole: &mut Whole,
         view: Rect,
-        _: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = cx.look();
@@ -66,7 +171,6 @@ impl SessionLayer {
         };
         let card = work.card;
         let page = self.page(card, s, cx);
-        let top = super::super::head::bar();
         let head = Head {
             maker: work.maker,
             state: work.mark(self.turning),
@@ -75,6 +179,7 @@ impl SessionLayer {
             end: Some(
                 Button::icon("session-close", Sign::Close, "Back to the canvas")
                     .size(ButtonSize::Small)
+                    .help_keys("Esc")
                     .on_press({
                         let close = self.tells(|| SessionIntent::Close, cx);
                         move |w, cx| close(w, cx)
@@ -83,11 +188,38 @@ impl SessionLayer {
             ),
             scale: s,
         };
-        let told = self.told(work, &page, false, cx);
+        let mut told = self.told(work, &page, Some(&whole.opened), cx);
+        let hidden = told.len().saturating_sub(whole.most);
+        told.drain(..hidden);
+        let trouble = self.trouble(work, s, cx);
+        told.extend(self.after(work, cx).filter(|_| trouble.is_none()));
         let wide = talk(view.size.x);
         let files = work.files();
+        let served = work.page.is_some();
+        let serves = work.serves.is_some();
         self.works = works;
-
+        whole.lay(&files);
+        if whole.follows {
+            whole.talk.scroll_to_bottom();
+        }
+        let foot = self.foot.max(px(96.)) + space::s24();
+        let earlier = (hidden > 0).then(|| {
+            let layer = cx.weak_entity();
+            div().child(
+                Button::new("session-earlier", "Show what came before")
+                    .kind(ButtonKind::Bare)
+                    .size(ButtonSize::Small)
+                    .on_press(move |_, cx| {
+                        let _ = layer.update(cx, |this, cx| {
+                            if let Some(whole) = &mut this.whole {
+                                whole.most += SOME;
+                                whole.follows = false;
+                            }
+                            cx.notify();
+                        });
+                    }),
+            )
+        });
         let said = div()
             .flex()
             .flex_col()
@@ -108,6 +240,7 @@ impl SessionLayer {
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&whole.talk)
+                            .on_scroll(cx.listener(|this, e, _, cx| this.read_on(e, cx)))
                             .child(
                                 div()
                                     .flex()
@@ -115,12 +248,25 @@ impl SessionLayer {
                                     .gap(space::s16())
                                     .pt(space::s8())
                                     // The field stands over the last of it.
-                                    .pb(px(140.))
-                                    .children(told),
+                                    .pb(foot)
+                                    .children(earlier)
+                                    .children(told)
+                                    .children(trouble),
                             ),
                     )
                     .child(fading(space::s16(), &look, true)),
             );
+        let bar = self
+            .stages(whole, files.len(), served || serves, cx)
+            .into_any_element();
+        let inside = match whole.stage {
+            Stage::Changes if files.is_empty() => nothing(
+                "It has changed nothing yet. What it writes shows up here, line by line.",
+                &look,
+            ),
+            Stage::Changes => self.lines(whole, files, &look, cx),
+            Stage::Page => self.shows_page(whole, card, served, serves, &look, cx),
+        };
         let stage = div()
             .flex()
             .flex_col()
@@ -129,7 +275,17 @@ impl SessionLayer {
             .h_full()
             .pr(space::s16())
             .pb(space::s16())
-            .child(self.stage(whole, &files, &look, cx));
+            .child(bar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .bg(look.tone.raised)
+                    .shadow(look.shadow(Depth::Card))
+                    .overflow_hidden()
+                    .child(inside)
+                    .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel)),
+            );
         div()
             .id("session-whole")
             .occlude()
@@ -138,23 +294,26 @@ impl SessionLayer {
             .left_0()
             .size_full()
             .flex()
-            .pt(top)
+            .pt(super::super::head::bar())
             .bg(look.tone.well)
             .child(said)
             .child(stage)
             .into_any_element()
     }
 
-    fn stage(
-        &self,
-        whole: &Whole,
-        files: &[File],
-        look: &zephium_ui::tokens::Look,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// Whoever goes up reads there in peace, and follows again at the foot.
+    fn read_on(&mut self, e: &gpui::ScrollEvent, cx: &mut Context<Self>) {
+        let up = e.delta.pixel_delta(px(20.)).y > px(0.);
+        let Some(whole) = &mut self.whole else { return };
+        let left = whole.talk.max_offset().y + whole.talk.offset().y;
+        whole.follows = !up && left < px(24.);
+        cx.notify();
+    }
+
+    fn stages(&self, whole: &Whole, files: usize, page: bool, cx: &mut Context<Self>) -> gpui::Div {
         let layer = cx.weak_entity();
         let at = usize::from(whole.stage == Stage::Page);
-        let name = match files.len() {
+        let name = match files {
             0 => "Changes".into(),
             n => format!("Changes {n}"),
         };
@@ -171,35 +330,82 @@ impl SessionLayer {
             let _ = layer.update(cx, |this, cx| {
                 if let Some(whole) = &mut this.whole {
                     whole.stage = if n == 1 { Stage::Page } else { Stage::Changes };
+                    cx.emit(SessionIntent::Staged);
                     cx.notify();
                 }
             });
         });
-        let bar = div()
+        div()
             .flex()
             .flex_none()
             .items_center()
+            .gap(space::s8())
             .h(size::control_l())
             .mb(space::s12())
-            .child(choice);
-        let inside = match whole.stage {
-            Stage::Changes => self.lines(whole, files, look, cx),
-            Stage::Page => div().size_full().into_any_element(),
-        };
+            .when(files > 0 || page, |el| el.child(choice))
+    }
+
+    /// The page it serves. The living page lies over its picture.
+    fn shows_page(
+        &self,
+        whole: &Whole,
+        card: CardId,
+        served: bool,
+        serves: bool,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if served {
+            let place = whole.place.clone();
+            let layer = cx.weak_entity();
+            return div()
+                .relative()
+                .size_full()
+                .bg(gpui::white())
+                .children(self.picture.clone().map(|picture: Arc<RenderImage>| {
+                    gpui::img(picture)
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Cover)
+                }))
+                .child(
+                    gpui::canvas(
+                        move |bounds, _, cx| {
+                            if place.replace(Some(bounds)) != Some(bounds) {
+                                // The page is laid out by the window, which
+                                // is told once this is drawn.
+                                let layer = layer.clone();
+                                cx.defer(move |cx| {
+                                    let _ = layer.update(cx, |_, cx| {
+                                        cx.emit(SessionIntent::Staged);
+                                    });
+                                });
+                            }
+                        },
+                        |_, _, _, _| (),
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
+                .into_any_element();
+        }
+        if !serves {
+            return nothing(
+                "It serves no page yet. When it starts one, it shows up here.",
+                look,
+            );
+        }
+        let show = self.tells(move || SessionIntent::Serve(card), cx);
         div()
             .size_full()
             .flex()
-            .flex_col()
-            .child(bar)
+            .items_center()
+            .justify_center()
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .bg(look.tone.raised)
-                    .shadow(look.shadow(Depth::Card))
-                    .overflow_hidden()
-                    .child(inside)
-                    .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel)),
+                Button::new("session-show-page", "Show the page it made")
+                    .sign(Sign::Page)
+                    .on_press(move |w, cx| show(w, cx)),
             )
             .into_any_element()
     }
@@ -207,82 +413,171 @@ impl SessionLayer {
     /// Every file it changed, one after the other.
     fn lines(
         &self,
-        whole: &Whole,
-        files: &[File],
-        look: &zephium_ui::tokens::Look,
+        whole: &mut Whole,
+        files: Vec<File>,
+        look: &Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let files = files.iter().enumerate().map(|(i, file)| {
-            let lines = super::diff::read(&file.diff);
-            let shut = whole.folded.contains(&i) != (lines.len() > LONG);
-            let name = file.name();
-            let head = div()
-                .id(("session-file", i))
-                .role(gpui::Role::Button)
-                .aria_label(name.clone())
-                .aria_expanded(!shut)
-                .tab_index(0)
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(space::s8())
-                .h(size::control_l())
-                .px(space::s12())
-                .hover(|el| el.bg(look.fill.quiet_hover))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(whole) = &mut this.whole {
-                        if !whole.folded.remove(&i) {
-                            whole.folded.insert(i);
-                        }
-                        cx.notify();
-                    }
-                }))
-                .child(
-                    Glyph::new(Sign::Next)
-                        .size(size::key_sign())
-                        .turned(if shut {
-                            0.
-                        } else {
-                            std::f32::consts::FRAC_PI_2
+        if let Some(n) = whole.reach.take() {
+            if let Some(file) = files.get(n).filter(|f| whole.shut(f)) {
+                let path = file.path.clone();
+                if !whole.turned.remove(&path) {
+                    whole.turned.insert(path);
+                }
+                whole.set_rows(&files);
+            }
+            let row = whole
+                .rows
+                .iter()
+                .position(|r| matches!(r, Row::File(i) if *i == n));
+            if let Some(item_ix) = row {
+                whole.show.scroll_to(gpui::ListOffset {
+                    item_ix,
+                    offset_in_item: px(0.),
+                });
+            }
+        }
+        let layer = cx.weak_entity();
+        let rows = whole.rows.clone();
+        let read: Vec<_> = files
+            .iter()
+            .map(|f| whole.read.get(&f.path).map(|r| r.lines.clone()))
+            .collect();
+        let shut: Vec<_> = files.iter().map(|f| whole.shut(f)).collect();
+        let widest = whole.read.values().map(|r| r.widest).max().unwrap_or(0);
+        let across = px(whole.across);
+        let look = look.clone();
+        let drawn = list(whole.show.clone(), move |n, _, _| {
+            let Some(row) = rows.get(n) else {
+                return div().into_any_element();
+            };
+            match row {
+                Row::Foot => div().h(space::s16()).into_any_element(),
+                Row::File(i) => {
+                    let (Some(file), Some(shut)) = (files.get(*i), shut.get(*i)) else {
+                        return div().into_any_element();
+                    };
+                    let layer = layer.clone();
+                    let path = file.path.clone();
+                    file_head(*i, file, *shut, &look)
+                        .on_click(move |_, _, cx| {
+                            let _ = layer.update(cx, |this, cx| this.fold(path.clone(), cx));
                         })
-                        .color(look.ink.tertiary),
-                )
-                .child(
+                        .into_any_element()
+                }
+                Row::Line(i, j) => {
+                    let line = read.get(*i).and_then(|l| l.as_ref()?.get(*j)).cloned();
+                    let path = files.get(*i).map(|f| f.path.clone()).unwrap_or_default();
+                    let number = line.as_ref().and_then(|l| l.number);
+                    let layer = layer.clone();
+                    let shown = DiffLines {
+                        language: files.get(*i).map(File::language).unwrap_or_default(),
+                        lines: line.into_iter().collect(),
+                        across,
+                        scale: Scale(1.),
+                    };
+                    let Some(number) = number else {
+                        return shown.into_any_element();
+                    };
+                    // A press on a line speaks of it in the field.
                     div()
-                        .flex_none()
-                        .step(text::label())
-                        .text_color(look.ink.primary)
-                        .child(name),
-                )
-                .child(div().flex_1().min_w_0().child(look::words(
-                    file.folder(),
-                    text::small(),
-                    1,
-                    look.ink.tertiary,
-                    Scale(1.),
-                )))
-                .child(file.counts.at(Scale(1.)));
-            div().flex().flex_col().child(head).when(!shut, |el| {
-                el.child(
-                    div()
-                        .id(("session-lines", i))
-                        .overflow_x_scroll()
-                        .pb(space::s16())
-                        .child(DiffLines {
-                            language: file.language(),
-                            lines,
-                            scale: Scale(1.),
-                        }),
-                )
-            })
-        });
+                        .id(("session-line", n))
+                        .hover(|el| el.bg(look.fill.quiet))
+                        .child(shown)
+                        .on_click(move |_, _, cx| {
+                            let at = format!("{path}:{number}");
+                            let _ = layer.update(cx, |_, cx| cx.emit(SessionIntent::Point(at)));
+                        })
+                        .into_any_element()
+                }
+            }
+        })
+        .size_full();
         div()
             .id("session-changes")
             .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&whole.show)
             .py(space::s6())
-            .children(files.collect::<Vec<_>>())
+            .on_scroll(cx.listener(move |this, e: &gpui::ScrollEvent, _, cx| {
+                // About as wide as one letter of these lines.
+                const LETTER: f32 = 7.3;
+                let by = f32::from(e.delta.pixel_delta(px(20.)).x);
+                if let Some(whole) = this.whole.as_mut().filter(|_| by != 0.) {
+                    let most = (widest as f32 * LETTER - 240.).max(0.);
+                    whole.across = (whole.across - by).clamp(0., most);
+                    cx.notify();
+                }
+            }))
+            .child(drawn)
             .into_any_element()
     }
+
+    fn fold(&mut self, path: SharedString, cx: &mut Context<Self>) {
+        let Some(whole) = &mut self.whole else { return };
+        if !whole.turned.remove(&path) {
+            whole.turned.insert(path);
+        }
+        let files = self.works.iter().find(|w| w.card == whole.card);
+        let files = files.map(Work::files).unwrap_or_default();
+        whole.set_rows(&files);
+        cx.notify();
+    }
+}
+
+fn file_head(i: usize, file: &File, shut: bool, look: &Look) -> gpui::Stateful<gpui::Div> {
+    let name = file.name();
+    let counts: Counts = file.counts;
+    div()
+        .id(("session-file", i))
+        .role(gpui::Role::Button)
+        .aria_label(name.clone())
+        .aria_expanded(!shut)
+        .tab_index(0)
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .gap(space::s8())
+        .h(size::control_l())
+        .px(space::s12())
+        .hover(|el| el.bg(look.fill.quiet_hover))
+        .child(
+            Glyph::new(Sign::Next)
+                .size(size::key_sign())
+                .turned(if shut {
+                    0.
+                } else {
+                    std::f32::consts::FRAC_PI_2
+                })
+                .color(look.ink.tertiary),
+        )
+        .child(
+            div()
+                .flex_none()
+                .step(text::label())
+                .text_color(look.ink.primary)
+                .child(name),
+        )
+        .child(div().flex_1().min_w_0().child(look::words(
+            file.folder(),
+            text::small(),
+            1,
+            look.ink.tertiary,
+            Scale(1.),
+        )))
+        .child(counts.at(Scale(1.)))
+}
+
+fn nothing(words: &'static str, look: &Look) -> AnyElement {
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(space::s32())
+        .child(
+            div()
+                .step(text::body())
+                .text_color(look.ink.tertiary)
+                .child(words),
+        )
+        .into_any_element()
 }

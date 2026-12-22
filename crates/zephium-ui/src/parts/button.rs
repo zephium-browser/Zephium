@@ -207,6 +207,7 @@ pub struct Button {
     words: bool,
     sign: Option<Sign>,
     image: Option<std::sync::Arc<gpui::RenderImage>>,
+    maker: Option<crate::maker::Maker>,
     kind: ButtonKind,
     size: ButtonSize,
     keys: Option<SharedString>,
@@ -229,6 +230,7 @@ impl Button {
             words: true,
             sign: None,
             image: None,
+            maker: None,
             kind: ButtonKind::Usual,
             size: ButtonSize::Medium,
             keys: None,
@@ -254,6 +256,12 @@ impl Button {
     /// A decoded site or extension mark in place of the fallback sign.
     pub fn image(mut self, image: std::sync::Arc<gpui::RenderImage>) -> Self {
         self.image = Some(image);
+        self
+    }
+
+    /// The mark of whoever made what it starts, in place of a sign.
+    pub fn maker(mut self, maker: crate::maker::Maker) -> Self {
+        self.maker = Some(maker);
         self
     }
 
@@ -360,6 +368,11 @@ impl RenderOnce for Button {
                     self.image
                         .map(|image| gpui::img(image).size(self.size.icon())),
                 ),
+                (None, _) if self.maker.is_some() => el.children(self.maker.map(|maker| {
+                    crate::maker::MakerMark::new(maker)
+                        .size(self.size.icon())
+                        .ink(paint.sign)
+                })),
                 (None, Some(sign)) => {
                     el.child(Glyph::new(sign).size(self.size.icon()).color(paint.sign))
                 }

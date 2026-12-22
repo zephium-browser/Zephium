@@ -553,6 +553,26 @@ impl Sessions {
         Ok(sent)
     }
 
+    /// Takes back the last message that still waits. False once all were sent.
+    pub async fn take_back(&mut self, key: Session) -> Result<bool, Error> {
+        let id = self.id(key)?;
+        let live = self.live.get_mut(&id).ok_or(Error::Missing)?;
+        let Some(last) = live.queue.pop_back() else {
+            return Ok(false);
+        };
+        if last.saved {
+            self.product
+                .on_worker(move |w| {
+                    w.session(key)?;
+                    let session = w.records.sessions.get_mut(&key.run);
+                    session.ok_or(Error::Missing)?.conversation.unsent.pop();
+                    Ok(())
+                })
+                .await?;
+        }
+        Ok(true)
+    }
+
     pub async fn finish(&mut self, key: Session) -> Result<(), Error> {
         let id = self.id(key)?;
         let live = self.live.get(&id).ok_or(Error::Missing)?;

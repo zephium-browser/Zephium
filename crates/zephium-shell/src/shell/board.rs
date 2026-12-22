@@ -154,6 +154,8 @@ pub struct Board {
     pub shell: gpui::WeakEntity<super::Shell>,
     pub tiles: Vec<Beside>,
     pub beside: Option<Beside>,
+    /// The one tile is what an agent serves, beside its words.
+    pub staged: bool,
     /// How the first of them is laid out while they are on their way.
     pub first_laid: Option<FirstLaid>,
     /// Where words stand on the ground itself, which has no dots there.
@@ -224,6 +226,7 @@ impl Board {
             shell,
             tiles: Vec::new(),
             beside: None,
+            staged: false,
             first_laid: None,
             clear: None,
             beyond: Vec::new(),
@@ -404,7 +407,7 @@ impl Cards for Painter {
         let tiles: Vec<_> = board
             .tiles
             .iter()
-            .filter(|_| entered.is_some())
+            .filter(|_| entered.is_some() || board.staged)
             .enumerate()
             .map(|(i, t)| PagePlacement {
                 id: crate::shell::canvas_id(t.id),

@@ -270,7 +270,15 @@ impl Shell {
                 })?;
                 let mut row = self.card_row(card);
                 row.moves = true;
-                if let CardKind::AgentSession(run) = card.kind {
+                if let Some(told) = self.working.rows.get(&id) {
+                    row.kind = "coding agent";
+                    row.name = told.name.clone();
+                    row.described = false;
+                    row.lead = Lead::Maker(told.maker);
+                    row.run = told.run;
+                    row.end = told.end.clone();
+                    row.chosen = self.working.chosen == Some(id);
+                } else if let CardKind::AgentSession(run) = card.kind {
                     row.kind = "agent";
                     let state = self
                         .running
@@ -691,6 +699,14 @@ impl Shell {
                         cx.notify();
                     });
                     self.side.focus.focus(window, cx);
+                } else if self.working.rows.contains_key(&id) {
+                    self.go_back(window, cx);
+                    if clicks >= 2 {
+                        self.open_whole(id, None, window, cx);
+                    } else {
+                        self.choose_session(Some(id), window, cx);
+                        self.show_session(id, cx);
+                    }
                 } else if self.run_cards().contains_key(&id) {
                     self.go_back(window, cx);
                     self.face_answer(cx);

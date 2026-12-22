@@ -67,6 +67,24 @@ impl Shell {
         ))
     }
 
+    /// The coding agents of this computer, each ready to be told what to do.
+    pub(super) fn starts(&self, cx: &mut Context<Self>) -> Vec<Button> {
+        let begun = self.working.new.as_ref().map(|n| &n.provider);
+        let each = self.working.installed.iter().enumerate();
+        each.map(|(i, provider)| {
+            let (maker, who) = crate::shell::sessions::known(provider);
+            let on = begun == Some(provider);
+            let provider = provider.clone();
+            Button::icon(("island-start", i), Sign::Agent, who)
+                .maker(maker)
+                .on(on)
+                .on_press(self.on_shell(cx, move |s, w, cx| {
+                    s.begin_session(provider.clone(), w, cx);
+                }))
+        })
+        .collect()
+    }
+
     /// How near the canvas is, and the ways to see more or less of it.
     pub(super) fn nearness(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let percent = self.projection.percent.clone();

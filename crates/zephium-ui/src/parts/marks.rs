@@ -413,6 +413,8 @@ pub enum Lead {
     Picture(Arc<RenderImage>),
     Letter(SharedString),
     Run(RunState),
+    /// An agent somebody else made.
+    Maker(crate::maker::Maker),
 }
 
 impl Lead {
@@ -430,6 +432,13 @@ impl Lead {
                 .color(ink)
                 .into_any_element(),
             Self::Picture(picture) => slot.child(site(picture)).into_any_element(),
+            Self::Maker(maker) => slot
+                .child(
+                    crate::maker::MakerMark::new(maker)
+                        .size(size::icon_s())
+                        .ink(ink),
+                )
+                .into_any_element(),
             Self::Letter(name) => slot
                 .child(letter(&name, size::mark(), look).text_size(size::mark() * LETTER))
                 .into_any_element(),

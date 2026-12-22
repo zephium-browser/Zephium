@@ -538,7 +538,7 @@ impl Shell {
                             .values()
                             .filter_map(|c| match c.kind {
                                 p::CardKind::AgentSession(id)
-                                    if !matches!(c.origin, p::Origin::Card(page) if state.canvas.bindings.pages.contains(&page)) =>
+                                    if !self.works_outside(id) && !matches!(c.origin, p::Origin::Card(page) if state.canvas.bindings.pages.contains(&page)) =>
                                         Some((c.changed, id)),
                                 _ => None,
                             })

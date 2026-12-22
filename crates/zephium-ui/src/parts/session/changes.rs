@@ -5,8 +5,8 @@ use std::ops::Range;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, Div, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
-    Role, SharedString, StatefulInteractiveElement as _, Styled, StyledText, Window,
+    div, App, Div, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement, Pixels,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled, StyledText, Window,
 };
 
 use super::{Badge, Scale};
@@ -243,6 +243,8 @@ pub struct DiffLine {
 pub struct DiffLines {
     pub language: SharedString,
     pub lines: Vec<DiffLine>,
+    /// How far they are moved to the left.
+    pub across: Pixels,
     pub scale: Scale,
 }
 
@@ -317,11 +319,14 @@ impl DiffLines {
                     .children(at.number.map(|n| n.to_string())),
             )
             .child(
-                div()
-                    .flex_1()
-                    .whitespace_nowrap()
-                    .text_color(look.ink.primary)
-                    .child(StyledText::new(at.words.clone()).with_highlights(styles)),
+                div().flex_1().min_w_0().overflow_hidden().child(
+                    div()
+                        .relative()
+                        .left(-self.across)
+                        .whitespace_nowrap()
+                        .text_color(look.ink.primary)
+                        .child(StyledText::new(at.words.clone()).with_highlights(styles)),
+                ),
             )
     }
 }

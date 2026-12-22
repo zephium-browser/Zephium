@@ -53,6 +53,8 @@ enum Over {
     Run,
     /// Every agent at work here.
     Agents,
+    /// The words for an agent of the workspace.
+    Work,
     /// A decision, by its number.
     Asks(u64),
     Voice,
@@ -169,7 +171,12 @@ impl Shell {
     }
 
     /// What the island holds now, and what it looks like.
-    fn over_island(&mut self, wide: Pixels, cx: &mut Context<Self>) -> (Over, Option<AnyElement>) {
+    fn over_island(
+        &mut self,
+        wide: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Over, Option<AnyElement>) {
         let over_page = self.place != Place::Canvas;
         if let Some(voice) = self.island.voice.clone() {
             return (Over::Voice, Some(self.voice_part(voice, wide, cx)));
@@ -180,6 +187,13 @@ impl Shell {
                 div().pt(space::s4()).child(sheet).into_any_element()
             });
             return (Over::Asks(self.flow_serial()), sheet);
+        }
+        if self.speaks_to_session()
+            && self.place == Place::Canvas
+            && self.places.open.is_none()
+            && let Some(part) = self.session_part(wide, window, cx)
+        {
+            return (Over::Work, Some(part));
         }
         if (!over_page || self.focus_status().is_some())
             && self.show_agents()
@@ -249,8 +263,11 @@ impl Shell {
             return None;
         }
         let beside = self.beside_card(cx);
-        let has_tools = self.island.voice.is_none() && self.has_tools(cx);
-        let room = if self.front.talk.is_some() {
+        let whole = self.whole_talk(well.width, cx);
+        let has_tools = self.island.voice.is_none() && whole.is_none() && self.has_tools(cx);
+        let room = if let Some(talk) = whole {
+            talk
+        } else if self.front.talk.is_some() {
             self.first_width(well.width)
         } else {
             well.width
@@ -319,6 +336,11 @@ impl Shell {
         });
         let at = point((room - now_w) / 2., well.height - space::s16() - now_h);
         let covers = Bounds::new(at, area(now_w, now_h));
+        if whole.is_some() {
+            // The talk ends above the field that stands over it.
+            self.session_layer
+                .update(cx, |l, cx| l.stands_over(px(h) + space::s16(), cx));
+        }
         let seen = match (over, self.place) {
             (Over::Voice, _) => 1.,
             (Over::Nothing, _) | (_, Place::Canvas) => beside,
@@ -744,7 +766,9 @@ impl Shell {
                 })
                 .on_press(self.on_shell(cx, |s, w, cx| s.start_live(w, cx))),
             )
-            .when(!self.store.link.private, |el| el.child(self.asks(cx)))
+            .when(!self.store.link.private, |el| {
+                el.child(self.asks(cx)).children(self.starts(cx))
+            })
             .child(apart(cx))
             .child(self.nearness(cx))
             .child(noted(move |size| {

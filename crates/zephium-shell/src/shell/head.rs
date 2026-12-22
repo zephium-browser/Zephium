@@ -147,7 +147,8 @@ impl Shell {
             let room = room - size::control_m() * away - private;
             // Less than this says nothing.
             let fits = room > size::control_l() * 2.;
-            let name = (fits && self.dock.target() > 0.5).then(|| self.workspace_name());
+            let over = self.session_layer.read(cx).whole.is_some();
+            let name = (fits && !over && self.dock.target() > 0.5).then(|| self.workspace_name());
             if name.is_some() {
                 head = head.bg(cx.look().tone.well.opacity(beside));
             }

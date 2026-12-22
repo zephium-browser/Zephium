@@ -76,18 +76,20 @@ impl Page {
                 scale: s,
             }
             .into_any_element(),
-            Section::List { style, items } => Lines {
-                id,
-                items: items.iter().map(|w| runs(w)).collect(),
-                mark: match style {
-                    Style::Steps => Mark::Step,
-                    _ => Mark::Point,
-                },
-                trace: self.trace.clone(),
-                open: self.open.clone(),
-                scale: s,
-            }
-            .into_any_element(),
+            Section::List { style, items } => gpui::div()
+                .pl(s.at(4.))
+                .child(Lines {
+                    id,
+                    items: items.iter().map(|w| runs(w)).collect(),
+                    mark: match style {
+                        Style::Steps => Mark::Step,
+                        _ => Mark::Point,
+                    },
+                    trace: self.trace.clone(),
+                    open: self.open.clone(),
+                    scale: s,
+                })
+                .into_any_element(),
             Section::Code { language, text } => Snippet {
                 id,
                 language: language.clone().into(),

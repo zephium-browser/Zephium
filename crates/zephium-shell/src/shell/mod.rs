@@ -469,6 +469,7 @@ pub struct Shell {
     flow_layer: Entity<flow::FlowLayer>,
     answer_layer: Entity<answer::AnswerLayer>,
     session_layer: Entity<sessions::SessionLayer>,
+    working: sessions::Working,
     day_layer: Entity<day::DayLayer>,
     sight: day::Sight,
     running: Option<answer::Running>,
@@ -662,9 +663,12 @@ impl Shell {
             let canvas = canvas.clone();
             cx.new(|cx| sessions::SessionLayer::new(canvas, cx))
         };
-        subs.push(cx.subscribe(
+        subs.push(cx.subscribe_in(
             &session_layer,
-            |this: &mut Self, _, e: &sessions::SessionIntent, cx| this.session_intent(e, cx),
+            window,
+            |this: &mut Self, _, e: &sessions::SessionIntent, window, cx| {
+                this.session_intent(e, window, cx)
+            },
         ));
         let day_layer = {
             let (shell, canvas) = (cx.weak_entity(), canvas.clone());
@@ -772,6 +776,7 @@ impl Shell {
             flow_layer,
             answer_layer,
             session_layer,
+            working: Default::default(),
             day_layer,
             sight: None,
             running: None,
@@ -1628,6 +1633,17 @@ impl Shell {
                     .iter()
                     .map(|(id, r)| (CardId::from(*id), Bounds::from_rect(*r)))
                     .collect();
+                // A card put down on an agent's work goes along with what is
+                // said to it, and stays where it lay.
+                if let [(id, bounds)] = moves.as_slice()
+                    && let Some(to) = self.session_layer.read(cx).under(bounds.rect().center())
+                    && let Some(was) = self.card(*id).map(|c| c.bounds.rect())
+                    && self.session_layer.read(cx).under(was.center()).is_none()
+                {
+                    self.update_shapes(&[(canvas_id(*id), was)], &[], cx);
+                    let given = self.given_card(*id);
+                    return self.give_session(to, given, window, cx);
+                }
                 let old = self.store.state.canvas.clone();
                 let ticket = self.enqueue(m::Ask::Place(moves.clone()));
                 for (id, bounds) in moves {
@@ -2016,6 +2032,9 @@ impl Shell {
             self.field_escape(window, cx);
             return;
         }
+        if self.place == Place::Canvas && self.session_escape(window, cx) {
+            return;
+        }
         if self.side.renaming.is_some() {
             self.side.renaming = None;
             return;
@@ -2160,6 +2179,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let world = self.drop_world(at, cx);
+        if self.place == Place::Canvas
+            && let Some(to) = self.session_layer.read(cx).under(world)
+        {
+            let files = paths.into_iter().map(sessions::Given::File).collect();
+            return self.give_session(to, files, window, cx);
+        }
         let scope = self.store.scope().0;
         let read = cx.background_executor().spawn(async move {
             use std::io::Read;
@@ -2243,6 +2268,11 @@ impl Shell {
             && self.places.open.is_none()
         {
             let at = self.drop_world(w.mouse_position(), cx);
+            let on = self.session_layer.read(cx).under(at);
+            if let Some(to) = on.filter(|to| *to != card.id) {
+                let given = self.given_card(card.id);
+                return self.give_session(to, given, w, cx);
+            }
             let mut bounds = card.bounds;
             bounds.x = (at.x - f32::from(bounds.width) / 2.).round() as i32;
             bounds.y = (at.y - f32::from(bounds.height) / 2.).round() as i32;

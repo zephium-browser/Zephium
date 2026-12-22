@@ -122,6 +122,14 @@ fn aside(language: &str) -> &'static [&'static str] {
     }
 }
 
+/// Whether words stand between marks in this language, as on a page.
+fn marked(language: &str) -> bool {
+    matches!(
+        language,
+        "tsx" | "jsx" | "html" | "htm" | "xml" | "svg" | "vue" | "svelte" | "astro"
+    )
+}
+
 fn plain(language: &str) -> bool {
     matches!(language, "md" | "markdown" | "txt" | "text" | "")
 }
@@ -158,6 +166,17 @@ pub fn inks(line: &str, language: &str, inside: Told) -> Vec<(Range<usize>, Told
             continue;
         }
         let c = bytes[at];
+        // What a page says between two of its marks is nobody's code.
+        if c == b'>'
+            && marked(language)
+            && at > 0
+            && !matches!(bytes[at - 1], b'=' | b'-' | b' ')
+            && line[..at].contains('<')
+        {
+            let end = rest.find(['<', '{']).map_or(line.len(), |n| at + n);
+            at = end.max(at + 1);
+            continue;
+        }
         if matches!(c, b'"' | b'`' | b'\'') {
             // An apostrophe alone is a lifetime or a part of a word.
             if let Some(end) = closed(bytes, at) {

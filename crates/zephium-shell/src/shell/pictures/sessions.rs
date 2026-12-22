@@ -2,6 +2,7 @@
 //! ones are told in.
 
 use super::*;
+use crate::model::{Ask, Intent, Open, Origin};
 use crate::shell::sessions::Work;
 use zephium_host::cards::outside::protocol::{
     self as agent, AttachmentKind, AttachmentRef, FileChangeKind, FileDiff, Item, ItemBody, ItemId,
@@ -17,9 +18,32 @@ struct Teller {
 }
 
 impl Teller {
-    fn new(n: u128, provider: agent::Provider, title: &str, model: &str) -> Self {
-        let mut work = Work::new(CardId::from(n), &provider, title, "opening-site");
-        work.model = model.to_owned().into();
+    fn new(card: CardId, provider: agent::Provider, title: &str, model: &str) -> Self {
+        let mut work = Work::new(card, &provider, title, "opening-site");
+        let named = |all: &[&str]| {
+            let each = all.iter();
+            each.map(|m| agent::ModelChoice {
+                id: (*m).into(),
+                label: (*m).into(),
+            })
+            .collect::<Vec<_>>()
+        };
+        work.take(&SessionEvent::Started {
+            native: agent::NativeId("told".into()),
+            parent: None,
+            model: Some(model.into()),
+            capabilities: agent::Capabilities {
+                steer: true,
+                models: named(&[model, "Another one"]),
+                efforts: vec!["low".into(), "medium".into(), "high".into()],
+                modes: vec![agent::Mode {
+                    id: agent::ModeId("ask".into()),
+                    label: "Asks first".into(),
+                }],
+                ..Default::default()
+            },
+        });
+        work.mode = "Asks first".into();
         Self {
             work,
             seq: 0,
@@ -220,9 +244,9 @@ const SEATS: &str = "\
 
 const MORE: &str = "@@ -8,4 +8,9 @@\n   seats Seat[]\n-  mail String\n+  mail String\n+  until DateTime?\n+  @@index([until])\n }\n";
 
-fn booking() -> Teller {
+fn booking(card: CardId) -> Teller {
     let mut t = Teller::new(
-        1,
+        card,
         agent::Provider::Claude,
         "Booking page for the opening",
         "Opus 5.6",
@@ -263,9 +287,9 @@ fn booking() -> Teller {
     t
 }
 
-fn guests() -> Teller {
+fn guests(card: CardId) -> Teller {
     let mut t = Teller::new(
-        2,
+        card,
         agent::Provider::Codex,
         "Move the guest list to the new database",
         "GPT-6.3",
@@ -278,9 +302,9 @@ fn guests() -> Teller {
     t
 }
 
-fn photos() -> Teller {
+fn photos(card: CardId) -> Teller {
     let mut t = Teller::new(
-        3,
+        card,
         agent::Provider::Acp {
             preset_or_custom: "gemini".into(),
         },
@@ -296,9 +320,9 @@ fn photos() -> Teller {
     t
 }
 
-fn mail() -> Teller {
+fn mail(card: CardId) -> Teller {
     let mut t = Teller::new(
-        4,
+        card,
         agent::Provider::Claude,
         "The mail after a booking",
         "Opus 5.6",
@@ -325,9 +349,9 @@ fn mail() -> Teller {
     t
 }
 
-fn review() -> Teller {
+fn review(card: CardId) -> Teller {
     let mut t = Teller::new(
-        5,
+        card,
         agent::Provider::Codex,
         "Second look at the booking page",
         "GPT-6.3",
@@ -345,45 +369,238 @@ fn look(shots: &mut Shots, camera: Camera) -> anyhow::Result<()> {
     })
 }
 
+/// Puts a card on the canvas and says which it is.
+fn put(shots: &mut Shots, content: Open, at: Bounds) -> anyhow::Result<CardId> {
+    use std::cell::Cell;
+    let made: Rc<Cell<Option<CardId>>> = Rc::default();
+    let note = made.clone();
+    shots.bench.update(|s, _, _| {
+        s.then(
+            Ask::Edit(Intent::Open {
+                content,
+                origin: Origin::Field,
+            }),
+            move |_, done, _, _| note.set(done.and_then(|d| d.card)),
+        );
+    })?;
+    let asked = made.clone();
+    shots.bench.settle(|_| true, |_| asked.get().is_some())?;
+    let card = made.get().ok_or_else(|| anyhow::anyhow!("no card"))?;
+    shots.bench.update(|s, _, _| {
+        s.touch(card);
+        s.enqueue(Ask::Place(vec![(card, at)]));
+    })?;
+    shots.bench.settle(
+        |_| true,
+        |s| {
+            s.store
+                .state
+                .canvas
+                .row(card)
+                .is_some_and(|c| c.bounds == at)
+        },
+    )?;
+    Ok(card)
+}
+
+/// A session card as the host makes it, without an agent behind it.
+fn session(shots: &mut Shots, title: &str, x: i32, y: i32) -> anyhow::Result<CardId> {
+    use zephium_core::product::{CardKind, Owner};
+    let product = shots.bench.product.clone();
+    let (scope, before) = shots.bench.read(|s| {
+        (
+            s.store.scope().0,
+            s.run_cards().keys().copied().collect::<Vec<_>>(),
+        )
+    });
+    let title = title.to_owned();
+    tokio::runtime::Handle::current().block_on(async {
+        let revision = product.snapshot(scope).await.map_err(told)?.revision;
+        let start = zephium_host::product::CanvasEdit::Intent(Intent::StartRun {
+            owner: Owner::Agent,
+            title: title.clone(),
+            cards: vec![],
+        });
+        let op = product.edit(scope, revision, start).await.map_err(told)?;
+        let run = op.changes.iter().find_map(|c| match c {
+            zephium_core::product::Change::Task(id) => Some(*id),
+            _ => None,
+        });
+        let run = run.ok_or_else(|| anyhow::anyhow!("no run"))?;
+        let open = zephium_host::product::CanvasEdit::Intent(Intent::Open {
+            content: Open::Reference {
+                title,
+                kind: CardKind::AgentSession(run),
+            },
+            origin: Origin::Field,
+        });
+        product.edit(scope, op.revision, open).await.map_err(told)
+    })?;
+    let new = |s: &Shell| s.run_cards().keys().find(|c| !before.contains(c)).copied();
+    shots.bench.settle(|_| true, |s| new(s).is_some())?;
+    let card = shots
+        .bench
+        .read(new)
+        .ok_or_else(|| anyhow::anyhow!("no card"))?;
+    shots.bench.update(|s, _, _| {
+        if let Some(mut bounds) = s.run_cards().get(&card).map(|c| c.bounds) {
+            (bounds.x, bounds.y) = (x, y);
+            s.enqueue(Ask::Place(vec![(card, bounds)]));
+        }
+    })?;
+    shots.bench.settle(
+        |_| true,
+        |s| {
+            s.run_cards()
+                .get(&card)
+                .is_some_and(|c| (c.bounds.x, c.bounds.y) == (x, y))
+        },
+    )?;
+    Ok(card)
+}
+
+fn told(e: impl std::fmt::Debug) -> anyhow::Error {
+    anyhow::anyhow!("{e:?}")
+}
+
+fn rect(x: i32, y: i32, width: u16, height: u16) -> Bounds {
+    Bounds {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
 pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
-    field::pages(shots)?;
-    let places = [
-        (booking(), 0., 0.),
-        (guests(), 0., 620.),
-        (photos(), 1500., 620.),
-        (mail(), 1500., 0.),
-        (review(), 0., 1240.),
-    ];
+    shots
+        .bench
+        .update(|s, _, cx| s.set_travel(Duration::ZERO, cx))?;
+    let old = shots.bench.read(Shell::workspace);
+    shots.bench.update(|s, _, _| {
+        s.then(
+            Ask::Edit(Intent::CreateWorkspace("Opening site".into())),
+            Shell::switched,
+        )
+    })?;
+    shots.bench.settle(
+        |_| true,
+        |s| s.workspace() != old && s.waiting_edits.borrow().is_empty(),
+    )?;
+    let page = |url: &str, title: &str| Open::Page {
+        url: url.into(),
+        title: title.into(),
+    };
+    let served = put(
+        shots,
+        page("http://localhost:3000/booking", "Seats for the opening"),
+        rect(880, 0, 560, 440),
+    )?;
+    let poster = put(
+        shots,
+        page("https://www.nasa.gov/moon", "The moon tonight"),
+        rect(880, 560, 420, 330),
+    )?;
+    shots.bench.update(|s, _, _| {
+        s.new_note(
+            "Opening night\n\nDoors at 19:00, seats kept for ten minutes.\nTwo seats each, no more.\nThe poster by Ada: red, black, paper."
+                .into(),
+        );
+    })?;
+    shots.bench.settle(|_| true, |s| s.cards().len() == 3)?;
+    let note = shots.bench.read(|s| {
+        let ids = s.cards().iter().map(|c| c.id);
+        ids.filter(|id| *id != served && *id != poster).last()
+    });
+    if let Some(note) = note {
+        shots
+            .bench
+            .update(|s, _, _| s.enqueue(Ask::Place(vec![(note, rect(1380, 560, 300, 220))])))?;
+        shots.bench.settle(
+            |_| true,
+            |s| {
+                s.card(note)
+                    .is_some_and(|c| c.bounds == rect(1380, 560, 300, 220))
+            },
+        )?;
+    }
+    let dir = PathBuf::from(std::env::var("ZEPHIUM_PAGES").unwrap_or_default());
     shots.bench.update(|s, _, cx| {
+        for (card, name) in [(served, "booking"), (poster, "moon")] {
+            let bytes = std::fs::read(dir.join(format!("{name}.png"))).ok();
+            if let Some(picture) = bytes.and_then(|b| media::decode(&b, 1280)) {
+                let mut board = s.board.borrow_mut();
+                board.media.set_picture(card, picture.into(), cx);
+            }
+        }
+        s.working.installed = vec![
+            agent::Provider::Claude,
+            agent::Provider::Codex,
+            agent::Provider::Acp {
+                preset_or_custom: "gemini".into(),
+            },
+        ];
+    })?;
+    let a = session(shots, "Booking page for the opening", 0, 0)?;
+    let b = session(shots, "Move the guest list to the new database", 0, 560)?;
+    let c = session(shots, "Photos that load sideways", 0, 1120)?;
+    let d = session(shots, "The mail after a booking", 1560, 0)?;
+    let e = session(shots, "Second look at the booking page", 880, 1120)?;
+    let mut works = vec![booking(a), guests(b), photos(c), mail(d), review(e)];
+    works[0].work.page = Some(served);
+    works[0].work.serves = Some(3000);
+    shots.bench.update(|s, _, cx| {
+        let others = s.working.installed.clone();
         s.session_layer.update(cx, |l, cx| {
             l.hold_still(0.7);
-            for (told, x, y) in places {
-                l.add(told.work, Point::new(x, y), cx);
+            l.knows(others);
+            for told in works {
+                l.add(told.work, cx);
             }
         });
+        s.place_sessions(cx);
+        s.tell_sessions(cx);
         s.quiet(cx);
     })?;
-    look(shots, Camera::new(Point::new(1150., 850.), 0.42))?;
+    look(shots, Camera::new(Point::new(1130., 760.), 0.42))?;
     shots.take("a-five")?;
-    look(shots, Camera::new(Point::new(520., 260.), 1.))?;
+    look(shots, Camera::new(Point::new(560., 330.), 1.))?;
+    shots
+        .bench
+        .update(|s, w, cx| s.choose_session(Some(a), w, cx))?;
     shots.take("b1-near")?;
-    let column = |on: bool| {
-        move |s: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
-            s.session_layer.update(cx, |l, cx| {
-                l.column = on;
-                cx.notify();
-            });
-        }
-    };
-    shots.bench.update(column(true))?;
-    shots.take("b2-column")?;
-    shots.bench.update(column(false))?;
-    look(shots, Camera::new(Point::new(2020., 260.), 1.))?;
-    shots.take("d-asks")?;
-    shots.bench.update(|s, _, cx| {
-        s.session_layer
-            .update(cx, |l, cx| l.open(Some(CardId::from(1)), cx));
+    shots.bench.update(|s, w, cx| {
+        s.choose_session(None, w, cx);
+        s.session_layer.update(cx, |l, cx| {
+            l.column = true;
+            cx.notify();
+        });
     })?;
-    shots.take("c-whole")?;
-    Ok(())
+    look(shots, Camera::new(Point::new(560., 290.), 1.))?;
+    shots.take("b2-column")?;
+    shots.bench.update(|s, w, cx| {
+        s.session_layer.update(cx, |l, cx| {
+            l.column = false;
+            cx.notify();
+        });
+        s.choose_session(Some(d), w, cx);
+    })?;
+    look(shots, Camera::new(Point::new(1880., 330.), 1.))?;
+    shots.take("d-asks")?;
+    shots
+        .bench
+        .update(|s, w, cx| s.open_whole(a, Some(0), w, cx))?;
+    shots.take("c-changes")?;
+    shots.bench.update(|s, w, cx| {
+        s.close_whole(w, cx);
+        s.open_whole(a, None, w, cx);
+    })?;
+    shots.take("c-page")?;
+    shots.bench.update(|s, w, cx| {
+        s.close_whole(w, cx);
+        s.choose_session(None, w, cx);
+        s.begin_session(agent::Provider::Codex, w, cx);
+    })?;
+    look(shots, Camera::new(Point::new(560., 330.), 1.))?;
+    shots.take("e-start")
 }

@@ -152,6 +152,14 @@ impl Shell {
                     seen: (*at + well.origin).intersect(&well),
                 })
                 .collect();
+            // The page of an agent whose work is open in full.
+            let staged = self.session_layer.read(cx).staged();
+            let staged = staged.filter(|_| self.place == Place::Canvas && !placed);
+            board.staged = staged.is_some();
+            let tiles = match staged {
+                Some((id, at)) => vec![super::board::Beside { id, at, seen: at }],
+                None => tiles,
+            };
             let resizing = self.side.resize.is_some()
                 || self.sidebar.moving()
                 || self.aside.moving()
@@ -181,6 +189,21 @@ impl Shell {
                 let canvas = self.canvas.clone();
                 cx.defer(move |cx| canvas.update(cx, |_, cx| cx.notify()));
             }
+        }
+        // Work that is open in full covers every page but its own.
+        if self.place == Place::Canvas
+            && let Some(talk) = self.whole_talk(well.size.width, cx)
+        {
+            let page = self.board.borrow().staged;
+            let bar = head::bar() + size::control_l() + tokens::space::s12();
+            let part = if page {
+                gpui::Bounds::new(Default::default(), gpui::size(talk, well.size.height))
+            } else {
+                gpui::Bounds::new(Default::default(), well.size)
+            };
+            let above = gpui::Bounds::new(Default::default(), gpui::size(well.size.width, bar));
+            overlays.push(part);
+            overlays.push(above);
         }
         let mut stopped: Vec<_> = Vec::new();
         let mut replaced = Vec::new();
@@ -284,6 +307,11 @@ impl Shell {
         });
         let content = place()
             .id("content")
+            .when(self.speaks_to_session(), |el| {
+                el.capture_any_mouse_down(cx.listener(|this, e: &gpui::MouseDownEvent, w, cx| {
+                    this.press_beside(e, w, cx)
+                }))
+            })
             .drag_over::<zephium_ui::parts::sidebar::Carry>({
                 let ink = look.ink.secondary;
                 let active = self.place == Place::Canvas && !placed;

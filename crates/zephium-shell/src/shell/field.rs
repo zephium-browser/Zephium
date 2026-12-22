@@ -523,6 +523,9 @@ impl Shell {
         {
             return false;
         }
+        if self.session_key(&text, window, cx) {
+            return true;
+        }
         let chosen = self.canvas.read(cx).selection.focus.map(CardId::from);
         if let Some(note) = chosen
             .and_then(|id| self.notes.get(&id))

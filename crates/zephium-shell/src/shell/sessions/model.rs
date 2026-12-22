@@ -26,7 +26,7 @@ pub(in crate::shell) fn known(provider: &agent::Provider) -> (Maker, SharedStrin
     }
 }
 
-fn capital(name: &str) -> SharedString {
+pub(super) fn capital(name: &str) -> SharedString {
     let mut letters = name.chars();
     let first = letters.next().into_iter().flat_map(char::to_uppercase);
     first.chain(letters).collect::<String>().into()
@@ -41,21 +41,39 @@ pub(in crate::shell) struct Work {
     pub model: SharedString,
     pub effort: SharedString,
     pub mode: SharedString,
+    /// What can be chosen for it, as it says itself.
+    pub can: agent::Capabilities,
     pub state: State,
     pub items: Vec<Item>,
     /// How the last turn ended, until the person has looked at it.
     pub ended: Option<agent::TurnOutcome>,
     pub seen: bool,
     pub request: Option<agent::Request>,
+    /// What it is told once it is done with this.
     pub queued: Vec<SharedString>,
+    /// On its way to it, and seen at once.
+    pub sending: Option<SharedString>,
+    /// The answers given so far, where it asks more than one thing at once.
+    pub picks: Vec<String>,
+    /// The person answered, and it has not said yet that it heard.
+    pub answered: bool,
+    /// What it changed in its last turn can be taken back.
+    pub undoes: bool,
+    /// What was said before this one went on.
+    pub older: Vec<Item>,
+    /// Where it serves a page, and the card that page is on.
+    pub serves: Option<u16>,
+    pub page: Option<CardId>,
     pub began: Option<Instant>,
     pub used: Option<(u64, u64)>,
     /// Since when each thing it is at now goes on.
     pub since: HashMap<agent::ItemId, Instant>,
     /// What was read of each message, by how much of it there was.
     read: HashMap<agent::ItemId, (usize, Rc<Vec<Section>>)>,
+    /// How much of the message it writes now is on the screen, in bytes.
+    shown: Option<(agent::ItemId, f32, Instant)>,
     /// Counts up with everything that is told.
-    pub told: u64,
+    pub count: u64,
 }
 
 /// A file as the whole piece of work changed it.
@@ -84,6 +102,43 @@ impl File {
     }
 }
 
+/// What it does or did with `item`, in a few words.
+pub(in crate::shell) fn said(item: &Item) -> String {
+    let words = item.summary();
+    let ItemBody::Command { command, .. } = &item.body else {
+        return words;
+    };
+    let Some(name) = plain_name(command) else {
+        return words;
+    };
+    match words.as_str() {
+        "Ran a command" => format!("Ran {name}"),
+        "Running a command" => match item.status {
+            ItemStatus::Failed => format!("{name} did not work"),
+            _ => format!("Running {name}"),
+        },
+        _ => words,
+    }
+}
+
+/// The first words of a command, for as long as they are plain ones. A
+/// value, an address or a setting may be private.
+fn plain_name(command: &str) -> Option<String> {
+    let last = command.rsplit("&&").next()?.trim();
+    let plain = |w: &&str| {
+        w.len() <= 24
+            && w.starts_with(|c: char| c.is_ascii_lowercase())
+            && w.bytes()
+                .all(|c| c.is_ascii_lowercase() || matches!(c, b'-' | b':' | b'.' | b'/'))
+    };
+    let words: Vec<&str> = last
+        .split_ascii_whitespace()
+        .take_while(plain)
+        .take(3)
+        .collect();
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
 /// A stretch of a turn, in its order.
 pub(in crate::shell) enum Stretch<'a> {
     Words(&'a Item),
@@ -110,17 +165,26 @@ impl Work {
             model: SharedString::default(),
             effort: SharedString::default(),
             mode: SharedString::default(),
+            can: agent::Capabilities::default(),
             state: State::Starting(agent::Phase::Launching),
             items: vec![],
             ended: None,
             seen: false,
             request: None,
             queued: vec![],
+            picks: vec![],
+            answered: false,
+            undoes: false,
+            sending: None,
+            older: vec![],
+            serves: None,
+            page: None,
             began: None,
             used: None,
             since: HashMap::new(),
             read: HashMap::new(),
-            told: 0,
+            shown: None,
+            count: 0,
         }
     }
 
@@ -129,15 +193,89 @@ impl Work {
         if let Some(start) = &feed.start {
             self.take(start);
         }
-        self.items = feed.items.clone();
+        self.items = self.with_older(feed.items.clone());
+        if !feed.items.is_empty() {
+            self.sending = None;
+        }
+        self.queued.truncate(feed.queued);
+        // What was said before anybody looked is simply there.
+        let last = self
+            .items
+            .iter()
+            .rfind(|i| matches!(i.body, ItemBody::Agent { .. }));
+        self.shown = last.map(|i| (i.id.clone(), f32::MAX, Instant::now()));
         if let Some(usage) = &feed.usage {
             self.take(usage);
         }
         self.take(&SessionEvent::State(feed.state.clone()));
     }
 
+    fn with_older(&self, items: Vec<Item>) -> Vec<Item> {
+        let known = |old: &&Item| !items.iter().any(|i| i.id == old.id);
+        let mut all: Vec<Item> = self.older.iter().filter(known).cloned().collect();
+        all.extend(items);
+        all
+    }
+
+    /// Nothing runs any more; this is what is left of it.
+    pub fn rest(&mut self, items: Vec<Item>) {
+        if !items.is_empty() || self.items.is_empty() {
+            self.items = self.with_older(items);
+        }
+        self.request = None;
+        self.since.clear();
+        if self.works() || matches!(self.state, State::NeedsYou { .. }) {
+            self.state = State::Failed(agent::Failure::Exited {
+                code: None,
+                signal: None,
+            });
+        }
+        self.count += 1;
+    }
+
+    /// The person chose the `n`th of what it offers. What is to be said to
+    /// it, once it has everything it asked.
+    pub fn pick(&mut self, n: usize) -> Option<agent::Answer> {
+        let request = self.request.as_ref()?;
+        if let agent::RequestKind::Question { questions } = &request.kind {
+            let label = questions
+                .get(self.picks.len())?
+                .options
+                .get(n)?
+                .label
+                .clone();
+            return self.picked(label);
+        }
+        let option = request.options.get(n)?;
+        Some(agent::Answer::Option(option.native.clone()))
+    }
+
+    /// The same in words of their own.
+    pub fn picked(&mut self, words: String) -> Option<agent::Answer> {
+        let agent::RequestKind::Question { questions } = &self.request.as_ref()?.kind else {
+            return None;
+        };
+        self.picks.push(words);
+        (self.picks.len() == questions.len())
+            .then(|| agent::Answer::Answers(self.picks.iter().map(|p| vec![p.clone()]).collect()))
+    }
+
+    pub fn configured(&mut self, change: &agent::ConfigChange) {
+        match change {
+            agent::ConfigChange::Model(id) => {
+                let named = self.can.models.iter().find(|m| m.id == *id);
+                self.model = named.map_or(id, |m| &m.label).clone().into();
+            }
+            agent::ConfigChange::Effort(effort) => self.effort = capital(effort),
+            agent::ConfigChange::Mode(mode) => {
+                let named = self.can.modes.iter().find(|m| m.id == *mode);
+                self.mode = named.map_or(&mode.0, |m| &m.label).clone().into();
+            }
+        }
+    }
+
     pub fn take(&mut self, event: &SessionEvent) {
-        self.told += 1;
+        self.count += 1;
         match event {
             SessionEvent::Started {
                 model,
@@ -148,6 +286,7 @@ impl Work {
                     let named = capabilities.models.iter().find(|m| m.id == *id);
                     self.model = named.map_or(id, |m| &m.label).clone().into();
                 }
+                self.can = capabilities.clone();
             }
             SessionEvent::State(state) => {
                 if !matches!(state, State::NeedsYou { .. }) {
@@ -156,6 +295,10 @@ impl Work {
                 self.state = state.clone();
             }
             SessionEvent::TurnStarted { .. } => {
+                // The first of what waited is what it is at now.
+                if !self.queued.is_empty() && self.ended.is_some() {
+                    self.queued.remove(0);
+                }
                 self.began = Some(Instant::now());
                 self.ended = None;
                 self.seen = false;
@@ -165,6 +308,9 @@ impl Work {
                 self.ended = Some(outcome.clone());
             }
             SessionEvent::Item(item) => {
+                if matches!(item.body, ItemBody::User { .. }) {
+                    self.sending = None;
+                }
                 if item.status == ItemStatus::Running {
                     self.since
                         .entry(item.id.clone())
@@ -188,7 +334,11 @@ impl Work {
                     _ => {}
                 }
             }
-            SessionEvent::RequestOpened(request) => self.request = Some(request.clone()),
+            SessionEvent::RequestOpened(request) => {
+                self.picks.clear();
+                self.answered = false;
+                self.request = Some(request.clone());
+            }
             SessionEvent::RequestSettled { id, .. } => {
                 if self.request.as_ref().is_some_and(|r| r.id == *id) {
                     self.request = None;
@@ -207,14 +357,41 @@ impl Work {
         }
     }
 
+    /// What the sidebar says of it.
+    pub fn told(&self) -> super::Told {
+        let plan = self.items.iter().rev().find_map(|i| match &i.body {
+            ItemBody::Plan { entries } => Some(entries),
+            _ => None,
+        });
+        let end = plan.filter(|_| self.works()).map(|plan| {
+            let done = plan
+                .iter()
+                .filter(|e| e.status == agent::PlanStatus::Completed);
+            format!("{} of {}", done.count(), plan.len()).into()
+        });
+        super::Told {
+            name: self.title.clone(),
+            maker: self.maker,
+            run: match self.mark(Turning::Going) {
+                RunState::Done | RunState::Stopped => None,
+                run => Some(run),
+            },
+            end,
+        }
+    }
+
     pub fn works(&self) -> bool {
-        matches!(
-            self.state,
-            State::Starting(_) | State::Working { .. } | State::Stopping
-        )
+        self.sending.is_some()
+            || matches!(
+                self.state,
+                State::Starting(_) | State::Working { .. } | State::Stopping
+            )
     }
 
     pub fn mark(&self, turning: Turning) -> RunState {
+        if self.sending.is_some() {
+            return RunState::Working(turning);
+        }
         match &self.state {
             State::Starting(_) => RunState::Starting,
             State::Working { .. } | State::Stopping => RunState::Working(turning),
@@ -231,6 +408,9 @@ impl Work {
 
     /// Where it stands, in a few plain words.
     pub fn now(&self) -> SharedString {
+        if self.sending.is_some() && !matches!(self.state, State::Starting(_)) {
+            return "Thinking".into();
+        }
         match &self.state {
             State::Starting(agent::Phase::Resuming) => "Goes on from where it was".into(),
             State::Starting(_) => "Starting".into(),
@@ -253,7 +433,7 @@ impl Work {
         let live = |i: &&Item| i.status == ItemStatus::Running;
         match self.items.iter().rfind(live).map(|i| (&i.body, i)) {
             Some((ItemBody::Agent { .. }, _)) => "Writing".into(),
-            Some((_, item)) => item.summary().into(),
+            Some((_, item)) => said(item).into(),
             None => "Thinking".into(),
         }
     }
@@ -265,9 +445,9 @@ impl Work {
             return "Waits for you".into();
         };
         match &request.kind {
-            Kind::Question { questions } => match questions.as_slice() {
-                [one] => one.text.clone().into(),
-                many => format!("Has {} questions for you", many.len()).into(),
+            Kind::Question { questions } => match questions.get(self.picks.len()) {
+                Some(one) => one.text.clone().into(),
+                None => "Waits for you".into(),
             },
             Kind::Command { .. } => "Asks to run a command".into(),
             Kind::Edit { files, .. } if files.len() > 1 => {
@@ -277,6 +457,18 @@ impl Work {
             Kind::Plan { .. } => "Has a plan for you to look at".into(),
             Kind::Elicitation { message } => message.clone().into(),
             Kind::Permission { .. } | Kind::Tool { .. } => "Asks for permission".into(),
+        }
+    }
+
+    /// What keeps it from going on.
+    pub fn failure(&self) -> Option<&agent::Failure> {
+        match (&self.state, &self.ended) {
+            (State::Failed(failure), _) => Some(failure),
+            (
+                State::Ready { .. } | State::Stopped(_),
+                Some(agent::TurnOutcome::Failed(failure)),
+            ) => Some(failure),
+            _ => None,
         }
     }
 
@@ -312,7 +504,8 @@ impl Work {
     }
 
     pub fn turn(&self) -> Option<&TurnId> {
-        self.items.last().map(|i| &i.turn)
+        let last = self.items.last().filter(|_| self.sending.is_none());
+        last.map(|i| &i.turn)
     }
 
     /// The turns, each with what was asked and what came of it in its order.
@@ -359,11 +552,22 @@ impl Work {
                 },
             }
         }
-        turns.into_iter().map(|(_, turn)| turn).collect()
+        let sending = self.sending.iter().map(|words| Turn {
+            asked: Some((words, &[])),
+            parts: vec![],
+        });
+        turns
+            .into_iter()
+            .map(|(_, turn)| turn)
+            .chain(sending)
+            .collect()
     }
 
     /// What was last asked of it.
     pub fn asked(&self) -> Option<(&str, &[agent::AttachmentRef])> {
+        if let Some(words) = &self.sending {
+            return Some((words, &[]));
+        }
         self.items.iter().rev().find_map(|i| match &i.body {
             ItemBody::User {
                 text, attachments, ..
@@ -379,6 +583,50 @@ impl Work {
         here.find(|i| matches!(i.body, ItemBody::Agent { .. }))
     }
 
+    /// Words come in lumps and are shown as if they were written: a few more
+    /// with every frame, faster the more there are. True while some are left.
+    pub fn write_on(&mut self, now: Instant, at_once: bool) -> bool {
+        /// Bytes in a second at least, and how soon the rest is there.
+        const LEAST: f32 = 80.;
+        const SOON: f32 = 0.35;
+        let last = self.items.iter().rev().find_map(|i| match &i.body {
+            ItemBody::Agent { markdown } => Some((i, markdown.len())),
+            _ => None,
+        });
+        let Some((item, all)) = last.map(|(i, all)| (i, all as f32)) else {
+            return false;
+        };
+        let live = item.status == ItemStatus::Running;
+        let (shown, since) = match &self.shown {
+            Some((id, shown, since)) if *id == item.id => (*shown, *since),
+            // One that was over before it was seen is simply there.
+            _ if !live => (all, now),
+            _ => (0., now),
+        };
+        let on = now.saturating_duration_since(since).as_secs_f32().min(0.1);
+        let shown = match at_once {
+            true => all,
+            false => (shown + on * LEAST.max((all - shown) / SOON)).min(all),
+        };
+        self.shown = Some((item.id.clone(), shown, now));
+        shown < all
+    }
+
+    /// Where the words end that are on the screen, never within one.
+    fn written(&self, id: &agent::ItemId, words: &str) -> usize {
+        let Some((_, shown, _)) = self.shown.as_ref().filter(|s| s.0 == *id) else {
+            return words.len();
+        };
+        let mut end = *shown as usize;
+        if end >= words.len() {
+            return words.len();
+        }
+        while !words.is_char_boundary(end) {
+            end -= 1;
+        }
+        words[..end].rfind(char::is_whitespace).unwrap_or(0)
+    }
+
     /// Its words in sections. A message that grew is read again, the others
     /// are kept as they were read.
     pub fn sections(&mut self, id: &agent::ItemId) -> Rc<Vec<Section>> {
@@ -386,11 +634,12 @@ impl Work {
         let Some(ItemBody::Agent { markdown }) = item.map(|i| &i.body) else {
             return Rc::default();
         };
+        let end = self.written(id, markdown);
         match self.read.get(id) {
-            Some((long, read)) if *long == markdown.len() => read.clone(),
+            Some((long, read)) if *long == end => read.clone(),
             _ => {
-                let read = Rc::new(read_words(markdown));
-                self.read.insert(id.clone(), (markdown.len(), read.clone()));
+                let read = Rc::new(read_words(&markdown[..end]));
+                self.read.insert(id.clone(), (end, read.clone()));
                 read
             }
         }

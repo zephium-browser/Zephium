@@ -2,43 +2,215 @@
 //! what it changed and what it serves.
 
 pub(super) mod diff;
+mod field;
 pub(super) mod layer;
+mod live;
 pub(super) mod model;
 mod near;
+mod start;
 mod whole;
 mod words;
 
 pub use layer::SessionIntent;
 pub(super) use layer::SessionLayer;
-pub(super) use model::Work;
+pub(super) use model::{known, Work};
+pub(super) use start::Given;
+use start::{New, Starting};
 
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use gpui::{
     div, px, AnyElement, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
+    Window,
 };
 use zephium_canvas::model::{Camera, Point, Rect};
 use zephium_canvas::Canvas;
+use zephium_host::cards::outside::protocol;
 use zephium_ui::tokens::ActiveLook as _;
 
-use super::Shell;
-use crate::model::CardId;
+use super::{Place, Shell};
+use crate::model::{CanvasBounds as _, CardId};
+
+/// One that was just started and is about to be told of.
+struct Come {
+    card: CardId,
+    at: Option<Point>,
+    /// What stood there for it until now.
+    before: CardId,
+    /// The person is still at it, and has not gone elsewhere meanwhile.
+    follows: bool,
+}
+
+/// What the window knows of the coding agents of its workspace.
+#[derive(Default)]
+pub(super) struct Working {
+    live: HashMap<CardId, live::Live>,
+    /// The one that is spoken to.
+    pub(super) chosen: Option<CardId>,
+    /// The one that is about to be started.
+    pub(super) new: Option<New>,
+    field: Option<field::Field>,
+    drafts: HashMap<CardId, (String, Vec<Given>)>,
+    /// Words that did not reach the one they were for.
+    returned: Option<CardId>,
+    unsent: Option<(String, Vec<Given>)>,
+    /// What was said before one went on, until it is there.
+    before: HashMap<CardId, Vec<protocol::Item>>,
+    come: Option<Come>,
+    /// The ones on this computer.
+    pub(super) installed: Vec<protocol::Provider>,
+    /// How each stands in the sidebar.
+    pub(super) rows: HashMap<CardId, Told>,
+    folder: Option<std::path::PathBuf>,
+    starting: bool,
+    again: bool,
+    finding: Option<Task<()>>,
+    reading: Option<Task<()>>,
+}
+
+/// One of them in the sidebar.
+#[derive(Clone, PartialEq)]
+pub(super) struct Told {
+    pub name: SharedString,
+    pub maker: zephium_ui::maker::Maker,
+    pub run: Option<zephium_ui::parts::RunState>,
+    pub end: Option<SharedString>,
+}
 
 impl Shell {
-    pub(super) fn session_intent(&mut self, intent: &SessionIntent, cx: &mut Context<Self>) {
-        match intent {
-            SessionIntent::Open(card) => {
-                let card = *card;
-                self.session_layer
-                    .update(cx, |l, cx| l.open(Some(card), cx));
-            }
-            SessionIntent::Close => self.session_layer.update(cx, |l, cx| l.open(None, cx)),
-            SessionIntent::Answer(..)
-            | SessionIntent::File(..)
-            | SessionIntent::Link(..)
-            | SessionIntent::Stop(_) => {}
+    /// Follows the work with what the sidebar says of it. True where that
+    /// changed.
+    pub(super) fn tell_sessions(&mut self, cx: &mut Context<Self>) -> bool {
+        let layer = self.session_layer.read(cx);
+        let rows = layer.works.iter().map(|w| (w.card, w.told())).collect();
+        if self.working.rows == rows {
+            return false;
         }
+        self.working.rows = rows;
+        gpui::App::notify(cx, self.side.layer.entity_id());
+        true
+    }
+
+    pub(super) fn session_intent(
+        &mut self,
+        intent: &SessionIntent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match intent {
+            SessionIntent::Choose(card) => {
+                self.focus_canvas(window, cx);
+                self.choose_session(Some(*card), window, cx);
+            }
+            SessionIntent::Open(card) => self.open_whole(*card, None, window, cx),
+            SessionIntent::Close => self.close_whole(window, cx),
+            SessionIntent::Answer(card, n) => self.answer_session(*card, *n, cx),
+            SessionIntent::File(card, n) => self.open_whole(*card, Some(*n), window, cx),
+            SessionIntent::Link(_, url) => {
+                self.session_layer.update(cx, |l, cx| l.open(None, cx));
+                self.open_page(url.clone(), crate::model::Origin::Field);
+            }
+            SessionIntent::Serve(card) => self.open_served(*card, cx),
+            SessionIntent::Copy(words) => self.copy_words(words.clone(), cx),
+            SessionIntent::Moved(card, at) => {
+                if let Some(known) = self.run_cards().get(card) {
+                    let mut bounds = known.bounds;
+                    (bounds.x, bounds.y) = (at.x.round() as i32, at.y.round() as i32);
+                    self.enqueue(crate::model::Ask::Place(vec![(*card, bounds)]));
+                }
+            }
+            SessionIntent::Over(card, by) => self.second_look(*card, by.clone(), cx),
+            SessionIntent::Point(at) => self.point_words(at, window, cx),
+            SessionIntent::Undo(card) => self.undo_turn(*card, cx),
+            SessionIntent::Staged => {
+                self.canvas.update(cx, |_, cx| cx.notify());
+                cx.notify();
+            }
+            SessionIntent::GoOn(card) => {
+                self.choose_session(Some(*card), window, cx);
+                self.open_words(window, cx);
+            }
+        }
+    }
+
+    pub(super) fn open_whole(
+        &mut self,
+        card: CardId,
+        file: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.choose_session(Some(card), window, cx);
+        let page = self.session_layer.read(cx).work(card).and_then(|w| w.page);
+        let picture = page.and_then(|p| self.board.borrow().media.picture(p));
+        self.session_layer.update(cx, |l, cx| {
+            l.picture = picture;
+            l.open(Some(card), cx);
+            if let Some(n) = file {
+                l.show_file(n, cx);
+            }
+        });
+        self.open_words(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_whole(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.session_layer.update(cx, |l, cx| l.open(None, cx));
+        self.focus_canvas(window, cx);
+        cx.notify();
+    }
+
+    /// A run of a coding agent. It has no place at the right side, which is
+    /// for our own.
+    pub(super) fn works_outside(&self, run: zephium_core::product::ResourceId) -> bool {
+        let tasks = &self.store.state.attention.tasks;
+        tasks.get(&run).is_some_and(|(task, _)| {
+            task.context.owner == zephium_core::product::Owner::OutsideAgent(run)
+        })
+    }
+
+    /// The room its words have while one is open in full.
+    pub(super) fn whole_talk(&self, wide: gpui::Pixels, cx: &gpui::App) -> Option<gpui::Pixels> {
+        let open = self.session_layer.read(cx).whole.is_some() && self.place == Place::Canvas;
+        open.then(|| px(whole::talk(f32::from(wide))))
+    }
+
+    /// A press where nothing lies leaves the one that was spoken to. One on
+    /// another card does not: it may be given to it.
+    pub(super) fn press_beside(
+        &mut self,
+        e: &gpui::MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if e.button != gpui::MouseButton::Left
+            || self.place != Place::Canvas
+            || self.places.open.is_some()
+            || self.session_layer.read(cx).whole.is_some()
+        {
+            return;
+        }
+        let on = |bounds: gpui::Bounds<gpui::Pixels>| bounds.contains(&e.position);
+        if self.island_bounds.is_some_and(on) || on(self.field_bounds) {
+            return;
+        }
+        let at = self.drop_world(e.position, cx);
+        let card = self
+            .cards()
+            .iter()
+            .any(|c| layer::holds(c.bounds.rect(), at));
+        if card || self.session_layer.read(cx).under(at).is_some() {
+            return;
+        }
+        self.keep_draft(cx);
+        self.working.new = None;
+        self.choose_session(None, window, cx);
+    }
+
+    /// Whether the island is taken by a session.
+    pub(super) fn speaks_to_session(&self) -> bool {
+        self.working.chosen.is_some() || self.working.new.is_some()
     }
 }

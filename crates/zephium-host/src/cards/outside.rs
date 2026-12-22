@@ -116,6 +116,7 @@ enum Command {
         oneshot::Sender<Result<agent::SendDisposition, Error>>,
     ),
     Act(Session, Action, oneshot::Sender<Result<(), Error>>),
+    TakeBack(Session, oneshot::Sender<Result<bool, Error>>),
     Publish(
         Session,
         String,
@@ -244,6 +245,10 @@ impl Outside {
     ) -> Result<agent::SendDisposition, Error> {
         self.call(|tx| Command::Message(key, Box::new(message), tx))
             .await
+    }
+    /// Takes back the last message that still waits. False once all were sent.
+    pub async fn take_back(&self, key: Session) -> Result<bool, Error> {
+        self.call(|tx| Command::TakeBack(key, tx)).await
     }
     pub async fn act(&self, key: Session, action: Action) -> Result<(), Error> {
         self.call(|tx| Command::Act(key, action, tx)).await
@@ -854,6 +859,9 @@ async fn pump(
                     Action::Finish => sessions.finish(key).await,
                 };
                 let _ = tx.send(result);
+            }
+            Ok(Err(Input::Command(Command::TakeBack(key, tx)))) => {
+                let _ = tx.send(sessions.take_back(key).await);
             }
             Ok(Err(Input::Command(Command::Publish(key, name, bytes, preview, tx)))) => {
                 let result = if visible.active_scope(key.scope) {
