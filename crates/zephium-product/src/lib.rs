@@ -446,8 +446,14 @@ impl ProductService {
             .await
     }
 
-    pub async fn take_reminders(&self, day: Date, minute: u16) -> Result<Option<String>, Error> {
-        self.on_worker(move |w| w.store.take_reminders(day, minute))
+    /// What the clock has to say, after the one that was just dealt with.
+    pub async fn take_reminders(
+        &self,
+        day: Date,
+        minute: u16,
+        heard: Option<ResourceId>,
+    ) -> Result<zephium_core::product::Reminders, Error> {
+        self.on_worker(move |w| w.store.take_reminders(day, minute, heard))
             .await
     }
 

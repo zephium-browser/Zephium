@@ -9,9 +9,12 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent,
 };
 use zephium_ui::{
-    material::{edge_layer, Reach, Relief},
-    parts::{inline, sidebar::Carry, DialMark, Stand, StandButton, Typed as _},
-    tokens::{line, opacity, radius, text, ActiveLook as _, Depth},
+    material::{edge_layer, Edge, Reach, Relief},
+    parts::{
+        inline, sidebar::Carry, Body, Button, ButtonSize, DialMark, Menu, MenuItem, Opens, Stand,
+        StandButton, Typed as _,
+    },
+    tokens::{line, opacity, radius, text, ActiveLook as _, Depth, Look},
 };
 
 /// The room above the first hour, for half of its name.
@@ -66,6 +69,11 @@ impl Calendar {
         let next = (was + by * 0.3).clamp(-most, Pixels::ZERO);
         (next != was).then_some(next)
     }
+}
+
+/// The edge of what lies over something of the same colour.
+fn lies_over(look: &Look) -> impl IntoElement {
+    edge_layer(radius::row(), Edge::closed(look.guide, line::edge()))
 }
 
 impl Shell {
@@ -261,12 +269,15 @@ impl Shell {
         slot: Slot,
         area: gpui::Size<Pixels>,
         held: bool,
+        lies: Lies,
         cx: &Context<Self>,
     ) -> AnyElement {
         let look = cx.look();
         let id = t.id;
         let done = t.done != self.ticking(id);
-        let two = area.height >= text::label().line + text::caption().line + space::s8();
+        // Only its first line is sure to be seen under another.
+        let two =
+            !lies.under && area.height >= text::label().line + text::caption().line + space::s8();
         // A narrow column keeps its room for the name.
         let marks = area.width >= size::table_row() * 3. && area.height >= text::label().line;
         let tight = !two;
@@ -323,7 +334,9 @@ impl Shell {
             .min_w_0()
             .flex()
             .when(two, |el| el.flex_col())
-            .when(!two, |el| el.items_center().gap(space::s8()))
+            .when(!two, |el| {
+                el.items_center().gap(space::s8()).h(text::label().line)
+            })
             .child(name.when(!two, |el| el.flex_1()))
             .when(two || marks || held, |el| el.child(when));
         let chosen = self
@@ -372,7 +385,8 @@ impl Shell {
             .size_full()
             .flex()
             .gap(space::s8())
-            .when(tight, |el| el.items_center())
+            .when(tight && !lies.under, |el| el.items_center())
+            .when(lies.under, |el| el.items_start().pt(space::s2()))
             .px(space::s8())
             .when(two, |el| el.py(space::s4()))
             .rounded(r)
@@ -397,9 +411,12 @@ impl Shell {
             .when(held, |el| {
                 el.child(edge_layer(r, look.edge(Relief::Raised, Reach::Panel)))
             })
-            .children(
-                mark.map(|el| el.when(two, |el| el.h(text::label().line).flex().items_center())),
-            )
+            .when(lies.over && !held, |el| el.child(lies_over(&look)))
+            .children(mark.map(|el| {
+                el.when(two || lies.under, |el| {
+                    el.h(text::label().line).flex().items_center()
+                })
+            }))
             .child(words)
             .on_mouse_down(
                 MouseButton::Left,
@@ -421,9 +438,17 @@ impl Shell {
         e: &p::Event,
         key: usize,
         area: gpui::Size<Pixels>,
+        lies: Lies,
         cx: &Context<Self>,
     ) -> AnyElement {
         let look = cx.look();
+        let r = radius::row();
+        let cal = self.places.planner.calendar.as_ref();
+        let ground = if cal.is_some_and(|c| c.whole) {
+            look.tone.overlay
+        } else {
+            look.tone.raised
+        };
         let focus = e.minutes.is_some();
         let round = e.minutes.filter(|_| area.width >= size::table_row() * 3.);
         let title = if focus && (e.title.is_empty() || day_named(&e.title).is_some()) {
@@ -436,12 +461,18 @@ impl Shell {
             .id(("hour-event", key))
             .size_full()
             .flex()
-            .when(tall, |el| el.items_start().py(space::s6()))
-            .when(!tall, |el| el.items_center())
+            .relative()
+            .when(lies.under, |el| el.items_start().pt(space::s2()))
+            .when(tall && !lies.under, |el| el.items_start().py(space::s6()))
+            .when(!tall && !lies.under, |el| el.items_center())
             .gap(space::s8())
             .px(space::s8())
             .rounded(radius::row())
-            .when(focus, |el| el.bg(look.fill.quiet))
+            .when(focus || lies.over, |el| {
+                el.bg(ground)
+                    .child(div().absolute().inset_0().rounded(r).bg(look.fill.quiet))
+            })
+            .when(lies.over, |el| el.child(lies_over(&look)))
             .child(if focus {
                 DialMark::new(60.).side(size::icon_s()).into_any_element()
             } else {
@@ -521,13 +552,13 @@ impl Shell {
         let findings = self.calendar_findings(first, cal.days());
         let rounds = self.places.hours.under_way(today);
         let held = cal.hold.filter(|h| h.moved);
-        let place = |slot: Slot, lane: usize, lanes: usize| {
+        let place = |slot: Slot| {
             let day = slot.day.epoch_days() - first.epoch_days();
-            let width = (grid.column - space::s6()) / lanes as f32;
+            let width = grid.column - space::s6();
             let high = y(slot.to - slot.from).max(text::label().line);
             Bounds::new(
                 point(
-                    grid.left(day) + space::s4() + width * lane as f32,
+                    grid.left(day) + space::s4(),
                     inset() + y(slot.from) + line::edge(),
                 ),
                 gpui::size(width - space::s2(), high - line::edge() * 2.),
@@ -571,17 +602,50 @@ impl Shell {
             let spans: Vec<_> = items
                 .iter()
                 .map(|(slot, _)| {
-                    let at = place(*slot, 0, 1);
+                    let at = place(*slot);
                     (at.top(), at.bottom())
                 })
                 .collect();
-            for ((slot, entry), (lane, count)) in items.into_iter().zip(lanes(&spans)) {
-                let at = place(slot, lane, count);
-                let el = match entry {
-                    Entry::Task(t) => self.hour_task(t, slot, at.size, false, cx),
-                    Entry::Event(e) => self.hour_event(e, blocks.len(), at.size, cx),
+            let (laid, more) = stack(&spans, text::label().line + space::s4());
+            let mut last = None;
+            for ((slot, entry), lies) in items.iter().zip(laid) {
+                let Some(lies) = lies else { continue };
+                let mut at = place(*slot);
+                if lies.inward {
+                    at.origin.x += space::s12();
+                    at.size.width -= space::s12();
+                }
+                at.origin.y = lies.top;
+                at.size.height = lies.bottom - lies.top;
+                let block = |lies| match entry {
+                    Entry::Task(t) => self.hour_task(t, *slot, at.size, false, lies, cx),
+                    Entry::Event(e) => self.hour_event(e, blocks.len(), at.size, lies, cx),
                 };
-                blocks.push(stand(at, el));
+                // The one that is chosen lies on top, and is seen whole.
+                if matches!(entry, Entry::Task(t) if cal.selected == Some(t.id)) {
+                    let lies = Lies {
+                        over: lies.over || lies.under,
+                        under: false,
+                        ..lies
+                    };
+                    last = Some(stand(at, block(lies)));
+                } else {
+                    let el = block(lies);
+                    blocks.push(stand(at, el));
+                }
+            }
+            blocks.extend(last);
+            for More { top, which } in more {
+                let tasks = which.into_iter().filter_map(|i| match items[i].1 {
+                    Entry::Task(t) => Some(t),
+                    Entry::Event(_) => None,
+                });
+                let tasks: Vec<_> = tasks.collect();
+                if !tasks.is_empty() {
+                    let left = place(Slot::new(date, 0, STEP)).left() + space::s24();
+                    let more = self.more_at_hour(&tasks, cx);
+                    blocks.push(div().absolute().left(left).top(top).child(more));
+                }
             }
         }
         let current_day = today.epoch_days() - first.epoch_days();
@@ -618,10 +682,10 @@ impl Shell {
             let long = cal.task(id).and_then(|t| t.minutes);
             let to = (u32::from(m) + long.unwrap_or(HOUR.into())).min(DAY.into());
             let slot = Slot::new(day, m, to as u16);
-            layer = layer.child(stand(place(slot, 0, 1), self.drawn_slot(slot, false, cx)));
+            layer = layer.child(stand(place(slot), self.drawn_slot(slot, false, cx)));
         }
         if let Some(hold) = held {
-            let at = place(hold.slot, 0, 1);
+            let at = place(hold.slot);
             let task = hold.task().and_then(|id| cal.task(id));
             let el = match task {
                 Some(t) => div()
@@ -629,14 +693,14 @@ impl Shell {
                     .rounded(radius::row())
                     .shadow(look.shadow(Depth::Card))
                     .when(hold.out, |el| el.opacity(opacity::disabled()))
-                    .child(self.hour_task(t, hold.slot, at.size, true, cx))
+                    .child(self.hour_task(t, hold.slot, at.size, true, Lies::default(), cx))
                     .into_any_element(),
                 None => self.drawn_slot(hold.slot, false, cx),
             };
             layer = layer.child(stand(at, el));
         }
         if let Some(slot) = cal.writing {
-            let mut at = place(slot, 0, 1);
+            let mut at = place(slot);
             let least = text::label().line + text::caption().line + space::s4() + space::s2();
             at.size.height = at.size.height.max(least);
             layer = layer.child(stand(at, self.drawn_slot(slot, true, cx)));
@@ -689,6 +753,34 @@ impl Shell {
             .child(layer)
             .child(follows)
             .into_any_element()
+    }
+
+    /// What has no room beside two others, to be picked from.
+    fn more_at_hour(&self, tasks: &[&p::Planned], cx: &Context<Self>) -> AnyElement {
+        let items = tasks.iter().map(|t| {
+            let id = t.id;
+            let when = t.time.clone().unwrap_or_default();
+            MenuItem::new(SharedString::from(id.to_string()), t.title.clone())
+                .end(when)
+                .on_press(act(cx, move |s, w, cx| {
+                    s.calendar().selected = Some(id);
+                    s.unfold(id, false, w, cx);
+                }))
+        });
+        let id = SharedString::from(format!("more-{}", tasks[0].id));
+        let menu = Menu::new(id.clone(), size::menu_wide()).group(items.collect());
+        let name = format!("{} more", tasks.len());
+        Opens::new(
+            id,
+            move |open, press| {
+                Button::new("more-here", name)
+                    .size(ButtonSize::Small)
+                    .on(open)
+                    .on_press(move |w, cx| press(w, cx))
+            },
+            Body::Menu(menu),
+        )
+        .into_any_element()
     }
 
     /// The open task, beside its hours.

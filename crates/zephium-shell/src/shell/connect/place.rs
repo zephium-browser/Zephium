@@ -37,14 +37,12 @@ impl Shell {
                             s.set_today(today, cx);
                             s.project_places(cx);
                         }
-                        s.store.link.take_reminders(today, minute)
+                        s.store.link.take_reminders(today, minute, None)
                     }) else {
                         break;
                     };
-                    if let Some(message) = check.await {
-                        let _ = this.update(cx, |s, cx| {
-                            s.say_once(message.into(), zephium_ui::sign::Sign::Calendar, cx)
-                        });
+                    if let Ok(said) = check.await {
+                        let _ = this.update(cx, |s, cx| s.rung(said, cx));
                     }
                 }
                 cx.background_executor()
@@ -192,6 +190,7 @@ impl Shell {
     pub(in crate::shell) fn project_places(&mut self, cx: &mut Context<Self>) {
         self.refresh_today_badge(cx);
         self.outcome_pictures(cx);
+        self.ring_again(cx);
         let date = self.today();
         let zone = self.connected.place.zone.as_ref();
         let visits = self

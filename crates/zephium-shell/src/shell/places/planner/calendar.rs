@@ -252,9 +252,29 @@ fn at(pos: Pixels) -> u16 {
 fn snap(pos: Pixels) -> u16 {
     nearest(at(pos))
 }
-fn now() -> u16 {
+pub(in crate::shell::places) fn now() -> u16 {
     let t = jiff::Zoned::now();
     t.hour() as u16 * 60 + t.minute() as u16
+}
+
+/// An hour from now at the next five minutes, while that is still today.
+pub(in crate::shell::places) fn hour_from_now() -> Option<u16> {
+    let m = (now() + HOUR).next_multiple_of(5);
+    (m < DAY).then_some(m)
+}
+
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl Shell {
+    /// Where a minute of the first day stands in the window, and where the
+    /// hours begin.
+    pub(in crate::shell) fn hour_spot(&self, m: u16) -> Option<(Point<Pixels>, Pixels)> {
+        let cal = self.places.planner.calendar.as_ref()?;
+        let bounds = cal.scroll.bounds();
+        let x = bounds.left() + cal.grid.gutter + cal.grid.column / 2.;
+        let top =
+            bounds.top() + cal.scroll.offset().y + zephium_ui::tokens::text::caption().line + y(m);
+        Some((point(x, top), bounds.top()))
+    }
 }
 
 impl Shell {
@@ -715,40 +735,95 @@ impl Shell {
     }
 }
 
-// Colour the interval graph in start order. All members of a connected
-// group share the same lane width, including chains of partial overlaps.
-fn lanes(spans: &[(Pixels, Pixels)]) -> Vec<(usize, usize)> {
-    let mut result = Vec::with_capacity(spans.len());
-    let mut ends = Vec::new();
-    let mut first = 0;
-    for &(start, end) in spans {
-        if ends.iter().all(|&e| e <= start) {
-            for (_, n) in &mut result[first..] {
-                *n = ends.len()
+/// How something lies among what has the same hour.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Lies {
+    /// Moved in, so that what is under it can be seen.
+    inward: bool,
+    top: Pixels,
+    bottom: Pixels,
+    over: bool,
+    under: bool,
+}
+
+/// What has no room there, and where that is said.
+struct More {
+    top: Pixels,
+    which: Vec<usize>,
+}
+
+/// Lays what overlaps over each other, each one's first line left free. More
+/// than two at once are not shown: they are said together, at the height that
+/// is left for it.
+fn stack(spans: &[(Pixels, Pixels)], first: Pixels) -> (Vec<Option<Lies>>, Vec<More>) {
+    let mut laid: Vec<Option<Lies>> = Vec::with_capacity(spans.len());
+    let mut more: Vec<More> = Vec::new();
+    for (i, &(start, end)) in spans.iter().enumerate() {
+        let live = laid.iter_mut().zip(spans).filter(|(_, s)| s.1 > start);
+        let mut live: Vec<_> = live.filter_map(|(l, _)| l.as_mut()).collect();
+        let free = live.iter().map(|l| l.top + first).fold(start, Pixels::max);
+        if live.len() >= 2 {
+            // Under the last one where that is too short to lie on it.
+            let low = live.last().map_or(free, |l| l.bottom);
+            let free = if low - free < first {
+                free.max(low)
+            } else {
+                free
+            };
+            match more
+                .last_mut()
+                .filter(|m| m.which.iter().any(|&j| spans[j].1 > start))
+            {
+                Some(more) => more.which.push(i),
+                None => more.push(More {
+                    top: free,
+                    which: vec![i],
+                }),
             }
-            first = result.len();
-            ends.clear()
+            laid.push(None);
+            continue;
         }
-        let lane = ends.iter().position(|&e| e <= start).unwrap_or(ends.len());
-        if lane == ends.len() {
-            ends.push(end)
-        } else {
-            ends[lane] = end
+        let lies = Lies {
+            inward: live.iter().any(|l| !l.inward),
+            top: free,
+            bottom: end.max(free + first),
+            over: !live.is_empty(),
+            under: false,
+        };
+        for l in &mut live {
+            l.under = true
         }
-        result.push((lane, 0));
+        laid.push(Some(lies));
     }
-    for (_, n) in &mut result[first..] {
-        *n = ends.len()
-    }
-    result
+    (laid, more)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn touching_edges_reuse_a_lane_but_overlapping_chains_keep_their_width() {
-        let intervals = [(505, 530), (510, 570), (530, 555), (570, 600)].map(|(a, b)| (y(a), y(b)));
-        assert_eq!(lanes(&intervals), [(0, 2), (1, 2), (0, 2), (0, 1)]);
+    fn two_at_an_hour_can_both_be_read_and_more_are_said_together() {
+        let line = y(20);
+        let span = |a, b| (y(a), y(b));
+        let (laid, more) = stack(&[span(540, 600), span(540, 570), span(600, 630)], line);
+        let lies: Vec<_> = laid.into_iter().flatten().collect();
+        assert_eq!(lies.len(), 3);
+        assert!(more.is_empty());
+        assert!(lies[0].under && !lies[0].inward && !lies[0].over);
+        assert!(lies[1].over && lies[1].inward && lies[1].top >= lies[0].top + line);
+        assert_eq!(lies[2].top, y(600));
+        assert!(!lies[2].over && !lies[2].inward);
+
+        let crowd = [
+            span(540, 600),
+            span(545, 600),
+            span(550, 600),
+            span(560, 600),
+        ];
+        let (laid, more) = stack(&crowd, line);
+        assert_eq!(laid.iter().filter(|l| l.is_some()).count(), 2);
+        assert_eq!(more.len(), 1);
+        assert_eq!(more[0].which, [2, 3]);
+        assert!(more[0].top >= laid[1].unwrap().top + line);
         assert_eq!(snap(y(517)), 510);
         assert_eq!(snap(y(518)), 525);
     }

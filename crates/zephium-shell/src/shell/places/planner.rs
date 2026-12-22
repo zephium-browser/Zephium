@@ -16,6 +16,7 @@ mod lines;
 mod menus;
 mod opened;
 
+pub(super) use calendar::{hour_from_now, now};
 use lines::{Group, Line};
 pub(in crate::shell) use menus::TaskMenu;
 use opened::Editor;
