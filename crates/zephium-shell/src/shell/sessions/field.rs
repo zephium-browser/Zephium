@@ -116,7 +116,7 @@ impl Shell {
         let Some(work) = work else {
             return SharedString::default();
         };
-        match (&work.request, work.works()) {
+        match (work.request(), work.works()) {
             (Some(r), _) if matches!(r.kind, agent::RequestKind::Question { .. }) => {
                 "Or say it in your own words".into()
             }
@@ -195,15 +195,12 @@ impl Shell {
             return false;
         };
         let layer = self.session_layer.read(cx);
-        let Some(work) = layer.work(card) else {
+        if layer.work(card).is_none() {
             return false;
-        };
-        let many = work.offers();
-        if many > 0
-            && let Ok(n) = text.parse::<usize>()
-            && (1..=many).contains(&n)
-        {
-            self.answer_session(card, n - 1, cx);
+        }
+        let digit = text.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+        if let Some(at) = digit.and_then(|n| layer.answered_by(card, n, cx)) {
+            self.answer_session(card, at, cx);
             return true;
         }
         self.session_input(window, cx);
@@ -244,12 +241,16 @@ impl Shell {
             }
             return;
         }
-        let many = work.map_or(0, Work::offers);
-        if let Ok(n) = key.key.parse::<usize>()
-            && (1..=many).contains(&n)
+        let Ok(n) = key.key.parse::<usize>() else {
+            return;
+        };
+        let layer = self.session_layer.read(cx);
+        if let Some(at) = n
+            .checked_sub(1)
+            .and_then(|n| layer.answered_by(card, n, cx))
         {
             cx.stop_propagation();
-            self.answer_session(card, n - 1, cx);
+            self.answer_session(card, at, cx);
         }
     }
 
@@ -295,7 +296,7 @@ impl Shell {
                 .session_layer
                 .read(cx)
                 .work(card)
-                .is_some_and(|w| w.request.is_some());
+                .is_some_and(|w| w.request().is_some());
             if asks && !self.answer_in_words(card, words.clone(), cx) {
                 self.notice("It waits for your answer first.", cx);
                 return;
@@ -443,8 +444,8 @@ impl Shell {
         let mut along: Vec<AnyElement> = chips.collect();
         if let [first, rest @ ..] = offers.as_slice() {
             let name = match rest.len() {
-                0 => format!("Give “{}”", clip(&first.title())),
-                n => format!("Give {} chosen things", n + 1),
+                0 => format!("Add “{}”", clip(&first.title())),
+                n => format!("Add {} chosen things", n + 1),
             };
             let offers = offers.clone();
             along.push(
@@ -501,12 +502,7 @@ impl Shell {
             .gap(space::s8())
             .capture_key_down(cx.listener(Self::words_key))
             .child(Mark { maker, state, side })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(composer(&input, spoken)),
-            );
+            .child(div().flex_1().min_w_0().child(composer(&input, spoken)));
         let foot = div()
             .flex()
             .items_center()

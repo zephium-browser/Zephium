@@ -3,6 +3,7 @@
 
 use gpui::{div, Anchor, AppContext as _, Context, IntoElement, ParentElement, Styled};
 use zephium_canvas::model::Camera;
+use zephium_ui::maker::MakerMark;
 use zephium_ui::parts::{Body, Button, ButtonKind, ButtonSize, Menu, MenuButton, MenuItem, Opens};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space};
@@ -67,22 +68,46 @@ impl Shell {
         ))
     }
 
-    /// The coding agents of this computer, each ready to be told what to do.
-    pub(super) fn starts(&self, cx: &mut Context<Self>) -> Vec<Button> {
+    /// The coding agents of this computer, joined to one. It opens the choice
+    /// of who is told what to do.
+    pub(super) fn starts(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        use crate::shell::sessions::known;
+        let all = &self.working.installed;
+        if all.is_empty() {
+            return None;
+        }
         let begun = self.working.new.as_ref().map(|n| &n.provider);
-        let each = self.working.installed.iter().enumerate();
-        each.map(|(i, provider)| {
-            let (maker, who) = crate::shell::sessions::known(provider);
-            let on = begun == Some(provider);
+        let makers: Vec<_> = all.iter().map(|p| known(p).0).take(4).collect();
+        let items = all.iter().enumerate().map(|(i, provider)| {
+            let (maker, who) = known(provider);
+            let item = MenuItem::new(("island-start", i), who)
+                .lead(MakerMark::new(maker).size(size::icon_s()));
+            let chosen = begun == Some(provider);
             let provider = provider.clone();
-            Button::icon(("island-start", i), Sign::Agent, who)
-                .maker(maker)
-                .on(on)
-                .on_press(self.on_shell(cx, move |s, w, cx| {
-                    s.begin_session(provider.clone(), w, cx);
-                }))
-        })
-        .collect()
+            let item = item.on_press(self.on_shell(cx, move |s, w, cx| {
+                s.begin_session(provider.clone(), w, cx);
+            }));
+            if chosen {
+                item.ticked()
+            } else {
+                item
+            }
+        });
+        let items = items.collect();
+        let on = begun.is_some();
+        Some(
+            Opens::new(
+                "island-starts",
+                move |open, key| {
+                    Button::icon("island-start", Sign::Agent, "Coding agents")
+                        .makers(makers.clone())
+                        .on(open || on)
+                        .on_press(move |window, cx| key(window, cx))
+                },
+                Body::Menu(Menu::new("island-start-menu", size::menu_choices()).group(items)),
+            )
+            .anchor(Anchor::BottomLeft),
+        )
     }
 
     /// How near the canvas is, and the ways to see more or less of it.

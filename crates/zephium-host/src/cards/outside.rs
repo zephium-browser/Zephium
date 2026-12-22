@@ -16,7 +16,7 @@ use zephium_product::{
 
 pub use zephium_agents as protocol;
 pub use zephium_product::outside::{
-    words::read as read_words, Attachment, Conversation, Entry, Feed, Message, Registration,
+    asks, words::read as read_words, Attachment, Conversation, Entry, Feed, Message, Registration,
     ResultItem, Review, Selected, Session, Settlement, TurnChanges,
 };
 

@@ -12,6 +12,7 @@ use zephium_ui::maker::Maker;
 use zephium_ui::parts::session::{Changed, Counts};
 use zephium_ui::parts::{RunState, Turning};
 
+use super::asks::{Asking, Reading};
 use super::*;
 
 /// The agents a person knows by name.
@@ -48,7 +49,7 @@ pub(in crate::shell) struct Work {
     /// How the last turn ended, until the person has looked at it.
     pub ended: Option<agent::TurnOutcome>,
     pub seen: bool,
-    pub request: Option<agent::Request>,
+    pub(super) asking: Option<Asking>,
     /// What it is told once it is done with this.
     pub queued: Vec<SharedString>,
     /// On its way to it, and seen at once.
@@ -170,7 +171,7 @@ impl Work {
             items: vec![],
             ended: None,
             seen: false,
-            request: None,
+            asking: None,
             queued: vec![],
             picks: vec![],
             answered: false,
@@ -186,6 +187,13 @@ impl Work {
             shown: None,
             count: 0,
         }
+    }
+
+    /// Something it wants to know or to do.
+    pub fn asks(&mut self, request: agent::Request, project: Option<&std::path::Path>) {
+        self.picks.clear();
+        self.answered = false;
+        self.asking = Some(Asking::new(request, project));
     }
 
     /// All that is known now, in place of what was.
@@ -222,7 +230,7 @@ impl Work {
         if !items.is_empty() || self.items.is_empty() {
             self.items = self.with_older(items);
         }
-        self.request = None;
+        self.asking = None;
         self.since.clear();
         if self.works() || matches!(self.state, State::NeedsYou { .. }) {
             self.state = State::Failed(agent::Failure::Exited {
@@ -233,30 +241,14 @@ impl Work {
         self.count += 1;
     }
 
-    /// The person chose the `n`th of what it offers. What is to be said to
-    /// it, once it has everything it asked.
-    pub fn pick(&mut self, n: usize) -> Option<agent::Answer> {
-        let request = self.request.as_ref()?;
-        if let agent::RequestKind::Question { questions } = &request.kind {
-            let label = questions
-                .get(self.picks.len())?
-                .options
-                .get(n)?
-                .label
-                .clone();
-            return self.picked(label);
-        }
-        let option = request.options.get(n)?;
-        Some(agent::Answer::Option(option.native.clone()))
-    }
-
     /// The same in words of their own.
     pub fn picked(&mut self, words: String) -> Option<agent::Answer> {
-        let agent::RequestKind::Question { questions } = &self.request.as_ref()?.kind else {
+        let agent::RequestKind::Question { questions } = &self.request()?.kind else {
             return None;
         };
+        let many = questions.len();
         self.picks.push(words);
-        (self.picks.len() == questions.len())
+        (self.picks.len() == many)
             .then(|| agent::Answer::Answers(self.picks.iter().map(|p| vec![p.clone()]).collect()))
     }
 
@@ -290,7 +282,7 @@ impl Work {
             }
             SessionEvent::State(state) => {
                 if !matches!(state, State::NeedsYou { .. }) {
-                    self.request = None;
+                    self.asking = None;
                 }
                 self.state = state.clone();
             }
@@ -334,14 +326,11 @@ impl Work {
                     _ => {}
                 }
             }
-            SessionEvent::RequestOpened(request) => {
-                self.picks.clear();
-                self.answered = false;
-                self.request = Some(request.clone());
-            }
+            // The window asks it, with what may be answered.
+            SessionEvent::RequestOpened(_) => {}
             SessionEvent::RequestSettled { id, .. } => {
-                if self.request.as_ref().is_some_and(|r| r.id == *id) {
-                    self.request = None;
+                if self.request().is_some_and(|r| r.id == *id) {
+                    self.asking = None;
                 }
             }
             SessionEvent::Usage {
@@ -440,24 +429,8 @@ impl Work {
 
     /// What it wants from the person.
     pub fn wants(&self) -> SharedString {
-        use agent::RequestKind as Kind;
-        let Some(request) = &self.request else {
-            return "Waits for you".into();
-        };
-        match &request.kind {
-            Kind::Question { questions } => match questions.get(self.picks.len()) {
-                Some(one) => one.text.clone().into(),
-                None => "Waits for you".into(),
-            },
-            Kind::Command { .. } => "Asks to run a command".into(),
-            Kind::Edit { files, .. } if files.len() > 1 => {
-                format!("Asks to change {} files", files.len()).into()
-            }
-            Kind::Edit { .. } => "Asks to change a file".into(),
-            Kind::Plan { .. } => "Has a plan for you to look at".into(),
-            Kind::Elicitation { message } => message.clone().into(),
-            Kind::Permission { .. } | Kind::Tool { .. } => "Asks for permission".into(),
-        }
+        self.tells(Reading::Far)
+            .map_or_else(|| "Waits for you".into(), |t| t.title)
     }
 
     /// What keeps it from going on.

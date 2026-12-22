@@ -437,7 +437,8 @@ pub(crate) fn receive(d: &mut Driver, v: &V) -> Result<Vec<SessionEvent>, Failur
                         .join("\n"),
                         2048,
                     ),
-                    input: field(input, TOOL_INPUT),
+                    // Whoever is asked must see all of it.
+                    input: field(input, TEXT),
                 },
             };
             let mut opts = vec![];

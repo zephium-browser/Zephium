@@ -31,7 +31,6 @@ pub enum SessionIntent {
     /// It is the one that is spoken to now.
     Choose(CardId),
     Open(CardId),
-    Close,
     /// The choice of the request that is open, from 0.
     Answer(CardId, usize),
     /// Shows a file it changed.
@@ -50,6 +49,17 @@ pub enum SessionIntent {
     Undo(CardId),
     /// Another side of the one that is open in full is looked at.
     Staged,
+    /// The page beside it is loaded again, or stops loading.
+    Reload(CardId),
+    /// Leaves the full view for the page where it lies.
+    Find(CardId),
+}
+
+/// What the bar over the page beside it says.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::shell) struct Address {
+    pub words: SharedString,
+    pub loading: bool,
 }
 
 /// A piece of work that is being moved.
@@ -66,13 +76,15 @@ pub struct SessionLayer {
     pub(super) works: Vec<Work>,
     places: HashMap<CardId, Point>,
     pub(super) far: Opening,
-    distant: Option<bool>,
+    pub(super) distant: Option<bool>,
     pub(in crate::shell) whole: Option<Whole>,
     pub(super) chosen: Option<CardId>,
     /// How high the field stands over the foot of the talk.
     pub(super) foot: gpui::Pixels,
     /// How its page looked last, until the page itself is there.
     pub(in crate::shell) picture: Option<std::sync::Arc<gpui::RenderImage>>,
+    /// Where that page is.
+    pub(super) address: Address,
     held: Option<Held>,
     /// The others on this computer, for a second look.
     pub(super) others: Vec<protocol::Provider>,
@@ -97,6 +109,7 @@ impl SessionLayer {
             chosen: None,
             foot: px(0.),
             picture: None,
+            address: Address::default(),
             held: None,
             others: vec![],
             turning: Turning::Going,
@@ -192,6 +205,13 @@ impl SessionLayer {
         let whole = self.whole.as_ref().filter(|w| w.stage == Stage::Page)?;
         let page = self.work(whole.card)?.page?;
         Some((page, whole.place.get()?))
+    }
+
+    pub fn stands_at(&mut self, address: Address, cx: &mut Context<Self>) {
+        if self.address != address {
+            self.address = address;
+            cx.notify();
+        }
     }
 
     pub fn choose(&mut self, card: Option<CardId>, cx: &mut Context<Self>) {

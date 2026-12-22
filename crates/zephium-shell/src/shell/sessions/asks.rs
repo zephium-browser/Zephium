@@ -1,0 +1,251 @@
+//! What it asks. What it would do is told by us, from the request itself.
+//! What the agent says about it stands below, as its own words, for that may
+//! be wrong. Nobody says yes to what cannot be seen.
+
+use super::*;
+use std::path::Path;
+use zephium_host::cards::outside::asks::{self, About, Covers, Fact, Offer};
+use zephium_host::cards::outside::protocol::{self as agent, OptionKind, Request, RequestKind};
+
+/// How many lines of a command or a change are shown on the canvas.
+const NEAR: usize = 10;
+/// Signs in one line there, about.
+const LINE: usize = 50;
+/// How long a question stands there before it takes an answer. A press that
+/// was meant for the one before it is no answer to this one.
+const SETTLES: Duration = Duration::from_millis(400);
+
+/// From how far it is read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::shell) enum Reading {
+    Far,
+    Near,
+    Whole,
+}
+
+pub(in crate::shell) struct Asking {
+    pub request: Request,
+    asks: asks::Asks,
+    since: Instant,
+}
+
+pub(super) struct Told {
+    pub title: SharedString,
+    pub exact: SharedString,
+    /// How many lines of it are left out here.
+    pub more: usize,
+    /// It is a change, line by line.
+    pub change: bool,
+    pub place: SharedString,
+    pub facts: SharedString,
+    /// The agent's own words about it.
+    pub claims: SharedString,
+}
+
+pub(super) struct Choice {
+    /// Its place among what the program offers.
+    pub at: usize,
+    pub name: SharedString,
+    pub note: SharedString,
+}
+
+impl Asking {
+    pub fn new(request: Request, project: Option<&Path>) -> Self {
+        Self {
+            asks: asks::read(&request, project.unwrap_or(Path::new(""))),
+            request,
+            since: Instant::now(),
+        }
+    }
+
+    pub fn settled(&self) -> bool {
+        self.since.elapsed() >= SETTLES
+    }
+
+    fn lines(&self) -> usize {
+        let each = self.asks.exact.lines();
+        each.map(|l| l.chars().count().div_ceil(LINE).max(1)).sum()
+    }
+
+    /// Everything that is asked can be seen from here.
+    fn seen(&self, reading: Reading) -> bool {
+        match (reading, &self.request.kind) {
+            (Reading::Whole, _) => true,
+            (_, RequestKind::Question { .. }) => true,
+            (Reading::Near, _) => self.lines() <= NEAR,
+            (Reading::Far, _) => {
+                self.asks.about == About::Command && self.asks.told && self.lines() == 1
+            }
+        }
+    }
+}
+
+fn fact(fact: &Fact) -> String {
+    match fact {
+        Fact::Deletes => "It deletes files.".into(),
+        Fact::Discards => "It throws away changes.".into(),
+        Fact::Network => "It reaches the network.".into(),
+        Fact::Outside => "It reaches outside the project.".into(),
+        Fact::Administrator => "It runs with administrator rights.".into(),
+        Fact::Grants(folder) => format!("From then on it may change everything in {folder}."),
+        Fact::Hidden => "Part of what it does is only known once it runs.".into(),
+    }
+}
+
+fn covers(all: &[Covers]) -> String {
+    let each = all.iter().map(|c| match c {
+        Covers::Begins(words) => format!("`{words} …`"),
+        Covers::Exactly(words) => format!("`{words}`"),
+        Covers::Tool(name) => name.clone(),
+        Covers::Folder(folder) => format!("all of {folder}"),
+        Covers::Edits => "every change of a file".into(),
+        Covers::Other(words) => words.clone(),
+    });
+    each.collect::<Vec<_>>().join(", ")
+}
+
+impl Work {
+    pub fn request(&self) -> Option<&Request> {
+        self.asking.as_ref().map(|a| &a.request)
+    }
+
+    pub(super) fn tells(&self, reading: Reading) -> Option<Told> {
+        let asking = self.asking.as_ref()?;
+        let asks = &asking.asks;
+        let title = match (&asking.request.kind, &asks.about) {
+            (RequestKind::Question { questions }, _) => questions
+                .get(self.picks.len())
+                .map(|q| q.text.clone())
+                .unwrap_or_default(),
+            (_, About::Command) => format!("{} wants to run this", self.who),
+            (_, About::Files) => format!("{} wants to change this", self.who),
+            (_, About::Tool(name)) => format!("{} wants to use {name}", self.who),
+            (_, About::Access) => format!("{} wants more access", self.who),
+            (_, About::Plan) => format!("{} has a plan. Shall it go on like this?", self.who),
+            (_, About::Question | About::Words) => format!("{} asks", self.who),
+        };
+        let mut facts: Vec<String> = asks.facts.iter().map(fact).collect();
+        if !asks.told {
+            facts.insert(0, "It doesn’t say exactly what it would do.".into());
+        }
+        let place = asks.place.as_ref().map(|p| {
+            let name = p.trim_end_matches(['/', '\\']);
+            format!("in {}", name.rsplit(['/', '\\']).next().unwrap_or(name))
+        });
+        let (exact, more) = match asking.seen(reading) {
+            true => (asks.exact.clone(), 0),
+            false => {
+                let mut room = NEAR - 2;
+                let mut out = vec![];
+                for line in asks.exact.lines() {
+                    if room == 0 {
+                        break;
+                    }
+                    out.push(line.chars().take(room * LINE).collect::<String>());
+                    room = room.saturating_sub(line.chars().count().div_ceil(LINE).max(1));
+                }
+                let more = asks.exact.lines().count().saturating_sub(out.len());
+                (out.join("\n"), more.max(1))
+            }
+        };
+        Some(Told {
+            title: title.into(),
+            exact: exact.into(),
+            more,
+            change: asks.about == About::Files,
+            place: place.unwrap_or_default().into(),
+            facts: facts.join(" ").into(),
+            claims: asks.claims.join("\n").into(),
+        })
+    }
+
+    /// What can be answered from here. The program's own choices, named after
+    /// what they really allow.
+    pub(super) fn choices(&self, reading: Reading) -> Vec<Choice> {
+        let Some(asking) = self
+            .asking
+            .as_ref()
+            .filter(|a| !self.answered && a.seen(reading))
+        else {
+            return vec![];
+        };
+        if let RequestKind::Question { questions } = &asking.request.kind {
+            let Some(one) = questions.get(self.picks.len()) else {
+                return vec![];
+            };
+            let each = one.options.iter().enumerate();
+            return each
+                .map(|(at, o)| Choice {
+                    at,
+                    name: o.label.clone().into(),
+                    note: o.description.clone().unwrap_or_default().into(),
+                })
+                .collect();
+        }
+        let offers = &asking.asks.offers;
+        let each = offers.iter().enumerate().filter(|(_, o)| {
+            // A lasting yes to something it does not tell is none.
+            asking.asks.told
+                || !matches!(o.kind, OptionKind::AllowSession | OptionKind::AllowAlways)
+        });
+        each.map(|(at, offer)| {
+            let alone = offers.iter().filter(|o| o.kind == offer.kind).count() == 1;
+            let (name, note) = match alone {
+                true => named(offer, &asking.asks.about),
+                // Only its own words tell them apart.
+                false => (offer.name.clone(), covers(&offer.covers)),
+            };
+            Choice {
+                at,
+                name: name.into(),
+                note: note.into(),
+            }
+        })
+        .collect()
+    }
+
+    /// The person chose the `n`th of what the program offers. What is to be
+    /// said to it, once everything it asked is answered.
+    pub fn pick(&mut self, n: usize) -> Option<agent::Answer> {
+        let asking = self.asking.as_ref().filter(|a| a.settled())?;
+        if let RequestKind::Question { questions } = &asking.request.kind {
+            let one = questions.get(self.picks.len())?;
+            let label = one.options.get(n)?.label.clone();
+            return self.picked(label);
+        }
+        let option = asking.request.options.get(n)?;
+        Some(agent::Answer::Option(option.native.clone()))
+    }
+}
+
+fn named(offer: &Offer, about: &About) -> (String, String) {
+    let still = "for as long as this session is open".to_owned();
+    match offer.kind {
+        OptionKind::AllowOnce => {
+            let name = match about {
+                About::Command => "Run it",
+                About::Files => "Change it",
+                About::Plan => "Go on like this",
+                _ => "Allow it",
+            };
+            (name.into(), String::new())
+        }
+        OptionKind::AllowSession | OptionKind::AllowAlways => {
+            let what = covers(&offer.covers);
+            let note = match offer.kind {
+                OptionKind::AllowSession => still,
+                _ => "in every session from now on".into(),
+            };
+            match what.is_empty() {
+                true => ("Always allow this".into(), note),
+                // What is too long for a button is said beside it in full.
+                false if what.chars().count() > 40 => {
+                    ("Always allow these".into(), format!("{what}, {note}"))
+                }
+                false => (format!("Always allow {what}"), note),
+            }
+        }
+        OptionKind::Deny => ("Don’t".into(), String::new()),
+        OptionKind::DenyAndStop | OptionKind::Cancel => ("Don’t, and stop".into(), String::new()),
+    }
+}

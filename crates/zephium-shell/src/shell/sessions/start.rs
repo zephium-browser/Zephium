@@ -184,13 +184,4 @@ impl Shell {
             cx,
         );
     }
-
-    /// What it is called in the menus.
-    pub(super) fn other_agents(
-        &self,
-        not: &agent::Provider,
-    ) -> Vec<(agent::Provider, SharedString)> {
-        let others = self.working.installed.iter().filter(|p| *p != not);
-        others.map(|p| (p.clone(), known(p).1)).collect()
-    }
 }

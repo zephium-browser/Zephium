@@ -156,6 +156,9 @@ impl Shell {
             let staged = self.session_layer.read(cx).staged();
             let staged = staged.filter(|_| self.place == Place::Canvas && !placed);
             board.staged = staged.is_some();
+            if let Some((id, _)) = staged {
+                self.tell_stage(id, cx);
+            }
             let tiles = match staged {
                 Some((id, at)) => vec![super::board::Beside { id, at, seen: at }],
                 None => tiles,

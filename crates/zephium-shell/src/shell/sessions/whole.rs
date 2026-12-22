@@ -176,16 +176,7 @@ impl SessionLayer {
             state: work.mark(self.turning),
             title: work.title.clone(),
             about: work.about(true),
-            end: Some(
-                Button::icon("session-close", Sign::Close, "Back to the canvas")
-                    .size(ButtonSize::Small)
-                    .help_keys("Esc")
-                    .on_press({
-                        let close = self.tells(|| SessionIntent::Close, cx);
-                        move |w, cx| close(w, cx)
-                    })
-                    .into_any_element(),
-            ),
+            end: None,
             scale: s,
         };
         let mut told = self.told(work, &page, &whole.opened, cx);
@@ -195,7 +186,8 @@ impl SessionLayer {
         told.extend(self.after(work, cx).filter(|_| trouble.is_none()));
         let wide = talk(view.size.x);
         let files = work.files();
-        let served = work.page.is_some();
+        let served_by = work.page;
+        let served = served_by.is_some();
         let serves = work.serves.is_some();
         self.works = works;
         whole.lay(&files);
@@ -257,7 +249,7 @@ impl SessionLayer {
                     .child(fading(space::s16(), &look, true)),
             );
         let bar = self
-            .stages(whole, files.len(), served || serves, cx)
+            .stages(whole, files.len(), served_by, serves, cx)
             .into_any_element();
         let inside = match whole.stage {
             Stage::Changes if files.is_empty() => nothing(
@@ -310,7 +302,14 @@ impl SessionLayer {
         cx.notify();
     }
 
-    fn stages(&self, whole: &Whole, files: usize, page: bool, cx: &mut Context<Self>) -> gpui::Div {
+    fn stages(
+        &self,
+        whole: &Whole,
+        files: usize,
+        page: Option<CardId>,
+        serves: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let layer = cx.weak_entity();
         let at = usize::from(whole.stage == Stage::Page);
         let name = match files {
@@ -342,7 +341,41 @@ impl SessionLayer {
             .gap(space::s8())
             .h(size::control_l())
             .mb(space::s12())
-            .when(files > 0 || page, |el| el.child(choice))
+            .when(files > 0 || page.is_some() || serves, |el| el.child(choice))
+            .children(page.filter(|_| whole.stage == Stage::Page).map(|page| {
+                let again = self.tells(move || SessionIntent::Reload(page), cx);
+                let find = self.tells(move || SessionIntent::Find(page), cx);
+                let (sign, name) = match self.address.loading {
+                    true => (Sign::Close, "Stop loading"),
+                    false => (Sign::Reload, "Reload"),
+                };
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(space::s4())
+                    .child(
+                        Button::icon("session-reload", sign, name)
+                            .size(ButtonSize::Small)
+                            .on_press(move |w, cx| again(w, cx)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .step(text::small())
+                            .text_color(cx.look().ink.secondary)
+                            .child(self.address.words.clone()),
+                    )
+                    .child(
+                        Button::new("session-find", "On the canvas")
+                            .sign(Sign::Canvas)
+                            .size(ButtonSize::Small)
+                            .on_press(move |w, cx| find(w, cx)),
+                    )
+            }))
     }
 
     /// The page it serves. The living page lies over its picture.

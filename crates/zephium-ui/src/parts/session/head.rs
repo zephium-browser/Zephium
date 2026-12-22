@@ -7,12 +7,13 @@ use gpui::{
 };
 
 use super::Scale;
+use crate::look::text::mono;
 use crate::maker::{Maker, MakerMark};
 use crate::material::{Lit as _, Reach, Relief};
 use crate::parts::answer::words;
 use crate::parts::{marks, RunState, Typed as _};
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{size, space, text, ActiveLook, Depth};
+use crate::tokens::{radius, size, space, text, ActiveLook, Depth};
 
 /// The maker's own mark on a round piece. A light goes around its edge while
 /// the agent works, and a dot stands on it where it waits for the person.
@@ -140,6 +141,9 @@ pub struct Plate {
     pub title: SharedString,
     /// What it does now, or what it wants.
     pub now: SharedString,
+    /// Exactly what it would do, in one line, and what is known of that.
+    pub exact: SharedString,
+    pub facts: SharedString,
     pub changes: Option<super::Counts>,
     pub width: Pixels,
     /// What it asks can be answered from here.
@@ -207,6 +211,29 @@ impl RenderOnce for Plate {
                             )
                             .children(self.changes.map(|c| c.quiet())),
                     )
+                    .when(!self.exact.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .mt(space::s4())
+                                .px(space::s8())
+                                .py(space::s4())
+                                .rounded(radius::row())
+                                .bg(look.fill.quiet)
+                                .font_family(mono())
+                                .step(text::small())
+                                .text_color(look.ink.primary)
+                                .child(self.exact),
+                        )
+                    })
+                    .when(!self.facts.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .pt(space::s2())
+                                .step(text::small())
+                                .text_color(look.ink.secondary)
+                                .child(self.facts),
+                        )
+                    })
                     .when(!self.answers.is_empty(), |el| {
                         el.child(
                             div()

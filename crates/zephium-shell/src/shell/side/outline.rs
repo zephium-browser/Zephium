@@ -160,7 +160,9 @@ impl Shell {
             // recency, and keep the person's manual order.
             let mut ids = Vec::with_capacity(SHORT);
             let waits = outline.iter().filter(|id| self.working.waits(**id));
-            let works = outline.iter().filter(|id| self.working.chosen == Some(**id));
+            let works = outline
+                .iter()
+                .filter(|id| self.working.chosen == Some(**id));
             for &key in waits
                 .chain(works)
                 .chain(active.iter())

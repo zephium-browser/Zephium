@@ -19,11 +19,12 @@ pub struct Answered {
     pub name: SharedString,
     pub note: SharedString,
     pub main: bool,
+    /// The key that answers so, while it is in front.
+    pub key: Option<usize>,
     pub press: Option<Handler>,
 }
 
 impl Answered {
-    /// With the number that answers it, from 1.
     pub fn draw(self, n: usize, look: &Look, s: Scale) -> impl IntoElement {
         let h = s.at(32.);
         let m = look.main;
@@ -59,7 +60,10 @@ impl Answered {
                 false => el.bg(look.fill.rest),
             })
             .child(words(self.name, text::label(), 1, ink, s))
-            .child(words(n.to_string(), text::caption(), 1, key, s).figures())
+            .children(
+                self.key
+                    .map(|n| words(n.to_string(), text::caption(), 1, key, s).figures()),
+            )
             .when(!self.main, |el| {
                 el.child(edge_layer(
                     h / 2.,
@@ -88,12 +92,19 @@ impl Answered {
 #[derive(IntoElement)]
 pub struct Asked {
     pub title: SharedString,
-    /// Why, in its own words.
-    pub why: SharedString,
     /// Exactly what it would do, as it would do it.
     pub exact: SharedString,
+    /// How many lines of that are left out.
+    pub more: usize,
+    /// It is a change, line by line.
+    pub change: bool,
     /// Where it would do that.
     pub place: SharedString,
+    /// What is known of it from itself.
+    pub facts: SharedString,
+    pub who: SharedString,
+    /// What the agent says about it, which may be wrong.
+    pub claims: SharedString,
     pub answers: Vec<Answered>,
     pub scale: Scale,
 }
@@ -105,6 +116,18 @@ impl RenderOnce for Asked {
         let step = s.step(text::body());
         let dot = s.at(8.);
         let corner = s.of(radius::card());
+        let change = self.change;
+        let exact = self.exact.lines().map(|line| {
+            let ink = match line.chars().next() {
+                Some('+') if change => look.status.good.text,
+                Some('-') if change => look.status.bad.text,
+                _ => look.ink.primary,
+            };
+            // An empty line is as high as the others.
+            let line = if line.is_empty() { " " } else { line };
+            div().text_color(ink).child(line.to_owned())
+        });
+        let exact: Vec<_> = exact.collect();
         let notes = self.answers.iter().any(|a| !a.note.is_empty());
         div()
             .flex()
@@ -126,18 +149,13 @@ impl RenderOnce for Asked {
                             .h(s.of(text::title().line))
                             .child(div().size(dot).rounded_full().bg(look.status.wait.solid)),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(words(self.title, text::title(), 4, look.ink.primary, s))
-                            .when(!self.why.is_empty(), |el| {
-                                el.child(
-                                    words(self.why, text::body(), 4, look.ink.secondary, s)
-                                        .pt(s.of(space::s4())),
-                                )
-                            }),
-                    ),
+                    .child(div().flex_1().min_w_0().child(words(
+                        self.title,
+                        text::title(),
+                        4,
+                        look.ink.primary,
+                        s,
+                    ))),
             )
             .when(!self.exact.is_empty(), |el| {
                 el.child(
@@ -155,12 +173,26 @@ impl RenderOnce for Asked {
                                 .text_size(step.size)
                                 .line_height(step.line)
                                 .text_color(look.ink.primary)
-                                .child(self.exact),
+                                .children(exact),
                         )
+                        .when(self.more > 0, |el| {
+                            let more = match self.more {
+                                1 => "and more".into(),
+                                n => format!("and {n} more lines"),
+                            };
+                            el.child(words(more, text::small(), 1, look.ink.tertiary, s))
+                        })
                         .when(!self.place.is_empty(), |el| {
                             el.child(words(self.place, text::small(), 1, look.ink.tertiary, s))
                         }),
                 )
+            })
+            .when(!self.facts.is_empty(), |el| {
+                el.child(words(self.facts, text::label(), 4, look.ink.primary, s))
+            })
+            .when(!self.claims.is_empty(), |el| {
+                let says = format!("{} says “{}”", self.who, self.claims);
+                el.child(words(says, text::body(), 6, look.ink.secondary, s))
             })
             .child(
                 div()
@@ -175,7 +207,7 @@ impl RenderOnce for Asked {
                             .max_w_full()
                             .items_center()
                             .gap(s.of(space::s12()))
-                            .child(answer.draw(i + 1, &look, s))
+                            .child(answer.draw(i, &look, s))
                             .when(!note.is_empty(), |el| {
                                 el.child(words(note, text::small(), 2, look.ink.tertiary, s))
                             })

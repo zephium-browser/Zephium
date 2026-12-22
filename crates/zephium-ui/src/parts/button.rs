@@ -207,7 +207,7 @@ pub struct Button {
     words: bool,
     sign: Option<Sign>,
     image: Option<std::sync::Arc<gpui::RenderImage>>,
-    maker: Option<crate::maker::Maker>,
+    makers: Vec<crate::maker::Maker>,
     kind: ButtonKind,
     size: ButtonSize,
     keys: Option<SharedString>,
@@ -231,7 +231,7 @@ impl Button {
             words: true,
             sign: None,
             image: None,
-            maker: None,
+            makers: vec![],
             kind: ButtonKind::Usual,
             size: ButtonSize::Medium,
             keys: None,
@@ -263,7 +263,13 @@ impl Button {
 
     /// The mark of whoever made what it starts, in place of a sign.
     pub fn maker(mut self, maker: crate::maker::Maker) -> Self {
-        self.maker = Some(maker);
+        self.makers = vec![maker];
+        self
+    }
+
+    /// Several of them joined to one button.
+    pub fn makers(mut self, makers: Vec<crate::maker::Maker>) -> Self {
+        self.makers = makers;
         self
     }
 
@@ -339,7 +345,10 @@ impl RenderOnce for Button {
             .justify_center()
             .gap(self.size.gap())
             .h(h)
-            .when(!self.words, |el| el.w(h))
+            .when(!self.words && self.makers.len() < 2, |el| el.w(h))
+            .when(!self.words && self.makers.len() > 1, |el| {
+                el.px(crate::tokens::space::s4())
+            })
             .when(self.words, |el| {
                 el.pl(self.size.pad(has_sign))
                     .pr(self.size.pad(self.keys.is_some()))
@@ -375,11 +384,38 @@ impl RenderOnce for Button {
                     self.image
                         .map(|image| gpui::img(image).size(self.size.icon())),
                 ),
-                (None, _) if self.maker.is_some() => el.children(self.maker.map(|maker| {
-                    crate::maker::MakerMark::new(maker)
-                        .size(self.size.icon())
-                        .ink(paint.sign)
-                })),
+                (None, _) if self.makers.len() == 1 => {
+                    el.children(self.makers.first().map(|maker| {
+                        crate::maker::MakerMark::new(*maker)
+                            .size(self.size.icon())
+                            .ink(paint.sign)
+                    }))
+                }
+                (None, _) if !self.makers.is_empty() => {
+                    // Round pieces, each a little over the one before it.
+                    let side = h - crate::tokens::space::s8();
+                    let over = side * 0.28;
+                    let under = self.makers.len() - 1;
+                    el.child(div().flex().items_center().children(
+                        self.makers.iter().enumerate().map(|(i, maker)| {
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .justify_center()
+                                .size(side)
+                                .when(i < under, |el| el.mr(-over))
+                                .bg(look.tone.raised)
+                                .shadow(look.shadow(Depth::Control))
+                                .child(
+                                    crate::maker::MakerMark::new(*maker)
+                                        .size(side * 0.62)
+                                        .ink(paint.sign),
+                                )
+                                .lit(side / 2., look.edge(Relief::Raised, Reach::Control))
+                        }),
+                    ))
+                }
                 (None, Some(sign)) => {
                     el.child(Glyph::new(sign).size(self.size.icon()).color(paint.sign))
                 }

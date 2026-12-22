@@ -1,6 +1,7 @@
 //! Coding agents that work in this workspace: what each does, what it asks,
 //! what it changed and what it serves.
 
+mod asks;
 pub(super) mod diff;
 mod field;
 pub(super) mod layer;
@@ -18,7 +19,7 @@ pub(super) use start::Given;
 use start::{New, Starting};
 
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
     div, px, AnyElement, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
@@ -124,7 +125,6 @@ impl Shell {
                 self.choose_session(Some(*card), window, cx);
             }
             SessionIntent::Open(card) => self.open_whole(*card, None, window, cx),
-            SessionIntent::Close => self.close_whole(window, cx),
             SessionIntent::Answer(card, n) => self.answer_session(*card, *n, cx),
             SessionIntent::File(card, n) => self.open_whole(*card, Some(*n), window, cx),
             SessionIntent::Link(_, url) => {
@@ -146,6 +146,20 @@ impl Shell {
             SessionIntent::Staged => {
                 self.canvas.update(cx, |_, cx| cx.notify());
                 cx.notify();
+            }
+            SessionIntent::Reload(page) => {
+                let loading = self.page_state(*page).is_some_and(|p| p.loading);
+                self.board.borrow_mut().crashed.remove(page);
+                match loading {
+                    true => self.pages.borrow_mut().stop(*page),
+                    false => self.pages.borrow_mut().reload(*page),
+                }
+                self.canvas.update(cx, |_, cx| cx.notify());
+                cx.notify();
+            }
+            SessionIntent::Find(page) => {
+                self.close_whole(window, cx);
+                self.go_to(*page, cx);
             }
             SessionIntent::GoOn(card) => {
                 self.choose_session(Some(*card), window, cx);
@@ -173,6 +187,22 @@ impl Shell {
         });
         self.open_words(window, cx);
         cx.notify();
+    }
+
+    /// Tells the bar over the page beside a session where that page is.
+    pub(super) fn tell_stage(&self, page: CardId, cx: &mut Context<Self>) {
+        let state = self.page_state(page);
+        let address = layer::Address {
+            words: self
+                .store
+                .address(page)
+                .map(|url| url.split_once("://").map_or(url, |(_, rest)| rest))
+                .map(|url| url.trim_end_matches('/').to_owned().into())
+                .unwrap_or_default(),
+            loading: state.is_some_and(|p| p.loading),
+        };
+        let layer = self.session_layer.clone();
+        cx.defer(move |cx| layer.update(cx, |l, cx| l.stands_at(address, cx)));
     }
 
     pub(super) fn close_whole(&mut self, window: &mut Window, cx: &mut Context<Self>) {

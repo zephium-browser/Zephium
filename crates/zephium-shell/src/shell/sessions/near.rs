@@ -2,13 +2,14 @@
 //! what it did at the right, so that neither pushes the other about.
 
 use gpui::prelude::FluentBuilder as _;
-use zephium_host::cards::outside::protocol::{self as agent, grouped, ItemStatus, RequestKind};
+use zephium_host::cards::outside::protocol::{self as agent, grouped, ItemStatus};
 use zephium_ui::parts::answer::{self as look, Scale};
 use zephium_ui::parts::session::{Answered, Asked, ChangedFile, Changes, Head, Plate, Step, Steps};
 use zephium_ui::parts::Turning;
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{space, text};
 
+use super::asks::Reading;
 use super::layer::{SessionIntent, SessionLayer, HIGH, WIDE};
 use super::model::{said, File, Stretch};
 use super::words::fading;
@@ -63,6 +64,13 @@ impl Work {
                     return None;
                 }
                 let live = last.status == ItemStatus::Running && self.works();
+                // What was changed is told by the files themselves.
+                let edits = all
+                    .iter()
+                    .all(|i| matches!(i.activity(), agent::Activity::Editing(_)));
+                if edits && !live && last.status != ItemStatus::Failed {
+                    return None;
+                }
                 let end = match &last.body {
                     agent::ItemBody::Command {
                         duration_ms: Some(ms),
@@ -91,117 +99,81 @@ impl Work {
             })
             .collect()
     }
-
-    pub(super) fn asks(&self) -> Option<(SharedString, SharedString, SharedString, SharedString)> {
-        let request = self.request.as_ref()?;
-        let plain = |s: &Option<String>| SharedString::from(s.clone().unwrap_or_default());
-        Some(match &request.kind {
-            RequestKind::Command {
-                command,
-                cwd,
-                reason,
-            } => (
-                "May I run this?".into(),
-                plain(reason),
-                command.clone().into(),
-                format!("in {}", cwd.rsplit('/').next().unwrap_or(cwd)).into(),
-            ),
-            RequestKind::Edit { files, reason, .. } => (
-                "May I change this?".into(),
-                plain(reason),
-                files.join("\n").into(),
-                SharedString::default(),
-            ),
-            RequestKind::Question { questions } => {
-                let first = questions.get(self.picks.len());
-                (
-                    first.map(|q| q.text.clone()).unwrap_or_default().into(),
-                    SharedString::default(),
-                    SharedString::default(),
-                    SharedString::default(),
-                )
-            }
-            RequestKind::Permission { summary } => (
-                "May I do this?".into(),
-                SharedString::default(),
-                summary.clone().into(),
-                SharedString::default(),
-            ),
-            RequestKind::Tool { title, input, .. } => (
-                title.clone().into(),
-                SharedString::default(),
-                input.clone().into(),
-                SharedString::default(),
-            ),
-            RequestKind::Plan { .. } => (
-                "Shall I do it like this?".into(),
-                SharedString::default(),
-                SharedString::default(),
-                SharedString::default(),
-            ),
-            RequestKind::Elicitation { message } => (
-                message.clone().into(),
-                SharedString::default(),
-                SharedString::default(),
-                SharedString::default(),
-            ),
-        })
-    }
-
-    /// How many choices it offers right now.
-    pub fn offers(&self) -> usize {
-        match self.answered {
-            true => 0,
-            false => self.choices().len(),
-        }
-    }
-
-    /// Its own choices, in its own words.
-    fn choices(&self) -> Vec<(SharedString, SharedString)> {
-        let Some(request) = &self.request else {
-            return vec![];
-        };
-        if let RequestKind::Question { questions } = &request.kind
-            && let Some(one) = questions.get(self.picks.len())
-        {
-            let each = one.options.iter();
-            return each
-                .map(|o| {
-                    let note = o.description.clone().unwrap_or_default();
-                    (o.label.clone().into(), note.into())
-                })
-                .collect();
-        }
-        let each = request.options.iter();
-        each.map(|o| (o.label.clone().into(), SharedString::default()))
-            .collect()
-    }
 }
 
 impl SessionLayer {
-    pub(super) fn answers(&self, work: &Work, cx: &mut Context<Self>) -> Vec<Answered> {
+    /// How it is read now.
+    fn reading(&self, card: CardId) -> Reading {
+        match (&self.whole, self.distant) {
+            (Some(whole), _) if whole.card == card => Reading::Whole,
+            (_, Some(true)) => Reading::Far,
+            _ => Reading::Near,
+        }
+    }
+
+    /// What a digit answers: only what is in front, with all that it asks in
+    /// sight.
+    pub fn answered_by(&self, card: CardId, n: usize, cx: &gpui::App) -> Option<usize> {
+        let whole = self.whole.as_ref().map(|w| w.card);
+        let sight = match whole {
+            Some(open) => open == card,
+            None => {
+                let (camera, view) = *self.frame.read(cx);
+                let at = self.bounds(card).map(|b| camera.project(b, view));
+                at.is_some_and(|at| at.overlaps(view))
+            }
+        };
+        let choices = self.work(card)?.choices(self.reading(card));
+        choices.get(n).filter(|_| sight).map(|c| c.at)
+    }
+
+    fn answers(&self, work: &Work, reading: Reading, cx: &mut Context<Self>) -> Vec<Answered> {
         let card = work.card;
-        let each = work.choices().into_iter().enumerate();
-        each.map(|(i, (name, note))| Answered {
-            name,
-            note,
+        let keys = self.chosen == Some(card);
+        let each = work.choices(reading).into_iter().enumerate();
+        each.map(|(i, choice)| Answered {
+            name: choice.name,
+            note: choice.note,
             main: i == 0,
-            press: Some(self.tells(move || SessionIntent::Answer(card, i), cx)),
+            key: keys.then_some(i + 1),
+            press: Some(self.tells(move || SessionIntent::Answer(card, choice.at), cx)),
         })
         .collect()
     }
 
-    pub(super) fn asked(&self, work: &Work, scale: Scale, cx: &mut Context<Self>) -> Option<Asked> {
-        let (title, why, exact, place) = work.asks()?;
+    pub(super) fn asked(
+        &self,
+        work: &Work,
+        whole: bool,
+        scale: Scale,
+        cx: &mut Context<Self>,
+    ) -> Option<Asked> {
+        let reading = match whole {
+            true => Reading::Whole,
+            false => Reading::Near,
+        };
+        let told = work.tells(reading)?;
+        let card = work.card;
+        let mut answers = self.answers(work, reading, cx);
+        if told.more > 0 && !work.answered {
+            answers = vec![Answered {
+                name: "Look at all of it".into(),
+                note: SharedString::default(),
+                main: true,
+                key: None,
+                press: Some(self.tells(move || SessionIntent::Open(card), cx)),
+            }];
+        }
         Some(Asked {
-            title,
-            why,
-            exact,
-            place,
-            answers: match work.answered {
-                true => vec![],
-                false => self.answers(work, cx),
-            },
+            title: told.title,
+            exact: told.exact,
+            more: told.more,
+            change: told.change,
+            place: told.place,
+            facts: told.facts,
+            who: work.who.clone(),
+            claims: told.claims,
+            answers,
             scale,
         })
     }
@@ -246,20 +218,29 @@ impl SessionLayer {
         let counts = files.iter().map(|f| f.counts);
         let changes = counts.reduce(|a, b| a + b).filter(|c| !c.is_empty());
         let look = cx.look();
-        let waits = work.request.is_some();
-        let answers = match waits && width > px(240.) {
+        let waits = work.request().is_some();
+        let answers: Vec<_> = match width > px(240.) {
             true => {
-                let few = self.answers(work, cx).into_iter().take(3).enumerate();
-                few.map(|(i, a)| a.draw(i + 1, &look, Scale(0.86)).into_any_element())
-                    .collect()
+                let each = self.answers(work, Reading::Far, cx).into_iter().enumerate();
+                each.map(|(i, mut answer)| {
+                    answer.note = SharedString::default();
+                    answer.draw(i, &look, Scale(0.86)).into_any_element()
+                })
+                .collect()
             }
             false => vec![],
         };
+        // It stands there in full, or not at all.
+        let told = work.tells(Reading::Far);
+        let told = told.filter(|t| t.more == 0 && !answers.is_empty());
+        let (exact, facts) = told.map_or_else(Default::default, |t| (t.exact, t.facts));
         let plate = Plate {
             maker: work.maker,
             state: work.mark(self.turning),
             title: work.title.clone(),
             now: work.now(),
+            exact,
+            facts,
             changes: changes.filter(|_| !waits),
             width: width.max(px(200.)),
             answers,
@@ -421,7 +402,7 @@ impl SessionLayer {
         // What it asks and what went wrong are always there in full. Its
         // words give way to them.
         let below = self
-            .asked(work, s, cx)
+            .asked(work, false, s, cx)
             .map(IntoElement::into_any_element)
             .or_else(|| self.trouble(work, s, cx));
         let words = div()
@@ -490,7 +471,6 @@ impl SessionLayer {
         self.opens(work.card, "work", body, cx)
     }
 
-
     /// Everything it was asked, said and did, in its order.
     pub(super) fn told(
         &self,
@@ -556,7 +536,7 @@ impl SessionLayer {
                 });
             }
         }
-        if let Some(asked) = self.asked(work, s, cx) {
+        if let Some(asked) = self.asked(work, true, s, cx) {
             out.push(asked.into_any_element());
         }
         out
@@ -638,7 +618,7 @@ impl SessionLayer {
     /// What can be done with a turn that is over.
     pub(super) fn after(&self, work: &Work, cx: &mut Context<Self>) -> Option<AnyElement> {
         use zephium_ui::parts::{Button, ButtonSize};
-        if work.works() || work.request.is_some() {
+        if work.works() || work.request().is_some() {
             return None;
         }
         let said = match work.said().map(|i| &i.body) {

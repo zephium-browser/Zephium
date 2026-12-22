@@ -371,9 +371,13 @@ impl Shell {
                         child.selected = self.place == Place::Canvas
                             && spoken.is_none()
                             && selection.ids.contains(&id);
-                        child.chosen = self.front_card() == Some(id.into())
-                            || spoken == Some(id.into());
+                        child.chosen =
+                            self.front_card() == Some(id.into()) || spoken == Some(id.into());
                     }
+                }
+                // Whoever works here tells it with its own row.
+                if !row.inside.is_empty() {
+                    row.run = None;
                 }
             }
             row

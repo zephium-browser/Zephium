@@ -25,7 +25,8 @@ pub fn whole_words(words: &str, room: usize) -> usize {
     }
     while let Some((before, last)) = kept.trim_end().rsplit_once(char::is_whitespace) {
         let leads = last.chars().count() < 4 && last.chars().all(char::is_lowercase);
-        if !leads || before.len() * 2 < room {
+        // Rather than waste a good part of the room it stays.
+        if !leads || before.len() * 4 < room * 3 {
             break;
         }
         kept = before;
@@ -103,7 +104,10 @@ mod tests {
         let of = |words: &'static str, room| &words[..whole_words(words, room)];
         assert_eq!(of("Noise cancelling headphones", 22), "Noise cancelling");
         assert_eq!(of("Noise cancelling headphones", 16), "Noise cancelling");
-        assert_eq!(of("A weekend in the north of Italy", 18), "A weekend");
+        assert_eq!(
+            of("A weekend in the north of Italy", 18),
+            "A weekend in the"
+        );
         assert_eq!(of("Bread, flour and water", 7), "Bread");
         // One long word, or a long one after a short one, fills the room.
         assert_eq!(of("Donaudampfschifffahrt", 9), "Donaudamp");

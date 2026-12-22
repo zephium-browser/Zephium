@@ -26,8 +26,8 @@ pub(super) struct Live {
     pub folder: Option<std::path::PathBuf>,
     /// It still runs, or can be woken where it is.
     pub here: bool,
-    /// The request the person has not answered yet.
-    pub permission: Option<Permission>,
+    /// What the person has not answered yet, one after the other.
+    permissions: std::collections::VecDeque<Permission>,
     /// Where it serves something.
     pub serves: Vec<std::net::SocketAddr>,
     pub served: Option<CardId>,
@@ -115,7 +115,7 @@ impl Shell {
                     native: told.native,
                     folder: told.folder,
                     here: true,
-                    permission: None,
+                    permissions: Default::default(),
                     serves: vec![],
                     served: None,
                     _follow: Some(follow),
@@ -246,11 +246,6 @@ impl Shell {
         self.session_layer.update(cx, |l, cx| l.place(&places, cx));
     }
 
-    /// Whether this card is the work of a coding agent.
-    pub(in crate::shell) fn is_session(&self, card: CardId, cx: &gpui::App) -> bool {
-        self.working.live.contains_key(&card) || self.session_layer.read(cx).work(card).is_some()
-    }
-
     /// Everything it tells, from what is known now until it is gone. Where
     /// too much came at once it begins anew with what is known then.
     fn follow_session(&self, outside: Outside, key: Key, cx: &mut Context<Self>) -> Task<()> {
@@ -325,16 +320,12 @@ impl Shell {
             SessionEvent::TurnEnded { .. } => true,
             _ => false,
         });
-        if events
-            .iter()
-            .any(|e| matches!(**e, SessionEvent::RequestSettled { .. }))
-            && let Some(live) = self.working.live.get_mut(&card)
-        {
-            live.permission = None;
-        }
         self.session_layer.update(cx, |l, cx| {
             l.change(card, |w| events.iter().for_each(|e| w.take(e)), cx);
         });
+        if !quiet {
+            self.ask_next(card, cx);
+        }
         if look {
             self.look_for_pages(card, cx);
         }
@@ -359,22 +350,41 @@ impl Shell {
             return Some(permission);
         };
         let card = live.key.card;
-        let request = permission.request().cloned();
-        live.permission = Some(permission);
+        live.permissions.push_back(permission);
+        self.ask_next(card, cx);
+        cx.notify();
+        None
+    }
+
+    /// Shows the next thing it asks, once the one before is settled.
+    fn ask_next(&mut self, card: CardId, cx: &mut Context<Self>) {
+        let Some(live) = self.working.live.get_mut(&card) else {
+            return;
+        };
+        let work = self.session_layer.read(cx).work(card);
+        let now = work.and_then(Work::request).map(|r| r.id.clone());
+        let answered = work.is_some_and(|w| w.answered);
+        let same = |p: &Permission| p.request().is_some_and(|r| Some(&r.id) == now.as_ref());
+        live.permissions
+            .retain(|p| p.pending() || answered && same(p));
+        if live.permissions.iter().any(same) {
+            return;
+        }
+        let next = live.permissions.front().and_then(|p| p.request()).cloned();
+        let folder = live.folder.clone();
+        if next.is_none() && now.is_none() {
+            return;
+        }
         self.session_layer.update(cx, |l, cx| {
             l.change(
                 card,
-                |w| {
-                    if w.request.is_none() {
-                        w.picks.clear();
-                        w.request = request;
-                    }
+                |w| match next {
+                    Some(request) => w.asks(request, folder.as_deref()),
+                    None => w.asking = None,
                 },
                 cx,
             );
         });
-        cx.notify();
-        None
     }
 
     /// One of its own choices was pressed.
@@ -404,8 +414,7 @@ impl Shell {
             l.change(
                 card,
                 |w| {
-                    if let Some(RequestKind::Question { .. }) = w.request.as_ref().map(|r| &r.kind)
-                    {
+                    if let Some(RequestKind::Question { .. }) = w.request().map(|r| &r.kind) {
                         took = true;
                         answer = w.picked(words);
                     }
@@ -425,11 +434,12 @@ impl Shell {
         let Some(live) = self.working.live.get_mut(&card) else {
             return;
         };
-        let receipt = live.permission.as_mut().and_then(|p| p.respond(answer));
-        let Some(receipt) = receipt else {
-            self.session_layer.update(cx, |l, cx| {
-                l.change(card, |w| w.request = None, cx);
-            });
+        let work = self.session_layer.read(cx).work(card);
+        let asked = work.and_then(Work::request).map(|r| r.id.clone());
+        let same = |p: &&mut Permission| p.request().map(|r| &r.id) == asked.as_ref();
+        let waits = live.permissions.iter_mut().find(same);
+        let Some(receipt) = waits.and_then(|p| p.respond(answer)) else {
+            self.ask_next(card, cx);
             self.notice("It no longer waits for this answer.", cx);
             return;
         };
@@ -947,9 +957,11 @@ fn live_answering(
     let task = cx.spawn(async move |this, cx| {
         let arrived = receipt.await.unwrap_or(false);
         let _ = this.update(cx, |s, cx| {
+            s.session_layer.update(cx, |l, cx| {
+                l.change(card, |w| w.answered = false, cx);
+            });
+            s.ask_next(card, cx);
             if !arrived {
-                s.session_layer
-                    .update(cx, |l, cx| l.change(card, |w| w.answered = false, cx));
                 s.notice("It no longer waits for this answer.", cx);
             }
         });

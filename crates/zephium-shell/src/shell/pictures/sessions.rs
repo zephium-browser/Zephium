@@ -170,20 +170,23 @@ impl Teller {
     fn wants(&mut self, kind: RequestKind, options: &[(&str, OptionKind)]) -> &mut Self {
         let turn = Some(self.turn());
         self.state(State::NeedsYou { turn });
-        self.work.take(&SessionEvent::RequestOpened(Request {
-            id: RequestId("1".into()),
-            item: None,
-            kind,
-            options: options
-                .iter()
-                .enumerate()
-                .map(|(i, (label, kind))| RequestOption {
-                    native: i.to_string(),
-                    label: (*label).into(),
-                    kind: kind.clone(),
-                })
-                .collect(),
-        }));
+        self.work.asks(
+            Request {
+                id: RequestId("1".into()),
+                item: None,
+                kind,
+                options: options
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (label, kind))| RequestOption {
+                        native: i.to_string(),
+                        label: (*label).into(),
+                        kind: kind.clone(),
+                    })
+                    .collect(),
+            },
+            Some(std::path::Path::new("/Users/ada/code/opening-site")),
+        );
         self
     }
 }
@@ -341,9 +344,10 @@ fn mail(card: CardId) -> Teller {
             reason: Some("It sends one mail, to you and nobody else.".into()),
         },
         &[
-            ("Send it", OptionKind::AllowOnce),
-            ("Send any test mail", OptionKind::AllowSession),
-            ("Don’t", OptionKind::Deny),
+            ("Allow once", OptionKind::AllowOnce),
+            (r#"Allow for session · [{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"pnpm mail:send:*"}],"behavior":"allow","destination":"session"}]"#, OptionKind::AllowSession),
+            ("Deny", OptionKind::Deny),
+            ("Deny and stop", OptionKind::DenyAndStop),
         ],
     );
     t
@@ -575,7 +579,9 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         .bench
         .update(|s, w, cx| s.choose_session(Some(a), w, cx))?;
     shots.take("b1-near")?;
-    shots.bench.update(|s, w, cx| s.choose_session(Some(d), w, cx))?;
+    shots
+        .bench
+        .update(|s, w, cx| s.choose_session(Some(d), w, cx))?;
     look(shots, Camera::new(Point::new(1880., 330.), 1.))?;
     shots.take("d-asks")?;
     shots

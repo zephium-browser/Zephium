@@ -164,6 +164,17 @@ impl Shell {
                     .text_color(cx.look().ink.primary)
                     .child(Name::new(name))
             }));
+            if over && self.dock.target() > 0.5 {
+                head = head.child(
+                    tool(
+                        "from-session",
+                        Sign::Canvas,
+                        "Back to the canvas",
+                        Command::Escape,
+                    )
+                    .help_keys("Esc"),
+                );
+            }
         }
         let shown = self.top.value().clamp(0., 1.);
         let card = self.front_card().and_then(|id| Some((id, self.card(id)?)));
