@@ -102,7 +102,7 @@ impl Walk<'_> {
 }
 
 #[cfg(target_os = "macos")]
-mod native {
+pub(super) mod native {
     use std::time::Duration;
 
     use objc2::{msg_send, rc::Retained, runtime::AnyObject, MainThreadMarker};
@@ -162,7 +162,7 @@ mod native {
         Some((x.parse().ok()?, y.parse().ok()?))
     }
 
-    pub(super) async fn words(host: &str, script: &str) -> Option<String> {
+    pub(in super::super) async fn words(host: &str, script: &str) -> Option<String> {
         let (send, got) = tokio::sync::oneshot::channel();
         {
             let page = page_of(host)?;

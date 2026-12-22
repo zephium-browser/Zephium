@@ -436,19 +436,36 @@ impl Walk<'_> {
             rows.collect::<Vec<_>>()
         };
         let before = self.at(0).update(|s, _, _| tree(s))?;
+        let addresses = |s: &Shell, rows: &[(CardId, _)]| {
+            let address = |(id, _): &(CardId, _)| s.store.address(*id).map(String::from);
+            rows.iter().filter_map(address).collect::<Vec<_>>()
+        };
+        let was = self.at(0).update(|s, _, _| addresses(s, &before))?;
         let pressed = self.popup(0, ONE_TAB, "one-tab").await;
         self.pause(2500).await;
         let (left, front, stays) = self.at(0).update(|s, _, _| {
             let left = tree(s);
-            let stays: Vec<_> = left.iter().map(|(id, _)| s.store.address(*id)).collect();
-            (left.len(), s.own_page(), format!("{stays:?}"))
+            (left.len(), s.own_page(), addresses(s, &left))
         })?;
         observed(
             "gathered every page into its own",
             before.len() >= 3 && left == 0 && front.as_deref() == Some(ONE_TAB),
-            (before.len(), stays, front, own.len(), pressed),
+            (before.len(), &stays, front, own.len(), pressed),
         );
         self.at(0).picture("gathered", None).await?;
+        // What went must be in its list, or a person loses it.
+        #[cfg(target_os = "macos")]
+        {
+            const LISTED: &str =
+                r#"[...document.querySelectorAll("a[href]")].map((a) => a.href).join(" ")"#;
+            let listed = super::store::native::words(ONE_TAB, LISTED).await;
+            let listed = listed.unwrap_or_default();
+            let lost: Vec<_> = was
+                .iter()
+                .filter(|url| !stays.contains(url) && !listed.split(' ').any(|l| l == url.as_str()))
+                .collect();
+            observed("its list holds every page that went", lost.is_empty(), lost);
+        }
         let text = self.at(0).update(|s, w, cx| s.check_undo(w, cx))?;
         self.pause(1500).await;
         let back = self.at(0).update(|s, _, _| tree(s))?;
