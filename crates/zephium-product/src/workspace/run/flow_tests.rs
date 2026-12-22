@@ -981,6 +981,31 @@ async fn an_answer_cut_off_is_written_once_more_whole_and_without_tools() {
 }
 
 #[tokio::test]
+async fn who_looked_and_read_nothing_is_sent_back_once() {
+    let (_dir, service, mut run, lead, script) = run(vec![
+        (0, vec![("say", json!("The one you want is A."))]),
+        (0, vec![("say", json!("I could not find it out."))]),
+    ])
+    .await;
+    run.log(Activity::Search(CardId::generate()));
+    while !run.state.status.closed() {
+        tokio::time::timeout(Duration::from_secs(3), run.advance(&lead))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let saved = service.load(run.key()).await.unwrap();
+    assert_eq!(saved.chat.page, "I could not find it out.");
+    {
+        let turns = script.1.lock().unwrap();
+        assert_eq!(turns.len(), 2);
+        // It can look again, and is not only told to.
+        assert!(!turns[1].tools.is_empty());
+    }
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn what_was_too_long_is_tried_once_more_shorter() {
     let (_dir, service, mut run, lead, script) = run(vec![
         (0, vec![("too_long", Value::Null)]),
