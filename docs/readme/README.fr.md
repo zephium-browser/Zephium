@@ -187,7 +187,7 @@ Firefox, Brave et Edge.
 
 | Plateforme | Architecture | Installeur | Prérequis |
 | ---------- | ------------ | ---------- | --------- |
-| macOS | Apple Silicon | [`Zephium-macOS-arm64.dmg`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-macOS-arm64.dmg) | macOS Sonoma 14 ou version ultérieure |
+| macOS | Apple Silicon | [`Zephium-macOS-arm64.dmg`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-macOS-arm64.dmg) | macOS Sonoma 14 ou version ultérieure, Safari 26 ou version ultérieure |
 | Windows | x64 | [`Zephium-Windows-x64-setup.exe`](https://github.com/zephium-browser/Zephium/releases/latest/download/Zephium-Windows-x64-setup.exe) | Windows 10 ou 11 |
 
 Les versions Windows ne sont pas encore signées, SmartScreen peut donc afficher
