@@ -53,6 +53,7 @@ pub(super) enum Act {
     Finding(WatchKey, String, bool),
     Watch(WatchAsk),
     Got(SharedString),
+    Notification(u64, crate::shell::page_notices::Response),
 }
 
 /// One line of the bell.
@@ -496,6 +497,9 @@ impl Shell {
             }
             Act::Finding(key, id, open) => self.read_finding(*key, id, *open, window, cx),
             Act::Watch(ask) => self.change_watch(ask.clone()),
+            Act::Notification(serial, response) => {
+                self.respond_notice(*serial, *response, window, cx)
+            }
             Act::Got(id) => self.got_seen(id, cx),
         }
     }

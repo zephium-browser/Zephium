@@ -40,6 +40,7 @@ struct Shown {
 
 #[derive(Default)]
 struct Center {
+    pages: HashMap<String, Box<dyn Fn(bool)>>,
     shown: HashMap<String, Shown>,
     categories: BTreeMap<Vec<String>, String>,
     next: Cell<u64>,
@@ -358,6 +359,10 @@ fn install_delegate() {
 /// A response to one of the browser's notifications, delivered on the main
 /// thread where the runtimes live.
 fn respond(identifier: String, action: String) {
+    if let Some(callback) = CENTER.with(|c| c.borrow_mut().pages.remove(&identifier)) {
+        callback(action == "click");
+        return;
+    }
     let shown = CENTER.with(|center| {
         let mut center = center.borrow_mut();
         if action == "click" || action == "dismiss" {
@@ -470,7 +475,7 @@ define_class!(
             } else {
                 action.to_string()
             };
-            if identifier.starts_with(PREFIX) {
+            if identifier.starts_with(PREFIX) || identifier.starts_with(PAGE_PREFIX) {
                 dispatch2::DispatchQueue::main().exec_async(move || respond(identifier, action));
             }
             completion.call(());
@@ -482,5 +487,67 @@ impl Delegate {
     fn new() -> Retained<Self> {
         let this = Self::alloc().set_ivars(());
         unsafe { msg_send![super(this), init] }
+    }
+}
+
+const PAGE_PREFIX: &str = "app.zephium.page.";
+
+/// Shares the process delegate with extensions, never their identifiers or events.
+pub struct SystemNotice(String);
+
+impl SystemNotice {
+    pub fn show(
+        site: &str,
+        title: &str,
+        body: &str,
+        answer: impl Fn(bool) + Send + Sync + 'static,
+    ) -> Option<Self> {
+        if !bundled() || CENTER.with(|c| c.borrow().pages.len() >= 128) {
+            return None;
+        }
+        install_delegate();
+        let key = CENTER.with(|c| {
+            let mut center = c.borrow_mut();
+            let next = center.next.get().wrapping_add(1);
+            center.next.set(next);
+            let key = format!("{PAGE_PREFIX}{}.{next}", std::process::id());
+            center.pages.insert(key.clone(), Box::new(answer));
+            key
+        });
+        let content = UNMutableNotificationContent::new();
+        content.setTitle(&NSString::from_str(site));
+        content.setSubtitle(&NSString::from_str(title));
+        content.setBody(&NSString::from_str(body));
+        content.setCategoryIdentifier(&NSString::from_str(&category(&[])));
+        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
+            &NSString::from_str(&key),
+            &content,
+            None,
+        );
+        let id = key.clone();
+        let done = RcBlock::new(move |error: *mut NSError| {
+            let id = id.clone();
+            let failed = !error.is_null();
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                let live = CENTER.with(|c| {
+                    if failed {
+                        c.borrow_mut().pages.remove(&id);
+                    }
+                    c.borrow().pages.contains_key(&id)
+                });
+                if !live {
+                    withdraw(&[id]);
+                }
+            });
+        });
+        UNUserNotificationCenter::currentNotificationCenter()
+            .addNotificationRequest_withCompletionHandler(&request, Some(&done));
+        Some(Self(key))
+    }
+}
+impl Drop for SystemNotice {
+    fn drop(&mut self) {
+        let _ = CENTER.try_with(|c| c.borrow_mut().pages.remove(&self.0));
+        withdraw(std::slice::from_ref(&self.0));
     }
 }

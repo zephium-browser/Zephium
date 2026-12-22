@@ -195,6 +195,28 @@ impl Shell {
     /// What happened, the newest first.
     fn news(&self, cx: &gpui::App) -> Vec<Need> {
         let mut news: Vec<(i64, Need)> = Vec::new();
+        for row in &self.page_notices {
+            use crate::shell::page_notices::Response;
+            let act = |response| Act::Notification(row.serial, response);
+            let name = if row.text.title.is_empty() {
+                row.site()
+            } else {
+                &row.text.title
+            };
+            let need = Need {
+                means: row.text.body.clone().into(),
+                about: joined([Some(row.site().to_owned().into()), self.moment(row.at)]),
+                opens: Some(act(Response::Open)),
+                leaves: Some(act(Response::Close)),
+                more: vec![(Sign::Bell, "Silence this site", act(Response::Silence))],
+                ..Need::new(
+                    format!("notice-{}", row.serial),
+                    Sign::Bell,
+                    name.to_owned(),
+                )
+            };
+            news.push((row.at, need));
+        }
         let outcomes = &self.store.state.attention.outcomes;
         for task in self.finished() {
             let outcome = task.outcome.as_ref();
@@ -373,7 +395,19 @@ impl Shell {
         let key = need.key.clone();
         let id = |part: &str| SharedString::from(format!("{key}-{part}"));
         let press = |what: Act| act(cx, move |this, window, cx| this.need_act(&what, window, cx));
+        let icon = if let Some(Act::Notification(serial, _)) = &need.opens {
+            self.page_notices
+                .iter()
+                .find(|row| row.serial == *serial)
+                .and_then(|row| self.board.borrow().icon(row.card, Some(row.site())))
+        } else {
+            None
+        };
         let lead = match need.by {
+            None if icon.is_some() => gpui::div()
+                .size(size::icon_m())
+                .children(icon.map(|image| gpui::img(image).size(size::icon_m())))
+                .into_any_element(),
             Some(state) => creature::at_work(state),
             None => {
                 let ink = match need.tone {

@@ -80,6 +80,7 @@ impl VoiceWindow {
                 return self.locked.set(false);
             }
             WM_WTSSESSION_CHANGE if w.0 == WTS_SESSION_LOCK as usize => self.locked.set(true),
+            WM_POWERBROADCAST if w.0 == PBT_APMSUSPEND as usize => {}
             WM_ACTIVATE if w.0 as u16 == 0 => {}
             WM_SIZE if w.0 == SIZE_MINIMIZED as usize => {}
             WM_SHOWWINDOW if w.0 == 0 => {}

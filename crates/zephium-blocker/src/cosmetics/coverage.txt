@@ -1,52 +1,52 @@
+1 admitted abort-current-inline-script
 2 admitted abort-current-script
-4 admitted acis
-1186 admitted acs
+5 admitted acis
+1160 admitted acs
 1 admitted addEventListener-defuser
 2 admitted adjust-setInterval
 2 admitted adjust-setTimeout
-711 admitted aeld
-1297 admitted aopr
-304 admitted aopw
+704 admitted aeld
+1270 admitted aopr
+310 admitted aopw
 3 admitted aost
 1 admitted google-ima
 129 admitted json-prune
-51 admitted json-prune-fetch-response
+55 admitted json-prune-fetch-response
 24 admitted json-prune-xhr-response
-235 admitted nano-sib
-144 admitted nano-stb
-452 admitted no-fetch-if
-267 admitted no-xhr-if
+234 admitted nano-sib
+141 admitted nano-stb
+458 admitted no-fetch-if
+269 admitted no-xhr-if
 1 admitted noeval
-155 admitted nosiif
-851 admitted nostif
-861 admitted nowoif
+149 admitted nosiif
+827 admitted nostif
+864 admitted nowoif
 1 admitted prevent-clipboard-write
 12 admitted prevent-fetch
 1 admitted prevent-window-open
-5 admitted prevent-xhr
+2 admitted prevent-xhr
 8 admitted remove-node-text
-856 admitted rmnt
-74 admitted rpnt
-1513 admitted set
+884 admitted rmnt
+73 admitted rpnt
+1528 admitted set
 11 admitted set-constant
-9 admitted trusted-edit-inbound-object
-30 admitted trusted-prevent-dom-bypass
+8 admitted trusted-edit-inbound-object
+57 admitted trusted-prevent-dom-bypass
 6 admitted trusted-replace-xhr-response
 6 admitted trusted-rpfr
 2 admitted trusted-rpnt
 3 admitted window.open-defuser
-10 substituted no-fetch-if
-1 substituted no-xhr-if
+1 substituted no-fetch-if
 3 unknown adjust-setInterval
 1 unknown adjust-setTimeout
 1 unknown alert-buster
 215 unknown aost
 25 unknown cookie-remover
 5 unknown disable-newtab-links
-5 unknown edit-object-on-setter
+6 unknown edit-object-on-setter
 1 unknown fingerprint2
-75 unknown href-sanitizer
-22 unknown json-edit
+74 unknown href-sanitizer
+21 unknown json-edit
 2 unknown json-edit-fetch-request
 7 unknown json-edit-fetch-response
 3 unknown json-edit-xhr-response
@@ -55,85 +55,86 @@
 1 unknown mpegdash-prune
 1 unknown multiup
 22 unknown nobab
-29 unknown noeval
-164 unknown noeval-if
+28 unknown noeval
+162 unknown noeval-if
 17 unknown nofab
 7 unknown norafif
-61 unknown nowebrtc
+56 unknown nowebrtc
 19 unknown popads-dummy
 3 unknown popads.net
 2 unknown prevent-canvas
 1 unknown prevent-clipboard-write
-9 unknown prevent-innerHTML
+10 unknown prevent-innerHTML
 1 unknown prevent-navigation
 1 unknown proxy-apply-config
-122 unknown ra
+124 unknown ra
 14 unknown rc
-12 unknown refresh-defuser
+13 unknown refresh-defuser
 2 unknown remove-attr
 1 unknown remove-class
 60 unknown remove-cookie
-6 unknown set-attr
+5 unknown set-attr
 54 unknown set-cookie
-82 unknown set-local-storage-item
+1 unknown set-cookie-reload
+81 unknown set-local-storage-item
 18 unknown set-session-storage-item
-4 unknown spoof-css
+5 unknown spoof-css
 18 unknown trusted-click-element
 22 unknown trusted-create-html
 20 unknown trusted-json-edit
-18 unknown trusted-json-edit-fetch-response
+21 unknown trusted-json-edit-fetch-response
 10 unknown trusted-json-edit-xhr-response
-8 unknown trusted-override-element-method
+24 unknown trusted-override-element-method
 8 unknown trusted-prevent-fetch
-14 unknown trusted-prevent-xhr
-98 unknown trusted-replace-argument
-26 unknown trusted-replace-outbound-text
-24 unknown trusted-set
-13 unknown trusted-set-attr
+16 unknown trusted-prevent-xhr
+100 unknown trusted-replace-argument
+18 unknown trusted-replace-outbound-text
+26 unknown trusted-set
+14 unknown trusted-set-attr
 1 unknown trusted-set-constant
 28 unknown trusted-set-cookie
 2 unknown trusted-set-cookie-reload
-10 unknown trusted-set-local-storage-item
+11 unknown trusted-set-local-storage-item
 6 unknown trusted-set-session-storage-item
-16 unknown trusted-suppress-native-method
+82 unknown trusted-suppress-native-method
 1 unknown window-close-if
 19 unknown xml-prune
-21 unsupported acs
-23 unsupported aeld
+22 unsupported acs
+30 unsupported aeld
 13 unsupported aopr
 6 unsupported cosmetic -abp-properties
-7 unsupported cosmetic has
+8 unsupported cosmetic has
 76 unsupported cosmetic has-text
-427 unsupported cosmetic html
+434 unsupported cosmetic html
 10 unsupported cosmetic matches-attr
-4 unsupported cosmetic matches-css
-10 unsupported cosmetic matches-css-before
-9 unsupported cosmetic matches-path
-123 unsupported cosmetic others
-1 unsupported cosmetic remove
-98 unsupported cosmetic remove-attr
+6 unsupported cosmetic matches-css
+9 unsupported cosmetic matches-css-before
+22 unsupported cosmetic matches-path
+120 unsupported cosmetic others
+2 unsupported cosmetic remove
+95 unsupported cosmetic remove-attr
 24 unsupported cosmetic remove-class
-109 unsupported cosmetic selector/scope
-2 unsupported cosmetic shadow
+112 unsupported cosmetic selector/scope
+4 unsupported cosmetic shadow
 39 unsupported cosmetic style
-6 unsupported cosmetic upward
-10 unsupported cosmetic xpath
+7 unsupported cosmetic upward
+11 unsupported cosmetic xpath
 1 unsupported href-sanitizer
 2 unsupported json-prune
 1 unsupported json-prune-fetch-response
 1 unsupported nano-stb
 2 unsupported no-fetch-if
 1 unsupported nosiif
-8 unsupported nostif
+9 unsupported nostif
 1 unsupported nowebrtc
-50 unsupported nowoif
+53 unsupported nowoif
 1 unsupported prevent-clipboard-write
-30 unsupported rmnt
-280 unsupported rpnt
+1 unsupported prevent-fetch
+39 unsupported rmnt
+284 unsupported rpnt
 6 unsupported set
 1 unsupported set-attr
 1 unsupported trusted-click-element
-1 unsupported trusted-create-html
 1 unsupported trusted-edit-inbound-object
 2 unsupported trusted-json-edit
 3 unsupported trusted-json-edit-fetch-response
@@ -144,7 +145,7 @@
 6 unsupported trusted-replace-node-text
 8 unsupported trusted-replace-xhr-response
 14 unsupported trusted-rpfr
-21 unsupported trusted-rpnt
+22 unsupported trusted-rpnt
 1 unsupported trusted-set
 1 unsupported trusted-set-local-storage-item
 2 unsupported xml-prune
@@ -155,17 +156,17 @@ aol {"admitted acs":1}
 apnews {"admitted acs":1,"admitted rmnt":1}
 bbc {"admitted set":1}
 bild {"admitted aopr":1,"admitted json-prune":2,"admitted rmnt":1,"unknown trusted-replace-argument":2,"unsupported rpnt":1}
-bing {"admitted no-xhr-if":1,"admitted nosiif":1,"unknown cookie-remover":1,"unknown href-sanitizer":2,"unsupported trusted-replace-node-text":1}
-cbsnews {"admitted rmnt":2,"unknown remove-cookie":1,"unknown set-local-storage-item":1,"unknown set-session-storage-item":1}
+bing {"admitted nosiif":1,"unknown cookie-remover":1,"unknown href-sanitizer":2,"unsupported trusted-replace-node-text":1}
+cbsnews {"admitted rmnt":1,"unknown aost":1,"unknown remove-cookie":1,"unknown set-local-storage-item":1,"unknown set-session-storage-item":1}
 cnet {"admitted acs":1,"admitted set":1,"unknown href-sanitizer":2}
 cnn {"admitted json-prune-fetch-response":1,"admitted json-prune-xhr-response":1,"admitted no-fetch-if":2,"admitted no-xhr-if":2,"admitted set":3,"unknown xml-prune":1}
 dailymail {"admitted aopr":1}
-ebay {}
+ebay {"admitted aopw":1}
 espn {"admitted json-prune-xhr-response":1,"admitted set":2}
 euronews {"admitted rmnt":2,"unknown ra":1,"unknown trusted-replace-argument":1}
 fandom {"admitted rmnt":3,"admitted set":4,"unknown ra":1,"unknown set-cookie":1,"unknown trusted-replace-argument":1}
 forbes {}
-foxnews {"admitted aeld":1,"admitted nostif":1,"admitted rmnt":2,"admitted set":3,"admitted set-constant":1}
+foxnews {"admitted abort-current-inline-script":1,"admitted aeld":1,"admitted nostif":1,"admitted rmnt":4,"admitted set":3,"admitted set-constant":1,"unknown prevent-innerHTML":1,"unknown ra":3,"unknown set-cookie-reload":1}
 github {}
 gmail {}
 google {"unsupported href-sanitizer":1,"unsupported set":1,"unsupported set-attr":1}
@@ -191,10 +192,10 @@ stackoverflow {}
 theverge {"admitted acs":1,"unknown cookie-remover":1,"unknown remove-cookie":1,"unknown set-local-storage-item":1}
 twitch {"admitted nowoif":1}
 usatoday {"admitted aopr":1,"admitted set":4}
-watch-long {"admitted json-prune":3,"admitted json-prune-fetch-response":4,"admitted json-prune-xhr-response":1,"admitted nano-stb":1,"admitted no-xhr-if":1,"admitted rmnt":1,"admitted set":4,"admitted trusted-edit-inbound-object":9,"admitted trusted-prevent-dom-bypass":2,"admitted trusted-replace-xhr-response":4,"admitted trusted-rpfr":6,"unsupported rpnt":1}
-watch-short {"admitted json-prune":3,"admitted json-prune-fetch-response":4,"admitted json-prune-xhr-response":1,"admitted nano-stb":1,"admitted no-xhr-if":1,"admitted rmnt":1,"admitted set":4,"admitted trusted-edit-inbound-object":9,"admitted trusted-prevent-dom-bypass":2,"admitted trusted-replace-xhr-response":4,"admitted trusted-rpfr":6,"unsupported rpnt":1}
+watch-long {"admitted json-prune":3,"admitted json-prune-fetch-response":4,"admitted json-prune-xhr-response":1,"admitted nano-stb":1,"admitted no-xhr-if":1,"admitted rmnt":1,"admitted set":4,"admitted trusted-edit-inbound-object":8,"admitted trusted-prevent-dom-bypass":2,"admitted trusted-replace-xhr-response":4,"admitted trusted-rpfr":6,"unsupported rpnt":1}
+watch-short {"admitted json-prune":3,"admitted json-prune-fetch-response":4,"admitted json-prune-xhr-response":1,"admitted nano-stb":1,"admitted no-xhr-if":1,"admitted rmnt":1,"admitted set":4,"admitted trusted-edit-inbound-object":8,"admitted trusted-prevent-dom-bypass":2,"admitted trusted-replace-xhr-response":4,"admitted trusted-rpfr":6,"unsupported rpnt":1}
 weather {"admitted acs":2,"admitted rmnt":1,"admitted set":2}
 wikipedia {}
 wp {"admitted aopr":2,"admitted aost":2,"admitted nano-sib":1,"admitted nostif":1,"admitted set":1}
 yahoo {"admitted set":2,"unknown prevent-innerHTML":1}
-youtube {"admitted json-prune":3,"admitted json-prune-fetch-response":4,"admitted json-prune-xhr-response":1,"admitted nano-stb":1,"admitted no-xhr-if":1,"admitted rmnt":1,"admitted set":4,"admitted trusted-edit-inbound-object":9,"admitted trusted-prevent-dom-bypass":2,"admitted trusted-replace-xhr-response":4,"admitted trusted-rpfr":6,"unsupported rpnt":1}
+youtube {"admitted json-prune":3,"admitted json-prune-fetch-response":4,"admitted json-prune-xhr-response":1,"admitted nano-stb":1,"admitted no-xhr-if":1,"admitted rmnt":1,"admitted set":4,"admitted trusted-edit-inbound-object":8,"admitted trusted-prevent-dom-bypass":2,"admitted trusted-replace-xhr-response":4,"admitted trusted-rpfr":6,"unsupported rpnt":1}
