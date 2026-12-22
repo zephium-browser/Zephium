@@ -173,6 +173,8 @@ impl Shell {
     /// The hours, or where the time went.
     pub fn show_time_spent(&mut self, on: bool, cx: &mut Context<Self>) {
         self.places.hours.report = on;
+        // It has gone on since it was read.
+        self.places.hours.loaded &= !on;
         cx.notify();
     }
 
