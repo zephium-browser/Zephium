@@ -317,6 +317,8 @@ pub trait Host: Send + Sync {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shown {
     Clear,
+    /// It asked about cookies, and those that are optional were refused.
+    Refused,
     /// A consent banner that offers no refusal lies over it.
     Covered,
     /// Nothing of it came to be drawn.
@@ -482,6 +484,8 @@ pub enum Activity {
     Writing,
     /// A page that opens only to those who accept its cookies was left.
     Declining,
+    /// A page asked about cookies, and those that are optional were refused.
+    Refusing,
     /// A site the person named, opened as them.
     Visited(CardId),
     /// What was written is being held against the pages.
@@ -523,6 +527,7 @@ impl Activity {
             Self::Model(_) => "Considered the evidence",
             Self::Reading => "Started reading the best results",
             Self::Declining => "Left a page that asks to accept cookies first",
+            Self::Refusing => "Refused the optional cookies of a page",
             Self::Considering => "Reviewing the sources",
             Self::Writing => "Started writing the answer",
             Self::Visited(_) => "Opened a site as you",

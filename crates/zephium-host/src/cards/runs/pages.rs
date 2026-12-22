@@ -357,7 +357,7 @@ impl Runs {
                             continue;
                         };
                         match self.refuse_cookies(key, card, page).await {
-                            Ok(Banner::Refused) => return Some(Shown::Clear),
+                            Ok(Banner::Refused) => return Some(Shown::Refused),
                             // Some checks say so only in their title.
                             Ok(Banner::None)
                                 if zephium_agentic::WallHeading::classify(&title).is_some() =>
@@ -435,17 +435,19 @@ impl Runs {
         Ok(self.product.read(key.scope(), Query::Page(page)).await?)
     }
 
-    /// Refuses optional cookies on an anonymous page the run opened, also in
-    /// the banner's own settings when it shows no refusal at first. Never
-    /// accepts: a page that opens only to those who do is `Consent`.
+    /// Presses a plain refusal of optional cookies on a page the run opened
+    /// for itself, unless they turned that off. Nothing else is pressed: never
+    /// an accept, and no settings. A page that opens only to those who accept
+    /// is `Consent`.
     pub(super) async fn refuse_cookies(
         &self,
         key: Key,
         card: CardId,
         page: Page,
     ) -> Result<Banner> {
-        let (mut refused, mut inside) = (false, false);
-        for _ in 0..4 {
+        let mut refused = false;
+        let may = page.anonymous && self.rules().refuses_cookies();
+        for _ in 0..2 {
             let read = self.observe(page).await?;
             let kept = page_reader::planned_read(page.item, read.read)
                 .filter(|r| r.epoch() == page.epoch)
@@ -467,14 +469,7 @@ impl Runs {
                     Ok(Banner::None)
                 }
             };
-            let found = if inside {
-                consent::refusal(look).map(|t| (t, false))
-            } else {
-                consent::dismissal(look)
-                    .map(|t| (t, false))
-                    .or_else(|| consent::settings(look).map(|t| (t, true)))
-            };
-            let Some((target, settings)) = found else {
+            let Some(target) = consent::refusal(look).filter(|_| may) else {
                 return stays();
             };
             let step = StepRequest {
@@ -521,11 +516,10 @@ impl Runs {
                 Ok(()) | Err(Error::Unknown) => {}
                 Err(e) => return Err(e),
             }
-            inside |= settings;
-            refused |= !settings;
+            refused = true;
             #[cfg(debug_assertions)]
             if std::env::var_os("ZEPHIUM_AGENT_TRACE").is_some() {
-                eprintln!("COOKIES {}", if settings { "settings" } else { "refused" });
+                eprintln!("COOKIES refused");
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }

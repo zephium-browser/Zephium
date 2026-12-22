@@ -561,6 +561,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 };
                 match self.keep(item, url, found) {
                     Ok(n) => {
+                        if shown == Shown::Refused {
+                            self.log(Activity::Refusing);
+                        }
                         let read = Activity::Read(s.card, n);
                         self.state.record.push(read);
                         if shown == Shown::Covered {
