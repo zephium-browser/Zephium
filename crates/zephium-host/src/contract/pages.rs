@@ -419,8 +419,7 @@ impl MainThread {
         self.pages.contains_key(&id)
     }
     pub fn owns_item(&self, item: ItemId) -> bool {
-        self.items.contains_key(&item)
-            || self.children.values().any(|c| c.item == item)
+        self.items.contains_key(&item) || self.children.values().any(|c| c.item == item)
     }
     pub fn transfer(&mut self, id: CardId, to: &mut Self) -> bool {
         let Some((item, stage)) =
@@ -919,7 +918,11 @@ impl MainThread {
         // A view is made for sites or for one extension, never for both.
         if cfg!(target_os = "macos")
             && self.resident(id).is_some_and(|p| {
-                let now = if p.url.is_empty() { &p.state.url } else { &p.url };
+                let now = if p.url.is_empty() {
+                    &p.state.url
+                } else {
+                    &p.url
+                };
                 zephium_core::navigation::extension_page(now) != own
             })
         {

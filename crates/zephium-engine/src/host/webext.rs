@@ -857,14 +857,12 @@ impl WebextHost {
             identifier.as_str(),
             "_execute_action" | "_execute_browser_action" | "_execute_page_action"
         ) {
-            if let Some(tab) = shortcut_tab(surface.windows(), surface.focused()) {
+            if shortcut_acts(surface.windows(), surface.focused()) {
                 entry
                     .bridge
                     .sink
                     .emit(EngineEvent::ExtensionActionShortcutRequested {
                         runtime: ExtensionRuntimeInstance::new(profile, install, generation),
-                        tab,
-                        surface_generation: surface.generation(),
                     });
             }
         } else {
@@ -1030,6 +1028,20 @@ impl WebextHost {
         Some(configuration)
     }
 
+    /// The memory of the hidden page each extension works in. One that sleeps
+    /// has none and is left out.
+    pub(crate) fn weights(&self, profile: ProfileId) -> Vec<(ExtensionInstallId, u64)> {
+        let entry = self.profiles.get(&profile);
+        let Some((entry, runtime)) = entry.and_then(|e| Some((e, e.runtime.as_ref()?))) else {
+            return Vec::new();
+        };
+        let weigh = |(id, install): (&ExtensionInstallId, &Install)| {
+            let page = runtime.background_page(&install.extension_id)?;
+            Some((*id, crate::platform::imp::process_footprint(&page)?))
+        };
+        entry.installs.iter().filter_map(weigh).collect()
+    }
+
     pub(crate) fn tab_number(&self, profile: ProfileId, tab: ItemId) -> u64 {
         self.profiles
             .get(&profile)
@@ -1044,17 +1056,16 @@ impl WebextHost {
     }
 }
 
-/// The tab a toolbar shortcut acts on: the focused window's active one.
-/// Private windows run no extensions, as the snapshot WebKit gets leaves them
-/// out, so a shortcut pressed there does nothing.
-fn shortcut_tab(
+/// Whether a toolbar shortcut acts in the focused window. Private windows run
+/// no extensions, as the snapshot WebKit gets leaves them out, so a shortcut
+/// pressed there does nothing.
+fn shortcut_acts(
     windows: &[zephium_core::extensions::ExtensionBrowserWindow],
     focused: Option<WindowId>,
-) -> Option<ItemId> {
+) -> bool {
     windows
         .iter()
-        .find(|window| Some(window.id()) == focused && !window.is_private())
-        .and_then(|window| window.active())
+        .any(|window| Some(window.id()) == focused && !window.is_private())
 }
 
 /// Chrome's `contextMenus.ACTION_MENU_TOP_LEVEL_LIMIT`.
@@ -2177,6 +2188,13 @@ impl super::EngineHost {
         self.webext.load(profile, load, &sink);
     }
 
+    pub(crate) fn web_extension_weights(
+        &self,
+        profile: ProfileId,
+    ) -> Vec<(ExtensionInstallId, u64)> {
+        self.webext.weights(profile)
+    }
+
     pub(crate) fn unload_web_extension(&mut self, profile: ProfileId, install: ExtensionInstallId) {
         let sink = self.sink.clone();
         self.webext.unload(profile, install, &sink);
@@ -2250,10 +2268,10 @@ impl super::EngineHost {
             return None;
         }
         let runtime = entry.runtime.as_ref()?;
-        let object = runtime.tab_object(entry.bridge.ids.borrow_mut().tab(tab))?;
+        let object = runtime.tab_object(entry.bridge.ids.borrow_mut().tab(tab));
         let context = runtime.context(&install.extension_id)?;
         // SAFETY: this is the live WebKit context on the native thread.
-        unsafe { context.actionForTab(Some(&object)) }
+        unsafe { context.actionForTab(object.as_deref()) }
     }
 
     pub(crate) fn check_popup_escape(
@@ -2389,12 +2407,9 @@ mod tests {
             ExtensionBrowserWindow::new(id, private, Some(item), vec![tab]).unwrap()
         };
         let windows = [window(1, false, 10), window(2, true, 20)];
-        assert_eq!(
-            super::shortcut_tab(&windows, Some(1)),
-            Some(ItemId::from(10))
-        );
-        assert_eq!(super::shortcut_tab(&windows, Some(2)), None);
-        assert_eq!(super::shortcut_tab(&windows, None), None);
+        assert!(super::shortcut_acts(&windows, Some(1)));
+        assert!(!super::shortcut_acts(&windows, Some(2)));
+        assert!(!super::shortcut_acts(&windows, None));
     }
 
     use super::*;

@@ -577,10 +577,7 @@ fn native_windows_runtime_recovery() {
         h.create_view(stale, partition, &page, bounds, live_token());
         assert!(!h.views.contains_key(&stale));
         h.load_windows_extension(profile, rebuilt).unwrap();
-        assert_ne!(
-            h.windows_extensions.installs[&key].runtime,
-            first_runtime
-        );
+        assert_ne!(h.windows_extensions.installs[&key].runtime, first_runtime);
         h.create_view(restored, partition, &page, bounds, live_token());
     });
     assert!(events

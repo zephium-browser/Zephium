@@ -447,14 +447,7 @@ impl CardPages {
         );
         Some(item)
     }
-    fn attach(
-        &mut self,
-        card: CardId,
-        item: ItemId,
-        anonymous: bool,
-        starting: bool,
-        own: bool,
-    ) {
+    fn attach(&mut self, card: CardId, item: ItemId, anonymous: bool, starting: bool, own: bool) {
         let zoom = if anonymous || matches!(self.partition, Partition::Ephemeral(_)) {
             Weak::new()
         } else {

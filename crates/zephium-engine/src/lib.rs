@@ -2587,6 +2587,27 @@ impl WebviewEngine {
         answer
     }
 
+    /// How much memory each of the profile's extensions takes for itself.
+    /// What one adds to a page counts with that page. WebView2 doesn't say
+    /// whose a process is, so nothing is known there.
+    pub fn web_extension_weights(
+        &self,
+        profile: ProfileId,
+        done: impl FnOnce(Vec<(zephium_core::ids::ExtensionInstallId, u64)>) + Send + 'static,
+    ) {
+        #[cfg(target_os = "macos")]
+        self.answer_on_host(
+            done,
+            |done| done(Vec::new()),
+            move |host, done| done(host.web_extension_weights(profile)),
+        );
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = profile;
+            done(Vec::new());
+        }
+    }
+
     /// Keeps the compiled rule lists with these digests through the native
     /// cache's collection, as the blocker's cache still names them.
     pub fn retain_content_rule_cache_digests(&self, digests: Vec<[u8; 32]>) {

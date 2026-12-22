@@ -117,8 +117,11 @@ pub(super) struct Actions {
     /// A page, its address, its title or its place changed.
     pub(super) changed: std::cell::Cell<bool>,
     told: Option<Option<CardId>>,
-    target: Option<(ItemId, NavigationPresentationId)>,
-    state: Option<Arc<PageState>>,
+    /// Stands for having no page in front.
+    nowhere: ItemId,
+    target: Option<(ItemId, Option<NavigationPresentationId>)>,
+    /// What the page was when its buttons were asked for.
+    state: Option<Option<Arc<PageState>>>,
     asked: Option<ExtensionBrowserSurfaceGeneration>,
     snapshot: Option<Arc<ExtensionActionSnapshot>>,
     pending: Option<ExtensionActionRequestId>,
@@ -131,6 +134,7 @@ impl Default for Actions {
             workspaces: Vec::new(),
             changed: std::cell::Cell::new(true),
             told: None,
+            nowhere: ItemId::generate(),
             target: None,
             state: None,
             asked: None,
@@ -249,7 +253,11 @@ impl MainThread {
         let page = card
             .and_then(|c| self.resident(c))
             .filter(|p| !p.state.failed && !p.state.gone)
-            .and_then(|p| Some((p.item, p.state.navigation?, p.state.clone())));
+            .and_then(|p| Some((p.item, Some(p.state.navigation?), Some(p.state.clone()))));
+        // Without a page they still open what is theirs. WebView2 hangs a
+        // popup from a page only.
+        let nowhere = || (self.extensions.nowhere, None, None);
+        let page = page.or_else(|| (cfg!(target_os = "macos") && card.is_none()).then(nowhere));
         let Some((item, navigation, state)) = page else {
             self.extensions.target = None;
             self.extensions.state = None;
@@ -262,7 +270,11 @@ impl MainThread {
                 .extensions
                 .state
                 .as_ref()
-                .is_some_and(|s| Arc::ptr_eq(s, &state));
+                .is_some_and(|s| match (s, &state) {
+                    (Some(s), Some(state)) => Arc::ptr_eq(s, state),
+                    (None, None) => !changed,
+                    _ => false,
+                });
         if !same {
             // A button never acts on the next document.
             self.extensions.snapshot = None;
@@ -405,6 +417,7 @@ impl MainThread {
 
     fn current_extension_tab(&self, tab: ItemId) -> Option<CardId> {
         let (item, nav) = self.extensions.target?;
+        let nav = nav?;
         let id = self.page_of(tab)?;
         let p = self.resident(id)?;
         (self.core.active_for_extensions()
@@ -416,6 +429,15 @@ impl MainThread {
             && !p.state.failed
             && !p.state.gone)
             .then_some(id)
+    }
+
+    /// The page its buttons were given for is still in front, or none is.
+    fn acts_on(&self, tab: ItemId) -> bool {
+        let nowhere = self.extensions.nowhere;
+        self.current_extension_tab(tab).is_some()
+            || tab == nowhere
+                && self.extensions.target == Some((nowhere, None))
+                && self.core.active_for_extensions()
     }
 
     pub fn invoke_extension(
@@ -432,7 +454,7 @@ impl MainThread {
             return false;
         };
         if !action.is_enabled()
-            || self.current_extension_tab(snapshot.tab()).is_none()
+            || !self.acts_on(snapshot.tab())
             || !self
                 .extensions
                 .snapshot
@@ -667,11 +689,7 @@ impl MainThread {
                 }
             }
             DuplicateTab { tab } => match awake(*tab) {
-                Ok(c)
-                    if self
-                        .resident(c)
-                        .is_some_and(|p| shows(&p.state.url)) =>
-                {
+                Ok(c) if self.resident(c).is_some_and(|p| shows(&p.state.url)) => {
                     out.push(PageEvent::ExtensionOpen {
                         request: id,
                         by: None,
@@ -781,7 +799,6 @@ impl MainThread {
             self.engine
                 .settle_extension_browser_request(self.core.profile(), request, reply, None);
     }
-
 }
 
 impl MainThread {

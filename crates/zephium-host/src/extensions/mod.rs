@@ -46,6 +46,8 @@ pub struct Extension {
     pub warnings: Vec<String>,
     /// What it wants and does not get here.
     pub limitations: Vec<String>,
+    /// Keys that work, and what each does.
+    pub shortcuts: Vec<(String, String)>,
     pub icon: Option<PathBuf>,
     pub description: String,
     /// Added from a file rather than the store.
@@ -248,11 +250,7 @@ pub(crate) fn new(
                 dispatch = Some((p.entry.clone(), false));
                 changed = true;
             }
-            Enable(id, _)
-            | Pin(id, _)
-            | Access(id, _)
-            | Retry(id)
-            | Uninstall(id) => {
+            Enable(id, _) | Pin(id, _) | Access(id, _) | Retry(id) | Uninstall(id) => {
                 let i = rows
                     .iter()
                     .position(|r| r.install == id.to_string())
@@ -365,6 +363,7 @@ pub(crate) fn new(
                     access: e.access,
                     warnings: permissions::access_warnings(&e.reviewed_permissions, &e.hosts),
                     limitations: facts.limitations.clone(),
+                    shortcuts: facts.shortcuts.clone(),
                     icon: facts.icon.clone(),
                     description: e.description,
                     sideloaded: e.sideloaded,
@@ -388,6 +387,7 @@ pub(crate) fn new(
 struct Facts {
     options: Option<String>,
     limitations: Vec<String>,
+    shortcuts: Vec<(String, String)>,
     icon: Option<PathBuf>,
 }
 const PLATFORM: limits::Platform = if cfg!(windows) {
@@ -406,6 +406,17 @@ impl Facts {
             limitations: manifest
                 .as_ref()
                 .map(|m| limits::limitations(m, &entry.reviewed_permissions, PLATFORM))
+                .unwrap_or_default(),
+            // WebView2 hears none of them.
+            shortcuts: manifest
+                .as_ref()
+                .filter(|_| cfg!(target_os = "macos"))
+                .map(|m| {
+                    let named = |(what, keys): (Option<String>, String)| {
+                        (what.unwrap_or_else(|| "Its button".into()), keys)
+                    };
+                    m.mac_shortcuts().into_iter().map(named).collect()
+                })
                 .unwrap_or_default(),
             icon: manifest.and_then(|m| icon(dir, &m)),
         }
@@ -522,6 +533,21 @@ async fn check(ext: &WebExtensions, profile: ProfileId, line: &crate::owner::Lin
             Err(_) => {}
         }
     }
+}
+/// Whether it does what Zephium does itself.
+pub fn blocks_ads(id: &str, name: &str) -> bool {
+    const KNOWN: [&str; 7] = [
+        "gighmmpiobklfepjocnamgkkbiglidom",
+        "cfhdojbkjhnklbpkdaibdccddilifddb",
+        "ddkjiahejlhfcafbddmgiahcphecmpfh",
+        "cjpalhdlnbpafiamejdnhcphjbkeiagm",
+        "bgnkhhnnamicmpeenaelnjfhikgbkllg",
+        "mlomiejdfkolichcflejclcbmpeaniij",
+        "pkehgijcmpdhfbdbbnkijodmdjhbjlgp",
+    ];
+    let name = name.to_lowercase();
+    let named = ["adblock", "ad block", "ad-block"];
+    KNOWN.contains(&id) || named.iter().any(|word| name.contains(word))
 }
 /// The extension whose page in the store this address is.
 pub fn listing(url: &str) -> Option<String> {
