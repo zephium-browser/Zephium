@@ -828,14 +828,19 @@ impl Shell {
                     }
                 }))
             })
-            // Its first line still moves the window.
+            // Its first line still moves the window. What lies under the rest
+            // hears nothing, the card itself included.
             .child(
                 div()
+                    .id("side-rest-of-card")
                     .absolute()
                     .top(size::field_bar())
                     .bottom_0()
                     .w_full()
-                    .occlude(),
+                    .occlude()
+                    .when(tool == Tool::Home, |el| {
+                        el.on_scroll(cx.listener(Self::swipe_space))
+                    }),
             )
             .child(content);
         let mut parts = vec![
