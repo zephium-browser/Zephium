@@ -1,5 +1,7 @@
 """Windowless protocol checks. Nothing here opens the browser or grabs pixels."""
+from contextlib import redirect_stdout
 from http.client import HTTPConnection
+import io
 import json
 from pathlib import Path
 import re
@@ -7,9 +9,50 @@ import struct
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import measure
+from stall_probe import Sampler, StallProbe
+
+
+class Probe(unittest.TestCase):
+    def test_failed_context_read_balances_only_our_suspend(self):
+        sampler = SimpleNamespace(tid=lambda h: 12, suspend=Mock(return_value=1),
+                                  flags=SimpleNamespace(), control=1, ctx=0,
+                                  context=Mock(return_value=False), resume=Mock(return_value=2))
+        self.assertIsNone(Sampler.sample(sampler, 123, False))
+        sampler.suspend.return_value = 0xFFFFFFFF
+        self.assertIsNone(Sampler.sample(sampler, 123, False))
+        sampler.resume.assert_called_once_with(123)
+
+    def test_batched_presents_use_epoch_and_exclude_draw_and_end(self):
+        with tempfile.TemporaryDirectory() as folder:
+            probe = StallProbe(Path(folder))
+            end = 1797978968518.375
+            rows = [(end + dt, tid, cpu, name, 32, None) for dt, tid, cpu, name in [
+                (-81, 1, 0, "earlier"), (-80, 1, 0, "draw"), (-41, 2, 5, "wait"),
+                (-40, 1, 15, "driver"), (-1, 2, 5, "wait"), (0, 1, 30, "later")]]
+            probe.ring.append((dict(at_ms=end-70, baseline=True, loaded={"0x1": "initial"}), []))
+            probe.ring.append((dict(at_ms=end-35, baseline=False, loaded={"0x2": "driver"}), rows))
+            probe.tick(dict(phase="in", cycle=1, capture_trip=False, frames=[
+                dict(present_ms=30, end_ms=end-80), dict(start_ms=end-60, present_ms=40, end_ms=end),
+                dict(present_ms=31, end_ms=end+31)]))
+            first, second = map(json.loads, (Path(folder) / "stalls.jsonl").read_text().splitlines())
+            self.assertEqual(first["before"], {"draw": 1, "wait": 1})
+            self.assertEqual(first["inside"], {"driver": 1, "wait": 1})
+            self.assertEqual(first["threads"]["1"][-1], [end-40, 15, "driver+0x20", None])
+            self.assertEqual(first["threads"]["2"][-1][1], 5)
+            self.assertEqual(first["loaded"], [[end-35, "driver"]])
+            self.assertEqual(second["inside"], {"later": 1})
+
+    def test_report_leaves_room_for_output_path_and_failure(self):
+        probe = StallProbe(Path("."))
+        probe.stalls = 1
+        probe.inside.update(str(i) for i in range(50))
+        probe.new.update((str(i), "inside") for i in range(50))
+        with redirect_stdout(io.StringIO()) as output:
+            probe.report()
+        self.assertLessEqual(len(output.getvalue().splitlines()), 28)
 
 
 class Page(unittest.TestCase):

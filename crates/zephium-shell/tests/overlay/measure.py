@@ -614,7 +614,7 @@ def check_stack_captures(folder, rows, shots):
                 return f"{phase} wrong page coverage in {area}"
 
 
-def run(args, folder, port, ticks, shots, stack):
+def run(args, folder, port, ticks, shots, stack, *, stderr=subprocess.DEVNULL, probe=None):
     env = dict(os.environ, TMPDIR=str(folder), TMP=str(folder), TEMP=str(folder),
                ZEPHIUM_OVERLAY_PORT=str(port), ZEPHIUM_OVERLAY_CYCLES=str(args.cycles),
                ZEPHIUM_OVERLAY_SCALE=args.scale,
@@ -622,11 +622,13 @@ def run(args, folder, port, ticks, shots, stack):
     for name in ("ZEPHIUM_PAGE_HOST", "ZEPHIUM_MEASURE_PAIR", "ZEPHIUM_MODEL_ORIGIN"):
         env.pop(name, None)
     with subprocess.Popen([str(args.exe.resolve()), "--temporary", "--measure"], env=env,
-                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as app:
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr) as app:
         dog = threading.Timer(120, app.kill)
         dog.start()
         hwnd = rejection = None
         try:
+            if probe:
+                probe.start(app)
             # Grant only this child permission to activate its own window.
             # Windows may refuse. The shell checks actual foreground ownership.
             ctypes.windll.user32.AllowSetForegroundWindow(app.pid)
@@ -643,6 +645,8 @@ def run(args, folder, port, ticks, shots, stack):
                     if len(ticks) >= 43 * 512:
                         raise RuntimeError("Too many frame samples")
                     ticks.append(json.loads(line.removeprefix("MEASURE tick ")))
+                    if probe:
+                        probe.tick(ticks[-1])
                 elif line.startswith("MEASURE stack "):
                     if len(stack) >= 9:
                         raise RuntimeError("Too many stack samples")
@@ -681,6 +685,8 @@ def run(args, folder, port, ticks, shots, stack):
             dog.cancel()
             if app.poll() is None:
                 app.kill()
+            if probe:
+                probe.stop()
 
 
 def main():
@@ -689,6 +695,8 @@ def main():
     parser.add_argument("--cycles", type=int, choices=range(1, 21), default=5)
     parser.add_argument("--scale", choices=("native", "100", "125", "150"), default="native")
     parser.add_argument("--media", choices=("video", "canvas"), default="video")
+    parser.add_argument("--probe", action="store_true",
+                        help="Sample this child's threads and modules around Presents over 30 ms")
     parser.add_argument("--baseline-ms", type=int, choices=(360, 960), default=360,
                         help="Shift the first slide by 600 ms to separate startup from motion")
     parser.add_argument("--out", type=Path, default=Path("target") / f"overlay-{time.time_ns()}")
@@ -703,12 +711,17 @@ def main():
     print(args.out, flush=True)
     ticks, shots, stack = [], [], []
     samples = []
+    probe = None
     try:
+        if args.probe:
+            from stall_probe import StallProbe
+            probe = StallProbe(args.out)
         movie = args.out / "motion.mp4" if args.media == "video" else None
         if movie:
             write_movie(movie)
         with temporary_profile("zephium-overlay-") as folder, fixture(movie) as (port, samples):
-            native, effective = run(args, folder, port, ticks, shots, stack)
+            with (args.out / "stderr.log").open("xb") as stderr:
+                native, effective = run(args, folder, port, ticks, shots, stack, stderr=stderr, probe=probe)
         check_captures(args.out, ticks, [s for s in shots if s["phase"] not in STACK_SHOTS])
         samples.sort(key=lambda s: s["at_ms"])
         summary = summarize(ticks, samples, shots, args.cycles + 1, effective, video=movie is not None)
@@ -728,7 +741,13 @@ def main():
                     print(json.dumps(row), file=file)
     report = json.dumps(summary, indent=2)
     (args.out / "summary.json").write_text(report + "\n", encoding="utf-8")
-    print(report)
+    if args.probe:
+        if probe:
+            probe.report()
+        if summary["issues"]:
+            print(f'{len(summary["issues"])} issue(s) in summary.json, first was {summary["issues"][0]}')
+    else:
+        print(report)
     return int(bool(summary["issues"]))
 
 
