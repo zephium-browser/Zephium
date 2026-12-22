@@ -541,8 +541,84 @@ impl<H: Capture> Check<'_, H> {
         self.pause(900).await;
         self.picture(&name("answer"), None).await?;
         self.lower(n, "answer").await?;
+        self.recorded(n)?;
         self.spent(n).await?;
         self.begins(n).await
+    }
+
+    /// All it takes to draw the run again without asking anything.
+    fn recorded(&mut self, n: usize) -> Result<()> {
+        use p::Doer;
+        let to = self.out.join(format!("recorded-{n}"));
+        std::fs::create_dir_all(&to)?;
+        let (files, looks) = self.update(|s, _, cx| {
+            let layer = s.answer_layer.read(cx);
+            let doc = s.connected.agent.document.clone();
+            let (doc, asked) = (doc.context("no answer")?, layer.question.as_ref());
+            let asked = asked.context("no question")?;
+            let of = |url: &str| {
+                let same = |s: &core::Source| s.page.as_ref().is_some_and(|p| p.0 == url);
+                doc.sources.iter().position(same).map(|i| i + 1)
+            };
+            let pages: Vec<_> = asked
+                .hits
+                .iter()
+                .filter_map(|hit| {
+                    let page = of(&hit.url)?;
+                    Some(serde_json::json!({
+                        "page": page, "thread": hit.thread,
+                        "found": hit.found.as_ref(), "says": hit.says.as_ref(),
+                    }))
+                })
+                .collect();
+            let road: Vec<_> = doc
+                .road
+                .iter()
+                .flat_map(|road| &road.legs)
+                .map(|leg| {
+                    let by = match &leg.step.assignment.doer {
+                        Doer::Person => "you",
+                        Doer::Coding { .. } => "codex",
+                        _ => "zephium",
+                    };
+                    serde_json::json!({
+                        "title": leg.step.title, "by": by, "at": "todo", "makes": leg.makes,
+                    })
+                })
+                .collect();
+            let threads: Vec<&str> = asked.threads.iter().map(AsRef::as_ref).collect();
+            let run = serde_json::json!({ "threads": threads, "pages": pages, "road": road });
+            let files = [
+                ("asked.txt", asked.words.to_string()),
+                (
+                    "answer.json",
+                    serde_json::to_string_pretty(doc.answer.blocks())?,
+                ),
+                ("pages.json", serde_json::to_string_pretty(&doc.sources)?),
+                ("run.json", serde_json::to_string_pretty(&run)?),
+            ];
+            let look = |(i, s): (usize, &core::Source)| {
+                let (url, _) = s.page.as_ref()?;
+                Some((i + 1, layer.look_now(url)?))
+            };
+            let looks: Vec<_> = doc.sources.iter().enumerate().filter_map(look).collect();
+            Ok::<_, anyhow::Error>((files, looks))
+        })??;
+        for (name, held) in files {
+            std::fs::write(to.join(name), held)?;
+        }
+        for (i, picture) in looks {
+            let size = picture.size(0);
+            let mut bytes = picture.as_bytes(0).unwrap_or_default().to_vec();
+            for px in bytes.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+            let (wide, high) = (size.width.0 as u32, size.height.0 as u32);
+            if let Some(image) = image::RgbaImage::from_raw(wide, high, bytes) {
+                image.save_with_format(to.join(format!("{i}.img")), image::ImageFormat::Png)?;
+            }
+        }
+        Ok(())
     }
 
     /// What stands further down, a window at a time.
