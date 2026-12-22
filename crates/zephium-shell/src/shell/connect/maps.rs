@@ -10,6 +10,9 @@ pub(in crate::shell) struct Map {
     task: Option<Task<()>>,
     keep: HashMap<u64, Task<()>>,
     current: Option<p::CardId>,
+    /// A card the search itself told of. The workspace tells of it a moment
+    /// later, and until then it is not gone.
+    coming: Option<p::CardId>,
     /// Pressed twice before its page was there, so it is meant whole.
     whole: Option<u64>,
 }
@@ -43,6 +46,17 @@ impl Shell {
     }
     pub(in crate::shell) fn current_search(&self, id: p::CardId) -> bool {
         self.connected.map.current == Some(id)
+    }
+    /// Whether a search still has its card here, or is about to get it.
+    pub(in crate::shell) fn keeps_search(&self, id: p::CardId) -> bool {
+        self.connected.map.coming == Some(id)
+            || self.store.state.canvas.bindings.cards.contains_key(&id)
+    }
+    /// What the workspace knows is no longer on its way to it.
+    pub(in crate::shell) fn search_came(&mut self) {
+        let there = &self.store.state.canvas.bindings.cards;
+        let coming = &mut self.connected.map.coming;
+        *coming = coming.filter(|id| !there.contains_key(id));
     }
     pub(super) fn search_map(&mut self, asked: &SearchAsked, cx: &mut Context<Self>) {
         let shortcut = self
@@ -176,6 +190,9 @@ impl Shell {
         prepared: Prepared,
         cx: &mut Context<Self>,
     ) {
+        if self.connected.map.current != Some(id) {
+            self.connected.map.coming = Some(id);
+        }
         self.search.update(cx, |l, cx| {
             let subject = l.receive_tiles(prepared, cx);
             l.fill(Some(id), subject, cx)
@@ -229,7 +246,7 @@ impl Shell {
             return;
         }
         if let Some(card) = self.connected.map.current {
-            if self.store.state.canvas.bindings.cards.contains_key(&card) {
+            if self.keeps_search(card) {
                 return;
             }
             // The open search was closed. The others stay where they are.
@@ -245,7 +262,9 @@ impl Shell {
             .find_map(|r| link.follow_search(r.id));
         if let Some(ticket) = running {
             let search = requested(&ticket.borrow().request);
-            self.begin_map(search, ticket.borrow().card, cx);
+            let card = ticket.borrow().card;
+            self.connected.map.coming = card;
+            self.begin_map(search, card, cx);
             self.follow_map(ticket, false, cx);
             return;
         }

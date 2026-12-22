@@ -32,7 +32,7 @@ fn found(query: &str, rows: &[(&str, &str)]) -> anyhow::Result<Arc<Subject>> {
         }
     }
     let rows = rows.iter().map(|(url, title)| {
-        format!("<article><h2><a href='https://{url}'>{title}</a></h2></article>")
+        format!("<article><h2><a href='https://{url}'>{title}</a></h2><p>What there is to know about it.</p></article>")
     });
     let page = HiddenPage {
         reader: &Page(format!("<main>{}</main>", rows.collect::<String>())),

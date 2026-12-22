@@ -325,6 +325,67 @@ fn a_search_is_open_again_after_a_visit_elsewhere() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A search tells of its card before the workspace does.
+#[test]
+fn a_search_stays_open_until_its_card_is_there() -> anyhow::Result<()> {
+    use zephium_core::home::SearchId;
+    let words = "rust programming language";
+    let subject = zephium_search::replay(
+        zephium_search::Request::new(words, zephium_search::Mode::Everything),
+        [include_bytes!("../../../zephium-search/tests/fixtures/rust.sse").as_slice()],
+        |_| {},
+    )?;
+    run(|b| {
+        draw(b)?;
+        let id = CardId::generate();
+        let search = search::Search {
+            query: words.into(),
+            mode: search::Mode::Everything,
+        };
+        let open = |s: &Shell, cx: &gpui::App| s.search.read(cx).card() == Some(id);
+        b.update(|s, _, cx| {
+            s.begin_search(search, cx);
+            s.fill_map(id, search::reads::Prepared::new(subject), cx);
+            s.search.update(cx, |l, cx| l.finish(None, cx));
+            assert!(open(s, cx), "it closed before its card came");
+            // Something else changes meanwhile.
+            s.restore_map(cx);
+            assert!(open(s, cx) && s.current_search(id));
+        })?;
+        draw(b)?;
+        b.update(|s, _, cx| {
+            let canvas = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).canvas);
+            canvas.cards = vec![Arc::new(m::Card {
+                id,
+                kind: CardKind::Search(SearchId::generate()),
+                title: words.into(),
+                origin: Origin::Field,
+                group: m::GroupId::generate(),
+                bounds: Bounds {
+                    x: 0,
+                    y: 0,
+                    width: 360,
+                    height: 200,
+                },
+                placed_by: m::PlacedBy::System,
+                open: false,
+                changed: 1,
+            })]
+            .into();
+            Arc::make_mut(&mut canvas.bindings).cards.insert(id, 1);
+            s.link_search(cx);
+            s.restore_map(cx);
+            assert!(open(s, cx));
+            // Now it is closed for good.
+            let canvas = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).canvas);
+            canvas.cards = vec![].into();
+            Arc::make_mut(&mut canvas.bindings).cards.remove(&id);
+            s.restore_map(cx);
+            assert!(!s.search.read(cx).is_shown());
+        })
+    })
+}
+
 #[test]
 fn late_memory_keeps_the_selected_site_or_search() -> anyhow::Result<()> {
     use super::field::Pick;

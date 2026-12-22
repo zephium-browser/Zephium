@@ -903,6 +903,7 @@ impl Shell {
     /// Tells the searches which pages were opened from them, and what else
     /// lies on the canvas for their column to go around.
     fn link_search(&mut self, cx: &mut Context<Self>) {
+        self.search_came();
         let view = &self.store.state.canvas;
         let mut opened: HashMap<CardId, Vec<search::Opened>> = HashMap::new();
         let mut taken: Vec<Rect> = self.connected.workflow.rect.into_iter().collect();
@@ -933,7 +934,7 @@ impl Shell {
         for pages in opened.values_mut() {
             pages.sort_unstable_by_key(|p| std::cmp::Reverse(p.card.bytes()));
         }
-        let there = |id: &CardId| view.bindings.cards.contains_key(id);
+        let there = |id: &CardId| self.keeps_search(*id);
         self.search.update(cx, |l, cx| {
             l.keep_only(there, cx);
             l.set_cards(opened, taken, cx)

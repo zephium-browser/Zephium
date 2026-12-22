@@ -345,6 +345,8 @@ def report(out, log, status, samples, windows, *, camera=True):
                           "switcher opened", "switcher arrow", "switcher return", "switcher close",
                           "second reopen", "notes key", "tasks key", "time key", "ask key",
                           "blank note key", "three page previews", "four live pages")
+    if only == "map":
+        required_steps = ("clean quit", "journey complete", "search map", "searches come back")
     if only == "browse":
         required_steps = ("clean quit", "journey complete", "loopback address", "address card",
                           "typed address went straight to the page", "document ready", "page kept the canvas",
@@ -399,7 +401,7 @@ def report(out, log, status, samples, windows, *, camera=True):
         passes += walked
         failures += broken
     full = not (talk or voice or watch or morning or press or quitting
-                or only in ("browse", "workflow", "agent", "pages", "places", "services", "migration"))
+                or only in ("browse", "map", "workflow", "agent", "pages", "places", "services", "migration"))
     if (full and not {5, 60} <= set(samples)) or ((full or only == "browse") and elapsed == "missing"):
         failures.append("missing measurements")
     if errors:

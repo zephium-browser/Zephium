@@ -1104,6 +1104,7 @@ impl<H: Capture> Check<'_, H> {
             self.picture("21-map-back", None).await?;
             anyhow::bail!("the search is not in sight: {why}");
         }
+        ensure!(record("searches come back", in_sight));
         ensure!(record(
             "search stays on the canvas and out of the sidebar",
             self.update(|s, w, cx| {
