@@ -1383,6 +1383,7 @@ dependencies = [
  "adblock",
  "base64",
  "idna",
+ "psl",
  "regex",
  "ring",
  "rustix",

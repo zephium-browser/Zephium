@@ -90,6 +90,8 @@ fn shipped_cosmetics_are_validated_and_round_trip_independently_of_network_rules
             loaded.document_plan(url).unwrap()
         );
     }
+    let search = loaded.document_plan("https://www.google.co.uk/").unwrap();
+    assert!(search.css.contains("div[data-text-ad]") && search.css.contains(".uEierd"));
     // This subscription explicitly exempts the domain from generic hiding.
     let generic = policy.document_plan("https://example.com/").unwrap();
     assert!(generic.generic_index.len() > 100_000);
