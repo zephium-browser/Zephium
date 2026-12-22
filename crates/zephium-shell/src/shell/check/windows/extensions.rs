@@ -289,6 +289,8 @@ impl Walk<'_> {
         for id in [DARK_READER, ONE_TAB, VAULT] {
             self.add(0, &from.join(format!("{id}.crx")), id).await?;
         }
+        // Their greeting pages come late and would open over the next steps.
+        self.pause(4000).await;
         let dark = |s: &Shell| s.page_state(page).is_some();
         ensure!(self.at(0).wait("page kept", dark).await?);
 
