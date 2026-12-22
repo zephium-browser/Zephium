@@ -661,11 +661,33 @@ impl Shell {
         let owner = cx.weak_entity();
         let window_layer = cx.new(|_| view::WindowLayer(owner));
         let side = SideState::new(cx, settings.value(Preference::SidebarRows));
-        subs.push(cx.observe(&canvas, |this: &mut Self, canvas, cx| {
-            if this.side.follow_selection(&canvas.read(cx).selection) {
-                gpui::App::notify(cx, this.side.layer.entity_id());
-            }
-        }));
+        let mut resolution = None;
+        subs.push(cx.observe_in(
+            &canvas,
+            window,
+            move |this: &mut Self, canvas, window, cx| {
+                let view = canvas.read(cx);
+                if !view.manipulating() && !view.travelling() {
+                    let next = (
+                        view.camera().zoom(),
+                        window.scale_factor(),
+                        this.place.card(),
+                    );
+                    if resolution.replace(next) != Some(next) {
+                        for id in this.visible.clone() {
+                            if this.card(id).is_some_and(|c| {
+                                matches!(c.kind, CardKind::Image(_) | CardKind::Piece(_))
+                            }) {
+                                this.read_card(id, window, cx);
+                            }
+                        }
+                    }
+                }
+                if this.side.follow_selection(&canvas.read(cx).selection) {
+                    gpui::App::notify(cx, this.side.layer.entity_id());
+                }
+            },
+        ));
         let empty = store.state.canvas.cards.is_empty();
         let mut shell = Self {
             hiding: None,

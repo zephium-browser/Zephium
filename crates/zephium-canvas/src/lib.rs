@@ -5,7 +5,9 @@
 mod images;
 mod input;
 mod paint;
+mod thumbnail;
 mod travel;
+pub use thumbnail::thumbnail;
 
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,

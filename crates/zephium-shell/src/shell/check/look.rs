@@ -208,6 +208,11 @@ impl<H: Capture> Check<'_, H> {
         self.pause(700).await;
         self.picture("26-forty-near", None).await?;
 
+        #[cfg(feature = "measure")]
+        if without_camera() && std::env::var("ZEPHIUM_CHECK_MEMORY").as_deref() == Ok("1") {
+            self.measure_cards().await?;
+        }
+
         // A narrow window.
         self.update(|_, w, _| w.resize(size(px(760.), px(560.))))?;
         self.pause(500).await;
@@ -257,6 +262,61 @@ impl<H: Capture> Check<'_, H> {
         })?;
         self.wait("first space", |s| s.store.state.places.space == first)
             .await?;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "measure")]
+impl<H: Capture> Check<'_, H> {
+    fn measure_window(&mut self, label: &str) -> Result<()> {
+        self.update(|s, w, cx| {
+            memory::sample(label, cx.windows().len());
+            let (images, glyphs) = w.atlas_texture_bytes();
+            let (cards, snapshots) = s.board.borrow().media.picture_bytes();
+            let answers = s.answer_layer.read(cx).picture_bytes();
+            let map = s.search.read(cx).picture_bytes();
+            println!("MEASURE end {label} {images} {glyphs} {cards} {snapshots} {answers} {map}");
+        })
+    }
+
+    async fn measure_cards(&mut self) -> Result<()> {
+        ensure!(self.update(|s, _, _| s.cards().len())? == 40);
+        for label in ["forty", "hundred"] {
+            if label == "hundred" {
+                self.update(|s, _, _| {
+                    for i in 40..100 {
+                        s.new_note(format!("{} ({i})", NOTES[i % NOTES.len()]));
+                    }
+                })?;
+                ensure!(
+                    self.within_seconds("hundred cards", 30, |s| s.cards().len() == 100)
+                        .await?
+                );
+                self.update(|s, w, cx| {
+                    if s.place != Place::Canvas {
+                        s.go_back(w, cx);
+                    }
+                })?;
+                ensure!(
+                    self.wait("hundred on canvas", |s| s.place == Place::Canvas)
+                        .await?
+                );
+                self.update(|s, _, cx| s.show_all(cx))?;
+                self.pause(1000).await;
+            }
+            self.measure_window(label)?;
+            let frames = crate::shell::measure::motion(&self.shell, false, self.cx).await?;
+            println!("MEASURE pan {label} {frames}");
+        }
+        self.update(|s, w, cx| s.remove(s.cards().iter().map(|c| c.id).collect(), w, cx))?;
+        ensure!(
+            self.within_seconds("cards closed", 30, |s| s.cards().is_empty())
+                .await?
+        );
+        self.pause(1500).await;
+        self.measure_window("closed")?;
+        self.pause(600_000).await;
+        self.measure_window("idle")?;
         Ok(())
     }
 }
