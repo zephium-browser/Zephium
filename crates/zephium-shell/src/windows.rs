@@ -847,7 +847,12 @@ impl Desktop {
                 links.extend(
                     matching
                         .clone()
-                        .find(|w| w.host.borrow().core.active_for_extensions())
+                        .find(|w| w.host.borrow().owns_extension_request(e))
+                        .or_else(|| {
+                            matching
+                                .clone()
+                                .find(|w| w.host.borrow().core.active_for_extensions())
+                        })
                         .or_else(|| matching.next()),
                 );
             }

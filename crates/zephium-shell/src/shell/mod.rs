@@ -36,6 +36,7 @@ mod services;
 mod side;
 mod sight;
 mod status;
+mod store_page;
 mod switcher;
 #[cfg(test)]
 mod tests;
@@ -1632,10 +1633,23 @@ impl Shell {
             PageEvent::ExtensionOpen {
                 request,
                 opener,
-                nav,
                 address,
                 active,
-            } => self.extension_open((request, opener, nav), address, active, window, cx),
+            } => self.extension_open(request, opener, address, active, cx),
+            PageEvent::ExtensionShow(request, id) => {
+                let here = self.card(id).is_some();
+                if here && self.open_page_id() != Some(id) {
+                    self.show_page(id, window, cx);
+                }
+                self.answer_extension_request(request, here);
+            }
+            PageEvent::ExtensionClose(request, id) => self.extension_close(request, id, window, cx),
+            PageEvent::ExtensionMove(request, ids, before) => self
+                .then(m::Ask::ReorderRows(ids, before), move |s, done, _, _| {
+                    s.answer_extension_request(request, done.is_some())
+                }),
+            PageEvent::StorePressed(card, id) => self.store_pressed(card, id, window, cx),
+            PageEvent::ExtensionShortcut(install) => self.extension_shortcut(install, window, cx),
             PageEvent::ExtensionPage(request) => {
                 self.open_guest(extension_page::Source::Request(request), window, cx)
             }
@@ -1853,7 +1867,7 @@ impl Shell {
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.extension_key("escape", cx) {
+        if self.extension_key("escape", cx) || self.store_key("escape", cx) {
             return;
         }
         if self.guest.is_some() {

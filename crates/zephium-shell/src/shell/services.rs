@@ -1,5 +1,6 @@
 //! Controls belonging to the current address, and native access decisions.
 use super::{places::SettingsGroup, Shell};
+use crate::model::{Ask, CardId};
 use gpui::{
     div, Anchor, AnyElement, Bounds, Context, InteractiveElement, IntoElement, ParentElement,
     Pixels, Styled, Window,
@@ -60,8 +61,11 @@ pub(super) struct Services {
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(super) popup: Option<(ExtensionRuntimeInstance, zephium_core::ids::ItemId)>,
     icons: Vec<(ExtensionActionIcon, Arc<gpui::RenderImage>)>,
-    access: Option<gpui::Task<()>>,
+    /// Where a popup hangs: each pinned button, and the list for the others.
+    anchors: Vec<(Option<zephium_core::ids::ExtensionInstallId>, Mark)>,
+    closing: Vec<(ExtensionBrowserRequestId, CardId)>,
     consent: Option<Consent>,
+    pub(super) store: super::store_page::StorePage,
 }
 
 struct Consent {
@@ -81,12 +85,14 @@ impl Shell {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let main = self.pages.borrow().main.clone()?;
+        self.offer_in_store(self.open_page_id());
         let view = &self.everyday.view.as_ref()?.extensions;
         let installed = &view.value.installed;
         let card = self
             .open_page_id()
             .filter(|_| installed.iter().any(|e| e.enabled));
-        let snapshot = main.borrow_mut().update_extensions(card);
+        let any = installed.iter().any(|e| e.enabled);
+        let snapshot = main.borrow_mut().update_extensions(card, any);
         let id = card?;
         let site = self
             .page_state(id)
@@ -104,6 +110,7 @@ impl Shell {
         let limit =
             usize::from(f32::from(bounds.size.width) >= f32::from(size::field_closed())) + 1;
         let mut marks = Vec::new();
+        let mut anchors = vec![(None, menu_anchor.clone())];
         for (i, e) in installed.iter().enumerate().filter(|(_, e)| e.enabled) {
             let install = e.install;
             let mut rows = Vec::new();
@@ -175,6 +182,7 @@ impl Shell {
                 if e.pinned && pins < limit {
                     #[cfg(all(debug_assertions, feature = "check-app"))]
                     let pin = super::check::locate(pin, self.services.pin.clone());
+                    anchors.push((Some(install), pinned_anchor.clone()));
                     buttons = buttons.child(at_button(pin, pinned_anchor));
                     pins += 1;
                 }
@@ -240,7 +248,7 @@ impl Shell {
                     )),
                 );
             }
-            if e.has_options {
+            if e.has_options && e.running {
                 rows.push(
                     MenuItem::new(("extension-preferences", i), "Options").on_press(
                         self.on_shell(cx, move |this, w, cx| this.open_options(install, w, cx)),
@@ -251,6 +259,7 @@ impl Shell {
             entries.push(MenuItem::new(("extension-entry", i), e.name.clone()).opens(menu));
         }
         self.services.icons = marks;
+        self.services.anchors = anchors;
         let menu = Menu::new("extensions", size::menu_choices())
             .group(entries)
             .group(vec![MenuItem::new(
@@ -279,86 +288,141 @@ impl Shell {
         )
     }
 
+    /// An extension opens web pages freely, as the person agreed when they
+    /// added it. Each is a page of this workspace they can close or undo.
     pub(super) fn extension_open(
         &mut self,
-        (request, opener, nav): (
-            ExtensionBrowserRequestId,
-            crate::model::CardId,
-            zephium_core::ports::engine::NavigationPresentationId,
-        ),
+        request: ExtensionBrowserRequestId,
+        opener: Option<CardId>,
         address: Arc<str>,
         active: bool,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         use zephium_core::product::{Intent, Open, Origin};
         let Some(main) = self.pages.borrow().main.clone() else {
             return;
         };
-        let Some(site) = url::Url::parse(&address)
-            .ok()
-            .map(|u| u.origin().ascii_serialization())
-            .filter(|_| {
-                self.services.access.is_none()
-                    && self.services.consent.is_none()
-                    && self.open_page_id() == Some(opener)
-            })
-        else {
-            main.borrow().answer_extension_open(request, None);
-            return;
-        };
         let owner = main.clone();
         let reply = Decision(Some(Box::new(move |card| {
             owner.borrow().answer_extension_open(request, card)
         })));
-        let revision = self.store.link.latest().extensions.revision;
-        let choice = window.prompt(
-            gpui::PromptLevel::Info,
-            &format!("Open {site} in this workspace?"),
-            Some("An extension wants to open a new page here."),
-            &["Cancel", "Open"],
-            cx,
+        self.then(
+            Ask::Edit(Intent::Open {
+                content: Open::Page {
+                    url: address.to_string(),
+                    title: String::new(),
+                },
+                origin: opener.map_or(Origin::External, Origin::Card),
+            }),
+            move |this, done, w, cx| {
+                let card = done
+                    .and_then(|d| d.card)
+                    .filter(|id| this.card(*id).is_some());
+                if let Some(id) = card {
+                    this.store
+                        .link
+                        .prepare_page(&mut main.borrow_mut(), id, None);
+                    if active {
+                        this.show_page(id, w, cx)
+                    }
+                }
+                reply.answer(card);
+            },
         );
-        self.services.access = Some(cx.spawn(async move |this, cx| {
-            let yes = choice.await == Ok(1);
-            let _ = this.update(cx, move |this, _| {
-                this.services.access = None;
-                if !yes
-                    || this.open_page_id() != Some(opener)
-                    || this.store.link.latest().extensions.revision != revision
-                    || main
-                        .borrow()
-                        .resident(opener)
-                        .and_then(|p| p.state_navigation())
-                        != Some(nav)
-                {
+        cx.notify();
+    }
+
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(super) fn extension_action(
+        &self,
+        install: zephium_core::ids::ExtensionInstallId,
+    ) -> Option<ExtensionActionState> {
+        let main = self.pages.borrow().main.clone()?;
+        let main = main.borrow();
+        main.extension_action(install)
+    }
+
+    pub(super) fn answer_extension_request(&self, request: ExtensionBrowserRequestId, done: bool) {
+        if let Some(main) = &self.pages.borrow().main {
+            main.borrow().answer_extension(request, done)
+        }
+    }
+
+    /// Pages an extension closes in one go are one step to undo.
+    pub(super) fn extension_close(
+        &mut self,
+        request: ExtensionBrowserRequestId,
+        id: CardId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.services.closing.push((request, id));
+        if self.services.closing.len() > 1 {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(40))
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let all = std::mem::take(&mut this.services.closing);
+                let mut ids = Vec::new();
+                for (request, id) in all {
+                    let here = this.card(id).is_some();
+                    if here && !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                    this.answer_extension_request(request, here);
+                }
+                let many = ids.len();
+                if many == 0 {
                     return;
                 }
-                this.then(
-                    crate::model::Ask::Edit(Intent::Open {
-                        content: Open::Page {
-                            url: address.to_string(),
-                            title: String::new(),
-                        },
-                        origin: Origin::Card(opener),
-                    }),
-                    move |this, done, w, cx| {
-                        let card = done
-                            .and_then(|d| d.card)
-                            .filter(|id| this.card(*id).is_some());
-                        if let Some(id) = card {
-                            this.store
-                                .link
-                                .prepare_page(&mut main.borrow_mut(), id, None);
-                            if active && this.open_page_id() == Some(opener) {
-                                this.show_page(id, w, cx)
-                            }
-                        }
-                        reply.answer(card);
-                    },
-                );
+                this.remove(ids, window, cx);
+                if many > 1 {
+                    this.say_once(
+                        format!("An extension closed {many} pages. Undo brings them back.").into(),
+                        Sign::Info,
+                        cx,
+                    )
+                }
             });
-        }));
+        })
+        .detach();
+    }
+
+    /// The extension's own shortcut acts as a press on its button.
+    pub(super) fn extension_shortcut(
+        &mut self,
+        install: zephium_core::ids::ExtensionInstallId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(main) = self.pages.borrow().main.clone() else {
+            return;
+        };
+        let at = self
+            .services
+            .anchors
+            .iter()
+            .find(|(id, _)| *id == Some(install))
+            .or_else(|| self.services.anchors.iter().find(|(id, _)| id.is_none()))
+            .and_then(|(_, mark)| mark.get());
+        // Without its button on screen it hangs where the button would be.
+        let at = at.unwrap_or_else(|| {
+            let right = f64::from(f32::from(window.viewport_size().width));
+            Rect::new(
+                (right - 48.).max(0.),
+                0.,
+                24.,
+                f64::from(f32::from(super::head::bar())),
+            )
+        });
+        self.return_focus(window, cx);
+        let mut main = main.borrow_mut();
+        if main.engine.set_parent(window) {
+            main.press_extension(install, at);
+        }
     }
 
     pub(super) fn extension_access(
@@ -403,8 +467,7 @@ impl Shell {
                     }))
         };
         let Some(extension) = caller.filter(|e| {
-            self.services.access.is_none()
-                && self.services.consent.is_none()
+            self.services.consent.is_none()
                 && valid_access(&r)
                 && valid(self)
                 && zephium_core::item::sanitize_page_title(&e.name) == e.name

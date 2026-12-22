@@ -149,7 +149,11 @@ fn main() -> Result<()> {
         println!("MEASURE directory");
         let mut profile = Profile::prepare_for_shell(dir, layout).await?;
         #[cfg(all(debug_assertions, feature = "check-app"))]
-        if (checking && std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("services"))
+        if (checking
+            && matches!(
+                std::env::var("ZEPHIUM_CHECK_ONLY").as_deref(),
+                Ok("services" | "extensions")
+            ))
             || (temporary && flags().any(|a| a == "--check-extensions"))
         {
             anyhow::ensure!(

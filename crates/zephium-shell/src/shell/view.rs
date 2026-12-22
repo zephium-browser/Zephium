@@ -450,7 +450,9 @@ impl Render for Shell {
         #[cfg(any(test, feature = "measure"))]
         crate::shell::bench::SHELL.with(|n| n.set(n.get() + 1));
         self.account_time(window);
-        let access = self.access_sheet(window, cx);
+        let access = self
+            .access_sheet(window, cx)
+            .or_else(|| self.store_sheet(window, cx));
         let mut parts = if let Some(parts) = self.render_guest(window, cx) {
             parts
         } else {
@@ -568,6 +570,7 @@ impl Render for Shell {
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                 let key = e.keystroke.key.as_str();
                 if this.extension_key(key, cx)
+                    || this.store_key(key, cx)
                     || this.switcher.is_some() && this.switch_key(e, window, cx)
                     || !this.outside.is_empty()
                     || this.places.open.is_none()

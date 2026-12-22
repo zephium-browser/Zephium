@@ -502,13 +502,22 @@ impl Shell {
                         this.extend(ExtensionAsk::Pin(id, !pinned), cx)
                     })),
                 )
-                .children(one.has_options.then(|| {
+                .children((one.has_options && one.running).then(|| {
                     Button::new(("extension-options", n), "Options")
                         .size(ButtonSize::Small)
                         .on_press(act(cx, move |this, w, cx| this.open_options(id, w, cx)))
                 }));
         }
-        if one.update_available {
+        if one.enabled && one.failure.is_some() {
+            control = control.child(
+                Button::new(("extension-retry", n), "Try again")
+                    .size(ButtonSize::Small)
+                    .on_press(act(cx, move |this, _, cx| {
+                        this.extend(ExtensionAsk::Retry(id), cx)
+                    })),
+            );
+        }
+        if one.held.is_some() {
             control = control.child(
                 Button::new(("extension-update", n), "Update")
                     .size(ButtonSize::Small)
@@ -540,6 +549,7 @@ impl Shell {
         (format!("extension {}", one.name), {
             let mut row = SettingRow::new(("extension", n), one.name.clone())
                 .about(about)
+                .error(one.failure.clone())
                 .control(control);
             if !one.hosts.is_empty() {
                 let mut choices = div().flex().flex_wrap().gap(space::s4());

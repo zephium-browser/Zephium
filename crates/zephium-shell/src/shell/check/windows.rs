@@ -8,6 +8,7 @@ use std::io::{Read, Write};
 use zephium_core::preferences::{Preference, PreferenceValue};
 use zephium_host::{contract::Ask, settings::SettingChange};
 
+mod extensions;
 mod leaving;
 mod private;
 mod profiles;
@@ -154,6 +155,7 @@ async fn walk_part(cx: &mut AsyncApp) -> Result<()> {
         Some("first") => walk.first(port).await,
         Some("second") => walk.second().await,
         Some("third") => walk.third().await,
+        Some("extensions") => walk.extensions().await,
         _ => anyhow::bail!("unknown part"),
     }
 }
