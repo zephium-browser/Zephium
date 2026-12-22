@@ -53,10 +53,10 @@ impl<H: Capture> Check<'_, H> {
         self.picture(&format!("live-{n:02}-a-field"), None).await?;
         let start = Instant::now();
         self.submit(words, |p| matches!(p, Pick::Search { .. }))?;
-        self.outcome(n, start).await
+        self.came_of(n, start).await
     }
 
-    async fn outcome(&mut self, n: usize, start: Instant) -> Result<Met> {
+    async fn came_of(&mut self, n: usize, start: Instant) -> Result<Met> {
         while start.elapsed() < Duration::from_secs(20) {
             if let Some(first) = self.update(|s, _, cx| s.search.read(cx).first_results)? {
                 let first = first.duration_since(start).as_millis();
@@ -98,7 +98,7 @@ impl<H: Capture> Check<'_, H> {
                 self.picture(&format!("live-{n:02}-c-page"), None).await?;
                 // The search goes on by itself.
                 self.back().await?;
-                came = self.outcome(n, Instant::now()).await?;
+                came = self.came_of(n, Instant::now()).await?;
             }
             println!("SEEN search {n} {came:?}");
             record(&format!("live search {n}"), came == Met::Results);
