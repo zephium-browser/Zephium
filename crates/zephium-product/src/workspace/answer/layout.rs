@@ -194,6 +194,8 @@ struct Found {
     fact: Option<u16>,
     /// What the one thing is called that the facts are about.
     called: Option<String>,
+    /// Whether that name is said for certain, by the only row of a table.
+    alone: bool,
     /// Which block each of them is from, for what is left over.
     of: [Vec<u16>; 3],
 }
@@ -230,7 +232,7 @@ impl Found {
                     && matches!(&rows[..], [row] if !row.cells[0].is_empty()) =>
             {
                 let row = &rows[0];
-                self.called = Some(spoken(&row.cells[0]));
+                (self.called, self.alone) = (Some(spoken(&row.cells[0])), true);
                 for (label, value) in columns.iter().zip(&row.cells).skip(1) {
                     self.told(&[Span::Plain(label.clone())], value, row.source, pages);
                 }
@@ -333,6 +335,7 @@ impl Found {
                     .first()
                     .and_then(|(_, known)| repeats(known, head))
             })
+            .or_else(|| self.called.clone().filter(|_| self.alone))
     }
 
     /// The way that suits, and what it has no place for goes to `rest`.
@@ -701,14 +704,11 @@ mod tests {
     #[test]
     fn a_table_with_one_row_is_about_one_thing() {
         let words = "# Take the 5060\n\nIt is quiet.\n\n| Card | Price | Memory | Noise |\n|---|---|---|---|\n| **RTX 5060 Ti** [2] | €499 | 16 GB | not checked |";
-        let Stands::Work { name, facts, .. } = laid(words, &cards(), "").stands else {
+        let Stands::Work { facts, shows, .. } = laid(words, &cards(), "").stands else {
             panic!("no work")
         };
         let facts: Vec<_> = facts.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(
-            (name.as_deref(), &facts[..]),
-            (None, &["Price", "Memory"][..])
-        );
+        assert_eq!((facts, shows.len()), (vec!["Price", "Memory"], 1));
     }
 
     #[test]

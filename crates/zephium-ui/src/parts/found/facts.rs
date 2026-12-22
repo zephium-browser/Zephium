@@ -8,7 +8,7 @@ use gpui::{
     Role, SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 
-use super::{lines, say, site_mark, Scale, Whose};
+use super::{lines, say, site_mark, width, Scale, Whose};
 use crate::parts::{Tooltip, Typed as _};
 use crate::tokens::{line, radius, text, ActiveLook, Look};
 
@@ -17,6 +17,8 @@ use crate::tokens::{line, radius, text, ActiveLook, Look};
 pub struct Source {
     pub whose: Whose,
     pub url: SharedString,
+    /// Its own words for it, where they are known.
+    pub says: SharedString,
 }
 
 #[derive(Clone, Default)]
@@ -36,6 +38,8 @@ pub type Opens = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 pub struct Facts {
     pub facts: Vec<Fact>,
     pub rows: bool,
+    /// How many lines a value in a row may take.
+    pub lines: usize,
     /// Without it the marks only say whose words these are.
     pub open: Option<Opens>,
     pub scale: Scale,
@@ -43,20 +47,27 @@ pub struct Facts {
 
 impl Facts {
     const HEIGHT: f32 = 36.;
-    const LABEL: f32 = 116.;
+    /// The least and the most a name has in a row.
+    const LABEL: (f32, f32) = (116., 176.);
     /// A few names or a school with its city need a second line.
-    const LINES: usize = 2;
+    pub const LINES: usize = 2;
     const SIGN: f32 = 14.;
     const NEAR: f32 = 6.;
+
+    fn label(&self, cx: &App) -> f32 {
+        let names = self.facts.iter().map(|f| width(&f.name, text::body(), cx) + 12.);
+        names.fold(Self::LABEL.0, f32::max).min(Self::LABEL.1).ceil()
+    }
 
     pub fn height(&self, wide: f32, cx: &App) -> f32 {
         if !self.rows {
             return Self::HEIGHT;
         }
+        let label = self.label(cx);
         let high = |fact: &Fact| {
             let mark = fact.page.as_ref().map_or(0., |_| Self::SIGN + Self::NEAR);
-            let wide = wide - Self::LABEL - mark;
-            let more = lines(&fact.value, text::label(), wide, Self::LINES, cx) - 1;
+            let wide = wide - label - mark;
+            let more = lines(&fact.value, text::label(), wide, self.lines, cx) - 1;
             f32::from(text::reading().line) + more as f32 * f32::from(text::label().line)
         };
         self.facts.iter().map(high).sum()
@@ -73,7 +84,7 @@ fn sourced(
     look: &Look,
     s: Scale,
 ) -> gpui::AnyElement {
-    let Some(Source { whose, url }) = page else {
+    let Some(Source { whose, url, says }) = page else {
         return value.into_any_element();
     };
     let step = f32::from(text::label().line);
@@ -96,6 +107,10 @@ fn sourced(
     let (key, again) = (open.clone(), url.clone());
     let (ring, hover) = (look.focus, look.fill.quiet_hover);
     let name = whose.name.clone();
+    let tip: SharedString = match says.is_empty() {
+        true => name.clone(),
+        false => format!("“{says}” · {name}").into(),
+    };
     both.id(SharedString::from(format!("fact-{fact}-{url}")))
         .role(Role::Link)
         .aria_label(SharedString::from(format!("Source: {name}")))
@@ -112,7 +127,7 @@ fn sourced(
                 inset: false,
             }])
         })
-        .tooltip(move |_, cx| Tooltip::new(name.clone()).view(cx))
+        .tooltip(move |_, cx| Tooltip::new(tip.clone()).wrapped().view(cx))
         .on_click(move |_, window, cx| open(url.clone(), window, cx))
         .on_key_down(move |e: &KeyDownEvent, window, cx| {
             if e.keystroke.key == "enter" {
@@ -127,20 +142,21 @@ impl RenderOnce for Facts {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let s = self.scale;
+        let label = self.label(cx);
         let open = self.open.as_ref();
         let facts = self.facts.into_iter().enumerate();
         if self.rows {
             let air = s.of((text::reading().line - text::label().line) / 2.);
             let row = |(i, fact): (usize, Fact)| {
                 let ink = look.ink.primary;
-                let value = say(fact.value, text::label(), Self::LINES, ink, s).figures();
+                let value = say(fact.value, text::label(), self.lines, ink, s).figures();
                 div()
                     .flex()
                     .py(air)
                     .child(
                         say(fact.name, text::body(), 1, look.ink.tertiary, s)
                             .flex_none()
-                            .w(s.at(Self::LABEL)),
+                            .w(s.at(label)),
                     )
                     .child(div().flex_1().min_w_0().flex().child(sourced(
                         value,

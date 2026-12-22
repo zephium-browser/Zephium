@@ -274,6 +274,7 @@ impl SearchLayer {
                     page: None,
                 })
                 .collect(),
+            lines: Facts::LINES,
             open: None,
             scale,
         })

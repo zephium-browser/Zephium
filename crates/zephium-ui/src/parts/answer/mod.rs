@@ -38,7 +38,7 @@ pub use offer::{figure, name, Against, Offer, Offered, Plate};
 pub use options::{Choice, Options};
 pub use page::{PageFace, PageTile};
 pub use pair::{Pair, Reading};
-pub use paper::{Course, Facts, Lines, Listing as Opens, Mark, Onward, Snippet, Way};
+pub use paper::{Course, Lines, Listing as Opens, Mark, Onward, Snippet, Way};
 pub use plan::{Plan, Step as PlanStep};
 pub use prose::{Cited, Prose, Run};
 pub use quote::Quote;

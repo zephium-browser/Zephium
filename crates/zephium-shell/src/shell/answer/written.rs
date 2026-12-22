@@ -4,10 +4,10 @@
 use gpui::prelude::FluentBuilder as _;
 use zephium_host::cards::runs::{spoken, Section, Span, Style, Words};
 use zephium_ui::parts::answer::{
-    self as look, Act, Cited, Course, Facts, Hears, Lines, Mark, Onward, Prose, Quote, Run, Shelf,
-    Shot, Snippet, Strip, Thing, Trace, Way,
+    self as look, Act, Cited, Course, Hears, Lines, Mark, Onward, Prose, Quote, Run, Shelf, Shot,
+    Snippet, Strip, Thing, Trace, Way,
 };
-use zephium_ui::parts::found::Still;
+use zephium_ui::parts::found::{self, Still, Whose};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{space, text, Step};
 
@@ -324,21 +324,83 @@ impl AnswerLayer {
         page.into_any_element()
     }
 
-    /// Facts as they are drawn, each with the page it is from.
+    /// What is known of one thing, each with the page it is from. Short ones
+    /// stand in two columns where there is room.
     pub(super) fn facts(
         &mut self,
         doc: &AnswerView,
         items: &[(&String, &[Span])],
-        sight: &Sight,
-    ) -> Vec<(SharedString, Vec<Run>)> {
-        let line = |(label, value): &(&String, &[Span])| {
-            let mut runs = self.runs(doc, value, sight);
-            if let Some(Run::Plain(first)) = runs.first_mut() {
-                *first = capital(first).into();
-            }
-            ((*label).clone().into(), runs)
+        width: f32,
+        (sight, trace): (&Sight, &Trace),
+        cx: &mut Context<Self>,
+    ) -> Div {
+        const TWO: f32 = 600.;
+        const SHORT: usize = 40;
+        let facts: Vec<found::Fact> = items
+            .iter()
+            .map(|(label, value)| found::Fact {
+                name: (*label).clone().into(),
+                value: capital(&spoken(value)).into(),
+                page: value
+                    .iter()
+                    .find_map(|span| self.source_of(doc, span, sight)),
+            })
+            .collect();
+        let short = |f: &found::Fact| f.value.chars().count() <= SHORT;
+        let half = match width >= TWO && facts.len() > 3 && facts.iter().all(short) {
+            true => facts.len().div_ceil(2),
+            false => facts.len().max(1),
         };
-        items.iter().map(line).collect()
+        let pages: HashMap<SharedString, Cite> = (1..)
+            .zip(&doc.sources)
+            .filter_map(|(n, s)| Some((s.url.clone()?, n)))
+            .collect();
+        let (follow, turn) = (self.follows(cx), trace.open.clone());
+        let open: Hears<SharedString> =
+            std::rc::Rc::new(move |url, window, cx| match pages.get(&url) {
+                Some(n) => turn(*n, window, cx),
+                None => follow(url, window, cx),
+            });
+        let columns = facts.chunks(half).map(|facts| {
+            div().flex_1().min_w_0().child(found::Facts {
+                facts: facts.to_vec(),
+                rows: true,
+                lines: 6,
+                open: Some(open.clone()),
+                scale: sight.scale,
+            })
+        });
+        div()
+            .flex()
+            .gap(sight.scale.of(space::s32()))
+            .children(columns)
+    }
+
+    /// The page a value is from, or the one it leads to.
+    fn source_of(&self, doc: &AnswerView, span: &Span, sight: &Sight) -> Option<found::Source> {
+        let says = match span {
+            Span::Says { words, .. } => words.clone().into(),
+            Span::Link { url, .. } => {
+                return Some(found::Source {
+                    whose: Whose {
+                        name: crate::media::site_name(url).unwrap_or_default().into(),
+                        icon: None,
+                    },
+                    url: url.clone().into(),
+                    says: SharedString::default(),
+                })
+            }
+            _ => SharedString::default(),
+        };
+        let source = doc.source(span.page()?)?;
+        Some(found::Source {
+            whose: Whose {
+                name: source.site.clone(),
+                icon: self.tuned(&source.icon, &sight.look),
+            },
+            url: source.url.clone()?,
+            says,
+        })
     }
 
     /// One part of the page where it stands by itself.
@@ -416,21 +478,14 @@ impl AnswerLayer {
                 scale: s,
             }
             .into_any_element(),
-            Section::Facts { items } => Facts {
-                id,
-                items: {
-                    let items: Vec<_> = items
-                        .iter()
-                        .map(|i| (&i.label, i.value.as_slice()))
-                        .collect();
-                    self.facts(doc, &items, sight)
-                },
-                width,
-                trace: trace.clone(),
-                open: self.follows(cx),
-                scale: s,
+            Section::Facts { items } => {
+                let items: Vec<_> = items
+                    .iter()
+                    .map(|i| (&i.label, i.value.as_slice()))
+                    .collect();
+                self.facts(doc, &items, width, (sight, trace), cx)
+                    .into_any_element()
             }
-            .into_any_element(),
             Section::Grid {
                 columns,
                 rows,
