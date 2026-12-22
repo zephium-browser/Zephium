@@ -11,8 +11,8 @@ use zephium_core::tasks::TaskStep;
 use zephium_ui::{
     material::{Lit as _, Reach, Relief},
     parts::{
-        inline, Button, ButtonKind, ButtonSize, Check, Checked, Chip, RunMark, RunState,
-        StandButton, StandMark, Typed as _, Weight,
+        inline, Button, ButtonKind, ButtonSize, Check, Checked, Chip, RunState, StandButton,
+        StandMark, Typed as _, Weight,
     },
     sign::{Glyph, Sign},
     tokens::{motion, radius, size, space, text, ActiveLook as _, Depth},
@@ -68,7 +68,7 @@ fn labels(title: &str) -> (String, Vec<String>) {
 
 impl Shell {
     /// Puts the open task away, with what was written in it.
-    pub(in crate::shell::places) fn fold_task(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(in crate::shell) fn fold_task(&mut self, cx: &mut Context<Self>) -> bool {
         let plan = &mut self.places.planner;
         plan.opening = None;
         if plan.editor.is_none() {
@@ -195,7 +195,7 @@ impl Shell {
         .detach();
     }
 
-    pub(super) fn unfold(
+    pub(in crate::shell) fn unfold(
         &mut self,
         id: ResourceId,
         steps: bool,
@@ -220,7 +220,7 @@ impl Shell {
             let _ = weak.update_in(cx, |s, w, cx| {
                 s.places.planner.opening = None;
                 if s.store.scope().0 != scope
-                    || s.places.open != Some(Panel::Tasks)
+                    || !matches!(s.places.open, Some(Panel::Tasks | Panel::Time))
                     || s.places.cursor != Some(id)
                 {
                     return;
@@ -426,7 +426,7 @@ impl Shell {
             .w_full()
             .bg(look.tone.raised)
             // In a list a wide shadow would be cut by its edge.
-            .shadow(look.shadow(if self.places.planner.on_board {
+            .shadow(look.shadow(if self.places.planner.lies_over() {
                 Depth::Overlay
             } else {
                 Depth::Control
@@ -766,7 +766,7 @@ impl Shell {
             };
             about.push(
                 plate("about-run".into())
-                    .child(RunMark::new(mark))
+                    .child(crate::shell::creature::at_work(mark))
                     .child(words(doing, go.into()))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.fold_task(cx);

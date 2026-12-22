@@ -2341,6 +2341,23 @@ fn calendar_edits_keep_the_deadline_and_the_week_is_half_open() {
     assert_eq!(agenda.tasks[0].minutes, Some(45));
     assert_eq!(agenda.tasks[0].time.as_deref(), Some("09:30"));
     assert_eq!(agenda.tasks[0].date, scheduled);
+    let at = scheduled.unwrap();
+    edit(
+        &mut store,
+        PlannerEdit::Change(vec![id], TaskChange::Span(at, "07:15".into(), 90)),
+    )
+    .unwrap();
+    edit(
+        &mut store,
+        PlannerEdit::Change(vec![id], TaskChange::Complete),
+    )
+    .unwrap();
+    // What was done stays on its day.
+    let done = &planner::calendar(&store.db, s, day()).unwrap().tasks[0];
+    assert_eq!(
+        (done.time.as_deref(), done.minutes, done.done),
+        (Some("07:15"), Some(90), true)
+    );
     assert_eq!(
         planner::detail(&store.db, s.space, id).unwrap().deadline,
         Some(day())

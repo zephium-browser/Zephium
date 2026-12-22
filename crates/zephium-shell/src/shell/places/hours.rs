@@ -6,6 +6,7 @@ use std::time::Instant;
 use zephium_core::{ids::CardId, time::*};
 use zephium_host::product::Clock;
 mod draw;
+mod focus;
 
 #[derive(PartialEq)]
 struct Front {
@@ -26,7 +27,16 @@ pub(super) struct Hours {
     selected: Option<u32>,
     pinned: Option<u32>,
     detail: Option<Overview>,
-    custom: Option<(gpui::Entity<super::InputState>, gpui::Subscription)>,
+    /// Where the time went is shown, in place of the hours.
+    report: bool,
+    /// The circle is out, or away, other than it is by itself.
+    dial: Option<bool>,
+    high: std::rc::Rc<std::cell::Cell<gpui::Pixels>>,
+    /// What the person chose to focus on: a task, or the workspace.
+    on: Option<Option<ResourceId>>,
+    /// The sites that stay shut are listed.
+    sites: bool,
+    site_line: Option<super::Line>,
 
     data: Overview,
     options_loaded: bool,
@@ -41,10 +51,39 @@ pub(super) struct Hours {
     wake: Option<Task<()>>,
 }
 impl Hours {
+    pub(super) fn show_report(&mut self, on: bool) {
+        self.report = on;
+    }
+    pub(super) fn fold_dial(&mut self) {
+        self.dial = None;
+    }
+    pub(super) fn leave_report(&mut self) -> bool {
+        std::mem::take(&mut self.report)
+    }
+    /// The round that runs, as it lies on the day.
+    pub(super) fn under_way(
+        &self,
+        today: zephium_core::product::Date,
+    ) -> Option<zephium_core::product::Event> {
+        let r = self.running.as_ref()?;
+        if r.session.phase != FocusPhase::Focus {
+            return None;
+        }
+        let began = (r.session.phase_started_ms + r.paused_ms) / 60_000;
+        (began.div_euclid(24 * 60) == i64::from(today.epoch_days())).then(|| {
+            zephium_core::product::Event {
+                date: today,
+                minute: began.rem_euclid(24 * 60) as u16,
+                title: r.name.clone(),
+                minutes: Some(r.session.plan.minutes.into()),
+            }
+        })
+    }
     pub(super) fn reopen(&mut self, returning: bool) {
         self.read = None;
         self.loaded = false;
         self.confirm_clear = false;
+        self.report &= returning;
         if !returning {
             self.pinned = None;
         }
@@ -53,7 +92,7 @@ impl Hours {
     }
 }
 /// A workspace made for a day has no name but its date.
-fn day_named(name: &str) -> Option<zephium_core::product::Date> {
+pub(super) fn day_named(name: &str) -> Option<zephium_core::product::Date> {
     let day: jiff::civil::Date = name.parse().ok()?;
     (day.to_string() == name).then(|| {
         zephium_core::product::Date::new(day.year() as u16, day.month() as u8, day.day() as u8)
@@ -113,8 +152,9 @@ impl Shell {
         let show = self.places.open.is_none() || self.panel_beside();
         let card = self.front_card().filter(|_| show);
         let page = card.and_then(|id| self.store.state.pages.cards.get(&id));
-        let active =
-            w.is_window_active() && w.is_visible() && self.places.open != Some(Panel::Time);
+        // Beside a page the person is still on the page.
+        let away = self.places.open == Some(Panel::Time) && !self.panel_beside();
+        let active = w.is_window_active() && w.is_visible() && !away;
         let key = Front {
             policy: self.time_policy(),
             active,
@@ -128,6 +168,14 @@ impl Shell {
         {
             self.places.hours.observed = Some(key);
         }
+    }
+
+    /// The hours, or where the time went.
+    pub fn show_time_spent(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.places.hours.report = on;
+        // It has gone on since it was read.
+        self.places.hours.loaded &= !on;
+        cx.notify();
     }
 
     pub fn present_time(&mut self, mut data: Overview, cx: &mut Context<Self>) {
@@ -200,33 +248,10 @@ impl Shell {
             });
         }));
     }
-    fn set_minutes(&mut self, n: Option<u16>, w: &mut Window, cx: &mut Context<Self>) {
-        use zephium_ui::parts::inline::{InputEvent, InputState};
-        let h = &mut self.places.hours;
-        h.minutes = n;
-        h.custom = None;
-        if n.is_none() {
-            let input = cx.new(|cx| InputState::new(w, cx).placeholder("5–180 minutes"));
-            let sub = cx.subscribe_in(&input, w, |s, _, e: &InputEvent, _, cx| {
-                if matches!(e, InputEvent::PressEnter { .. }) {
-                    s.begin_round(cx)
-                }
-            });
-            input.update(cx, |v, cx| v.focus(w, cx));
-            h.custom = Some((input, sub));
-        }
-        cx.notify()
-    }
     fn begin_round(&mut self, cx: &mut Context<Self>) {
-        let h = &self.places.hours;
-        let minutes = match &h.custom {
-            Some((v, _)) => v.read(cx).value().trim().parse().unwrap_or_default(),
-            None => h.minutes.unwrap_or(25),
-        };
-        if !(MIN_FOCUS_MINUTES..=MAX_FOCUS_MINUTES).contains(&minutes) {
-            return self.notice("Enter 5 to 180 minutes", cx);
-        }
-        self.start_focus(minutes, None, cx)
+        let minutes = self.places.hours.minutes.unwrap_or(25);
+        let task = self.focus_on().0;
+        self.start_focus(minutes, task, cx)
     }
     fn choose_hour(&mut self, i: Option<u32>, cx: &mut Context<Self>) {
         let h = &mut self.places.hours;
@@ -288,32 +313,40 @@ impl Shell {
         self.apply_gate();
         cx.notify()
     }
-    fn add_site(&mut self, _: bool, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(site) = self
-            .places
-            .line
-            .as_ref()
-            .and_then(|(v, _)| normalize_site(&v.read(cx).value()))
-        else {
-            return self.notice("Enter a site name", cx);
-        };
-        self.change_options(
-            |o| {
-                if !o.shut.contains(&site) {
-                    o.shut.push(site)
-                }
-            },
-            cx,
-        );
-        self.clear_line(w, cx)
+    fn shut_line(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Entity<super::InputState> {
+        use zephium_ui::parts::inline::{InputEvent, InputState};
+        if let Some((line, _)) = &self.places.hours.site_line {
+            return line.clone();
+        }
+        let line = cx.new(|cx| InputState::new(w, cx).placeholder("Add a site, like news.com"));
+        let sub = cx.subscribe_in(&line, w, |s, line, e: &InputEvent, w, cx| {
+            if matches!(e, InputEvent::PressEnter { .. }) {
+                let Some(site) = normalize_site(&line.read(cx).value()) else {
+                    return s.notice("Write the address of a site", cx);
+                };
+                s.change_options(
+                    |o| {
+                        if !o.shut.contains(&site) {
+                            o.shut.push(site)
+                        }
+                    },
+                    cx,
+                );
+                line.update(cx, |line, cx| line.set_value("", w, cx));
+            }
+        });
+        self.places.hours.site_line = Some((line.clone(), sub));
+        line
     }
     pub fn start_focus(&mut self, minutes: u16, task: Option<ResourceId>, cx: &mut Context<Self>) {
         if self.store.link.private {
             return self.notice("Focus is available outside private windows", cx);
         }
-        let task_name = task
-            .and_then(|id| self.places_task(id))
-            .map(|row| row.title.to_string());
+        let task_name = task.and_then(|id| self.title_of(id)).map(String::from);
         let h = &mut self.places.hours;
         if h.running.is_some() {
             return self.show_panel(Some(Panel::Time), cx);
@@ -332,7 +365,7 @@ impl Shell {
         let workspace = &self.store.state.canvas.workspace;
         let name = if task.is_some() {
             task_name.unwrap_or_else(|| "Task".into())
-        } else if workspace.name.is_empty() {
+        } else if workspace.name.is_empty() || day_named(&workspace.name).is_some() {
             "Focus".into()
         } else {
             workspace.name.clone()
@@ -512,6 +545,19 @@ impl Shell {
                 .buckets
                 .iter()
                 .any(|b| b.work_ms + b.browse_ms > 0)
+    }
+}
+
+#[cfg(test)]
+impl Shell {
+    pub(in crate::shell) fn unfold_focus(&mut self, sites: bool, cx: &mut Context<Self>) {
+        self.places.hours.dial = Some(true);
+        self.places.hours.sites = sites;
+        cx.notify();
+    }
+    pub(in crate::shell) fn end_rounds(&mut self, cx: &mut Context<Self>) {
+        self.places.hours.dial = None;
+        self.end_focus(cx);
     }
 }
 
