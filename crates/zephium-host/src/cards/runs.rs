@@ -38,7 +38,10 @@ pub use zephium_product::workspace::{
     regional, Activity, Block, Cell, Control, ControlFormat, Document, Effect, Error, Event, Fetch,
     Input, Key, Op, Output, Part, Permission, Request, Result, Selection, Source,
 };
-pub use zephium_product::workspace::{spoken, Row, Section, Span, Style, Words};
+pub use zephium_product::workspace::{
+    spoken, Item, Known, Layout, Place, Row, Section, Shows, Span, Stands, Style, Thing, Words,
+    MOST_WORDS,
+};
 use zephium_product::{
     self as p,
     workspace::{self as w, LeadModel},

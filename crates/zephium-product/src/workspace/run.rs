@@ -89,6 +89,8 @@ pub(super) const MAX_FETCHES: usize = 12;
 const RESEARCH_TIME: Duration = Duration::from_secs(100);
 const RESEARCH_COST: u32 = 200_000;
 pub(super) const MAX_EVIDENCE: usize = 96 * 1024;
+/// How much a person may ask at once, a long letter they paste included.
+pub const MOST_WORDS: usize = 32 * 1024;
 /// What one page the person attached may keep. They chose it, so it gets
 /// more room than a page the run found.
 pub const ATTACHED_PAGE: usize = 10 * 1024;
@@ -303,7 +305,7 @@ impl Request {
 
     fn validate(&self) -> Result<()> {
         require(
-            safe(&self.words, 8192)
+            safe(&self.words, MOST_WORDS)
                 && (!self.beside
                     || (!self.workspace && !self.selected.is_empty() && self.workflows.is_empty()))
                 && self.selected.len() <= MAX_CONTEXT_ITEMS
@@ -338,6 +340,16 @@ pub struct Listing<'a> {
 }
 
 impl Document {
+    /// How it stands on the canvas.
+    pub fn layout(&self) -> super::answer::Layout {
+        super::answer::Layout::of(self.answer.blocks(), &self.sources, &self.request)
+    }
+
+    /// How it stands while more of it is written.
+    pub fn layout_so_far(&self) -> super::answer::Layout {
+        super::answer::Layout::so_far(self.answer.blocks(), &self.sources, &self.request)
+    }
+
     pub fn listing(&self, id: u16) -> Option<Listing<'_>> {
         let block = self.answer.blocks().iter().find(|b| b.id == id)?;
         let (Part::Product { source, .. } | Part::Stay { source, .. }) = block.part else {

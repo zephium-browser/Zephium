@@ -14,6 +14,8 @@ use zephium_core::work::model::{
 
 /// Pages opened where the person watches; the rest are read without it.
 const MAX_WATCHED: usize = 3;
+/// What is kept of the conversation once a model said it was too long.
+const BRIEF: usize = 48 * 1024;
 /// Addresses one run tries before it writes from what it has.
 const MAX_TRIED: usize = 60;
 
@@ -1086,6 +1088,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             )
                     )
                 {
+                    if matches!(e, Error::Model(WorkModelError::ContextTooLong)) {
+                        // The next try is no longer than what surely fits.
+                        self.state.chat.bound(BRIEF)?;
+                    }
                     self.state.chat.conclude = true;
                     return Ok(());
                 }
