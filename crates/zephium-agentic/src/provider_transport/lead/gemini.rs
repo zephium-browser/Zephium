@@ -104,6 +104,12 @@ pub(super) fn body(
             WorkModelReasoning::Low => "low",
             WorkModelReasoning::Medium if pro => "high",
             WorkModelReasoning::Medium => "medium",
+            WorkModelReasoning::XHigh | WorkModelReasoning::Max
+                if super::models::efforts(WorkModelProvider::Google, &request.model.model)
+                    .contains(&WorkModelReasoning::XHigh) =>
+            {
+                "xhigh"
+            }
             WorkModelReasoning::High | WorkModelReasoning::XHigh | WorkModelReasoning::Max => {
                 "high"
             }
