@@ -162,6 +162,8 @@ pub struct CardPages {
     pub(crate) ready: Arc<AtomicBool>,
     live: HashMap<CardId, Resident>,
     discarded: indexmap::IndexMap<CardId, (zephium_core::ids::ProfileId, ItemId)>,
+    /// Pages an extension was told of that were never open here.
+    named: HashMap<CardId, ItemId>,
     serial: u64,
     active: bool,
     applied: Option<ContentPolicyGeneration>,
@@ -230,6 +232,7 @@ impl CardPages {
             ready: Default::default(),
             live: HashMap::new(),
             discarded: Default::default(),
+            named: Default::default(),
             serial: 0,
             panels,
             active: false,
@@ -418,6 +421,7 @@ impl CardPages {
             .discarded
             .get(&card)
             .map(|(_, id)| *id)
+            .or_else(|| self.named.get(&card).copied())
             .unwrap_or_else(ItemId::generate);
         if !self.engine.create_view(
             item,
@@ -428,6 +432,7 @@ impl CardPages {
             return None;
         }
         self.discarded.shift_remove(&card);
+        self.named.remove(&card);
         self.attach(card, item, partition == self.public, viewport.is_some());
         Some(item)
     }
@@ -675,6 +680,7 @@ impl CardPages {
         self.release_resting(card);
     }
     fn release_resting(&mut self, card: CardId) {
+        self.named.remove(&card);
         if let Some((profile, item)) = self.discarded.shift_remove(&card) {
             self.engine.forget_discarded_state(profile, Some(item));
         }
@@ -812,6 +818,34 @@ async fn a_permission_request_moves_twice_without_extending_its_life_or_reusing_
 impl CardPages {
     pub fn active_for_extensions(&self) -> bool {
         self.active && !self.private
+    }
+    pub(crate) fn sees_extensions(&self) -> bool {
+        !self.private
+    }
+    pub(crate) fn in_front(&self) -> bool {
+        self.active
+    }
+    /// The page's identity while it is asleep. It keeps it when it wakes, so
+    /// an extension's tab stays the same tab.
+    pub(crate) fn rest(&mut self, card: CardId) -> ItemId {
+        self.resting(card)
+            .unwrap_or_else(|| *self.named.entry(card).or_insert_with(ItemId::generate))
+    }
+    pub(crate) fn resting(&self, card: CardId) -> Option<ItemId> {
+        self.discarded
+            .get(&card)
+            .map(|(_, id)| *id)
+            .or_else(|| self.named.get(&card).copied())
+    }
+    pub(crate) fn resting_card(&self, item: ItemId) -> Option<CardId> {
+        self.discarded
+            .iter()
+            .find(|(_, (_, id))| *id == item)
+            .map(|(card, _)| *card)
+            .or_else(|| {
+                let mut named = self.named.iter();
+                named.find(|(_, id)| **id == item).map(|(card, _)| *card)
+            })
     }
 }
 

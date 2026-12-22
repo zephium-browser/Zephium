@@ -7,6 +7,7 @@ pub(super) struct Supply<F> {
     pub start: F,
     pub policy: tokio::sync::watch::Receiver<zephium_core::blocker::ProfileBlockerConfig>,
     pub lists: tokio::sync::watch::Sender<Arc<Option<crate::sites::Lists>>>,
+    pub notify: async_channel::Sender<Event>,
 }
 
 pub(super) async fn protect(
@@ -20,6 +21,7 @@ pub(super) async fn protect(
         start,
         mut policy,
         lists,
+        notify,
     }: Supply<
         impl FnOnce() -> Result<(Arc<ManagedBlocker>, Arc<PreparedBlockerSites>)> + Send + 'static,
     >,
@@ -33,7 +35,16 @@ pub(super) async fn protect(
             engine.set_popup_sites(id, store.popup_sites(id).unwrap_or_default());
             engine.set_download_sites(id, store.download_sites(id).context("download policy")?);
             if let Some(dir) = dir {
-                webext::WebExtensions::new(&dir).restore_cards(id, &engine);
+                for (install, why) in webext::WebExtensions::new(&dir).restore_cards(id, &engine) {
+                    emit(
+                        &notify,
+                        Event::Page(EngineEvent::WebExtensionSettled {
+                            profile: id,
+                            install,
+                            result: Err(why),
+                        }),
+                    );
+                }
             }
             Ok::<_, anyhow::Error>(())
         }

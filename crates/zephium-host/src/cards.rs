@@ -864,6 +864,8 @@ pub struct CardHost {
     outside: Option<outside::Owner>,
     pressure: Option<tokio::task::JoinHandle<()>>,
     schedules: Option<tokio::task::JoinHandle<()>>,
+    /// Newer versions of the extensions from the store.
+    updates: Option<tokio::task::JoinHandle<()>>,
     watches: Option<tokio::task::JoinHandle<()>>,
     startup: tokio::task::JoinHandle<()>,
     stop: oneshot::Sender<()>,
@@ -1165,6 +1167,8 @@ impl CardHost {
         });
         let schedules = (!profile.private)
             .then(|| schedules::start(&profile, engine.clone(), template.ready.clone()));
+        let updates = (!profile.private && !profile.dir.temporary)
+            .then(|| crate::extensions::keep_current(&profile.dir.path, id, &profile.extensions));
         let resume = Arc::new(tokio::sync::Notify::new());
         if let Ok(mut resumes) = routes.resumes.lock() {
             resumes.retain(|r| r.strong_count() > 0);
@@ -1218,6 +1222,7 @@ impl CardHost {
                     },
                     policy,
                     lists,
+                    notify: notify.clone(),
                 };
                 if protection::protect(
                     [id, public.profile()],
@@ -1249,6 +1254,7 @@ impl CardHost {
             stop,
             pressure,
             schedules,
+            updates,
             watches,
             outside,
             search,
@@ -1284,6 +1290,9 @@ impl CardHost {
     ) -> ShutdownOutcome {
         progress.enter(ShutdownStep::Jobs);
         if let Some(task) = self.pressure {
+            task.abort();
+        }
+        if let Some(task) = self.updates {
             task.abort();
         }
         if let Some(task) = self.schedules {

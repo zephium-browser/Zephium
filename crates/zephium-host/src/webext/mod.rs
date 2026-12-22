@@ -230,27 +230,36 @@ impl WebExtensions {
         }
     }
 
-    pub(crate) fn restore_cards(&self, profile: ProfileId, engine: &zephium_engine::WebviewEngine) {
+    /// Starts what was on, and names what could not even be handed over.
+    pub(crate) fn restore_cards(
+        &self,
+        profile: ProfileId,
+        engine: &zephium_engine::WebviewEngine,
+    ) -> Vec<(ExtensionInstallId, String)> {
         use zephium_core::ports::engine::{Engine, NativeDispatch};
         if self.registry(profile).extensions.is_empty() {
-            return;
+            return Vec::new();
         }
-        let restored = self.restore(profile, |loads, mut ok| {
+        self.restore(profile, |loads, mut failed| {
             for load in loads {
-                ok &= engine.load_web_extension(profile, load) == NativeDispatch::Scheduled;
+                let install = load.install;
+                if engine.load_web_extension(profile, load) != NativeDispatch::Scheduled {
+                    failed.push((install, "The browser was closing.".into()));
+                }
             }
-            ok
-        });
-        if restored != Some(true) {
-            eprintln!("Some extensions could not start")
-        }
+            failed
+        })
+        .unwrap_or_default()
     }
 
     fn restore(
         &self,
         profile: ProfileId,
-        dispatch: impl FnOnce(Vec<WebExtensionLoad>, bool) -> bool,
-    ) -> Option<bool> {
+        dispatch: impl FnOnce(
+            Vec<WebExtensionLoad>,
+            Vec<(ExtensionInstallId, String)>,
+        ) -> Vec<(ExtensionInstallId, String)>,
+    ) -> Option<Vec<(ExtensionInstallId, String)>> {
         let baseline = std::fs::read(self.registry_path(profile)).ok()?;
         let mut registry = serde_json::from_slice(&baseline).ok()?;
         let (loads, failures, changed) = self.native_loads(profile, &mut registry);
@@ -264,7 +273,7 @@ impl WebExtensions {
             eprintln!("extensions: could not commit prepared packages");
         }
         drop(registry_io);
-        Some(dispatch(loads, failures.is_empty()))
+        Some(dispatch(loads, failures))
     }
     fn native_loads(
         &self,

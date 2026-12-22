@@ -65,11 +65,21 @@ pub enum PageEvent {
     ExtensionFailed,
     ExtensionOpen {
         request: zephium_core::extensions::ExtensionBrowserRequestId,
-        opener: CardId,
-        nav: NavigationPresentationId,
+        opener: Option<CardId>,
         address: Arc<str>,
         active: bool,
     },
+    ExtensionShow(zephium_core::extensions::ExtensionBrowserRequestId, CardId),
+    ExtensionClose(zephium_core::extensions::ExtensionBrowserRequestId, CardId),
+    ExtensionMove(
+        zephium_core::extensions::ExtensionBrowserRequestId,
+        Vec<CardId>,
+        Option<CardId>,
+    ),
+    /// Zephium's own button on the store's page of this extension.
+    StorePressed(CardId, String),
+    /// The person pressed the shortcut an extension gave its button.
+    ExtensionShortcut(zephium_core::ids::ExtensionInstallId),
     ExtensionPage(zephium_core::extensions::ExtensionBrowserRequestId),
     ExtensionClosed(ItemId),
     AskAbout {
@@ -390,6 +400,7 @@ impl MainThread {
             self.reset_extension_focus();
         }
         self.core.active(active || self.held);
+        self.extension_front();
     }
 
     /// Keeps the window counted as in use from now on; only the check does.
@@ -553,6 +564,7 @@ impl MainThread {
         self.publish();
     }
     fn publish(&self) {
+        self.extensions.changed.set(true);
         let cards = self
             .pages
             .iter()
@@ -685,6 +697,7 @@ impl MainThread {
     }
 
     pub fn close_all(&mut self) {
+        self.leave_extensions();
         self.core.stop();
         let ids: Vec<_> = self.pages.keys().copied().collect();
         for id in ids {
