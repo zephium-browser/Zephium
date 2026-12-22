@@ -3,9 +3,11 @@
 //! rate it there, how it is seen or bought, or what nobody has told yet.
 
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
-use super::{names, same, Jump, Page, Sheet, FIRST_CARDS};
-use crate::words::joined;
+use regex::Regex;
+
+use super::{names, same, Figure, Jump, Page, Sheet, FIRST_CARDS};
 
 /// What a handful of people think is no figure.
 pub(super) const LEAST_VOTES: u64 = 25;
@@ -68,13 +70,24 @@ fn many(count: u64) -> String {
     }
 }
 
+/// "12.781" and "12 781" are 12,781.
+fn grouped(raw: &str) -> String {
+    static GROUPS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\d{1,3}(?:[.\x{202f}\x{a0} ]\d{3})+\b").expect("a pattern"));
+    GROUPS
+        .replace(raw, |found: &regex::Captures| {
+            found[0].replace(['.', '\u{202f}', '\u{a0}', ' '], ",")
+        })
+        .into_owned()
+}
+
 /// Who rates it, as the engine writes that: "502,536 Google reviews", or only
 /// "(503 k)".
 pub(super) fn raters(raw: &str) -> String {
-    let raw = raw.trim_matches(['(', ')', ' ']);
+    let raw = &grouped(raw.trim_matches(['(', ')', ' ']));
     let count = raw.trim_end_matches(['k', 'K', 'M']).trim_end();
     if count.is_empty() || !count.chars().all(|c| !c.is_alphabetic()) {
-        return raw.to_owned();
+        return raw.clone();
     }
     format!(
         "{count}{} ratings",
@@ -89,15 +102,18 @@ pub(super) fn rated(page: &Page) -> Option<(&str, u64)> {
 }
 
 /// What can be had there: the best of what is known.
-fn had(page: &Page, jumps: &[Jump]) -> Option<String> {
-    if let Some((value, by)) = rated(page) {
+fn had(page: &Page, jumps: &[Jump], figures: &[Figure]) -> Option<String> {
+    // Those that stand as figures beside the name are said, and lead there.
+    let is_said = figures.iter().any(|f| f.of.as_ref() == Some(&page.url));
+    if let Some((value, by)) = rated(page).filter(|_| !is_said) {
         return Some(format!("{value} · {} ratings", many(by)));
     }
     let site = names::service(&page.site);
     let seen = jumps.iter().filter(|j| same(&j.name, site));
     let seen = seen.filter_map(|j| j.note.clone()).next();
+    // Without a price, how it is delivered or what parts an article has says
+    // nothing about it.
     seen.or_else(|| page.price.clone())
-        .or_else(|| page.offers.clone())
         .or_else(|| is_wiki(page).then(|| "Fan wiki".to_owned()))
 }
 
@@ -108,12 +124,6 @@ fn is_wiki(page: &Page) -> bool {
             .iter()
             .any(|w| host.ends_with(w))
     })
-}
-
-/// What kind of site it is.
-fn kind(page: &Page) -> Option<String> {
-    let kind = crate::catalog::kind(&page.site, page.at.as_ref()?)?;
-    (!joined(&page.site).contains(&joined(kind))).then(|| kind.to_owned())
 }
 
 impl Sheet {
@@ -142,7 +152,7 @@ impl Sheet {
                 let words: HashSet<_> = roots(title).difference(&own).cloned().collect();
                 words.is_empty() || share(&words, &known) < 0.5
             });
-            let had = had(page, &self.jumps);
+            let had = had(page, &self.jumps, &self.figures);
             let new = had.is_none() && page.text != page.offers && {
                 let mine = &told[i];
                 // The story stands under the name. Without one the first page
@@ -156,9 +166,7 @@ impl Sheet {
             };
             let words = page.text.clone().filter(|_| new);
             let mut had = had;
-            let title = title
-                .or_else(|| had.take())
-                .or_else(|| kind(page).filter(|_| words.is_none()));
+            let title = title.or_else(|| had.take());
             let good = Good {
                 note: had.or_else(|| page.when.clone()).unwrap_or_default(),
                 title: title.unwrap_or_else(|| self.name.clone()),
@@ -173,12 +181,47 @@ impl Sheet {
     fn arrange(&mut self, from: usize) {
         let name = &self.name;
         let named = |page: &Page| page.good.title == *name;
+        // How it is to be had there stands among the ways, under the name.
+        let has_way = |page: &Page| {
+            let site = names::service(&page.site);
+            let ways = self.jumps.iter().filter(|jump| jump.note.is_some());
+            page.good.words.is_none() && ways.into_iter().any(|jump| same(&jump.name, site))
+        };
         let around = self.pages.split_off(from);
-        let (mut all, rest): (Vec<_>, Vec<_>) = around.into_iter().partition(|page| {
-            page.good.words.is_some() || !page.good.note.is_empty() || !named(page)
+        // A second page of a site says little that its first does not.
+        let mut sites: Vec<_> = self.pages.iter().map(|page| page.site.clone()).collect();
+        let (mut all, mut rest): (Vec<_>, Vec<_>) = around.into_iter().partition(|page| {
+            let again = !page.site.is_empty() && sites.contains(&page.site);
+            sites.push(page.site.clone());
+            // A word has its meaning, and a list of dictionaries says no more.
+            let is_book = self.is_word && page.good.words.is_none();
+            !again
+                && !is_book
+                && !has_way(page)
+                && (page.good.words.is_some() || !page.good.note.is_empty() || !named(page))
         });
-        // One or two of them make no row.
-        self.behind = if all.len() > 2 { rest.len() } else { 0 };
+        // Two make a row where both have something to read, and one alone only
+        // where nothing else tells the story.
+        if all.len() < 3 {
+            let (told, bare): (Vec<_>, _) =
+                all.into_iter().partition(|page| page.good.words.is_some());
+            all = told;
+            rest.splice(0..0, bare);
+            if all.len() == 1 && self.words.is_some() {
+                rest.splice(0..0, all.drain(..));
+            }
+        }
+        // A card that has nothing to say is not drawn, so long as something
+        // else is there.
+        let is_told = self.words.is_some()
+            || !self.facts.is_empty()
+            || !self.figures.is_empty()
+            || !self.shots.is_empty();
+        self.behind = if all.is_empty() && !is_told {
+            0
+        } else {
+            rest.len()
+        };
         let end = all.len();
         all.extend(rest);
         // A long card among short ones stands in a row of holes. What it is
@@ -188,7 +231,8 @@ impl Sheet {
         if long > 0 && long * 2 < row {
             all[..end].sort_by_key(|page| named(page));
             let others = all[..end].iter().filter(|page| !named(page)).count();
-            if others > 2 {
+            // Unless one of them is the only one to tell the story.
+            if others > 2 && self.words.is_some() {
                 self.behind = all.len() - others;
             }
             for page in all[..row].iter_mut().filter(|page| !named(page)) {
@@ -217,6 +261,9 @@ fn found(site: &str, title: &str, text: &str) -> Page {
         offers: None,
         picture: None,
         good: Good::default(),
+        hours: None,
+        open: None,
+        is_story: false,
     }
 }
 
@@ -233,7 +280,7 @@ fn a_page_says_what_only_it_has() {
         "The Long Shore : Ada Marsh, Ben Holloway",
         again,
     );
-    shop.offers = Some("Free delivery".into());
+    shop.price = Some("$12".into());
     let mut paper = found("The Tide", "Why The Long Shore ends in the rain", "");
     paper.when = Some("Dec 3, 2026".into());
     let place = "A guide to every beach, harbour and lighthouse where scenes were filmed.";
@@ -266,15 +313,18 @@ fn a_page_says_what_only_it_has() {
     let want = |title: &str, note: &str, words| (title.to_owned(), note.to_owned(), words);
     let kept = [
         want("8.1/10 · 12.9K ratings", "", false),
-        want("Free delivery", "", false),
+        want("$12", "", false),
         want("Why The Long Shore ends in the rain", "Dec 3, 2026", false),
-        want("Watch The Long Shore", "Subscription", false),
         want("The Long Shore", "", true),
         want("The Long Shore", "", false),
+        want("Watch The Long Shore", "Subscription", false),
     ];
     assert_eq!(told(&sheet), kept);
-    // The one that says nothing waits.
-    assert_eq!((sheet.behind, &*sheet.pages[5].site), (1, "Reels"));
+    // The one that says nothing waits, one that stands among the ways, and a
+    // long one in a row of short ones.
+    let behind: Vec<_> = sheet.pages[3..].iter().map(|p| &*p.site).collect();
+    assert_eq!(behind, ["Coast Paths", "Reels", "Tide TV"]);
+    assert_eq!(sheet.behind, 3);
     // Where nobody tells the story, the first page that has it does.
     sheet.words = None;
     sheet.weigh();
@@ -282,8 +332,21 @@ fn a_page_says_what_only_it_has() {
         .into_iter()
         .map(|(_, _, words)| words)
         .collect();
-    assert_eq!(words, [false, false, false, false, true, true]);
-    assert_eq!(sheet.behind, 0);
+    assert_eq!(words, [false, false, false, true, true, false]);
+    assert_eq!(sheet.behind, 1);
+    // What stands beside the name is not said again on a card.
+    let shore = sheet.pages.iter().find(|p| p.site == "Shore Films");
+    let of = shore.map(|page| page.url.clone());
+    sheet.figures = vec![Figure {
+        value: "8.1/10".into(),
+        note: "Shore Films".into(),
+        of,
+    }];
+    sheet.words = Some(story.into());
+    sheet.weigh();
+    let titles = |sheet: &Sheet| sheet.pages.iter().map(|p| p.good.title.clone()).collect();
+    let told: Vec<String> = titles(&sheet);
+    assert!(!told.iter().any(|title| title.contains("ratings")));
 }
 
 #[test]
@@ -300,6 +363,7 @@ fn many_people_are_told_in_short() {
     }
     assert_eq!(raters("(503 k)"), "503K ratings");
     assert_eq!(raters("502,536 Google reviews"), "502,536 Google reviews");
+    assert_eq!(raters("12.781 reviews"), "12,781 reviews");
 }
 
 #[test]

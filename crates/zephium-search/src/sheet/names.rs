@@ -92,13 +92,38 @@ pub fn unsigned(text: String) -> String {
     }
 }
 
+/// Without little pictures, and with letters that only look like bold or
+/// slanted ones as what they are.
+fn letters(raw: &str) -> String {
+    let plain = |c: char| {
+        let at = u32::from(c);
+        let (from, first) = match at {
+            0x1D400..=0x1D6A3 => ((at - 0x1D400) % 52, 'A'),
+            0x1D7CE..=0x1D7FF => return char::from_digit((at - 0x1D7CE) % 10, 10).unwrap_or(c),
+            _ => return c,
+        };
+        let (from, first) = if from < 26 {
+            (from, first)
+        } else {
+            (from - 26, 'a')
+        };
+        char::from_u32(u32::from(first) + from).unwrap_or(c)
+    };
+    raw.chars().filter(|c| !emoji(*c)).map(plain).collect()
+}
+
+#[test]
+fn letters_that_only_look_bold_are_letters() {
+    assert_eq!(letters("𝐇𝐄𝐑𝐄 𝘪𝘴 𝟐𝟎"), "HERE is 20");
+}
+
 fn emoji(c: char) -> bool {
     matches!(c, '\u{1F000}'..='\u{1FAFF}' | '\u{2600}'..='\u{27BF}' | '\u{FE0E}' | '\u{FE0F}' | '\u{200D}' | '\u{20E3}')
 }
 
 /// Some engines only give the address of a site: "stackoverflow.com" is
 /// Stack Overflow.
-fn of_host(raw: &str) -> Option<String> {
+pub(super) fn of_host(raw: &str) -> Option<String> {
     if raw.contains(' ') || !raw.contains('.') {
         return None;
     }
@@ -169,7 +194,7 @@ pub fn site(raw: &str) -> (String, Option<String>) {
 
 /// A title without its site, which stands beside it, and without decoration.
 pub fn title(raw: &str, site: &str) -> String {
-    let mut title = tidy(&raw.chars().filter(|c| !emoji(*c)).collect::<String>());
+    let mut title = tidy(&letters(raw));
     while let Some(at) = title.rfind(" #") {
         if title[at + 2..].contains(' ') {
             break;
@@ -271,7 +296,7 @@ pub fn more(title: &str, name: &str) -> Option<String> {
 /// What a page says of itself, where it says something: a list of codes or
 /// figures is nothing to read.
 pub fn passage(raw: &str) -> Option<String> {
-    let text = tidy(&raw.chars().filter(|c| !emoji(*c)).collect::<String>());
+    let text = tidy(&letters(raw));
     let text = text.trim_start_matches(['•', '·', '-', ' ', '—']);
     let (mut all, mut read) = (0, 0);
     for word in text.split(' ') {
