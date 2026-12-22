@@ -819,7 +819,10 @@ pub(super) fn calendar(db: &Connection, scope: Scope, from: Date) -> Result<Agen
     let midnight = |d: Date| i64::from(d.epoch_days()) * 86_400_000;
     let mut events = db
         .prepare_cached(
-            "SELECT started_ms,focused_ms FROM focus_sessions f
+            "SELECT started_ms,focused_ms,coalesce(
+            (SELECT title FROM user_resources WHERE id=f.task),
+            (SELECT name FROM live_workspaces WHERE id=f.workspace),'')
+        FROM focus_sessions f
         WHERE started_ms>=?1 AND started_ms<?2 AND (workspace IS NULL OR EXISTS
         (SELECT 1 FROM live_workspaces WHERE id=f.workspace AND space_id=?3))
         ORDER BY started_ms LIMIT 257",
@@ -831,7 +834,7 @@ pub(super) fn calendar(db: &Connection, scope: Scope, from: Date) -> Result<Agen
                     .add_days((mins / 1440) as i32)
                     .ok_or(DbError::InvalidQuery)?,
                 minute: (mins % 1440) as u16,
-                title: "Focus".into(),
+                title: r.get(2)?,
                 minutes: Some(r.get::<_, u32>(1)?.div_ceil(60_000)),
             })
         })?
