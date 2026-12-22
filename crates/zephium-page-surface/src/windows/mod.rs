@@ -28,7 +28,11 @@ use windows_numerics::Matrix3x2;
 mod accessibility;
 mod drag;
 mod input;
+mod material;
+mod overlay;
 mod pointer;
+pub use material::{MaterialCard, MaterialLayer};
+pub use overlay::EdgeSlide;
 
 pub(super) struct Host {
     hwnd: HWND,
@@ -57,6 +61,8 @@ struct Page {
     shown: Cell<bool>,
     buttons: Cell<u32>,
     hover: Cell<bool>,
+    #[cfg(feature = "measure-overlay")]
+    moves_sent: Cell<u64>,
     contacts: RefCell<Vec<u32>>,
     overlays: RefCell<Vec<Rect>>,
 }
@@ -76,14 +82,13 @@ struct Binding {
     exited: Option<i64>,
 }
 
-// The page's visual lives on the portal's own device: DirectComposition only
-// parents visuals of one device. Its geometry is committed with GPUI's frame,
-// which moves the page's cutout in the same commit.
+// Keep page geometry on the portal device so GPUI commits both in one frame.
 struct Target {
     parent: IDCompositionVisual,
     device: IDCompositionDevice,
     child: IDCompositionVisual,
     clip: IDCompositionRectangleClip,
+    mask: Option<material::Mask>,
 }
 
 impl Target {
@@ -98,6 +103,12 @@ impl Target {
                 .cast::<IDCompositionVisual>()?;
             let device = IUnknown::from_raw(gpui_windows_core::Interface::into_raw(device))
                 .cast::<IDCompositionDevice>()?;
+            Self::from_portal(parent, device)
+        }
+    }
+
+    fn from_portal(parent: IDCompositionVisual, device: IDCompositionDevice) -> Result<Self> {
+        unsafe {
             let child = device.CreateVisual()?;
             let clip = device.CreateRectangleClip()?;
             child.SetClip(&clip)?;
@@ -107,6 +118,7 @@ impl Target {
                 device,
                 child,
                 clip,
+                mask: None,
             })
         }
     }
@@ -172,7 +184,7 @@ impl Target {
 impl Drop for Target {
     fn drop(&mut self) {
         unsafe {
-            let _ = self.parent.RemoveVisual(&self.child);
+            let _ = self.parent.RemoveVisual(self.root());
             let _ = self.device.Commit();
         }
     }
@@ -461,7 +473,13 @@ impl Page {
                 }
             };
             let rect = bounds(p, dpi);
-            binding.target.try_borrow()?.place(p, dpi, old)?;
+            {
+                let mut target = binding.target.try_borrow_mut()?;
+                target.place(p, dpi, old)?;
+                if self.shown.get() && self.presented.get() {
+                    target.apply_card(material::current(self.hwnd), p, dpi)?;
+                }
+            }
             unsafe {
                 if old.is_none_or(|(q, scale)| scale * q.scale != dpi * p.scale) {
                     binding.controller.SetRasterizationScale(dpi * p.scale)?;
@@ -505,6 +523,15 @@ impl Page {
         }
         self.portal.platform_surface()?.set_visible(visible)?;
         if let Some(binding) = self.binding() {
+            if !visible {
+                binding.target.try_borrow_mut()?.release_card()?;
+            } else if let Some((p, dpi)) = self.geometry.get() {
+                binding.target.try_borrow_mut()?.apply_card(
+                    material::current(self.hwnd),
+                    p,
+                    dpi,
+                )?;
+            }
             binding.accessibility.show(visible);
         }
         // Give the designated page its turn to take focus before the next
@@ -544,11 +571,12 @@ impl Page {
         let Some((p, dpi)) = self.geometry.get() else {
             return false;
         };
-        p.contains(
-            point.x as f64 / dpi,
-            point.y as f64 / dpi,
-            &self.overlays.borrow(),
-        )
+        material::hit(self.hwnd, point).is_none()
+            && p.contains(
+                point.x as f64 / dpi,
+                point.y as f64 / dpi,
+                &self.overlays.borrow(),
+            )
     }
 }
 
@@ -594,6 +622,8 @@ impl Host {
             shown: Cell::new(false),
             buttons: Cell::new(0),
             hover: Cell::new(false),
+            #[cfg(feature = "measure-overlay")]
+            moves_sent: Cell::new(0),
             contacts: RefCell::new(Vec::new()),
             overlays: RefCell::default(),
         });
@@ -606,9 +636,12 @@ impl Host {
                 if let Some(page) = weak.upgrade()
                     && let Some(binding) = page.binding()
                 {
-                    let target = Target::new(handle)?;
+                    let mut target = Target::new(handle)?;
                     if let Some((p, dpi)) = page.geometry.get() {
                         target.place(p, dpi, None)?;
+                        if page.showing() {
+                            target.apply_card(material::current(page.hwnd), p, dpi)?;
+                        }
                     }
                     unsafe {
                         binding.visual.SetRootVisualTarget(&target.child)?;
@@ -716,6 +749,7 @@ impl Host {
                 move |_, hitbox, window, _| {
                     if let Some(hitbox) = hitbox {
                         window.paint_composition_cutout(&page.portal, &hitbox);
+                        input::observe_entry(window, hitbox, page.hover.get());
                     }
                 },
             )
@@ -757,6 +791,60 @@ impl Host {
     // AcceleratorKeyPressed uses the engine's shared shortcut table for
     // both visual and child controllers.
     pub fn reserve<A: gpui::Action>(&self) {}
+}
+
+#[cfg(feature = "measure-overlay")]
+pub struct OverlayState {
+    pub hwnd: isize,
+    pub live: bool,
+    pub masked: bool,
+    pub mask_activity: [u64; 2],
+    pub generation: u64,
+    pub keyboard: &'static str,
+    pub bounds: Rect,
+    pub dpi: f64,
+}
+
+#[cfg(feature = "measure-overlay")]
+impl Surface {
+    /// Read either side of one synchronous dispatch without calling COM.
+    pub fn overlay_moves(&self) -> Option<u64> {
+        self.native.page.as_ref().map(|p| p.moves_sent.get())
+    }
+
+    /// Sample the actual controller, including visibility changes between draws.
+    pub fn overlay_state(&self) -> Option<OverlayState> {
+        let page = self.native.page.as_ref()?;
+        let (placement, dpi) = page.geometry.get()?;
+        let live = page.live().is_some();
+        let hwnd = page.hwnd;
+        // GetFocus is local to the window's UI thread. A different child
+        // is not evidence that this particular controller took the keyboard.
+        let keyboard = unsafe {
+            let focus = GetFocus();
+            if GetForegroundWindow() != hwnd {
+                "background"
+            } else if focus == hwnd {
+                "gpui"
+            } else if page.keyboard.get() && IsChild(hwnd, focus).as_bool() {
+                "page"
+            } else {
+                "unknown"
+            }
+        };
+        let binding = page.binding()?;
+        let target = binding.target.try_borrow().ok()?;
+        Some(OverlayState {
+            hwnd: hwnd.0 as isize,
+            live,
+            masked: target.masked(),
+            mask_activity: target.mask_activity(),
+            generation: page.generation.get(),
+            keyboard,
+            bounds: placement.bounds,
+            dpi,
+        })
+    }
 }
 
 impl zephium_engine::WebView2CompositionHost for Page {

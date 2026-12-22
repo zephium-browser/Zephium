@@ -16,6 +16,7 @@ path = "src/main.rs"
 [features]
 # Headless canvas costs and real-window memory and presentation measurements.
 measure = ["zephium-page-surface/measure", "zephium-ui/measure", "dep:mach2", "dep:rusqlite", "gpui/profiler", "gpui/test-support", "gpui_platform/text-system"]
+measure-overlay = ["measure", "dep:serde_json", "zephium-page-surface/measure-overlay"]
 check-app = [
     "dep:serde", "dep:serde_json",
     "zephium-page-surface/check-app",
