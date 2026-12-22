@@ -81,12 +81,22 @@ fn paint(stand: Stand, way: f32, bounds: Bounds<Pixels>, look: &Look, window: &m
         let dot = middle(bounds, side * part, side * part);
         window.paint_quad(fill(dot, ink).corner_radii(dot.size.width / 2.))
     };
-    let wait = look.status.wait.solid;
     match stand {
         Stand::Todo => ring(look.ink.tertiary, window),
+        // Half of it is there.
         Stand::Doing => {
-            ring(wait, window);
-            dot(0.46 * way, wait, window);
+            ring(look.ink.secondary, window);
+            let round = side * 0.29 * way;
+            let half = Bounds::new(
+                bounds.center() - point(round, round),
+                area(round, round * 2.),
+            );
+            let half = fill(half, look.ink.secondary);
+            window.paint_quad(half.corner_radii(gpui::Corners {
+                top_left: round,
+                bottom_left: round,
+                ..Default::default()
+            }));
         }
         Stand::Waiting => {
             ring(look.ink.tertiary, window);
@@ -107,7 +117,7 @@ fn paint(stand: Stand, way: f32, bounds: Bounds<Pixels>, look: &Look, window: &m
             let bar = middle(bounds, side * 0.42 * way, side * 0.1);
             window.paint_quad(fill(bar, look.ink.tertiary).corner_radii(bar.size.height / 2.));
         }
-        Stand::Asks => ring(wait, window),
+        Stand::Asks => ring(look.status.wait.solid, window),
     }
 }
 
@@ -241,17 +251,32 @@ impl RenderOnce for StandButton {
 
 /// How much it matters, as bars that rise. The highest is red.
 #[derive(IntoElement)]
-pub struct Weight(pub u8);
+pub struct Weight {
+    level: u8,
+    quiet: bool,
+}
 
 impl Weight {
     pub const MOST: u8 = 4;
+
+    pub fn new(level: u8) -> Self {
+        Self {
+            level,
+            quiet: false,
+        }
+    }
+    /// Something beside it is red already.
+    pub fn quiet(mut self, quiet: bool) -> Self {
+        self.quiet = quiet;
+        self
+    }
 }
 
 impl RenderOnce for Weight {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
-        let level = self.0.min(Self::MOST);
-        let on = if level == Self::MOST {
+        let level = self.level.min(Self::MOST);
+        let on = if level == Self::MOST && !self.quiet {
             look.status.bad.solid
         } else {
             look.ink.secondary

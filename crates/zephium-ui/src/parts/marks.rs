@@ -226,7 +226,12 @@ impl RenderOnce for RunMark {
         let glyph = match state {
             RunState::Done => Some(Sign::Tick),
             RunState::Failed => Some(Sign::Close),
+            RunState::Waiting => Some(Sign::Agent),
             _ => None,
+        };
+        let (part, words) = match state {
+            RunState::Waiting => (1., solid),
+            _ => (0.78, words),
         };
         div()
             .relative()
@@ -252,12 +257,7 @@ impl RenderOnce for RunMark {
                                 ring.paint(&Edge::closed(look.ink.faint, line::mark()), window)
                             }
                             // Drawn on its own, over this.
-                            RunState::Working(_) => {}
-                            RunState::Waiting => {
-                                ring.paint(&Edge::closed(solid, line::mark()), window);
-                                let dot = middle(round);
-                                window.paint_quad(fill(dot, solid).corner_radii(round));
-                            }
+                            RunState::Working(_) | RunState::Waiting => {}
                             RunState::Stopped => {
                                 ring.paint(&Edge::closed(look.ink.tertiary, line::mark()), window);
                                 let square = middle(round * 0.7);
@@ -284,7 +284,7 @@ impl RenderOnce for RunMark {
                 |el, turning| el.child(working_ring(self.size, turning).text_color(ink)),
             )
             .when_some(glyph, |el, glyph| {
-                el.child(Glyph::new(glyph).size(self.size * 0.78).color(words))
+                el.child(Glyph::new(glyph).size(self.size * part).color(words))
             })
     }
 }

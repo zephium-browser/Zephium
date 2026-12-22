@@ -1,8 +1,11 @@
 //! Borderless editing that keeps the surrounding line's height and inset.
 use gpui::{div, App, Context, Entity, FontWeight, IntoElement, ParentElement, Styled, Window};
+pub use gpui_base::actions::{SelectDown, SelectLeft, SelectRight, SelectUp};
 pub use gpui_base::input::{Rope, RopeExt};
 pub use gpui_component::input::{
-    Enter, Indent, InputEvent, InputState, MoveDown, MoveUp, Paste, Redo, TextareaState, Undo,
+    Backspace, Copy, Cut, Delete, Enter, IndentInline, InputEvent, InputState, MoveDown, MoveEnd,
+    MoveHome, MoveLeft, MoveRight, MoveToEnd, MoveToNextWord, MoveToPreviousWord, MoveToStart,
+    MoveUp, OutdentInline, Paste, Redo, SelectAll, SelectToEnd, SelectToStart, TextareaState, Undo,
 };
 use gpui_component::input::{Input, Textarea};
 use gpui_component::{
@@ -93,60 +96,27 @@ pub fn links(
     let _ = input.set_tokens(content, cx);
 }
 
-/// Show a known page name without changing the saved address, selection or undo stack.
-pub fn page_names(
-    input: &mut TextareaState,
-    resolve: impl Fn(&str) -> Option<gpui::SharedString>,
-    cx: &mut Context<TextareaState>,
+/// Shows how the words of a field look, without a change to them.
+pub fn formed(
+    state: &Entity<TextareaState>,
+    forms: Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>,
+    cx: &mut App,
 ) {
-    let raw = input.value();
-    let mut content = InputContent::new(raw.clone());
-    let mut end = 0;
-    for (at, _) in raw.match_indices("<http").take(32) {
-        if at < end {
-            continue;
-        }
-        let Some((url, _)) = raw[at + 1..].split_once('>') else {
-            break;
-        };
-        if let Some(title) = resolve(url) {
-            end = at + url.len() + 2;
-            let token = InlineToken::new(at.to_string(), raw[at..end].to_owned()).with_label(title);
-            let Ok(next) = content.with_token(at..end, token) else {
-                return;
-            };
-            content = next;
-        }
-    }
-    let _ = input.set_tokens(content, cx);
-}
-
-/// The active paragraph in a longer document. Only plain text crosses the paste boundary.
-pub fn quiet_prefix(state: &Entity<TextareaState>, len: usize, color: gpui::Hsla, cx: &mut App) {
     use gpui_component::input::TextDecoration;
-    let current = state.read(cx).decorations();
-    if len == 0 && current.is_empty() {
-        return;
-    }
-    let marker = TextDecoration::new(
-        0..len,
-        gpui::HighlightStyle {
-            color: Some(color),
-            font_weight: Some(FontWeight::NORMAL),
-            ..Default::default()
-        },
-    );
-    if current != std::slice::from_ref(&marker) {
-        state.update(cx, |input, cx| {
-            input.set_decorations((len != 0).then_some(marker).into_iter().collect(), cx)
-        });
+    let forms: Vec<_> = forms
+        .into_iter()
+        .map(|(range, style)| TextDecoration::new(range, style))
+        .collect();
+    if state.read(cx).decorations() != forms {
+        state.update(cx, |input, cx| input.set_decorations(forms, cx));
     }
 }
 
+/// The line one writes in, in a longer document.
 pub fn paragraph(
     state: &Entity<TextareaState>,
     step: crate::tokens::Step,
-    paste: impl Fn(String, &mut Window, &mut App) + 'static,
+    paste: impl Fn(&gpui::ClipboardItem, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     bare().child(
         Textarea::new(state)
@@ -157,9 +127,7 @@ pub fn paragraph(
             .text_size(step.size)
             .line_height(step.line)
             .on_paste(move |item, w, cx| {
-                if let Some(value) = item.text() {
-                    paste(value, w, cx)
-                }
+                paste(item, w, cx);
                 true
             }),
     )
