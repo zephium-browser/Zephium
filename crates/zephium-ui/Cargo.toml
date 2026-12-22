@@ -7,8 +7,6 @@ license = "MPL-2.0"
 publish = false
 
 [features]
-# Where things are on screen, for the steps in the real window.
-check-app = []
 measure = []
 
 [dependencies]

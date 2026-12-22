@@ -47,22 +47,6 @@ impl Marks {
         self.0.off.set(off);
     }
 
-    /// Where the first mark of a page stands in the words as they are drawn.
-    #[cfg(feature = "check-app")]
-    pub fn first_page(&self) -> Option<gpui::Point<Pixels>> {
-        let texts = self.0.texts.borrow();
-        texts.iter().find_map(|text| {
-            let from = text.text().find(ROOM)?;
-            let start = text.position_for_index(from)?;
-            let end = text.position_for_index(from + ROOM.len())?;
-            let high = text.line_height();
-            Some(point(
-                (start.x + end.x.max(start.x)) / 2.,
-                start.y + high / 2.,
-            ))
-        })
-    }
-
     /// Whether there was something to let go of.
     pub fn clear(&self) -> bool {
         self.0.held.set(None);

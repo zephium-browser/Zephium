@@ -596,7 +596,7 @@ impl Shell {
                     }
                 });
             }),
-            over: Rc::new(move |n, _, cx| {
+            over: Rc::new(move |n, _w, cx| {
                 let Some(place) = n.and_then(|n| known.get(&n)) else {
                     return;
                 };
@@ -604,6 +604,10 @@ impl Shell {
                     return;
                 }
                 let _ = hovers.update(cx, |s, cx| {
+                    #[cfg(all(debug_assertions, feature = "check-app"))]
+                    if let Some(t) = &s.front.talk {
+                        t.citation.set(Some(_w.mouse_position()));
+                    }
                     let quote = place.quote.clone();
                     let scroll = false;
                     s.ask_page(
@@ -669,8 +673,7 @@ impl Shell {
         let source = view.sources.iter().rev().find(|s| s.card == Some(page));
         body = body.child(div().step(text::title()).child(view.asked.clone()));
         let (shown, trace) = self.on_page(page, view, passage, cx);
-        let written = shown.blocks.iter().any(|b| b.written());
-        let marks = match written {
+        let marks = match shown.blocks.iter().any(|b| b.written()) {
             true => vec![],
             false => self.talk_links(&shown, &trace, cx),
         };
@@ -678,18 +681,6 @@ impl Shell {
             layer.margin(&shown, wide.into(), trace, marks, cx)
         });
         body = body.children(parts);
-        // In written words a mark is part of the line.
-        #[cfg(all(debug_assertions, feature = "check-app"))]
-        if let Some(t) = self.front.talk.as_ref().filter(|_| written) {
-            let (marks, place) = (t.marks.clone(), t.citation.clone());
-            body = body.child(
-                gpui::canvas(
-                    |_, _, _| (),
-                    move |_, _, _, _| place.set(marks.first_page()),
-                )
-                .size_0(),
-            );
-        }
         if actions != Actions::Live && !view.blocks.is_empty() {
             let mut words = view.kept();
             if let Some(source) = source

@@ -103,10 +103,38 @@ impl<H: Capture> Check<'_, H> {
         }
     }
 
+    /// Goes over the answer with the pointer, line by line as an eye does,
+    /// until it is on the mark of the page. A mark stands within the words.
+    fn citation(&mut self) -> Result<gpui::Point<gpui::Pixels>> {
+        let keep = self
+            .update(|s, _, _| s.front.talk.as_ref()?.keep.get())?
+            .context("answer")?;
+        let right = self.cx.update(|w, _| w.viewport_size().width)?;
+        let mut at = gpui::point(keep.x, gpui::px(48.));
+        while at.y < keep.y {
+            self.cx.update(|w, cx| {
+                w.dispatch_event(
+                    PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                        position: at,
+                        pressed_button: None,
+                        modifiers: Default::default(),
+                    }),
+                    cx,
+                );
+            })?;
+            let on = self.update(|s, _, _| s.front.talk.as_ref()?.citation.get())?;
+            if let Some(at) = on {
+                return Ok(at);
+            }
+            at.x += gpui::px(6.);
+            if at.x >= right {
+                at = gpui::point(keep.x, at.y + gpui::px(6.));
+            }
+        }
+        anyhow::bail!("no mark of the page in the answer")
+    }
+
     async fn passage(&mut self, id: CardId) -> Result<()> {
-        let at = self
-            .update(|s, _, _| s.front.talk.as_ref()?.citation.get())?
-            .context("citation")?;
         println!("SEEN moving page to 500 before hover");
         self.host()?
             .borrow()
@@ -119,16 +147,8 @@ impl<H: Capture> Check<'_, H> {
             )
             .context("moving the camera page before hover")?;
         self.scroll_at(id, 500).await?;
-        self.cx.update(|w, cx| {
-            w.dispatch_event(
-                PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                    position: at,
-                    pressed_button: None,
-                    modifiers: Default::default(),
-                }),
-                cx,
-            );
-        })?;
+        let at = self.citation()?;
+        println!("SEEN the mark of the page at {at:?}");
         self.talk_step("passage lit", "hover matched the passage", |s| {
             s.front.tools.passage == Some(PassageResult::Previewed)
         })
@@ -226,27 +246,19 @@ impl<H: Capture> Check<'_, H> {
             },
         )
         .await?;
-        self.talk_step(
-            "page answer",
-            "completed 33 MP answer and visible citation",
-            |s| {
-                let a = &s.connected.agent;
-                a.done
-                    && !a.live
-                    && s.talking_here()
-                    && s.place == Place::Open(id)
-                    && s.front
-                        .talk
-                        .as_ref()
-                        .is_some_and(|t| t.citation.get().is_some())
-                    && a.document.as_ref().is_some_and(|d| {
-                        d.answer.blocks().len() == 1
-                            && d.sources
-                                .iter()
-                                .any(|source| source.card == id && source.text.contains("33 MP"))
-                    })
-            },
-        )
+        self.talk_step("page answer", "completed 33 MP answer", |s| {
+            let a = &s.connected.agent;
+            a.done
+                && !a.live
+                && s.talking_here()
+                && s.place == Place::Open(id)
+                && a.document.as_ref().is_some_and(|d| {
+                    d.answer.blocks().len() == 1
+                        && d.sources
+                            .iter()
+                            .any(|source| source.card == id && source.text.contains("33 MP"))
+                })
+        })
         .await?;
         Ok(())
     }
