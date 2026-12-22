@@ -1,25 +1,29 @@
-//! Host for zephium-control's authenticated server. No profile-wide legacy
-//! operations, arbitrary navigation scripts, effect approvals or client-chosen identities.
+//! What a program from outside does here, once the person let it in. Its rights
+//! are checked again at every step, with the state of the workspace as it is
+//! then. Nothing it read ever adds to them.
 use super::*;
-use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use tokio::sync::watch;
 use zephium_control::{
-    catalog::{
-        types::Id,
-        workspace::{Edit, Match, Read},
-        Action, CATALOG_VERSION,
-    },
-    ports::{
-        Access, ActionHost, Caller, Execution, PermissionAnswer, ProfileEvent, Resolution, Target,
-    },
-    wire::{Error as Refusal, Permission},
-    Scope as Right,
+    catalog::{self, Action},
+    ports::{Access, ActionHost, Caller, Execution},
+    reply::{line, Item, Reply},
+    wire::Error as Refusal,
 };
 use zephium_core::{resources::ResourceContent, work::context::WorkContextTabV1};
 
-type Reply<T> = Result<T, Refusal>;
+mod arrange;
+mod found;
+mod look;
+mod names;
+mod pages;
+#[cfg(test)]
+mod tests;
+mod visit;
+use names::{pick, short};
+use workspace::Key;
+
+type Told<T> = Result<T, Refusal>;
 fn refusal(e: Error) -> Refusal {
     match e {
         Error::Missing => Refusal::NotFound,
@@ -34,14 +38,18 @@ fn refusal(e: Error) -> Refusal {
 pub struct Grant {
     pub client: String,
     pub space: SpaceId,
+    /// It may add and change, not only look.
     pub change: bool,
+    /// Every page the person has open. Only a session they start themselves
+    /// gets this; a connection asks for each site.
     pub pages: bool,
     pub workflows: Vec<ResourceId>,
+    /// Sites it may read as the person.
+    pub sites: Vec<String>,
 }
 
 struct LiveGrant {
     grant: Grant,
-    generation: ResourceId,
     cancel: watch::Sender<bool>,
 }
 impl Drop for LiveGrant {
@@ -72,7 +80,7 @@ impl WorkflowRequest {
     pub async fn drive<T, F: Future<Output = T>>(
         mut self,
         run: impl FnOnce(Scope, ResourceId, watch::Receiver<bool>) -> F,
-    ) -> Reply<T> {
+    ) -> Told<T> {
         let id = self.workflow.id;
         let View::Workflow(current) = self
             .product
@@ -85,30 +93,12 @@ impl WorkflowRequest {
         if current.workflow != self.workflow {
             return Err(Refusal::Conflict);
         }
-        let caller = self
+        let working = self
             .access
             .borrow_and_update()
-            .clone()
-            .ok_or(Refusal::Unauthorized)?;
-        if let Some(task) = caller.task.as_deref() {
-            let id = ResourceId::parse(task).ok_or(Refusal::Bound)?;
-            let View::Task(t) = self
-                .product
-                .read(self.scope, Query::Task(id))
-                .await
-                .map_err(refusal)?
-            else {
-                return Err(Refusal::Bound);
-            };
-            if t.context.workspace != self.scope.workspace || t.state.closed() {
-                return Err(Refusal::Bound);
-            }
-        }
-        if *self.cancel.borrow()
-            || !caller
-                .scopes
-                .allows(Right::DeskWrite, caller.task.as_deref())
-        {
+            .as_ref()
+            .is_some_and(|c| c.work);
+        if *self.cancel.borrow() || !working {
             return Err(Refusal::Scope);
         }
         let (stop, cancel) = watch::channel(false);
@@ -126,23 +116,128 @@ impl WorkflowRequest {
     }
 }
 
-/// The native owner revalidates the live document before returning redacted
-/// text. For an answer use the H2 document, never its raw checkpoint or sources.
+/// What only the profile's own window can do. The same code reads, searches
+/// and presses here as for Zephium's own agent.
 #[async_trait::async_trait]
-pub trait CardReader: Send + Sync {
-    async fn read(&self, scope: Scope, card: CardId, changed: Revision) -> Result<String, Error>;
+pub trait Web: Send + Sync {
+    /// The workspace the person has in front.
+    fn front(&self) -> Option<Scope>;
+    /// Shows the work to the person and hears what they ask of it.
+    fn begin(
+        &self,
+        key: Key,
+        by: &str,
+        words: &str,
+    ) -> Result<mpsc::Receiver<workspace::Command>, Error>;
+    fn tell(&self, run: ResourceId, event: workspace::Event);
+    /// Nothing was asked of it for a while.
+    fn rest(&self, run: ResourceId);
+    fn end(&self, run: ResourceId, state: TaskState);
+    /// The address as it would be opened, unless it is private, local or
+    /// something the person keeps agents from.
+    fn address(&self, url: &str) -> Option<String>;
+    /// Searches as the person's own engine does and keeps the results.
+    async fn search(&self, key: Key, card: &Card) -> workspace::Result<zephium_search::Subject>;
+    /// A public page's words, without the person's session.
+    async fn words(&self, key: Key, url: String) -> workspace::Result<workspace::Found>;
+    /// Brings a page it opened into view, without holding up the work.
+    fn show(&self, key: Key, card: CardId);
+    /// What a page shows on screen, and what can be pressed there.
+    async fn read(
+        &self,
+        key: Key,
+        card: &Card,
+        mode: workspace::ReadMode,
+    ) -> workspace::Result<workspace::Reading>;
+    fn decide(&self, key: Key, effect: workspace::Effect) -> authority::Decision;
+    async fn press(
+        &self,
+        key: Key,
+        card: CardId,
+        changed: Revision,
+        action: workspace::Action,
+        approved: bool,
+    ) -> workspace::Result<()>;
+    /// The words of an answer on the canvas.
+    async fn answer(&self, scope: Scope, card: CardId) -> Result<String, Error>;
+    /// The person let this program read a site as them, until they take it back.
+    fn site_allowed(&self, client: &str, site: &str);
 }
 
 #[derive(Clone)]
 pub struct WorkspaceControl {
     admit: fn(authority::Caller, &authority::Ask) -> authority::Decision,
-    reader: Option<Arc<dyn CardReader>>,
-    answers: Option<Arc<dyn CardReader>>,
+    web: Option<Arc<dyn Web>>,
     profile: ProfileId,
     product: ProductService,
     grants: Arc<Mutex<Grants>>,
+    visits: Arc<visit::Visits>,
     changes: watch::Sender<u64>,
     workflows: mpsc::Sender<WorkflowRequest>,
+    stops: broadcast::Sender<outside::Session>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Right {
+    Look,
+    Change,
+}
+
+/// Where a command works, with everything needed to check it again.
+#[derive(Clone)]
+struct Place {
+    control: WorkspaceControl,
+    execution: Execution,
+    caller: Caller,
+    scope: Scope,
+    revoked: watch::Receiver<bool>,
+}
+impl Place {
+    /// One step on the product's own thread, under the rights as they are now.
+    /// A refusal undoes what the step had begun.
+    async fn step<T: Send + 'static>(
+        &self,
+        right: Right,
+        f: impl FnOnce(&mut Worker) -> Told<T> + Send + 'static,
+    ) -> Told<T> {
+        let at = self.clone();
+        let refused = Arc::new(Mutex::new(None));
+        let told = refused.clone();
+        let done = self
+            .control
+            .product
+            .on_worker(move |w| {
+                let result = at.execution.step(|caller| {
+                    at.control.admitted(caller, at.scope.space, right)?;
+                    f(w)
+                });
+                result.map_err(|e| {
+                    if let Ok(mut told) = told.lock() {
+                        *told = Some(e);
+                    }
+                    Error::Invalid
+                })
+            })
+            .await;
+        let refused = refused.lock().map_err(|_| Refusal::Unavailable)?.take();
+        done.map_err(|e| refused.unwrap_or_else(|| refusal(e)))
+    }
+    /// Whether it may still be told what was found meanwhile.
+    fn still(&self, right: Right) -> Told<()> {
+        self.execution
+            .step(|caller| self.control.admitted(caller, self.scope.space, right))
+    }
+    fn grant(&self) -> Told<Grant> {
+        let grants = self
+            .control
+            .grants
+            .lock()
+            .map_err(|_| Refusal::Unavailable)?;
+        grants
+            .get(&(self.caller.client.clone(), self.scope.space))
+            .map(|g| g.grant.clone())
+            .ok_or(Refusal::Scope)
+    }
 }
 
 impl WorkspaceControl {
@@ -158,32 +253,37 @@ impl WorkspaceControl {
         (
             Self {
                 admit,
-                reader: None,
-                answers: None,
+                web: None,
                 profile,
                 product,
                 grants: Default::default(),
+                visits: Default::default(),
                 changes: watch::channel(0).0,
                 workflows,
+                stops: broadcast::channel(16).0,
             },
             rx,
         )
     }
 
-    pub fn with_reader(mut self, reader: Arc<dyn CardReader>) -> Self {
-        self.answers = Some(reader.clone());
-        self.reader = Some(reader);
+    pub fn with_web(mut self, web: Arc<dyn Web>) -> Self {
+        self.web = Some(web);
         self
     }
-
-    pub fn with_answers(mut self, reader: Arc<dyn CardReader>) -> Self {
-        self.answers = Some(reader);
-        self
+    fn web(&self) -> Told<&Arc<dyn Web>> {
+        self.web.as_ref().ok_or(Refusal::Unavailable)
+    }
+    /// Sessions the person stopped from where they saw them work.
+    pub fn stops(&self) -> broadcast::Receiver<outside::Session> {
+        self.stops.subscribe()
     }
 
-    /// The trusted profile owner supplies the exact client ID from ClientRegistry.
-    pub async fn grant(&self, grant: Grant) -> Reply<()> {
-        if ResourceId::parse(&grant.client).is_none() || grant.workflows.len() > 64 {
+    /// The trusted profile owner supplies the exact client ID it registered.
+    pub async fn grant(&self, grant: Grant) -> Told<()> {
+        if ResourceId::parse(&grant.client).is_none()
+            || grant.workflows.len() > 64
+            || grant.sites.len() > 256
+        {
             return Err(Refusal::Invalid);
         }
         let scope = Scope {
@@ -191,15 +291,8 @@ impl WorkspaceControl {
             space: grant.space,
             workspace: None,
         };
-        if !self
-            .product
-            .snapshot(scope)
-            .await
-            .map_err(refusal)?
-            .spaces
-            .iter()
-            .any(|s| s.id == scope.space)
-        {
+        let snapshot = self.product.snapshot(scope).await.map_err(refusal)?;
+        if !snapshot.spaces.iter().any(|s| s.id == scope.space) {
             return Err(Refusal::NotFound);
         }
         let mut grants = self.grants.lock().map_err(|_| Refusal::Unavailable)?;
@@ -207,15 +300,9 @@ impl WorkspaceControl {
         if grants.len() >= 1024 && !grants.contains_key(&key) {
             return Err(Refusal::Busy);
         }
-        grants.insert(
-            key,
-            LiveGrant {
-                grant,
-                generation: ResourceId::generate(),
-                cancel: watch::channel(false).0,
-            },
-        );
-        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+        let cancel = watch::channel(false).0;
+        grants.insert(key, LiveGrant { grant, cancel });
+        self.notify_access();
         Ok(())
     }
 
@@ -225,777 +312,228 @@ impl WorkspaceControl {
     pub fn grant_changes(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
     }
-    pub fn grants(&self) -> Reply<Vec<Grant>> {
-        Ok(self
-            .grants
-            .lock()
-            .map_err(|_| Refusal::Unavailable)?
-            .values()
-            .map(|g| g.grant.clone())
-            .collect())
+    pub fn grants(&self) -> Told<Vec<Grant>> {
+        let grants = self.grants.lock().map_err(|_| Refusal::Unavailable)?;
+        Ok(grants.values().map(|g| g.grant.clone()).collect())
     }
-
-    pub fn revoke(&self, client: String, space: SpaceId) -> Reply<()> {
+    pub fn revoke(&self, client: &str, space: SpaceId) -> Told<()> {
         self.grants
             .lock()
             .map_err(|_| Refusal::Unavailable)?
-            .remove(&(client, space));
-        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+            .remove(&(client.into(), space));
+        self.notify_access();
         Ok(())
     }
 
-    fn resolve_grant(&self, caller: &Caller, a: &Action, grants: &Grants) -> Reply<Target> {
+    fn admitted(&self, caller: &Caller, space: SpaceId, right: Right) -> Told<()> {
         if caller.profile.id != self.profile.to_string() {
             return Err(Refusal::ProfileClosed);
         }
-        let (space, workspace) = match a {
-            Action::Whoami(_)
-            | Action::WorkspaceInspect(zephium_control::catalog::workspace::Inspect {
-                request: Read::Spaces,
-            }) => {
-                return if (self.admit)(
-                    authority::Caller::Outside {
-                        client: &caller.client,
-                        grant: None,
-                    },
-                    &authority::Ask::Identity,
-                ) == authority::Decision::Allowed
-                {
-                    Ok(Target::default())
-                } else {
-                    Err(Refusal::Scope)
-                }
-            }
-            Action::WorkspaceInspect(p) => match &p.request {
-                Read::Workspaces { space } => (space, None),
-                Read::Cards {
-                    space, workspace, ..
-                }
-                | Read::Note {
-                    space, workspace, ..
-                }
-                | Read::Answer {
-                    space, workspace, ..
-                }
-                | Read::Tasks {
-                    space, workspace, ..
-                }
-                | Read::Knowledge {
-                    space, workspace, ..
-                }
-                | Read::Skills { space, workspace }
-                | Read::Workflows { space, workspace } => (space, Some(workspace)),
-                Read::Spaces => return Err(Refusal::Invalid),
-            },
-            Action::WorkspacePage(p) => (&p.space, Some(&p.workspace)),
-            Action::WorkspaceChange(p) => (&p.space, p.workspace.as_ref()),
-            Action::WorkspaceWatch(p) => (&p.space, Some(&p.workspace)),
-            _ => return Err(Refusal::Scope),
-        };
-        let space = SpaceId::parse(space.as_str()).ok_or(Refusal::Invalid)?;
         if caller
             .space
             .as_ref()
-            .is_some_and(|s| s != &space.to_string())
+            .is_none_or(|s| *s != space.to_string())
         {
             return Err(Refusal::Bound);
         }
-        let access = grants
+        let grants = self.grants.lock().map_err(|_| Refusal::Unavailable)?;
+        let g = &grants
             .get(&(caller.client.clone(), space))
-            .ok_or(Refusal::Scope)?;
-        let ask = match a {
-            Action::WorkspacePage(_) => authority::Ask::Page(space),
-            Action::WorkspaceChange(edit) => match &edit.request {
-                Edit::Run { workflow } => authority::Ask::Start(space, resource(workflow)?),
-                Edit::CreateWorkspace { .. }
-                | Edit::OpenPage { .. }
-                | Edit::Note { .. }
-                | Edit::Connect { .. }
-                | Edit::Task { .. }
-                | Edit::ProposeCheck { .. }
-                | Edit::Propose { .. } => authority::Ask::Change(space),
-            },
-            Action::WorkspaceWatch(_) | Action::WorkspaceInspect(_) => authority::Ask::Read(space),
-            _ => return Err(Refusal::Scope),
+            .ok_or(Refusal::Scope)?
+            .grant;
+        let ask = match right {
+            Right::Look => authority::Ask::Read(space),
+            Right::Change => authority::Ask::Change(space),
         };
-        let g = &access.grant;
-        let caller_grant = authority::Grant {
+        self.permits(g, &caller.client, &ask)
+    }
+    fn permits(&self, g: &Grant, client: &str, ask: &authority::Ask) -> Told<()> {
+        let grant = authority::Grant {
             client: &g.client,
             space: g.space,
             pages: g.pages,
             change: g.change,
             workflows: &g.workflows,
         };
-        if (self.admit)(
-            authority::Caller::Outside {
-                client: &caller.client,
-                grant: Some(caller_grant),
-            },
-            &ask,
-        ) != authority::Decision::Allowed
-        {
-            return Err(Refusal::Scope);
+        let caller = authority::Caller::Outside {
+            client,
+            grant: Some(grant),
+        };
+        match (self.admit)(caller, ask) {
+            authority::Decision::Allowed => Ok(()),
+            _ => Err(Refusal::Scope),
         }
-        let resource = workspace
-            .map(|id| WorkspaceId::parse(id.as_str()).ok_or(Refusal::Invalid))
-            .transpose()?;
-        Ok(Target {
-            space: Some(space.to_string()),
-            resource: resource.map(|id| id.to_string()),
-            document: Some(access.generation.to_string()),
-            task: caller.task.clone(),
-            ..Default::default()
-        })
     }
 
-    fn dispatch(
-        &self,
-        w: &mut Worker,
-        c: &Caller,
-        a: &Action,
-        target: &Target,
-        auth: Access,
-        committing: bool,
-    ) -> Reply<Value> {
-        let grants = self.grants.lock().map_err(|_| Refusal::Unavailable)?;
-        if self.resolve_grant(c, a, &grants)? != *target {
-            return Err(Refusal::Conflict);
-        }
-        if matches!(a, Action::Whoami(_)) {
-            return Ok(
-                json!({"catalog_version":CATALOG_VERSION,"client":c.client,"kind":c.kind,"label":c.label,"profile":c.profile,"scopes":c.scopes,"task":c.task,"space":c.space}),
-            );
-        }
-        let space = match &target.space {
-            Some(s) => SpaceId::parse(s).ok_or(Refusal::Invalid)?,
-            None => {
-                let scope = Scope {
-                    profile: self.profile,
-                    space: 0.into(),
-                    workspace: None,
-                };
+    /// The workspace a command means: the one it names, the one the program
+    /// works in, or the one the person has in front.
+    async fn place(&self, execution: &Execution, wanted: Option<&str>, make: bool) -> Told<Place> {
+        let caller = execution
+            .access()
+            .borrow()
+            .clone()
+            .ok_or(Refusal::Unauthorized)?;
+        let space = caller
+            .space
+            .as_deref()
+            .and_then(SpaceId::parse)
+            .ok_or(Refusal::Bound)?;
+        let revoked = {
+            let grants = self.grants.lock().map_err(|_| Refusal::Unavailable)?;
+            let grant = grants
+                .get(&(caller.client.clone(), space))
+                .ok_or(Refusal::Scope)?;
+            grant.cancel.subscribe()
+        };
+        let mut place = Place {
+            control: self.clone(),
+            execution: execution.clone(),
+            scope: Scope {
+                profile: self.profile,
+                space,
+                workspace: None,
+            },
+            caller,
+            revoked,
+        };
+        let home = self.visits.home(&place.caller.client);
+        let front = self
+            .web
+            .as_ref()
+            .and_then(|w| w.front())
+            .filter(|f| f.space == space)
+            .and_then(|f| f.workspace);
+        let session = place.caller.session.as_deref().and_then(ResourceId::parse);
+        let wanted = wanted.map(str::to_owned);
+        let scope = place.scope;
+        let right = if make { Right::Change } else { Right::Look };
+        let found = place
+            .step(right, move |w| {
                 let snapshot = w.snapshot(scope).map_err(refusal)?;
-                let rows = snapshot
-                    .spaces
-                    .iter()
-                    .filter(|s| {
-                        grants.contains_key(&(c.client.clone(), s.id))
-                            && c.space.as_ref().is_none_or(|id| *id == s.id.to_string())
-                    })
-                    .map(|s| json!({"kind":"space","id":s.id,"title":label(&s.name)}))
-                    .collect();
-                return reply(0, rows, false);
-            }
-        };
-        let g = grants
-            .get(&(c.client.clone(), space))
-            .ok_or(Refusal::Scope)?;
-        let scope = Scope {
-            profile: self.profile,
-            space,
-            workspace: target.resource.as_deref().and_then(WorkspaceId::parse),
-        };
-        let snapshot = w.snapshot(scope).map_err(refusal)?;
-        if !snapshot.spaces.iter().any(|s| s.id == space) {
-            return Err(Refusal::NotFound);
-        }
-        let permit = |right| {
-            if c.scopes.allows(right, c.task.as_deref()) {
-                Ok(())
-            } else {
-                Err(Refusal::Scope)
-            }
-        };
-        let revision = snapshot.canvas.as_ref().map_or(snapshot.revision, |v| {
-            w.records
-                .revision(scope, &g.grant.workflows, v.workspace.changed)
-        });
-        if let Some(task) = &c.task
-            && matches!(a, Action::WorkspaceChange(_))
-        {
-            let id = ResourceId::parse(task).ok_or(Refusal::Bound)?;
-            let View::Task(t) = w.read(scope, Query::Task(id)).map_err(refusal)? else {
-                return Err(Refusal::Bound);
-            };
-            if t.context.workspace != scope.workspace || t.state.closed() {
-                return Err(Refusal::Bound);
-            }
-        }
-        let mut rows = Vec::new();
-        match a {
-            Action::WorkspaceWatch(p) => {
-                if p.after < revision {
-                    rows.push(json!({"kind":"changed","changed":revision}))
-                }
-            }
-            Action::WorkspacePage(p) => {
-                let card = w.card(scope, card(&p.card)?).map_err(refusal)?;
-                let CardKind::Page(id) = card.kind else {
+                if !snapshot.spaces.iter().any(|s| s.id == space) {
                     return Err(Refusal::NotFound);
+                }
+                let active = || snapshot.active.iter().filter(|v| v.space == space);
+                let named = match &wanted {
+                    Some(name) => Some(named(active(), name)?),
+                    None => None,
                 };
-                let View::Page { title, url, .. } =
-                    w.read(scope, Query::Page(id)).map_err(refusal)?
-                else {
-                    return Err(Refusal::NotFound);
-                };
-                let page = WorkContextTabV1::from_page(&title, &url).ok_or(Refusal::Private)?;
-                if committing
-                    && let Some(run) = c.session.as_deref().and_then(ResourceId::parse)
-                    && let Some(record) = w.records.sessions.get_mut(&run)
-                    && record.session.scope == scope
-                {
-                    record.page_used(card.id, card.changed).map_err(refusal)?;
+                if let Some(run) = session {
+                    // It was started for one workspace and stays there.
+                    let own = w.records.sessions.get(&run).ok_or(Refusal::NotFound)?;
+                    let own = own.session.scope.workspace;
+                    if named.is_some() && named != own {
+                        return Err(Refusal::Bound);
+                    }
+                    return Ok(own);
                 }
-                rows.push(json!({"kind":"page","id":card.id,"title":label(&page.title),"text":page.host,"changed":card.changed}));
-            }
-            Action::WorkspaceInspect(p) => match &p.request {
-                Read::Spaces => return Err(Refusal::Invalid),
-                Read::Workspaces { .. } => {
-                    for v in snapshot.active.iter().filter(|v| v.space == space) {
-                        rows.push(json!({"kind":"workspace","id":v.id,"title":label(&v.name),"changed":v.changed}))
-                    }
+                let lives = |id: &WorkspaceId| active().any(|v| v.id == *id);
+                let last = || active().max_by_key(|v| v.opened_ms).map(|v| v.id);
+                let found = named
+                    .or(home.filter(lives))
+                    .or(front.filter(lives))
+                    .or_else(last);
+                if found.is_some() || !make {
+                    return Ok(found);
                 }
-                Read::Cards { after, .. } => {
-                    let canvas = snapshot.canvas.ok_or(Refusal::NotFound)?;
-                    let start = match after {
-                        Some(id) => {
-                            canvas
-                                .cards
-                                .iter()
-                                .position(|v| v.id.to_string() == id.as_str())
-                                .ok_or(Refusal::NotFound)?
-                                + 1
-                        }
-                        None => 0,
-                    };
-                    for v in canvas.cards.iter().skip(start).take(101) {
-                        let kind = match v.kind {
-                            CardKind::Page(_) => "page",
-                            CardKind::Note(_) => "note",
-                            CardKind::Answer(_) => "answer",
-                            CardKind::Calendar => "calendar",
-                            CardKind::Table(_) => "table",
-                            CardKind::Image(_) => "image",
-                            CardKind::File(_) => "file",
-                            CardKind::Search(_) => "search",
-                            CardKind::AgentSession(_) | CardKind::Objective(_) => "agent",
-                            CardKind::Piece(_) => "piece",
-                            CardKind::WorkflowBoard(_) => "board",
-                            CardKind::Artifact { .. } => "result",
-                            CardKind::Task(_) => "task",
-                        };
-                        let title = match v.kind {
-                            CardKind::Page(_)
-                                if !g.grant.pages || !c.scopes.allows(Right::PagesRead, None) =>
-                            {
-                                None
-                            }
-                            CardKind::Note(_) if !c.scopes.allows(Right::NotesRead, None) => None,
-                            _ => label(&v.title),
-                        };
-                        rows.push(json!({"id":v.id,"kind":kind,"title":title,"changed":v.changed}))
-                    }
-                }
-                Read::Note { card: id, .. } | Read::Answer { card: id, .. } => {
-                    let item = w.card(scope, card(id)?).map_err(refusal)?;
-                    let key = match (&p.request, item.kind) {
-                        (Read::Note { .. }, CardKind::Note(k)) => {
-                            permit(Right::NotesRead)?;
-                            k
-                        }
-                        (Read::Answer { .. }, CardKind::Answer(k)) => k,
-                        _ => return Err(Refusal::NotFound),
-                    };
-                    if matches!(item.origin, Origin::Agent(_))
-                        && matches!(p.request, Read::Answer { .. })
-                    {
-                        if self.answers.is_none() {
-                            return Err(Refusal::Unavailable);
-                        }
-                        return reply(
-                            revision,
-                            vec![
-                                json!({"kind":"answer","id":item.id,"title":label(&item.title),"changed":item.changed}),
-                            ],
-                            false,
-                        );
-                    }
-                    let View::Resource(r) = w.read(scope, Query::Resource(key)).map_err(refusal)?
-                    else {
-                        return Err(Refusal::NotFound);
-                    };
-                    let body = match r.draft.content {
-                        ResourceContent::Note { document } => document.plain_text(),
-                        ResourceContent::Object { object } => object.data.plain_text(),
-                        _ => return Err(Refusal::NotFound),
-                    };
-                    if !safe(&body, 65536) {
-                        return Err(Refusal::Private);
-                    }
-                    rows.push(json!({"kind":"content","id":item.id,"title":label(&item.title),"text":body,"changed":item.changed}));
-                }
-                Read::Tasks { after, .. } => {
-                    permit(Right::TasksRead)?;
-                    let mut after = after.as_ref().map(resource).transpose()?;
-                    loop {
-                        let View::Tasks(tasks) =
-                            w.read(scope, Query::Tasks { after }).map_err(refusal)?
-                        else {
-                            return Err(Refusal::Unavailable);
-                        };
-                        let last = tasks.len() < 100;
-                        after = tasks.last().map(|t| t.id);
-                        for t in tasks
-                            .into_iter()
-                            .filter(|t| t.context.workspace == scope.workspace)
-                        {
-                            rows.push(json!({"kind":if t.run{"run"}else{"task"},"id":t.id,"title":label(&t.title),"state":t.state,"text":t.due.map(|d|d.to_string()),
-                                "plan":if t.run {None} else {Some(task_fields(&t))},
-                                "order":w.records.tasks.get(&t.id).map_or(0,|r|r.order),"owner":owner(t.context.owner)}));
-                            if rows.len() > 100 {
-                                break;
-                            }
-                        }
-                        if last || rows.len() > 100 {
-                            break;
-                        }
-                    }
-                }
-                Read::Knowledge { query, .. } => {
-                    for k in w
-                        .library(scope, query.as_ref().map_or("", |q| q.as_str()))
-                        .map_err(refusal)?
-                        .knowledge
-                    {
-                        rows.push(json!({"kind":"knowledge","id":k.page.id,"text":k.page.text,"links":k.details.links,"changed":k.details.corrected_ms,
-                            "source":label(&k.page.source),"owner":owner(k.page.learned_by),
-                            "applies":match k.page.applies{AppliesTo::Profile=>"profile",AppliesTo::Space(_)=>"space",AppliesTo::Workspace(_)=>"workspace"}}))
-                    }
-                }
-                Read::Skills { .. } => {
-                    for s in w.library(scope, "").map_err(refusal)?.skills {
-                        rows.push(json!({"kind":"skill","title":s.name,"text":s.instructions}))
-                    }
-                }
-                Read::Workflows { .. } => {
-                    for flow in w.library(scope, "").map_err(refusal)?.workflows {
-                        if g.grant.workflows.contains(&flow.id) {
-                            rows.push(json!({"kind":"workflow","id":flow.id,"title":flow.command}))
-                        }
-                    }
-                }
-            },
-            Action::WorkspaceChange(p) => {
-                if p.revision != revision {
-                    return Err(Refusal::Conflict);
-                }
-                let edit = match &p.request {
-                    Edit::CreateWorkspace { name } => {
-                        CanvasEdit::Intent(Intent::CreateWorkspace(name.as_str().into()))
-                    }
-                    Edit::OpenPage { url, title } => {
-                        permit(Right::TabsWrite)?;
-                        if !safe(url.as_str(), 4096) || !safe(title.as_str(), 1024) {
-                            return Err(Refusal::Invalid);
-                        }
-                        CanvasEdit::Intent(Intent::Open {
-                            origin: Origin::External,
-                            content: Open::Page {
-                                title: title.as_str().into(),
-                                url: url.as_str().into(),
-                            },
-                        })
-                    }
-                    Edit::Note { text } => {
-                        permit(Right::NotesWrite)?;
-                        if !safe(text.as_str(), 65536) {
-                            return Err(Refusal::Invalid);
-                        }
-                        CanvasEdit::Note {
-                            note: None,
-                            text: text.as_str().into(),
-                        }
-                    }
-                    Edit::Connect { from, to } => CanvasEdit::Intent(Intent::Connect {
-                        from: card(from)?,
-                        to: card(to)?,
-                        connected: true,
-                    }),
-                    Edit::Task {
-                        title,
-                        notes,
-                        due,
-                        plan,
-                        cards,
-                    } => {
-                        if !c.scopes.allows(Right::TasksWrite, None) {
-                            return Err(Refusal::Bound);
-                        }
-                        if !safe(title.as_str(), 1024)
-                            || notes
-                                .as_ref()
-                                .is_some_and(|n| !n.as_str().is_empty() && !safe(n.as_str(), 65536))
-                        {
-                            return Err(Refusal::Invalid);
-                        }
-                        let cards = cards
-                            .iter()
-                            .flatten()
-                            .map(card)
-                            .collect::<Reply<Vec<_>>>()?;
-                        let mut task = Task {
-                            id: ResourceId::generate(),
-                            title: title.as_str().into(),
-                            notes: notes.as_ref().map_or("", |s| s.as_str()).into(),
-                            due: due
-                                .as_ref()
-                                .map(|d| d.as_str().parse().map_err(|_| Refusal::Invalid))
-                                .transpose()?,
-                            due_time: None,
-                            deadline: None,
-                            repeat: None,
-                            project: None,
-                            plan: Default::default(),
-                            state: TaskState::Ready,
-                            run: false,
-                            review: false,
-                            context: TaskContext {
-                                workspace: scope.workspace,
-                                owner: Owner::Person,
-                                cards,
-                                source: None,
-                                watch: None,
-                            },
-                        };
-                        if let Some(fields) = plan {
-                            set_task_fields(&mut task, fields)?;
-                        }
-                        CanvasEdit::Intent(Intent::SaveTask(Box::new(task)))
-                    }
-                    Edit::ProposeCheck {
-                        task,
-                        card: page,
-                        selector,
-                        quote,
-                        condition,
-                    } => {
-                        if !g.grant.pages {
-                            return Err(Refusal::Scope);
-                        }
-                        permit(Right::PagesRead)?;
-                        permit(Right::TasksRead)?;
-                        if !c.scopes.allows(Right::TasksWrite, Some(task.as_str())) {
-                            return Err(Refusal::Bound);
-                        }
-                        let item = w.card(scope, card(page)?).map_err(refusal)?;
-                        let CardKind::Page(page) = item.kind else {
-                            return Err(Refusal::NotFound);
-                        };
-                        let View::Page { url, .. } =
-                            w.read(scope, Query::Page(page)).map_err(refusal)?
-                        else {
-                            return Err(Refusal::NotFound);
-                        };
-                        let at = PagePlace {
-                            url,
-                            selector: selector.as_str().into(),
-                            quote: quote.as_ref().map_or("", |q| q.as_str()).into(),
-                        };
-                        let condition = match condition {
-                            Match::Appeared => Condition::Appeared,
-                            Match::Below { value } => Condition::Below(*value),
-                            Match::Equals { value } => Condition::TextEquals(value.as_str().into()),
-                        };
-                        let check = Check {
-                            task: resource(task)?,
-                            watch: Watch { at, condition },
-                            source: ReadingSource::Page {
-                                card: item.id,
-                                changed: item.changed,
-                            },
-                        };
-                        let id = w
-                            .propose(scope, Proposal::Check(check), Some(c.client.clone()))
-                            .map_err(refusal)?;
-                        return reply(
-                            revision,
-                            vec![json!({"kind":"proposal","id":id,"state":"pending"})],
-                            false,
-                        );
-                    }
-                    Edit::Propose {
-                        text,
-                        source,
-                        links,
-                    } => {
-                        let source = w.card(scope, card(source)?).map_err(refusal)?;
-                        let agent = ResourceId::parse(c.session.as_ref().unwrap_or(&c.client))
-                            .ok_or(Refusal::Invalid)?;
-                        let learning = Learning {
-                            text: text.as_str().into(),
-                            source: format!("{}@{}", source.id, source.changed),
-                            by: Owner::OutsideAgent(agent),
-                            applies: AppliesTo::Workspace(scope.workspace.ok_or(Refusal::Invalid)?),
-                            links: links
-                                .iter()
-                                .flatten()
-                                .map(resource)
-                                .collect::<Reply<Vec<_>>>()?,
-                        };
-                        let id = w
-                            .propose(scope, Proposal::Learn(learning), Some(c.client.clone()))
-                            .map_err(refusal)?;
-                        return reply(
-                            revision,
-                            vec![json!({"kind":"proposal","id":id,"state":"pending"})],
-                            false,
-                        );
-                    }
-                    Edit::Run { workflow } => {
-                        let id = resource(workflow)?;
-
-                        let View::Workflow(detail) =
-                            w.read(scope, Query::Workflow(id)).map_err(refusal)?
-                        else {
-                            return Err(Refusal::NotFound);
-                        };
-                        self.workflows
-                            .try_send(WorkflowRequest {
-                                scope,
-                                product: self.product.clone(),
-                                workflow: detail.workflow,
-                                cancel: g.cancel.subscribe(),
-                                access: auth,
-                            })
-                            .map_err(|_| Refusal::Busy)?;
-                        return reply(
-                            revision,
-                            vec![json!({"kind":"workflow","id":id,"state":"queued"})],
-                            false,
-                        );
-                    }
-                };
-                let op = w.edit(scope, snapshot.revision, edit).map_err(refusal)?;
-                for change in op.changes {
-                    match change {
-                        Change::Card(_, id) => rows.push(json!({"kind":"card","id":id})),
-                        Change::Task(id) => rows.push(json!({"kind":"task","id":id})),
-                        Change::Workspace(id) if scope.workspace.is_none() => {
-                            rows.push(json!({"kind":"workspace","id":id}))
-                        }
-                        _ => {}
-                    }
-                }
-                return reply(op.revision, rows, false);
-            }
-            _ => return Err(Refusal::Scope),
-        }
-        let more = rows.len() > 100;
-        rows.truncate(100);
-        reply(revision, rows, more)
+                let op = w
+                    .apply(scope, snapshot.revision, Intent::Today)
+                    .map_err(refusal)?;
+                Ok(op.workspace)
+            })
+            .await?;
+        place.scope.workspace = Some(found.ok_or_else(|| {
+            Refusal::say("There is no workspace yet. The person has not opened one.")
+        })?);
+        Ok(place)
     }
 }
 
-fn task_fields(t: &Task) -> Value {
-    let plan = &t.plan;
-    let labels: Vec<_> = plan.labels.iter().filter_map(|s| label(s)).collect();
-    let steps: Vec<_> = plan
-        .steps
+fn named<'a>(active: impl Iterator<Item = &'a Workspace>, name: &str) -> Told<WorkspaceId> {
+    let active: Vec<_> = active.collect();
+    let ids: Vec<_> = active.iter().map(|v| v.id.to_string()).collect();
+    let mut same = active
         .iter()
-        .filter_map(|s| Some(json!({"title":label(&s.title)?,"done":s.completed})))
-        .collect();
-    json!({"time":t.due_time,"deadline":t.deadline,"priority":plan.priority,"duration":plan.duration,
-        "someday":plan.someday,"labels":labels,"steps":steps,"repeat":t.repeat,
-        "project":t.project,"heading":plan.heading.as_deref().and_then(label)})
-}
-
-fn set_task_fields(
-    t: &mut Task,
-    fields: &zephium_control::catalog::workspace::TaskFields,
-) -> Reply<()> {
-    use zephium_core::tasks::TaskStep;
-    let plan = &mut t.plan;
-    if fields.heading.as_ref().is_some_and(|s| !safe(s, 96))
-        || fields
-            .labels
-            .as_ref()
-            .is_some_and(|v| v.len() > 32 || v.iter().any(|s| !safe(s, 96)))
-        || fields
-            .steps
-            .as_ref()
-            .is_some_and(|v| v.iter().any(|s| !safe(&s.title, 1024)))
-        || fields.time.as_ref().is_some_and(|s| !safe(s, 5))
-    {
-        return Err(Refusal::Invalid);
+        .filter(|v| v.name.trim().eq_ignore_ascii_case(name.trim()));
+    match (same.next(), same.next()) {
+        (Some(one), None) => return Ok(one.id),
+        (Some(_), Some(_)) => {
+            return Err(Refusal::say(
+                "More than one workspace has that name. Use the id that look at workspaces shows.",
+            ))
+        }
+        _ => {}
     }
-    t.project = fields.project.as_ref().map(resource).transpose()?;
-    t.due_time = fields.time.clone();
-    t.deadline = fields
-        .deadline
-        .as_ref()
-        .map(|d| d.as_str().parse().map_err(|_| Refusal::Invalid))
-        .transpose()?;
-    t.repeat = serde_json::from_value(json!(fields.repeat)).map_err(|_| Refusal::Invalid)?;
-    plan.priority = serde_json::from_value(json!(fields
-        .priority
-        .unwrap_or(zephium_control::catalog::types::Priority::None)))
-    .map_err(|_| Refusal::Invalid)?;
-    plan.duration = fields.duration;
-    plan.someday = fields.someday.unwrap_or(false);
-    plan.heading = fields.heading.clone();
-    plan.labels = fields.labels.clone().unwrap_or_default();
-    plan.steps = fields
-        .steps
-        .iter()
-        .flatten()
-        .map(|s| TaskStep {
-            id: ResourceId::generate().to_string(),
-            title: s.title.clone(),
-            completed: s.done,
+    pick(name, &ids)?
+        .and_then(|id| WorkspaceId::parse(id))
+        .ok_or_else(|| {
+            Refusal::say("No workspace here is called that. look at workspaces shows them.")
         })
-        .collect();
-    Ok(())
 }
 
-fn owner(by: Owner) -> &'static str {
-    match by {
-        Owner::Person => "person",
-        Owner::Agent => "zephium",
-        Owner::OutsideAgent(_) => "outside_agent",
-        Owner::Workflow(_) => "workflow",
+/// A card by its short name: here, or else in another workspace of the space.
+fn find(w: &Worker, scope: Scope, id: &str) -> Told<(Scope, Card)> {
+    let of = |workspace| Scope {
+        workspace: Some(workspace),
+        ..scope
+    };
+    let within = |scope| -> Told<Option<Card>> {
+        let canvas = w.snapshot(scope).map_err(refusal)?.canvas;
+        let mut cards = canvas.map_or_else(Vec::new, |c| c.cards);
+        let ids: Vec<_> = cards.iter().map(|c| c.id.to_string()).collect();
+        let at = pick(id, &ids)?.and_then(|id| ids.iter().position(|o| o == id));
+        Ok(at.map(|at| cards.swap_remove(at)))
+    };
+    if let Some(card) = within(scope)? {
+        return Ok((scope, card));
     }
+    let active = w.snapshot(scope).map_err(refusal)?.active;
+    for other in active.iter().filter(|v| v.space == scope.space).take(64) {
+        if Some(other.id) != scope.workspace
+            && let Some(card) = within(of(other.id))?
+        {
+            return Ok((of(other.id), card));
+        }
+    }
+    Err(Refusal::NotFound)
+}
+/// The short name of a card among all cards of its workspace.
+fn card_name(w: &Worker, scope: Scope, card: CardId) -> Told<String> {
+    let canvas = w.snapshot(scope).map_err(refusal)?.canvas;
+    let ids: Vec<_> = canvas
+        .iter()
+        .flat_map(|c| &c.cards)
+        .map(|c| c.id.to_string())
+        .collect();
+    Ok(short(&card.to_string(), &ids))
 }
 
-fn label(s: &str) -> Option<&str> {
-    (safe(s, 1024) && !s.contains("://")).then_some(s)
-}
-fn reply(revision: i64, rows: Vec<Value>, more: bool) -> Reply<Value> {
-    Ok(json!({"revision":revision,"rows":rows,"more":more,"untrusted":true}))
-}
-fn card(id: &Id) -> Reply<CardId> {
-    CardId::parse(id.as_str()).ok_or(Refusal::Invalid)
-}
-fn resource(id: &Id) -> Reply<ResourceId> {
-    ResourceId::parse(id.as_str()).ok_or(Refusal::Invalid)
+/// Words that go out: never a key or a password someone left in them.
+fn open_words(text: &str) -> String {
+    if safe(text, 4096) {
+        text.into()
+    } else {
+        String::new()
+    }
 }
 
 #[async_trait::async_trait]
 impl ActionHost for WorkspaceControl {
-    fn workspace_catalog(&self) -> bool {
-        true
-    }
-    async fn resolve(&self, within: Resolution<'_>, action: &Action) -> Reply<Target> {
-        let grants = self.grants.lock().map_err(|_| Refusal::Unavailable)?;
-        self.resolve_grant(within.caller, action, &grants)
-    }
-
-    async fn confirm(&self, _: &Caller, _: &Action, _: &Target) -> Reply<()> {
-        Err(Refusal::ConfirmDeclined)
-    }
-
-    async fn execute(&self, execution: Execution, action: Action, target: Target) -> Reply<Value> {
-        let mut updates = self.product.subscribe();
-        let mut grants = self.changes.subscribe();
-        let until = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-        let auth = execution.access();
-        let mut content = None;
-        loop {
-            let this = self.clone();
-            let a = action.clone();
-            let t = target.clone();
-            let ex = execution.clone();
-            let auth = auth.clone();
-            let poll = matches!(action, Action::WorkspaceWatch(_));
-            let reader = match &action {
-                Action::WorkspacePage(_) => self.reader.as_ref(),
-                Action::WorkspaceInspect(zephium_control::catalog::workspace::Inspect {
-                    request: Read::Answer { .. },
-                }) => self.answers.as_ref(),
-                _ => None,
-            };
-            let resolving = reader.is_some() && content.is_none();
-            let mut result = self
-                .product
-                .on_worker(move |w| {
-                    let f = |c: &Caller| this.dispatch(w, c, &a, &t, auth, !resolving);
-                    Ok(if poll || resolving {
-                        ex.prepare(&a, &t, f)
-                    } else {
-                        ex.commit(&a, &t, f)
-                    })
-                })
-                .await
-                .map_err(refusal)??;
-            let row = &result["rows"][0];
-            if matches!(row["kind"].as_str(), Some("answer" | "page"))
-                && let Some(reader) = reader
-            {
-                let id = row["id"]
-                    .as_str()
-                    .and_then(CardId::parse)
-                    .ok_or(Refusal::Invalid)?;
-                let changed = row["changed"].as_i64().ok_or(Refusal::Invalid)?;
-                if let Some((before, text)) = content.take() {
-                    if before != (id, changed) {
-                        return Err(Refusal::Conflict);
-                    }
-                    result["rows"][0]["text"] = Value::String(text);
-                    return Ok(result);
-                }
-                let space = target
-                    .space
-                    .as_deref()
-                    .and_then(SpaceId::parse)
-                    .ok_or(Refusal::Invalid)?;
-                let workspace = target
-                    .resource
-                    .as_deref()
-                    .and_then(WorkspaceId::parse)
-                    .ok_or(Refusal::Invalid)?;
-                let scope = Scope {
-                    profile: self.profile,
-                    space,
-                    workspace: Some(workspace),
-                };
-                let mut revoked = {
-                    let grants = self.grants.lock().map_err(|_| Refusal::Unavailable)?;
-                    let who = execution.access();
-                    let who = who.borrow();
-                    let caller = who.as_ref().ok_or(Refusal::Unauthorized)?;
-                    let grant = grants
-                        .get(&(caller.client.clone(), space))
-                        .ok_or(Refusal::Scope)?;
-                    if target.document.as_deref() != Some(&grant.generation.to_string()) {
-                        return Err(Refusal::Conflict);
-                    }
-                    grant.cancel.subscribe()
-                };
-                let text = tokio::select! {
-                    _=revoked.changed()=>return Err(Refusal::Conflict),
-                    _=tokio::time::sleep_until(until)=>return Err(Refusal::Unavailable),
-                    read=reader.read(scope,id,changed)=>read.map_err(refusal)?,
-                };
-                if !safe(&text, 65536) {
-                    return Err(Refusal::Private);
-                }
-                content = Some(((id, changed), text));
-                continue;
-            }
-            if !poll || result["rows"][0].is_object() || tokio::time::Instant::now() >= until {
-                return Ok(result);
-            }
-            tokio::select! {
-                _=tokio::time::sleep_until(until)=>{},
-                _=grants.changed()=>{},
-                update=updates.recv()=>if matches!(update,Err(broadcast::error::RecvError::Closed)){return Err(Refusal::ProfileClosed)}
-            }
+    async fn execute(&self, execution: Execution, action: Action) -> Told<Reply> {
+        let place = {
+            let make = action.name().needs() == catalog::Needs::Work;
+            self.place(&execution, action.workspace(), make).await?
+        };
+        match action {
+            Action::Look(p) => self.look(place, p).await,
+            Action::Read(p) => self.read(place, p).await,
+            Action::Search(p) => self.search(place, p).await,
+            Action::Open(p) => self.open(place, p).await,
+            Action::Use(p) => self.press(place, p).await,
+            Action::Put(p) => self.put(place, p).await,
+            Action::Arrange(p) => self.arrange(place, p).await,
+            Action::Task(p) => self.task(place, p).await,
+            Action::Run(p) => self.run(place, p).await,
         }
-    }
-
-    async fn permission(&self, _: &str, _: Permission) -> Reply<PermissionAnswer> {
-        Ok(PermissionAnswer::Deny)
-    }
-    fn events(&self, _: &Caller) -> broadcast::Receiver<ProfileEvent> {
-        broadcast::channel(1).1
     }
 }

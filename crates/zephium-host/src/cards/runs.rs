@@ -4,8 +4,9 @@ pub(super) use owner::recover;
 pub(crate) use owner::Book;
 pub use owner::{Fate, RunAsk, RunView, RunsView};
 mod browser;
+mod guest;
 mod pages;
-pub(super) use browser::Reader;
+pub(super) use guest::Guests;
 pub use pages::public_page;
 mod model;
 #[cfg(debug_assertions)]
@@ -93,6 +94,8 @@ pub enum Update {
     Show(CardId),
     Responding,
     Agent(Event),
+    /// A program from outside has asked nothing of it for a while.
+    Resting,
     Workflow(workflows::Progress),
     End(Result<p::TaskState>),
 }
@@ -131,6 +134,8 @@ impl Adjustments {
 #[derive(Clone)]
 pub struct Runs {
     scope: Scope,
+    /// The work of a program from outside, with a switch of its own.
+    outside: bool,
     visible: Presentation,
     product: Product,
     engine: Arc<WebviewEngine>,
@@ -174,6 +179,8 @@ struct Host {
     offers: Mutex<Vec<browser::Offer>>,
     deeper: std::sync::atomic::AtomicBool,
     readers: Mutex<HashMap<CardId, zephium_search::ResultReader>>,
+    /// The latest search as it came, before the canvas kept part of it.
+    found: Mutex<Option<zephium_search::Subject>>,
     selected: HashMap<CardId, Page>,
     events: mpsc::Sender<Update>,
     web: pages::Web,
@@ -205,6 +212,7 @@ impl Runs {
         }
         Some(Self {
             scope,
+            outside: false,
             visible,
             product,
             engine,
@@ -223,10 +231,12 @@ impl Runs {
         }
     }
     fn current(&self) -> Result<()> {
-        if self.scope.profile != self.partition.profile()
-            || *self.jobs.stopping.borrow()
-            || !self.jobs.enabled(true)
-        {
+        let on = if self.outside {
+            self.jobs.guests()
+        } else {
+            self.jobs.enabled(true)
+        };
+        if self.scope.profile != self.partition.profile() || *self.jobs.stopping.borrow() || !on {
             return Err(Error::Stale);
         }
         Ok(())
@@ -264,7 +274,19 @@ impl Runs {
         deeper: bool,
         held: pages::Held,
     ) -> w::RunService<Host> {
-        self.product.runs(Arc::new(Host {
+        self.product.runs(Arc::new(
+            self.host(question, events, selected, deeper, held),
+        ))
+    }
+    fn host(
+        &self,
+        question: Option<String>,
+        events: mpsc::Sender<Update>,
+        selected: HashMap<CardId, Page>,
+        deeper: bool,
+        held: pages::Held,
+    ) -> Host {
+        Host {
             question,
             runs: self.clone(),
             events,
@@ -272,8 +294,9 @@ impl Runs {
             offers: Mutex::default(),
             deeper: deeper.into(),
             readers: Mutex::default(),
+            found: Mutex::default(),
             web: pages::Web::by(self.search.routes.clone(), held),
-        }))
+        }
     }
     async fn start_request(
         &self,

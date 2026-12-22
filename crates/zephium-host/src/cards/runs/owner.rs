@@ -61,6 +61,8 @@ pub struct DecisionView {
 pub struct RunView {
     pub key: Key,
     pub words: String,
+    /// The program from outside that works here, by the name it gave.
+    pub by: Option<String>,
     pub state: TaskState,
     pub live: bool,
     pub error: Option<Error>,
@@ -151,6 +153,49 @@ fn refusal(error: Error) -> Refusal {
 impl Book {
     pub(crate) fn install(&self, runs: Runs, ready: Arc<AtomicBool>) {
         let _ = self.services.set((runs, ready));
+    }
+    pub(super) fn template(&self) -> Result<Runs> {
+        let (runs, ready) = self.services.get().ok_or(Error::Unavailable)?;
+        if ready.load(Ordering::Acquire) {
+            Ok(runs.clone())
+        } else {
+            Err(Error::Unavailable)
+        }
+    }
+    /// Shows work that is driven from outside, like a run of our own.
+    pub(super) fn attend(
+        self: &Arc<Self>,
+        runs: Runs,
+        session: Session,
+        by: String,
+        words: String,
+    ) -> Result<()> {
+        let mut row = RunView::new(session.key, words);
+        row.by = Some(by);
+        row.live = true;
+        let driver = Driver {
+            control: session.control.clone(),
+            adjustments: session.adjustments(),
+            approval: None,
+            workflow: None,
+        };
+        let run = session.key.run;
+        self.drivers
+            .lock()
+            .map_err(|_| Error::Unavailable)?
+            .insert(run, driver);
+        let (book, jobs) = (self.clone(), runs.jobs.clone());
+        let shown = row.clone();
+        let driving = jobs.spawn(async move { book.drive(runs, session, row).await });
+        if driving.is_err() {
+            if let Ok(mut drivers) = self.drivers.lock() {
+                drivers.remove(&run);
+            }
+            return Err(Error::Capacity);
+        }
+        // The first event may already have been folded.
+        self.insert(shown, true);
+        Ok(())
     }
     fn publish(&self, row: RunView) {
         self.insert(row, false)
@@ -562,6 +607,7 @@ impl RunView {
         Self {
             key,
             words,
+            by: None,
             state: TaskState::Running,
             live: false,
             error: None,
@@ -588,6 +634,13 @@ impl RunView {
         let View::Task(task) = runs.product.read(key.scope(), Query::Task(key.run)).await? else {
             return Err(Error::Missing);
         };
+        if matches!(task.context.owner, p::Owner::OutsideAgent(_)) {
+            // What it did is on the canvas. It kept no course of its own.
+            let mut row = Self::new(key, task.title);
+            row.by = row.words.split_once(": ").map(|(by, _)| by.to_owned());
+            row.state = task.state;
+            return Ok(row);
+        }
         let (plan, history) = runs.progress(key).await?;
         let mut row = Self::new(key, task.title);
         row.plan = plan;
@@ -647,6 +700,7 @@ impl RunView {
     fn fold(&mut self, update: Update) {
         match update {
             Update::Responding => self.status = "Working".into(),
+            Update::Resting => self.status = "Waiting for its next step".into(),
             Update::Show(id) => self.show = Some(id),
             Update::NeedsPage(card, needs) => {
                 self.waiting.retain(|c| *c != card);
@@ -774,8 +828,13 @@ pub(in crate::cards) async fn recover(
             let Some(last) = tasks.last() else { break };
             after = Some(last.id);
             for task in tasks {
+                let state = match task.context.owner {
+                    p::Owner::Agent => TaskState::Waiting,
+                    // Its program is gone. It begins anew when it comes back.
+                    p::Owner::OutsideAgent(_) => TaskState::Cancelled,
+                    p::Owner::Person | p::Owner::Workflow(_) => continue,
+                };
                 if task.run
-                    && task.context.owner == p::Owner::Agent
                     && matches!(task.state, TaskState::Running | TaskState::NeedsYou)
                     && let Some(ws) = task.context.workspace
                     && snapshot.active.iter().any(|w| w.id == ws)
@@ -789,7 +848,7 @@ pub(in crate::cards) async fn recover(
                             revision,
                             p::Intent::SetRun {
                                 run: task.id,
-                                state: TaskState::Waiting,
+                                state,
                                 result: None,
                             },
                         )

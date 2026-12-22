@@ -209,6 +209,7 @@ pub enum PlaceIntent {
     /// Gives an agent's task to it now.
     Start(ResourceId, String, Option<WorkspaceId>),
     CutAccess(ResourceId),
+    LetWork(ResourceId, bool),
     Correct {
         fact: ResourceId,
         text: String,

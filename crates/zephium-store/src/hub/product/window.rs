@@ -72,6 +72,8 @@ pub enum CanvasEdit {
         note: Option<ResourceId>,
         text: String,
     },
+    /// A note an agent put there; its origin is that agent's card.
+    NoteBy(CardId, String),
     Reorder {
         workspace: WorkspaceId,
         to: usize,
@@ -742,6 +744,7 @@ impl Edit<'_> {
                 Ok(())
             }
             CanvasEdit::Note { note, text } => self.note(w, note, text, None, Origin::Field),
+            CanvasEdit::NoteBy(agent, text) => self.note(w, None, text, None, Origin::Agent(agent)),
             CanvasEdit::KeepNote(answer, text) => {
                 require(
                     canvas::card(self.db, w, answer)?

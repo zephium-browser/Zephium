@@ -42,6 +42,8 @@ pub struct Outside {
     /// What it may touch, each as a short phrase.
     pub may: Vec<SharedString>,
     pub seen: SharedString,
+    /// Whether it may work or only look. None for one that Zephium started.
+    pub works: Option<bool>,
     pub cut: bool,
 }
 
@@ -214,9 +216,9 @@ impl Shell {
             let detail = if host.failed() {
                 "Couldn’t start listening. Turn access off and on to try again."
             } else if on {
-                "Local agents can ask for access. Turning this off cuts their access."
+                "Each agent asks you once before it connects. While this is off, none can."
             } else {
-                "Let local agents ask for access to a space."
+                "Let agents on this computer ask to work beside you."
             };
             page = page.child(
                 FactRow::new("outside-setting", "Outside agents")

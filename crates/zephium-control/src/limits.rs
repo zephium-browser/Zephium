@@ -1,5 +1,5 @@
 use crate::{
-    catalog::{Class, Name},
+    catalog::{Name, Needs},
     wire::Error,
 };
 use std::{
@@ -37,7 +37,6 @@ impl Bucket {
 }
 struct Client {
     connections: u8,
-    confirms: u8,
     used: Instant,
     calls: Bucket,
     writes: Bucket,
@@ -48,11 +47,10 @@ impl Default for Client {
     fn default() -> Self {
         Self {
             connections: 0,
-            confirms: 0,
             used: Instant::now(),
             calls: Bucket::new(40, Duration::from_millis(50)),
-            writes: Bucket::new(5, Duration::from_millis(200)),
-            web: Bucket::new(6, Duration::from_secs(10)),
+            writes: Bucket::new(20, Duration::from_millis(200)),
+            web: Bucket::new(8, Duration::from_secs(6)),
             pages: Bucket::new(30, Duration::from_secs(2)),
         }
     }
@@ -60,7 +58,6 @@ impl Default for Client {
 #[derive(Default)]
 struct State {
     clients: HashMap<String, Client>,
-    confirms: u8,
     denials: HashMap<String, VecDeque<Instant>>,
 }
 #[derive(Clone, Default)]
@@ -68,24 +65,24 @@ pub(crate) struct Capacity(Arc<Mutex<State>>);
 pub(crate) struct Permit {
     cap: Capacity,
     id: String,
-    confirm: bool,
 }
 impl Drop for Permit {
     fn drop(&mut self) {
-        let mut s = self.cap.0.lock().unwrap();
-        let c = s.clients.get_mut(&self.id).unwrap();
-        c.used = Instant::now();
-        if self.confirm {
-            c.confirms -= 1;
-            s.confirms -= 1
-        } else {
-            c.connections -= 1
+        let mut s = self.cap.lock();
+        if let Some(c) = s.clients.get_mut(&self.id) {
+            c.used = Instant::now();
+            c.connections -= 1;
         }
     }
 }
 impl Capacity {
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
     pub fn connect(&self, id: &str) -> Result<Permit, Error> {
-        let mut s = self.0.lock().unwrap();
+        let mut s = self.lock();
         let now = Instant::now();
         s.clients
             .retain(|_, c| c.connections > 0 || now - c.used < Duration::from_secs(60));
@@ -100,45 +97,20 @@ impl Capacity {
         Ok(Permit {
             cap: self.clone(),
             id: id.into(),
-            confirm: false,
-        })
-    }
-    pub fn confirm(&self, id: &str) -> Result<Permit, Error> {
-        let mut s = self.0.lock().unwrap();
-        if s.confirms >= 16 {
-            return Err(Error::Busy);
-        }
-        let c = s.clients.get_mut(id).ok_or(Error::Unauthorized)?;
-        if c.confirms >= 2 {
-            return Err(Error::Busy);
-        }
-        c.confirms += 1;
-        s.confirms += 1;
-        Ok(Permit {
-            cap: self.clone(),
-            id: id.into(),
-            confirm: true,
         })
     }
     pub fn rate(&self, id: &str, name: Option<Name>) -> Result<(), Error> {
-        let mut s = self.0.lock().unwrap();
+        let mut s = self.lock();
         let c = s.clients.get_mut(id).ok_or(Error::Unauthorized)?;
         let now = Instant::now();
-        let write = name.is_some_and(|n| n.class() != Class::Read);
+        let write = name.is_some_and(|n| n.needs() == Needs::Work);
         let mut retry_ms = c.calls.retry_ms(now);
         if write {
             retry_ms = retry_ms.max(c.writes.retry_ms(now));
         }
         let special = match name {
-            Some(Name::SearchWeb) => Some(&mut c.web),
-            Some(
-                Name::PagesRead
-                | Name::WorkspacePage
-                | Name::BrowserRead
-                | Name::BrowserSnapshot
-                | Name::BrowserWait
-                | Name::BrowserScreenshot,
-            ) => Some(&mut c.pages),
+            Some(Name::Search) => Some(&mut c.web),
+            Some(Name::Open | Name::Read | Name::Use) => Some(&mut c.pages),
             _ => None,
         };
         if let Some(bucket) = special {
@@ -158,18 +130,20 @@ impl Capacity {
         Ok(())
     }
     pub fn pair(&self, key: &str) -> Result<(), Error> {
-        let mut s = self.0.lock().unwrap();
+        let mut s = self.lock();
         let now = Instant::now();
         let window = Duration::from_secs(600);
         s.denials.retain(|_, times| {
             if times.len() == 3 {
-                return now - *times.back().unwrap() < window;
+                return times.back().is_some_and(|t| now - *t < window);
             }
             times.retain(|t| now - *t < window);
             !times.is_empty()
         });
-        if s.denials.get(key).is_some_and(|t| t.len() == 3) {
-            Err(Error::Unauthorized)
+        // Another name is no way to keep asking.
+        let recent = s.denials.values().map(VecDeque::len).sum::<usize>();
+        if recent >= 6 || s.denials.get(key).is_some_and(|t| t.len() == 3) {
+            Err(Error::Declined)
         } else if s.denials.len() >= 256 && !s.denials.contains_key(key) {
             Err(Error::Busy)
         } else {
@@ -178,7 +152,7 @@ impl Capacity {
     }
     pub fn denied(&self, key: String) {
         let now = Instant::now();
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.lock();
         let history = state.denials.entry(key).or_default();
         history.retain(|t| now - *t < Duration::from_secs(600));
         history.push_back(now);

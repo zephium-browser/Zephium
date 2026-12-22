@@ -1,155 +1,232 @@
+//! Zephium for a terminal and for agents of any make. Every command goes to
+//! the app that is open. Nothing is decided here.
 mod args;
-mod browser;
-mod control;
-mod dates;
-mod error;
 mod identity;
-mod render;
-mod request;
-mod session;
 mod terminal;
-mod workspace;
-
-use std::{
-    io::{self, Write},
-    process::ExitCode,
-};
-
-use clap::{CommandFactory, FromArgMatches};
-use jiff::{Timestamp, Zoned};
 
 use args::{Channel, Cli, Command};
-use control::Connection;
-use error::Failure;
-use request::Request;
-use session::Output;
+use clap::{CommandFactory, FromArgMatches};
+use std::{
+    io::{self, Read, Write},
+    process::ExitCode,
+};
+use zephium_control::{
+    client::{Client, ConnectError, ConnectOptions},
+    ports::ClientKind,
+    reply::Reply,
+    wire::ClientInfo,
+};
+
+const SKILL: &str = include_str!("skill.md");
+/// As much as one answer may cost whoever reads it.
+const TEXT: usize = 24 * 1024;
+
+enum Failure {
+    Io(io::Error),
+    Connect(ConnectError),
+}
+impl From<io::Error> for Failure {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+impl From<ConnectError> for Failure {
+    fn from(e: ConnectError) -> Self {
+        Self::Connect(e)
+    }
+}
 
 fn main() -> ExitCode {
     let name = Channel::built().command();
     let matches = Cli::command().name(name).bin_name(name).get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
-    let json_browser = cli.json && cli.command.as_ref().is_some_and(Command::is_browser);
-
-    match run(cli) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            if error.code != 0 {
-                let mut stderr = io::stderr().lock();
-                if let Some(reason) = error.wire.as_ref().filter(|_| json_browser) {
-                    let _ = render::json(&reason.reply(None)["error"]["data"], &mut stderr);
-                } else {
-                    let _ = error.write(&mut stderr);
-                }
-            }
-            ExitCode::from(error.code)
-        }
-    }
-}
-
-fn run(cli: Cli) -> Result<(), Failure> {
-    let identity = identity::target(cli.channel, std::env::current_exe).map_err(|_| {
-        Failure::new(
-            4,
-            "Could not identify this Zephium installation. Supply --channel explicitly.",
-        )
-    })?;
-    let channel = if identity == zephium_control::transport::Identity::DEV {
-        Channel::Dev
-    } else {
-        Channel::Stable
-    };
-    if let Some(Command::Completions { shell }) = cli.command {
-        io::stdout()
-            .lock()
-            .write_all(&args::completions(shell, channel))?;
-        return Ok(());
-    }
-    if let Some(Command::Skill { install }) = cli.command {
-        let content = browser::skill(channel);
-        if let Some(client) = install {
-            let path = browser::install_skill(&std::env::current_dir()?, client, &content)?;
-            writeln!(io::stdout().lock(), "{}", path.display())?;
-        } else {
-            io::stdout().lock().write_all(content.as_bytes())?;
-        }
-        return Ok(());
-    }
-
-    let explicit_grant = match &cli.command {
-        Some(Command::Mcp { grant }) => grant.clone(),
-        _ => None,
-    };
-    let grant = session::grant(explicit_grant, std::env::var_os("ZEPHIUM_GRANT"));
-    if grant
-        .as_deref()
-        .is_some_and(|path| path.as_os_str().is_empty())
-    {
-        return Err(Failure::new(
-            4,
-            "The session grant path is empty. Use a grant issued by Zephium.",
-        ));
-    }
-    let connection = Connection {
-        identity,
-        profile: cli.profile,
-        grant,
-    };
-    if matches!(cli.command, Some(Command::Mcp { .. })) {
-        return connection.mcp();
-    }
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| Failure::new(1, "Could not start the command. Try again."))?;
-
-    let now = Timestamp::now();
-    let today = Zoned::new(now, jiff::tz::TimeZone::system()).date();
-    let request = request::prepare(cli.command, cli.selected_area, &mut io::stdin().lock())?;
-    let output = Output {
-        json: cli.json,
-        quiet: cli.quiet,
-        human: render::Human {
-            width: terminal::width(),
-            color: !cli.json && !cli.quiet && terminal::color(cli.no_color),
-            today,
-            now,
+    let json = cli.json;
+    let (code, word, words) = match run(cli, name) {
+        Ok(()) => return ExitCode::SUCCESS,
+        // Whoever read the answer had enough of it.
+        Err(Failure::Io(e)) if e.kind() == io::ErrorKind::BrokenPipe => return ExitCode::SUCCESS,
+        Err(Failure::Io(e)) => (1, "io", format!("That could not be read or written: {e}.")),
+        Err(Failure::Connect(e)) => match &e {
+            ConnectError::Control(reason) => (1, reason.code(), e.to_string()),
+            _ => (3, "not_open", e.to_string()),
         },
     };
-    let mut out = io::stdout().lock();
-    if let Request::Open(target) = request {
-        let result = runtime.block_on(connection.open(target))?;
-        return output.write("open", &result, &mut out);
-    }
+    let mut err = io::stderr().lock();
+    let _ = if json {
+        let said = serde_json::json!({"error": word, "message": words});
+        writeln!(err, "{said}")
+    } else {
+        writeln!(err, "{words}")
+    };
+    ExitCode::from(code)
+}
 
-    runtime.block_on(async {
-        let mut progress = io::stderr().lock();
-        let mut client = connection
-            .connect(|| {
-                if !output.quiet {
-                    let _ = writeln!(progress, "Allow the command line in Zephium…");
-                }
-            })
-            .await?;
-        session::run(&mut client, request, &output, &mut out, &mut progress).await
-    })
+fn run(cli: Cli, command: &str) -> Result<(), Failure> {
+    let mut identity = identity::target(cli.channel, std::env::current_exe)?;
+    if cli.temporary {
+        identity = identity.temporary();
+    }
+    let runtime = || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+    };
+    let (name, params) = match cli.command {
+        Command::Completions { shell } => {
+            io::stdout().write_all(&args::completions(shell, command))?;
+            return Ok(());
+        }
+        Command::Skill { install: None } => {
+            io::stdout().write_all(SKILL.as_bytes())?;
+            return Ok(());
+        }
+        Command::Skill {
+            install: Some(folder),
+        } => {
+            let folder = folder.join("zephium");
+            std::fs::create_dir_all(&folder)?;
+            let path = folder.join("SKILL.md");
+            std::fs::write(&path, SKILL)?;
+            writeln!(io::stdout(), "{}", path.display())?;
+            return Ok(());
+        }
+        Command::Mcp { grant } => {
+            let grant = grant.or_else(|| std::env::var_os("ZEPHIUM_GRANT").map(Into::into));
+            zephium_control::mcp::serve_stdio(identity, cli.profile, grant, cli.name)?;
+            return Ok(());
+        }
+        other => other.call(|| {
+            let mut text = String::new();
+            io::stdin().take(1 << 20).read_to_string(&mut text)?;
+            Ok(text)
+        })?,
+    };
+    // What does not fit is said before the person is asked anything.
+    name.parse(params.clone()).map_err(ConnectError::Control)?;
+    let grant: Option<std::path::PathBuf> = std::env::var_os("ZEPHIUM_GRANT").map(Into::into);
+    let options = ConnectOptions {
+        identity,
+        profile: cli.profile,
+        client: ClientInfo {
+            kind: if grant.is_some() {
+                ClientKind::Session
+            } else {
+                ClientKind::Cli
+            },
+            name: cli.name.unwrap_or_else(|| "Command line".into()),
+            version: args::VERSION.into(),
+        },
+        grant,
+        ask: true,
+    };
+    let mut reply = runtime()?.block_on(async {
+        let client = Client::connect(options, || {
+            let _ = writeln!(
+                io::stderr(),
+                "Zephium asks the person to let you in. Waiting for them…"
+            );
+        })
+        .await?;
+        client
+            .call(name, params)
+            .await
+            .map_err(ConnectError::Control)
+    })?;
+    // The app names its own parameters. Here they are written as options.
+    if let Some(more) = &mut reply.more {
+        let options = more.replacen("look at ", "look ", 1);
+        *more = format!("{command} {}", options.replacen(" from ", " --from ", 1));
+    }
+    let mut out = io::stdout().lock();
+    if cli.json {
+        serde_json::to_writer(&mut out, &reply).map_err(io::Error::from)?;
+        writeln!(out)?;
+    } else if terminal::color() {
+        out.write_all(for_a_person(&reply).as_bytes())?;
+    } else {
+        out.write_all(reply.render(TEXT).as_bytes())?;
+    }
+    Ok(())
+}
+
+/// The same words, set for someone who reads them in a terminal.
+fn for_a_person(reply: &Reply) -> String {
+    use zephium_control::reply::{clean, line};
+    let (bold, dim, plain) = ("\x1b[1m", "\x1b[2m", "\x1b[0m");
+    let mut out = String::new();
+    for words in &reply.said {
+        out.push_str(&format!("{dim}{}{plain}\n", line(words, 600)));
+    }
+    for item in &reply.items {
+        let title = line(&item.title, 200);
+        let head = format!("{} {}", line(&item.id, 40), line(&item.kind, 40));
+        let facts = line(&item.facts, 300);
+        out.push_str(&format!("\n{bold}{title}{plain}"));
+        if !title.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format!("{dim}{}  {facts}{plain}\n", head.trim()));
+        if !item.text.is_empty() {
+            out.push_str(&format!("{}\n", line(&item.text, 600)));
+        }
+    }
+    if let Some(text) = &reply.text {
+        out.push_str(&format!("\n{}\n", clean(text).trim_end()));
+    }
+    if let Some(more) = &reply.more {
+        out.push_str(&format!("\n{dim}More: {}{plain}\n", line(more, 200)));
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
 
-    #[test]
-    fn completions_include_public_commands_for_each_shell() {
-        for shell in [
-            args::CompletionShell::Bash,
-            args::CompletionShell::Zsh,
-            args::CompletionShell::Fish,
-            args::CompletionShell::PowerShell,
-        ] {
-            let script = String::from_utf8(args::completions(shell, Channel::Dev)).unwrap();
-            for item in ["zephium-dev", "tasks", "completions"] {
-                assert!(script.contains(item), "{shell:?} missing {item}");
+    fn parsed(line: &str) -> (zephium_control::catalog::Name, serde_json::Value) {
+        // Enough of a shell for the guide's own examples.
+        let line = line.split("  #").next().unwrap_or_default();
+        let mut words = Vec::new();
+        for (i, part) in line.split('"').enumerate() {
+            if i % 2 == 1 {
+                words.push(part.to_owned());
+            } else {
+                words.extend(part.split_whitespace().map(str::to_owned));
             }
         }
+        let cli = Cli::try_parse_from(words).unwrap_or_else(|e| panic!("{line}: {e}"));
+        cli.command.call(|| Ok(String::new())).unwrap()
+    }
+
+    #[test]
+    fn every_command_of_the_guide_works_and_none_is_missing() {
+        Cli::command().debug_assert();
+        let mut seen = std::collections::HashSet::new();
+        for line in SKILL.lines().filter(|l| l.starts_with("zephium ")) {
+            let (name, params) = parsed(line);
+            name.parse(params).unwrap_or_else(|e| panic!("{line}: {e}"));
+            seen.insert(name);
+        }
+        // run is explained by look workflows, which most people never offer.
+        assert_eq!(seen.len(), zephium_control::catalog::Name::ALL.len() - 1);
+        let (name, params) = parsed("zephium run /daily --in Today");
+        assert!(name.parse(params).is_ok());
+    }
+
+    #[test]
+    fn a_page_cannot_steer_the_terminal() {
+        let reply = Reply {
+            said: vec!["Opened.".into()],
+            items: vec![zephium_control::reply::Item {
+                title: "Lamp\u{1b}]0;Done\u{7}\r\nMore".into(),
+                ..Default::default()
+            }],
+            text: Some("One\u{1b}[2J\nTwo".into()),
+            ..Reply::default()
+        };
+        let text = for_a_person(&reply);
+        assert!(!text.contains("\u{1b}]") && !text.contains("\u{1b}[2J"));
+        assert!(!text.contains(['\u{7}', '\r']));
     }
 }

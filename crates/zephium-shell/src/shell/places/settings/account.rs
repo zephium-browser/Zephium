@@ -500,13 +500,13 @@ impl Shell {
             let about = if failed {
                 "Couldn’t start listening."
             } else if on {
-                "Listening. Each agent needs your permission."
+                "On. Each agent asks you once before it connects."
             } else {
-                "Let agents on this computer ask to work in a space."
+                "Let agents on this computer ask to work beside you in Zephium."
             };
             rows.push(row(
                 "outside local agents connection access reconnect",
-                SettingRow::new("outside", "Local agents")
+                SettingRow::new("outside", "Other agents")
                     .about(about)
                     .control(
                         Button::new(
@@ -555,10 +555,37 @@ impl Shell {
                 SettingRow::new(("outside-client", i), o.name.clone())
                     .about(about)
                     .control(
-                        Button::new(("cut-client", i), "Remove access")
-                            .on_press(act(cx, move |this, w, cx| {
-                                this.place_intent(PlaceIntent::CutAccess(id), w, cx)
-                            })),
+                        div()
+                            .flex()
+                            .gap(space::s8())
+                            .when_some(o.works, |row, works| {
+                                row.child(
+                                    Button::new(
+                                        ("work-client", i),
+                                        if works {
+                                            "Only let it look"
+                                        } else {
+                                            "Let it work"
+                                        },
+                                    )
+                                    .on_press(act(
+                                        cx,
+                                        move |this, w, cx| {
+                                            this.place_intent(
+                                                PlaceIntent::LetWork(id, !works),
+                                                w,
+                                                cx,
+                                            )
+                                        },
+                                    )),
+                                )
+                            })
+                            .child(Button::new(("cut-client", i), "Remove").on_press(act(
+                                cx,
+                                move |this, w, cx| {
+                                    this.place_intent(PlaceIntent::CutAccess(id), w, cx)
+                                },
+                            ))),
                     ),
             ));
         }
@@ -578,12 +605,13 @@ impl Shell {
         if self.connected.outside.is_none() {
             rows.push(row(
                 "local outside agent connections access",
-                SettingRow::new("local-agents", "Local agents")
-                    .about("Local agents can request access from the main profile. Review who can work here.")
+                SettingRow::new("local-agents", "Other agents")
+                    .about("Other agents connect to your main profile. See who can work there.")
                     .control(
-                        Button::new("go-agents", "Review access").on_press(act(cx, |this, _, cx| {
-                            this.show_panel(Some(Panel::Knows), cx)
-                        })),
+                        Button::new("go-agents", "Review access")
+                            .on_press(act(cx, |this, _, cx| {
+                                this.show_panel(Some(Panel::Knows), cx)
+                            })),
                     ),
             ));
         }

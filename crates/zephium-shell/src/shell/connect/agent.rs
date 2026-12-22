@@ -570,6 +570,18 @@ impl Shell {
                         E::Local => return None,
                     };
                     let site = media::site_name(&q.target).unwrap_or_else(|| "this site".into());
+                    if kind == C::Enter && let Some(by) = &row.by {
+                        return Some(flow::StopView {
+                            command: "".into(),
+                            step: format!("Let {by} read {site} as you?").into(),
+                            site: "".into(),
+                            target: Some(
+                                "It sees what you see on this site, until you remove its access in Settings. What it reads goes to the service behind it."
+                                    .into(),
+                            ),
+                            kind,
+                        });
+                    }
                     if kind == C::Enter {
                         let pages = q.preview.lines();
                         let pages = pages.map(|p| p.trim_start_matches("https://"));
@@ -597,6 +609,8 @@ impl Shell {
                 Now::NeedsPage(id)
             } else if row.live {
                 Now::Working(doing(row))
+            } else if let Some(by) = row.by.as_ref().filter(|_| row.state == p::TaskState::Done) {
+                Now::Done(format!("{by} is done").into())
             } else if row.state == p::TaskState::Done {
                 Now::Done(match self.pages_read() {
                     0 if self.connected.agent.page.is_some() => "Answer ready".into(),

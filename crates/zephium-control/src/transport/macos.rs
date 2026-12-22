@@ -271,7 +271,7 @@ mod tests {
         let mut listener = Listener::bind_at(path.clone()).await.unwrap();
         assert!(Listener::bind_at(path.clone()).await.is_err());
         let d = Discovery {
-            protocol: 1,
+            protocol: crate::wire::PROTOCOL,
             endpoint: path.clone(),
             pid: std::process::id(),
             exe: std::env::current_exe().unwrap().canonicalize().unwrap(),
@@ -295,7 +295,7 @@ mod tests {
 async fn kernel_credentials_on_connected_socket_pair() {
     let (a, b) = UnixStream::pair().unwrap();
     let d = Discovery {
-        protocol: 1,
+        protocol: crate::wire::PROTOCOL,
         endpoint: PathBuf::new(),
         pid: std::process::id(),
         exe: std::env::current_exe().unwrap().canonicalize().unwrap(),

@@ -298,12 +298,16 @@ impl Shell {
                     .label
                     .clone()
                     .or_else(|| state.attention.tasks.get(&id).map(|(t, _)| t.title.clone()))?;
-                let mut may = vec!["Read this space".into()];
-                if g.pages {
-                    may.push("Use browser pages".into())
+                let mut may: Vec<SharedString> = vec![if g.change {
+                    "Works in this space"
+                } else {
+                    "Looks at this space"
                 }
-                if g.change {
-                    may.push("Change this space".into())
+                .into()];
+                if g.pages {
+                    may.push("reads open pages".into())
+                } else if !g.sites.is_empty() {
+                    may.push(format!("reads {} as you", g.sites.join(", ")).into())
                 }
                 for w in state
                     .attention
@@ -311,13 +315,19 @@ impl Shell {
                     .values()
                     .filter(|w| g.workflows.contains(&w.id))
                 {
-                    may.push(format!("Run {}", w.command).into())
+                    may.push(format!("runs {}", w.command).into())
                 }
                 Some(Outside {
                     id,
                     name: name.into(),
                     may,
-                    seen: "Access granted".into(),
+                    seen: if g.label.is_some() {
+                        "Connected"
+                    } else {
+                        "At work"
+                    }
+                    .into(),
+                    works: g.label.is_some().then_some(g.change),
                     cut: false,
                 })
             })
@@ -555,7 +565,7 @@ impl Shell {
                 }
             }
             OpenWorkspace(_) => {}
-            CutAccess(id) => {
+            CutAccess(id) | LetWork(id, _) => {
                 let state = &self.store.state;
 
                 let Some(grant) = self
@@ -570,9 +580,17 @@ impl Shell {
                 let Some(host) = self.connected.outside.clone() else {
                     return;
                 };
+                let work = match i {
+                    LetWork(_, work) => Some(*work),
+                    _ => None,
+                };
                 self.connected.cut = Some(cx.spawn(async move |this, cx| {
-                    if host.cut(&grant).await.is_err() {
-                        let _ = this.update(cx, |s, cx| s.notice("Could not cut access", cx));
+                    let changed = match work {
+                        Some(work) => host.let_work(&grant, work).await,
+                        None => host.cut(&grant).await,
+                    };
+                    if changed.is_err() {
+                        let _ = this.update(cx, |s, cx| s.notice("Couldn’t change its access", cx));
                     }
                 }));
             }

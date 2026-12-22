@@ -36,7 +36,7 @@ fn fill_value(question: &str, label: &str) -> Option<String> {
         .then(|| value.to_owned())
 }
 
-fn safe(text: &str) -> bool {
+pub(super) fn safe(text: &str) -> bool {
     !text.trim().is_empty()
         && !text.contains('\0')
         && !zephium_agentic::contains_recognized_secret(text)
@@ -787,6 +787,11 @@ impl w::Host for Host {
                             .product
                             .submit(key.scope(), s.changed, archive)
                             .await?;
+                        if self.runs.outside
+                            && let Ok(mut found) = self.found.lock()
+                        {
+                            *found = Some(subject.clone());
+                        }
                         subject
                     }
                     _ => return Err(Error::Missing),
@@ -928,95 +933,6 @@ fn consume(
                     .is_ok_and(|url| url.origin().ascii_serialization() == action.target)
         })
         .ok_or(Error::Invalid)
-}
-
-pub(crate) struct Reader(pub Box<dyn Fn() -> Option<Runs> + Send + Sync>);
-
-#[async_trait::async_trait]
-impl p::connected::CardReader for Reader {
-    async fn read(
-        &self,
-        scope: Scope,
-        card: CardId,
-        changed: p::Revision,
-    ) -> std::result::Result<String, p::Error> {
-        use p::Error::{Conflict, Invalid, Missing, Unavailable};
-        let runs = (self.0)().filter(|r| r.scope == scope).ok_or(Missing)?;
-        // A connected reader loses access when its window leaves this scope,
-        // even though the profile can keep its own runs alive.
-        let authorized = || {
-            runs.current().is_ok()
-                && runs.visible.active_scope(scope)
-                && !*runs.jobs.stopping.borrow()
-        };
-        if !authorized() {
-            return Err(Conflict);
-        }
-        let View::Card(Some(item)) = runs.product.read(scope, Query::Card(card)).await? else {
-            return Err(Missing);
-        };
-        if item.changed != changed {
-            return Err(Conflict);
-        }
-        let mut text = String::new();
-        let mut append = |line: &str| {
-            if safe(line)
-                && !line.contains("://")
-                && text.len() + line.len() < MAX_CONTEXT_ITEM_BYTES
-            {
-                if !text.is_empty() {
-                    text.push('\n');
-                }
-                text.push_str(line);
-            }
-        };
-        match item.kind {
-            p::CardKind::Page(id) => {
-                let View::Page { url, .. } = runs.product.read(scope, Query::Page(id)).await?
-                else {
-                    return Err(Missing);
-                };
-                if !runs.allowed_site(&url) || super::super::sensitive_page(&url) {
-                    return Err(Invalid);
-                }
-                let url = page_url(&url);
-                let current = || runs.visible.page(scope, card, Some(changed));
-                let page = current().ok_or(Conflict)?;
-                let _lease = runs.visible.reading(page).map_err(|_| Conflict)?;
-                let valid = || {
-                    current() == Some(page)
-                        && page_reader::readable(page.item)
-                        && page_reader::matches_document(page.item, page.epoch, &url)
-                };
-                if !valid() {
-                    return Err(Conflict);
-                }
-                let read = runs.observe(page).await.map_err(|_| Unavailable)?;
-                if !valid() {
-                    return Err(Conflict);
-                }
-                for passage in read.passages {
-                    if !matches!(passage.role, PageRole::Field(_)) {
-                        append(&passage.text);
-                    }
-                }
-            }
-            p::CardKind::Answer(_) => {
-                let doc = runs.document(card).await.map_err(|_| Unavailable)?;
-                for paragraph in doc.paragraphs() {
-                    append(paragraph.trim());
-                }
-            }
-            _ => return Err(Invalid),
-        }
-        if !authorized() {
-            return Err(Conflict);
-        }
-        if !safe(&text) {
-            return Err(Invalid);
-        }
-        Ok(text)
-    }
 }
 
 #[cfg(test)]

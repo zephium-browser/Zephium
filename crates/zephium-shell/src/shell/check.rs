@@ -9,6 +9,7 @@ mod look;
 #[cfg(feature = "measure")]
 mod memory;
 mod morning;
+mod outside;
 mod pages;
 mod passwords;
 mod profiles;
@@ -1272,6 +1273,7 @@ pub async fn run<H: Capture>(
             "morning" => check.morning().await,
             "browse" => check.browse(false).await,
             "agent" => check.agent(port, today).await,
+            "outside" => check.outside(port).await,
             _ => check.workflow().await,
         };
         if let Err(why) = part {

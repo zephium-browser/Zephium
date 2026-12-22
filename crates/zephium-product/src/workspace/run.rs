@@ -437,29 +437,6 @@ fn opened(op: &Operation) -> Result<CardId> {
         .ok_or(Error::Unavailable)
 }
 
-#[async_trait::async_trait]
-impl<H: Host + Checkpoints + 'static> connected::CardReader for RunService<H> {
-    async fn read(
-        &self,
-        scope: Scope,
-        id: CardId,
-        changed: Revision,
-    ) -> std::result::Result<String, crate::Error> {
-        use crate::Error as Failure;
-        let View::Card(Some(item)) = self.product.read(scope, Query::Card(id)).await? else {
-            return Err(Failure::Missing);
-        };
-        if item.changed != changed {
-            return Err(Failure::Conflict);
-        }
-        let doc = self
-            .document(scope, id)
-            .await
-            .map_err(|_| Failure::Unavailable)?;
-        serde_json::to_string(&doc.answer).map_err(|_| Failure::Invalid)
-    }
-}
-
 impl<H: Host + Checkpoints + 'static> RunService<H> {
     pub fn new(product: ProductService, host: Arc<H>) -> Self {
         Self { product, host }
@@ -834,7 +811,8 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
     }
 }
 
-enum Command {
+/// What the person asks of work under way.
+pub enum Command {
     Pause,
     Stop,
     Correct(String),
@@ -843,6 +821,11 @@ enum Command {
 #[derive(Clone)]
 pub struct Control(mpsc::Sender<Command>);
 impl Control {
+    /// For work that something other than a run carries out.
+    pub fn channel() -> (Self, mpsc::Receiver<Command>) {
+        let (send, asks) = mpsc::channel(16);
+        (Self(send), asks)
+    }
     fn send(&self, c: Command) -> Result<()> {
         self.0.try_send(c).map_err(|e| {
             if matches!(e, mpsc::error::TrySendError::Full(_)) {

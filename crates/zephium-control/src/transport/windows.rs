@@ -429,7 +429,7 @@ mod tests {
         let path = PathBuf::from(format!(r"\\.\pipe\zephium-test-{}", ulid::Ulid::new()));
         let mut listener = Listener::bind_path(path.clone()).unwrap();
         let discovery = Discovery {
-            protocol: 1,
+            protocol: crate::wire::PROTOCOL,
             endpoint: path,
             pid: std::process::id(),
             exe: std::env::current_exe().unwrap().canonicalize().unwrap(),
@@ -457,7 +457,7 @@ mod tests {
         let server = instance(&path, true).unwrap();
         assert!(instance(&path, true).is_err());
         let mut d = Discovery {
-            protocol: 1,
+            protocol: crate::wire::PROTOCOL,
             endpoint: path.clone(),
             pid: std::process::id(),
             exe: std::env::current_exe().unwrap().canonicalize().unwrap(),

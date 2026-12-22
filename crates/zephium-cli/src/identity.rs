@@ -103,19 +103,6 @@ fn installed_identity(dir: &Path) -> io::Result<Option<Identity>> {
     Identity::parse(std::str::from_utf8(&bytes).map_err(|_| io::ErrorKind::InvalidData)?).map(Some)
 }
 
-#[cfg(any(windows, test))]
-pub(crate) fn verified_install(exe: &Path, identity: &Identity) -> bool {
-    exe.is_absolute()
-        && exe
-            .file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case("zephium-shell.exe"))
-        && exe
-            .parent()
-            .and_then(|dir| installed_identity(dir).ok().flatten())
-            .as_ref()
-            == Some(identity)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,13 +165,6 @@ mod tests {
         assert!(windows_install(&exe).is_err());
         for id in ["app.zephium", "app.zephium.dev", "org.example.qa"] {
             fs::write(root.join("zephium.identity"), id).unwrap();
-            let wanted = Identity::parse(id).unwrap();
-            assert!(verified_install(&root.join("zephium-shell.exe"), &wanted));
-            assert!(!verified_install(&exe, &wanted));
-            assert!(!verified_install(
-                &root.join("zephium-shell.exe"),
-                &Identity::parse("another.app").unwrap()
-            ));
             for path in [&exe, &root.join("bin/zephium.exe")] {
                 assert_eq!(windows_install(path).unwrap().unwrap().identifier(), id);
             }
