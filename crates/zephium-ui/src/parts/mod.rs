@@ -48,7 +48,7 @@ pub use name::{whole_words, Name};
 pub use notice::Notice;
 pub use person::{Avatar, Face, FaceChoice};
 pub use row::{Fold, ListRow, TabRow};
-pub use scene::{Scene, SceneCard, Swatch};
+pub use scene::{PictureTile, Scene, SceneCard, Swatch, Word};
 pub use setting::{KeyPlate, SettingRow};
 pub use slide::{Slider, Switch};
 pub use slip::{Ground, Place, Slip};

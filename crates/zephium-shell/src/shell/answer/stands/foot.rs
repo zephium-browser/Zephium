@@ -9,6 +9,7 @@ use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{line, radius, size, Depth};
 
 use super::*;
+use crate::shell::creature::{small, State};
 
 /// How wide a page is here, how many stand in a row, and the least and, at
 /// work, the most the one who answered takes.
@@ -292,12 +293,15 @@ impl AnswerLayer {
                 let (first, second) = match asks {
                     Some(asks) => {
                         let asks = div().flex_1().min_w_0().py(s.at(5.)).child(asks);
-                        let asks = row(self.face(on).into_any_element())
+                        let asks = row(self.face(State::Asks, on).into_any_element())
                             .items_start()
                             .child(asks);
                         (asks, Some(row(field).pl(beside)))
                     }
-                    None => (row(self.face(on).into_any_element()).child(field), None),
+                    None => (
+                        row(self.face(State::Rests, on).into_any_element()).child(field),
+                        None,
+                    ),
                 };
                 let foot = div()
                     .flex()
@@ -352,20 +356,16 @@ impl AnswerLayer {
             .child(Self::own_edge(on))
     }
 
-    /// Who is at work or has answered.
-    pub(super) fn face(&self, on: On) -> Div {
-        let (s, look) = (on.sight.scale, on.sight.look);
+    /// Who is at work, asks or has answered.
+    pub(super) fn face(&self, state: State, on: On) -> Div {
+        let s = on.sight.scale;
         div()
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
             .size(s.at(ROW))
-            .child(
-                Glyph::new(Sign::Agent)
-                    .size(s.of(size::icon_m() + space::s2()))
-                    .color(look.ink.secondary),
-            )
+            .child(small(state, s.of(size::control_s())))
     }
 
     pub(super) fn doing(&self, step: SharedString, on: On) -> Div {
@@ -374,7 +374,7 @@ impl AnswerLayer {
             .flex()
             .items_center()
             .gap(s.of(space::s8()))
-            .child(self.face(on))
+            .child(self.face(State::Reads, on))
             .child(look::words(step, text::reading(), 2, look.ink.secondary, s))
     }
 

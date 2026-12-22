@@ -60,6 +60,8 @@ pub(in crate::shell) struct Agent {
     /// Sites whose icons were asked for.
     icons: std::collections::HashSet<String>,
     pub(in crate::shell) done: bool,
+    /// They just let another program read a page. It is read from the screen.
+    pub(in crate::shell) let_read: bool,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) script: Option<runs::replay::Scripted>,
 }
@@ -540,6 +542,18 @@ impl Shell {
         else {
             return;
         };
+        // A program from outside that went away and came back works in a new
+        // run. The person sees that one, and it is the one they stop.
+        if !row.live
+            && row.by.is_some()
+            && let Some(next) = state
+                .runs
+                .entries
+                .values()
+                .find(|r| r.live && r.by == row.by && r.key.scope() == key.scope())
+        {
+            return self.select_agent(next.key.run, w, cx);
+        }
         if self.connected.agent.page.is_none() && self.connected.agent.projected.is_none() {
             self.connected.agent.page = self.thread_page(key.run);
         }
@@ -579,6 +593,17 @@ impl Shell {
                         E::Local => return None,
                     };
                     let site = media::site_name(&q.target).unwrap_or_else(|| "this site".into());
+                    if kind == C::Enter
+                        && let Some(by) = &row.by
+                    {
+                        return Some(flow::StopView {
+                            command: "".into(),
+                            step: format!("Let {by} read {site} as you?").into(),
+                            site: "".into(),
+                            target: None,
+                            kind: C::LetRead,
+                        });
+                    }
                     if kind == C::Enter {
                         let pages = q.preview.lines();
                         let pages = pages.map(|p| p.trim_start_matches("https://"));
@@ -595,7 +620,10 @@ impl Shell {
                         site: site.into(),
                         target: None,
                         kind,
-                        step: q.preview.clone().into(),
+                        step: match &row.by {
+                            Some(by) => format!("{by}: {}", q.preview).into(),
+                            None => q.preview.clone().into(),
+                        },
                     })
                 });
                 self.stop_before(view, cx);
@@ -603,9 +631,18 @@ impl Shell {
             let now = if let Some(e) = row.error {
                 self.stopped_at_limit(e).unwrap_or_else(|| failure(e))
             } else if let Some(id) = row.needs_page {
+                if std::mem::take(&mut self.connected.agent.let_read) && self.place == Place::Canvas
+                {
+                    cx.defer_in(w, move |this, w, cx| this.open_card(id, w, cx));
+                }
                 Now::NeedsPage(id)
             } else if row.live {
-                Now::Working(doing(row))
+                Now::Working(match &row.by {
+                    Some(by) => format!("{by} · {}", doing(row)).into(),
+                    None => doing(row),
+                })
+            } else if let Some(by) = row.by.as_ref().filter(|_| row.state == p::TaskState::Done) {
+                Now::Done(format!("{by} is done").into())
             } else if row.state == p::TaskState::Done {
                 Now::Done(match self.pages_read() {
                     0 if self.connected.agent.page.is_some() => "Answer ready".into(),

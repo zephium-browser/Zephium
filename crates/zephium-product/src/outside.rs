@@ -7,9 +7,7 @@ use connected::{Grant, WorkspaceControl};
 use std::collections::{BTreeMap, HashMap};
 use std::{sync::Arc, time::Duration};
 use zephium_agents::{self as agent, AgentHost, HostEvent, SessionEvent, SessionId, TurnInput};
-use zephium_control::grants::{
-    GrantId, GrantIssuer, ScopeSet, ScopedMcpEndpoint, SessionGrantRequest,
-};
+use zephium_control::grants::{GrantId, GrantIssuer, ScopedMcpEndpoint, SessionGrantRequest};
 use zephium_core::{resources::ResourceContent, work::context::*};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -136,7 +134,7 @@ struct Lease {
 }
 impl Drop for Lease {
     fn drop(&mut self) {
-        let _ = self.control.revoke(self.grant.0.clone(), self.space);
+        let _ = self.control.revoke(&self.grant.0, self.space);
         self.issuer.revoke(&self.grant);
     }
 }
@@ -146,17 +144,12 @@ impl Connection {
         if self.control.profile() != key.scope.profile {
             return Err(Error::Missing);
         }
-        let session = key.run.to_string();
-        let scopes = ScopeSet::agent_session(self.change.then_some(session.as_str()))
-            .with_browser_access(self.pages);
         let request = SessionGrantRequest {
             profile: key.scope.profile.to_string(),
             space: key.scope.space.to_string(),
-            task: Some(session.clone()),
-            session,
+            session: key.run.to_string(),
             label: "Workspace agent".into(),
-            scopes,
-            permission_tool: false,
+            work: self.change,
         };
         let (lease, endpoint) = tokio::task::spawn_blocking(move || {
             let endpoint = self.issuer.issue(request).map_err(|_| Error::Unavailable)?;
@@ -179,6 +172,7 @@ impl Connection {
                 change: self.change,
                 pages: self.pages,
                 workflows: self.workflows,
+                sites: vec![],
             })
             .await
             .map_err(|_| Error::Unavailable)?;
@@ -286,13 +280,24 @@ impl Worker<'_> {
         provider: agent::Provider,
         offered: Option<Vec<ResourceId>>,
     ) -> Result<(Session, TurnInput), Error> {
+        let title = words.chars().take(128).collect::<String>();
+        let input = self.input(scope, words, &selected, offered.as_deref())?;
+        let cards = selected.iter().map(|s| s.card).collect();
+        Ok((self.open_session(scope, title, cards, provider)?, input))
+    }
+
+    /// One run and its card for an agent from outside.
+    pub(super) fn open_session(
+        &mut self,
+        scope: Scope,
+        title: String,
+        cards: Vec<CardId>,
+        provider: agent::Provider,
+    ) -> Result<Session, Error> {
         if self.records.sessions.len() >= 512 {
             return Err(Error::Capacity);
         }
         let base = self.snapshot(scope)?.revision;
-        let title = words.chars().take(128).collect::<String>();
-        let input = self.input(scope, words, &selected, offered.as_deref())?;
-        let cards = selected.iter().map(|s| s.card).collect::<Vec<_>>();
         let origin = cards.first().copied().map_or(Origin::Field, Origin::Card);
         // The store only admits registered 1.x sessions as outside owners.
         // Project the new run's own ID through Records, without a second task.
@@ -355,7 +360,7 @@ impl Worker<'_> {
                 steps: vec!["Started work".into()],
             },
         );
-        Ok((session, input))
+        Ok(session)
     }
 }
 
@@ -405,7 +410,7 @@ impl ProductService {
         .await
     }
 
-    async fn status(
+    pub(super) async fn status(
         &self,
         key: Session,
         state: TaskState,

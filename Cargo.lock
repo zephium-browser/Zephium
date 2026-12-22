@@ -199,7 +199,7 @@ checksum = "0258346f92c78dbc5b336b9a5b27c64447aa10643bc64e651db2edb145361564"
 dependencies = [
  "anstyle",
  "memchr",
- "unicode-width 0.2.3",
+ "unicode-width",
 ]
 
 [[package]]
@@ -1156,7 +1156,7 @@ checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
 dependencies = [
  "serde",
  "termcolor",
- "unicode-width 0.2.3",
+ "unicode-width",
 ]
 
 [[package]]
@@ -2822,7 +2822,7 @@ dependencies = [
  "tracing",
  "unicode-bidi",
  "unicode-segmentation",
- "unicode-width 0.2.3",
+ "unicode-width",
  "uuid",
  "web-time",
  "windows 0.62.2",
@@ -8513,12 +8513,6 @@ checksum = "b1d386ff53b415b7fe27b50bb44679e2cc4660272694b7b6f3326d8480823a94"
 
 [[package]]
 name = "unicode-width"
-version = "0.1.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dd6e30e90baa6f72411720665d41d89b9a3d039dc45b8faea1ddd07f617f6af"
-
-[[package]]
-name = "unicode-width"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
@@ -10179,13 +10173,10 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "clap_complete",
- "jiff 0.2.39",
- "libc",
  "plist",
  "serde_json",
  "tempfile",
  "tokio",
- "unicode-width 0.1.14",
  "windows 0.61.3",
  "zephium-control",
 ]
@@ -10209,7 +10200,6 @@ dependencies = [
  "tokio",
  "tracing",
  "ulid",
- "url",
  "windows-sys 0.61.2",
  "zephium-core",
 ]

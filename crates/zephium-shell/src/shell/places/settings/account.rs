@@ -750,10 +750,37 @@ impl Shell {
                 SettingRow::new(("outside-client", i), o.name.clone())
                     .about(about)
                     .control(
-                        Button::new(("cut-client", i), "Remove access")
-                            .on_press(act(cx, move |this, w, cx| {
-                                this.place_intent(PlaceIntent::CutAccess(id), w, cx)
-                            })),
+                        div()
+                            .flex()
+                            .gap(space::s8())
+                            .when_some(o.works, |row, works| {
+                                row.child(
+                                    Button::new(
+                                        ("work-client", i),
+                                        if works {
+                                            "Only let it look"
+                                        } else {
+                                            "Let it work"
+                                        },
+                                    )
+                                    .on_press(act(
+                                        cx,
+                                        move |this, w, cx| {
+                                            this.place_intent(
+                                                PlaceIntent::LetWork(id, !works),
+                                                w,
+                                                cx,
+                                            )
+                                        },
+                                    )),
+                                )
+                            })
+                            .child(Button::new(("cut-client", i), "Remove").on_press(act(
+                                cx,
+                                move |this, w, cx| {
+                                    this.place_intent(PlaceIntent::CutAccess(id), w, cx)
+                                },
+                            ))),
                     ),
             ));
         }
