@@ -3,7 +3,9 @@
 //! is per user, so no installer or elevation is involved, and the installer
 //! removes this identity's keys on uninstall.
 
+use super::registry::{effective_choice, reaches_program};
 use std::ffi::c_void;
+use std::path::Path;
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{ERROR_SUCCESS, WIN32_ERROR};
 use windows::Win32::System::Registry::{
@@ -76,14 +78,41 @@ fn registration() -> &'static Registration {
     REGISTRATION.get_or_init(|| Registration::for_product("Zephium"))
 }
 
-/// Whether the person's own choice for both web schemes is Zephium.
+/// Whether the person's own choice for `scheme` is Zephium.
+fn chosen(scheme: &str) -> bool {
+    let key = format!(r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\{scheme}");
+    let latest = read_string(&format!(r"{key}\UserChoiceLatest\ProgId"), "ProgId");
+    let legacy = read_string(&format!(r"{key}\UserChoice"), "ProgId");
+    effective_choice(latest.as_deref(), legacy.as_deref()) == Some(registration().prog_id.as_str())
+}
+
+/// Whether a link opened under this identity would start a program.
+fn reaches_executable() -> bool {
+    let command = read_string(
+        &format!(
+            r"Software\Classes\{}\shell\open\command",
+            registration().prog_id
+        ),
+        "",
+    );
+    reaches_program(command.as_deref(), |program| Path::new(program).is_file())
+}
+
+/// Whether the person's own choice for both web schemes is Zephium and a
+/// link would actually reach it. The choice outlives the class it names, so
+/// without the class a link opens nothing at all.
 pub fn is_default() -> bool {
-    SCHEMES.iter().all(|scheme| {
-        let key = format!(
-            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\{scheme}\UserChoice"
-        );
-        read_string(&key, "ProgId").as_deref() == Some(registration().prog_id.as_str())
-    })
+    SCHEMES.iter().all(|scheme| chosen(scheme)) && reaches_executable()
+}
+
+/// Restores this identity's registration when the person's choice still
+/// names it but the command a link runs is gone or starts a missing program.
+/// Leaves a working registration alone, so two copies of one identity never
+/// take links from each other on every launch.
+pub fn repair() {
+    if SCHEMES.iter().any(|scheme| chosen(scheme)) && !reaches_executable() && !register() {
+        eprintln!("default browser: the link registration could not be restored");
+    }
 }
 
 /// Registers Zephium as a browser for the current user. Idempotent; the
@@ -239,9 +268,10 @@ pub fn read_machine_string(key: &str, name: &str) -> Option<String> {
 fn read_string_in(root: HKEY, key: &str, name: &str) -> Option<String> {
     let key = wide(key);
     let name = wide(name);
-    let mut buffer = [0u16; 128];
-    let mut size = std::mem::size_of_val(&buffer) as u32;
-    // SAFETY: the buffer and its byte size describe the same live array.
+    // Room for an open command naming a long install path.
+    let mut buffer = vec![0u16; 2048];
+    let mut size = (buffer.len() * std::mem::size_of::<u16>()) as u32;
+    // SAFETY: the buffer and its byte size describe the same live allocation.
     let status: WIN32_ERROR = unsafe {
         RegGetValueW(
             root,

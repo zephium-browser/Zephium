@@ -2100,7 +2100,7 @@ impl Store for SqliteStore {
 
 fn admissible_session(session: &SessionState) -> bool {
     const MAX_NAME_BYTES: usize = MAX_SESSION_NAME_CHARS * 4;
-    const MAX_URL_BYTES: usize = 8 * 1024;
+    const MAX_URL_BYTES: usize = navigation::MAX_URL_BYTES;
     const MAX_TITLE_BYTES: usize = zephium_core::item::MAX_PAGE_TITLE_CHARS * 4;
 
     session.profiles.len() <= MAX_SESSION_PROFILES

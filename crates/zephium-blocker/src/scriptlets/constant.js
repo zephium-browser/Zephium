@@ -14,7 +14,7 @@ function zephiumConstant(raw) {
         case 'falseFunc': return { value: function () { return false; } };
         case 'throwFunc': return { value: function () { throw new TypeError(); } };
         default:
-            if (/^\d+$/.test(text) && Number(text) <= 32767) {
+            if (/^-?\d+$/.test(text) && Math.abs(Number(text)) <= 32767) {
                 return { value: Number(text) };
             }
             return null;

@@ -69,7 +69,11 @@ impl CardPages {
                 return None;
             }
             WebExtensionAccessRemoved(removal) if removal.profile == self.partition.profile() => {
-                webext::access_removed(&self.extensions, removal.as_ref().clone());
+                webext::access_removed(
+                    &self.extensions,
+                    self.engine.clone(),
+                    removal.as_ref().clone(),
+                );
                 return None;
             }
             FindResult { id, .. }

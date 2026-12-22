@@ -346,6 +346,7 @@ fn apply(conn: &mut Connection, request: BookmarkRequest) -> Outcome<BookmarkRep
                 now: SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |elapsed| elapsed.as_secs() as i64),
+                before: HashMap::new(),
             };
             let Some(root) = import.folder(None, &title)? else {
                 let mut remaining: Vec<&ImportNode> = nodes.iter().collect();
@@ -648,6 +649,7 @@ struct Import<'a> {
     added: u32,
     partial: bool,
     now: i64,
+    before: HashMap<i64, HashSet<String>>,
 }
 
 impl Import<'_> {
@@ -693,11 +695,16 @@ impl Import<'_> {
     /// `depth` is the level of `parent`, the top level being one. Folders that
     /// would nest past the limit are opened into the deepest allowed one.
     fn merge(&mut self, parent: i64, depth: usize, nodes: &[ImportNode]) -> rusqlite::Result<()> {
-        let mut kept: HashSet<String> = self
-            .tx
-            .prepare_cached("SELECT url FROM bookmarks WHERE parent_id = ?1 AND url IS NOT NULL")?
-            .query_map([parent], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<_>>()?;
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.before.entry(parent) {
+            let kept: HashSet<String> = self
+                .tx
+                .prepare_cached(
+                    "SELECT url FROM bookmarks WHERE parent_id = ?1 AND url IS NOT NULL",
+                )?
+                .query_map([parent], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            slot.insert(kept);
+        }
         for node in nodes {
             if self.budget == 0 {
                 self.partial = true;
@@ -705,7 +712,12 @@ impl Import<'_> {
             }
             match node {
                 ImportNode::Link { title, url } => {
-                    if !storable_url(url) || kept.contains(url) {
+                    if !storable_url(url)
+                        || self
+                            .before
+                            .get(&parent)
+                            .is_some_and(|kept| kept.contains(url))
+                    {
                         continue;
                     }
                     let title = match clean_title(title) {
@@ -714,7 +726,6 @@ impl Import<'_> {
                     };
                     if self.insert(Some(parent), &title, Some(url))?.is_some() {
                         self.added += 1;
-                        kept.insert(url.clone());
                     }
                 }
                 ImportNode::Folder { title, children } => {
@@ -1534,6 +1545,78 @@ mod tests {
             )),
             vec!["Book", "Std"]
         );
+    }
+
+    #[test]
+    fn an_import_keeps_the_duplicates_it_brings_and_skips_the_folders_own() {
+        let (mut hub, profile) = hub();
+        let link = |url: &str| ImportNode::Link {
+            title: url.into(),
+            url: url.into(),
+        };
+        let import = |hub: &mut Hub, nodes| {
+            hub.bookmarks(
+                profile,
+                BookmarkRequest::Import {
+                    folder: "From Chrome".into(),
+                    nodes,
+                },
+            )
+        };
+        assert_eq!(
+            import(&mut hub, vec![link("https://kept.example/")]),
+            BookmarkReply::Imported {
+                added: 1,
+                partial: false
+            }
+        );
+        assert_eq!(
+            import(
+                &mut hub,
+                vec![
+                    link("https://kept.example/"),
+                    link("https://twice.example/"),
+                    link("https://twice.example/"),
+                ]
+            ),
+            BookmarkReply::Imported {
+                added: 2,
+                partial: false
+            }
+        );
+        let BookmarkReply::Nodes(top) =
+            hub.bookmarks(profile, BookmarkRequest::Children { parent: None })
+        else {
+            panic!("top level");
+        };
+        assert_eq!(top.len(), 1);
+        assert_eq!(
+            titles(hub.bookmarks(
+                profile,
+                BookmarkRequest::Children {
+                    parent: Some(top[0].id)
+                }
+            )),
+            vec![
+                "https://kept.example/",
+                "https://twice.example/",
+                "https://twice.example/"
+            ]
+        );
+
+        let docs = || ImportNode::Folder {
+            title: "Docs".into(),
+            children: vec![link("https://twice.example/")],
+        };
+        for added in [2, 0] {
+            assert_eq!(
+                import(&mut hub, vec![docs(), docs()]),
+                BookmarkReply::Imported {
+                    added,
+                    partial: false
+                }
+            );
+        }
     }
 
     #[test]

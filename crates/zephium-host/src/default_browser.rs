@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "windows", test))]
+mod registry;
 #[cfg(target_os = "windows")]
 pub mod windows;
 

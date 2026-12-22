@@ -19,7 +19,6 @@ function fixture() {
     addEventListener() {}, removeEventListener() {},
     async exitPictureInPicture() {
       this.pictureInPictureElement = null;
-      video.getRootNode().pictureInPictureElement = null;
       listeners.get('leavepictureinpicture')?.();
     },
   };
@@ -158,6 +157,72 @@ test('the first report skips listeners and a follow-up reuses the same roots', a
   assert.equal(listening.size, 0);
 });
 
+function trackListeners(target) {
+  const listeners = new Map();
+  target.addEventListener = (name, fn) => listeners.set(name, fn);
+  target.removeEventListener = name => listeners.delete(name);
+  return listeners;
+}
+
+for (const kind of ['shadow', 'frame']) {
+  test(`an unchanged report follows a replacement ${kind} player and releases the old one`, async () => {
+    const { doc, root } = insideShadow();
+    const { doc: frame, video: player } = fixture();
+    const next = kind === 'shadow' ? shadow(doc, [player]) : frame;
+    player.ownerDocument = next.ownerDocument || next;
+    player.root = next;
+    const original = trackListeners(root), replacement = trackListeners(next);
+    let subscriptions = 0, flush;
+    doc.addEventListener = () => subscriptions++;
+    const context = mediaContext(doc);
+    context.window.setTimeout = fn => { flush = fn; return 1; };
+    const initial = JSON.parse(await runInNewContext(watch, context));
+    const waiting = runInNewContext(watchFrom(initial.k), context);
+    const count = subscriptions;
+    assert.ok(original.has('pause'));
+    original.get('pause')({ type: 'pause' });
+    doc.nodes = [kind === 'shadow'
+      ? { localName: 'div', shadowRoot: next }
+      : { localName: 'iframe', contentDocument: next }];
+    flush();
+
+    assert.equal(original.size, 0);
+    assert.equal(subscriptions, count);
+    assert.ok(replacement.has('seeked'));
+    player.currentTime = 42;
+    replacement.get('seeked')({ type: 'seeked' });
+    flush();
+    assert.equal(JSON.parse(await waiting).m.p, 42);
+    assert.equal(replacement.size, 0);
+    assert.equal(context.window.__zephium_media_stop__, undefined);
+  });
+}
+
+for (const failure of ['read', 'subscribe']) {
+  test(`a failed ${failure} during an event releases the media watch`, async () => {
+    const { doc } = fixture();
+    const context = mediaContext(doc);
+    const listeners = trackListeners(doc);
+    let flush;
+    context.window.setTimeout = fn => { flush = fn; return 1; };
+    const initial = JSON.parse(await runInNewContext(watch, context));
+    const waiting = runInNewContext(watchFrom(initial.k), context);
+    listeners.get('emptied')({ type: 'emptied' });
+    const extra = shadow(doc), partial = trackListeners(extra);
+    const lost = () => { throw new Error('document gone'); };
+    if (failure === 'read') doc.createTreeWalker = lost;
+    else {
+      doc.nodes.push({ localName: 'div', shadowRoot: extra });
+      extra.addEventListener = (name, fn) => partial.size ? lost() : partial.set(name, fn);
+    }
+    flush();
+    assert.equal(listeners.size, 0);
+    assert.equal(partial.size, 0);
+    assert.equal(await waiting, null);
+    assert.equal(context.window.__zephium_media_stop__, undefined);
+  });
+}
+
 for (const type of ['pause', 'seeked']) {
   test(`a follow-up watch catches ${type} while reading the report`, async () => {
     const { doc, video } = fixture();
@@ -187,6 +252,40 @@ for (const type of ['pause', 'seeked']) {
     assert.equal(listening.size, 0);
   });
 }
+
+test('a paused picture-in-picture video is still the watched player', async () => {
+  const { doc, video } = fixture();
+  const other = { ...video };
+  doc.nodes = [other, video];
+  doc.pictureInPictureElement = video;
+  video.paused = true;
+  video.currentTime = 0;
+  const report = JSON.parse(await runInNewContext(watch, mediaContext(doc)));
+  assert.equal(report.m.i, 1);
+  assert.equal(report.m.s, 0);
+  assert.equal(await runInNewContext(action, mediaContext(doc))('play', 0), true);
+  assert.equal(video.paused, false);
+});
+
+test('an idle video with unavailable PiP state does not interrupt playback reports', async () => {
+  const { doc, video } = fixture();
+  doc.nodes.unshift({
+    ...video, paused: true, currentTime: 0,
+    getRootNode() { throw new Error('unavailable'); },
+    get webkitPresentationMode() { throw new Error('unavailable'); },
+  });
+  assert.equal(JSON.parse(await runInNewContext(watch, mediaContext(doc))).m.s, 1);
+});
+
+test('a finished PiP video yields to playing media', async () => {
+  const { doc, video } = fixture();
+  const finished = { ...video, ended: true, paused: true };
+  doc.nodes.unshift(finished);
+  doc.pictureInPictureElement = finished;
+  const report = JSON.parse(await runInNewContext(watch, mediaContext(doc)));
+  assert.equal(report.m.s, 1);
+  assert.equal(report.m.i, 0);
+});
 
 test('PiP measures only eligible videos and keeps the first largest player', async () => {
   const { doc, video, run } = fixture();
@@ -251,7 +350,10 @@ function insideShadow(depth = 1) {
   let root = f.doc;
   for (let i = 0; i < depth; i++) {
     const next = shadow(f.doc);
-    root.nodes.push({ localName: 'div', shadowRoot: next });
+    const parent = root;
+    const host = { localName: 'div', shadowRoot: next, getRootNode: () => parent };
+    next.host = host;
+    root.nodes.push(host);
     root = next;
   }
   root.nodes.push(f.video);
@@ -259,11 +361,31 @@ function insideShadow(depth = 1) {
   return { ...f, root };
 }
 
-test('open shadow media is watched, controlled and returned from automatic PiP', async () => {
+test('a detached video without a PiP element is not in PiP', async () => {
+  const { doc, video } = fixture();
+  video.root = video;
+  assert.equal(JSON.parse(await runInNewContext(watch, mediaContext(doc))).m.i, 0);
+});
+
+test('switching PiP to a sibling under the same shadow host ends automatic ownership', async () => {
   const { doc, video, root, run } = insideShadow(2);
-  // Standard PiP retargets the document's element to the shadow host.
   video.requestPictureInPicture = async () => {
     root.pictureInPictureElement = video;
+    doc.pictureInPictureElement = doc.nodes[0];
+  };
+  assert.equal(await run('leave', 1), true);
+  assert.equal(JSON.parse(await runInNewContext(watch, mediaContext(doc))).m.i, 1);
+  const other = { ...video, paused: true };
+  root.nodes.push(other);
+  root.pictureInPictureElement = other;
+  await run('return', 2);
+  assert.equal(doc.pictureInPictureElement, doc.nodes[0]);
+});
+
+test('open shadow media is watched, controlled and returned from automatic PiP', async () => {
+  const { doc, video, run } = insideShadow(2);
+  // Standard PiP retargets the document's element to the shadow host.
+  video.requestPictureInPicture = async () => {
     doc.pictureInPictureElement = doc.nodes[0];
   };
   const context = mediaContext(doc);
@@ -275,11 +397,11 @@ test('open shadow media is watched, controlled and returned from automatic PiP',
   assert.equal(await run('leave', 1), true);
   assert.equal(JSON.parse(await runInNewContext(watch, context)).m.i, 1);
   await run('return', 2);
-  assert.equal(root.pictureInPictureElement, null);
+  assert.equal(doc.pictureInPictureElement, null);
   assert.equal(await act('pip', 0), true);
-  assert.equal(root.pictureInPictureElement, video);
+  assert.equal(doc.pictureInPictureElement, doc.nodes[0]);
   assert.equal(await act('pip', 0), true);
-  assert.equal(root.pictureInPictureElement, null);
+  assert.equal(doc.pictureInPictureElement, null);
 });
 
 test('shadow discovery is bounded by depth, nodes and root count in both scripts', async () => {
