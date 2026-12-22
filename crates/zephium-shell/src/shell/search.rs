@@ -648,6 +648,20 @@ impl SearchLayer {
             self.tell(cx);
         }
     }
+    /// Hand an unreadable search to its page without leaving an empty
+    /// completed search behind when the person goes back.
+    pub(super) fn return_to_previous(&mut self, cx: &mut Context<Self>) {
+        self.slow = None;
+        let origin = self.now.as_ref().map(|n| n.origin);
+        self.fold_now(cx);
+        if let Some(origin) = origin
+            && let Some(previous) = self.trail.pop()
+        {
+            self.open(previous, origin, cx);
+        }
+        cx.notify();
+    }
+
     pub fn finish(&mut self, problem: Option<Error>, cx: &mut Context<Self>) {
         self.slow = None;
         if let Some(now) = &mut self.now {

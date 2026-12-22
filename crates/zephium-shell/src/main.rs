@@ -356,13 +356,15 @@ impl App {
             #[cfg(all(debug_assertions, feature = "check-app"))]
             zephium_shell::check::windows::opened(id, shell.downgrade(), &pages);
             let material = zephium_shell::material::Material::install(window);
-            zephium_ui::theme::set_material(material.active(), cx);
+            zephium_ui::theme::set_material(material.is_some(), cx);
+            if let Some(material) = &material {
+                material.appearance(cx.look().is_dark());
+            }
             let look = cx.look();
             shell.update(cx, |s, cx| {
                 if interrupted {
                     s.interrupted(cx);
                 }
-                s.set_material(material);
                 s.set_look(look, cx);
             });
             if let Some(outside) = core.outside() {
@@ -427,9 +429,12 @@ impl App {
             });
             // Every change of the look (appearance, system colours, reduced
             // motion or transparency) reaches the shell from here.
-            let look_sub = cx.observe_global::<zephium_ui::Look>(|this, cx| {
+            let look_sub = cx.observe_global::<zephium_ui::Look>(move |this, cx| {
                 let look = cx.look();
                 if this.shell.read(cx).look() != look {
+                    if let Some(material) = &material {
+                        material.appearance(look.is_dark());
+                    }
                     this.shell.update(cx, |s, cx| s.set_look(look, cx));
                 }
             });

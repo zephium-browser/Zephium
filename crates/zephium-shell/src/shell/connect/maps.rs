@@ -144,27 +144,39 @@ impl Shell {
             };
             let _ = this.update_in(cx, |this, w, cx| {
                 let problem = result.err();
-                this.search.update(cx, |l, cx| l.finish(problem, cx));
-                let needs_page = match problem {
-                    Some(zephium_search::Error::Wall(wall)) => {
-                        wall == zephium_search::Wall::Unreadable
-                    }
-                    Some(_) => true,
-                    None => false,
-                };
+                use zephium_search::{Error, Wall};
+                let needs_page = matches!(
+                    problem,
+                    Some(
+                        Error::Wall(
+                            Wall::Unreadable
+                                | Wall::Consent
+                                | Wall::Challenge
+                                | Wall::LoginRequired
+                        ) | Error::Unavailable
+                            | Error::Limit
+                            | Error::Protocol
+                            | Error::Offline
+                    )
+                );
                 // Following a profile search never asks to navigate this window.
                 if requested_here
-                    && this.store.link.private
                     && needs_page
+                    && this.places.open.is_none()
                     && this.place == Place::Canvas
                     && this
                         .search
                         .read(cx)
                         .subject()
-                        .is_some_and(|s| s.hits().is_empty())
+                        .is_some_and(|s| s.hits().is_empty() && s.answers().is_empty())
                     && let Some(url) = this.search.read(cx).engine_page()
                 {
+                    this.search.update(cx, |l, cx| l.return_to_previous(cx));
+                    this.connected.map.current = this.search.read(cx).card();
+                    this.link_search(cx);
                     this.open_page(url.to_string(), Origin::Field);
+                } else {
+                    this.search.update(cx, |l, cx| l.finish(problem, cx));
                 }
                 this.connected.map.task = None;
                 if let Ok(id) = result {

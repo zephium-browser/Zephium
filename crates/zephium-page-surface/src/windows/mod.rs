@@ -529,8 +529,8 @@ impl Page {
     fn local(&self, point: POINT) -> Option<POINT> {
         let (p, dpi) = self.geometry.get()?;
         Some(POINT {
-            x: (point.x as f64 - p.bounds.x * dpi).round() as i32,
-            y: (point.y as f64 - p.bounds.y * dpi).round() as i32,
+            x: ((point.x as f64 - p.bounds.x * dpi) / p.stretch()).round() as i32,
+            y: ((point.y as f64 - p.bounds.y * dpi) / p.stretch()).round() as i32,
         })
     }
 

@@ -613,14 +613,15 @@ async fn only_an_unreadable_first_page_gets_a_second_chance() {
             .load(url)
         }
     }
-    for (html, tries) in [
-        ("<main>Loading</main>", 2),
-        (fixture!("search/duckduckgo-anomaly"), 1),
+    for (engine, html, tries) in [
+        (DuckDuckGo, "<main>Loading</main>", 2),
+        (DuckDuckGo, fixture!("search/duckduckgo-anomaly"), 1),
+        (Google, "<!--settled--><main>Unknown layout</main>", 1),
     ] {
         let reader = Filling(AtomicUsize::new(0), html);
         let result = HiddenPage {
             reader: &reader,
-            engine: DuckDuckGo,
+            engine,
         }
         .search(
             Request::new("example", Mode::Everything),
@@ -631,6 +632,8 @@ async fn only_an_unreadable_first_page_gets_a_second_chance() {
         assert_eq!(reader.0.load(Ordering::Relaxed), tries);
         if tries == 2 {
             assert_eq!(result.unwrap().hits().len(), 2);
+        } else if engine == Google {
+            assert!(matches!(result, Err(Error::Wall(Wall::Unreadable))));
         } else {
             assert!(matches!(result, Err(Error::Wall(Wall::Challenge))));
         }

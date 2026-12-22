@@ -169,9 +169,10 @@ impl ResultsSource for Search {
             let read = async {
                 let mut attempt = 0;
                 let mut first_tile = None;
-                // The first page has a longer deadline than optional media.
+                // Give the default engine one bounded load.
                 // Keep the same view through slow hydration and redirects.
-                let budget = if continuation { 2 } else { 7 };
+                let primary = engine == SearchEngine::Google && !continuation;
+                let budget = if continuation || primary { 2 } else { 7 };
                 let polling = || started.elapsed() < Duration::from_secs(budget);
                 let wanted = zephium_search::tile_limit(engine, &url, continuation);
                 loop {
@@ -215,6 +216,17 @@ impl ResultsSource for Search {
                                 truncated: doc.truncated,
                             };
                             zephium_search::check_results_url(engine, &page.url, &query)?;
+                            // A settled document or the first projected row is enough
+                            // to end polling. The source validates and parses it off
+                            // thread. Avoid parsing the whole page twice for readiness.
+                            if primary
+                                && wanted == 0
+                                && (page.html.starts_with("<main><article>")
+                                    || page.html.starts_with("<!--settled-->")
+                                    || attempt >= 6)
+                            {
+                                return Ok((page, vec![]));
+                            }
                             let words = query.clone();
                             let (page, inspection) = tokio::task::spawn_blocking(move || {
                                 let inspection = inspect_results(&page, engine, &words);
@@ -228,6 +240,8 @@ impl ResultsSource for Search {
                                 && !inspection.tiles.is_empty()
                                 && (inspection.tiles.len() >= wanted
                                     || attempt > *first_tile.get_or_insert(attempt));
+                            // Give a committed but empty document a few frames to hydrate.
+                            // Never reload it or keep polling a settled, unknown layout.
                             if !inspection.pending || !polling() || attempt >= 32 || partial {
                                 if fixture.is_none() && wanted > 0 && !inspection.tiles.is_empty() {
                                     let capture = tiles::capture(
@@ -241,7 +255,9 @@ impl ResultsSource for Search {
                                 }
                                 return Ok((page, vec![]));
                             }
-                            tokio::time::sleep(Duration::from_millis(if first_tile.is_some() {
+                            tokio::time::sleep(Duration::from_millis(if primary && wanted == 0 {
+                                40
+                            } else if first_tile.is_some() {
                                 65
                             } else if attempt < 7 {
                                 90

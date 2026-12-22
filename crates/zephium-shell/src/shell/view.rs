@@ -79,9 +79,6 @@ impl Shell {
         }
         let well = self.well();
         let (cw, ch) = (f32::from(well.size.width), f32::from(well.size.height));
-        if let Some(material) = &mut self.material {
-            material.frame(well, look.tone.material);
-        }
         {
             let mut b = self.board.borrow_mut();
             let settled = ground::well_with_width(whole, self.sidebar.target(), self.side_width());
@@ -154,7 +151,12 @@ impl Shell {
                     seen: (*at + well.origin).intersect(&well),
                 })
                 .collect();
-            let changed = tiles != board.tiles;
+            let resizing = self.side.resize.is_some()
+                || self.sidebar.moving()
+                || self.front.beside.as_ref().is_some_and(|b| b.held.is_some());
+            let ended =
+                std::mem::replace(&mut self.pages.borrow_mut().resizing, resizing) && !resizing;
+            let changed = ended || tiles != board.tiles;
             board.tiles = tiles;
             board.beside =
                 sides

@@ -572,10 +572,15 @@ fn paint_line(
         // the line: in f32 the sum drifts by whole pixels over thousands of glyphs.
         let mut anchor_x = glyph_origin.x;
         let mut anchor_position = px(0.);
+        let raster_size = if window.text_style_stack.quantize_glyphs() {
+            (layout.font_size * 2.).round().max(px(1.)) / 2.
+        } else {
+            layout.font_size
+        };
         let mut max_glyph_size = size(px(0.), px(0.));
         for (run_ix, run) in layout.runs.iter().enumerate() {
             max_glyph_size =
-                crate::fast::glyphs::bounding_box(window, run.font_id, layout.font_size).size;
+                crate::fast::glyphs::bounding_box(window, run.font_id, raster_size).size;
 
             for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
                 glyph_origin.x = anchor_x + (glyph.position.x - anchor_position);
@@ -746,7 +751,7 @@ fn paint_line(
                             glyph_origin + baseline_offset + vertical_offset,
                             run.font_id,
                             glyph.id,
-                            layout.font_size,
+                            raster_size,
                         )?;
                     } else {
                         crate::fast::glyphs::LineGlyphPainter::paint_glyph(
@@ -755,7 +760,7 @@ fn paint_line(
                             glyph_origin + baseline_offset + vertical_offset,
                             run.font_id,
                             glyph.id,
-                            layout.font_size,
+                            raster_size,
                             color,
                         )?;
                     }

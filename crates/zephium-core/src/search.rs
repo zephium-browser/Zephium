@@ -10,8 +10,8 @@ pub use shortcuts::*;
 )]
 #[serde(rename_all = "lowercase")]
 pub enum SearchEngine {
-    Google,
     #[default]
+    Google,
     DuckDuckGo,
     Bing,
     Brave,

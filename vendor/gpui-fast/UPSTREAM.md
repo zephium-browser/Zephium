@@ -21,6 +21,8 @@ paint order decides what covers a page on both platforms.
 
 `gpui-fast`:
 
+- `TextStyle::quantize_glyphs` keeps half-point raster sizes for zooming text
+  while retaining fractional line heights, advances and wrapping.
 - With `profiler`, `Window::atlas_texture_bytes` reports the distinct backend
   texture bytes referenced by resident images and cached glyphs for memory checks.
 - `Window::paint_composition_cutout(surface, hitbox)` (`src/fast/composition.rs`)

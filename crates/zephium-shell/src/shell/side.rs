@@ -61,7 +61,7 @@ pub struct SideState {
     pub(super) was_narrow: bool,
     selection: Selection,
     laid_out: bool,
-    resize: Option<Pixels>,
+    pub(super) resize: Option<Pixels>,
     pub(super) floating: bool,
     drag: Option<drag::Drag>,
     targets: zephium_ui::parts::sidebar::DropAreas,

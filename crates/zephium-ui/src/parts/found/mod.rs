@@ -42,7 +42,7 @@ impl Scale {
     }
     pub fn step(self, step: Step) -> Step {
         Step {
-            size: (self.of(step.size) * 2.).round() / 2.,
+            size: crate::tokens::canvas_text_size(self.of(step.size)),
             line: self.of(step.line),
             weight: step.weight,
         }

@@ -26,7 +26,7 @@ pub(in crate::shell) struct Beside {
     pub(super) layout: Option<zephium_core::split::Pane>,
     /// The person is in the second one.
     pub there: bool,
-    held: Option<usize>,
+    pub(in crate::shell) held: Option<usize>,
 }
 
 pub(super) fn gap() -> Pixels {

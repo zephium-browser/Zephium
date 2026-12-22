@@ -367,6 +367,12 @@ pub struct Step {
     pub weight: f32,
 }
 
+/// Keep advances stable through zoom without caching every float size.
+/// The canvas rasterizes glyphs on a separate, coarser grid.
+pub fn canvas_text_size(size: Pixels) -> Pixels {
+    (size * 32.).round() / 32.
+}
+
 /// How near the canvas is: what lies on it is drawn this many times its size.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Near(pub f32);
@@ -380,7 +386,7 @@ impl Near {
     }
     pub fn step(self, step: Step) -> Step {
         Step {
-            size: (self.of(step.size) * 2.).round() / 2.,
+            size: canvas_text_size(self.of(step.size)),
             line: self.of(step.line),
             weight: step.weight,
         }

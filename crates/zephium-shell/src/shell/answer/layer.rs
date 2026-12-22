@@ -253,6 +253,7 @@ impl AnswerLayer {
     /// Keep each turn's control IDs and source numbers in its own layer.
     pub fn extend_answer(&mut self, cx: &mut Context<Self>) {
         if let Some(doc) = self.doc.take() {
+            self.further = None;
             let previous = cx.new(|_| {
                 let mut layer = Self::with_frame(self.frame.clone());
                 layer.doc = Some(doc);
@@ -354,6 +355,7 @@ impl AnswerLayer {
             (None, _) => false,
         };
         if other {
+            self.further = None;
             self.hover = None;
             self.over = None;
             self.arrived.clear();
@@ -671,7 +673,12 @@ pub(super) fn row_tops(order: &[(usize, bool)]) -> (Vec<(usize, f32)>, Option<f3
 
 impl Render for AnswerLayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = div().absolute().top_0().left_0().size_full();
+        let root = div()
+            .quantize_glyphs()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full();
         let (camera, view): (Camera, Rect) = *self.frame.read(cx);
         if view.size.x < 1. {
             return root;
@@ -701,4 +708,176 @@ impl Render for AnswerLayer {
         let lines = lines.into_iter().map(|(_, line)| line).collect();
         root.child(cables(lines, sight.scale)).children(kids)
     }
+}
+
+#[cfg(test)]
+pub(super) fn test_answer(card: u128) -> AnswerView {
+    AnswerView {
+        card: CardId::from(card),
+        asked: "What is the next stop?".into(),
+        blocks: vec![],
+        sources: vec![],
+        next: None,
+    }
+}
+
+#[cfg(test)]
+pub(super) fn open_answer(
+    zoom: f32,
+) -> anyhow::Result<(
+    gpui::HeadlessAppContext,
+    gpui::AnyWindowHandle,
+    Entity<AnswerLayer>,
+)> {
+    use gpui::HeadlessAppContext;
+
+    let mut app = HeadlessAppContext::with_asset_source(
+        gpui_platform::current_text_system(),
+        Arc::new(zephium_ui::Assets),
+    );
+    app.update(|cx| {
+        gpui_component::init(cx);
+        zephium_ui::theme::install(zephium_ui::Appearance::Light, cx);
+    });
+    let frame = app.new(|_| {
+        (
+            Camera::new(Point::default(), zoom),
+            Rect::new(0., 0., 1280., 820.),
+        )
+    });
+    let layer = app.new(|cx| {
+        let mut layer = AnswerLayer::with_frame(frame);
+        layer.set_answer(Some((test_answer(1), Point::default())), cx);
+        layer
+    });
+    let size = gpui::size(1280., 820.).map(gpui::Pixels::from);
+    let window = app.open_window(size, |w, cx| {
+        cx.new(|cx| gpui_component::Root::new(layer.clone(), w, cx))
+    })?;
+    app.update_window(window.into(), |_, w, cx| {
+        w.activate_window();
+        w.draw(cx).clear(cx);
+        assert!(layer.read(cx).further.is_none());
+    })?;
+    Ok((app, window.into(), layer))
+}
+
+#[test]
+fn ask_further_opens_from_the_tab_order() -> anyhow::Result<()> {
+    use gpui::{Focusable as _, KeyUpEvent, Keystroke, PlatformInput};
+
+    let (mut app, window, layer) = open_answer(0.8)?;
+    for key in ["enter", "space"] {
+        let keystroke = Keystroke::parse(key)?;
+        let resting = app.update_window(window, |_, w, cx| {
+            w.blur(cx);
+            w.draw(cx).clear(cx);
+            let resting = layer.read(cx).extent.get().unwrap();
+            w.focus_next(cx);
+            w.draw(cx).clear(cx);
+            w.dispatch_keystroke(keystroke.clone(), cx);
+            w.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+            resting
+        })?;
+        app.update_window(window, |_, w, cx| {
+            w.draw(cx).clear(cx);
+            assert_eq!(layer.read(cx).extent.get().unwrap(), resting);
+            let input = layer
+                .read(cx)
+                .further
+                .as_ref()
+                .expect("editor opened")
+                .0
+                .clone();
+            assert!(input.focus_handle(cx).is_focused(w));
+            assert!(input.read(cx).value().is_empty());
+            if key == "enter" {
+                input.update(cx, |state, cx| state.set_value("   ", w, cx));
+            }
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn ask_further_keeps_a_draft_only_for_its_answer_and_sends_once() -> anyhow::Result<()> {
+    use gpui::{Focusable as _, MouseDownEvent, MouseUpEvent, PlatformInput};
+    use zephium_ui::parts::answer::PAD;
+    use zephium_ui::tokens::{size, space};
+
+    let (mut app, window, layer) = open_answer(1.)?;
+    let sent = app.new(|cx| {
+        cx.subscribe(&layer, |sent: &mut Vec<_>, _, intent, _| {
+            if let AnswerIntent::Further(card, words) = intent {
+                sent.push((*card, words.clone()));
+            }
+        })
+        .detach();
+        Vec::new()
+    });
+    let down = |position| {
+        PlatformInput::MouseDown(MouseDownEvent {
+            position,
+            click_count: 1,
+            ..Default::default()
+        })
+    };
+    let up = |position| {
+        PlatformInput::MouseUp(MouseUpEvent {
+            position,
+            click_count: 1,
+            ..Default::default()
+        })
+    };
+    let (input, send) = app.update_window(window, |_, w, cx| {
+        let answer = layer.read(cx);
+        let (camera, view) = *answer.frame.read(cx);
+        let paper = camera.project(answer.bounds().unwrap(), view);
+        let scale = Scale(camera.zoom());
+        let half = scale.of(size::control_s() + space::s2()) / 2.;
+        let y = px(paper.end().y) - scale.of(space::s12()) - half;
+        let send = gpui::point(px(paper.end().x) - scale.at(PAD) - half, y);
+        let field = gpui::point(px(paper.center().x), y);
+        w.dispatch_event(down(field), cx);
+        let input = layer.read(cx).further.as_ref().unwrap().0.clone();
+        assert!(input.focus_handle(cx).is_focused(w));
+        w.dispatch_event(up(field), cx);
+        input.update(cx, |state, cx| state.set_value("   ", w, cx));
+        (input, send)
+    })?;
+    app.update_window(window, |_, w, cx| {
+        w.draw(cx).clear(cx);
+        w.dispatch_event(down(send), cx);
+        w.dispatch_event(up(send), cx);
+    })?;
+    let draft = "  Which platform?  ";
+    app.update_window(window, |_, w, cx| {
+        assert!(sent.read(cx).is_empty());
+        input.update(cx, |state, cx| state.set_value(draft, w, cx));
+        w.blur(cx);
+        layer.update(cx, |answer, cx| {
+            answer.set_answer(Some((test_answer(1), Point::default())), cx);
+        });
+    })?;
+    app.update_window(window, |_, w, cx| {
+        w.draw(cx).clear(cx);
+        assert!(!input.focus_handle(cx).is_focused(w));
+        assert_eq!(input.read(cx).value(), draft);
+        w.dispatch_event(down(send), cx);
+        w.dispatch_event(up(send), cx);
+    })?;
+    app.update_window(window, |_, w, cx| {
+        assert_eq!(
+            sent.read(cx).as_slice(),
+            &[(CardId::from(1u128), draft.trim().to_owned())]
+        );
+        assert!(input.read(cx).value().is_empty());
+        input.update(cx, |state, cx| state.set_value(draft, w, cx));
+        layer.update(cx, |answer, cx| {
+            answer.set_answer(Some((test_answer(2), Point::default())), cx);
+        });
+        w.draw(cx).clear(cx);
+        assert!(layer.read(cx).further.is_none());
+    })?;
+    Ok(())
 }

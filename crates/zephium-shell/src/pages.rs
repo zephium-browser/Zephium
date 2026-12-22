@@ -61,6 +61,7 @@ struct FocusOnShow {
 
 #[derive(Default)]
 pub struct Surfaces {
+    pub(crate) resizing: bool,
     peers: Vec<std::rc::Weak<RefCell<Surfaces>>>,
     window: Option<gpui::AnyWindowHandle>,
     claim: Option<CardId>,
@@ -778,6 +779,11 @@ impl Surfaces {
             scale: f64::from(live.scale),
             order: live.order,
             under: live.under,
+        };
+        let placement = if self.resizing {
+            surface.during_resize(placement)
+        } else {
+            placement
         };
         let placed = surface.place(placement, window).and_then(|_| {
             if main.covered {

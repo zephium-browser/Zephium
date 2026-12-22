@@ -676,6 +676,7 @@ impl Render for SearchLayer {
             self.look = None;
         }
         let root = div()
+            .quantize_glyphs()
             .id(("map", cx.entity_id().as_u64()))
             .track_focus(&self.focus)
             .on_scroll(cx.listener(|this, _, _, _| this.pin()))

@@ -85,7 +85,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.board.borrow_mut().in_use = card;
+        let old = std::mem::replace(&mut self.board.borrow_mut().in_use, card);
+        if let Some(id) = old.filter(|_| card.is_none()) {
+            self.pages.borrow_mut().blur(id, &self.focus, window, cx);
+        }
         match card {
             Some(id) => {
                 self.pages.borrow_mut().focus(id, window, cx);

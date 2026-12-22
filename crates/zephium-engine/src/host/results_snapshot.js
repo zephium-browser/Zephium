@@ -1,9 +1,12 @@
 const doc = document;
 const get = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
+const ready = get(Document.prototype, "readyState");
 const one = Element.prototype.querySelector;
 const all = Document.prototype.querySelectorAll;
 const findOne = Document.prototype.querySelector;
 const many = Element.prototype.querySelectorAll;
+const Cache = WeakMap, lookup = WeakMap.prototype.get, remember = WeakMap.prototype.set;
+const matches = Element.prototype.matches;
 const nearest = Element.prototype.closest;
 const attr = Element.prototype.getAttribute;
 const currentSrc = get(HTMLImageElement.prototype, "currentSrc");
@@ -23,8 +26,9 @@ const decode = decodeURIComponent;
 const select = (el, selector) => el && apply(one, el, [selector]);
 const attribute = (el, key) => (el && apply(attr, el, [key])) || "";
 const within = (el, selector) => apply(nearest, el, [selector]);
-const excluded =
-  '[hidden],[aria-hidden="true"],[inert],a[rel~="sponsored"],.result--ad,#tads,#tadsb,.uEierd,[data-text-ad],.commercial-unit-desktop-top,.related-question-pair,[data-initq],#bres,g-accordion-expander,[aria-label="People also ask"],[aria-label="AI Overview"],[data-attrid="wa:/description"],[jsname="N760b"],.b_ad,[data-layout="ad"],[data-type="ad"],[data-testid="ad"],[aria-label="Sponsored"],[aria-label="Ads"]';
+const hiddenText = 'script,style,svg,template,noscript,[hidden],[inert],[aria-hidden="true"],[style*="display:none" i],[style*="display: none" i],[style*="visibility:hidden" i],[style*="visibility: hidden" i]';
+const excluded = hiddenText +
+  ',a[rel~="sponsored"],.result--ad,#tads,#tadsb,.uEierd,[data-text-ad],.commercial-unit-desktop-top,.related-question-pair,[data-initq],#bres,g-accordion-expander,[aria-label="People also ask"],[aria-label="AI Overview"],[data-attrid="wa:/description"],[jsname="N760b"],.b_ad,[data-layout="ad"],[data-type="ad"],[data-testid="ad"],[aria-label="Sponsored"],[aria-label="Ads"]';
 const escape = (value) => {
   let out = "";
   for (let i = 0; i < value.length; i++) {
@@ -42,7 +46,7 @@ const escape = (value) => {
   }
   return out;
 };
-function words(root, limit, video) {
+function words(root, limit, video, omit, checked = false) {
   let out = "",
     node = root;
   for (let steps = 0; node && steps < 256 && out.length < limit; steps++) {
@@ -67,7 +71,7 @@ function words(root, limit, video) {
     }
     if (
       type === 1 && (!video || (node !== video.channel && node !== video.date)) &&
-      !within(node, 'script,style,svg,noscript,[hidden],[aria-hidden="true"]')
+      !(node === root ? !checked && within(node, omit || hiddenText) : apply(matches, node, [omit || hiddenText]))
     ) {
       const child = apply(first, node, []);
       if (child) {
@@ -79,13 +83,13 @@ function words(root, limit, video) {
       node = apply(parent, node, []);
     node = node === root ? null : apply(next, node, []);
   }
-  return out;
+  return omit && node ? "" : out;
 }
 const layouts = {
   google: {
-    hits: '#rso a[href] h3,#search a[href] h3,#search a[href] [role="heading"][aria-level="3"]',
+    hits: '#search h3,#main h3,#rso h3,#search [role="heading"][aria-level="3"]',
     card: ".g,.MjjYud,.Gx5Zad,.tF2Cxc,.Ww4FFb,.ezO2md,[data-snhf]",
-    snippet: ".VwiC3b,.IsZvec,[data-sncf],.aCOpRe",
+    snippet: ".VwiC3b,.IsZvec,[data-sncf],.aCOpRe,.st",
     site: ".VuuXrf,.notranslate span",
     icon: '.XNo5Ab img,.eqA2re img,.notranslate img,a img[src^="data:image/"],a img',
   },
@@ -154,16 +158,50 @@ function cleanTile(img) {
 }
 // A grid can move between reads. Count early loads for the whole document.
 let eager = 0;
+// Siblings share most of their ancestors. Cache the exclusion decision only
+// for this synchronous read. The page can change between probes.
+function exclusion(selector) {
+  const cache = new Cache();
+  function skip(node, depth = 0) {
+    if (!node || apply(kind, node, []) !== 1) return false;
+    if (depth >= 64) return true;
+    const known = apply(lookup, cache, [node]);
+    if (known !== undefined) return known;
+    const blocked = apply(matches, node, [selector]) || skip(apply(parent, node, []), depth + 1);
+    apply(remember, cache, [node, blocked]);
+    return blocked;
+  }
+  return skip;
+}
 function results(engine, tileLimit) {
+  const omit = exclusion(excluded);
   const find = (selector) => apply(findOne, doc, [selector]);
   const wall = find(
     'form#captcha-form,#challenge-form,.cf-turnstile,#anomaly-modal,iframe[src*="/recaptcha/api2/bframe"],iframe[src*="hcaptcha.com/captcha"]',
   );
   if (wall && !within(wall, '[hidden],[aria-hidden="true"]'))
     return "0<main><p>captcha</p></main>";
-  const modal = find('dialog[open],[role="dialog"][aria-modal="true"]');
-  if (modal && !within(modal, '[hidden],[aria-hidden="true"]')) {
+  const consent = "0<main><p>Before you continue</p></main>";
+  if (engine === "google") {
+    const dialog = find('#xe7COe[role="dialog"][aria-modal="true"]');
+    if (dialog && !within(dialog, hiddenText) &&
+        select(dialog, "button#W0wltc") && select(dialog, "button#L2AGLb"))
+      return consent;
+    const forms = apply(all, doc, ['form[action^="https://consent.google.com/"]']);
+    for (let i = 0; i < 8; i++) {
+      const form = apply(item, forms, [i]);
+      if (!form) break;
+      if (!within(form, hiddenText)) return consent;
+    }
+  }
+  const modals = apply(all, doc, ['dialog[open],[role="dialog"][aria-modal="true"]']);
+  for (let i = 0; i < 8; i++) {
+    const modal = apply(item, modals, [i]);
+    if (!modal) break;
+    if (within(modal, hiddenText)) continue;
     const message = words(modal, 2048);
+    if (engine === "google" && apply(test, /before you continue|avant de continuer|avant d['’]accéder à|tout accepter|accept all|zanim przejdziesz|zaakceptuj wszystko|alle akzeptieren/i, [message]))
+      return consent;
     if (apply(test, /sign in to continue|log in to continue/i, [message]))
       return "0<main><h1>Sign in</h1></main>";
     if (
@@ -230,19 +268,22 @@ function results(engine, tileLimit) {
   for (let i = 0; hits && i < 80 && kept < 20; i++) try {
     const hit = apply(item, hits, [i]);
     if (!hit) break;
-    if (within(hit, excluded)) continue;
-    const link = within(hit, "a[href]");
+    if (omit(hit)) continue;
+    // Older pages put the link one level inside the heading. Never
+    // attribute unrelated text or an adjacent link to its title.
+    const outer = within(hit, "a[href]");
+    const link = outer || (engine === "google" && select(hit, ":scope > a[href]:only-child"));
+    if (!link || (!outer && omit(link))) continue;
     const card = within(hit, layout.card) || link;
     if (
-      !link ||
       select(card, ".b_adSlug,.ad-label,[data-text-ad],[data-ad-client]")
     )
       continue;
     const heading =
       engine === "brave"
         ? select(link, ".search-snippet-title,.title,h2,h3") || link
-        : hit;
-    const title = words(heading, 300),
+        : outer ? hit : link;
+    const title = words(heading, 300, null, null, heading === hit || heading === link),
       href = attribute(link, "href");
     if (!title || !href || href.length > 2048) continue;
     const img = select(card, layout.icon);
@@ -266,9 +307,9 @@ function results(engine, tileLimit) {
       const a = apply(item, sub, [j]);
       if (!a) break;
       const url = attribute(a, "href");
-      if (url && url.length <= 2048 && !within(a, excluded))
+      if (url && url.length <= 2048 && !omit(a))
         article +=
-          '<a href="' + escape(url) + '">' + escape(words(a, 200)) + "</a>";
+          '<a href="' + escape(url) + '">' + escape(words(a, 200, null, null, true)) + "</a>";
     }
     // UTF-8 needs at most three bytes per UTF-16 unit.
     if (html.length + article.length > 650000) continue;
@@ -281,11 +322,11 @@ function results(engine, tileLimit) {
     images ? '.tile--img img,[data-testid*="image"] img,[data-docid] img,[data-lpage] img,a[href*="imgres"] img,main img[alt],#search img[alt]' :
     'main a[href] img[alt],#search a[href] img[alt],#rso img[alt],.tile--img img,[data-testid*="image"] img,[data-docid] img',
   ]);
-  const skip = excluded + ',.result__icon,[data-testid*="favicon"],.XNo5Ab,.eqA2re,.notranslate';
+  const skip = '.result__icon,[data-testid*="favicon"],.XNo5Ab,.eqA2re,.notranslate';
   for (let i = 0, count = 0; media && i < 80 && count < 12; i++) try {
     const img = apply(item, media, [i]);
     if (!img) break;
-    if (within(img, skip + ",figcaption")) continue;
+    if (omit(img) || within(img, skip + ",figcaption")) continue;
     const figure = images && within(img, '[data-testid="zci-images"] li figure');
     if (images && within(img, "button") && !figure &&
         !attribute(img, "data-iurl") && !within(img, "[data-lpage],[data-docid],.tile--img")) continue;
@@ -306,7 +347,7 @@ function results(engine, tileLimit) {
         link = apply(item, links, [0]);
       }
     }
-    if (link && within(link, skip)) continue;
+    if (link && (omit(link) || within(link, skip))) continue;
     const href = attribute(tile, "data-lpage") || attribute(link, "href") || target;
     if ((images && !href) || href.length > 2048) continue;
     const shown = apply(currentSrc, img, []) || attribute(img, "src");
@@ -346,7 +387,7 @@ function results(engine, tileLimit) {
     for (let i = 0; i < 80 && kept < 8; i++) try {
       const link = apply(item, links, [i]);
       if (!link) break;
-      if (within(link, skip)) continue;
+      if (omit(link) || within(link, skip)) continue;
       const href = attribute(link, "href");
       const card = within(link, '.tile--vid,.tile--video,[data-testid="video-result"],g-video,[data-vid],.MjjYud') || link;
       const article = select(link, ':scope > article');
@@ -380,7 +421,7 @@ function results(engine, tileLimit) {
   for (let i = 0; extras && i < 40; i++) try {
     const a = apply(item, extras, [i]);
     if (!a) break;
-    if (within(a, skip)) continue;
+    if (omit(a) || within(a, skip)) continue;
     const url = attribute(a, "href");
     if (!url || url.length > 2048) continue;
     const link = '<a href="' + escape(url) + '">' + escape(words(a, 300)) + '</a>';
@@ -391,7 +432,7 @@ function results(engine, tileLimit) {
     if (html.length + row.length > 650000) continue;
     html += row;
   } catch { continue; }
-  if (!images && !videos && kept < 2 && find('[aria-busy="true"],main [role="progressbar"]'))
+  if (!images && !videos && kept < (engine === "google" ? 1 : 2) && find('[aria-busy="true"],main [role="progressbar"]'))
     pending++;
   if (!kept) {
     const challenge = find(
@@ -414,5 +455,12 @@ function results(engine, tileLimit) {
       '<form><input type="hidden" name="s" value="' +
       escape(value) +
       '"></form>';
-  return (pending ? "0<!--loading-->" : "0") + html + "</main>";
+  let answers = "";
+  if (engine === "google" && !images && !videos) {
+    try { answers = answerSnapshot(find); } catch {}
+  }
+  if (answers) pending = 0;
+  if (engine === "google" && !images && !videos && !kept && !pending && !answers &&
+      apply(ready, doc, []) === "complete") return "0<!--settled-->" + html + "</main>";
+  return (pending ? "0<!--loading-->" : "0") + html + "</main>" + answers;
 }

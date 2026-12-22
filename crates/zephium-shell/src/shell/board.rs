@@ -347,6 +347,11 @@ impl Cards for Painter {
         self.board.borrow().in_use == Some(card.into())
     }
 
+    fn interactive(&self, card: Id) -> bool {
+        let id = CardId::from(card);
+        self.live.borrow().contains_key(&id) && self.board.borrow().reveals.contains_key(&id)
+    }
+
     fn pressed(&mut self) {
         self.board.borrow_mut().in_use = None;
     }
@@ -414,7 +419,12 @@ impl Cards for Painter {
         let spare = |p: &PagePlacement| Some(CardId::from(p.id)) != needed;
         chosen.sort_by(|a, b| {
             let order = distance(a).total_cmp(&distance(b));
-            spare(a).cmp(&spare(b)).then(order)
+            spare(a)
+                .cmp(&spare(b))
+                .then_with(|| {
+                    (Some(b.id.into()) == board.in_use).cmp(&(Some(a.id.into()) == board.in_use))
+                })
+                .then(order)
         });
         // A page nobody sees takes one of the places.
         let unseen = needed.filter(|_| {

@@ -10,6 +10,19 @@ mod destination;
 mod entity;
 pub(crate) use entity::site_profile;
 
+/// Apply the same ad and engine redirect rules to links in rich results.
+pub fn result_link(engine: SearchEngine, source: &Url) -> Option<Url> {
+    let base = engine.search("q")?;
+    let host = base.host_str()?;
+    Rules {
+        engine,
+        own: host,
+        page_host: host,
+    }
+    .destination(source)
+    .ok()
+}
+
 pub const MAX_RESULTS: usize = 20;
 pub const MAX_SITELINKS: usize = 8;
 pub const MAX_SOCIAL: usize = 10;
