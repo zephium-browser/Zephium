@@ -132,8 +132,16 @@ impl Web for Guests {
     fn show(&self, key: Key, card: CardId) {
         if let Ok(guest) = self.guest(key.run) {
             let show = guest.host.present(key, card);
+            let gone = guest.events.clone();
+            let mut closing = self.jobs.stopping.subscribe();
             let _ = self.jobs.spawn(async move {
-                show.await;
+                // It may wait for a page the person is asked about. Neither a
+                // stopped run nor a closing profile waits with it.
+                tokio::select! {
+                    _ = show => {}
+                    () = gone.closed() => {}
+                    _ = closing.wait_for(|now| *now) => {}
+                }
             });
         }
     }

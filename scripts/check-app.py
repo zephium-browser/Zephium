@@ -584,7 +584,7 @@ def run(binary, out, sample=None, windows=False, *, camera=True):
                             print(timing, flush=True)
                         if check_quit.TIMING.fullmatch(line.rstrip()):
                             print(line.rstrip(), flush=True)
-                        if line.startswith(("SEEN ", "Browser shutdown incomplete")):
+                        if line.startswith(("SEEN ", "Browser shutdown", "Temporary storage", "Cannot", "Could not")):
                             print(line.rstrip()[:600], flush=True)
                         if sample and scenes.is_set() and line.startswith(("MEASURE ", "PASS ", "FAIL ")):
                             sample(app, line.rstrip())
