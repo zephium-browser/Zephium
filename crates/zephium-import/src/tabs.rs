@@ -85,6 +85,9 @@ const VERSION: u32 = 3;
 /// Microseconds from Chromium's epoch, 1601, to 1970.
 const EPOCH: i64 = 11_644_473_600 * 1_000_000;
 
+/// Files begun this near to each other, in microseconds, are of one session.
+const TOGETHER: i64 = 5 * 60 * 1_000_000;
+
 /// Session files of a directory, newest first. The name ends in the time the
 /// browser began it.
 fn sessions(dir: &Path) -> Vec<(i64, PathBuf)> {
@@ -105,10 +108,14 @@ fn sessions(dir: &Path) -> Vec<(i64, PathBuf)> {
 pub(crate) fn chromium(profile: &Path) -> Result<Vec<OpenTab>, ImportError> {
     let plain = sessions(&profile.join("Sessions"));
     // Newer versions seal the file with a key of the system's, which is not
-    // ours to ask for. What stayed behind in the open is then an old state.
+    // ours to ask for. For now most of them write both at once; where only
+    // the sealed one goes on, what stayed in the open is an old state.
     let sealed = sessions(&profile.join("Sessions_Encrypted"));
-    let newest = plain.first().map(|(begun, _)| *begun);
-    if sealed.first().map(|(begun, _)| *begun) > newest {
+    let newest = plain.first().map_or(i64::MIN, |(begun, _)| *begun);
+    if sealed
+        .first()
+        .is_some_and(|(begun, _)| *begun > newest.saturating_add(TOGETHER))
+    {
         return Err(ImportError::Unreadable);
     }
     let mut refused = ImportError::Missing;
@@ -628,7 +635,11 @@ mod tests {
         command(&mut file, 255, &[]);
         std::fs::write(plain.join("Session_200"), &file).unwrap();
         assert_eq!(chromium(profile.path()).unwrap().len(), 1);
+        // Both are written while the browser moves over to the sealed one.
         std::fs::write(sealed.join("Session_400"), b"SNSS").unwrap();
+        assert_eq!(chromium(profile.path()).unwrap().len(), 1);
+        let later = format!("Session_{}", 301 + TOGETHER);
+        std::fs::write(sealed.join(later), b"SNSS").unwrap();
         assert!(matches!(
             chromium(profile.path()),
             Err(ImportError::Unreadable)
