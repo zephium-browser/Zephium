@@ -1049,6 +1049,19 @@ mod tests {
     }
 
     #[test]
+    fn a_script_stands_by_its_scenes_with_what_it_rests_on_under_them() {
+        let words = "# The film\n\nTwo scenes.\n\n```parts\n0:00 | Opening\nOne frame.\n0:20 | The end\nGood night.\n```\n\n## What others made\n\n- [A talk](https://a.example/x): short\n\n## The numbers\n\n| | Price |\n|---|---|\n| RTX 5060 Ti [2] | €499 |\n| RTX 3090 [1] | €829.00 |\n";
+        let mut sources = cards().to_vec();
+        sources.push(page("https://a.example/x", "A talk", false));
+        let got = laid(words, &sources, "");
+        let Stands::Parts(parts) = got.stands else {
+            panic!("no parts")
+        };
+        assert_eq!((parts.len(), parts[1].at.as_str()), (2, "0:20"));
+        assert_eq!(got.rest.len(), 4);
+    }
+
+    #[test]
     fn what_is_said_of_one_thing_is_no_choice() {
         let mut sources = [page(
             "https://film.example/w",

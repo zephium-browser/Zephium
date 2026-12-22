@@ -401,6 +401,43 @@ mod tests {
     }
 
     #[test]
+    fn a_scene_is_written_over_dropped_and_brought_back() {
+        let script = "# The film\n\n```parts\n0:00 | Opening\nOne frame.\n0:20 | The end\nyours: what you think\n```";
+        let mut a = Answer::default();
+        a.write(read(script, &Pages::new(&[], ""))).unwrap();
+        let block = a.blocks().last().unwrap().id;
+        let of = |what: &str| Spot::Cell {
+            of: "The end".into(),
+            what: what.into(),
+        };
+        let write = |at, words: &str| Hand::Write {
+            block,
+            at,
+            words: words.into(),
+        };
+        a.by_hand(&write(of("words"), "I would take it.")).unwrap();
+        a.by_hand(&write(of("name"), "Would I")).unwrap();
+        assert!(a.by_hand(&write(of("words"), "Too late.")).is_err());
+        let opening = Hand::Drop {
+            block,
+            at: Spot::One("Opening".into()),
+        };
+        a.by_hand(&opening).unwrap();
+        let parts = |a: &Answer| match Layout::of(a.blocks(), &[], "").stands {
+            Stands::Parts(parts) => parts,
+            _ => panic!("no parts"),
+        };
+        let left = parts(&a);
+        assert_eq!((left.len(), left[0].name.as_str()), (1, "Would I"));
+        assert_eq!(spoken(&left[0].words), "I would take it.");
+        for _ in 0..3 {
+            a.by_hand(&Hand::Back).unwrap();
+        }
+        assert_eq!(parts(&a).len(), 2);
+        assert!(parts(&a)[1].words.is_empty());
+    }
+
+    #[test]
     fn a_change_that_fits_nowhere_changes_nothing() {
         let mut a = answer(&[]);
         let whole = a.clone();
