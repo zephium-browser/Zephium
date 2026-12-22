@@ -55,7 +55,9 @@ pub(in crate::shell) struct Agent {
     /// The view is to go to the answer as soon as it is drawn.
     faces: bool,
     /// The page of the run the view last went to.
-    shown: Option<CardId>,
+    /// The card the view went to, and where the pages of a program from
+    /// outside lay then: they are followed where it puts them.
+    shown: Option<(CardId, Option<Rect>)>,
     requested: std::collections::HashSet<p::ResourceId>,
     pub(in crate::shell) page: Option<CardId>,
     pub(in crate::shell) words: String,
@@ -661,6 +663,8 @@ impl Shell {
                     cx.defer_in(w, move |this, w, cx| this.open_card(id, w, cx));
                 }
                 Now::NeedsPage(id)
+            } else if let Some(by) = row.by.as_ref().filter(|_| row.live && row.rests) {
+                Now::Rests(format!("{by} · {}", row.status).into())
             } else if row.live {
                 Now::Working(match &row.by {
                     Some(by) => format!("{by} · {}", doing(row, &self.store)).into(),
@@ -708,13 +712,21 @@ impl Shell {
             return;
         }
         // The run may name a page before its card is on the canvas.
-        if row.show != self.connected.agent.shown
-            && let Some(id) = row.show
-            && let Some(card) = self.card(id)
+        let seen = row.show.and_then(|id| {
+            let page = self.card(id)?.bounds.rect();
+            let all = row.by.is_some().then(|| {
+                let made = self.cards().iter().filter(|card| self.is_run_card(card));
+                made.fold(page, |all, card| {
+                    crate::model::union(all, card.bounds.rect())
+                })
+            });
+            Some((id, page, all))
+        });
+        if let Some((id, page, all)) = seen
+            && self.connected.agent.shown != Some((id, all))
         {
-            let page = card.bounds.rect();
             let asked = self.answer_layer.read(cx).paper();
-            self.connected.agent.shown = Some(id);
+            self.connected.agent.shown = Some((id, all));
             // What was asked stays in sight beside the page. Once there is
             // something to read, the view stays with it.
             if self.place == Place::Canvas
@@ -723,6 +735,8 @@ impl Shell {
             {
                 match asked {
                     Some(asked) => self.follow(crate::model::union(asked, page), 0.55, cx),
+                    // Everything it works on is seen, as long as it can be read.
+                    None if all.is_some() => self.follow(page, 0.45, cx),
                     None => self.follow_card(page, cx),
                 }
             }
@@ -1015,6 +1029,33 @@ impl Shell {
             });
         }
     }
+    /// Opens where somebody asks and puts the answer into the field there. They
+    /// send it themselves.
+    fn answer_there(&self, from: CardId, url: String, words: String) {
+        let origin = Origin::Card(from);
+        let open = m::Ask::Edit(Intent::Open {
+            content: Open::Page {
+                url: url.clone(),
+                title: String::new(),
+            },
+            origin,
+        });
+        self.then(open, move |this, done, w, cx| {
+            let Some(card) = done.as_ref().and_then(|d| d.card) else {
+                return this.notice("The page could not be opened", cx);
+            };
+            this.page_saved(origin, None, done, w, cx);
+            this.show_page(card, w, cx);
+            let write = m::Ask::Run(RunAsk::Answer(card, url, words.clone()));
+            this.then(write, move |this, written, _, cx| {
+                if written.is_some() {
+                    return this.notice("Your answer is in the field. Read it, then send it.", cx);
+                }
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(words));
+                this.notice("There is no free field for your answer. It is copied.", cx)
+            });
+        });
+    }
     pub(super) fn handle_answer(
         &mut self,
         i: &AnswerIntent,
@@ -1056,9 +1097,7 @@ impl Shell {
             }
             // Their words are theirs to send, so they go along to be pasted.
             AnswerIntent::Reply { card, url, words } => {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(words.clone()));
-                self.open_page(url.clone(), Origin::Card(*card));
-                return self.notice("Your answer is copied. Paste it there.", cx);
+                return self.answer_there(*card, url.clone(), words.clone());
             }
             AnswerIntent::Tasks(card, block) => return self.make_tasks(*card, *block),
             AnswerIntent::Task(card, name) => {

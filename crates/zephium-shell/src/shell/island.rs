@@ -512,7 +512,10 @@ impl Shell {
         let Some(running) = self.running.as_ref() else {
             return div().into_any_element();
         };
-        let live = matches!(line, RunLine::Starting { .. } | RunLine::Working { .. });
+        let live = matches!(
+            line,
+            RunLine::Starting { .. } | RunLine::Working { .. } | RunLine::Rests { .. }
+        );
         let detail = match line {
             RunLine::NotSetUp { .. } => super::status::NOT_SET_UP_LONG.into(),
             line => line.step(),
@@ -535,7 +538,13 @@ impl Shell {
                 .child(div().flex_1().min_w_0().lines(2).child(step.clone()))
         });
         let steer = match line {
-            RunLine::Starting { id, .. } | RunLine::Working { id, .. } if *id != 0 => Some(*id),
+            RunLine::Starting { id, .. }
+            | RunLine::Working { id, .. }
+            | RunLine::Rests { id, .. }
+                if *id != 0 =>
+            {
+                Some(*id)
+            }
             _ => None,
         };
         let inner = wide - space::s12() * 2.;
@@ -653,7 +662,9 @@ impl Shell {
             };
         let mut actions = Vec::new();
         match line {
-            RunLine::Starting { id, .. } | RunLine::Working { id, .. } => actions.push(
+            RunLine::Starting { id, .. }
+            | RunLine::Working { id, .. }
+            | RunLine::Rests { id, .. } => actions.push(
                 Button::new("run-stop", "Stop")
                     .kind(ButtonKind::Bare)
                     .size(ButtonSize::Small)

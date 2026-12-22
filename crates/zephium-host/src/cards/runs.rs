@@ -6,6 +6,7 @@ pub use owner::{Fate, RunAsk, RunView, RunsView};
 mod browser;
 mod guest;
 mod pages;
+mod reply;
 pub(super) use guest::Guests;
 pub use pages::public_page;
 mod model;
@@ -97,8 +98,9 @@ pub enum Update {
     Show(CardId),
     Responding,
     Agent(Event),
-    /// A program from outside has asked nothing of it for a while.
-    Resting,
+    /// A page a program from outside opened is there. True once what was
+    /// asked of it last is done, and nothing else was asked since.
+    Resting(bool),
     Workflow(workflows::Progress),
     End(Result<p::TaskState>),
 }

@@ -9,6 +9,8 @@ use workspace::{Action, Activity, Command, Event, Permission};
 
 /// How long the work stays open while nothing is asked of it.
 const IDLE: Duration = Duration::from_secs(300);
+/// How long after its last command it counts as at rest.
+const REST: Duration = Duration::from_secs(2);
 /// How long a stop holds, whatever the program tries meanwhile.
 const HELD: Duration = Duration::from_secs(300);
 /// How long the person may take to answer. A page read longer ago than two
@@ -33,6 +35,8 @@ pub(super) struct Visit {
     launched: bool,
     state: Mutex<State>,
     over: watch::Sender<bool>,
+    /// Something is asked of it again.
+    begun: tokio::sync::Notify,
     asking: tokio::sync::Mutex<()>,
 }
 
@@ -94,6 +98,7 @@ impl Visit {
     }
     fn turn(self: &Arc<Self>) -> Turn {
         self.state().busy += 1;
+        self.begun.notify_one();
         Turn(self.clone())
     }
     /// Ends the command at once when the person stops the work.
@@ -291,6 +296,7 @@ impl WorkspaceControl {
             }),
             over: watch::channel(false).0,
             asking: Default::default(),
+            begun: Default::default(),
         });
         let asks = match web.begin(visit.key(), owner, &visit.label, &title) {
             Ok(asks) => asks,
@@ -316,12 +322,17 @@ impl WorkspaceControl {
         mut revoked: watch::Receiver<bool>,
     ) {
         let mut over = visit.over.subscribe();
+        let mut rests = false;
         let state = loop {
             let ask = tokio::select! {
                 _ = over.wait_for(|over| *over) => return,
                 _ = revoked.wait_for(|cut| *cut) => break TaskState::Cancelled,
                 ask = asks.recv() => ask,
-                _ = tokio::time::sleep(Duration::from_secs(20)) => {
+                () = visit.begun.notified() => {
+                    rests = false;
+                    continue;
+                }
+                () = tokio::time::sleep(if rests { Duration::from_secs(20) } else { REST }) => {
                     let (busy, used) = {
                         let state = visit.state();
                         (state.busy > 0, state.used)
@@ -329,8 +340,13 @@ impl WorkspaceControl {
                     if !busy && used.elapsed() >= IDLE {
                         break TaskState::Done;
                     }
-                    if !busy && let Some(web) = &self.web {
+                    if !busy
+                        && !rests
+                        && used.elapsed() >= REST
+                        && let Some(web) = &self.web
+                    {
                         web.rest(visit.session.run);
+                        rests = true;
                     }
                     continue;
                 }

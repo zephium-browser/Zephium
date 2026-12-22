@@ -20,6 +20,8 @@ pub(super) struct Connected {
     map: maps::Map,
 
     pub(super) outside: Option<outside::Outside>,
+    /// The question of a program from outside that shows all it means.
+    pub(super) spelled: Option<u64>,
     pub(super) setting: Option<Task<()>>,
     grants: Vec<outside::Granted>,
     listener: Option<Task<()>>,

@@ -12,7 +12,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 use zephium_ui::parts::{Ask, Avatar, Button, ButtonKind, ListRow, TextField, Tone, Typed as _};
-use zephium_ui::sign::Sign;
+use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _};
 
 use super::Shell;
@@ -869,13 +869,48 @@ impl Shell {
             .tone(Tone::Wait)
             .width(width)
             .means(if req.who.is_some() {
-                "Allow it only if you started it. It stays connected until you remove it in Settings."
+                "Allow it only if you started it. What it sees goes to the service behind it."
             } else if req.can_allow {
                 "This once. Allow it only if you asked for exactly this."
             } else {
                 "It can’t be allowed from here."
-            })
-            .inside(
+            });
+        let whole = req.who.is_none() || self.connected.spelled == Some(id);
+        if req.who.is_some() {
+            let choice = |key: &'static str, name: &'static str, means: &'static str, change| {
+                let weak = cx.entity().downgrade();
+                ListRow::new(key, name)
+                    .stacked()
+                    .detail(means)
+                    .end(Glyph::new(Sign::Forward).size(size::icon_s()))
+                    .on_press(move |_, cx| {
+                        let _ = weak.update(cx, |s, cx| s.choose_access(id, true, change, cx));
+                    })
+            };
+            let look = "Your notes, tasks and answers, and which pages are open";
+            let work = "Also searches, opens its own pages and writes things down";
+            sheet = sheet
+                .inside(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(space::s2())
+                        .child(choice("allow-read", "Let it look", look, false))
+                        .child(choice("allow-change", "Let it work", work, true)),
+                )
+                .aside(
+                    Button::new("outside-whole", "What it can see")
+                        .kind(ButtonKind::Bare)
+                        .on(whole)
+                        .on_press(self.on_shell(cx, move |s, _, cx| {
+                            let now = &mut s.connected.spelled;
+                            *now = (*now != Some(id)).then_some(id);
+                            cx.notify();
+                        })),
+                );
+        }
+        if whole {
+            sheet = sheet.inside(
                 div()
                     .id(("outside-details", id))
                     .max_h(px(ch) / 3.)
@@ -889,11 +924,8 @@ impl Shell {
                     .text_color(look.ink.primary)
                     .child(req.detail.clone()),
             );
-        if req.who.is_some() {
-            sheet = sheet
-                .answer(button("allow-read", "Let it look", true, false))
-                .answer(button("allow-change", "Let it work", true, true));
-        } else if req.can_allow {
+        }
+        if req.who.is_none() && req.can_allow {
             sheet = sheet.answer(button("allow-once", "Allow once", true, false));
         }
         sheet = sheet.answer(button("refuse-agent", "Don’t allow", false, false));

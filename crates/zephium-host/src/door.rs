@@ -125,6 +125,9 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
                     .iter()
                     .all(|id| frame.attention.workflows.contains_key(id))
         }
+        Ask::Run(RunAsk::Answer(card, url, _)) => {
+            c.bindings.pages.contains(card) && page_reader::public_target(url)
+        }
         Ask::Run(cmd) => cmd.key().is_none_or(|k| {
             k.scope() == c.scope
                 && c.run_cards
@@ -381,6 +384,43 @@ impl Native {
         if read.epoch() != page.epoch || !valid() || !read.guard_action(valid) {
             return Err(RunError::Stale);
         }
+        self.act(page, read, proposal).await
+    }
+
+    /// What the person pressed for themselves, on the page before them. It
+    /// only ever drafts.
+    pub(crate) async fn person(
+        &self,
+        scope: Scope,
+        card: CardId,
+        page: Page,
+        url: String,
+        read: &PageRead,
+        proposal: SemanticActionProposal,
+    ) -> Result<(), RunError> {
+        let (pages, issued) = (self.pages.clone(), Instant::now());
+        let valid = move || {
+            pages.current(
+                scope,
+                card,
+                None,
+                page,
+                issued.elapsed(),
+                page_reader::matches_document(page.item, page.epoch, &url),
+            )
+        };
+        if read.epoch() != page.epoch || !valid() || !read.guard_action(valid) {
+            return Err(RunError::Missing);
+        }
+        self.act(page, read, proposal).await
+    }
+
+    async fn act(
+        &self,
+        page: Page,
+        read: &PageRead,
+        proposal: SemanticActionProposal,
+    ) -> Result<(), RunError> {
         let (tx, rx) = oneshot::channel();
         self.actions
             .page_act(page.item, page.epoch, read.id(), proposal, move |r| {

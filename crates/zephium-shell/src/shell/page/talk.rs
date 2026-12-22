@@ -963,7 +963,11 @@ impl Shell {
         {
             let id = r.view.id;
             match &r.view.now {
-                Now::Starting | Now::Working(_) | Now::NeedsPage(_) | Now::Stopping => {
+                Now::Starting
+                | Now::Working(_)
+                | Now::Rests(_)
+                | Now::NeedsPage(_)
+                | Now::Stopping => {
                     send = Button::new("talk-stop", "Stop").on_press(
                         self.on_shell(cx, move |s, w, cx| {
                             s.run_intent(answer::RunIntent::Stop(id), w, cx)

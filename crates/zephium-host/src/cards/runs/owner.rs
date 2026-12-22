@@ -21,13 +21,16 @@ pub enum RunAsk {
     Allow(Key, ResourceId),
     Refuse(Key, ResourceId),
     Adjust(Key, u16, i64),
+    /// Put an answer into the page's own field, for the person to send: the
+    /// page's card, its address, the words.
+    Answer(CardId, String, String),
     #[cfg(debug_assertions)]
     Script(replay::Scripted, Request, Option<Key>),
 }
 impl RunAsk {
     pub(crate) fn key(&self) -> Option<Key> {
         match self {
-            Self::Workflow(_) | Self::Start(_) => None,
+            Self::Workflow(_) | Self::Start(_) | Self::Answer(..) => None,
             #[cfg(debug_assertions)]
             Self::Script(_, _, key) => *key,
             Self::Continue(k)
@@ -66,6 +69,9 @@ pub struct RunView {
     pub client: Option<ResourceId>,
     pub state: TaskState,
     pub live: bool,
+    /// Live, with nothing asked of it: a program from outside between two
+    /// steps.
+    pub rests: bool,
     pub error: Option<Error>,
     pub plan: Vec<String>,
     pub activity: Vec<Activity>,
@@ -269,6 +275,10 @@ impl Book {
                     .map(|()| None);
             }
             Workflow(other) => return self.playback.answer(scope, other).map(|()| None),
+            Answer(card, url, words) => {
+                let written = runs.answer_on(card, &url, &words).await;
+                return written.map(|()| None).map_err(refusal);
+            }
             Start(_) | Continue(_) => {}
             #[cfg(debug_assertions)]
             Script(..) => {}
@@ -614,6 +624,7 @@ impl RunView {
             client: None,
             state: TaskState::Running,
             live: false,
+            rests: false,
             error: None,
             plan: vec![],
             activity: vec![],
@@ -733,9 +744,17 @@ impl RunView {
         p::connected::work_summary(pages, notes, self.answer.is_some(), self.live)
     }
     fn fold(&mut self, update: Update) {
+        self.rests = match &update {
+            Update::Resting(still) => *still,
+            // The last a program from outside is told of each of these.
+            Update::Agent(Event::Step(
+                Activity::Note(_) | Activity::Answer(_) | Activity::Arranged(_),
+            )) => self.by.is_some(),
+            _ => false,
+        };
         match update {
             Update::Responding => self.status = "Working".into(),
-            Update::Resting => {
+            Update::Resting(_) => {
                 if self.permission.is_none() && self.reading.is_none() {
                     self.status = self.guest_summary();
                 }

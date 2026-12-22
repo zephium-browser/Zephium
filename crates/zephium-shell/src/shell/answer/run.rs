@@ -9,6 +9,9 @@ pub enum Now {
     Starting,
     /// Working: what it does right now, in words.
     Working(SharedString),
+    /// A program from outside between two steps: what it did. It can still be
+    /// stopped.
+    Rests(SharedString),
     NeedsPage(CardId),
     /// Asked to stop; the host has not said it has.
     Stopping,
@@ -175,7 +178,10 @@ impl Shell {
             (Some(mut r), Some(mut v)) if r.view.id == v.id => {
                 // A run asked to stop says so until the host says it has.
                 if matches!(r.view.now, Now::Stopping)
-                    && matches!(v.now, Now::Starting | Now::Working(_) | Now::NeedsPage(_))
+                    && matches!(
+                        v.now,
+                        Now::Starting | Now::Working(_) | Now::Rests(_) | Now::NeedsPage(_)
+                    )
                 {
                     v.now = Now::Stopping;
                 }
@@ -326,7 +332,9 @@ impl Shell {
         {
             match r.view.now {
                 Now::Stopping => return,
-                Now::Starting | Now::Working(_) | Now::NeedsPage(_) => r.view.now = Now::Stopping,
+                Now::Starting | Now::Working(_) | Now::Rests(_) | Now::NeedsPage(_) => {
+                    r.view.now = Now::Stopping
+                }
                 _ => {}
             }
         }
