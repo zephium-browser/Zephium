@@ -566,13 +566,24 @@ impl Shell {
                         E::Publish => C::Publish,
                         E::Delete => C::Delete,
                         E::Irreversible => C::Irreversible,
+                        E::Enter => C::Enter,
                         E::Local => return None,
                     };
+                    let site = media::site_name(&q.target).unwrap_or_else(|| "this site".into());
+                    if kind == C::Enter {
+                        let pages = q.preview.lines();
+                        let pages = pages.map(|p| p.trim_start_matches("https://"));
+                        return Some(flow::StopView {
+                            command: "".into(),
+                            step: format!("Open {site} signed in as you?").into(),
+                            site: "".into(),
+                            target: Some(pages.collect::<Vec<_>>().join("\n").into()),
+                            kind,
+                        });
+                    }
                     Some(flow::StopView {
                         command: "".into(),
-                        site: media::site_name(&q.target)
-                            .unwrap_or_else(|| "this site".into())
-                            .into(),
+                        site: site.into(),
                         target: None,
                         kind,
                         step: q.preview.clone().into(),
@@ -961,6 +972,9 @@ impl Shell {
                 }
                 return;
             }
+            AnswerIntent::OpenLink(card, url) => {
+                return self.open_page(url.clone(), Origin::Card(*card))
+            }
             AnswerIntent::Tasks(card, block) => return self.make_tasks(*card, *block),
             AnswerIntent::Task(card, name) => {
                 let title = name.chars().take(200).collect();
@@ -1047,14 +1061,13 @@ impl Shell {
         let Some(doc) = self.connected.agent.document.as_ref() else {
             return;
         };
-        let Some(core::Part::Plan { items, .. }) = doc
-            .answer
-            .blocks()
-            .iter()
-            .find(|b| b.id == block)
-            .map(|b| &b.part)
-        else {
-            return;
+        let part = doc.answer.blocks().iter().find(|b| b.id == block);
+        let items: Vec<String> = match part.map(|b| &b.part) {
+            Some(core::Part::Plan { items, .. }) => items.iter().map(|i| i.text.clone()).collect(),
+            Some(core::Part::Written {
+                section: core::Section::List { items, .. },
+            }) => items.iter().map(|words| core::spoken(words)).collect(),
+            _ => return,
         };
         let remaining = std::rc::Rc::new(std::cell::Cell::new(items.len().min(16)));
         for item in items.iter().take(16) {
@@ -1062,7 +1075,7 @@ impl Shell {
             self.then(
                 m::Ask::AddTask {
                     answer: card,
-                    title: item.text.chars().take(200).collect(),
+                    title: item.chars().take(200).collect(),
                 },
                 move |this, done, _, cx| {
                     if done.is_some() {
@@ -1124,6 +1137,8 @@ pub(in crate::shell) fn doing(row: &runs::RunView) -> gpui::SharedString {
         Some(Activity::Answer(_) | Activity::Part(_) | Activity::Writing) => {
             "Writing the answer".into()
         }
+        Some(Activity::Visited(_)) => "Reading as you".into(),
+        Some(Activity::Checking) => "Checking it against the pages".into(),
         Some(Activity::Model(_)) if written => "Writing the answer".into(),
         Some(Activity::Model(_)) if row.pages.is_empty() => "Making a plan".into(),
         Some(Activity::Model(_)) => "Comparing what the pages say".into(),

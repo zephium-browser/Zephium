@@ -10,6 +10,10 @@ use zephium_ui::tokens::{size, space, text};
 
 use super::layer::{AnswerLayer, Sight};
 use super::*;
+use zephium_host::cards::runs::Section;
+
+/// How long it says that it was copied.
+const COPIED: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl AnswerLayer {
     fn act(
@@ -81,6 +85,27 @@ impl AnswerLayer {
                 .draw("answer-ask", &look, s),
             );
         } else {
+            let copied = self.copied.is_some();
+            let copy = self.act(cx, move |layer, cx| {
+                if let Some((doc, _)) = &layer.doc
+                    && doc.card == card
+                {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(doc.kept()));
+                    layer.copied = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(COPIED).await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.copied = None;
+                            cx.notify();
+                        });
+                    }));
+                    cx.notify();
+                }
+            });
+            let copy = match copied {
+                true => Act::done("Copied"),
+                false => Act::new("Copy", copy).sign(Sign::Copy).bare(),
+            };
+            acts.push(copy.draw("answer-copy", &look, s));
             let keep = self.act(cx, move |layer, cx| {
                 if let Some((doc, _)) = &layer.doc
                     && doc.card == card
@@ -107,7 +132,8 @@ impl AnswerLayer {
             acts.push(task.draw("answer-task", &look, s));
         }
         let step = text::reading();
-        div()
+        let next = self.next_of(doc, sight, cx);
+        let further = div()
             .flex()
             .items_center()
             .gap(s.of(space::s8()))
@@ -129,7 +155,13 @@ impl AnswerLayer {
                             .aria_label("Ask further about this answer"),
                     ),
             )
-            .children(acts)
+            .children(acts);
+        div()
+            .flex()
+            .flex_col()
+            .gap(s.of(space::s12()))
+            .children(next)
+            .child(further)
             .into_any_element()
     }
 
@@ -151,7 +183,7 @@ impl AnswerLayer {
         if live {
             return None;
         }
-        let moved: Vec<String> = doc
+        let moved: Vec<(String, String)> = doc
             .blocks
             .iter()
             .filter_map(|b| match &b.part {
@@ -162,11 +194,9 @@ impl AnswerLayer {
                 } => {
                     let was = self.written.get(&b.id).filter(|was| *was != value)?;
                     let (name, currency) = super::parts::named(label);
-                    Some(format!(
-                        "{} {}",
-                        name.to_lowercase(),
-                        input.reads(*was, currency)
-                    ))
+                    let at =
+                        |n: i64| format!("{} {}", name.to_lowercase(), input.reads(n, currency));
+                    Some((at(*was), at(*value)))
                 }
                 _ => None,
             })
@@ -175,7 +205,17 @@ impl AnswerLayer {
             return None;
         }
         let (s, look, card) = (sight.scale, sight.look, doc.card);
-        let again = self.act(cx, move |_, cx| cx.emit(AnswerIntent::Rewrite(card)));
+        let (was, now): (Vec<_>, Vec<_>) = moved.into_iter().unzip();
+        // A whole page is written again by asking again.
+        let ask = doc
+            .written()
+            .then(|| format!("The same for {}", now.join(", ")));
+        let again = self.act(cx, move |_, cx| {
+            cx.emit(match &ask {
+                Some(words) => AnswerIntent::Further(card, words.clone()),
+                None => AnswerIntent::Rewrite(card),
+            })
+        });
         Some(
             div()
                 .flex()
@@ -185,7 +225,7 @@ impl AnswerLayer {
                 .min_h(s.of(size::control_m()))
                 .child(
                     words(
-                        format!("The words above are for {}.", moved.join(", ")),
+                        format!("The words above are for {}.", was.join(", ")),
                         text::small(),
                         2,
                         look.ink.tertiary,
@@ -222,6 +262,7 @@ impl AnswerView {
             .iter()
             .find_map(|b| match &b.part {
                 Part::Text { title, .. } if !title.is_empty() => Some(title.clone()),
+                Part::Written(Section::Title { text }) => Some(text.clone().into()),
                 Part::Pair(pair) if !pair.alike => {
                     Some(format!("{} {}", pair.to.large, pair.to.name).into())
                 }
@@ -247,6 +288,7 @@ impl Part {
     pub(super) fn kept(&self) -> Option<String> {
         let mut lines: Vec<String> = Vec::new();
         match self {
+            Self::Written(section) => lines.extend(super::written::kept(section)),
             Self::Text { title, text, .. } => {
                 lines.extend([title, text].iter().map(|s| s.to_string()));
             }

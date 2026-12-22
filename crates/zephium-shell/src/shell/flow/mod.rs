@@ -299,6 +299,8 @@ pub enum Consequence {
     Delete,
     /// Changes something that cannot be put back.
     Irreversible,
+    /// Reads pages with the person's own sign-in, and changes nothing.
+    Enter,
 }
 
 impl Consequence {
@@ -310,6 +312,7 @@ impl Consequence {
             Self::Pay => "Money leaves your account.",
             Self::Delete => "It can’t be brought back.",
             Self::Irreversible => "This can’t be undone.",
+            Self::Enter => "It only reads. What it finds there goes to the model that answers you.",
         }
     }
 
@@ -320,6 +323,16 @@ impl Consequence {
             Self::Pay => "Pay once",
             Self::Delete => "Delete once",
             Self::Irreversible => "Allow once",
+            Self::Enter => "Open as me",
+        }
+    }
+
+    /// What the person answers who doesn't want it done.
+    pub(super) fn refuse(self, manual: bool) -> &'static str {
+        match self {
+            _ if manual => "I’ve done it",
+            Self::Enter => "Not now",
+            _ => "I’ll do it",
         }
     }
 
@@ -330,6 +343,7 @@ impl Consequence {
             Self::Pay => "With",
             Self::Delete => "What",
             Self::Irreversible => "On",
+            Self::Enter => "Pages",
         }
     }
 
@@ -340,12 +354,13 @@ impl Consequence {
             Self::Pay => Sign::Lock,
             Self::Delete => Sign::Delete,
             Self::Irreversible => Sign::Warning,
+            Self::Enter => Sign::Person,
         }
     }
 
     pub(super) fn tone(self) -> Tone {
         match self {
-            Self::Send | Self::Publish => Tone::Plain,
+            Self::Send | Self::Publish | Self::Enter => Tone::Plain,
             Self::Pay | Self::Delete | Self::Irreversible => Tone::Wait,
         }
     }

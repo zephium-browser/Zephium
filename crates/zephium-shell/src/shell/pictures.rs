@@ -13,10 +13,19 @@ use super::bench::{run_on, Bench, Stage};
 use super::*;
 use zephium_ui::Appearance;
 
+mod answers;
+
 type Play = fn(&mut Shots) -> anyhow::Result<()>;
 
 /// Each scene starts from an empty profile.
-const SCENES: &[(&str, Play)] = &[("start", |s| s.take("")), ("notes", notes)];
+const SCENES: &[(&str, Play)] = &[
+    ("start", |s| s.take("")),
+    ("notes", notes),
+    ("answers", |s| match std::env::var_os("ZEPHIUM_ANSWERS") {
+        Some(_) => answers::answers(s),
+        None => Ok(()),
+    }),
+];
 
 struct Shots<'a> {
     bench: &'a mut Bench,
@@ -25,8 +34,8 @@ struct Shots<'a> {
 }
 
 impl Shots<'_> {
-    /// Draws until everything has come to rest, then saves the window.
-    fn take(&mut self, step: &str) -> anyhow::Result<()> {
+    /// Draws until everything has come to rest.
+    fn rest(&mut self) -> anyhow::Result<()> {
         let b = &mut *self.bench;
         for _ in 0..40 {
             b.cx.run_until_parked();
@@ -35,8 +44,18 @@ impl Shots<'_> {
                 w.refresh();
                 w.draw(cx).clear(cx);
             })?;
-            std::thread::sleep(Duration::from_millis(16));
+            // What moves goes by either clock.
+            let frame = Duration::from_secs(1) / 60;
+            b.cx.background_executor.advance_clock(frame);
+            std::thread::sleep(frame);
         }
+        Ok(())
+    }
+
+    /// Saves the window as it is at rest.
+    fn take(&mut self, step: &str) -> anyhow::Result<()> {
+        self.rest()?;
+        let b = &mut *self.bench;
         let step = if step.is_empty() {
             String::new()
         } else {

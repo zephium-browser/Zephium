@@ -161,12 +161,7 @@ impl Shell {
                 ));
             }
             answers.push((
-                if manual {
-                    "I’ve done it"
-                } else {
-                    "I’ll do it"
-                }
-                .into(),
+                stop.kind.refuse(manual).into(),
                 ButtonKind::Usual,
                 Act::Flow(FlowIntent::DoItMyself),
             ));

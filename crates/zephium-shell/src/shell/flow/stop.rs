@@ -51,23 +51,24 @@ impl Shell {
         if let Some(target) = &s.target {
             sheet = sheet.fact(s.kind.to(), target.clone());
         }
-        if !manual {
-            sheet = sheet.answer(button(
-                "stop-allow",
-                s.kind.allow(),
-                ButtonKind::Usual,
-                FlowIntent::AllowOnce,
-            ));
-        }
-        Some(sheet.answer(button(
+        // Only reading what was asked for is the likely answer. What changes
+        // something never looks like it.
+        let reads = s.kind == super::Consequence::Enter && !manual;
+        let (yes, no) = match reads {
+            true => (ButtonKind::Main, ButtonKind::Usual),
+            false => (ButtonKind::Usual, ButtonKind::Main),
+        };
+        let allow = button("stop-allow", s.kind.allow(), yes, FlowIntent::AllowOnce);
+        let refuse = button(
             "stop-self",
-            if manual {
-                "I’ve done it"
-            } else {
-                "I’ll do it"
-            },
-            ButtonKind::Main,
+            s.kind.refuse(manual),
+            no,
             FlowIntent::DoItMyself,
-        )))
+        );
+        Some(match (manual, reads) {
+            (true, _) => sheet.answer(refuse),
+            (_, true) => sheet.answer(refuse).answer(allow),
+            _ => sheet.answer(allow).answer(refuse),
+        })
     }
 }

@@ -1,6 +1,9 @@
 use super::*;
-use crate::pages::runs::{replay::Scripted, Activity, Output};
-use answer::{AnswerIntent, Now, RunIntent};
+use crate::pages::runs::{
+    replay::{self, Scripted},
+    Activity, Output,
+};
+use answer::{Now, RunIntent};
 use field::Pick;
 use flow::FlowIntent;
 use places::{Panel, PlaceIntent};
@@ -317,15 +320,9 @@ impl<H: Capture> Check<'_, H> {
                 let a = &s.connected.agent;
                 a.done
                     && a.load.is_none()
-                    && a.document.as_ref().is_some_and(|d| {
-                        matches!(
-                            d.outputs.get(&3),
-                            Some(Output::Comparison {
-                                recommended: Some(1),
-                                ..
-                            })
-                        )
-                    })
+                    && a.document
+                        .as_ref()
+                        .is_some_and(|d| replay::left(&d.outputs) == Some(replay::LEFT))
             })
             .await?
         );
@@ -336,7 +333,7 @@ impl<H: Capture> Check<'_, H> {
             .await?
         );
         ensure!(
-            self.wait("finished answer has its values", |s| {
+            self.wait("finished answer says what it came to", |s| {
                 let Some(key) = s.connected.agent.key else {
                     return false;
                 };
@@ -345,11 +342,7 @@ impl<H: Capture> Check<'_, H> {
                     .attention
                     .outcomes
                     .get(&key.run)
-                    .is_some_and(|o| {
-                        o.line.contains("9")
-                            && o.line.contains("700")
-                            && !o.line.contains(['{', '}'])
-                    })
+                    .is_some_and(|o| o.line.contains("A7C II") && !o.line.contains(['#', '*']))
             })
             .await?
         );
@@ -370,35 +363,19 @@ impl<H: Capture> Check<'_, H> {
                 let a = &s.connected.agent;
                 a.edit.is_none()
                     && a.load.is_none()
-                    && a.document.as_ref().is_some_and(|d| {
-                        matches!(
-                            d.outputs.get(&3),
-                            Some(Output::Comparison {
-                                recommended: Some(2),
-                                ..
-                            })
-                        )
-                    })
+                    && a.document
+                        .as_ref()
+                        .is_some_and(|d| replay::left(&d.outputs) == Some(replay::LEFT_LESS))
             })
             .await?
         );
         let doc = runs.document(id).await.ok().context("answer")?;
         record(
             "budget changed",
-            matches!(doc.outputs.get(&4),Some(Output::Chart(v)) if v==&[-599,101])
+            replay::left(&doc.outputs) == Some(replay::LEFT_LESS)
                 && doc.answer.written_for().get(&2) == Some(&2400),
         );
         self.picture("14-budget", None).await?;
-        self.update(|_, _, cx| cx.emit(AnswerIntent::Rewrite(id)))?;
-        ensure!(
-            self.wait("opening rewritten", |s| s
-                .connected
-                .agent
-                .document
-                .as_ref()
-                .is_some_and(|d| d.answer.written_for().get(&2) == Some(&1600)))
-                .await?
-        );
         let log = runs.history(key).await.ok().context("history")?;
         record("agent refused", log.contains(&Activity::Declined));
         record(
@@ -412,7 +389,7 @@ impl<H: Capture> Check<'_, H> {
         );
         record(
             "agent replay",
-            script.calls() == 11
+            script.calls() == 8
                 && log.contains(&Activity::Paused)
                 && log.contains(&Activity::Continued)
                 && log.contains(&Activity::Adjusted(2)),
@@ -558,13 +535,9 @@ impl<H: Capture> Check<'_, H> {
                 .read(cx)
                 .doc
                 .as_ref()
-                .is_some_and(|(doc, _)| {
-                    doc.blocks.iter().any(|b| {
-                        matches!(&b.part, answer::Part::Text { text, .. } if !text.trim().is_empty())
-                    })
-                })
+                .is_some_and(|(doc, _)| doc.blocks.iter().any(answer::Block::written))
         })?;
-        ensure!(record("live agent", plan && (page || read) && written));
+        ensure!(record("live agent", (page || read) && written));
         // The whole run at once: question, what was read, the answer.
         self.update(|s, _, cx| {
             let answer = s.answer_bounds(cx);

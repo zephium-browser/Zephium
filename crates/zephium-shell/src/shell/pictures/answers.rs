@@ -1,0 +1,264 @@
+//! Answers to recorded pages, drawn by the product as it draws its own.
+//!
+//! `ZEPHIUM_ANSWERS` names a directory with one directory for each answer:
+//! `asked.txt`, `answer.json` (its blocks) and `pages.json` (what was read),
+//! and `N.img` for what page N looks like. `ZEPHIUM_ANSWER` keeps those whose
+//! name contains it, and `film:writing` draws one while it is made.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use zephium_canvas::model::Rect;
+use zephium_host::cards::runs::{Block, Fate, Output, Source};
+
+use super::super::answer::{self, AnswerView, Hit, Now, QuestionCard, RunView};
+use super::super::*;
+use super::Shots;
+use crate::media;
+use gpui::SharedString;
+
+struct Kept {
+    name: String,
+    view: AnswerView,
+    hits: Vec<Hit>,
+    looks: Vec<(String, Arc<gpui::RenderImage>)>,
+}
+
+fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
+    let read = |name: &str| std::fs::read(dir.join(name));
+    let blocks: Vec<Block> = serde_json::from_slice(&read("answer.json")?)?;
+    let pages: Vec<Source> = serde_json::from_slice(&read("pages.json")?)?;
+    let mut hits = Vec::new();
+    let mut looks = Vec::new();
+    let mut sources = Vec::new();
+    for (i, page) in pages.iter().enumerate() {
+        let url = page.page.as_ref().map(|(url, _)| url.clone());
+        let site = url
+            .as_deref()
+            .and_then(media::site_name)
+            .unwrap_or_default();
+        let title: SharedString = page
+            .page
+            .as_ref()
+            .map(|p| p.1.clone())
+            .unwrap_or_default()
+            .into();
+        let site = answer::spelled(&site, &title);
+        let icon = url
+            .as_deref()
+            .and_then(media::site)
+            .and_then(|host| s.board.borrow().icons.bundled(&host));
+        let picture = read(&format!("{}.img", i + 1))
+            .ok()
+            .and_then(|bytes| media::decode(&bytes, 960))
+            .map(Arc::new);
+        if let (Some(url), Some(picture)) = (&url, &picture) {
+            looks.push((url.clone(), picture.clone()));
+        }
+        if let Some(url) = &url {
+            hits.push(Hit {
+                url: url.clone(),
+                open: None,
+                found: SharedString::default(),
+                title: title.clone(),
+                site: site.clone(),
+                icon: icon.clone(),
+                picture: picture.clone(),
+                fate: Fate::Read,
+            });
+        }
+        sources.push(answer::Source {
+            card: None,
+            site,
+            icon,
+            title,
+            url: url.map(Into::into),
+            live: false,
+            entered: page.entered,
+            picture: None,
+        });
+    }
+    // A film is seen by a picture of it, which the recording has not.
+    for block in &blocks {
+        if let zephium_host::cards::runs::Part::Written {
+            section: zephium_host::cards::runs::Section::Video { url, .. },
+        } = &block.part
+            && let Some((_, picture)) = looks.first()
+        {
+            let picture = picture.clone();
+            looks.push((url.clone(), picture));
+        }
+    }
+    Ok(Kept {
+        name: dir
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        view: AnswerView {
+            card: CardId::generate(),
+            asked: String::from_utf8(read("asked.txt")?)?
+                .trim()
+                .to_owned()
+                .into(),
+            blocks: blocks
+                .iter()
+                .filter_map(|b| answer::read::shown(b, &Output::Static))
+                .collect(),
+            sources,
+            next: None,
+        },
+        hits,
+        looks,
+    })
+}
+
+/// How far a run has come.
+#[derive(Clone, Copy, PartialEq)]
+enum At {
+    /// It reads, and has nothing to say yet.
+    Reading,
+    /// It asks before it opens a site as the person.
+    Asking,
+    Writing,
+    Done,
+    Failed,
+}
+
+fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<Shell>) {
+    s.set_travel(Duration::ZERO, cx);
+    let mut hits = kept.hits.clone();
+    if at == At::Reading {
+        hits.truncate(hits.len().div_ceil(2));
+    }
+    if at == At::Asking {
+        hits.clear();
+    }
+    let question = QuestionCard {
+        hits,
+        pages: vec![],
+        at: zephium_canvas::model::Point::new(0., 0.),
+        words: kept.view.asked.clone(),
+        plan: vec![],
+        kept: "Kept what it read.".into(),
+        done: at == At::Done,
+    };
+    let doing: SharedString = match at {
+        At::Writing => "Writing the answer".into(),
+        At::Asking => "Waiting for you".into(),
+        _ => "Reading Rotten Tomatoes".into(),
+    };
+    let now = match at {
+        At::Done => Now::Done("The answer is on the canvas".into()),
+        At::Failed => Now::Failed {
+            what: "The connection broke off".into(),
+            remedies: vec![answer::Remedy::Continue],
+        },
+        _ => Now::Working(doing.clone()),
+    };
+    let mut view = kept.view.clone();
+    if at == At::Writing {
+        view.blocks.truncate(5);
+        view.next = Some(doing);
+    }
+    s.answer_layer.update(cx, |l, cx| {
+        l.set_answer(None, cx);
+        l.set_question(None, cx);
+        l.set_question(Some(question), cx);
+    });
+    let run = RunView {
+        id: 1 + at as u64,
+        asked: view.asked.clone(),
+        now,
+        pages: vec![],
+    };
+    s.set_run(Some(run), w, cx);
+    s.stop_before(
+        (at == At::Asking).then(|| flow::StopView {
+            command: "".into(),
+            step: "Open GitHub signed in as you?".into(),
+            site: "".into(),
+            target: Some("github.com/notifications\ngithub.com/pulls".into()),
+            kind: flow::Consequence::Enter,
+        }),
+        cx,
+    );
+    let said = matches!(at, At::Done | At::Writing);
+    s.show_answer(said.then_some(view), cx);
+    if !said {
+        // As the product does with a question's first pages.
+        s.follow(Rect::new(0., 0., 640., 420.), 1., cx);
+    }
+    let looks = kept.looks.clone();
+    s.answer_layer.update(cx, |l, _| l.show_looks(looks));
+    s.quiet(cx);
+}
+
+/// The same beside an open page, in the narrow panel.
+fn beside(shots: &mut Shots, mut view: AnswerView, name: &str) -> anyhow::Result<()> {
+    let url = view.sources[0].url.clone().unwrap_or_default().to_string();
+    shots
+        .bench
+        .update(|s, _, _| s.open_page(url, crate::model::Origin::Field))?;
+    shots
+        .bench
+        .settle(|_| true, |s| s.open_page_id().is_some())?;
+    shots.bench.update(|s, w, cx| {
+        let page = s.open_page_id();
+        for source in &mut view.sources {
+            source.card = page;
+        }
+        s.open_talk(w, cx);
+        if let Some(talk) = &mut s.front.talk {
+            talk.sample = Some((view, "What the page says at this place.".into()));
+        }
+        s.quiet(cx);
+        cx.notify();
+    })?;
+    shots.take(&format!("{name}-beside"))
+}
+
+pub(super) fn answers(shots: &mut Shots) -> anyhow::Result<()> {
+    let dir = PathBuf::from(std::env::var("ZEPHIUM_ANSWERS").unwrap_or_default());
+    let only = std::env::var("ZEPHIUM_ANSWER").unwrap_or_default();
+    let (only, state) = only.split_once(':').unwrap_or((&only, ""));
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(&dir)?
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| p.join("answer.json").exists())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().contains(only))
+        })
+        .collect();
+    dirs.sort();
+    for dir in dirs {
+        let mut kept = shots.bench.read(|s| kept(&dir, s))?;
+        let states = [
+            (At::Reading, "reading"),
+            (At::Asking, "asking"),
+            (At::Writing, "writing"),
+            (At::Failed, "failed"),
+            (At::Done, ""),
+        ];
+        for (at, word) in states {
+            if word != state {
+                continue;
+            }
+            let name = match word {
+                "" => kept.name.clone(),
+                word => format!("{}-{word}", kept.name),
+            };
+            shots
+                .bench
+                .update(|s, w, cx| put(s, &mut kept, at, w, cx))?;
+            shots.bench.settle(|_| true, |_| true)?;
+            shots.rest()?;
+            shots.bench.update(|s, _, cx| s.face_answer(cx))?;
+            shots.take(&name)?;
+        }
+        if state == "beside" {
+            beside(shots, kept.view.clone(), &kept.name)?;
+        }
+    }
+    Ok(())
+}

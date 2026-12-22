@@ -221,6 +221,7 @@ pub fn view(kind: u8) -> AnswerView {
             site: s(name),
             icon: Some(Arc::new(zephium_shell::media::render(site_icon(site)))),
             title: s(title),
+            entered: false,
             url: Some(format!("https://site-{i}.example/").into()),
             live: false,
             picture: Some(Arc::new(zephium_shell::media::render(page_picture(

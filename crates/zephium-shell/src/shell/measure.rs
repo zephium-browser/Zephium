@@ -411,6 +411,7 @@ pub fn canvas_cost() -> Result<()> {
                         site: "Timetable".into(),
                         icon: None,
                         title: format!("Service {id}").into(),
+                        entered: false,
                         url: Some(format!("https://example.invalid/{id}").into()),
                         live: false,
                         picture: None,

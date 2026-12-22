@@ -1,0 +1,824 @@
+//! The answer as a page: one column, and everything in it as wide as the
+//! words, so that the eye never leaves its edge.
+
+use gpui::prelude::FluentBuilder as _;
+use zephium_host::cards::runs::{spoken, Section, Span, Style, Words};
+use zephium_ui::parts::answer::{
+    self as look, Act, Cited, Course, Facts, Hears, Lines, Mark, Onward, Prose, Quote, Run, Shelf,
+    Shot, Snippet, Strip, Thing, Trace, Way,
+};
+use zephium_ui::parts::found::Still;
+use zephium_ui::sign::Sign;
+use zephium_ui::tokens::{space, text, Step};
+
+use super::layer::{AnswerLayer, Sight};
+use super::parts::{capital, empty};
+use super::*;
+
+/// How wide words run, and all that stands with them.
+pub(super) const MEASURE: f32 = 616.;
+/// This few letters are read at one glance, and are set for it.
+const GLANCE: usize = 90;
+
+impl Block {
+    /// Whether it is part of a written page.
+    pub(in crate::shell) fn written(&self) -> bool {
+        section(self).is_some()
+    }
+}
+
+fn section(block: &Block) -> Option<&Section> {
+    match &block.part {
+        Part::Written(section) => Some(section),
+        _ => None,
+    }
+}
+
+/// Things that are each on a page of their own, not what decides between
+/// them.
+fn things(rows: &[zephium_host::cards::runs::Row]) -> bool {
+    let own = rows.iter().filter(|r| r.source > 0).count();
+    rows.len() > 1 && own * 2 > rows.len()
+}
+
+/// Pictures and films, which stand side by side.
+fn shows(block: &Block) -> bool {
+    matches!(
+        section(block),
+        Some(Section::Pictures { .. } | Section::Video { .. })
+    )
+}
+
+/// How the words of a stretch are set.
+#[derive(Clone, Copy)]
+enum Voice {
+    Glance,
+    Opens,
+    Goes,
+}
+
+impl AnswerView {
+    /// Whether it is written as a page, and not made of parts.
+    pub(super) fn written(&self) -> bool {
+        self.blocks.iter().any(Block::written)
+    }
+
+    /// What could be asked next, in the words of the answer.
+    pub(super) fn next_asks(&self) -> Vec<SharedString> {
+        let next = self.blocks.iter().filter_map(|b| match section(b)? {
+            Section::Next { items } => Some(items),
+            _ => None,
+        });
+        next.flatten().take(4).map(|s| s.clone().into()).collect()
+    }
+
+    /// The page's own title.
+    pub(super) fn title_of(&self) -> Option<SharedString> {
+        self.blocks.iter().find_map(|b| match section(b)? {
+            Section::Title { text } => Some(text.clone().into()),
+            _ => None,
+        })
+    }
+
+    /// What it says first.
+    pub(super) fn opening(&self) -> Option<SharedString> {
+        self.blocks.iter().find_map(|b| match section(b)? {
+            Section::Text { words } => Some(spoken(words).into()),
+            _ => None,
+        })
+    }
+}
+
+/// The pages a section rests on.
+pub(super) fn cites(section: &Section) -> Vec<Cite> {
+    let of = |words: &Words| {
+        words
+            .iter()
+            .filter_map(|s| match s {
+                Span::Cite(n) => Some(*n),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut out: Vec<Cite> = match section {
+        Section::Title { .. }
+        | Section::Heading { .. }
+        | Section::Video { .. }
+        | Section::Code { .. }
+        | Section::Next { .. } => vec![],
+        Section::Text { words } => of(words),
+        Section::List { items, .. } => items.iter().flat_map(of).collect(),
+        Section::Facts { items } => items.iter().flat_map(|i| of(&i.value)).collect(),
+        Section::Grid { rows, .. } => rows
+            .iter()
+            .flat_map(|r| std::iter::once(r.source).chain(r.cells.iter().flat_map(of)))
+            .collect(),
+        Section::Items { items } => items.iter().flat_map(|i| of(&i.detail)).collect(),
+        Section::Pictures { items } => items.iter().map(|f| f.source).collect(),
+        Section::Chart { points, .. } => points.iter().map(|p| p.source).collect(),
+        Section::Quote { source, .. } => vec![*source],
+    };
+    out.retain(|n| *n > 0);
+    out
+}
+
+/// How many letters a section has to read.
+pub(super) fn letters(section: &Section) -> usize {
+    match section {
+        Section::Title { text } | Section::Heading { text } => text.chars().count(),
+        Section::Text { words } => spoken(words).chars().count(),
+        Section::List { items, .. } => items.iter().map(|w| spoken(w).chars().count()).sum(),
+        _ => 0,
+    }
+}
+
+/// How high a section will be, near enough to find it a place.
+pub(super) fn high(section: &Section) -> f32 {
+    let lines = |letters: usize| (letters as f32 / 76.).ceil().max(1.) * 22.;
+    match section {
+        Section::Title { text } => (text.chars().count() as f32 / 46.).ceil().max(1.) * 28.,
+        Section::Heading { .. } | Section::Next { .. } => 26.,
+        Section::Text { .. } => lines(letters(section)),
+        Section::List { items, .. } => {
+            let each = items.iter().map(|w| lines(spoken(w).chars().count()) + 8.);
+            each.sum()
+        }
+        Section::Facts { items } => items.len() as f32 * 20.,
+        Section::Grid { rows, .. } => 40. + rows.len() as f32 * 82.,
+        Section::Items { items } => items.len() as f32 * 60.,
+        Section::Pictures { .. } | Section::Video { .. } => 250.,
+        Section::Chart { points, course, .. } => match course {
+            true => 180.,
+            false => points.len() as f32 * 34.,
+        },
+        Section::Quote { text, .. } => lines(text.chars().count()) + 20.,
+        Section::Code { text, .. } => 50. + text.lines().count() as f32 * 18.,
+    }
+}
+
+/// The page whose picture stands for it from far off.
+pub(super) fn face(section: &Section) -> Option<Cite> {
+    match section {
+        Section::Grid { rows, .. } => {
+            let picked = rows.iter().find(|r| r.picked);
+            picked.or(rows.first()).map(|r| r.source).filter(|n| *n > 0)
+        }
+        Section::Pictures { items } => items.first().map(|f| f.source),
+        _ => None,
+    }
+}
+
+/// A section in plain words, for a note.
+pub(super) fn kept(section: &Section) -> Option<String> {
+    let lines: Vec<String> = match section {
+        Section::Title { text } | Section::Heading { text } => vec![text.clone()],
+        Section::Text { words } => vec![spoken(words)],
+        Section::List { style, items } => items
+            .iter()
+            .enumerate()
+            .map(|(i, words)| match style {
+                Style::Steps => format!("{}. {}", i + 1, spoken(words)),
+                _ => format!("- {}", spoken(words)),
+            })
+            .collect(),
+        Section::Facts { items } => items
+            .iter()
+            .map(|i| format!("{}: {}", i.label, spoken(&i.value)))
+            .collect(),
+        Section::Grid { columns, rows, .. } => rows
+            .iter()
+            .map(|row| {
+                let mut cells = row.cells.iter();
+                let name = cells.next().map(|c| spoken(c)).unwrap_or_default();
+                let rest = columns.iter().skip(1).zip(cells);
+                let rest = rest.map(|(head, cell)| format!("{head} {}", spoken(cell)));
+                format!("{name}: {}", rest.collect::<Vec<_>>().join(", "))
+            })
+            .collect(),
+        Section::Items { items } => items
+            .iter()
+            .map(|i| format!("{}: {}\n{}", i.name, spoken(&i.detail), i.url))
+            .collect(),
+        Section::Video { url, title } => vec![format!("{title}\n{url}")],
+        Section::Chart { unit, points, .. } => points
+            .iter()
+            .map(|p| format!("{}: {}", p.label, quantity(p.value as f64 / 1e6, unit)))
+            .collect(),
+        Section::Quote { text, .. } => vec![format!("“{text}”")],
+        Section::Code { text, .. } => vec![text.clone()],
+        Section::Pictures { .. } | Section::Next { .. } => return None,
+    };
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+impl AnswerLayer {
+    /// Opens an address the answer leads to: the page of it that is there,
+    /// or a new one.
+    pub(super) fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
+        let Some((doc, _)) = &self.doc else { return };
+        let known = (1..)
+            .zip(&doc.sources)
+            .find(|(_, s)| s.live && s.url.as_deref() == Some(url));
+        match known {
+            Some((n, _)) => self.open_source(n, cx),
+            None => cx.emit(AnswerIntent::OpenLink(doc.card, url.to_owned())),
+        }
+    }
+
+    fn follows(&self, cx: &mut Context<Self>) -> Hears<SharedString> {
+        let layer = cx.weak_entity();
+        std::rc::Rc::new(move |url, _, cx| {
+            let _ = layer.update(cx, |this, cx| this.open_link(&url, cx));
+        })
+    }
+
+    fn runs(&self, doc: &AnswerView, words: &[Span], sight: &Sight) -> Vec<Run> {
+        words
+            .iter()
+            .enumerate()
+            .filter_map(|(i, span)| {
+                Some(match span {
+                    Span::Plain(s) => Run::Plain(s.clone().into()),
+                    Span::Strong(s) => Run::Strong(s.clone().into()),
+                    Span::Soft(s) => Run::Soft(s.clone().into()),
+                    Span::Code(s) => Run::Code(s.clone().into()),
+                    Span::Link { words, url } => {
+                        Run::Link(words.clone().into(), url.clone().into())
+                    }
+                    Span::Cite(n) => {
+                        // One page that carries several sentences in a row
+                        // is named after the last of them.
+                        let next = words[i + 1..].iter().find_map(|s| match s {
+                            Span::Cite(n) => Some(n),
+                            _ => None,
+                        });
+                        if next == Some(n) {
+                            return None;
+                        }
+                        let source = doc.source(*n)?;
+                        Run::Mark(Cited {
+                            source: *n,
+                            site: source.site.clone(),
+                            title: source.title.clone(),
+                            icon: self.tuned(&source.icon, &sight.look),
+                        })
+                    }
+                })
+            })
+            .collect()
+    }
+
+    /// The page, `room` wide. `alone` leaves out what was asked, where that
+    /// already stands over it.
+    pub(super) fn paper_of(
+        &mut self,
+        doc: &AnswerView,
+        room: f32,
+        (sight, trace): (&Sight, &Trace),
+        (live, asked): (bool, bool),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = sight.scale;
+        let mut page = div().flex().flex_col().w(s.at(room));
+        if asked {
+            let asked = zephium_host::cards::runs::regional(&super::after::first_line(&doc.asked));
+            let asked = look::words(asked, text::small(), 2, sight.look.ink.tertiary, s);
+            page = page.child(asked.pb(s.of(space::s6())));
+        }
+        let next = |b: &&Block| !matches!(section(b), Some(Section::Next { .. }));
+        let blocks: Vec<&Block> = doc.blocks.iter().filter(next).collect();
+        let titled = doc.title_of().is_some();
+        let opening = blocks
+            .iter()
+            .position(|b| matches!(section(b), Some(Section::Text { .. })))
+            .filter(|i| *i <= usize::from(titled));
+        // A few words that are the whole answer are read before anything.
+        let letters: usize = blocks.iter().map(|b| b.part.letters()).sum();
+        let voice = |i: usize| match opening == Some(i) {
+            true if !titled && letters <= GLANCE => Voice::Glance,
+            true if titled || letters <= 320 => Voice::Opens,
+            _ => Voice::Goes,
+        };
+        let mut before: Option<&Block> = None;
+        let mut i = 0;
+        while let Some(block) = blocks.get(i) {
+            let same = blocks[i..].iter().take_while(|b| shows(b)).count();
+            let drawn = if same > 1 {
+                let list = blocks[i..i + same].iter().copied();
+                self.strip(doc, block.id, list, room, sight, cx)
+            } else {
+                self.piece(doc, block, room, voice(i), (sight, trace), live, cx)
+            };
+            i += same.max(1);
+            if let Some(drawn) = drawn {
+                let gap = before.map_or(gpui::px(0.), |b| between(b, block));
+                page = page.child(div().pt(s.of(gap)).child(drawn));
+                before = Some(block);
+            }
+        }
+        page.into_any_element()
+    }
+
+    /// One part of the page.
+    #[allow(clippy::too_many_arguments)]
+    fn piece(
+        &mut self,
+        doc: &AnswerView,
+        block: &Block,
+        width: f32,
+        voice: Voice,
+        (sight, trace): (&Sight, &Trace),
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (s, look, id) = (sight.scale, sight.look, block.id);
+        let came = self
+            .arrived
+            .get(&id)
+            .map_or(1., |at| super::layer::eased(*at));
+        let Some(section) = section(block) else {
+            return self.tool(doc, block, width, sight, live, cx);
+        };
+        let drawn = match section {
+            Section::Title { text: words } => {
+                look::words(words.clone(), text::heading(), 4, look.ink.primary, s)
+                    .into_any_element()
+            }
+            Section::Heading { text: words } => {
+                look::words(words.clone(), heading(), 3, look.ink.primary, s).into_any_element()
+            }
+            Section::Text { words } => Prose {
+                id: format!("text-{id}").into(),
+                runs: self.runs(doc, words, sight),
+                step: match voice {
+                    Voice::Glance => Step {
+                        weight: text::label().weight,
+                        ..text::heading()
+                    },
+                    Voice::Opens => text::lead(),
+                    Voice::Goes => text::reading(),
+                },
+                ink: look.ink.primary,
+                lines: None,
+                trace: trace.clone(),
+                open: self.follows(cx),
+                scale: s,
+            }
+            .into_any_element(),
+            Section::List {
+                style: Style::Tasks,
+                items,
+            } => self.tasks(doc, id, items, (sight, trace), live, cx),
+            Section::List { style, items } => Lines {
+                id,
+                items: items.iter().map(|w| self.runs(doc, w, sight)).collect(),
+                mark: match style {
+                    Style::Steps => Mark::Step,
+                    _ => Mark::Point,
+                },
+                trace: trace.clone(),
+                open: self.follows(cx),
+                scale: s,
+            }
+            .into_any_element(),
+            Section::Facts { items } => Facts {
+                id,
+                items: items
+                    .iter()
+                    .enumerate()
+                    .map(|(at, i)| {
+                        let mut runs = self.runs(doc, &i.value, sight);
+                        // Facts of one page in a row name it once.
+                        let next = items.get(at + 1).and_then(|n| n.value.last());
+                        if i.value.last().is_some() && i.value.last() == next {
+                            runs.retain(|r| !matches!(r, Run::Mark(_)));
+                        }
+                        if let Some(Run::Plain(first)) = runs.first_mut() {
+                            *first = capital(first).into();
+                        }
+                        (i.label.clone().into(), runs)
+                    })
+                    .collect(),
+                width,
+                trace: trace.clone(),
+                open: self.follows(cx),
+                scale: s,
+            }
+            .into_any_element(),
+            Section::Grid {
+                columns,
+                rows,
+                pick,
+            } => self.grid(doc, id, (columns, rows, *pick), width, (sight, trace), cx),
+            Section::Items { items } => look::Opens {
+                id,
+                items: items
+                    .iter()
+                    .map(|item| {
+                        let site = crate::media::site_name(&item.url).unwrap_or_default();
+                        let icon = doc
+                            .sources
+                            .iter()
+                            .find(|s| s.site.as_ref() == site && s.icon.is_some())
+                            .and_then(|s| self.tuned(&s.icon, &look));
+                        // Its own site needs no second mark.
+                        let mut detail = self.runs(doc, &item.detail, sight);
+                        detail.retain(|r| !matches!(r, Run::Mark(c) if c.site == site));
+                        if let Some(Run::Plain(first)) = detail.first_mut() {
+                            *first = capital(first).into();
+                        }
+                        Way {
+                            name: item.name.clone().into(),
+                            detail,
+                            site: site.into(),
+                            icon,
+                            url: item.url.clone().into(),
+                        }
+                    })
+                    .collect(),
+                trace: trace.clone(),
+                open: self.follows(cx),
+                scale: s,
+            }
+            .into_any_element(),
+            Section::Pictures { .. } | Section::Video { .. } => {
+                self.strip(doc, id, std::iter::once(block), width, sight, cx)?
+            }
+            Section::Chart {
+                unit,
+                points,
+                course: true,
+            } => Course {
+                id,
+                points: points
+                    .iter()
+                    .map(|p| {
+                        let v = p.value as f64 / 1e6;
+                        (p.label.clone().into(), quantity(v, unit).into(), v as f32)
+                    })
+                    .collect(),
+                unit: SharedString::default(),
+                scale: s,
+            }
+            .into_any_element(),
+            Section::Chart { unit, points, .. } => {
+                let longs: Vec<f32> = points.iter().map(|p| p.value as f32 / 1e6).collect();
+                look::Bars {
+                    id,
+                    bars: points
+                        .iter()
+                        .zip(self.bars_now(id, &longs))
+                        .enumerate()
+                        .map(|(i, (p, long))| look::Bar {
+                            name: p.label.clone().into(),
+                            value: quantity(p.value as f64 / 1e6, unit).into(),
+                            long,
+                            source: Some(p.source).filter(|n| *n > 0),
+                            picked: p.picked,
+                            new: self.fresh(id, i),
+                        })
+                        .collect(),
+                    unit: SharedString::default(),
+                    trace: trace.clone(),
+                    scale: s,
+                }
+                .into_any_element()
+            }
+            Section::Quote { text: said, source } => {
+                let who = self.runs(doc, &[Span::Cite(*source)], sight);
+                let site = doc.source(*source).map(|s| s.site.clone());
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(s.of(space::s4()))
+                    .child(Quote {
+                        words: said.clone().into(),
+                        scale: s,
+                    })
+                    .children(site.filter(|_| !who.is_empty()).map(|_| {
+                        div()
+                            .pl(s.of(space::s16() + space::s2()))
+                            .child(self.origins(doc, &[*source], (sight, trace)))
+                    }))
+                    .into_any_element()
+            }
+            Section::Code {
+                language,
+                text: code,
+            } => Snippet {
+                id,
+                language: language.clone().into(),
+                words: code.clone().into(),
+                scale: s,
+            }
+            .into_any_element(),
+            Section::Next { .. } => return None,
+        };
+        Some(div().opacity(came).child(drawn).into_any_element())
+    }
+
+    /// A clock, a sum or a control that stands in the page.
+    fn tool(
+        &mut self,
+        doc: &AnswerView,
+        block: &Block,
+        width: f32,
+        sight: &Sight,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if let Part::Control {
+            label,
+            input,
+            value,
+        } = &block.part
+            && !live
+        {
+            let (name, currency) = super::parts::named(label);
+            let line = format!("{} · {}", name, input.reads(*value, currency));
+            let ink = sight.look.ink.secondary;
+            return Some(look::words(line, text::body(), 2, ink, sight.scale).into_any_element());
+        }
+        // The words over it already name the day.
+        if let Part::Day { .. } = &block.part {
+            let drawn = self.part(doc, block, width, sight, cx)?;
+            let (ink, s) = (sight.look.ink.tertiary, sight.scale);
+            let date = look::words(drawn.name, text::small(), 1, ink, s);
+            let day = div().flex().flex_col().gap(s.of(space::s2()));
+            return Some(day.child(date).child(drawn.body).into_any_element());
+        }
+        self.standing(doc, block, width, sight, cx)
+    }
+
+    fn tasks(
+        &mut self,
+        doc: &AnswerView,
+        id: u16,
+        items: &[Words],
+        (sight, trace): (&Sight, &Trace),
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = sight.scale;
+        let made = self.made.contains(&id);
+        let list = Lines {
+            id,
+            items: items.iter().map(|w| self.runs(doc, w, sight)).collect(),
+            mark: if made { Mark::Made } else { Mark::ToDo },
+            trace: trace.clone(),
+            open: self.follows(cx),
+            scale: s,
+        };
+        let act = if made {
+            Act::done("In Tasks")
+        } else {
+            let (layer, card) = (cx.weak_entity(), doc.card);
+            Act::new(
+                match items.len() {
+                    1 => "Make it a task".to_owned(),
+                    n => format!("Make {n} tasks"),
+                },
+                std::rc::Rc::new(move |_, cx| {
+                    let _ = layer.update(cx, |this, cx| {
+                        this.made.insert(id);
+                        cx.emit(AnswerIntent::Tasks(card, id));
+                        cx.notify();
+                    });
+                }),
+            )
+            .sign(Sign::Task)
+        };
+        let ready = live && doc.next.is_none();
+        div()
+            .flex()
+            .flex_col()
+            .gap(s.of(space::s12()))
+            .child(list)
+            .when(ready, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .child(act.draw(("plan-tasks", id as usize), &sight.look, s)),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn grid(
+        &mut self,
+        doc: &AnswerView,
+        id: u16,
+        (columns, rows, pick): (&[String], &[zephium_host::cards::runs::Row], Option<u8>),
+        width: f32,
+        (sight, trace): (&Sight, &Trace),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if things(rows) {
+            // Where one page speaks for all of them, it is named once.
+            let first = rows[0].source;
+            let one = rows.iter().all(|r| r.source == first).then_some(first);
+            let things = rows
+                .iter()
+                .map(|row| {
+                    let source = doc.source(row.source).cloned();
+                    let mut cells = row.cells.iter();
+                    Thing {
+                        name: cells
+                            .next()
+                            .map(|w| self.runs(doc, w, sight))
+                            .unwrap_or_default(),
+                        cells: cells
+                            .map(|w| match empty(&spoken(w)) {
+                                true => vec![Run::Plain("Not stated".into())],
+                                false => self.runs(doc, w, sight),
+                            })
+                            .collect(),
+                        picture: match one {
+                            Some(_) => Still::None,
+                            None => self.page_look(source.as_ref(), cx),
+                        },
+                        icon: source
+                            .as_ref()
+                            .and_then(|s| self.tuned(&s.icon, &sight.look)),
+                        site: match one {
+                            Some(_) => SharedString::default(),
+                            None => source.map(|s| s.site).unwrap_or_default(),
+                        },
+                        source: Some(row.source).filter(|n| *n > 0),
+                        picked: row.picked,
+                    }
+                })
+                .collect();
+            let shelf = Shelf {
+                id,
+                heads: columns.iter().map(|c| c.clone().into()).collect(),
+                things,
+                pick: "Best fit".into(),
+                width,
+                trace: trace.clone(),
+                open: self.follows(cx),
+                scale: sight.scale,
+            };
+            let from = one.map(|n| self.origins(doc, &[n], (sight, trace)));
+            return div()
+                .flex()
+                .flex_col()
+                .gap(sight.scale.of(space::s8()))
+                .child(shelf)
+                .children(from)
+                .into_any_element();
+        }
+        let grid = look::Grid {
+            id,
+            heads: columns.iter().map(|c| c.clone().into()).collect(),
+            pictures: Vec::new(),
+            rows: rows
+                .iter()
+                .map(|row| {
+                    let mut cells = row.cells.iter();
+                    let name = cells.next().map(|c| spoken(c)).unwrap_or_default();
+                    let cells = cells.map(|words| {
+                        let said = spoken(words);
+                        let said = match empty(&said) {
+                            true => String::new(),
+                            false => capital(&said),
+                        };
+                        look::GridCell {
+                            figure: None,
+                            words: said.into(),
+                            source: words.iter().find_map(|w| match w {
+                                Span::Cite(n) => Some(*n),
+                                _ => None,
+                            }),
+                            new: 0.,
+                        }
+                    });
+                    (name.into(), cells.collect())
+                })
+                .collect(),
+            sums: rows.iter().map(|r| r.picked).collect(),
+            pick: pick.map(usize::from),
+            from: None,
+            trace: trace.clone(),
+            scale: sight.scale,
+        };
+        look::Living::grid(grid).into_any_element()
+    }
+
+    /// Pictures and films that follow each other stand side by side.
+    fn strip<'a>(
+        &mut self,
+        doc: &AnswerView,
+        id: u16,
+        blocks: impl Iterator<Item = &'a Block>,
+        width: f32,
+        sight: &Sight,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let mut shots = Vec::new();
+        for block in blocks {
+            match section(block) {
+                Some(Section::Pictures { items }) => {
+                    for item in items {
+                        let source = doc.source(item.source).cloned();
+                        let still = self.page_look(source.as_ref(), cx);
+                        // One that never came leaves no empty frame behind.
+                        if still.is_none() {
+                            continue;
+                        }
+                        let (layer, n) = (cx.weak_entity(), item.source);
+                        shots.push(Shot {
+                            still,
+                            says: item.text.clone().into(),
+                            icon: source
+                                .as_ref()
+                                .and_then(|s| self.tuned(&s.icon, &sight.look)),
+                            site: source.map(|s| s.site).unwrap_or_default(),
+                            film: false,
+                            press: std::rc::Rc::new(move |_, cx| {
+                                let _ = layer.update(cx, |this, cx| this.open_source(n, cx));
+                            }),
+                        });
+                    }
+                }
+                Some(Section::Video { url, title }) => {
+                    let still = self.look_of(url, cx);
+                    let site: SharedString =
+                        crate::media::site_name(url).unwrap_or_default().into();
+                    let icon = doc.sources.iter().find(|s| s.site == site);
+                    let icon = icon.and_then(|s| self.tuned(&s.icon, &sight.look));
+                    let (open, url) = (self.follows(cx), SharedString::from(url.clone()));
+                    shots.push(Shot {
+                        still,
+                        says: title.clone().into(),
+                        icon,
+                        site,
+                        film: true,
+                        press: std::rc::Rc::new(move |window, cx| open(url.clone(), window, cx)),
+                    });
+                }
+                _ => {}
+            }
+        }
+        (!shots.is_empty()).then(|| {
+            Strip {
+                id,
+                shots,
+                width,
+                scale: sight.scale,
+            }
+            .into_any_element()
+        })
+    }
+
+    /// What could be asked next, each one press away.
+    pub(super) fn next_of(
+        &self,
+        doc: &AnswerView,
+        sight: &Sight,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let asks = doc.next_asks();
+        let card = doc.card;
+        let items = asks.into_iter().map(|words| {
+            let (layer, ask) = (cx.weak_entity(), words.to_string());
+            let press: zephium_ui::parts::Handler = std::rc::Rc::new(move |_, cx| {
+                let _ = layer.update(cx, |_, cx| {
+                    cx.emit(AnswerIntent::Further(card, ask.clone()));
+                });
+            });
+            (words, press)
+        });
+        let items: Vec<_> = items.collect();
+        (!items.is_empty()).then(|| {
+            Onward {
+                id: 0,
+                items,
+                scale: sight.scale,
+            }
+            .into_any_element()
+        })
+    }
+}
+
+/// The name of a stretch of the page.
+fn heading() -> Step {
+    Step {
+        weight: text::title().weight,
+        ..text::lead()
+    }
+}
+
+/// The room between two parts: a heading belongs to what follows it.
+fn between(before: &Block, block: &Block) -> gpui::Pixels {
+    match (section(before), section(block)) {
+        (Some(Section::Title { .. } | Section::Heading { .. }), _) => space::s8(),
+        (_, Some(Section::Heading { .. })) => space::s32(),
+        // A table is named by its own head.
+        (_, Some(Section::Grid { .. })) => space::s24(),
+        (Some(Section::Grid { .. }), _) => space::s24(),
+        (Some(Section::Text { .. }), Some(Section::Text { .. })) => space::s12(),
+        (Some(Section::Text { .. }), Some(Section::List { .. })) => space::s12(),
+        _ => space::s16(),
+    }
+}

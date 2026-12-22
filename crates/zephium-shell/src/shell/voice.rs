@@ -4,6 +4,7 @@ use super::*;
 
 use island::Voice;
 use std::{sync::Arc, time::Instant};
+use zephium_host::cards::runs as core;
 use zephium_host::voice::{Control, Conversation, Fault, Stop};
 use zephium_ui::parts::island::Spoken;
 mod route;
@@ -340,6 +341,9 @@ impl Shell {
             .find_map(|block| match &block.part {
                 answer::Part::Text { text, .. } if !text.trim().is_empty() => {
                     Some(short_answer(text))
+                }
+                answer::Part::Written(core::Section::Text { words }) => {
+                    Some(short_answer(&core::spoken(words)))
                 }
                 _ => None,
             })

@@ -92,6 +92,10 @@ impl Shell {
                 let site = url
                     .and_then(media::site_name)
                     .unwrap_or_else(|| s.summary());
+                let site = match &s.page {
+                    Some((_, title)) => answer::spelled(&site, title),
+                    None => site.into(),
+                };
                 // The layer tunes the icon to the appearance it draws on.
                 let board = self.board.borrow();
                 let media = &board.media;
@@ -105,7 +109,7 @@ impl Shell {
                     });
                 answer::Source {
                     card,
-                    site: site.into(),
+                    site,
                     icon,
                     title: s
                         .page
@@ -116,6 +120,7 @@ impl Shell {
                     url: s.page.as_ref().map(|(u, _)| u.clone().into()),
                     picture: card.filter(|_| live).and_then(|id| media.picture(id)),
                     live,
+                    entered: s.entered,
                 }
             })
             .collect();
