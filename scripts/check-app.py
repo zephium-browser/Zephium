@@ -13,6 +13,7 @@ import time
 
 # Other scripts run this file by its path, without its folder to import from.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_outside
 import check_windows
 import check_quit
 
@@ -371,6 +372,12 @@ def report(out, log, status, samples, windows, *, camera=True):
                           "prompt", "Skipped", "Cliffs", "link", "window", "grouped children",
                           "two pages", "second page in use", "press in the second page",
                           "a press moves the field")
+    outside = only == "outside"
+    if outside:
+        required_steps = ("clean quit", "journey complete", "outside listening", "outside asked to join")
+        if "ZEPHIUM_CHECK_ERRANDS" not in os.environ:
+            required_steps += ("outside asked before a press", "outside work stopped",
+                               "outside stays stopped")
     watch = only == "watch"
     if watch:
         required_steps = ("clean quit", "journey complete", "watch saved", "watch baseline", "watch changed", "watch seen")
@@ -408,7 +415,7 @@ def report(out, log, status, samples, windows, *, camera=True):
         walked, broken = check_windows.verdict(windows)
         passes += walked
         failures += broken
-    full = not (talk or voice or watch or morning or press or quitting
+    full = not (talk or voice or outside or watch or morning or press or quitting
                 or only in ("browse", "workflow", "agent", "pages", "places", "services", "extensions", "migration"))
     if (full and not {5, 60} <= set(samples)) or ((full or only == "browse") and elapsed == "missing"):
         failures.append("missing measurements")
@@ -545,6 +552,9 @@ def environment(out, *, camera=True, quit_kind=None):
             env["ZEPHIUM_SEARCH_ORIGIN"] = f"http://127.0.0.1:{site.server_port}"
         else:
             env["ZEPHIUM_SEARCH_ORIGIN"] = local[0]
+        # Errands on the real web go the way an ordinary window goes.
+        if "ZEPHIUM_CHECK_ERRANDS" in env:
+            env.pop("ZEPHIUM_SEARCH_ORIGIN")
         for server in (other, site):
             threading.Thread(target=server.serve_forever, args=(0.05 if quit_kind else 0.5,), daemon=True).start()
         try:
@@ -595,7 +605,7 @@ def run(binary, out, sample=None, windows=False, *, camera=True):
                         # Only the check's own pages and the extensions' are open.
                         if only_extensions and line.startswith("extension"):
                             print(line.rstrip()[:400], flush=True)
-                        if line.startswith("SEEN "):
+                        if line.startswith(("SEEN ", "Browser shutdown", "Temporary storage", "Cannot", "Could not")):
                             print(line.rstrip()[:600], flush=True)
                         if sample and scenes.is_set() and line.startswith(("MEASURE ", "PASS ", "FAIL ")):
                             sample(app, line.rstrip())
@@ -616,6 +626,11 @@ def run(binary, out, sample=None, windows=False, *, camera=True):
                             threading.Thread(target=rest, daemon=True).start()
             reader = threading.Thread(target=drain, daemon=True)
             reader.start()
+            if os.getenv("ZEPHIUM_CHECK_ONLY") == "outside":
+                def errands():
+                    for label, passed in check_outside.drive(out):
+                        log.append(f"{'PASS' if passed else 'FAIL'} {label}\n")
+                threading.Thread(target=errands, daemon=True).start()
             try:
                 for second in (5, 60):
                     if wait(app, lambda: started + second, sample, scenes):

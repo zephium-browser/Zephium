@@ -8,6 +8,8 @@ mod formula;
 mod model;
 mod money;
 mod run;
+#[cfg(test)]
+mod shared;
 mod skills;
 use crate::*;
 pub use answer::*;
@@ -15,11 +17,12 @@ pub use call::LeadModel;
 pub use evidence::{access_challenge, page_passages, Passage};
 pub(crate) use money::prices;
 pub use money::regional;
-pub use run::{Control, Document, Listing, Run, RunService, ATTACHED_PAGE, MOST_WORDS};
+pub use run::{Command, Control, Document, Listing, Run, RunService, ATTACHED_PAGE, MOST_WORDS};
 use serde::{Deserialize, Serialize};
 pub use skills::{describe, SkillInfo};
 use std::future::Future;
 use tokio::sync::watch;
+use zephium_control::catalog::Reach;
 use zephium_core::work::{
     artifact::{WorkEvidenceLink, WorkEvidencePreviewV1, WorkEvidenceSourceV1},
     model::WorkModelError,
@@ -143,6 +146,19 @@ pub enum Effect {
     Pay,
     Delete,
     Irreversible,
+}
+
+impl Effect {
+    /// How far it goes, by the list that every agent shares.
+    pub fn reach(self) -> Reach {
+        match self {
+            Self::Local => Reach::Changes,
+            Self::Enter => Reach::AsThem,
+            Self::Send | Self::Publish | Self::Pay | Self::Delete | Self::Irreversible => {
+                Reach::Leaves
+            }
+        }
+    }
 }
 
 /// The host derives this from its own policy and a fresh semantic observation.

@@ -132,7 +132,7 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
                     .any(|v| v.kind == CardKind::AgentSession(k.run))
                 && frame.attention.tasks.get(&k.run).is_some_and(|(t, _)| {
                     t.run
-                        && t.context.owner == Owner::Agent
+                        && matches!(t.context.owner, Owner::Agent | Owner::OutsideAgent(_))
                         && t.context.workspace == c.scope.workspace
                 })
         }),

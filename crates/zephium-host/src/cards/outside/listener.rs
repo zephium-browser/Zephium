@@ -1,4 +1,5 @@
-//! A registration lasts until access is cut, listening stops or this profile closes.
+//! A connection the person allowed lasts until they remove it. It is live
+//! while this profile is open and its switch is on.
 use super::{reviewable, Event, Granted, Permission, Profile};
 use crate::door::Product;
 use crate::{
@@ -14,15 +15,13 @@ use tokio::{
     task::JoinHandle,
 };
 use zephium_control::{
-    catalog::types::Profile as IdentityProfile,
-    files::ControlFiles,
+    files::{ControlFiles, Known},
     grants::FileGrantIssuer,
-    ports::{ClientRegistry, PairApproval, Pairing},
-    registry::MemoryRegistry,
+    ports::{ClientKind, PairApproval, Pairing, Profile as IdentityProfile},
+    registry::Registry,
     server::Server,
     transport::{Identity, RegularProfile},
     wire::{Error, Pair},
-    ScopeSet,
 };
 use zephium_core::preferences::{Preference, PreferenceValue};
 use zephium_product::{
@@ -33,11 +32,13 @@ use zephium_product::{
 type Failure = zephium_product::Error;
 pub(super) struct Local {
     profile: IdentityProfile,
+    /// A window that keeps nothing listens under a name of its own.
+    temporary: bool,
     #[cfg(test)]
     test_dir: std::path::PathBuf,
     settings: crate::owner::Feed<Settings>,
     save: Arc<dyn Fn(SettingChange) -> crate::owner::Result<crate::owner::Receipt> + Send + Sync>,
-    registry: Arc<MemoryRegistry>,
+    registry: Arc<Registry>,
     control: WorkspaceControl,
     product: Product,
     visible: Presentation,
@@ -69,10 +70,11 @@ impl Local {
             id: id.to_string(),
             name,
         };
-        let registry = Arc::new(MemoryRegistry::default());
+        let registry = Arc::new(Registry::default());
         registry.add_profile(profile_id.clone());
         let local = Arc::new(Self {
             profile: profile_id,
+            temporary: profile.dir.temporary,
             #[cfg(test)]
             test_dir: profile.dir.path.clone(),
             registry,
@@ -96,6 +98,10 @@ impl Local {
     pub(super) fn enabled(&self) -> bool {
         self.settings.borrow().value.enabled(Preference::Outside)
     }
+    pub(super) fn listening(&self) -> bool {
+        self.files()
+            .is_some_and(|files| files.discovery().is_ok_and(|d| d.pid == std::process::id()))
+    }
     pub(super) fn failed(&self) -> bool {
         self.failed.load(Ordering::Acquire)
     }
@@ -111,14 +117,14 @@ impl Local {
         Ok(())
     }
     pub(super) fn grants(&self) -> Vec<Granted> {
-        let clients = self.registry.list(&self.profile.id).unwrap_or_default();
+        let clients = self.registry.list(&self.profile.id);
         self.control
             .grants()
             .unwrap_or_default()
             .into_iter()
             .filter_map(|g| {
-                let client = clients.iter().find(|c| c.id == g.client)?;
-                if client.kind == zephium_control::ports::ClientKind::Session {
+                let client = clients.iter().find(|c| c.client == g.client)?;
+                if client.kind == ClientKind::Session {
                     return None;
                 }
                 Some(Granted {
@@ -129,9 +135,33 @@ impl Local {
                     pages: g.pages,
                     change: g.change,
                     workflows: g.workflows,
+                    sites: g.sites,
                 })
             })
             .collect()
+    }
+    /// Lets a connected program work, or only look, from now on.
+    pub(super) async fn let_work(&self, g: &Granted, work: bool) -> Result<(), Failure> {
+        let mut grants = self.control.grants().map_err(|_| Failure::Unavailable)?;
+        let at = grants
+            .iter()
+            .position(|v| v.client == g.client && v.space == g.space)
+            .ok_or(Failure::Missing)?;
+        let grant = Grant {
+            change: work,
+            ..grants.swap_remove(at)
+        };
+        // Taking it back ends what is under way first.
+        self.control
+            .revoke(&g.client, g.space)
+            .map_err(|_| Failure::Unavailable)?;
+        self.registry.let_work(&g.client, work);
+        self.control
+            .grant(grant)
+            .await
+            .map_err(|_| Failure::Unavailable)?;
+        self.remember(&g.client);
+        Ok(())
     }
     pub(super) async fn cut(self: &Arc<Self>, g: &Granted) -> Result<(), Failure> {
         let local = self.clone();
@@ -140,13 +170,10 @@ impl Local {
         let paired = g.label.is_some();
         // A commit can hold the grant lock. Never wait for it on the UI thread.
         tokio::task::spawn_blocking(move || {
-            local
-                .registry
-                .revoke(&id)
-                .map_err(|_| Failure::Unavailable)?;
+            local.registry.revoke(&id);
             local
                 .control
-                .revoke(id.clone(), space)
+                .revoke(&id, space)
                 .map_err(|_| Failure::Unavailable)?;
             if paired
                 && let Some(files) = local
@@ -155,12 +182,69 @@ impl Local {
                     .map_err(|_| Failure::Unavailable)?
                     .as_ref()
             {
-                files.delete_token(&id).map_err(|_| Failure::Unavailable)?;
+                files.forget(&id).map_err(|_| Failure::Unavailable)?;
             }
             Ok(())
         })
         .await
         .map_err(|_| Failure::Unavailable)?
+    }
+    /// Those the person allowed earlier are connected again.
+    async fn restore(&self, files: &ControlFiles) {
+        for known in files.known(&self.profile.id) {
+            let Some(space) = known.caller.space.as_deref().and_then(SpaceId::parse) else {
+                continue;
+            };
+            let client = known.caller.client.clone();
+            let grant = Grant {
+                client: client.clone(),
+                space,
+                change: known.caller.work,
+                pages: false,
+                workflows: vec![],
+                sites: known.sites,
+            };
+            match self.control.grant(grant).await {
+                Ok(()) => {
+                    if self.registry.register(known.caller, known.digest).is_err() {
+                        let _ = self.control.revoke(&client, space);
+                    }
+                }
+                // Its space is gone, and with it what it was let into.
+                Err(Error::NotFound) => {
+                    let _ = files.forget(&client);
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    fn files(&self) -> Option<ControlFiles> {
+        self.files.lock().ok()?.clone()
+    }
+    fn remember(&self, client: &str) {
+        let grants = self.control.grants().unwrap_or_default();
+        if let Some(files) = self.files()
+            && let Some((caller, digest)) = self.registry.known(client)
+            && let Some(grant) = grants.into_iter().find(|g| g.client == client)
+        {
+            let sites = grant.sites;
+            if files
+                .remember(Known {
+                    caller,
+                    digest,
+                    sites,
+                })
+                .is_err()
+            {
+                eprintln!("A connection could not be kept for next time");
+            }
+        }
+    }
+    pub(super) fn site_allowed(&self, client: &str, _site: &str) {
+        let session = self.registry.known(client);
+        if session.is_some_and(|(caller, _)| caller.kind != ClientKind::Session) {
+            self.remember(client);
+        }
     }
     fn disconnect(&self) {
         if let Ok(mut issuer) = self.issuer.lock()
@@ -170,13 +254,8 @@ impl Local {
         }
         if let Ok(grants) = self.control.grants() {
             for g in grants {
-                let _ = self.registry.revoke(&g.client);
-                let _ = self.control.revoke(g.client.clone(), g.space);
-                if let Ok(files) = self.files.lock()
-                    && let Some(files) = files.as_ref()
-                {
-                    let _ = files.delete_token(&g.client);
-                }
+                self.registry.revoke(&g.client);
+                let _ = self.control.revoke(&g.client, g.space);
             }
         }
     }
@@ -225,7 +304,19 @@ impl Local {
         #[cfg(not(test))]
         let id = Identity::parse(crate::launch::identifier())?;
         #[cfg(not(test))]
+        let id = if self.temporary { id.temporary() } else { id };
+        #[cfg(not(test))]
         let path = id.control_dir()?;
+        // Nothing of a temporary window stays, not even who was connected.
+        struct Gone(Option<std::path::PathBuf>);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                if let Some(path) = self.0.take() {
+                    let _ = std::fs::remove_dir_all(path);
+                }
+            }
+        }
+        let _gone = Gone((self.temporary && !cfg!(test)).then(|| path.clone()));
         #[cfg(all(windows, not(test)))]
         crate::ProfileDirectory::private(
             path.parent()
@@ -234,6 +325,7 @@ impl Local {
         )
         .map_err(std::io::Error::other)?;
         let files = ControlFiles::open(path, true)?;
+        self.restore(&files).await;
         let server = Server::new(
             self.registry.clone(),
             Arc::new(self.control.clone()),
@@ -246,7 +338,7 @@ impl Local {
             default: true,
         }]);
         server
-            .run_with(
+            .run(
                 id,
                 crate::launch::version()
                     .unwrap_or(env!("CARGO_PKG_VERSION"))
@@ -271,7 +363,7 @@ impl Local {
 impl Pairing for Local {
     async fn decide(
         &self,
-        pid: u32,
+        _pid: u32,
         client: &str,
         pair: &Pair,
         profile: Option<&IdentityProfile>,
@@ -280,9 +372,9 @@ impl Pairing for Local {
             || profile.is_some_and(|p| p.id != self.profile.id)
             || !reviewable(&pair.name)
         {
-            return Err(Error::ConfirmDeclined);
+            return Err(Error::Declined);
         }
-        let scope = self.visible.window_scope().ok_or(Error::ConfirmDeclined)?;
+        let scope = self.visible.window_scope().ok_or(Error::Declined)?;
         let snapshot = self
             .product
             .snapshot(scope)
@@ -293,12 +385,14 @@ impl Pairing for Local {
             .iter()
             .find(|s| s.id == scope.space)
             .ok_or(Error::Scope)?;
+        // The name comes from the program. It may not talk to the person.
+        let name = pair.name.replace(['“', '”', '"'], "");
         let detail = format!(
-            "“{}” (local process {pid}) wants to read notes, tasks, answers and shared knowledge in “{}”. Allowing changes also lets it read open pages and add work in this space.",
-            pair.name, space.name
+            "Look: see your notes, tasks and answers in {}, and which pages are open.\nWork: also search, open pages of its own, add notes and tasks, and tidy up.\nIt asks you again before it reads a site as you, and before anything that can’t be undone. What it sees goes to the service behind it.",
+            if space.name.is_empty() { "this space" } else { &space.name }
         );
-        if !reviewable(&detail) {
-            return Err(Error::ConfirmDeclined);
+        if !reviewable(&detail) || !reviewable(&name) {
+            return Err(Error::Declined);
         }
         let (reply, rx) = oneshot::channel();
         self.events
@@ -307,17 +401,17 @@ impl Pairing for Local {
                 run: ResourceId::generate(),
                 detail,
                 can_allow: true,
-                pairing: true,
+                who: Some(name),
                 reply: Some(reply),
             }))
             .map_err(|_| Error::Busy)?;
-        let choice = rx.await.map_err(|_| Error::ConfirmDeclined)?;
+        let choice = rx.await.map_err(|_| Error::Declined)?;
         if !choice.allow {
             let _ = choice.receipt.send(true);
-            return Err(Error::ConfirmDeclined);
+            return Err(Error::Declined);
         }
         if !self.enabled() || !self.visible.active_scope(scope) {
-            return Err(Error::ConfirmDeclined);
+            return Err(Error::Declined);
         }
         let change = choice.change;
         self.control
@@ -325,26 +419,40 @@ impl Pairing for Local {
                 client: client.into(),
                 space: scope.space,
                 change,
-                pages: change,
+                pages: false,
                 workflows: vec![],
+                sites: vec![],
             })
             .await?;
         *self.pending.lock().map_err(|_| Error::Unavailable)? = Some((scope.space, choice.receipt));
         Ok(PairApproval {
             profile: self.profile.clone(),
-            scopes: ScopeSet::workspace(change),
+            space: scope.space.to_string(),
+            work: change,
         })
     }
-    fn finished(&self, client: &str, registered: bool) {
-        if let Ok(mut pending) = self.pending.lock()
-            && let Some((space, receipt)) = pending.take()
-        {
-            if !registered {
-                let _ = self.control.revoke(client.into(), space);
-            }
-            let _ = receipt.send(registered);
-            self.control.notify_access();
+    fn finished(&self, client: &str, registered: bool, replaced: Option<&str>) {
+        let pending = self.pending.lock().ok().and_then(|mut p| p.take());
+        let Some((space, receipt)) = pending else {
+            return;
+        };
+        if registered {
+            self.remember(client);
+        } else {
+            let _ = self.control.revoke(client, space);
         }
+        if let Some(old) = replaced {
+            for grant in self.control.grants().unwrap_or_default() {
+                if grant.client == old {
+                    let _ = self.control.revoke(old, grant.space);
+                }
+            }
+            if let Some(files) = self.files() {
+                let _ = files.forget(old);
+            }
+        }
+        let _ = receipt.send(registered);
+        self.control.notify_access();
     }
 }
 
@@ -356,13 +464,14 @@ mod tests {
     use zephium_control::{transport, wire};
 
     #[tokio::test]
-    async fn off_until_enabled_single_listener_and_two_independent_clients() {
+    async fn off_until_enabled_then_two_programs_that_are_known_again() {
         let (dir, temp) = crate::ProfileDirectory::throwaway().unwrap();
         let profile = Profile::prepare(dir).await.unwrap();
         let (window, writer) = crate::contract::Window::connect(&profile).await.unwrap();
         let canvas = window.current().canvas.clone();
         let pages = Presentation::default();
         pages.bind(canvas.bindings.clone());
+        pages.active(true);
 
         let (events, rx) = async_channel::bounded(8);
         let (control, _requests) = profile.product().control();
@@ -372,82 +481,80 @@ mod tests {
             let mut changes = local.control.grant_changes();
             assert!(!local.enabled() && !path.exists());
             local.enable(true).await.unwrap();
-            let discovery = loop {
-                if let Ok(files) = ControlFiles::open(path.clone(), false)
-                    && let Ok(d) = files.discovery()
-                {
-                    break d;
-                }
+            while !local.listening() {
                 assert!(!local.failed());
                 changes.changed().await.unwrap();
-            };
+            }
+            let files = ControlFiles::open(path.clone(), false).unwrap();
+            let discovery = files.discovery().unwrap();
             assert_eq!(discovery.profiles.len(), 1);
             assert!(local.listen().await.is_err());
             let id = Identity::parse(&format!("app.zephium.test-{}", profile.id())).unwrap();
-            let pair = async |kind: &str| {
+            let open = async |kind: &str, who: Value| {
+                let discovery = files.discovery().unwrap();
                 let stream = transport::connect(id.clone(), &discovery).await.unwrap();
                 let (r, mut tx) = tokio::io::split(stream);
-                let mut lines = wire::Lines::new(BufReader::new(r), wire::RESPONSE_BYTES);
-                let hello = json!({
-                    "jsonrpc":"2.0","id":1,"method":"hello",
-                    "params":{
-                        "protocol":wire::PROTOCOL,
-                        "client":{"name":kind,"version":"1","kind":kind},
-                        "pair":{"kind":kind,"name":kind}
-                    }
-                });
+                let lines = wire::Lines::new(BufReader::new(r), wire::RESPONSE_BYTES);
+                let mut hello = json!({"protocol":wire::PROTOCOL,
+                    "client":{"name":kind,"version":"1","kind":kind}});
+                for (key, value) in who.as_object().unwrap() {
+                    hello[key] = value.clone();
+                }
+                let hello = json!({"jsonrpc":"2.0","id":1,"method":"hello","params":hello});
                 wire::send(&mut tx, &hello, wire::REQUEST_BYTES)
                     .await
                     .unwrap();
+                (tx, lines)
+            };
+            let look = json!({"jsonrpc":"2.0","id":2,"method":"call",
+                "params":{"action":"look","params":{}}});
+            let mut open_now = vec![];
+            for kind in ["cli", "mcp"] {
+                let who = json!({"pair":{"name":format!("A “{kind}”")}});
+                let (mut tx, mut lines) = open(kind, who).await;
                 let Event::Outside(mut prompt) = rx.recv().await.unwrap() else {
                     panic!()
                 };
-                assert!(prompt.pairing);
-                pages.active(true);
+                // The name cannot close its own quotation.
+                assert_eq!(prompt.who.as_deref(), Some(format!("A {kind}").as_str()));
                 assert!(prompt.choose(true, kind == "cli").unwrap().await.unwrap());
-                assert_eq!(
-                    lines.next::<Value>().await.unwrap().unwrap()["result"]["workspace"],
-                    true
-                );
-                (tx, lines)
-            };
-            let (mut a, mut first) = pair("cli").await;
-            let (mut b, mut second) = pair("mcp").await;
+                let hello = lines.next::<Value>().await.unwrap().unwrap();
+                assert_eq!(hello["result"]["work"], json!(kind == "cli"));
+                wire::send(&mut tx, &look, wire::REQUEST_BYTES)
+                    .await
+                    .unwrap();
+                assert!(lines.next::<Value>().await.unwrap().unwrap()["result"].is_object());
+                open_now.push((tx, lines));
+            }
             let grants = local.grants();
             assert_eq!(grants.len(), 2);
-            let call = json!({
-                "jsonrpc":"2.0","id":2,"method":"call",
-                "params":{"action":"workspace.inspect","params":{"request":{"op":"spaces"}}}
-            });
-            let watch = json!({
-                "jsonrpc":"2.0","id":3,"method":"call",
-                "params":{"action":"workspace.watch","params":{
-                    "space":canvas.scope.space,"workspace":canvas.scope.workspace,"after":i64::MAX
-                }}
-            });
-            wire::send(&mut a, &watch, wire::REQUEST_BYTES)
-                .await
-                .unwrap();
-            wire::send(&mut b, &call, wire::REQUEST_BYTES)
-                .await
-                .unwrap();
-            assert_eq!(
-                second.next::<Value>().await.unwrap().unwrap()["result"]["rows"][0]["id"],
-                json!(canvas.scope.space)
-            );
             local
                 .cut(grants.iter().find(|g| g.change).unwrap())
                 .await
                 .unwrap();
-            let lost = first.next::<Value>().await.unwrap().unwrap();
+            let lost = open_now[0].1.next::<Value>().await.unwrap().unwrap();
             assert!(
                 lost["method"] == "access" && lost["params"].is_null() || lost["error"].is_object()
             );
-            assert_eq!(local.grants().len(), 1);
+            local.let_work(&local.grants()[0], true).await.unwrap();
             local.enable(false).await.unwrap();
-            while !local.grants().is_empty() || path.join("endpoint.json").exists() {
+            while !local.grants().is_empty() || local.listening() {
                 changes.changed().await.unwrap();
             }
+            // Switched on again it knows the one that was not removed, and
+            // what that one may do.
+            local.enable(true).await.unwrap();
+            while !local.listening() {
+                changes.changed().await.unwrap();
+            }
+            let [known] = local.grants().try_into().ok().unwrap();
+            assert!(known.change && !known.pages);
+            let key = ControlFiles::key(ClientKind::Mcp, "A “mcp”", &local.profile.id);
+            let token = files.paired_token(&key).unwrap().unwrap();
+            let (_tx, mut lines) = open("mcp", json!({"token":token})).await;
+            let hello = lines.next::<Value>().await.unwrap().unwrap();
+            assert_eq!(hello["result"]["work"], json!(true));
+            assert!(rx.is_empty());
             profile.jobs.stopping.send_replace(true);
             server.await.unwrap();
         };

@@ -74,7 +74,7 @@ impl<H: Capture> Check<'_, H> {
         })?);
         Ok(())
     }
-    fn flow(&mut self, intent: FlowIntent) -> Result<()> {
+    pub(super) fn flow(&mut self, intent: FlowIntent) -> Result<()> {
         self.update(|s, _, cx| s.flow_intent(intent, cx))
     }
     pub(super) fn run_button(&mut self, make: impl FnOnce(u64) -> RunIntent) -> Result<()> {
