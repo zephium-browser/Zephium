@@ -333,8 +333,12 @@ impl Cards for Painter {
     ) -> bool {
         let look = cx.look();
         let corner = radius::well();
-        window.paint_quad(gpui::fill(area, look.tone.well).corner_radii(corner));
         let pan = point(px(origin.x), px(origin.y)) - area.origin;
+        #[cfg(feature = "measure")]
+        if super::measure::material_ground(area, pan, zoom, window, cx) {
+            return true;
+        }
+        window.paint_quad(gpui::fill(area, look.tone.well).corner_radii(corner));
         paint_dots(area, pan, zoom, window, cx);
         true
     }

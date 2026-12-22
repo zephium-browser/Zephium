@@ -438,6 +438,26 @@ impl PageSurface for Surface {
     }
 }
 
+#[cfg(feature = "measure")]
+impl Surface {
+    #[cfg(target_os = "macos")]
+    pub fn measured_renderer(&self) -> Option<i32> {
+        self.native.renderer()
+    }
+
+    /// Local fixture only. Exercise the renderer zoom without moving keyboard focus.
+    pub fn measure_click(&self) -> Result<f64> {
+        let p = self
+            .placement
+            .ok_or_else(|| anyhow::anyhow!("missing placement"))?;
+        ensure!(self.shown && p.laid.is_none() && p.scale < 1.);
+        let (x, y) = (p.bounds.width / 2., p.bounds.height / 2.);
+        ensure!(p.contains(p.bounds.x + x, p.bounds.y + y, &[]));
+        self.native.measure_click(x, y)?;
+        Ok(p.scale)
+    }
+}
+
 #[cfg(all(debug_assertions, feature = "check-app"))]
 impl Surface {
     pub fn ready_for_input(&self) -> bool {

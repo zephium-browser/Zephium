@@ -1277,28 +1277,42 @@ fn blocker_preference_reconciliation_reads_one_exact_authoritative_row() {
 
 #[test]
 fn blocker_preference_reconciliation_rejects_terminal_and_full_queue_admission() {
-    let store = SqliteStore::in_memory().unwrap();
-    store.lifecycle.write().unwrap().terminal_admitted = true;
-    let completions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let callback_completions = completions.clone();
-    assert!(!store.load_profile_blocker_config(
-        ProfileId::from(1),
-        Box::new(move |_| {
-            callback_completions.fetch_add(1, Ordering::Relaxed);
-        }),
-    ));
-    assert_eq!(completions.load(Ordering::Relaxed), 0);
+    let (tx, rx) = mpsc::sync_channel(1);
+    let store = test_store_with_sender(tx);
+    let profile = ProfileId::from(1);
+    let assert_refused = || {
+        let (reply, result) = mpsc::channel();
+        assert!(!store.load_profile_blocker_config(
+            profile,
+            Box::new(move |outcome| reply.send(outcome).unwrap()),
+        ));
+        assert!(matches!(
+            result.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+    };
 
-    let (tx, _rx) = mpsc::sync_channel(0);
-    let full_store = std::mem::ManuallyDrop::new(test_store_with_sender(tx));
-    let callback_completions = completions.clone();
-    assert!(!full_store.load_profile_blocker_config(
-        ProfileId::from(1),
-        Box::new(move |_| {
-            callback_completions.fetch_add(1, Ordering::Relaxed);
-        }),
+    store.lifecycle.write().unwrap().terminal_admitted = true;
+    assert_refused();
+    assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    store.lifecycle.write().unwrap().terminal_admitted = false;
+
+    let (reply, result) = mpsc::channel();
+    assert!(store.load_profile_blocker_config(
+        profile,
+        Box::new(move |outcome| reply.send(outcome).unwrap()),
     ));
-    assert_eq!(completions.load(Ordering::Relaxed), 0);
+    assert_refused();
+    let Cmd::LoadProfileBlockerConfig(owner, done) = rx.try_recv().unwrap() else {
+        panic!("expected a blocker preference request");
+    };
+    assert_eq!(owner, profile);
+    done(BlockerConfigLoadOutcome::NotRegistered);
+    assert_eq!(
+        result.try_recv().unwrap(),
+        BlockerConfigLoadOutcome::NotRegistered
+    );
+    assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
 }
 
 #[test]

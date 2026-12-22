@@ -15,9 +15,111 @@ pub async fn run(shell: WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Resul
             }
         }
     });
+    if std::env::args_os().any(|a| a == "--measure-background") {
+        shell.read_with(cx, |s, _| {
+            if let Some(main) = &s.pages.borrow().main {
+                main.borrow_mut().set_active(true);
+            }
+        })?;
+    }
     println!("MEASURE ready");
     while let Ok(step) = rx.recv().await {
         match step.trim() {
+            "opaque" | "sidebar" | "canvas" | "normal" => {
+                let mode = step.trim();
+                let enabled = cx.update(|window, cx| {
+                    let Some(material) = cx.try_global::<Backdrop>() else {
+                        return false;
+                    };
+                    let on = mode != "opaque";
+                    material.view.enable(on, window);
+                    material.canvas.set(mode == "canvas");
+                    cx.set_global(zephium_ui::parts::field::MeasureField(
+                        on && mode != "normal",
+                    ));
+                    zephium_ui::theme::set_material(on, cx);
+                    window.refresh();
+                    true
+                })?;
+                pause(cx, 600).await;
+                println!("MEASURE {mode} available={enabled}");
+            }
+            "empty" => {
+                fresh(&shell, cx).await?;
+                back(&shell, cx).await?;
+                println!("MEASURE empty");
+            }
+            #[cfg(target_os = "macos")]
+            "renderers" => {
+                let pids = shell.read_with(cx, |s, _| s.pages.borrow().measured_renderers())?;
+                println!("MEASURE renderers {pids:?}");
+            }
+            "single" => {
+                shell.update_in(cx, |s, w, cx| {
+                    let first = s.cards().first().map(|card| card.id);
+                    if let Some(id) = first {
+                        s.open_card(id, w, cx);
+                    }
+                })?;
+                pause(cx, 1100).await;
+                println!("MEASURE single");
+            }
+            "panel" => {
+                let before = cx.update(|w, _| w.frame_duration_snapshot())?;
+                for show in [true, false, true, false] {
+                    shell.update(cx, |s, cx| {
+                        s.show_panel(show.then_some(places::Panel::Tasks), cx)
+                    })?;
+                    pause(cx, 600).await;
+                }
+                let stats = frame_stats(before, cx.update(|w, _| w.frame_duration_snapshot())?, 4)?;
+                println!("MEASURE panel {stats}");
+            }
+            "scale" => {
+                shell.update(cx, |s, cx| {
+                    if let Some(card) = s.cards().first() {
+                        let rect = card.bounds.rect();
+                        let zoom = s.board.borrow().doc_width * 0.6 / rect.size.x;
+                        s.canvas.update(cx, |c, cx| {
+                            c.set_camera(Camera::new(rect.center(), zoom), cx)
+                        });
+                    }
+                })?;
+                pause(cx, 1200).await;
+                println!("MEASURE scale");
+            }
+            "input" => {
+                let base = std::env::var("ZEPHIUM_MEASURE_URL")?;
+                let result = shell.read_with(cx, |s, _| {
+                    let pages = s.pages.borrow();
+                    s.cards().iter().find_map(|card| {
+                        let url = s.store.address(card.id)?;
+                        if !(0..2).any(|i| url == format!("{base}pair/{i}")) {
+                            return None;
+                        }
+                        pages.measure_click(card.id).ok()
+                    })
+                })?;
+                println!("MEASURE input scale={:.3}", result.unwrap_or_default());
+            }
+            "split" => {
+                shell.update_in(cx, |s, w, cx| {
+                    let ids = s.cards().iter().take(2).map(|c| c.id).collect::<Vec<_>>();
+                    if let [a, b] = ids[..] {
+                        if s.place.card().is_some() {
+                            s.side_by_side(w, cx);
+                        } else {
+                            s.open_both(a, b, w, cx);
+                        }
+                    }
+                })?;
+                pause(cx, 1200).await;
+                println!("MEASURE split");
+            }
+            "side-drag" | "split-drag" => {
+                let frames = divider(&shell, step.trim() == "split-drag", cx).await?;
+                println!("MEASURE {} {frames}", step.trim());
+            }
             "frames" => frames(&shell, cx).await?,
             "open" => {
                 let base = std::env::var("ZEPHIUM_MEASURE_URL")?;
@@ -106,7 +208,7 @@ async fn open(shell: &WeakEntity<Shell>, url: &str, cx: &mut AsyncWindowContext)
         })
     };
     if !until(shell, cx, loaded).await? {
-        println!("MEASURE slow {url}");
+        println!("MEASURE slow page");
     }
     pause(cx, 300).await;
     Ok(())
@@ -246,6 +348,14 @@ async fn motion(
     }
     pause(cx, 300).await;
     let after = cx.update(|w, _| w.frame_duration_snapshot())?;
+    frame_stats(before, after, steps)
+}
+
+fn frame_stats(
+    before: gpui::profiler::FrameDurationSnapshot,
+    after: gpui::profiler::FrameDurationSnapshot,
+    steps: usize,
+) -> Result<String> {
     let count = |s: &gpui::profiler::FrameDurationSnapshot| {
         s.by_refresh_interval.iter().fold([0; 4], |n, f| {
             [
@@ -333,6 +443,7 @@ pub fn canvas_cost() -> Result<()> {
         (40, "map"),
         (100, "map"),
         (100, "answer"),
+        (100, "dense"),
     ] {
         bench::run(|b| {
             b.update(|s, _, cx| {
@@ -352,31 +463,44 @@ pub fn canvas_cost() -> Result<()> {
                 draw(b)?;
                 b.settle(|_| true, |s| s.place == Place::Canvas)?;
             }
-            if extra == "map" {
+            if matches!(extra, "map" | "dense") {
                 use zephium_search::{
                     HiddenPage, PageFailure, Reading, ResultsPage, ResultsSource, Source as _,
                 };
-                struct Page;
+                struct Page(bool);
                 impl ResultsSource for Page {
                     fn load(&self, url: url::Url) -> Reading<Result<ResultsPage, PageFailure>> {
+                        let dense = self.0;
                         Box::pin(async move {
                             Ok(ResultsPage {
                                 url,
-                                html: include_str!(
-                                    "../../../zephium-map/tests/fixtures/results/google.html"
-                                )
-                                .into(),
+                                html: if dense {
+                                    let mut html = "<main>".to_owned();
+                                    for i in 0..20 {
+                                        html.push_str(&format!(r#"<article><h2><a href="/goto?url=CAES{i:0128}" data-result-site="Library" data-result-address="library.example › collection › volume {i}">Catalog of illustrated books and reference works, volume {i}</a></h2><p>Items in this volume include individual illustrations and a history of the collection.</p></article>"#));
+                                    }
+                                    html + "</main>"
+                                } else {
+                                    include_str!(
+                                        "../../../zephium-map/tests/fixtures/results/google.html"
+                                    )
+                                    .into()
+                                },
                                 truncated: false,
                             })
                         })
                     }
                 }
                 let page = HiddenPage {
-                    reader: &Page,
+                    reader: &Page(extra == "dense"),
                     engine: zephium_core::search::SearchEngine::Google,
                 };
                 let request = zephium_search::Request::new(
-                    "rust async runtime",
+                    if extra == "dense" {
+                        "illustrated books"
+                    } else {
+                        "rust async runtime"
+                    },
                     zephium_search::Mode::Everything,
                 );
                 let subject =
@@ -556,4 +680,115 @@ async fn frames(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Resul
     canvas.update(cx, |c, cx| c.set_camera(from, cx))?;
     println!("MEASURE frames");
     Ok(())
+}
+
+struct Backdrop {
+    view: std::rc::Rc<crate::material::Material>,
+    canvas: std::cell::Cell<bool>,
+    field: std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>,
+}
+impl gpui::Global for Backdrop {}
+
+pub fn register(view: std::rc::Rc<crate::material::Material>, cx: &mut gpui::App) {
+    cx.set_global(Backdrop {
+        view,
+        canvas: Default::default(),
+        field: Default::default(),
+    });
+}
+
+pub(super) fn field(bounds: gpui::Bounds<gpui::Pixels>, cx: &gpui::App) {
+    if let Some(b) = cx.try_global::<Backdrop>() {
+        b.field.set(Some(bounds));
+    }
+}
+
+// On the empty canvas leave the field open to the same system layer as the sidebar.
+pub(super) fn material_ground(
+    area: gpui::Bounds<gpui::Pixels>,
+    pan: gpui::Point<gpui::Pixels>,
+    zoom: f32,
+    window: &mut Window,
+    cx: &gpui::App,
+) -> bool {
+    use gpui::Bounds;
+
+    let Some(b) = cx.try_global::<Backdrop>() else {
+        return false;
+    };
+    if !cx
+        .try_global::<zephium_ui::parts::field::MeasureField>()
+        .is_some_and(|m| m.0)
+    {
+        return false;
+    }
+    let Some(f) = b.field.get() else {
+        return false;
+    };
+    let tone = zephium_ui::tokens::ActiveLook::look(cx)
+        .tone
+        .well
+        .opacity(if b.canvas.get() { 0.92 } else { 1. });
+    for bounds in [
+        Bounds::from_corners(area.origin, point(f.left(), f.bottom())),
+        Bounds::from_corners(
+            point(f.right(), area.top()),
+            point(area.right(), f.bottom()),
+        ),
+        Bounds::from_corners(point(area.left(), f.bottom()), area.bottom_right()),
+    ] {
+        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            window.paint_quad(
+                gpui::fill(area, tone).corner_radii(zephium_ui::tokens::radius::well()),
+            );
+            zephium_ui::parts::ground::paint_dots(area, pan, zoom, window, cx);
+        });
+    }
+    true
+}
+
+async fn divider(
+    shell: &WeakEntity<Shell>,
+    split: bool,
+    cx: &mut AsyncWindowContext,
+) -> Result<String> {
+    let before = cx.update(|w, _| w.frame_duration_snapshot())?;
+    let width = shell.read_with(cx, |s, _| s.side_width())?;
+    let start = Instant::now();
+    let mut steps = 0;
+    while start.elapsed() < Duration::from_secs(3) {
+        let part = (start.elapsed().as_secs_f32() * std::f32::consts::TAU / 3.).sin();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let moved = shell.update_in(cx, |s, w, cx| {
+            if split {
+                if !s.measure_split(Some(0.5 + f64::from(part) * 0.12), cx) {
+                    return false;
+                }
+            } else {
+                s.side.resize = Some(width * (1. + part * 0.2));
+                cx.notify();
+            }
+            w.on_next_frame(move |_, _| {
+                let _ = tx.send(());
+            });
+            true
+        })?;
+        anyhow::ensure!(moved, "missing split");
+        rx.await?;
+        steps += 1;
+    }
+    shell.update(cx, |s, cx| {
+        if split {
+            s.measure_split(None, cx);
+        } else {
+            s.side.resize = None;
+            cx.notify();
+        }
+    })?;
+    pause(cx, 500).await;
+    frame_stats(
+        before,
+        cx.update(|w, _| w.frame_duration_snapshot())?,
+        steps,
+    )
 }

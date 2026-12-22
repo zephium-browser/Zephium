@@ -38,6 +38,23 @@ pub enum Answer {
     RelatedQuestion(String),
 }
 
+impl Answer {
+    /// Whether this answers the words by itself, so a page on which no results
+    /// could be read is still worth showing. Related questions, pictures of
+    /// other things and offers are not.
+    pub(crate) fn stands_alone(&self) -> bool {
+        matches!(
+            self,
+            Self::Weather(_)
+                | Self::Time(_)
+                | Self::Conversion(_)
+                | Self::Calculation(_)
+                | Self::Definition(_)
+                | Self::Panel(_)
+        )
+    }
+}
+
 pub fn read_answers(page: &ResultsPage, query: &str) -> crate::Result<Vec<Answer>> {
     if query.len() > 2048
         || page.url.as_str().len() > 8192
@@ -134,6 +151,19 @@ fn text(row: &Value, key: &str, max: usize) -> Option<String> {
     }
     let clean = zephium_map::shown(raw, max)?;
     (clean == raw.split_whitespace().collect::<Vec<_>>().join(" ")).then_some(clean)
+}
+
+// Session links are actions only, never pictures or official-site evidence.
+fn action(row: &Value) -> Option<Url> {
+    let raw = row.get("url")?.as_str()?;
+    if raw.len() <= 2048
+        && (raw.starts_with("/goto?") || raw.starts_with("https://www.google.com/goto?"))
+        && !raw.contains(|c: char| c.is_control() || c.is_whitespace())
+    {
+        let url = SearchEngine::Google.search("q")?.join(raw).ok()?;
+        return crate::is_result_redirect(&url).then_some(url);
+    }
+    link(row, "url")
 }
 
 fn link(row: &Value, key: &str) -> Option<Url> {

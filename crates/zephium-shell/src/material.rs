@@ -52,6 +52,21 @@ impl Material {
         }
     }
 
+    #[cfg(feature = "measure")]
+    pub fn enable(&self, on: bool, window: &mut Window) {
+        #[cfg(target_os = "macos")]
+        self.view.setHidden(!on);
+        #[cfg(target_os = "macos")]
+        let background = WindowBackgroundAppearance::Transparent;
+        #[cfg(windows)]
+        let background = WindowBackgroundAppearance::MicaBackdrop;
+        window.set_background_appearance(if on {
+            background
+        } else {
+            WindowBackgroundAppearance::Opaque
+        });
+    }
+
     /// The person may have chosen a different look from the system.
     pub fn appearance(&self, _dark: bool) {
         #[cfg(target_os = "macos")]

@@ -452,6 +452,55 @@ impl Shell {
             let to = crate::shell::camera::reveal(camera, seen, self.area());
             self.canvas.update(cx, |c, cx| c.glide(to, cx));
         }
+        if let Ok(link) = url::Url::parse(&e.url)
+            && zephium_search::is_result_redirect(&link)
+        {
+            let scope = self.store.state.canvas.scope;
+            if !self.store.state.canvas.bindings.cards.contains_key(&id) {
+                return;
+            }
+            let (key, keep, title) = (e.key, e.keep, e.title.to_string());
+            if self.connected.map.keep.contains_key(&key) {
+                return;
+            }
+            let (Some(host), Some(subject)) = (self.search_source(), subject) else {
+                self.notice("Couldn’t open this result", cx);
+                return;
+            };
+            let task = cx.spawn(async move |this, cx| {
+                let destination = host.follow_result(&subject, &link).await;
+                let _ = this.update(cx, |s, cx| {
+                    s.connected.map.keep.remove(&key);
+                    if !s.current_search(id)
+                        || s.store.state.canvas.scope != scope
+                        || !s.store.state.canvas.bindings.cards.contains_key(&id)
+                        || !s
+                            .search
+                            .read(cx)
+                            .subject()
+                            .is_some_and(|current| current.contains_action(&link))
+                    {
+                        return;
+                    }
+                    if let Some(url) = destination {
+                        s.save_result(
+                            id,
+                            key,
+                            keep,
+                            p::Open::Page {
+                                url: url.into(),
+                                title,
+                            },
+                            pos,
+                        );
+                    } else {
+                        s.notice("Couldn’t open this result", cx);
+                    }
+                });
+            });
+            self.connected.map.keep.insert(key, task);
+            return;
+        }
         let picture = e.picture.as_ref().zip(subject.as_ref());
         if let Some((item_id, subject)) = picture
             && let Some(hit) = subject.find(item_id)

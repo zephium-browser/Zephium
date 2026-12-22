@@ -151,7 +151,7 @@ fn personal_rows_win_once_and_web_completions_cannot_move_them() {
             },
         ],
     );
-    for prefix in ["gith", "githu", "github"] {
+    for prefix in ["gith", "githu"] {
         let rows = field.suggest(profile, prefix, None).unwrap();
         assert_eq!(rows[0].action, field.understand(profile, prefix).unwrap());
         assert!(matches!(rows[0].action, Action::Search(..)));
@@ -162,4 +162,138 @@ fn personal_rows_win_once_and_web_completions_cannot_move_them() {
         assert!(matches!(&rows[2].action, Action::Address(u) if u.path() == "/issues"));
         assert_eq!(rows.len(), 3);
     }
+    let rows = field.suggest(profile, "github", None).unwrap();
+    assert!(matches!(&rows[0].action, Action::Address(u) if u.as_str() == "https://github.com/"));
+    assert!(matches!(rows[1].action, Action::Search(..)));
+    assert!(matches!(
+        rows[2].action,
+        Action::Switch(FieldTarget::Workspace(..))
+    ));
+    assert!(matches!(&rows[3].action, Action::Address(u) if u.path() == "/issues"));
+}
+
+#[test]
+fn exact_sites_prefer_personal_homes_but_never_a_lookalike_or_page_title() {
+    let profile = 1.into();
+    let visit = |address: &str| FieldEntry {
+        target: FieldTarget::History,
+        title: "GitHub".into(),
+        address: address.into(),
+    };
+    let field = Field::new(
+        profile,
+        [
+            visit("https://www.github.com.evil.example/"),
+            visit("https://gіthub.com/"),
+            visit("https://github.com:8080/"),
+            visit("http://github.com/"),
+            visit("https://github.com/settings"),
+            visit("https://youtube.com/"),
+            visit("https://www.mywork.example/"),
+        ],
+    );
+    for (input, home) in [
+        ("  GiThUb", "https://github.com/"),
+        ("youtube", "https://youtube.com/"),
+        ("amazon", "https://www.amazon.com/"),
+        ("mywork", "https://www.mywork.example/"),
+        (
+            "github.com.evil.example",
+            "https://github.com.evil.example/",
+        ),
+    ] {
+        let rows = field.suggest(profile, input, None).unwrap();
+        assert!(
+            matches!(&rows[0].action, Action::Address(url) if url.as_str() == home),
+            "{input}"
+        );
+        assert_ne!(rows[0].kind, Some("Site search"), "{input}");
+    }
+    for input in ["gіthub", "yoսtube", "amazоn", "уt dogs", "githu"] {
+        assert!(
+            matches!(field.understand(profile, input), Ok(Action::Search(..))),
+            "{input}"
+        );
+    }
+    assert_eq!(
+        field.understand(2.into(), "mywork"),
+        Err(zephium_search::Error::Refused)
+    );
+}
+
+#[test]
+fn shortcuts_use_the_selected_destination_and_only_the_query_words() {
+    let profile = 1.into();
+    let field = Field::new(profile, []);
+    let words = "café & thé #3";
+    for (key, destination) in [
+        ("gi", "www.google.com/search?tbm=isch&q="),
+        ("!maps", "www.google.com/maps/search/"),
+        ("gv", "www.google.com/search?tbm=vid&q="),
+        ("!VIDEOS", "www.google.com/search?tbm=vid&q="),
+        ("  yt", "www.youtube.com/results?search_query="),
+        ("gh", "github.com/search?q="),
+        ("!r", "www.reddit.com/search/?q="),
+        ("w", "en.wikipedia.org/w/index.php?search="),
+        ("!a", "www.amazon.com/s?k="),
+    ] {
+        let rows = field
+            .suggest(profile, &format!("{key} {words}"), None)
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].shortcut_query.as_deref(), Some(words));
+        let expected = format!("https://{destination}caf%C3%A9%20%26%20th%C3%A9%20%233");
+        assert!(
+            matches!(&rows[0].action, Action::Address(url) if url.as_str() == expected),
+            "{key}"
+        );
+    }
+    let suffix = field.suggest(profile, "tacos !maps", None).unwrap();
+    assert_eq!(suffix[0].shortcut_query.as_deref(), Some("tacos"));
+    for text in [
+        "a cat",
+        "gm everyone",
+        "videos of kittens",
+        "maps of Europe",
+    ] {
+        assert!(field.shortcut(profile, text).is_none());
+    }
+}
+
+#[test]
+fn rejected_shortcut_queries_cannot_fall_back_to_an_ordinary_search() {
+    let profile = 1.into();
+    let field = Field::new(profile, []);
+    for input in [
+        "",
+        "  ",
+        "gv /Users/me/Documents",
+        "!maps C:\\notes",
+        "yt file:///notes",
+        "gh a\0b",
+        &"yt ".repeat(10_000),
+    ] {
+        assert!(matches!(
+            field.suggest(profile, input, None),
+            Err(zephium_search::Error::Invalid)
+        ));
+    }
+}
+
+#[test]
+fn a_workspace_named_like_a_site_still_opens_by_its_name() {
+    let profile = 1.into();
+    let workspace = FieldTarget::Workspace(1.into(), 2.into());
+    let field = Field::new(
+        profile,
+        [FieldEntry {
+            title: "GitHub".into(),
+            address: String::new(),
+            target: workspace.clone(),
+        }],
+    );
+    assert_eq!(
+        field.understand(profile, "github"),
+        Ok(Action::Switch(workspace))
+    );
 }

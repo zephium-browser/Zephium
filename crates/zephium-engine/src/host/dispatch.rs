@@ -697,6 +697,27 @@ pub(super) fn try_open_native_tab(
     })
 }
 
+#[cfg(windows)]
+pub(super) fn extension_options_runtime(
+    partition: zephium_core::ports::engine::Partition,
+    install: zephium_core::ids::ExtensionInstallId,
+    id: &str,
+) -> Option<zephium_core::extensions::ExtensionRuntimeInstance> {
+    if HOST_SEALED.with(Cell::get)
+        || HOST_INSTALLING.with(Cell::get)
+        || !crate::store_allows_extensions(partition)
+    {
+        return None;
+    }
+    HOST.with(|slot| {
+        slot.try_borrow().ok()?.as_ref()?.windows_extension_options(
+            partition.profile(),
+            install,
+            id,
+        )
+    })
+}
+
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub fn stage_screen_bounds(
     window: zephium_core::ids::WindowId,

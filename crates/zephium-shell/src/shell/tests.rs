@@ -116,6 +116,36 @@ fn a_refused_place_returns_and_a_second_step_starts_from_the_first() -> anyhow::
 }
 
 #[test]
+fn the_field_keeps_site_destinations_and_refuses_invalid_shortcuts() -> anyhow::Result<()> {
+    use super::field::Pick;
+    run(|b| {
+        b.update(|s, w, cx| {
+            s.type_in_field("amazon", w, cx);
+            assert!(matches!(
+                &s.field.rows[..],
+                [field::Row { pick: Pick::Go(url), .. }, field::Row { pick: Pick::Search { .. }, .. }, ..]
+                    if url == "https://www.amazon.com/"
+            ));
+            let query = "coastal walk !videos";
+            let video = Pick::Site("https://www.google.com/search?tbm=vid&q=coastal%20walk".into());
+            s.type_in_field(query, w, cx);
+            assert_eq!(s.field.rows.len(), 1);
+            assert_eq!(s.field.rows[0].pick, video);
+            assert_eq!(s.spoken_site(query), Some(video));
+            for rejected in ["gv /Users/me/Documents", r"!maps C:\notes"] {
+                s.type_in_field(rejected, w, cx);
+                assert!(s.field.rows.is_empty(), "{rejected}");
+                assert!(s.spoken_site(rejected).is_none());
+            }
+            for long in ["why ".repeat(70), "a".repeat(3000)] {
+                s.type_in_field(long.trim(), w, cx);
+                assert!(!s.field.rows.is_empty(), "{} bytes", long.len());
+            }
+        })
+    })
+}
+
+#[test]
 fn explicit_destinations_do_not_become_web_queries() -> anyhow::Result<()> {
     use super::field::Pick;
     run(|b| {
@@ -189,6 +219,54 @@ fn arriving_frames_an_unseen_map_only_once() -> anyhow::Result<()> {
             assert!(!s.search.read(cx).unseen());
             arrive(s, cx);
             assert_eq!(s.canvas.read(cx).camera(), far);
+        })
+    })
+}
+
+#[test]
+fn late_memory_keeps_the_selected_site_or_search() -> anyhow::Result<()> {
+    use super::field::Pick;
+    use zephium_core::product::{FieldEntry, FieldTarget};
+    use zephium_host::{memory::Memory, owner::State};
+
+    const HOME: &str = "https://www.amazon.com/";
+    run(|b| {
+        b.update(|s, w, cx| {
+            let scope = s.store.scope().0;
+            let card = CardId::generate();
+            let target = FieldTarget::Card(scope.space, scope.workspace.unwrap(), card);
+            let mut frame = s.store.link.latest();
+            let mut publish =
+                |s: &mut Shell, w: &mut Window, cx: &mut Context<Shell>, url: Option<&str>| {
+                    let rows = url
+                        .into_iter()
+                        .map(|address| FieldEntry {
+                            title: "Amazon".into(),
+                            address: address.to_owned(),
+                            target: target.clone(),
+                        })
+                        .collect();
+                    let revision = frame.memory.revision + 1;
+                    Arc::make_mut(&mut frame).memory = Arc::new(State {
+                        revision,
+                        value: Arc::new(Memory::new(rows, vec![])),
+                        error: None,
+                    });
+                    s.browser_changed(&frame, w, cx);
+                };
+            for (url, search) in [(HOME, false), (HOME, true), ("https://amazon.com/", false)] {
+                publish(s, w, cx, None);
+                s.type_in_field("amazon", w, cx);
+                assert_eq!(s.field.rows[0].pick, Pick::Go(HOME.into()));
+                assert!(matches!(s.field.rows[1].pick, Pick::Search { .. }));
+                s.field.highlight = usize::from(search);
+                let before = s.field.rows[s.field.highlight].pick.clone();
+                publish(s, w, cx, Some(url));
+                assert!(s.field.rows.iter().any(|row| row.pick == Pick::Card(card)));
+                assert_eq!(s.field.rows[s.field.highlight].pick, before);
+                s.type_in_field("amazon", w, cx);
+                assert_eq!(s.field.rows[0].pick, Pick::Card(card));
+            }
         })
     })
 }

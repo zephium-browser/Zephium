@@ -32,6 +32,10 @@ impl HiddenReads {
     pub(super) fn route(&self, event: &EngineEvent) -> bool {
         use EngineEvent::*;
         let id = match event {
+            UrlChanged { id, .. } | TitleChanged { id, .. } => {
+                // A background read has no chrome, visit or address to publish.
+                return self.0.lock().is_ok_and(|slots| slots.contains_key(id));
+            }
             PresentationPending { id, .. }
             | DocumentRead { id, .. }
             | LoadingChanged { id, loading: false }
@@ -56,6 +60,63 @@ struct Read {
     search: Search,
     id: ItemId,
     _released: oneshot::Sender<()>,
+}
+impl Read {
+    async fn begin(
+        this: &Search,
+        url: &str,
+        continuation: bool,
+    ) -> Result<
+        (
+            Self,
+            async_channel::Sender<EngineEvent>,
+            async_channel::Receiver<EngineEvent>,
+        ),
+        PageFailure,
+    > {
+        let id = ItemId::generate();
+        let (send, recv) = async_channel::bounded(16);
+        let (released, wait) = oneshot::channel();
+        let slot = Slot {
+            events: send.clone(),
+            yield_slot: continuation.then_some(wait),
+        };
+        loop {
+            let wait = {
+                let mut reads = this.hidden.0.lock().map_err(|_| PageFailure::Unavailable)?;
+                if !this.ready.load(Ordering::Acquire) {
+                    return Err(PageFailure::Denied);
+                }
+                if reads.len() < 2 {
+                    reads.insert(id, slot);
+                    break;
+                }
+                if continuation {
+                    return Err(PageFailure::Limit);
+                }
+                let old = reads
+                    .values_mut()
+                    .find(|r| r.yield_slot.is_some())
+                    .ok_or(PageFailure::Limit)?;
+                old.events.close();
+                old.yield_slot.take().ok_or(PageFailure::Limit)?
+            };
+            // A new search takes precedence, but only after close was dispatched.
+            let _ = wait.await;
+        }
+        let lease = Read {
+            search: this.clone(),
+            id,
+            _released: released,
+        };
+        if !this
+            .engine
+            .create_view(id, this.partition, url, Rect::new(0., 0., 1200., 900.))
+        {
+            return Err(PageFailure::Unavailable);
+        }
+        Ok((lease, send, recv))
+    }
 }
 impl Drop for Read {
     fn drop(&mut self) {
@@ -123,49 +184,13 @@ impl ResultsSource for Search {
                 .flatten();
             #[cfg(not(debug_assertions))]
             let fixture: Option<String> = None;
-            let id = ItemId::generate();
-            let (send, recv) = async_channel::bounded(16);
-            let (released, wait) = oneshot::channel();
-            let slot = Slot {
-                events: send.clone(),
-                yield_slot: continuation.then_some(wait),
-            };
-            loop {
-                let wait = {
-                    let mut reads = this.hidden.0.lock().map_err(|_| PageFailure::Unavailable)?;
-                    if !this.ready.load(Ordering::Acquire) {
-                        return Err(PageFailure::Denied);
-                    }
-                    if reads.len() < 2 {
-                        reads.insert(id, slot);
-                        break;
-                    }
-                    if continuation {
-                        return Err(PageFailure::Limit);
-                    }
-                    let old = reads
-                        .values_mut()
-                        .find(|r| r.yield_slot.is_some())
-                        .ok_or(PageFailure::Limit)?;
-                    old.events.close();
-                    old.yield_slot.take().ok_or(PageFailure::Limit)?
-                };
-                // A new search takes precedence, but only after close was dispatched.
-                let _ = wait.await;
-            }
-            let lease = Read {
-                search: this.clone(),
-                id,
-                _released: released,
-            };
-            if !this.engine.create_view(
-                id,
-                this.partition,
+            let (lease, send, recv) = Read::begin(
+                &this,
                 fixture.as_deref().unwrap_or(url.as_str()),
-                Rect::new(0., 0., 1200., 900.),
-            ) {
-                return Err(PageFailure::Unavailable);
-            }
+                continuation,
+            )
+            .await?;
+            let id = lease.id;
             let read = async {
                 let mut attempt = 0;
                 let mut first_tile = None;
@@ -557,6 +582,7 @@ impl Search {
                         kind: None,
                         title: answer.local(),
                         action: zephium_search::Action::Answer(answer),
+                        shortcut_query: None,
                     },
                 );
                 rows.truncate(zephium_core::search::MAX_RESULTS);
@@ -633,6 +659,47 @@ pub struct SearchView<'a> {
 pub use zephium_search::SearchPlaces;
 
 impl WorkspaceSearch {
+    /// Called only on an explicit open or keep. The temporary view never
+    /// belongs to a card, so its intermediate URL cannot enter history.
+    pub async fn follow_result(&self, subject: &Subject, link: &url::Url) -> Option<url::Url> {
+        let search = &self.search;
+        let active = || {
+            search.visible.active_scope(self.scope)
+                && self.scope.profile == search.partition.profile()
+                && search.can_map()
+                && search.ready.load(Ordering::Acquire)
+        };
+        if !active()
+            || subject.engine() != Some(SearchEngine::Google)
+            || !zephium_search::is_result_redirect(link)
+            || !subject.contains_action(link)
+        {
+            return None;
+        }
+        let follow = async {
+            let (_lease, _send, recv) = Read::begin(search, link.as_str(), false).await.ok()?;
+            while let Ok(event) = recv.recv().await {
+                if !active() {
+                    return None;
+                }
+                match event {
+                    EngineEvent::PresentationPending { url, .. } => {
+                        if url != link.as_str() {
+                            return zephium_search::result_destination(&url);
+                        }
+                    }
+                    EngineEvent::LoadingChanged { .. } => (),
+                    _ => return None,
+                }
+            }
+            None
+        };
+        tokio::time::timeout(Duration::from_secs(5), follow)
+            .await
+            .ok()
+            .flatten()
+    }
+
     /// Only the window holding the original map may open another engine tab.
     pub async fn media(
         &self,

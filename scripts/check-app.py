@@ -324,6 +324,12 @@ def report(out, log, status, samples, windows, *, camera=True):
                      "tasks", "knowledge corrected", "knowledge forgotten", "search map",
                      "page place kept", "page stopped", "page reloaded",
                      "page place restored")
+    if only == "migration":
+        required_steps = ("clean quit", "journey complete", "previous profile found", "previous profile imported")
+        for stage in ("retry", "imported"):
+            for theme in ("light", "dark"):
+                if not (out / f"migration-{stage}-{theme}.png").is_file():
+                    failures.append(f"missing migration {stage} {theme}")
     if only == "services":
         required_steps = ("clean quit", "journey complete", "review local extension", "extension installed",
                           "pinned action", "native popup", "popup dismissed", "site ready", "selected item", "hidden item",
@@ -393,7 +399,7 @@ def report(out, log, status, samples, windows, *, camera=True):
         passes += walked
         failures += broken
     full = not (talk or voice or watch or morning or press or quitting
-                or only in ("browse", "workflow", "agent", "pages", "places", "services"))
+                or only in ("browse", "workflow", "agent", "pages", "places", "services", "migration"))
     if (full and not {5, 60} <= set(samples)) or ((full or only == "browse") and elapsed == "missing"):
         failures.append("missing measurements")
     if errors:
@@ -460,11 +466,14 @@ def report(out, log, status, samples, windows, *, camera=True):
 
 
 def main():
+    if sys.argv[1:] not in ([], ["--debug"]):
+        sys.exit("usage: check-app.py [--debug]")
+    profile = "debug" if sys.argv[1:] else "app"
     common = subprocess.check_output(["git", "rev-parse", "--git-common-dir"], text=True).strip()
     base = Path(common).resolve().parent / ".claude/plans/zephium-2/build/checks"
     out = Path(os.getenv("ZEPHIUM_CHECK_ROOT", base)).resolve() / datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     out.mkdir(mode=0o700, parents=True)
-    binary = ROOT / "target/app" / ("zephium-shell.exe" if os.name == "nt" else "zephium-shell")
+    binary = ROOT / "target" / profile / ("zephium-shell.exe" if os.name == "nt" else "zephium-shell")
     if os.getenv("ZEPHIUM_CHECK_SAVE_SEARCHES") == "1" and os.getenv("ZEPHIUM_CHECK_ONLY") != "quit":
         cases = ROOT / "crates/zephium-search/tests/fixtures/journeys.tsv"
         rows = cases.read_text(encoding="utf-8").splitlines()[27:]

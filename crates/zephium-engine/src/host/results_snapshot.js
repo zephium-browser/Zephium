@@ -28,7 +28,7 @@ const attribute = (el, key) => (el && apply(attr, el, [key])) || "";
 const within = (el, selector) => apply(nearest, el, [selector]);
 const hiddenText = 'script,style,svg,template,noscript,[hidden],[inert],[aria-hidden="true"],[style*="display:none" i],[style*="display: none" i],[style*="visibility:hidden" i],[style*="visibility: hidden" i]';
 const excluded = hiddenText +
-  ',a[rel~="sponsored"],.result--ad,#tads,#tadsb,.uEierd,[data-text-ad],.commercial-unit-desktop-top,.related-question-pair,[data-initq],#bres,g-accordion-expander,[aria-label="People also ask"],[aria-label="AI Overview"],[data-attrid="wa:/description"],[jsname="N760b"],.b_ad,[data-layout="ad"],[data-type="ad"],[data-testid="ad"],[aria-label="Sponsored"],[aria-label="Ads"]';
+  ',a[rel~="sponsored"],.result--ad,#tads,#tadsb,.uEierd,[data-text-ad],.commercial-unit-desktop-top,.related-question-pair,[data-initq],#bres,g-accordion-expander,[aria-label="People also ask"],[aria-label="AI Overview"],[data-attrid="wa:/description"],[jsname="N760b"],.b_ad,[data-layout="ad"],[data-type="ad"],[data-testid="ad"],[aria-label="Sponsored"],[aria-label="Sponsorisé"],[aria-label="Sponsorisé par"],[aria-label="Annonces"],[aria-label="Ads"]';
 const escape = (value) => {
   let out = "";
   for (let i = 0; i < value.length; i++) {
@@ -262,6 +262,30 @@ function results(engine, tileLimit) {
   }
   // A single malformed card (e.g. an SVG image with no HTML image
   // getters) must not abort the document snapshot.
+  // An opaque link has no origin for an icon lookup. Keep only the
+  // renderer's already decoded square pixels, never start an image load.
+  let raster;
+  function siteMark(img) {
+    if (!img || omit(img)) return "";
+    try {
+      if (!apply(complete, img, [])) return "";
+      const w = apply(naturalWidth, img, []);
+      const h = apply(get(HTMLImageElement.prototype, "naturalHeight"), img, []);
+      if (w !== h || w < 12 || w > 128) return "";
+      if (!raster) {
+        const surface = apply(Document.prototype.createElement, doc, ["canvas"]);
+        surface.width = surface.height = 32;
+        raster = surface.getContext("2d", {willReadFrequently:true});
+      }
+      raster.clearRect(0, 0, 32, 32);
+      raster.drawImage(img, 0, 0, 32, 32);
+      const rgba = raster.getImageData(0, 0, 32, 32).data;
+      return "data:application/x-zephium-rgba32;base64," + btoa(apply(String.fromCharCode, null, rgba));
+    } catch {
+      raster = null;
+      return "";
+    }
+  }
   const hits = images || videos ? null : apply(all, doc, [layout.hits]);
   let html = "<main>",
     kept = 0;
@@ -286,12 +310,24 @@ function results(engine, tileLimit) {
     const title = words(heading, 300, null, null, heading === hit || heading === link),
       href = attribute(link, "href");
     if (!title || !href || href.length > 2048) continue;
-    const img = select(card, layout.icon);
-    const icon = attribute(img, "data-src") || (img && apply(currentSrc, img, [])) || attribute(img, "src");
-    const site = words(select(card, layout.site), 100);
+    const img = engine === "google" ? select(link, "img") || select(card, layout.icon) : select(card, layout.icon);
+    // The cited path is display text, frequently shortened or translated.
+    // Only a separate, complete target may replace an opaque navigation.
+    const deferred = engine === "google" && apply(test, /^(?:https:\/\/www\.google\.com)?\/goto\?url=CAES/, [href]);
+    const icon = deferred ? siteMark(img) :
+      attribute(img, "data-src") || (img && apply(currentSrc, img, [])) || attribute(img, "src");
+    const cite = deferred && select(link, "cite,[itemprop=url],[data-attrid=breadcrumb]");
+    const line = cite && !omit(cite) && words(cite, 241, null, hiddenText);
+    const direct = deferred && (attribute(link, "data-href") || attribute(link, "data-url"));
+    const siteNode = deferred
+      ? select(link, "[itemprop=publisher],[data-attrid=source],.VuuXrf,.notranslate span") || select(card, layout.site)
+      : select(card, layout.site);
+    const site = siteNode && !omit(siteNode) ? words(siteNode, 100, null, hiddenText) : "";
     let article =
       '<article><h2><a href="' +
       escape(href) +
+      (line && line.length <= 240 ? '" data-result-address="' + escape(line) : '') +
+      (direct && direct.length <= 2048 && apply(test, /^https:\/\//, [direct]) ? '" data-result-direct="' + escape(direct) : '') +
       '" data-result-site="' +
       escape(site) +
       '" data-result-icon="' +

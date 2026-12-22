@@ -461,6 +461,16 @@ impl TestAppContext {
             .simulate_system_notification_response(response);
     }
 
+    /// Queries the last frame at the given point or at the current pointer.
+    pub fn simulate_window_control_hit_test(
+        &self,
+        window_handle: AnyWindowHandle,
+        position: Option<Point<Pixels>>,
+    ) -> Option<crate::WindowControlArea> {
+        self.test_window(window_handle)
+            .hit_test_window_control(position)
+    }
+
     /// Simulates the user resizing the window to the new size.
     pub fn simulate_window_resize(&self, window_handle: AnyWindowHandle, size: Size<Pixels>) {
         self.test_window(window_handle).simulate_resize(size);

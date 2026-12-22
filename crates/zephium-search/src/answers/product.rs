@@ -34,7 +34,7 @@ pub(super) fn read(row: &Value) -> Option<Product> {
     let offer = Offer {
         shop: text(row, "shop", 160)?,
         price,
-        url: link(row, "url")?,
+        url: super::action(row)?,
     };
     Some(Product {
         name: text(row, "name", 256)?,

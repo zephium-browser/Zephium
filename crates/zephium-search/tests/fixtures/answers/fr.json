@@ -15,5 +15,11 @@
   "consent": "<main><p>Before you continue</p></main>",
   "consent-dialog": "<main><p>Before you continue</p></main>",
   "video-card": "<main><article><h2><a href=\"https://video.example.org/watch\" data-result-site=\"Sentiers\" data-result-icon=\"\">Sur les falaises</a></h2><p></p></article><article><h2><a href=\"https://video.example.org/other\" data-result-site=\"\" data-result-icon=\"\">Autre page</a></h2><p></p></article></main><!--answers:[{\"kind\":\"video\",\"title\":\"Sur les falaises\",\"url\":\"https://video.example.org/watch\",\"publisher\":\"Sentiers\"}]-->",
-  "consent-localized": "<main><p>Before you continue</p></main>"
+  "consent-localized": "<main><p>Before you continue</p></main>",
+  "redirect": "<main><article><h2><a href=\"/goto?url=CAESfirst&amp;gsessionid=test\" data-result-address=\"exemple.fr › Livres\" data-result-site=\"Bibliothèque\" data-result-icon=\"\">Le catalogue</a></h2><p></p></article></main>",
+  "conversion": "<main><p>100 Euro équivaut à106,86Dollar américain</p><p></p></main><!--answers:[{\"kind\":\"currency\",\"from\":\"100\",\"from_unit\":\"Euro\",\"to\":\"106,86\",\"to_unit\":\"Dollar américain\"}]-->",
+  "zones": "<main><p>CET15:00EST09:00</p><p></p></main><!--answers:[{\"kind\":\"time\",\"clock\":\"15:00\",\"place\":\"CET\"},{\"kind\":\"time\",\"clock\":\"09:00\",\"place\":\"EST\"}]-->",
+  "roles": "<main><p>Tour EiffelHauteur330 m</p><p></p></main><!--answers:[{\"kind\":\"panel\",\"name\":\"Tour Eiffel\",\"facts\":[{\"id\":\"kc:/location/structure:height\",\"label\":\"Hauteur\",\"value\":\"330 m\"}],\"watch\":[]}]-->",
+  "local": "<main><p>Heure à Tokyo12:34</p><p></p></main><!--answers:[{\"kind\":\"time\",\"clock\":\"12:34\",\"place\":\"Tokyo\"}]-->",
+  "news-article": "<main><p>Premières images de la LuneJournal09:00</p><p></p></main><!--answers:[{\"kind\":\"story\",\"title\":\"Premières images de la Lune\",\"publisher\":\"Journal\",\"url\":\"/goto?url=CAESsecond\",\"published\":\"09:00\"}]-->"
 }

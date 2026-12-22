@@ -59,3 +59,4 @@ pub use zephium_public_fetch::page_title;
 
 #[cfg(feature = "check-pages")]
 pub mod capture;
+pub use zephium_map::results::is_result_redirect;

@@ -5,6 +5,7 @@ edition = "2024"
 license.workspace = true
 
 [features]
+measure = []
 check-app = ["zephium-engine/check-app"]
 # Presentation receipts read GPUI's frame counters, which cost the profiler.
 reveal = ["gpui/profiler"]

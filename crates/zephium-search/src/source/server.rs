@@ -84,6 +84,9 @@ impl Server<'_> {
             .and_then(|h| h.records().find(|r| r.item.id == id))
             .ok_or(Error::Invalid)?
             .item;
+        if is_result_redirect(&original.url) {
+            return Err(Error::Refused);
+        }
         let mut item: Item = self
             .follow(
                 session,
@@ -215,6 +218,9 @@ pub struct ResultReader {
 impl ResultReader {
     /// The page behind a result, as the endpoint read it.
     pub async fn read(&self, kind: Kind, url: &url::Url) -> Result<Item> {
+        if is_result_redirect(url) {
+            return Err(Error::Refused);
+        }
         let mut reply = post(
             &self.origin,
             "/v1/search/item",

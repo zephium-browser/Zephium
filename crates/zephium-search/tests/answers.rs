@@ -271,3 +271,50 @@ fn score_stays_with_its_team_when_the_teams_appear_in_reverse_order() {
     assert!(matches!(&answers(&pages["music"])[..],
         [Answer::Panel(p)] if p.kind == PanelKind::Music && p.facts[0].value == "Fala"));
 }
+
+#[tokio::test]
+async fn related_questions_alone_never_hide_a_page_that_could_not_be_read() {
+    let html = "<main></main><!--answers:[{\"kind\":\"question\",\"question\":\"Why?\"}]-->";
+    assert_eq!(answers(html).len(), 1);
+    assert!(inspect_results(&page(html), Google, "example").pending);
+    let read = HiddenPage {
+        engine: Google,
+        reader: &Snapshot(html.into()),
+    }
+    .search(
+        Request::new("example", Mode::Everything),
+        Access::Private,
+        |_| {},
+    )
+    .await;
+    assert!(matches!(read, Err(Error::Wall(Wall::Unreadable))));
+}
+
+#[test]
+fn a_weather_box_named_only_for_itself_is_not_a_place() {
+    let weather = &fixtures(EN)["weather"];
+    assert!(!answers(weather).is_empty());
+    let unnamed = weather.replace("\"place\":\"London\"", "\"place\":\"Weather\"");
+    assert_ne!(*weather, unnamed);
+    assert!(answers(&unnamed).is_empty());
+}
+
+#[test]
+fn news_redirects_cannot_supply_artwork_or_open_ads() {
+    let news = &fixtures(FR)["news-article"];
+    let coded = "/goto?url=CAESsecond";
+    let story = news.replace(
+        r#""publisher""#,
+        r#""picture":"https://www.google.com/goto?url=CAESsecond","publisher""#,
+    );
+    assert!(matches!(&answers(&story)[..], [Answer::TopStory(s)] if
+        zephium_search::is_result_redirect(&s.url) && s.picture.is_none()));
+    for url in [
+        "/aclk?url=CAESsecond",
+        "/goto?url=CAESsecond&adurl=paid",
+        "https://www.googleadservices.com/aclk?url=CAESsecond",
+    ] {
+        let changed = news.replace(coded, url);
+        assert!(answers(&changed).is_empty());
+    }
+}

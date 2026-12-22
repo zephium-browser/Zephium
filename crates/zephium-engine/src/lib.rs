@@ -2744,6 +2744,41 @@ impl WebviewEngine {
         );
     }
 
+    fn queue_view(
+        &self,
+        id: ItemId,
+        partition: Partition,
+        create: impl FnOnce(&mut host::EngineHost, Arc<AtomicBool>) + Send + 'static,
+    ) -> bool {
+        let profile = partition.profile();
+        let Some(active) = lock_retirement_gate(&self.retirement).reserve_item(id, profile) else {
+            return false;
+        };
+        let queued_sink = self.sink.clone();
+        let queued_retirement = self.retirement.clone();
+        let queued_active = active.clone();
+        let dispatched = self.run(move || {
+            if !lock_retirement_gate(&queued_retirement).allows_reserved_item(
+                id,
+                profile,
+                &queued_active,
+            ) {
+                return;
+            }
+            let failure_token = queued_active.clone();
+            if !host::try_with(move |h| create(h, queued_active)) {
+                queued_sink(EngineEventIngress::for_item(
+                    EngineEvent::ViewCreationFailed { id },
+                    failure_token,
+                ));
+            }
+        });
+        if !dispatched {
+            lock_retirement_gate(&self.retirement).forget_item_if_token(id, &active);
+        }
+        dispatched
+    }
+
     fn run(&self, f: impl FnOnce() + Send + 'static) -> bool {
         (self.dispatch)(Box::new(f))
     }
@@ -3196,37 +3231,11 @@ impl Engine for WebviewEngine {
         bounds: Rect,
         cover: Option<zephium_core::ports::engine::TabRestoreCover>,
     ) -> bool {
-        let profile = partition.profile();
-        let Some(active) = lock_retirement_gate(&self.retirement).reserve_item(id, profile) else {
-            return false;
-        };
         let url = url.to_owned();
-        let queued_sink = self.sink.clone();
-        let queued_retirement = self.retirement.clone();
-        let queued_active = active.clone();
-        let dispatched = self.run(move || {
-            if !lock_retirement_gate(&queued_retirement).allows_reserved_item(
-                id,
-                profile,
-                &queued_active,
-            ) {
-                return;
-            }
-            let failure_token = queued_active.clone();
-            if !host::try_with(move |h| {
-                h.create_view(id, partition, &url, bounds, queued_active.clone());
-                h.install_restore_cover(id, &queued_active, cover);
-            }) {
-                queued_sink(EngineEventIngress::for_item(
-                    EngineEvent::ViewCreationFailed { id },
-                    failure_token,
-                ));
-            }
-        });
-        if !dispatched {
-            lock_retirement_gate(&self.retirement).forget_item_if_token(id, &active);
-        }
-        dispatched
+        self.queue_view(id, partition, move |h, active| {
+            h.create_view(id, partition, &url, bounds, active.clone());
+            h.install_restore_cover(id, &active, cover);
+        })
     }
 
     fn navigate(&self, id: ItemId, url: &str, request: NavigationRequestId) -> bool {

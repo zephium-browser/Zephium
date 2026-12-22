@@ -158,6 +158,19 @@
     "enabled": true
   },
   {
+    "id": "videos",
+    "name": "Videos",
+    "keywords": [
+      "gv",
+      "videos"
+    ],
+    "search_url": "https://www.google.com/search?tbm=vid&q={query}",
+    "home_url": "https://www.google.com/search?tbm=vid",
+    "domain": "www.google.com",
+    "suggestions": null,
+    "enabled": true
+  },
+  {
     "id": "github",
     "name": "GitHub",
     "keywords": [

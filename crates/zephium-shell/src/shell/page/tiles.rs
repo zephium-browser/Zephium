@@ -159,6 +159,34 @@ impl Shell {
             self.return_focus(w, cx);
         }
     }
+    #[cfg(feature = "measure")]
+    pub(in crate::shell) fn measure_split(
+        &mut self,
+        ratio: Option<f64>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let well = self.well();
+        let Some(first) = self.place.card() else {
+            return false;
+        };
+        let Some(b) = self.front.beside.as_mut() else {
+            return false;
+        };
+        let rect = area(well.size.width, well.size.height);
+        let Some(d) = split::dividers(&b.tree(first), rect, gap().into())
+            .into_iter()
+            .next()
+        else {
+            return false;
+        };
+        b.held = ratio.map(|_| 0);
+        if let Some(value) = ratio {
+            self.size_pane(&d, value, cx);
+        }
+        cx.notify();
+        true
+    }
+
     pub(super) fn size_pane(&mut self, d: &split::Divider, ratio: f64, cx: &mut Context<Self>) {
         let Some(b) = &mut self.front.beside else {
             return;

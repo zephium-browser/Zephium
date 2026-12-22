@@ -21,6 +21,7 @@ InstallDirRegKey HKCU "${UNINSTALL}" "InstallLocation"
 SetCompressor /SOLID lzma
 VIProductVersion "${NUMERIC_VERSION}.0"
 VIAddVersionKey "ProductName" "Zephium"
+VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "FileDescription" "Zephium installer"
 VIAddVersionKey "LegalCopyright" "Copyright 2026 Zephium"
 VIAddVersionKey "FileVersion" "${VERSION}"

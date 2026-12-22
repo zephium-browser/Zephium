@@ -124,8 +124,7 @@ fn valid_version(value: &str) -> bool {
         return false;
     }
     let parts = value.split('.').collect::<Vec<_>>();
-    value.len() <= 32
-        && (1..=4).contains(&parts.len())
+    (1..=4).contains(&parts.len())
         && parts.iter().all(|part| {
             !part.is_empty()
                 && part.bytes().all(|b| b.is_ascii_digit())
@@ -199,6 +198,21 @@ mod tests {
             Some("2&client=id")
         )
         .is_err());
+    }
+    #[test]
+    fn store_request_limits_both_versions_to_32_bytes() {
+        let id = "dbepggeogbaibhgnhhndojpepiihcmeb";
+        let limit = "1234567890.1234567890.12345678.1";
+        let longer = "1234567890.1234567890.12345678.12";
+        assert!(request_url(id, limit, Some(limit)).is_ok());
+        assert!(matches!(
+            request_url(id, longer, None),
+            Err(Error::Boundary)
+        ));
+        assert!(matches!(
+            request_url(id, limit, Some(longer)),
+            Err(Error::Boundary)
+        ));
     }
     #[test]
     fn redirect_must_stay_in_the_exact_google_package_namespace() {

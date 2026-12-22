@@ -198,7 +198,7 @@ struct Now {
     card: Option<CardId>,
     subject: Option<Arc<Subject>>,
     details: Details,
-    story: Story,
+    story: Arc<Story>,
     places: SearchPlaces,
     /// The topics shown in full.
     unfolded: HashSet<Topic>,
@@ -423,7 +423,7 @@ impl SearchLayer {
             card,
             subject: None,
             details: Details::default(),
-            story: Story::default(),
+            story: Arc::default(),
             places: SearchPlaces::default(),
             unfolded: HashSet::new(),
             sides: HashMap::new(),
@@ -558,7 +558,7 @@ impl SearchLayer {
             card: past.card,
             subject: Some(past.subject),
             details: past.details,
-            story: Story::default(),
+            story: Arc::default(),
             places: past.places,
             unfolded: HashSet::new(),
             sides: HashMap::new(),
@@ -787,10 +787,12 @@ impl SearchLayer {
                 now.centered
                     .get_or_insert((story.about.official || story.about.model) && !story.compact());
             }
-            now.story = story;
+            now.story = Arc::new(story);
         } else {
-            now.story.about.name = now.search.query.to_string();
-            now.story.about.waiting = now.looking();
+            let waiting = now.looking();
+            let story = Arc::make_mut(&mut now.story);
+            story.about.name = now.search.query.to_string();
+            story.about.waiting = waiting;
         }
         self.reads.assign(&now.story);
         self.lay(cx);

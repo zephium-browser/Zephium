@@ -112,6 +112,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let measuring = cfg!(feature = "measure") && flags().any(|a| a == "--measure");
+    let background = measuring && flags().any(|a| a == "--measure-background");
     let temporary = checking
         || measuring
         || flags()
@@ -214,7 +215,11 @@ fn main() -> Result<()> {
             } else {
                 initial.await.unwrap_or_default()
             };
-            let options = cx.update(|cx| windows::options(frame.as_ref(), None, &[], probe, cx));
+            let options = cx.update(|cx| {
+                let mut options = windows::options(frame.as_ref(), None, &[], probe, cx);
+                options.focus &= !background;
+                options
+            });
             let handle = cx
                 .open_window(options, move |window, cx| {
                     window.set_window_title("Zephium");
@@ -234,7 +239,7 @@ fn main() -> Result<()> {
                 eprintln!("Cannot open the window");
                 std::process::exit(1)
             };
-            if !probe {
+            if !probe && !background {
                 cx.update(|cx| cx.activate(true));
                 #[cfg(windows)]
                 let _ = handle.update(cx, |_, window, _| window.activate_window());
@@ -356,6 +361,14 @@ impl App {
             #[cfg(all(debug_assertions, feature = "check-app"))]
             zephium_shell::check::windows::opened(id, shell.downgrade(), &pages);
             let material = zephium_shell::material::Material::install(window);
+            #[cfg(feature = "measure")]
+            let material = material.map(|value| {
+                let value = Rc::new(value);
+                if flags().any(|a| a == "--measure-background") {
+                    zephium_shell::measure::register(value.clone(), cx);
+                }
+                value
+            });
             zephium_ui::theme::set_material(material.is_some(), cx);
             if let Some(material) = &material {
                 material.appearance(cx.look().is_dark());

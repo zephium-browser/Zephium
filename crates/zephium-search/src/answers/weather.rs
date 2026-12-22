@@ -55,8 +55,13 @@ pub(super) fn read(row: &Value) -> Option<Weather> {
     if super::time::clock_suffix(&at).is_some_and(|clock| !super::time::valid_clock(clock)) {
         return None;
     }
+    // Some layouts head the box with its own name and say the place elsewhere.
+    let place = text(row, "place", 160)?;
+    if ["weather", "météo"].contains(&place.to_lowercase().as_str()) {
+        return None;
+    }
     Some(Weather {
-        place: text(row, "place", 160)?,
+        place,
         at,
         condition: text(row, "condition", 128)?,
         temperature: temperature(row, "temperature")?,

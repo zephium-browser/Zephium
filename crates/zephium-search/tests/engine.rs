@@ -639,3 +639,58 @@ async fn only_an_unreadable_first_page_gets_a_second_chance() {
         }
     }
 }
+
+#[tokio::test]
+async fn session_navigation_is_neither_a_preview_nor_a_saved_address() {
+    use zephium_core::product::{CardId, Intent};
+    const HTML: &str = r#"<main>
+        <article><h2><a href="/goto?url=CAESfirst&amp;gsessionid=abc" data-result-site="Library" data-result-address="library.example › books">The complete collection of books</a></h2></article>
+        <article><h2><a href="/goto?url=CAESother" data-result-site="Library" data-result-address="library.example › editions">The complete collection of books</a></h2></article>
+        <article><h2><a href="/goto?url=CAESthird" data-result-direct="https://library.org/index">Index</a></h2></article>
+        <article><h2><a href="/goto?url=CAESpaid&amp;adurl=extra">Paid</a></h2></article>
+        <article><h2><a href="/aclk?url=CAESpaid">Advertisement</a></h2></article>
+        <article><h2><a href="/goto?url=CAESpaid" data-result-direct="https://www.googleadservices.com/aclk">Paid again</a></h2></article>
+    </main>"#;
+    let found = read(Google, HTML, Request::new("book", Mode::Everything))
+        .await
+        .unwrap();
+    assert_eq!(found.hits().len(), 3);
+    let story = Story::new(&found, &Details::default());
+    assert!(!story.wants.iter().any(is_result_redirect));
+    let entries = story
+        .branches
+        .iter()
+        .flat_map(|b| &b.entries)
+        .filter(|e| e.url.as_ref().is_some_and(is_result_redirect))
+        .collect::<Vec<_>>();
+    assert_eq!(entries.len(), 2);
+    assert_ne!(entries[0].source, entries[1].source);
+    let card = CardId::generate();
+    assert!(matches!(
+        found.keep(card, &[(&entries[0].id, None)]),
+        Err(Error::Refused)
+    ));
+    let Intent::SearchFinished { results, .. } = found.archive(card).unwrap() else {
+        panic!()
+    };
+    assert!(results.contains("library.org/index"));
+    assert!(!results.contains("CAES") && !results.contains("gsessionid"));
+}
+
+#[test]
+fn redirects_must_end_at_an_external_public_page() {
+    for unsafe_url in [
+        "file:///etc/hosts",
+        "https://user@example.com",
+        "https://localhost/",
+        "https://127.0.0.1/",
+        "https://www.google.com/goto?url=CAESagain",
+        "https://consent.google.com/m",
+        "https://www.google.com/aclk?url=https://example.com/",
+        "https://www.googleadservices.com/",
+        "https://example.com:8080/x",
+    ] {
+        assert!(result_destination(unsafe_url).is_none());
+    }
+    assert!(result_destination("https://www.rust-lang.org/learn#book").is_some());
+}
