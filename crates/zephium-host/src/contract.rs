@@ -801,6 +801,20 @@ impl Window {
         }
     }
 
+    pub fn work(
+        &self,
+        read: WorkRead,
+    ) -> impl Future<Output = Result<WorkView>> + Send + 'static + use<> {
+        let service = self.service.clone();
+        let scope = self.issued.canvas.scope;
+        let allowed = crate::door::window_scope(self.queue.id, self.issued.window, !self.private);
+        async move {
+            if !allowed {
+                return Err(Error::Missing);
+            }
+            service.work(scope, read).await
+        }
+    }
     pub fn read(&self, q: Query) -> impl Future<Output = Result<View>> + Send + 'static + use<> {
         let service = self.service.clone();
         let c = &self.issued.canvas;

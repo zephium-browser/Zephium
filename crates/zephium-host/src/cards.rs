@@ -1157,8 +1157,14 @@ impl CardHost {
         );
         let outside = (primary && !profile.private)
             .then(|| outside::Owner::start(&profile, engine.clone(), visible, tx.clone()));
-        let schedules = (!profile.private)
-            .then(|| schedules::start(&profile, engine.clone(), template.ready.clone()));
+        let schedules = (!profile.private).then(|| {
+            schedules::start(
+                &profile,
+                engine.clone(),
+                template.ready.clone(),
+                outside.as_ref().map(|o| o.outside.clone()),
+            )
+        });
         let updates = (!profile.private && !profile.dir.temporary)
             .then(|| crate::extensions::keep_current(&profile.dir.path, id, &profile.extensions));
         let resume = Arc::new(tokio::sync::Notify::new());

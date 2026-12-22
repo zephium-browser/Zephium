@@ -155,6 +155,10 @@ pub(super) fn attention(db: &Connection, space: SpaceId, today: Date) -> Result<
 
 impl Edit<'_> {
     pub(super) fn rehome(&mut self, id: ResourceId, w: WorkspaceId) -> Result<()> {
+        self.db.execute(
+            "UPDATE assignments SET workspace=?2 WHERE task=?1",
+            params![id.to_string(), w.to_string()],
+        )?;
         let args = params![id.to_string(), w.to_string(), self.next];
         let changed = self.db.execute(
             "UPDATE runs SET changed=?3,context=json_set(context,'$.workspace',?2) WHERE id=?1",
@@ -214,6 +218,7 @@ impl Edit<'_> {
         } else {
             require(ctx.cards.is_empty())?;
         }
+        self.check_assignment(&t)?;
         let existing = resources::get(db, &key)?;
         let (mut draft, revision, created) = match existing {
             Some(r) => {
