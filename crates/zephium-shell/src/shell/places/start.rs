@@ -1324,6 +1324,15 @@ impl Shell {
     }
 }
 
+#[cfg(test)]
+impl Shell {
+    /// A step without asking this computer for its browsers.
+    pub(in crate::shell) fn stage_start(&mut self, step: Step, cx: &mut Context<Self>) {
+        self.everyday.start = Some(Start::new(step, false));
+        cx.notify();
+    }
+}
+
 #[test]
 fn first_start_navigation_stays_in_the_window_and_waits_for_the_copy() -> anyhow::Result<()> {
     use gpui::{point, MouseDownEvent, MouseUpEvent, PlatformInput};

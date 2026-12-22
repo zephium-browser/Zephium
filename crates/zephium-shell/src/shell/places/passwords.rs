@@ -104,11 +104,13 @@ impl Shell {
 
     // Settings ------------------------------------------------------------------
 
-    pub(super) fn password_rows(&mut self, cx: &mut Context<Self>) -> Vec<Row> {
+    /// The settings about passwords, then the ones kept here.
+    pub(super) fn password_rows(&mut self, cx: &mut Context<Self>) -> [Vec<Row>; 2] {
         if !FORMS {
             let row = SettingRow::new("passwords-windows", "Passwords")
                 .about("Windows offers to save passwords and fills them in for you.");
-            return vec![("passwords saved sign in".into(), row.into_any_element())];
+            let row = ("passwords saved sign in".into(), row.into_any_element());
+            return [vec![row], Vec::new()];
         }
         let offers = self.is_on(P::KeepPasswords, true);
         let mut rows = vec![(
@@ -127,28 +129,39 @@ impl Shell {
             ),
         )];
         let Some(view) = self.passwords().cloned() else {
-            return rows;
+            return [rows, Vec::new()];
         };
         if view.lock == Lock::Lost {
-            rows.push(self.lost_row(cx));
-            return rows;
+            let lost = self.lost_row(cx);
+            return [rows, vec![lost]];
         }
+        let mut kept = Vec::new();
         let count = view.logins.len();
-        let saved = SettingRow::new("passwords-saved", "Saved passwords").about(match count {
-            0 if view.lock == Lock::Unread => "Opening them…".to_owned(),
-            0 => "None yet. Sign in to a site, and Zephium offers to save it.".to_owned(),
-            _ => "Sealed on this computer. Before one is shown, the system checks that it’s you."
-                .to_owned(),
-        });
-        rows.push(("saved passwords list".into(), saved.into_any_element()));
+        if count == 0 {
+            let (name, about) = if view.lock == Lock::Unread {
+                ("Opening them…", "")
+            } else {
+                (
+                    "None yet",
+                    "Sign in to a site, and Zephium offers to save the password.",
+                )
+            };
+            let row = SettingRow::new("passwords-none", name);
+            let row = if about.is_empty() {
+                row
+            } else {
+                row.about(about)
+            };
+            kept.push(("saved passwords list".into(), row.into_any_element()));
+        }
         for login in view.logins.iter().take(ROWS) {
             let words = format!("password {} {}", login.site.name(), login.name);
-            rows.push((words.to_lowercase(), self.login_row(login, cx)));
+            kept.push((words.to_lowercase(), self.login_row(login, cx)));
         }
         if count > ROWS {
             let more = SettingRow::new("passwords-more", format!("{} more", count - ROWS))
                 .about("Fill them in on their own sites. The ones used last are listed first.");
-            rows.push(("more passwords".into(), more.into_any_element()));
+            kept.push(("more passwords".into(), more.into_any_element()));
         }
         if !view.never.is_empty() {
             let chips = view.never.iter().enumerate().map(|(n, site)| {
@@ -167,7 +180,7 @@ impl Shell {
                 never.into_any_element(),
             ));
         }
-        rows
+        [rows, kept]
     }
 
     fn lost_row(&self, cx: &Context<Self>) -> Row {

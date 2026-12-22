@@ -62,7 +62,7 @@ fn channels<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<[u8; 3]
 
 pub const ORIGINAL: Recipe = Recipe {
     appearance: Light::System,
-    accent: Accent::Blue,
+    accent: Accent::Graphite,
     custom: None,
     warmth: Warmth::Neutral,
     contrast: Contrast::Normal,
@@ -285,8 +285,14 @@ impl Recipe {
             look.edge.sunken.base = 0.6;
         }
         let accent = check(crate::tokens::accent_colour(self.accent, self.custom, dark));
-        look.accent.text = accent;
-        look.accent.solid = accent;
+        if self.accent == Accent::Graphite && self.custom.is_none() {
+            // Plain ink. A link stays the colour everyone knows a link by.
+            look.accent.text = check(look.accent.text);
+            look.accent.solid = look.ink.primary;
+        } else {
+            look.accent.text = accent;
+            look.accent.solid = accent;
+        }
         look.accent.wash = accent.opacity(look.accent.wash.a);
         look.marked = accent.opacity(0.22);
         for tint in [
@@ -393,7 +399,7 @@ mod tests {
             file.theme
         );
         for bad in [
-            text.replace("blue", "unknown"),
+            text.replace("graphite", "unknown"),
             format!("{text}custom = [0, 0, 256]"),
             format!("{text}custom = [1, 2, 3, 4]"),
             text.replace("My paper", "https://example.org"),
