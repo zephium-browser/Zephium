@@ -1,0 +1,53 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Motion check</title>
+<style>
+  body { margin: 0; overflow: hidden; background: #193644 }
+  canvas { width: 100vw; height: 100vh; display: block }
+</style>
+<canvas width="1280" height="720"></canvas>
+<script>
+"use strict";
+const ctx = document.querySelector("canvas").getContext("2d", {alpha: false});
+let sequence = 0, last = null, moves = 0, keys = 0, x = null, y = null;
+let batch = [];
+addEventListener("pointermove", e => { moves++; x = e.clientX; y = e.clientY });
+addEventListener("keydown", () => keys++);
+function flush() {
+    if (!batch.length) return;
+    const body = JSON.stringify(batch);
+    batch = [];
+    fetch("/samples/TOKEN", {method: "POST", body, credentials: "omit"}).catch(() => {});
+}
+function sample(t, delta) {
+    batch.push([sequence, performance.timeOrigin + t, delta, document.hidden,
+                document.hasFocus(), moves, x, y, keys, devicePixelRatio]);
+    if (batch.length >= 128) flush();
+}
+document.addEventListener("visibilitychange", () => { sample(performance.now(), null); flush() });
+setInterval(flush, 250);
+function draw(t) {
+    ++sequence;
+    const offset = (t * .24) % 120;
+    ctx.fillStyle = "#193644";
+    ctx.fillRect(0, 0, 1280, 720);
+    for (let i = -1; i < 12; i++) {
+        ctx.fillStyle = "#d3b266";
+        ctx.fillRect(Math.floor(i * 120 + offset), 0, 45, 720);
+    }
+    ctx.fillStyle = "#77b7ab";
+    for (let i = 0; i < 15; i++)
+        ctx.fillRect(0, Math.floor(i * 52 + (t * .09) % 52), 1280, 5);
+    ctx.font = "bold 28px monospace";
+    for (let i = 0; i < 4; i++) {
+        ctx.fillStyle = "#193644";
+        ctx.fillRect(i * 320, 330, 210, 58);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText(String(sequence), i * 320 + 12, 370);
+    }
+    sample(t, last === null ? 0 : t - last);
+    last = t;
+    if (sequence < 40000) requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+</script>

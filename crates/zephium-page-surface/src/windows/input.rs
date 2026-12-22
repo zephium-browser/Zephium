@@ -140,6 +140,8 @@ impl Page {
             }
             PlatformInput::MouseMove(_) => {
                 send(WM_MOUSEMOVE, 0)?;
+                #[cfg(feature = "measure-overlay")]
+                self.moves_sent.set(self.moves_sent.get().wrapping_add(1));
                 self.cursor();
             }
             PlatformInput::Scroll(e) => {

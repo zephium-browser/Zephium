@@ -57,6 +57,8 @@ struct Page {
     shown: Cell<bool>,
     buttons: Cell<u32>,
     hover: Cell<bool>,
+    #[cfg(feature = "measure-overlay")]
+    moves_sent: Cell<u64>,
     contacts: RefCell<Vec<u32>>,
     overlays: RefCell<Vec<Rect>>,
 }
@@ -594,6 +596,8 @@ impl Host {
             shown: Cell::new(false),
             buttons: Cell::new(0),
             hover: Cell::new(false),
+            #[cfg(feature = "measure-overlay")]
+            moves_sent: Cell::new(0),
             contacts: RefCell::new(Vec::new()),
             overlays: RefCell::default(),
         });
@@ -757,6 +761,54 @@ impl Host {
     // AcceleratorKeyPressed uses the engine's shared shortcut table for
     // both visual and child controllers.
     pub fn reserve<A: gpui::Action>(&self) {}
+}
+
+#[cfg(feature = "measure-overlay")]
+pub struct OverlayState {
+    pub hwnd: isize,
+    pub live: bool,
+    pub generation: u64,
+    pub keyboard: &'static str,
+    pub bounds: Rect,
+    pub dpi: f64,
+}
+
+#[cfg(feature = "measure-overlay")]
+impl Surface {
+    /// Read either side of one synchronous dispatch without calling COM.
+    pub fn overlay_moves(&self) -> Option<u64> {
+        self.native.page.as_ref().map(|p| p.moves_sent.get())
+    }
+
+    /// Sample the actual controller, including visibility changes between draws.
+    pub fn overlay_state(&self) -> Option<OverlayState> {
+        let page = self.native.page.as_ref()?;
+        let (placement, dpi) = page.geometry.get()?;
+        let live = page.live().is_some();
+        let hwnd = page.hwnd;
+        // GetFocus is local to the window's UI thread. A different child
+        // is not evidence that this particular controller took the keyboard.
+        let keyboard = unsafe {
+            let focus = GetFocus();
+            if GetForegroundWindow() != hwnd {
+                "background"
+            } else if focus == hwnd {
+                "gpui"
+            } else if page.keyboard.get() && IsChild(hwnd, focus).as_bool() {
+                "page"
+            } else {
+                "unknown"
+            }
+        };
+        Some(OverlayState {
+            hwnd: hwnd.0 as isize,
+            live,
+            generation: page.generation.get(),
+            keyboard,
+            bounds: placement.bounds,
+            dpi,
+        })
+    }
 }
 
 impl zephium_engine::WebView2CompositionHost for Page {

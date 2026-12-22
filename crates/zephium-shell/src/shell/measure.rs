@@ -5,6 +5,9 @@ use anyhow::{Context as _, Result};
 use gpui::{point, px, AsyncWindowContext, Keystroke, WeakEntity};
 use std::time::Instant;
 
+#[cfg(all(windows, feature = "measure-overlay"))]
+mod overlay;
+
 pub async fn run(shell: WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Result<()> {
     let (tx, rx) = async_channel::bounded::<String>(8);
     std::thread::spawn(move || {
@@ -18,6 +21,8 @@ pub async fn run(shell: WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Resul
     println!("MEASURE ready");
     while let Ok(step) = rx.recv().await {
         match step.trim() {
+            #[cfg(all(windows, feature = "measure-overlay"))]
+            "overlay" => overlay::run(&shell, cx).await?,
             "frames" => frames(&shell, cx).await?,
             "open" => {
                 let base = std::env::var("ZEPHIUM_MEASURE_URL")?;
@@ -106,7 +111,7 @@ async fn open(shell: &WeakEntity<Shell>, url: &str, cx: &mut AsyncWindowContext)
         })
     };
     if !until(shell, cx, loaded).await? {
-        println!("MEASURE slow {url}");
+        println!("MEASURE slow page");
     }
     pause(cx, 300).await;
     Ok(())

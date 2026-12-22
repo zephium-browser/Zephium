@@ -22,6 +22,8 @@ mod reveal;
 pub use platform::configure_frame;
 #[cfg(all(target_os = "macos", debug_assertions, feature = "check-app"))]
 pub use platform::trace_press;
+#[cfg(all(windows, feature = "measure-overlay"))]
+pub use platform::OverlayState;
 #[cfg(feature = "reveal")]
 pub use reveal::{Presented, Reveal};
 #[cfg(all(debug_assertions, feature = "check-app"))]

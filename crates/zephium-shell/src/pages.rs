@@ -414,6 +414,13 @@ impl Surfaces {
             .as_ref()
             .is_some_and(|m| m.borrow_mut().capture(id))
     }
+    #[cfg(all(windows, feature = "measure-overlay"))]
+    pub(crate) fn measured_surface(&self, id: CardId) -> Option<(u64, &Surface)> {
+        self.surfaces
+            .get(&id)
+            .map(|(stage, surface)| (*stage, surface))
+    }
+
     pub fn presented(&self, id: CardId) -> bool {
         let Some(main) = &self.main else {
             return self.frame.contains(&id);
