@@ -514,13 +514,12 @@ pub fn is_dangerous_file(name: &str) -> bool {
 
 pub fn is_dangerous_file_on(name: &str, windows: bool) -> bool {
     let name = name.trim_end_matches(['.', ' ']);
-    name.rsplit_once('.').is_some_and(|(stem, extension)| {
+    name.rsplit_once('.').is_some_and(|(_, extension)| {
         let known = |list: &[&str]| {
             list.iter()
                 .any(|known| known.eq_ignore_ascii_case(extension))
         };
-        !stem.is_empty()
-            && !extension.is_empty()
+        !extension.is_empty()
             && (known(DANGEROUS_EXTENSIONS) || (windows && known(WINDOWS_ONLY_EXTENSIONS)))
     })
 }
@@ -949,12 +948,20 @@ mod tests {
             "data.csv",
             "exe.txt",
             "exe",
-            ".exe",
             "download",
             "page.html",
             "movie.mp4",
             "README",
         ] {
+            assert!(!is_dangerous_file(name), "{name}");
+        }
+    }
+    #[test]
+    fn a_hidden_name_is_held_for_the_type_the_system_would_run() {
+        for name in [".exe", ".bat", ".dmg", ".ps1", ".pkg"] {
+            assert!(is_dangerous_file(name), "{name}");
+        }
+        for name in [".txt", ".pdf", ".env", ".", ".."] {
             assert!(!is_dangerous_file(name), "{name}");
         }
     }
@@ -1023,6 +1030,7 @@ mod tests {
                     format!("file.{extension}."),
                     format!("file.{extension}  "),
                     format!("file.{extension}. . "),
+                    format!(".{extension}"),
                 ] {
                     assert!(is_dangerous_file_on(&name, windows), "{name} {windows}");
                 }
@@ -1030,7 +1038,6 @@ mod tests {
                     format!("photo.{extension}.txt"),
                     format!("notes.{extension}.pdf"),
                     format!("{extension}.txt"),
-                    format!(".{extension}"),
                     extension.to_string(),
                 ] {
                     assert!(!is_dangerous_file_on(&name, windows), "{name} {windows}");
@@ -1062,6 +1069,7 @@ mod tests {
                 format!("disk.{extension}."),
                 format!("disk.{extension}  "),
                 format!("disk.{extension}. . "),
+                format!(".{extension}"),
             ] {
                 assert!(is_dangerous_file_on(&name, true), "{name}");
                 assert!(!is_dangerous_file_on(&name, false), "{name}");
@@ -1070,7 +1078,6 @@ mod tests {
                 format!("photo.{extension}.txt"),
                 format!("notes.{extension}.pdf"),
                 format!("{extension}.txt"),
-                format!(".{extension}"),
                 extension.to_string(),
             ] {
                 assert!(!is_dangerous_file_on(&name, true), "{name}");
