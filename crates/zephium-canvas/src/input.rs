@@ -182,6 +182,12 @@ impl Canvas {
         cx.notify();
     }
 
+    /// Whether something chosen moves with the pointer.
+    pub fn carries(&self) -> bool {
+        let gesture = self.gesture.as_ref();
+        gesture.is_some_and(|g| g.moved && matches!(g.kind, Kind::Move(_)))
+    }
+
     /// Yield an already moving selection to a drop target outside the canvas.
     /// Restore the scene so only the eventual drop can change the stored bounds.
     pub fn take_drag(&mut self, cx: &mut Context<Self>) -> Option<Id> {

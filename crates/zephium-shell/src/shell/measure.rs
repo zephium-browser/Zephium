@@ -760,7 +760,7 @@ async fn divider(
     cx: &mut AsyncWindowContext,
 ) -> Result<String> {
     let before = cx.update(|w, _| w.frame_duration_snapshot())?;
-    let width = shell.read_with(cx, |s, _| s.side_width())?;
+    let kept = shell.read_with(cx, |s, _| s.keeps_card())?;
     let start = Instant::now();
     let mut steps = 0;
     while start.elapsed() < Duration::from_secs(3) {
@@ -772,8 +772,11 @@ async fn divider(
                     return false;
                 }
             } else {
-                s.side.resize = Some(width * (1. + part * 0.2));
-                cx.notify();
+                // It turns round on its way, as a person does who changes their mind.
+                let keep = (start.elapsed().as_millis() / 400).is_multiple_of(2);
+                if keep != s.keeps_card() {
+                    s.keep_card(keep, cx);
+                }
             }
             w.on_next_frame(move |_, _| {
                 let _ = tx.send(());
@@ -788,8 +791,7 @@ async fn divider(
         if split {
             s.measure_split(None, cx);
         } else {
-            s.side.resize = None;
-            cx.notify();
+            s.keep_card(kept, cx);
         }
     })?;
     pause(cx, 500).await;

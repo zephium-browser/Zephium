@@ -1,6 +1,7 @@
 //! Real store extensions in the real window, from packages already on disk:
 //! each alone, then several at once with more pages, windows and a profile.
 use super::*;
+use crate::shell::tools::Tool;
 use zephium_core::{
     extensions::{ExtensionActionSnapshot, ExtensionActionState, ExtensionRuntimeInstance},
     ids::ItemId,
@@ -368,7 +369,17 @@ impl Walk<'_> {
         observed("each is weighed", weighed || cfg!(windows), weights);
         self.pause(400).await;
         self.at(0).picture("all-extensions", None).await?;
-        self.at(0).update(|s, _, cx| s.show_panel(None, cx))?;
+        // And the list of them in the sidebar.
+        self.at(0).update(|s, _, cx| {
+            s.show_panel(None, cx);
+            s.turn_card_to(Tool::Extensions, cx);
+        })?;
+        self.pause(400).await;
+        self.at(0).picture("extensions-beside", None).await?;
+        self.at(0).update(|s, _, cx| {
+            s.turn_card_to(Tool::Home, cx);
+            s.go_in(cx);
+        })?;
 
         // Another profile has none of it.
         self.at(0).update(|s, _, _| {

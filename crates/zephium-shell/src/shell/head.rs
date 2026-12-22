@@ -10,7 +10,6 @@ use zephium_ui::parts::{Button, Name, Private, Typed as _};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
-use super::flow::FlowIntent;
 use super::side;
 use super::{Chrome, Command, Shell};
 use crate::model::CardKind;
@@ -21,35 +20,40 @@ pub(super) fn bar() -> Pixels {
 }
 
 impl Shell {
-    /// How much of the sidebar is away.
+    /// How much of the card at the left is away.
     fn away(&self) -> f32 {
-        1. - self.sidebar.value().clamp(0., 1.)
+        1. - self.tools.kept.part()
     }
 
-    /// The room the window's own buttons take from the line, on the left and
-    /// on the right.
+    /// The room the window's own buttons and the agent's face take from the
+    /// line, on the left and on the right.
     fn window_buttons(&self) -> (Pixels, Pixels) {
-        match self.chrome {
-            Chrome::Mac => (
-                (size::window_buttons() - self.side_width() * self.sidebar.value()).max(px(0.)),
-                px(0.),
-            ),
-            // A tool beside the canvas stands under them instead.
-            Chrome::Windows => (
-                px(0.),
-                (size::caption_button() * 3. - size::rim()) * (1. - self.aside.value()),
-            ),
-        }
+        let (well, width) = (self.well(), px(self.size.0));
+        let right = well.right() - self.captions_at(width);
+        (
+            (self.tools.corner - well.left()).max(px(0.)),
+            right.max(self.face_room(well.right(), width)).max(px(0.)),
+        )
+    }
+
+    /// Where the corners of the canvas end that belong to the window's own
+    /// buttons.
+    pub(super) fn cut_corners(&self) -> (Option<Pixels>, Option<Pixels>) {
+        let well = self.seen();
+        let captions = self.captions_at(px(self.size.0));
+        (
+            Some(self.tools.corner).filter(|&end| end > well.left()),
+            Some(captions).filter(|&at| at < well.right()),
+        )
     }
 
     /// The room the tools take at each end of the line, with the window's own
     /// buttons and the air before the field.
     pub(super) fn tools_room(&self) -> (Pixels, Pixels) {
         let (left, right) = self.window_buttons();
-        let tools = size::control_m() * (4. + self.away());
         (
-            left + tools + self.private_room() + space::s24(),
-            right + size::control_m() * (4. + self.media_count() as f32) + space::s24(),
+            left + size::control_m() * 4. + self.private_room() + space::s24(),
+            right + size::control_m() * (2. + self.media_count() as f32) + space::s24(),
         )
     }
 
@@ -86,21 +90,6 @@ impl Shell {
             })
         };
         let private = self.private_room();
-        let show = (away > 0.).then(|| {
-            div()
-                .flex_none()
-                .mr(-size::control_m() * (1. - away))
-                .opacity(away)
-                .child(
-                    tool(
-                        "show-sidebar",
-                        Sign::Sidebar,
-                        "Show sidebar",
-                        Command::Sidebar,
-                    )
-                    .help_keys(self.shortcut("sidebar.toggleCompact")),
-                )
-        });
         let media = self.media_buttons(cx);
         let width = size::control_m() * self.media_count() as f32;
         let line =
@@ -120,7 +109,6 @@ impl Shell {
                     .children(media.map(|controls| {
                         div().absolute().right(right + space::s8()).child(controls)
                     }))
-                    .children(show)
                     .children((private > px(0.)).then(|| {
                         div()
                             .flex_none()
@@ -144,7 +132,7 @@ impl Shell {
             let closed = size::field_closed();
             let field = closed + (open - closed).max(px(0.)) * self.field_part();
             let room = (well.size.width - field) / 2. - left - space::s24();
-            let room = room - size::control_m() * away - private;
+            let room = room - private;
             // Less than this says nothing.
             let fits = room > size::control_l() * 2.;
             let name = (fits && self.dock.target() > 0.5).then(|| self.workspace_name());
@@ -171,22 +159,30 @@ impl Shell {
         };
         let page = matches!(card.kind, CardKind::Page(_));
         let info = self.page_state(id).cloned().unwrap_or_default();
-        let pointing = self.flow.grab.is_some() || self.connected.workflow.pointing;
-        let flow = |id: &'static str, sign: Sign, name: &'static str, intent: FlowIntent| {
-            let shell = shell.clone();
-            Button::icon(id, sign, name).on_press(move |_, cx| {
-                let _ = shell.update(cx, |this, cx| this.flow_intent(intent.clone(), cx));
-            })
+        // One the field comes over is gone before it is cut.
+        let from = well.left() + space::s8() + left + private;
+        let field = match self.field_bounds {
+            field if field.is_empty() => well.right(),
+            field => field.left(),
+        };
+        let clear = move |n: f32, el: Button| {
+            let ends = from + size::control_m() * n;
+            let seen = ((field - ends) / space::s8()).clamp(0., 1.);
+            div()
+                .flex_none()
+                .size(size::control_m())
+                .when(seen > 0., |place| place.opacity(seen).child(el))
         };
         let tools = div()
             .absolute()
             .inset_0()
-            .pl(space::s8() + left + size::control_m() * away + private)
+            .pl(space::s8() + left + private)
             .pr(space::s8() + right + width)
             .flex()
             .items_center()
             .opacity(shown)
-            .child(
+            .child(clear(
+                1.,
                 tool(
                     "to-canvas",
                     Sign::Canvas,
@@ -194,50 +190,48 @@ impl Shell {
                     Command::Escape,
                 )
                 .help_keys("Esc"),
-            )
+            ))
             .when(page, |el| {
-                el.child(
+                el.child(clear(
+                    2.,
                     tool("back", Sign::Back, "Back", Command::Back)
                         .help_keys(self.shortcut("nav.back"))
                         .disabled(!self.can_travel(id, false, info.back)),
-                )
-                .child(
+                ))
+                .child(clear(
+                    3.,
                     tool("forward", Sign::Forward, "Forward", Command::Forward)
                         .help_keys(self.shortcut("nav.forward"))
                         .disabled(!self.can_travel(id, true, info.forward)),
-                )
-                .child(if info.loading {
-                    tool(
-                        "stop-loading",
-                        Sign::Close,
-                        "Stop loading",
-                        Command::StopLoading,
-                    )
-                    .help_keys(self.shortcut("nav.stop"))
-                } else {
-                    tool("reload", Sign::Reload, "Reload", Command::Reload)
-                        .help_keys(self.shortcut("nav.reload"))
-                })
+                ))
+                .child(clear(
+                    4.,
+                    if info.loading {
+                        tool(
+                            "stop-loading",
+                            Sign::Close,
+                            "Stop loading",
+                            Command::StopLoading,
+                        )
+                        .help_keys(self.shortcut("nav.stop"))
+                    } else {
+                        tool("reload", Sign::Reload, "Reload", Command::Reload)
+                            .help_keys(self.shortcut("nav.reload"))
+                    },
+                ))
             })
             .child(div().flex_1())
-            .when(self.front.beside.is_some(), |el| {
-                el.child(tool("alone", Sign::Split, "Only this page", Command::SideBySide).on(true))
-            })
-            .when(page && !pointing, |el| {
-                el.when(self.flow.recorder.is_none(), |el| {
-                    el.child(flow(
-                        "record-page",
-                        Sign::Record,
-                        "Record a workflow here",
-                        FlowIntent::Record,
-                    ))
-                })
-                .child(flow(
-                    "grab-page",
-                    Sign::Crop,
-                    "Take a piece of this page",
-                    FlowIntent::Grab,
-                ))
+            .when(page, |el| {
+                el.child(
+                    tool(
+                        "side-by-side",
+                        Sign::Split,
+                        "Side by side",
+                        Command::SideBySide,
+                    )
+                    .on(self.front.beside.is_some())
+                    .help_keys(self.shortcut("split.choose")),
+                )
             })
             .children(page.then(|| self.page_menu(cx)));
         head.child(tools)

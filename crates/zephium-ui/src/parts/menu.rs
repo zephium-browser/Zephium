@@ -4,9 +4,9 @@ use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, size as area, AnyView, App, AppContext as _, Bounds, Context, ElementId,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement, Styled, Window,
+    canvas, div, point, px, size as area, AnyView, App, AppContext as _, Bounds, Context,
+    ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, Render,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 
 use super::flyout::{panel, From, Line, Places};
@@ -42,6 +42,7 @@ pub struct MenuItem {
     place: Option<(Place, u128)>,
     /// What else can be done with it, at its end.
     also: Option<Also>,
+    tall: bool,
     held: Held,
     press: Option<Handler>,
 }
@@ -74,6 +75,7 @@ impl MenuItem {
             active: None,
             place: None,
             also: None,
+            tall: false,
             held: Held::default(),
             press: None,
         }
@@ -189,7 +191,11 @@ impl RenderOnce for MenuItem {
             .flex()
             .items_center()
             .gap(space::s8())
-            .h(size::menu_row())
+            .h(if self.tall {
+                size::menu_tall()
+            } else {
+                size::menu_row()
+            })
             .px(space::s8())
             .rounded(corner)
             .when(here && !slides, |el| {
@@ -321,6 +327,7 @@ pub struct Menu {
     /// Whose menu it is.
     head: Option<Box<(Avatar, SharedString, SharedString)>>,
     groups: Vec<Lines>,
+    tall: bool,
     /// Something of its own under the lines, and how high it is.
     foot: Option<(Pixels, gpui::AnyElement)>,
     shown: Shown,
@@ -347,6 +354,7 @@ impl Menu {
             width,
             head: None,
             groups: Vec::new(),
+            tall: false,
             foot: None,
             shown: Shown::WHOLE,
             from: From::default(),
@@ -363,6 +371,11 @@ impl Menu {
         about: impl Into<SharedString>,
     ) -> Self {
         self.head = Some(Box::new((avatar, name.into(), about.into())));
+        self
+    }
+    /// Its lines get more room, for the few things that matter.
+    pub fn tall_lines(mut self) -> Self {
+        self.tall = true;
         self
     }
     /// How high it comes out, to place it above something.
@@ -459,6 +472,14 @@ impl Menu {
         }
     }
 
+    fn row(&self) -> Pixels {
+        if self.tall {
+            size::menu_tall()
+        } else {
+            size::menu_row()
+        }
+    }
+
     fn height(&self) -> Pixels {
         let mut height = size::menu_pad() * 2.;
         if self.head.is_some() {
@@ -471,7 +492,7 @@ impl Menu {
             if let Some((_, lead)) = title {
                 height += space::s6() + Self::title(lead.as_ref()) + space::s2();
             }
-            height += size::menu_row() * items.len() as f32;
+            height += self.row() * items.len() as f32;
         }
         if let Some((foot, _)) = &self.foot {
             height += space::s8() + *foot;
@@ -504,9 +525,11 @@ impl RenderOnce for Menu {
             .at_once(guide.at_once)
         });
         let mut line = 0;
+        let tall = self.tall;
         let mut guided = |mut item: MenuItem| {
             let at = line;
             line += 1;
+            item.tall = tall;
             let Some(guide) = &self.guide else {
                 return item.into_any_element();
             };
@@ -575,13 +598,13 @@ impl RenderOnce for Menu {
                                 .text_color(look.ink.primary)
                                 .child(name),
                         )
-                        .child(
+                        .children((!about.is_empty()).then(|| {
                             div()
                                 .one_line()
                                 .step(text::caption())
                                 .text_color(look.ink.tertiary)
-                                .child(about),
-                        ),
+                                .child(about)
+                        })),
                 )
         });
         let groups: Vec<_> = self
@@ -648,6 +671,8 @@ pub struct Tooltip {
     words: SharedString,
     wrap: bool,
     keys: Option<SharedString>,
+    /// How far from where the renderer puts it.
+    by: Point<Pixels>,
 }
 
 impl Tooltip {
@@ -656,7 +681,20 @@ impl Tooltip {
             words: words.into(),
             wrap: false,
             keys: None,
+            by: Point::default(),
         }
+    }
+    /// At the right of what it is about, not at the pointer. Asked for as it
+    /// is about to come.
+    pub(in crate::parts) fn beside(mut self, about: Bounds<Pixels>, window: &Window) -> Self {
+        let (pointer, high) = (window.mouse_position(), size::control_m());
+        let mut put = pointer + point(px(1.), px(1.));
+        if put.y + high > window.viewport_size().height {
+            put.y = pointer.y - high - px(1.);
+        }
+        let to = point(about.right() + space::s8(), about.center().y - high / 2.);
+        self.by = to - put;
+        self
     }
     pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
         self.keys = Some(keys.into());
@@ -685,7 +723,8 @@ impl Render for Help {
         let shown = self.arrival.shown();
         div()
             .relative()
-            .top(motion::menu_rise() / 2. * (shown.way - 1.))
+            .left(self.words.by.x)
+            .top(self.words.by.y + motion::menu_rise() / 2. * (shown.way - 1.))
             .opacity(shown.seen)
             .child(self.words.clone())
     }

@@ -1,6 +1,7 @@
 # Solar icons
 
-The icons in this folder come from the Solar icon set, linear style, by
+The icons in this folder come from the Solar icon set, linear, bold (`-full`)
+and two-tone (`-soft`) styles, by
 480 Design, under the Creative Commons Attribution 4.0 International licence
 (CC BY 4.0): https://creativecommons.org/licenses/by/4.0/. Its full text is
 beside this file.

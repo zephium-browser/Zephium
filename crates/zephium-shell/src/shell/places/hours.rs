@@ -1,5 +1,6 @@
 //! Attention changes at the same boundaries as the front page. The only
 //! timer belongs to a running focus round, and sleeps until a visible change.
+use super::hands::At;
 use super::{Panel, ResourceId, Shell, WorkspaceId};
 use gpui::{AppContext as _, Context, Task, Window};
 use std::time::Instant;
@@ -51,6 +52,12 @@ pub(super) struct Hours {
     wake: Option<Task<()>>,
 }
 impl Hours {
+    /// What was read may be old by now.
+    pub(super) fn refresh(&mut self) {
+        self.read = None;
+        self.loaded = false;
+    }
+
     pub(super) fn show_report(&mut self, on: bool) {
         self.report = on;
     }
@@ -87,7 +94,6 @@ impl Hours {
         self.read = None;
         self.loaded = false;
         self.confirm_clear = false;
-        self.report &= returning;
         if !returning {
             self.pinned = None;
         }
@@ -153,11 +159,11 @@ impl Shell {
         if self.store.link.private {
             return;
         }
-        let show = self.places.open.is_none() || self.panel_beside();
+        let show = self.places.open.is_none();
         let card = self.front_card().filter(|_| show);
         let page = card.and_then(|id| self.store.state.pages.cards.get(&id));
-        // Beside a page the person is still on the page.
-        let away = self.places.open == Some(Panel::Time) && !self.panel_beside();
+        // With it in the card the person is still on the page.
+        let away = self.places.open == Some(Panel::Time);
         let active = w.is_window_active() && w.is_visible() && !away;
         let key = Front {
             policy: self.time_policy(),
@@ -355,7 +361,7 @@ impl Shell {
         let task_name = task.and_then(|id| self.title_of(id)).map(String::from);
         let h = &mut self.places.hours;
         if h.running.is_some() {
-            return self.show_panel(Some(Panel::Time), cx);
+            return self.bring(Panel::Time, cx);
         }
         if !h.options_loaded {
             h.pending = Some((minutes, task));

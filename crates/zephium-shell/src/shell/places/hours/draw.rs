@@ -34,7 +34,9 @@ impl Shell {
         if !self.places.hours.loaded && self.places.hours.read.is_none() {
             self.hours_query(cx)
         }
-        if self.places.hours.report {
+        if side && self.places.open == Some(Panel::Time) {
+            self.calendar_side(width, w, cx)
+        } else if self.places.hours.report {
             self.render_spent(width, side, cx)
         } else {
             self.render_calendar(width, side, w, cx)
@@ -76,7 +78,7 @@ impl Shell {
             .help_keys("Esc")
             .on_press(act(cx, |s, w, cx| {
                 s.show_time_spent(false, cx);
-                s.focus_place(w, cx);
+                s.focus_at(At::Time, w, cx);
             }));
         let title = div()
             .min_w_0()
@@ -84,7 +86,8 @@ impl Shell {
             .one_line()
             .step(if side { text::title() } else { text::heading() })
             .child("Time spent");
-        place::toolbar()
+        self.first_line(side)
+            .pl_0()
             .gap(space::s4())
             .child(leave)
             .child(title)
@@ -106,7 +109,7 @@ impl Shell {
             )
             .child(
                 place::split_button("beside-spent", side)
-                    .on_press(act(cx, |s, _, cx| s.split_panel(cx))),
+                    .on_press(act(cx, |s, _, cx| s.split_panel(Panel::Time, cx))),
             )
     }
 
@@ -205,11 +208,7 @@ impl Shell {
     }
 
     fn render_spent(&mut self, width: Pixels, side: bool, cx: &mut Context<Self>) -> AnyElement {
-        let keyboard = self
-            .places
-            .focus
-            .get_or_insert_with(|| cx.focus_handle())
-            .clone();
+        let keyboard = self.places.hands.time.focus(cx);
         let h = &self.places.hours;
         let wide = !side && !place::narrow(width);
         let tracking = self.time_policy().0;
@@ -299,7 +298,7 @@ impl Shell {
             .id("time")
             .key_context("Place")
             .track_focus(&keyboard)
-            .track_scroll(&self.places.scroll)
+            .track_scroll(&self.places.hands.time.scroll)
             .size_full()
             .overflow_y_scroll()
             .step(text::body())

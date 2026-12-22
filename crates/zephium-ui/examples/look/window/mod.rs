@@ -29,8 +29,8 @@ use pictures::Pictures;
 use zephium_ui::dress::wear;
 use zephium_ui::material::{Lit, Reach, Relief};
 use zephium_ui::movement::{arrival, Opening, Spring};
-use zephium_ui::parts::field::{body, height, Hang};
-use zephium_ui::parts::ground::{self, well};
+use zephium_ui::parts::field::{body, height, Hang, Under};
+use zephium_ui::parts::ground::{self, Layout};
 use zephium_ui::parts::{
     menu_at, panel_size, Body, Button, ButtonKind, ButtonSize, Flyout, Handler, KeyHint, Menu,
     MenuButton, MenuItem, Opens, RunState, Segment, Segmented, Slider, Switch, Turning, Typed as _,
@@ -653,13 +653,20 @@ impl Render for Workspace {
         }
         let whole = window.viewport_size();
         let (open, side) = (self.opening.part(), self.sidebar.part());
-        let well = well(whole, side);
+        let well = Layout {
+            window: whole,
+            kept: side,
+            ..Layout::default()
+        }
+        .well();
         let hang = Hang {
             well,
+            whole: well,
             open,
             tall: px(self.tall.value()),
             beside: px(0.),
             over: None,
+            corners: (None, None),
         };
         // A real window has its own corners.
         let corner = if self.live { px(0.) } else { radius::window() };
@@ -710,7 +717,7 @@ impl Render for Workspace {
                 let desktop = img(desktop).w(SIZE.width).h(SIZE.height);
                 el.child(layer().child(desktop.rounded(radius::window())))
             })
-            .child(ground::material(whole, well, corner, &look))
+            .child(ground::material(corner, &look))
             .child(
                 div()
                     .id("canvas")
@@ -758,7 +765,7 @@ impl Render for Workspace {
             )
             .child(self.head(well, side, cx))
             .child(self.foot(cx))
-            .child(body(hang))
+            .child(body(hang, Under::Own))
             .child(field)
             .when(side > 0., |el| {
                 el.child(
@@ -772,9 +779,10 @@ impl Render for Workspace {
                         .child(
                             div()
                                 .absolute()
-                                .top_0()
-                                .left(well.left() - size::sidebar())
-                                .h_full()
+                                .left(size::tools())
+                                .top(size::rim() + size::field_bar())
+                                .bottom(size::rim())
+                                .w(size::card())
                                 .opacity(arrival(side, 0.))
                                 .children(sidebar),
                         ),

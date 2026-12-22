@@ -78,7 +78,7 @@ impl Walk<'_> {
         // opens, where one is made.
         self.front(0).await?;
         self.at(0).key(key!("alt-n"))?;
-        let menu = |s: &Shell| s.side.person_asked > 0;
+        let menu = |s: &Shell| s.tools.person_asked > 0;
         self.at(0).wait("menu to add a profile", menu).await?;
         self.at(0).picture("32-profile-menu", None).await?;
         self.at(0)
@@ -145,10 +145,10 @@ impl Walk<'_> {
                 (look == Appearance::Dark) == dark,
                 look == Appearance::Dark,
             );
-            let before = self.at(n).update(|s, _, _| s.sidebar.target())?;
+            let before = self.at(n).update(|s, _, _| s.tools.kept.goal())?;
             self.at(n).key(key!("shift-7"))?;
             self.pause(200).await;
-            let after = self.at(n).update(|s, _, _| s.sidebar.target())?;
+            let after = self.at(n).update(|s, _, _| s.tools.kept.goal())?;
             observed(
                 &format!("keys of the window in front {n}"),
                 (before != after) == moves,

@@ -413,6 +413,8 @@ pub enum Lead {
     Picture(Arc<RenderImage>),
     Letter(SharedString),
     Run(RunState),
+    /// The same with the picture of who does it.
+    By(RunState, Arc<RenderImage>),
 }
 
 impl Lead {
@@ -431,9 +433,12 @@ impl Lead {
                 .into_any_element(),
             Self::Picture(picture) => slot.child(site(picture)).into_any_element(),
             Self::Letter(name) => slot
-                .child(letter(&name, size::mark(), look).text_size(size::mark() * LETTER))
+                .child(letter(&name, size::favicon(), look).text_size(size::favicon() * LETTER))
                 .into_any_element(),
             Self::Run(run) => slot.child(RunMark::new(run)).into_any_element(),
+            Self::By(_, who) => slot
+                .child(img(who).flex_none().size(size::icon_l()))
+                .into_any_element(),
         }
     }
 }
@@ -444,8 +449,8 @@ const LETTER: f32 = 0.7;
 /// A site's small picture.
 pub fn site(picture: Arc<RenderImage>) -> Img {
     img(picture)
-        .size(size::mark())
-        .rounded(radius::mark() * 0.7)
+        .size(size::favicon())
+        .rounded(size::favicon() / 4.)
 }
 
 /// The first letter of something that has no picture, on a quiet square.
@@ -533,6 +538,7 @@ pub struct AppTile {
     ticked: Option<bool>,
     corner: Pixels,
     press: Option<Handler>,
+    bare: bool,
 }
 
 impl AppTile {
@@ -554,8 +560,14 @@ impl AppTile {
             news: false,
             ticked: None,
             corner: radius::groove(),
+            bare: false,
             press: None,
         }
+    }
+    /// Only its picture at rest. Its ground comes with the pointer.
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
+        self
     }
     /// What it is called, for help and for those who listen.
     pub fn name(mut self, name: impl Into<SharedString>) -> Self {
@@ -605,14 +617,18 @@ impl RenderOnce for AppTile {
         let look = cx.look();
         let touch = Touch::new(&self.id, self.held, window, cx);
         let warm = touch.warm(window, cx);
-        let raised = look.sidebar_pieces == Pieces::Raised;
+        let raised = look.sidebar_pieces == Pieces::Raised && !self.bare;
         let (fill, piece) = (&look.fill, &look.raised);
         let (away, open, over, down) = if raised {
             let warm = piece.tile_hover;
             (piece.tile, warm, warm, piece.tile_pressed)
         } else {
             let (over, down) = (fill.quiet_hover, fill.quiet_pressed);
-            (fill.quiet, fill.quiet_on, over, down)
+            if self.bare {
+                (gpui::transparent_black(), fill.slip, fill.quiet, down)
+            } else {
+                (fill.quiet, fill.quiet_on, over, down)
+            }
         };
         let tone = warm.tone(if self.open { open } else { away }, over, down);
         let edge = raised.then(|| {

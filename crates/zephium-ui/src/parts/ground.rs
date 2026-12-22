@@ -6,30 +6,67 @@ use gpui::{
     PathBuilder, Pixels, Point, Size, Styled, Window,
 };
 
+use crate::material::Sheet;
 use crate::tokens::{line, radius, size, space, ActiveLook, Look};
 
-/// The canvas inside a window, beside as much of the sidebar as shows, from 0
-/// to 1.
-pub fn well(window: Size<Pixels>, sidebar: f32) -> Bounds<Pixels> {
-    well_between(window, sidebar, size::sidebar(), Pixels::ZERO)
+/// Where the parts of a window stand. What the window draws and what the
+/// system draws for it are both fed from here.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Layout {
+    pub window: Size<Pixels>,
+    /// Where the system's buttons end, where they stand at the left.
+    pub corner: Option<Pixels>,
+    /// How far the sidebar has come out, and how much room it keeps for
+    /// itself, from 0 to 1.
+    pub out: f32,
+    pub kept: f32,
+    /// How much room the agent has, and how far its place has come out.
+    pub agent: f32,
+    pub aside: f32,
 }
 
-/// The same with a sidebar of its own width, and `aside` left free at the
-/// other end for a tool that stands beside the page.
-pub fn well_between(
-    window: Size<Pixels>,
-    sidebar: f32,
-    width: Pixels,
-    aside: Pixels,
-) -> Bounds<Pixels> {
-    let left = size::rim() + (width - size::rim()) * sidebar;
-    Bounds::from_corners(
-        point(left.round(), size::rim()),
-        point(
-            (window.width - size::rim().max(aside)).round(),
-            window.height - size::rim(),
-        ),
-    )
+impl Layout {
+    /// The canvas: right of the line of tools and of as much of the sidebar as
+    /// is kept, left of the agent.
+    pub fn well(&self) -> Bounds<Pixels> {
+        self.between(self.kept, self.agent)
+    }
+
+    /// As much of it as the sides leave free. What stands in it stays in its
+    /// place while a side only comes out over it.
+    pub fn seen(&self) -> Bounds<Pixels> {
+        self.between(self.kept.max(self.out), self.agent.max(self.aside))
+    }
+
+    fn between(&self, side: f32, agent: f32) -> Bounds<Pixels> {
+        let left = size::tools() + (size::card() + size::rim()) * side;
+        let right = size::rim() + (size::agent() + size::rim()) * agent;
+        Bounds::from_corners(
+            point(left.round(), size::rim()),
+            point(
+                (self.window.width - right).round().max(left.round()),
+                self.window.height - size::rim(),
+            ),
+        )
+    }
+
+    /// The sidebar, always the same air away from the canvas.
+    pub fn sheet(&self) -> Sheet {
+        let seen = self.seen();
+        let from = point(size::tools(), size::rim());
+        let to = point(
+            (seen.left() - size::rim()).max(from.x),
+            self.window.height - size::rim(),
+        );
+        Sheet {
+            bounds: Bounds::from_corners(from, to),
+            radius: radius::well(),
+            corner: self
+                .corner
+                .map(|end| point(end, size::rim() + size::field_bar())),
+            tip: radius::window(),
+        }
+    }
 }
 
 /// Where the system draws the window's own buttons, so their middle lies on
@@ -40,12 +77,7 @@ pub fn window_buttons() -> Point<Pixels> {
 }
 
 /// A solid fallback or one even cover over the system material.
-pub fn material(
-    _window: Size<Pixels>,
-    _well: Bounds<Pixels>,
-    corner: Pixels,
-    look: &Look,
-) -> impl IntoElement {
+pub fn material(corner: Pixels, look: &Look) -> impl IntoElement {
     div()
         .absolute()
         .inset_0()
@@ -54,13 +86,11 @@ pub fn material(
         .bg(look.tone.material.opacity(look.sidebar_cover))
 }
 
-/// Cover the corners of all layers sharing the well, including opaque panels.
-pub fn corners(well: Bounds<Pixels>, look: &Look) -> impl IntoElement {
-    let tone = look.tone.material;
+/// The colour the canvas had goes softly over into the one it has.
+pub fn turning(well: Bounds<Pixels>) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |_, _, window, cx| {
-            crate::material::round_off(well, radius::well(), tone, window);
             if let Some(from) = crate::theme::transition(window, cx) {
                 window.paint_quad(fill(well, from).corner_radii(radius::well()));
             }

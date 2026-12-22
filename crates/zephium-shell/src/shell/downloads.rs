@@ -214,8 +214,8 @@ impl Shell {
             || self.flow.stop.is_some();
         let (el, guess) = if self.downloads_place.open {
             (self.downloads_list(ch, cx), px(ch) / 2.)
-        } else if busy || self.sidebar.target() > 0.5 {
-            // The line stands at the sidebar's foot.
+        } else if busy || self.keeps_card() && self.shows_home() {
+            // The line stands in Home.
             return None;
         } else {
             (
@@ -223,7 +223,7 @@ impl Shell {
                 sizes::table_row(),
             )
         };
-        let width = sizes::sidebar() + space::s32();
+        let width = sizes::card() + space::s12();
         let gap = space::s12();
         let tall = self.downloads_place.height.clone();
         let height = match tall.get() {

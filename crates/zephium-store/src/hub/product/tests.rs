@@ -1774,7 +1774,35 @@ fn different_searches_change_only_the_content_hint() {
 }
 
 #[test]
-fn outline_and_name_follow_kept_content_not_geometry_searches_or_agent_pages() {
+fn a_workspace_that_began_with_a_search_is_called_what_was_asked() {
+    let (_dir, mut store, mut s) = setup();
+    s.workspace = apply(&mut store, s, day(), Intent::CreateWorkspace(String::new())).workspace;
+    let workspace = |store: &ProductStore| snapshot(store, s, day()).canvas.unwrap().workspace;
+    search(&mut store, s, "Winter coats");
+    search(&mut store, s, "Wool or down");
+    for (title, name) in [("A shop", ""), ("Another shop", "Winter coats")] {
+        apply(
+            &mut store,
+            s,
+            day(),
+            Intent::Open {
+                content: Open::Page {
+                    url: "https://example.org/".into(),
+                    title: title.into(),
+                },
+                origin: Origin::Field,
+            },
+        );
+        let now = workspace(&store);
+        assert_eq!(now.name, name);
+        if name.is_empty() {
+            assert_eq!(now.hint.as_deref(), Some("Winter coats"));
+        }
+    }
+}
+
+#[test]
+fn outline_and_name_follow_kept_content_not_geometry_or_agent_pages() {
     let (dir, mut store, mut s) = setup();
     s.workspace = apply(&mut store, s, day(), Intent::CreateWorkspace(String::new())).workspace;
     let open = |store: &mut ProductStore, content, origin| {
@@ -1789,8 +1817,8 @@ fn outline_and_name_follow_kept_content_not_geometry_searches_or_agent_pages() {
         url: "https://example.org/".into(),
         title: title.into(),
     };
-    search(&mut store, s, "Never a name");
     let a = open(&mut store, page("example.org"), Origin::Field);
+    search(&mut store, s, "Never a name");
     let Change::Task(run) = apply(
         &mut store,
         s,

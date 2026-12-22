@@ -190,7 +190,6 @@ enum Shot {
     Downloads,
     DownloadsNone,
     Person,
-    PersonSpaces,
     Start(Step),
     StartBrought,
     StartApps,
@@ -237,7 +236,6 @@ impl Shot {
             Self::Downloads => "downloads-place".into(),
             Self::DownloadsNone => "downloads-none".into(),
             Self::Person => "person".into(),
-            Self::PersonSpaces => "person-spaces".into(),
             Self::Start(s) => format!("start-{s:?}").to_lowercase(),
             Self::StartBrought => "start-brought".into(),
             Self::StartApps => "start-apps-brought".into(),
@@ -300,7 +298,6 @@ const ALL: &[Shot] = &[
     Shot::Downloads,
     Shot::DownloadsNone,
     Shot::Person,
-    Shot::PersonSpaces,
     Shot::Start(Step::Bring),
     Shot::Start(Step::Apps),
     Shot::Start(Step::Try),
@@ -1162,9 +1159,9 @@ fn render(
                 s.pretend_page(page, state.clone(), Tools::default(), cx)
             })?;
         }
-        Shot::Person | Shot::PersonSpaces | Shot::Profiles(_) | Shot::Private(_) => {
-            // The person's row, at the foot of the sidebar.
-            let (position, button) = (point(px(70.), px(874.)), MouseButton::Left);
+        Shot::Person | Shot::Profiles(_) | Shot::Private(_) => {
+            // The person's picture, at the foot of the line of tools.
+            let (position, button) = (point(px(28.), px(872.)), MouseButton::Left);
             for down in [true, false] {
                 let event = if down {
                     PlatformInput::MouseDown(MouseDownEvent {
@@ -1185,11 +1182,6 @@ fn render(
                     window.dispatch_event(event, cx);
                 })?;
                 pass(&mut cx, 1)?;
-            }
-            if shot == Shot::PersonSpaces {
-                pass(&mut cx, 6)?;
-                press(&mut cx, "down")?;
-                press(&mut cx, "right")?;
             }
             if shot == Shot::Profiles("menu") {
                 pass(&mut cx, 6)?;

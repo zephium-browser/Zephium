@@ -24,6 +24,8 @@ mod reveal;
 pub use platform::configure_frame;
 #[cfg(all(target_os = "macos", debug_assertions, feature = "check-app"))]
 pub use platform::trace_press;
+#[cfg(target_os = "macos")]
+pub use platform::Veil;
 #[cfg(feature = "reveal")]
 pub use reveal::{Presented, Reveal};
 #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -51,6 +53,15 @@ pub struct Under {
     pub ground: gpui::Rgba,
 }
 
+/// The shape a page is seen in, with round corners of its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Within {
+    pub at: Rect,
+    pub radius: f64,
+    /// How deep its upper corners are cut out, left and right.
+    pub notches: [Option<f64>; 2],
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
     pub bounds: Rect,
@@ -59,6 +70,10 @@ pub struct Placement {
     /// as `bounds`. What is higher is cut off at its foot.
     pub laid: Option<(f64, f64)>,
     pub clip: Rect,
+    pub within: Option<Within>,
+    /// Where it was and where it goes, set while a side of the window comes
+    /// or goes. What of it isn't the page is as the page's own ground.
+    pub room: Option<Rect>,
     pub radius: f64,
     pub round: Round,
     pub scale: f64,
@@ -130,6 +145,29 @@ impl Placement {
         dx * dx + dy * dy <= r * r
     }
 
+    /// In its last place already, while it is seen where it is now: what comes
+    /// into sight is there, and nothing in the page goes along with an edge.
+    pub fn ahead(mut self, last: Rect, room: Rect) -> Self {
+        self.clip = self.visible().unwrap_or(Rect::new(0., 0., 0., 0.));
+        self.bounds = last;
+        self.room = Some(room);
+        self
+    }
+
+    /// Its edges are still seen elsewhere than in its last place. A spring
+    /// goes on for a while after that.
+    #[cfg(any(target_os = "macos", test))]
+    fn on_way(self) -> bool {
+        let (b, c) = (self.bounds, self.clip);
+        let off = |a: f64, b: f64| (a - b).abs() > 1.;
+        self.room.is_some() && (off(b.x, c.x) || off(b.x + b.width, c.x + c.width))
+    }
+
+    /// The view the page lies in.
+    fn frame(self) -> Rect {
+        self.room.unwrap_or(self.bounds)
+    }
+
     // Clip a narrowing pane. When it grows beyond the old surface, fill
     // both axes uniformly, keeping the document anchored at the top left.
     fn holding(mut self, previous: Placement) -> Self {
@@ -145,13 +183,47 @@ impl Placement {
     }
 
     fn visible(self) -> Option<Rect> {
-        let a = self.bounds;
-        let b = self.clip;
-        let x = a.x.max(b.x);
-        let y = a.y.max(b.y);
-        let w = (a.x + a.width).min(b.x + b.width) - x;
-        let h = (a.y + a.height).min(b.y + b.height) - y;
-        (w > 0. && h > 0.).then(|| Rect::new(x, y, w, h))
+        let both = |a: Rect, b: Rect| {
+            let x = a.x.max(b.x);
+            let y = a.y.max(b.y);
+            let w = (a.x + a.width).min(b.x + b.width) - x;
+            let h = (a.y + a.height).min(b.y + b.height) - y;
+            (w > 0. && h > 0.).then(|| Rect::new(x, y, w, h))
+        };
+        let seen = both(self.frame(), self.clip)?;
+        match self.within {
+            Some(within) => both(seen, within.at),
+            None => Some(seen),
+        }
+    }
+
+    /// How round what is seen of it is cut where it reaches into a corner of
+    /// the shape it is seen in, clockwise from the upper left.
+    fn cut(self) -> [f64; 4] {
+        let (Some(within), Some(c)) = (self.within, self.visible()) else {
+            return [0.; 4];
+        };
+        let w = within.at;
+        let at = |a: f64, b: f64| (a - b).abs() < 0.01;
+        let (left, top) = (at(c.x, w.x), at(c.y, w.y));
+        let right = at(c.x + c.width, w.x + w.width);
+        let foot = at(c.y + c.height, w.y + w.height);
+        let round = |corner| if corner { within.radius } else { 0. };
+        let upper = |side: bool, notch: Option<f64>| match notch {
+            // It may begin a little below the turn, whose foot it then keeps.
+            Some(deep) if side => {
+                let left = (within.radius - (c.y - w.y - deep).abs()).max(0.);
+                left * left / within.radius
+            }
+            _ => round(side && top),
+        };
+        let [near, far] = within.notches;
+        [
+            upper(left, near),
+            upper(right, far),
+            round(right && foot),
+            round(left && foot),
+        ]
     }
 }
 
@@ -192,12 +264,23 @@ pub struct Surface {
 #[cfg(target_os = "macos")]
 enum Turn {
     /// Stay as it was on its way until there is a picture of it.
-    Wait(Placement),
+    Wait(Box<Placement>),
     /// Be laid out anew, under the picture if it needs one.
     Now(Option<zephium_engine::Still>),
 }
 
 impl Surface {
+    /// Whether the page is seen somewhere within `at`.
+    pub fn lies_under(&self, at: Rect) -> bool {
+        let seen = self.laid().and_then(Placement::visible);
+        seen.is_some_and(|c| {
+            c.x < at.x + at.width
+                && at.x < c.x + c.width
+                && c.y < at.y + at.height
+                && at.y < c.y + c.height
+        })
+    }
+
     /// The layout the page has now, if it is on screen.
     fn laid(&self) -> Option<Placement> {
         self.placement.filter(|_| self.active.is_some())
@@ -240,8 +323,14 @@ impl Surface {
     #[cfg(target_os = "macos")]
     fn still(&mut self, next: &Placement) -> Turn {
         let anew = |now: &Placement| {
-            let other = |(width, _): (f64, f64)| (width - next.bounds.width).abs() > 1.;
-            now.scale != next.scale || now.laid.is_some_and(other)
+            let off = |a: f64, b: f64| (a - b).abs() > 1.;
+            let elsewhere =
+                off(now.bounds.width, next.bounds.width) || off(now.bounds.x, next.bounds.x);
+            now.scale != next.scale
+                || now
+                    .laid
+                    .is_some_and(|(width, _)| off(width, next.bounds.width))
+                || (next.room.or(now.room).is_some() && elsewhere)
         };
         let now = self.laid().filter(anew);
         let Some(now) = now.filter(|_| next.laid.is_none()) else {
@@ -262,12 +351,28 @@ impl Surface {
             // As large as it was drawn when it came to rest.
             bounds.width = now.bounds.width;
         }
-        Turn::Wait(Placement {
+        let room = next.room.or(now.room);
+        if room.is_some() {
+            return Turn::Wait(Box::new(Placement {
+                bounds: now.bounds,
+                laid: now.laid,
+                scale: now.scale,
+                room,
+                ..*next
+            }));
+        }
+        Turn::Wait(Box::new(Placement {
             bounds,
             laid: Some((has.width, has.height)),
             scale: now.scale,
             ..*next
-        })
+        }))
+    }
+
+    /// The view it is placed by, which is drawn again when it has to be.
+    #[cfg(target_os = "macos")]
+    pub fn drawn_by(&self, view: gpui::EntityId) {
+        self.native.drawn_by(view);
     }
 
     /// Enter at the first or last web tab stop when traversing from GPUI.
@@ -350,12 +455,19 @@ impl PageSurface for Surface {
         placement.viewport()?;
         let placement = self.settled(placement);
         #[cfg(target_os = "macos")]
-        let drawn = self.laid().map(|now| now.bounds.width);
+        self.native.goes(placement.on_way());
+        #[cfg(target_os = "macos")]
+        let was = self.laid();
         #[cfg(target_os = "macos")]
         let still = self.still(&placement);
         #[cfg(target_os = "macos")]
         let placement = match &still {
-            Turn::Wait(held) => *held,
+            Turn::Wait(held) => **held,
+            // Its picture lies where it was, in the same view.
+            Turn::Now(still) if still.is_some() || self.native.covered() => Placement {
+                room: placement.room.or(was.and_then(|was| was.room)),
+                ..placement
+            },
             Turn::Now(_) => placement,
         };
         #[cfg(target_os = "macos")]
@@ -374,9 +486,9 @@ impl PageSurface for Surface {
         self.update()?;
         #[cfg(target_os = "macos")]
         if let Turn::Now(Some(still)) = still {
-            let wide = drawn.unwrap_or(placement.bounds.width);
+            let was = was.map_or(placement.bounds, |was| was.bounds);
             self.native
-                .cover(&self.engine, self.item, &still, (placement, wide));
+                .cover(&self.engine, self.item, &still, (placement, was));
         }
         Ok(())
     }
@@ -435,7 +547,7 @@ impl PageSurface for Surface {
             p.order,
             at(c, 0., 0.)
                 .overflow_hidden()
-                .child(at(p.bounds, c.x, c.y).child(self.native.element())),
+                .child(at(p.frame(), c.x, c.y).child(self.native.element())),
         ))
     }
 }
@@ -512,11 +624,13 @@ mod tests {
             bounds: Rect::new(-120., 20., 640., 360.),
             laid: None,
             clip: Rect::new(0., 0., 900., 300.),
+            within: None,
             radius: 12.,
             round: Round::All,
             scale: 0.5,
             order: 1,
             under: None,
+            room: None,
         };
         assert_eq!(p.viewport()?, Rect::new(0., 0., 1280., 720.));
         assert_eq!(p.native_frame(), Rect::new(0., 0., 640., 360.));
@@ -533,16 +647,65 @@ mod tests {
     }
 
     #[test]
+    fn a_page_is_cut_round_only_where_it_reaches_the_canvas_corners() {
+        let page = Placement {
+            bounds: Rect::new(56., 52., 900., 540.),
+            laid: None,
+            clip: Rect::new(56., 52., 900., 540.),
+            within: Some(Within {
+                at: Rect::new(326., 8., 630., 584.),
+                radius: 10.,
+                notches: [None; 2],
+            }),
+            radius: 10.,
+            round: Round::Foot,
+            scale: 1.,
+            order: 1,
+            under: None,
+            room: None,
+        };
+        assert_eq!(page.visible(), Some(Rect::new(326., 52., 630., 540.)));
+        assert_eq!(page.native_frame(), Rect::new(0., 0., 900., 540.));
+        assert_eq!(page.cut(), [0., 0., 10., 10.]);
+        assert!(!page.contains(200., 300., &[]) && page.contains(400., 300., &[]));
+        let (last, room) = (Rect::new(326., 52., 630., 540.), page.bounds);
+        let ahead = page.ahead(last, room);
+        assert_eq!(ahead.visible(), page.visible());
+        assert_eq!(ahead.native_frame(), Rect::new(0., 0., 630., 540.));
+        assert_eq!(ahead.cut(), page.cut());
+        assert!(!page.on_way() && !ahead.on_way());
+        let back = ahead.ahead(room, room);
+        assert_eq!(back.visible(), page.visible());
+        assert_eq!(back.native_frame(), page.native_frame());
+        assert!(back.on_way());
+        let mut hidden = page;
+        hidden.within = Some(Within {
+            at: Rect::new(56., 8., 900., 584.),
+            radius: 10.,
+            notches: [Some(40.), None],
+        });
+        let [near, far, ..] = hidden.cut();
+        assert!((near - 3.6).abs() < 0.01 && far == 0.);
+        let card = Placement {
+            bounds: Rect::new(400., 100., 300., 200.),
+            ..page
+        };
+        assert_eq!(card.cut(), [0.; 4]);
+    }
+
+    #[test]
     fn reversing_a_divider_keeps_one_viewport_until_release() -> Result<()> {
         let original = Placement {
             bounds: Rect::new(0., 0., 800., 600.),
             clip: Rect::new(0., 0., 800., 600.),
+            within: None,
             laid: None,
             scale: 0.8,
             radius: 0.,
             round: Round::All,
             order: 0,
             under: None,
+            room: None,
         };
         let mut shown = original;
         for i in 0..240 {
@@ -574,11 +737,13 @@ mod tests {
             bounds: Rect::new(0., 0., width, height),
             laid,
             clip: Rect::new(0., 0., 2000., 2000.),
+            within: None,
             radius: 0.,
             round: Round::All,
             scale: 0.5,
             order: 0,
             under: None,
+            room: None,
         };
         let (small, large) = (on_the_way(640., 360.), on_the_way(1280., 800.));
         assert_eq!(small.viewport()?, large.viewport()?);

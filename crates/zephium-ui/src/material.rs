@@ -26,6 +26,8 @@ use corners::Turn;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Relief {
     Raised,
+    /// A sheet of the window's own material: only the light on it is seen.
+    Sheet,
     Level,
     Sunken,
 }
@@ -60,6 +62,7 @@ impl Look {
         };
         let strength = match relief {
             Relief::Raised => e.raised,
+            Relief::Sheet => e.sheet,
             Relief::Level => e.level,
             Relief::Sunken => e.sunken,
         };
@@ -248,6 +251,130 @@ pub enum Outline {
     /// The edge of the window's material where a canvas is cut into it and
     /// the field hangs into the canvas from the top: one unbroken line.
     Cut(CanvasCut),
+    Sheet(Sheet),
+}
+
+/// The sidebar: a sheet of the window's own material that goes around the
+/// window's buttons in its upper left corner, as the canvas does while the
+/// sheet is away. Its right side comes and goes, the corner never moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sheet {
+    pub bounds: Bounds<Pixels>,
+    pub radius: Pixels,
+    /// Where the window's buttons end, across and down.
+    pub corner: Option<gpui::Point<Pixels>>,
+    /// How round the tip of that corner is.
+    pub tip: Pixels,
+}
+
+/// The same in device pixels.
+#[derive(Clone, Copy)]
+struct Folds {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    /// Where the corner ends, once the sheet reaches past it.
+    corner: Option<(f32, f32)>,
+    /// How round it is at its upper right end, its other ends and the tip.
+    end: f32,
+    round: f32,
+    tip: f32,
+}
+
+impl Sheet {
+    fn folds(&self, grid: Grid) -> Option<Folds> {
+        let b = self.bounds;
+        let (x0, y0) = (grid.to(b.left()), grid.to(b.top()));
+        let (x1, y1) = (grid.to(b.right()), grid.to(b.bottom()));
+        if x1 - x0 < 2. || y1 - y0 < 2. {
+            return None;
+        }
+        let round = grid
+            .to(self.radius)
+            .min(((x1 - x0).min(y1 - y0) / 2.).floor());
+        let whole = Folds {
+            x0,
+            y0,
+            x1,
+            y1,
+            corner: None,
+            end: round,
+            round,
+            tip: 0.,
+        };
+        let Some((cx, cy)) = self.corner.map(|c| (grid.to(c.x), grid.to(c.y))) else {
+            return Some(whole);
+        };
+        if cx <= x0 {
+            return Some(whole);
+        }
+        let past = x1 - cx;
+        if past < 1. {
+            // It comes from under the corner, and turns up behind it.
+            let end = (round * (-past / (round * 2.).max(1.)).min(1.)).floor();
+            return Some(Folds {
+                y0: cy,
+                end,
+                ..whole
+            });
+        }
+        let end = round.min((past / 2.).floor());
+        Some(Folds {
+            corner: Some((cx, cy)),
+            end,
+            tip: (grid.to(self.tip) * (past / (round * 2.).max(1.)).min(1.)).floor(),
+            ..whole
+        })
+    }
+
+    /// Opens the corner it goes around again, where what lies on the sheet
+    /// passed over it on its way.
+    pub fn open_corner(&self, frame: &Frame, window: &mut Window) {
+        let grid = Grid::of(window);
+        let (Some(f), Some(corner)) = (self.folds(grid), self.corner) else {
+            return;
+        };
+        let y0 = grid.to(self.bounds.top());
+        let end = grid.to(corner.x).min(f.x1);
+        let radii = gpui::Corners {
+            bottom_right: px(f.tip / grid.0),
+            ..gpui::Corners::default()
+        };
+        frame.open(
+            9,
+            grid.bounds(f.x0, y0, end, grid.to(corner.y)),
+            radii,
+            window,
+        );
+    }
+
+    /// Fills it. Its parts never overlap, so `tone` may be seen through.
+    pub fn fill(&self, tone: Hsla, window: &mut Window) {
+        let grid = Grid::of(window);
+        let Some(f) = self.folds(grid) else {
+            return;
+        };
+        let round = |v: f32| px(v / grid.0);
+        let low = gpui::Corners {
+            top_left: round(f.round),
+            top_right: round(if f.corner.is_some() { 0. } else { f.end }),
+            bottom_right: round(f.round),
+            bottom_left: round(f.round),
+        };
+        let top = f.corner.map_or(f.y0, |(_, cy)| cy);
+        let body = grid.bounds(f.x0, top, f.x1, f.y1);
+        window.paint_quad(gpui::fill(body, tone).corner_radii(low));
+        if let Some((cx, cy)) = f.corner {
+            let head = grid.bounds(cx, f.y0, f.x1, cy);
+            window.paint_quad(gpui::fill(head, tone).corner_radii(gpui::Corners {
+                top_left: round(f.end),
+                top_right: round(f.end),
+                ..gpui::Corners::default()
+            }));
+            hollow(cx - f.tip, cy - f.tip, f.tip, 0, tone, grid, window);
+        }
+    }
 }
 
 /// Rounds lengths to the pixels of the screen.
@@ -265,6 +392,10 @@ impl Grid {
     /// in part.
     fn thin(self, v: Pixels) -> f32 {
         (f32::from(v) * self.0).max(1.)
+    }
+    /// The same in whole pixels.
+    fn whole(self, v: Pixels) -> f32 {
+        self.thin(v).floor()
     }
     fn bounds(self, x0: f32, y0: f32, x1: f32, y1: f32) -> Bounds<Pixels> {
         let at = |v: f32| px(v / self.0);
@@ -321,6 +452,38 @@ impl Outline {
                 each(turn(x0 + r, y0 + r, r, 2, false));
                 each(turn(x1 - r, y0 + r, r, 3, false));
             }
+            Self::Sheet(sheet) => {
+                let Some(f) = sheet.folds(grid) else {
+                    return;
+                };
+                let Folds {
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    end,
+                    round: r,
+                    tip,
+                    ..
+                } = f;
+                each(side(x0 + r, y1, x1 - r, y1, DOWN));
+                each(side(x1, y0 + end, x1, y1 - r, RIGHT));
+                each(turn(x1 - r, y1 - r, r, 0, false));
+                each(turn(x0 + r, y1 - r, r, 1, false));
+                each(turn(x1 - end, y0 + end, end, 3, false));
+                let top = f.corner.map_or(y0, |(_, cy)| cy);
+                each(side(x0, top + r, x0, y1 - r, LEFT));
+                each(turn(x0 + r, top + r, r, 2, false));
+                if let Some((cx, cy)) = f.corner {
+                    each(side(x0 + r, cy, cx - tip, cy, UP));
+                    each(turn(cx - tip, cy - tip, tip, 0, true));
+                    each(side(cx, y0 + end, cx, cy - tip, LEFT));
+                    each(turn(cx + end, y0 + end, end, 2, false));
+                    each(side(cx + end, y0, x1 - end, y0, UP));
+                } else {
+                    each(side(x0 + r, y0, x1 - end, y0, UP));
+                }
+            }
             Self::Cut(cut) => {
                 let w = &cut.well;
                 let (x0, y0) = (grid.to(w.left()), grid.to(w.top()));
@@ -330,20 +493,52 @@ impl Outline {
                 let s = grid.to(cut.shoulder);
                 let fr = grid.to(cut.field_radius);
                 let yb = grid.to(cut.field_bottom);
+                let (left, right) = (cut.left_corner(grid), cut.right_corner(grid));
+                let yc = grid.to(cut.corner_bottom);
                 // The material lies outside the well, so its outward side
                 // points in.
-                each(side(x0 + r, y0, a - s, y0, DOWN));
-                each(side(b + s, y0, x1 - r, y0, DOWN));
-                each(side(x1, y0 + r, x1, y1 - r, LEFT));
+                each(side(
+                    left.map_or(x0 + r, |c| c.end + s),
+                    y0,
+                    a - s,
+                    y0,
+                    DOWN,
+                ));
+                each(side(
+                    b + s,
+                    y0,
+                    right.map_or(x1 - r, |c| c.end - s),
+                    y0,
+                    DOWN,
+                ));
+                if let Some(c) = left {
+                    each(side(x0 + c.inner, yc, c.end - c.outer, yc, DOWN));
+                    each(side(c.end, y0 + s, c.end, yc - c.outer, RIGHT));
+                    each(turn(c.end - c.outer, yc - c.outer, c.outer, 0, false));
+                    each(turn(c.end + s, y0 + s, s, 2, true));
+                    each(turn(x0 + c.inner, yc + c.inner, c.inner, 2, true));
+                } else {
+                    each(turn(x0 + r, y0 + r, r, 2, true));
+                }
+                if let Some(c) = right {
+                    each(side(c.end + c.outer, yc, x1 - c.inner, yc, DOWN));
+                    each(side(c.end, y0 + s, c.end, yc - c.outer, LEFT));
+                    each(turn(c.end + c.outer, yc - c.outer, c.outer, 1, false));
+                    each(turn(c.end - s, y0 + s, s, 3, true));
+                    each(turn(x1 - c.inner, yc + c.inner, c.inner, 3, true));
+                } else {
+                    each(turn(x1 - r, y0 + r, r, 3, true));
+                }
+                let near = left.map_or(y0 + r, |c| yc + c.inner);
+                let far = right.map_or(y0 + r, |c| yc + c.inner);
+                each(side(x1, far, x1, y1 - r, LEFT));
                 each(side(x0 + r, y1, x1 - r, y1, UP));
-                each(side(x0, y0 + r, x0, y1 - r, RIGHT));
+                each(side(x0, near, x0, y1 - r, RIGHT));
                 each(side(a, y0 + s, a, yb - fr, LEFT));
                 each(side(a + fr, yb, b - fr, yb, DOWN));
                 each(side(b, y0 + s, b, yb - fr, RIGHT));
                 each(turn(x1 - r, y1 - r, r, 0, true));
                 each(turn(x0 + r, y1 - r, r, 1, true));
-                each(turn(x0 + r, y0 + r, r, 2, true));
-                each(turn(x1 - r, y0 + r, r, 3, true));
                 each(turn(a - s, y0 + s, s, 3, true));
                 each(turn(b + s, y0 + s, s, 2, true));
                 each(turn(a + fr, yb - fr, fr, 1, false));
@@ -365,7 +560,7 @@ impl Outline {
         }
         let w = grid.thin(edge.width);
         let mut edge = edge.steady();
-        if let Self::Cut(_) = self {
+        if !matches!(self, Self::Rounded(..)) {
             // It winds in and out, so no corner of it is the lit one.
             edge.fall = 1.;
         }
@@ -409,6 +604,7 @@ impl Outline {
                         }
                     }
                 }
+                Piece::Turn { turn, .. } if turn.radius == 0 => {}
                 Piece::Turn { x, y, turn } => {
                     let ends = (
                         edge.left_at(turn.way(), straight.0),
@@ -430,7 +626,7 @@ impl Outline {
                 let side = |v: Pixels| px(grid.to((v - round).max(px(0.))) / grid.0);
                 (side(w), side(h))
             }
-            Self::Cut(_) => (px(0.), px(0.)),
+            Self::Cut(_) | Self::Sheet(_) => (px(0.), px(0.)),
         }
     }
 
@@ -438,6 +634,7 @@ impl Outline {
         match self {
             Self::Rounded(bounds, _) => *bounds,
             Self::Cut(cut) => cut.well,
+            Self::Sheet(sheet) => sheet.bounds,
         }
     }
 }
@@ -468,29 +665,230 @@ pub struct CanvasCut {
     pub field_bottom: Pixels,
     pub field_radius: Pixels,
     pub shoulder: Pixels,
+    /// Where the window's own buttons end, where they stand in an upper corner
+    /// of the canvas. That corner stays material.
+    pub left: Option<Pixels>,
+    pub right: Option<Pixels>,
+    pub corner_bottom: Pixels,
+}
+
+/// An upper corner that is cut, in device pixels.
+#[derive(Clone, Copy)]
+struct CutCorner {
+    end: f32,
+    /// How round it is where it meets the canvas's side, and at its own tip.
+    inner: f32,
+    outer: f32,
 }
 
 impl CanvasCut {
-    /// Fills the field where it hangs into the well.
-    pub fn paint_field(&self, tone: Hsla, window: &mut Window) {
+    fn corner(&self, end: f32, room: f32, grid: Grid) -> Option<CutCorner> {
+        if room < 1. {
+            return None;
+        }
+        // A side that comes over it squeezes it shut without a jump.
+        let (inner, outer) = (grid.to(self.radius), grid.to(self.field_radius));
+        let part = (room / (inner + outer).max(1.)).min(1.);
+        Some(CutCorner {
+            end,
+            inner: (inner * part).floor(),
+            outer: (outer * part).floor(),
+        })
+    }
+
+    fn left_corner(&self, grid: Grid) -> Option<CutCorner> {
+        let end = grid.to(self.left?);
+        self.corner(end, end - grid.to(self.well.left()), grid)
+    }
+
+    fn right_corner(&self, grid: Grid) -> Option<CutCorner> {
+        let end = grid.to(self.right?);
+        self.corner(end, grid.to(self.well.right()) - end, grid)
+    }
+
+    /// Opens the corners that are cut, down to the window's material.
+    pub fn open_corners(&self, frame: &Frame, window: &mut Window) {
+        let grid = Grid::of(window);
+        let (y0, y1) = (grid.to(self.well.top()), grid.to(self.corner_bottom));
+        let s = grid.to(self.shoulder);
+        let round = |v: f32| px(v / grid.0);
+        if let Some(c) = self.left_corner(grid) {
+            let x = grid.to(self.well.left());
+            let radii = gpui::Corners {
+                bottom_right: round(c.outer),
+                ..gpui::Corners::default()
+            };
+            frame.open(0, grid.bounds(x, y0, c.end, y1), radii, window);
+            frame.shoulder(1, (c.end + s, y0 + s, s, 2), grid, window);
+            frame.shoulder(2, (x + c.inner, y1 + c.inner, c.inner, 2), grid, window);
+        }
+        if let Some(c) = self.right_corner(grid) {
+            let x = grid.to(self.well.right());
+            let radii = gpui::Corners {
+                bottom_left: round(c.outer),
+                ..gpui::Corners::default()
+            };
+            frame.open(3, grid.bounds(c.end, y0, x, y1), radii, window);
+            frame.shoulder(4, (c.end - s, y0 + s, s, 3), grid, window);
+            frame.shoulder(5, (x - c.inner, y1 + c.inner, c.inner, 3), grid, window);
+        }
+    }
+
+    /// The same for the field where it hangs into the well.
+    pub fn open_field(&self, frame: &Frame, window: &mut Window) {
         let grid = Grid::of(window);
         let (a, b) = (grid.to(self.field_left), grid.to(self.field_right));
         let (y, s) = (grid.to(self.well.top()), grid.to(self.shoulder));
         let body = grid.bounds(a, y, b, grid.to(self.field_bottom));
-        window.paint_quad(gpui::fill(body, tone).corner_radii(gpui::Corners {
+        let radii = gpui::Corners {
             bottom_left: self.field_radius,
             bottom_right: self.field_radius,
             ..gpui::Corners::default()
-        }));
-        for (x, quarter) in [(a - s, 3), (b + s, 2)] {
-            let turn = Turn {
-                radius: s as u16,
-                quarter,
-                hollow: true,
-            };
-            place(corners::fill(turn, tone), x, y + s, turn, grid, window);
+        };
+        frame.open(6, body, radii, window);
+        for (key, x, quarter) in [(7, a - s, 3), (8, b + s, 2)] {
+            frame.shoulder(key, (x, y + s, s, quarter), grid, window);
         }
     }
+}
+
+/// How the window's frame shows where the canvas would lie.
+#[derive(Clone, Copy, Debug)]
+pub struct Frame {
+    /// What covers the system's material, where the look or the system asks
+    /// for a solid ground.
+    pub cover: Hsla,
+}
+
+impl Frame {
+    pub fn of(look: &Look) -> Self {
+        Self {
+            cover: look.tone.material.opacity(look.sidebar_cover),
+        }
+    }
+
+    /// A piece of its own that lies on the canvas.
+    pub fn open_card(&self, at: Bounds<Pixels>, radius: Pixels, window: &mut Window) {
+        self.open(10, at, gpui::Corners::all(radius), window);
+    }
+
+    fn open(
+        &self,
+        key: u32,
+        bounds: Bounds<Pixels>,
+        radii: gpui::Corners<Pixels>,
+        window: &mut Window,
+    ) {
+        window.paint_opening(key, bounds, radii);
+        if self.cover.a > 0. {
+            window.paint_quad(gpui::fill(bounds, self.cover).corner_radii(radii));
+        }
+    }
+
+    /// The frame goes over into the canvas in a quarter turn around `(x, y)`,
+    /// which stays canvas, with whatever lies there.
+    fn shoulder(
+        &self,
+        key: u32,
+        (x, y, radius, quarter): (f32, f32, f32, u8),
+        grid: Grid,
+        window: &mut Window,
+    ) {
+        if radius < 1. {
+            return;
+        }
+        let turn = Turn {
+            radius: radius as u16,
+            quarter,
+            hollow: true,
+        };
+        let (dx, dy) = turn.way();
+        let square = grid.bounds(x, y, x + dx * radius, y + dy * radius);
+        let bend = px(-radius / grid.0);
+        let mut radii = gpui::Corners::default();
+        *match (dx > 0., dy > 0.) {
+            (true, true) => &mut radii.top_left,
+            (false, true) => &mut radii.top_right,
+            (false, false) => &mut radii.bottom_right,
+            (true, false) => &mut radii.bottom_left,
+        } = bend;
+        window.paint_opening(key, square, radii);
+        if self.cover.a > 0. {
+            hollow(x, y, radius, quarter, self.cover, grid, window);
+        }
+    }
+}
+
+/// Fills what a quarter turn around `(x, y)` leaves of its square.
+fn hollow(x: f32, y: f32, radius: f32, quarter: u8, tone: Hsla, grid: Grid, window: &mut Window) {
+    if radius < 1. {
+        return;
+    }
+    let turn = Turn {
+        radius: radius as u16,
+        quarter,
+        hollow: true,
+    };
+    place(corners::fill(turn, tone), x, y, turn, grid, window);
+}
+
+/// Draws how a row hangs on the one above it: a stem at `x` from `top` down to
+/// `end`, and a branch that leaves it softly to the right for the row at
+/// `middle`.
+pub struct Branch {
+    pub x: Pixels,
+    pub top: Pixels,
+    pub middle: Pixels,
+    /// How far the branch goes.
+    pub to: Pixels,
+    pub bend: Pixels,
+    pub width: Pixels,
+    /// The stem above the branch, the branch, and the stem below it as far as
+    /// `end`, where more follows.
+    pub above: Hsla,
+    pub branch: Hsla,
+    pub below: Option<(Hsla, Pixels)>,
+}
+
+impl Branch {
+    pub fn paint(&self, window: &mut Window) {
+        let grid = Grid::of(window);
+        let wide = grid.whole(self.width);
+        let bend = grid.to(self.bend).max(1.);
+        let x = grid.to(self.x) - (wide / 2.).floor();
+        let middle = grid.to(self.middle);
+        let picture = corners::branch(
+            bend as u16,
+            wide,
+            self.branch,
+            self.below.map(|below| below.0),
+        );
+        let reach = picture.size(0).width.0 as f32;
+        let from = middle - bend;
+        let mut fill = |x0: f32, y0: f32, x1: f32, y1: f32, ink: Hsla| {
+            if x1 > x0 && y1 > y0 {
+                window.paint_quad(gpui::fill(grid.bounds(x0, y0, x1, y1), ink));
+            }
+        };
+        fill(x, grid.to(self.top), x + wide, from, self.above);
+        // The branch's line lies around the row's middle.
+        let line = middle - (wide / 2.).floor();
+        fill(x + reach, line, grid.to(self.to), line + wide, self.branch);
+        if let Some((ink, end)) = self.below {
+            fill(x, from + reach, x + wide, grid.to(end), ink);
+        }
+        let place = grid.bounds(x, from, x + reach, from + reach);
+        let _ = window.paint_image(place, place, gpui::Corners::default(), picture, 0, false);
+    }
+}
+
+/// A stem that only passes a row.
+pub fn stem(x: Pixels, top: Pixels, end: Pixels, width: Pixels, ink: Hsla, window: &mut Window) {
+    let grid = Grid::of(window);
+    let wide = grid.whole(width);
+    let left = grid.to(x) - (wide / 2.).floor();
+    let line = grid.bounds(left, grid.to(top), left + wide, grid.to(end));
+    window.paint_quad(gpui::fill(line, ink));
 }
 
 /// Closes `tone` over the square corners of something that cannot round its

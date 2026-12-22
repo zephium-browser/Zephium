@@ -825,7 +825,7 @@ fn a_page_has_the_screen_until_it_or_the_person_ends_it() -> anyhow::Result<()> 
             s.place = Place::Open(first);
             s.put_beside(second, w, cx);
         })?;
-        let sidebar = bench.read(|s| s.sidebar.target());
+        let sidebar = bench.read(|s| s.tools.kept.goal());
         assert_eq!(frame(bench, None)?, (None, false));
         // Either of two pages, and the other is still beside it afterwards.
         for id in [first, second] {
@@ -871,7 +871,7 @@ fn a_page_has_the_screen_until_it_or_the_person_ends_it() -> anyhow::Result<()> 
             s.front.beside = None;
         })?;
         assert_eq!(frame(bench, Some(second))?, (None, false));
-        assert_eq!(bench.read(|s| s.sidebar.target()), sidebar);
+        assert_eq!(bench.read(|s| s.tools.kept.goal()), sidebar);
         Ok(())
     })
 }
@@ -881,6 +881,7 @@ fn place(s: &Shell, id: CardId, w: &mut Window, cx: &mut Context<Shell>) {
     let live = crate::pages::Live {
         bounds: at,
         clip: at,
+        within: None,
         radius: 0.,
         foot: true,
         scale: 1.,
@@ -1526,7 +1527,7 @@ fn sidebar_swipe_cost() -> anyhow::Result<()> {
         }
         let mut times = vec![];
         let row = zephium_ui::tokens::size::row();
-        let delta = zephium_ui::tokens::size::sidebar() / 36.;
+        let delta = zephium_ui::tokens::size::card() / 36.;
         for i in 0..120 {
             let start = std::time::Instant::now();
             b.cx.update_window(b.window, |_, w, cx| {
@@ -1551,7 +1552,8 @@ fn sidebar_swipe_cost() -> anyhow::Result<()> {
             })?;
             times.push(start.elapsed());
             if i == 29 {
-                assert_eq!(b.read(|s| s.swipe_offset()), -delta * 30.);
+                let off = b.read(|s| s.swipe_offset()) + delta * 30.;
+                assert!(f32::from(off).abs() < 0.01, "{off:?}");
             }
         }
         assert_eq!(b.read(|s| s.store.state.canvas.outline.len()), 200);

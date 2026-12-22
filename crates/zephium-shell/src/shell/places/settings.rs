@@ -39,6 +39,7 @@ mod permissions;
 mod shortcuts;
 mod sites;
 mod themes;
+use super::hands::At;
 use super::keys::{pressed, shown, KNOWN};
 use super::settings_owned::Row;
 use super::{act, Panel};
@@ -414,11 +415,16 @@ impl Shell {
         self.follow_keys(cx);
     }
 
+    /// Which group of the settings was opened last.
+    pub(in crate::shell) fn settings_group(&self) -> Group {
+        self.everyday.settings.group
+    }
+
     /// Opens settings at one of their groups.
     pub fn show_settings(&mut self, group: Group, cx: &mut Context<Self>) {
         self.show_panel(Some(Panel::Settings), cx);
         self.everyday.settings.group = group;
-        self.places.scroll = Default::default();
+        self.places.hands.middle.scroll = Default::default();
         self.turned_to(group, cx);
         cx.notify();
     }
@@ -860,7 +866,7 @@ impl Shell {
                         match event {
                             InputEvent::Change => {
                                 this.everyday.settings.offered &= field.read(cx).value().is_empty();
-                                this.places.scroll = Default::default();
+                                this.places.hands.middle.scroll = Default::default();
                                 cx.notify();
                             }
                             // On to the control of what was found first.
@@ -922,7 +928,7 @@ impl Shell {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&self.places.scroll)
+            .track_scroll(&self.places.hands.middle.scroll)
             .child(body.pt(space::s16()).pb(space::s32() * 2.));
         let index = if narrow {
             self.settings_menu(group, &find, find_hint, cx)
@@ -933,7 +939,7 @@ impl Shell {
             .render_sure(cx)
             .or_else(|| self.render_profile_sheet(cx));
         let said = self.render_said(cx);
-        self.place_frame("settings", cx)
+        self.place_frame(At::Middle, "settings", cx)
             .child(
                 div()
                     .flex()
@@ -1097,7 +1103,7 @@ impl Shell {
         self.settings_escape(cx);
         self.everyday.settings.group = group;
         self.everyday.settings.landed = None;
-        self.places.scroll = Default::default();
+        self.places.hands.middle.scroll = Default::default();
         self.turned_to(group, cx);
         if let Some(find) = self.everyday.settings.find.clone() {
             find.update(cx, |find, cx| find.set_value("", window, cx));
@@ -1122,7 +1128,7 @@ impl Shell {
         self.turn_group(group, window, cx);
         self.everyday.settings.landed = words.map(|words| Landed {
             words,
-            anchor: gpui::ScrollAnchor::for_handle(self.places.scroll.clone()),
+            anchor: gpui::ScrollAnchor::for_handle(self.places.hands.middle.scroll.clone()),
             seen: false,
         });
     }

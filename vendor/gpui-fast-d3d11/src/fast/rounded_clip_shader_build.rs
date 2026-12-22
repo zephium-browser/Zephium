@@ -102,10 +102,14 @@ float fast_rounded_clip_coverage(float2 position, FastRoundedClip shape) {{
   float distance = max(max(-local.x, -local.y), max(local.x - extent.x, local.y - extent.y));
   [unroll] for (uint corner = 0; corner < 4; ++corner) {{
     float2 radius = float2(shape.horizontal[corner], shape.vertical[corner]);
-    if (radius.x <= 0 || radius.y <= 0) continue;
+    if (radius.x == 0 || radius.y == 0) continue;
     bool right = corner == 1 || corner == 2;
     bool bottom = corner >= 2;
     float2 inward = float2(right ? extent.x - local.x : local.x, bottom ? extent.y - local.y : local.y);
+    if (radius.x < 0) {{
+      distance = max(distance, -radius.x - length(inward));
+      continue;
+    }}
     if (inward.x < radius.x && inward.y < radius.y) {{
       float2 q = (inward - radius) / radius;
       float length_q = length(q);

@@ -137,7 +137,7 @@ impl<H: Capture> Check<'_, H> {
             ),
         ] {
             self.key(stroke)?;
-            ensure!(self.wait(label, |s| s.places.open == Some(panel)).await?);
+            ensure!(self.wait(label, |s| s.card_shows(panel)).await?);
             self.key("escape")?;
         }
         self.key(key!("e"))?;

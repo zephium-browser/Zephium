@@ -788,6 +788,11 @@ pub enum WindowControlArea {
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct HitboxId(u64);
 
+impl HitboxId {
+    /// Of what takes no input. Hitboxes count up from zero.
+    pub(crate) const NOWHERE: Self = Self(u64::MAX);
+}
+
 #[cfg(any(test, feature = "test-support"))]
 impl HitboxId {
     /// A placeholder HitboxId exclusively for integration testing API's that

@@ -9,7 +9,7 @@ use gpui::{
 use zephium_canvas::model::{Point, Rect};
 use zephium_ui::material::focus_ring;
 use zephium_ui::parts::card::Hold;
-use zephium_ui::parts::{Check, Checked, RunMark, RunState, Tone, Typed as _};
+use zephium_ui::parts::{Check, Checked, RunState, Tone, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Look, Near, Step};
 
@@ -17,6 +17,7 @@ use super::gather::{Day, Done, Left};
 use super::plan::{listed, Item, RESULTS};
 use super::DayLayer;
 
+use crate::shell::creature;
 use crate::shell::places::words::say_day;
 use crate::shell::places::{DayNeed, TaskRow, TaskState};
 
@@ -102,12 +103,10 @@ impl Sheet {
     }
 
     fn need(&self, need: &DayNeed) -> Div {
-        let mark = self.near.of(size::mark());
+        let side = self.near.of(size::icon_l());
         let mark = match need.tone {
-            Tone::Wait => RunMark::new(RunState::Waiting)
-                .size(mark)
-                .into_any_element(),
-            Tone::Bad => RunMark::new(RunState::Failed).size(mark).into_any_element(),
+            Tone::Wait => creature::works(RunState::Waiting, side),
+            Tone::Bad => creature::works(RunState::Failed, side),
             Tone::Plain | Tone::Good => Glyph::new(need.sign)
                 .size(self.near.of(size::icon_m()))
                 .color(self.look.ink.secondary)

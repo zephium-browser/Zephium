@@ -121,6 +121,10 @@ pub struct FieldState {
     under_tall: Spring,
     shows: draw::Shows,
     came: Opening,
+    /// The window's material over a page it opens on, for the field and the
+    /// card under it, once there was one.
+    #[cfg(target_os = "macos")]
+    veils: [Option<Option<zephium_page_surface::Veil>>; 2],
     /// The one site the words go to.
     site: Option<String>,
     pub(super) models: models::Choice,
@@ -167,6 +171,8 @@ impl FieldState {
             under_tall: Spring::at(0., motion::open()),
             shows: draw::Shows::Nothing,
             came: Opening::new(motion::fold(), motion::fold()).opened(),
+            #[cfg(target_os = "macos")]
+            veils: [None, None],
             site: None,
             models,
             attached: Vec::new(),
