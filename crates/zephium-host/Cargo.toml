@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+migration-check = ["zephium-store/migration-check"]
 watch-check = ["zephium-product/watch-check"]
 
 [target.'cfg(target_os = "macos")'.build-dependencies]
@@ -80,6 +81,7 @@ objc2-foundation = "0.3"
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
 
 [dev-dependencies]
+zephium-store = { workspace = true, features = ["migration-check"] }
 zephium-blocker-service = { workspace = true, features = ["test-official-store"] }
 rusqlite.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

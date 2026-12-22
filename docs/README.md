@@ -14,8 +14,8 @@ controls product intent.
 
 ## Browser features
 
-- [Launcher](architecture.md#6-history-navigation-and-launcher): the floating search window and what it hands off.
-- [History](architecture.md#6-history-navigation-and-launcher): the history module, omnibox queries and site icons.
+- [Launcher](../crates/zephium-shell/src/launcher.rs) registers the desktop shortcut.
+- [History](../crates/zephium-host/src/history/mod.rs) manages visits. The [field](../crates/zephium-host/src/memory.rs) combines them with bookmarks and open pages.
 - [File workflows](file-workflows-windows-qa.md): upload and download ownership, recovery, and Windows acceptance checks.
 
 ## Work and AI
@@ -45,7 +45,7 @@ controls product intent.
 
 - [Using extensions](extensions-user-guide.md): installing from the Chrome Web Store and what to expect.
 - [Initial release scope](extension-release-scope.md): what extension support covers and its completion criteria.
-- [Windows extension QA](windows-extension-qa.md): the isolated QA build, acceptance checklist and performance checks.
+- [Windows extension QA](windows-extension-qa.md) covers temporary profiles, acceptance criteria and performance checks.
 - [Windows extension lab](../crates/zephium-webext-windows/README.md): native qualification harness.
 
 ## Ad blocking
@@ -59,4 +59,3 @@ controls product intent.
 - [Contributing](../CONTRIBUTING.md): prerequisites, workflow and quality bar.
 - [Security maintenance](security-maintenance.md): recurring security and engine-floor checks.
 - [Release engineering](../.github/RELEASE.md): building, signing and publishing releases.
-- [Frame guide](../frame/README.md): layout of the Svelte frontend.

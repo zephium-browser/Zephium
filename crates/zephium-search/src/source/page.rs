@@ -4,10 +4,25 @@ use url::Url;
 use zephium_core::search::SearchEngine;
 pub use zephium_map::session::Failure as PageFailure;
 use zephium_map::{query::Confidence, read_query, read_results, FirstLayer, ResultsRead, Wall};
-pub use zephium_map_driver::{
-    inspect_results, IllustratedPage, PageTile, Reading, ResultsPage, ResultsSource,
-};
 use zephium_map_driver::{parse_results_page, MAX_RESULTS_SOURCE_BYTES};
+pub use zephium_map_driver::{IllustratedPage, PageTile, Reading, ResultsPage, ResultsSource};
+
+pub fn inspect_results(
+    page: &ResultsPage,
+    engine: SearchEngine,
+    query: &str,
+) -> zephium_map_driver::ResultsInspection {
+    let mut inspection = zephium_map_driver::inspect_results(page, engine, query);
+    if inspection.pending
+        && engine == SearchEngine::Google
+        && !page.html.starts_with("<!--loading-->")
+        && answers::read_answers(page, query)
+            .is_ok_and(|found| found.iter().any(answers::Answer::stands_alone))
+    {
+        inspection.pending = false;
+    }
+    inspection
+}
 
 /// Budget for optional page details and artwork from submission, leaving
 /// room for the last layout pass before the four-second mark.
@@ -70,13 +85,15 @@ pub fn tile_limit(engine: SearchEngine, url: &Url, continuation: bool) -> usize 
     }
 }
 
+struct Loaded {
+    layer: FirstLayer,
+    tiles: Vec<PageTile>,
+    answers: Vec<answers::Answer>,
+}
+
 /// A continuation is only offered to the window displaying the original map.
 impl HiddenPage<'_> {
-    async fn load(
-        &self,
-        request: &Request,
-        continuation: bool,
-    ) -> Result<(FirstLayer, Vec<PageTile>)> {
+    async fn load(&self, request: &Request, continuation: bool) -> Result<Loaded> {
         let engine = self.engine;
         let url = request.engine_page(engine).ok_or(Error::Invalid)?;
         let query = request.query.clone();
@@ -97,10 +114,26 @@ impl HiddenPage<'_> {
             return Err(Error::Refused);
         }
         let language = request.language.clone();
+        let general = engine == SearchEngine::Google && request.parts.is_empty();
         tokio::task::spawn_blocking(move || {
-            extract(page, engine, query).map(|mut layer| {
-                super::languages::prefer(&mut layer, &language);
-                (layer, tiles)
+            let answers = if general {
+                answers::read_answers(&page, &query)?
+            } else {
+                Vec::new()
+            };
+            let mut layer = match extract(page, engine, query) {
+                Err(Error::Wall(Wall::Unreadable))
+                    if answers.iter().any(answers::Answer::stands_alone) =>
+                {
+                    FirstLayer::default()
+                }
+                result => result?,
+            };
+            super::languages::prefer(&mut layer, &language);
+            Ok(Loaded {
+                layer,
+                tiles,
+                answers,
             })
         })
         .await
@@ -124,7 +157,7 @@ impl HiddenPage<'_> {
         }
         let mut tab = original.request.clone();
         tab.parts = vec![kind];
-        let (layer, tiles) = self.load(&tab, true).await?;
+        let Loaded { layer, tiles, .. } = self.load(&tab, true).await?;
         Ok(MediaTab {
             request: original.request.clone(),
             engine: self.engine,
@@ -470,7 +503,11 @@ impl Source for HiddenPage<'_> {
         publish(&subject);
         // Retry only unreadable web results, never a challenge, a refusal,
         // a media tab or a page which has already published rows.
-        let (layer, tiles) = tokio::time::timeout(Duration::from_secs(21), async {
+        let Loaded {
+            layer,
+            tiles,
+            answers,
+        } = tokio::time::timeout(Duration::from_secs(21), async {
             let first = self.load(&subject.request, false).await;
             if subject.request.parts.is_empty()
                 && matches!(first, Err(Error::Wall(Wall::Unreadable)))
@@ -482,6 +519,7 @@ impl Source for HiddenPage<'_> {
         })
         .await
         .map_err(|_| Error::Unavailable)??;
+        subject.answers = answers.into();
         subject.tiles = tiles.into_iter().map(std::sync::Arc::new).collect();
         subject.expected.clear();
         collect(&mut subject, layer, None, publish)?;

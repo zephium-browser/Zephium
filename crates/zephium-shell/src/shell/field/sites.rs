@@ -222,6 +222,8 @@ impl Shell {
 
 /// A key nobody types as the first word of something else. A site's whole
 /// name is one: "github copilot price" is a search.
-pub(in crate::shell) fn owns(key: &str) -> bool {
-    key.starts_with('!') || key.len() <= 4
+pub(in crate::shell) fn owns(words: &str) -> bool {
+    let mut words = words.split_whitespace();
+    words.next().is_some_and(|key| key.len() <= 4 || key.starts_with('!'))
+        || words.any(|word| word.starts_with('!'))
 }

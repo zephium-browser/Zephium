@@ -539,6 +539,10 @@ impl Shell {
     }
 
     pub(super) fn suggest(&mut self, cx: &mut Context<Self>) {
+        self.suggest_with_site(None, cx);
+    }
+
+    fn suggest_with_site(&mut self, selected: Option<&str>, cx: &mut Context<Self>) {
         let typed = self.field.text(cx);
         let words = typed.trim();
         let here = self.field.target == Target::New;
@@ -555,9 +559,7 @@ impl Shell {
             words if here && words.starts_with('/') && !self.store.link.private => {
                 self.commands(typed.trim_start())
             }
-            words => self
-                .direct(&typed)
-                .map_or_else(|| self.offer(words, here), |row| vec![row]),
+            _ => self.offer(&typed, here, selected),
         };
         let mut rows = rows;
         let everywhere = self.field.site.is_none();
@@ -617,7 +619,11 @@ impl Shell {
         }
         let (at, by_keys) = (self.field.highlight, self.field.by_keys);
         let chosen = self.field.rows.get(at).map(|r| r.pick.clone());
-        self.suggest(cx);
+        let selected = match &chosen {
+            Some(Pick::Go(url)) => Some(url.as_str()),
+            _ => None,
+        };
+        self.suggest_with_site(selected, cx);
         if let Some(at) = self
             .field
             .rows

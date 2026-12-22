@@ -109,6 +109,54 @@ struct Held {
     pixels: Arc<gpui::RenderImage>,
 }
 
+#[derive(Clone, Copy)]
+struct PicturePointer {
+    position: gpui::Point<gpui::Pixels>,
+    pressed: bool,
+}
+
+impl PicturePointer {
+    fn movement(position: gpui::Point<gpui::Pixels>, pressed: bool) -> PlatformInput {
+        PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position,
+            pressed_button: pressed.then_some(MouseButton::Left),
+            modifiers: Default::default(),
+        })
+    }
+
+    fn place(self, w: &mut Window, cx: &mut gpui::App) {
+        w.dispatch_event(Self::movement(self.position, false), cx);
+        if self.pressed {
+            w.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: self.position,
+                    click_count: 1,
+                    modifiers: Default::default(),
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            w.dispatch_event(Self::movement(self.position, true), cx);
+        }
+    }
+
+    fn restore(self, previous: gpui::Point<gpui::Pixels>, w: &mut Window, cx: &mut gpui::App) {
+        if self.pressed {
+            w.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: self.position,
+                    click_count: 1,
+                    modifiers: Default::default(),
+                }),
+                cx,
+            );
+        }
+        w.dispatch_event(Self::movement(previous, false), cx);
+    }
+}
+
 type Opened = (gpui::AnyWindowHandle, WeakEntity<Shell>);
 thread_local! {
     /// Every window of this run, in the order they came.
@@ -244,13 +292,14 @@ impl<H: Capture> Check<'_, H> {
         Ok(())
     }
     async fn picture(&mut self, name: &str, live: Option<CardId>) -> Result<()> {
-        self.picture_with(name, live, None).await
+        self.picture_with(name, live, None, None).await
     }
     async fn picture_with(
         &mut self,
         name: &str,
         live: Option<CardId>,
         held: Option<Held>,
+        pointer: Option<PicturePointer>,
     ) -> Result<()> {
         self.pause(400).await;
         for (theme, appearance) in [("light", Appearance::Light), ("dark", Appearance::Dark)] {
@@ -261,7 +310,10 @@ impl<H: Capture> Check<'_, H> {
             } else {
                 println!("MEASURE photo {file}");
             }
-            if let Err(why) = self.capture(&file, appearance, live, held.clone()).await {
+            if let Err(why) = self
+                .capture(&file, appearance, live, held.clone(), pointer)
+                .await
+            {
                 println!("SEEN picture {file} unavailable ({why})");
                 record(&format!("picture {file}"), false);
             }
@@ -313,6 +365,7 @@ impl<H: Capture> Check<'_, H> {
         appearance: Appearance,
         live: Option<CardId>,
         held: Option<Held>,
+        pointer: Option<PicturePointer>,
     ) -> Result<()> {
         self.update(|s, w, cx| {
             zephium_ui::theme::install(appearance, cx);
@@ -343,9 +396,16 @@ impl<H: Capture> Check<'_, H> {
         let host = self.host()?;
         let (image, tree) = self.cx.update(|w, cx| -> Result<_> {
             host.borrow_mut().freeze(frames)?;
+            let previous = w.mouse_position();
+            if let Some(pointer) = pointer {
+                pointer.place(w, cx);
+            }
             w.refresh();
             w.draw(cx).clear(cx);
             let image = w.render_to_image();
+            if let Some(pointer) = pointer {
+                pointer.restore(previous, w, cx);
+            }
             #[cfg(feature = "measure")]
             if let Ok(frame) = &image {
                 println!("MEASURE readback {}", frame.as_raw().len());
@@ -691,7 +751,7 @@ impl<H: Capture> Check<'_, H> {
                     })?
                     .context("question lost")?;
                 if refuse {
-                    self.picture_with(name, Some(page), before).await?;
+                    self.picture_with(name, Some(page), before, None).await?;
                 }
                 if !self.press(id, usize::from(refuse)).await? {
                     record("dialog button", false);
@@ -704,6 +764,22 @@ impl<H: Capture> Check<'_, H> {
         Ok(())
     }
     async fn browse(&mut self, press_only: bool) -> Result<()> {
+        if !press_only {
+            self.update(|s, w, cx| s.type_in_field("amazon", w, cx))?;
+            self.picture("site-name", None).await?;
+            let home = self.update(|s, _, _| {
+                matches!(s.field.rows.get(s.field.highlight).map(|r| &r.pick),
+                    Some(field::Pick::Go(url)) if url == "https://www.amazon.com/")
+            })?;
+            ensure!(record("site home selected", home));
+            self.update(|s, w, cx| s.type_in_field("coastal walk !videos", w, cx))?;
+            self.picture("video-shortcut", None).await?;
+            let shortcut = self.update(|s, _, _| {
+                matches!(s.field.rows.get(s.field.highlight).map(|r| &r.pick),
+                    Some(field::Pick::Site(url)) if url == "https://www.google.com/search?tbm=vid&q=coastal%20walk")
+            })?;
+            ensure!(record("video shortcut selected", shortcut));
+        }
         let url = self.url.clone();
         self.update(|s, w, cx| s.type_in_field(&url, w, cx))?;
         self.picture("02-field", None).await?;
@@ -1039,6 +1115,36 @@ pub async fn run<H: Capture>(
         .context("no workspace")?;
     #[cfg(feature = "measure")]
     println!("MEASURE scenes");
+    if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("migration") {
+        use zephium_host::migration::{MigrationAsk, MigrationState};
+        ensure!(
+            check
+                .within_seconds("previous profile found", 45, |s| {
+                    s.everyday
+                        .view
+                        .as_ref()
+                        .is_some_and(|v| matches!(v.bringing.as_ref(), MigrationState::Interrupted))
+                })
+                .await?
+        );
+        check.update(|s, w, cx| {
+            s.show_start(places::StartStep::Bring, w, cx);
+        })?;
+        check.picture("migration-retry", None).await?;
+        check.update(|s, _, cx| {
+            s.browse(zephium_host::contract::Ask::Bring(MigrationAsk::Bring), cx);
+        })?;
+        ensure!(check.within_seconds("previous profile imported", 90, |s| {
+            s.starting() && s.everyday.view.as_ref().is_some_and(|v| {
+                matches!(v.bringing.as_ref(), MigrationState::Done(n)
+                    if (n.profiles, n.pages, n.bookmarks, n.visits, n.extensions_to_reinstall) == (1, 2, 2, 1, 1))
+                    && v.profiles.value.profiles.iter().any(|p| p.name == "Field notes")
+            })
+        }).await?);
+        check.picture("migration-imported", None).await?;
+        println!("PASS journey complete");
+        return Ok(());
+    }
     if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("quit") {
         let profile = check.update(|s, _, _| s.store.scope().0.profile)?;
         ensure!(zephium_page_surface::check_fixture(profile, port));

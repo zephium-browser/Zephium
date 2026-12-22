@@ -434,4 +434,8 @@ pub mod platform {
         b: 0x1c as f32 / 255.,
         a: 1.,
     };
+    pub const CLOSE_PRESSED: Rgba = Rgba {
+        a: 0.9,
+        ..CLOSE_HOVER
+    };
 }

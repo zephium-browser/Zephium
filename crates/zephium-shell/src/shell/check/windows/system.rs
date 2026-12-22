@@ -84,6 +84,27 @@ pub(super) fn place(handle: AnyWindowHandle, at: [f64; 4], cx: &mut AsyncApp) ->
 }
 
 #[cfg(windows)]
+pub(super) fn caption_hit(
+    handle: AnyWindowHandle,
+    at: gpui::Point<gpui::Pixels>,
+    cx: &mut AsyncApp,
+) -> Result<isize> {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn ClientToScreen(hwnd: isize, point: *mut [i32; 2]) -> i32;
+        fn SendMessageW(hwnd: isize, message: u32, wparam: usize, lparam: isize) -> isize;
+    }
+    let (hwnd, scale) = native(handle, cx)?;
+    let mut xy = [at.x, at.y].map(|v| (f64::from(f32::from(v)) * scale).round() as i32);
+    // SAFETY: query this check window on its own thread, outside the GPUI update.
+    unsafe {
+        ensure!(ClientToScreen(hwnd, &mut xy) != 0);
+        let [x, y] = xy.map(|v| v as u16 as isize);
+        Ok(SendMessageW(hwnd, 0x0084, 0, (y << 16) | x))
+    }
+}
+
+#[cfg(windows)]
 pub(in crate::shell::check) fn foreground(
     handle: AnyWindowHandle,
     cx: &mut AsyncApp,

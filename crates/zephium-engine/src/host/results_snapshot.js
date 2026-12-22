@@ -23,6 +23,7 @@ const decode = decodeURIComponent;
 const select = (el, selector) => el && apply(one, el, [selector]);
 const attribute = (el, key) => (el && apply(attr, el, [key])) || "";
 const within = (el, selector) => apply(nearest, el, [selector]);
+const hiddenText = 'script,style,svg,template,noscript,[hidden],[inert],[aria-hidden="true"],[style*="display:none" i],[style*="display: none" i],[style*="visibility:hidden" i],[style*="visibility: hidden" i]';
 const excluded =
   '[hidden],[aria-hidden="true"],[inert],a[rel~="sponsored"],.result--ad,#tads,#tadsb,.uEierd,[data-text-ad],.commercial-unit-desktop-top,.related-question-pair,[data-initq],#bres,g-accordion-expander,[aria-label="People also ask"],[aria-label="AI Overview"],[data-attrid="wa:/description"],[jsname="N760b"],.b_ad,[data-layout="ad"],[data-type="ad"],[data-testid="ad"],[aria-label="Sponsored"],[aria-label="Ads"]';
 const escape = (value) => {
@@ -42,7 +43,7 @@ const escape = (value) => {
   }
   return out;
 };
-function words(root, limit, video) {
+function words(root, limit, video, omit) {
   let out = "",
     node = root;
   for (let steps = 0; node && steps < 256 && out.length < limit; steps++) {
@@ -67,7 +68,7 @@ function words(root, limit, video) {
     }
     if (
       type === 1 && (!video || (node !== video.channel && node !== video.date)) &&
-      !within(node, 'script,style,svg,noscript,[hidden],[aria-hidden="true"]')
+      !within(node, omit || hiddenText)
     ) {
       const child = apply(first, node, []);
       if (child) {
@@ -79,7 +80,7 @@ function words(root, limit, video) {
       node = apply(parent, node, []);
     node = node === root ? null : apply(next, node, []);
   }
-  return out;
+  return omit && node ? "" : out;
 }
 const layouts = {
   google: {
@@ -161,9 +162,27 @@ function results(engine, tileLimit) {
   );
   if (wall && !within(wall, '[hidden],[aria-hidden="true"]'))
     return "0<main><p>captcha</p></main>";
-  const modal = find('dialog[open],[role="dialog"][aria-modal="true"]');
-  if (modal && !within(modal, '[hidden],[aria-hidden="true"]')) {
+  const consent = "0<main><p>Before you continue</p></main>";
+  if (engine === "google") {
+    const dialog = find('#xe7COe[role="dialog"][aria-modal="true"]');
+    if (dialog && !within(dialog, hiddenText) &&
+        select(dialog, "button#W0wltc") && select(dialog, "button#L2AGLb"))
+      return consent;
+    const forms = apply(all, doc, ['form[action^="https://consent.google.com/"]']);
+    for (let i = 0; i < 8; i++) {
+      const form = apply(item, forms, [i]);
+      if (!form) break;
+      if (!within(form, hiddenText)) return consent;
+    }
+  }
+  const modals = apply(all, doc, ['dialog[open],[role="dialog"][aria-modal="true"]']);
+  for (let i = 0; i < 8; i++) {
+    const modal = apply(item, modals, [i]);
+    if (!modal) break;
+    if (within(modal, hiddenText)) continue;
     const message = words(modal, 2048);
+    if (engine === "google" && apply(test, /before you continue|avant de continuer|avant d['’]accéder à|tout accepter|accept all/i, [message]))
+      return consent;
     if (apply(test, /sign in to continue|log in to continue/i, [message]))
       return "0<main><h1>Sign in</h1></main>";
     if (
@@ -414,5 +433,9 @@ function results(engine, tileLimit) {
       '<form><input type="hidden" name="s" value="' +
       escape(value) +
       '"></form>';
-  return (pending ? "0<!--loading-->" : "0") + html + "</main>";
+  let answers = "";
+  if (engine === "google" && !images && !videos) {
+    try { answers = answerSnapshot(find); } catch {}
+  }
+  return (pending ? "0<!--loading-->" : "0") + html + "</main>" + answers;
 }
