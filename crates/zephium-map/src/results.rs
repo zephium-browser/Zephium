@@ -242,7 +242,11 @@ fn engine_icon(engine: SearchEngine, page: &Url, icon: &Url) -> bool {
     }
     match (engine, icon.host_str()) {
         (SearchEngine::Brave, Some("imgs.search.brave.com")) => true,
-        (SearchEngine::DuckDuckGo, Some("icons.duckduckgo.com")) => {
+        // Both serve the mark of a site by its name, and nothing else here.
+        (
+            SearchEngine::DuckDuckGo,
+            Some("icons.duckduckgo.com" | "external-content.duckduckgo.com"),
+        ) => {
             icon.query().is_none()
                 && icon
                     .path()

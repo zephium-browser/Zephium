@@ -98,9 +98,13 @@ fn admits(
 }
 
 fn engine_icon_host(url: &url::Url) -> Option<&'static str> {
-    ["icons.duckduckgo.com", "imgs.search.brave.com"]
-        .into_iter()
-        .find(|host| url.host_str() == Some(*host))
+    [
+        "icons.duckduckgo.com",
+        "external-content.duckduckgo.com",
+        "imgs.search.brave.com",
+    ]
+    .into_iter()
+    .find(|host| url.host_str() == Some(*host))
 }
 
 impl Fetcher for PublicIo {

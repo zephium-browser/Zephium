@@ -92,11 +92,33 @@ fn each_engine_distinguishes_empty_malformed_and_person_only_pages() {
 }
 
 #[test]
+fn a_mark_comes_from_either_address_of_its_engine() {
+    for host in ["icons", "external-content"] {
+        let icon = format!("https://{host}.duckduckgo.com/ip3/www.reddit.com.ico");
+        let html = format!("<main><article><h2><a href='https://www.reddit.com/r/rust/' data-result-icon='{icon}'>Rust on Reddit</a></h2></article></main>");
+        let ResultsRead::FirstLayer { layer } = parse(SearchEngine::DuckDuckGo, &html) else {
+            panic!()
+        };
+        assert!(
+            matches!(&layer.organic[0].brand.icon, ResultIcon::Source(url) if url.as_str() == icon)
+        );
+    }
+}
+
+#[test]
 fn mismatched_hosts_svg_and_oversize_engine_icons_do_not_enable_fallback() {
     for (engine, icon) in [
         (
             SearchEngine::DuckDuckGo,
             "https://icons.duckduckgo.com/ip3/unrelated.com.ico",
+        ),
+        (
+            SearchEngine::DuckDuckGo,
+            "https://external-content.duckduckgo.com/ip3/unrelated.com.ico",
+        ),
+        (
+            SearchEngine::DuckDuckGo,
+            "https://external-content.duckduckgo.com/iu/?u=www.reddit.com.ico",
         ),
         (
             SearchEngine::Brave,
