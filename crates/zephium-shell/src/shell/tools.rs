@@ -326,7 +326,9 @@ impl Shell {
                 let body = self.panel_body(panel, size::card(), true, window, cx);
                 div()
                     .size_full()
-                    .py(space::s8())
+                    // Its head stands where that of Home does.
+                    .pt(space::s4())
+                    .pb(space::s8())
                     .child(body)
                     .into_any_element()
             }
@@ -535,20 +537,24 @@ impl Shell {
 
     // What a press does -------------------------------------------------------
 
-    /// The tool the line marks: what is whole in the middle where the card
-    /// can't show it, else what is in the card.
-    fn chosen_tool(&self) -> Tool {
-        let open = self.places.open;
-        let group = (open == Some(Panel::Settings)).then(|| self.settings_group());
+    /// The tool that stands whole in the middle.
+    fn whole_tool(&self) -> Option<Tool> {
+        let open = self.places.open?;
+        let group = (open == Panel::Settings).then(|| self.settings_group());
         Tool::FIRST
             .into_iter()
             .chain(Tool::MORE)
-            .filter(|tool| !tool.in_card())
-            .find(|tool| {
-                open.is_some() && tool.whole() == open
-                    || group.is_some() && tool.settings() == group
-            })
-            .unwrap_or(self.tools.tool)
+            .chain([Tool::Bell])
+            .find(|tool| tool.whole() == Some(open) || group.is_some() && tool.settings() == group)
+    }
+
+    /// The tool the line marks: the one opened in the card, else what stands
+    /// whole in the middle, else Home.
+    fn chosen_tool(&self) -> Tool {
+        let shown = self.tools.tool;
+        self.whole_tool()
+            .filter(|_| !self.card_out() || shown == Tool::Home)
+            .unwrap_or(shown)
     }
 
     pub(super) fn show_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
@@ -728,7 +734,7 @@ impl Shell {
                 div()
                     .absolute()
                     .inset_0()
-                    .opacity(if chosen.in_card() { out } else { 1. })
+                    .opacity(if self.whole_tool().is_some() { 1. } else { out })
                     .child(
                         Slip::new("tool", &self.tools.slip, radius::card()).ground(Ground::Tools),
                     ),

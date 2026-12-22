@@ -338,7 +338,7 @@ impl Shell {
             .mx_auto()
             .h_full()
             .children((!folded && !apart).then(|| {
-                let nav = self.task_nav(cx).pt(size::table_row());
+                let nav = self.task_nav(false, cx).pt(size::table_row());
                 nav.w(rail).h_full()
             }))
             .child(main)
@@ -590,7 +590,7 @@ impl Shell {
         views
     }
 
-    fn task_nav(&self, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn task_nav(&self, slim: bool, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
         let look = cx.look();
         let plan = &self.places.planner;
         let nav = div()
@@ -620,6 +620,7 @@ impl Shell {
                 }))
                 .child(
                     ListRow::new(("plan-tab", i), name.to_owned())
+                        .slim(slim)
                         .on_press(act(cx, move |s, w, cx| {
                             s.leave_calendar(cx);
                             s.show_list(list, 0, w, cx)
@@ -647,7 +648,7 @@ impl Shell {
         let head = div()
             .mt(space::s16())
             .h(size::row())
-            .pl(space::s12())
+            .pl(if slim { space::s8() } else { space::s12() })
             .pr(space::s4())
             .flex()
             .items_center()
@@ -674,6 +675,7 @@ impl Shell {
             .child(div().h(space::s16()))
             .child(
                 ListRow::new("agent-work", "Agent’s work")
+                    .slim(slim)
                     .chosen(plan.runs)
                     .on_press(act(cx, |s, w, cx| s.show_runs(w, cx)))
                     .lead(Glyph::new(Sign::Agent).color(look.ink.secondary)),
@@ -695,7 +697,7 @@ impl Shell {
                     .text_color(cx.look().ink.primary)
                     .child("Tasks"),
             )
-            .child(self.task_nav(cx).flex_1().min_h_0())
+            .child(self.task_nav(true, cx).flex_1().min_h_0())
             .into_any_element()
     }
 

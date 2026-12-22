@@ -1,5 +1,6 @@
 use super::super::act;
 use super::*;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels,
     StatefulInteractiveElement, Styled,
@@ -70,7 +71,13 @@ impl Shell {
                     cx.notify()
                 }))]);
         let heading = place::toolbar()
-            .child(place::title().flex_1().child("Time"))
+            .when(side, |el| el.gap(space::s2()).mr(-space::s8()))
+            .child(
+                place::title()
+                    .flex_1()
+                    .when(side, |el| el.step(text::title()))
+                    .child("Time"),
+            )
             .child(place::period("time-period", week, change))
             .child(
                 Opens::new(
@@ -92,7 +99,7 @@ impl Shell {
         let mut content = stack()
             .w_full()
             .max_w(place::content_width(width))
-            .gap(space::s24())
+            .gap(if side { space::s12() } else { space::s24() })
             .child(heading);
         let start = if week {
             (self.today().weekday() + 7 - super::super::week_start()) % 7
@@ -106,6 +113,7 @@ impl Shell {
         let label = super::super::words::say_whole_day(date);
         let mut nav = row()
             .flex_wrap()
+            .when(side, |el| el.ml(-space::s6()))
             .child({
                 let button = Button::icon("earlier", Sign::Back, "Earlier")
                     .kind(ButtonKind::Bare)
@@ -397,7 +405,10 @@ impl Shell {
                         .child(focus.w(size::menu_wide()).flex_none()),
                 )
             } else {
-                content.child(report).child(focus).child(lists)
+                content
+                    .child(report)
+                    .child(focus)
+                    .child(lists.mt(space::s12()))
             };
         }
         div()

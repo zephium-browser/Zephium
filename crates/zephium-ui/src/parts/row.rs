@@ -416,6 +416,7 @@ impl RenderOnce for Fold {
 #[derive(IntoElement)]
 pub struct ListRow {
     stacked: bool,
+    slim: bool,
     id: ElementId,
     name: SharedString,
     detail: Option<SharedString>,
@@ -437,6 +438,12 @@ impl ListRow {
         self
     }
 
+    /// As tight as the rows of the tree, for a list beside it.
+    pub fn slim(mut self, slim: bool) -> Self {
+        self.slim = slim;
+        self
+    }
+
     pub fn stacked_height() -> Pixels {
         text::label().line + text::small().line + space::s16()
     }
@@ -444,6 +451,7 @@ impl ListRow {
     pub fn new(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Self {
         Self {
             stacked: false,
+            slim: false,
             id: id.into(),
             name: name.into(),
             detail: None,
@@ -498,6 +506,11 @@ impl RenderOnce for ListRow {
         let slip = self.chosen && self.place.is_none();
         let warm = touch.warm(window, cx);
         let tone = ground(slip, self.chosen, warm, &look);
+        let inset = if self.slim {
+            space::s8()
+        } else {
+            space::s8() + space::s2()
+        };
         let el = div()
             .id(self.id)
             .role(Role::ListItem)
@@ -507,13 +520,15 @@ impl RenderOnce for ListRow {
             .flex()
             .flex_none()
             .items_center()
-            .gap(space::s8() + space::s2())
+            .gap(inset)
             .h(if self.stacked {
                 Self::stacked_height()
+            } else if self.slim {
+                size::row()
             } else {
                 size::control_l()
             })
-            .px(space::s8() + space::s2())
+            .px(inset)
             .rounded(radius::groove())
             .bg(tone)
             .step(text::body())

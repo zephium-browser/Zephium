@@ -3,9 +3,10 @@
 
 use super::*;
 use crate::shell::downloads::{Downloading, Got};
-use crate::shell::places::{Outcome, TaskRow, TaskState, TasksView};
+use crate::shell::places::{Outcome, Panel, TaskRow, TaskState, TasksView};
 use crate::shell::tools::Tool;
 use zephium_core::product::AppAction;
+use zephium_core::time::{BucketTime, Overview, SiteTime, TimeReport};
 
 const LONG: &str = "A very long name for a workspace about moving house";
 
@@ -45,21 +46,55 @@ fn works(workspace: Option<(WorkspaceId, gpui::SharedString)>) -> TasksView {
     }
 }
 
+/// A day of browsing.
+fn hours() -> Overview {
+    let minute = 60_000;
+    let day = [
+        0, 0, 0, 0, 0, 0, 0, 4, 18, 37, 48, 23, 6, 16, 41, 17, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    let sites = [
+        ("wikipedia.org", 83),
+        ("github.com", 71),
+        ("mail.google.com", 56),
+    ];
+    Overview {
+        report: TimeReport {
+            buckets: day
+                .map(|m| BucketTime {
+                    browse_ms: m * minute,
+                    work_ms: 0,
+                })
+                .to_vec(),
+            sites: sites
+                .map(|(site, m)| SiteTime {
+                    site: site.into(),
+                    spent_ms: m * minute,
+                    opens: 2,
+                    series: vec![],
+                })
+                .to_vec(),
+            ..Default::default()
+        },
+        last_week: 184 * minute,
+        workspaces: vec![
+            ("Headphones".into(), 190 * minute),
+            ("Tokyo in January".into(), 20 * minute),
+        ],
+        focused_today: 25 * minute,
+        ..Default::default()
+    }
+}
+
 fn workspace(shots: &mut Shots, name: &str) -> anyhow::Result<()> {
     let n = shots.bench.read(|s| s.workspace_names().count());
-    shots.bench.update(|s, w, cx| s.create_workspace(w, cx))?;
+    let edit = crate::model::Ask::Edit(Intent::CreateWorkspace(name.into()));
+    shots
+        .bench
+        .update(|s, _, _| s.then(edit, Shell::switched))?;
     shots.bench.settle(
         |_| true,
-        |s| s.workspace_names().count() == n + 1 && s.side.renaming.is_some(),
-    )?;
-    shots.bench.update(|s, w, cx| {
-        if let Some((_, input, _)) = &s.side.renaming {
-            let input = input.clone();
-            input.update(cx, |input, cx| input.set_value(name.to_owned(), w, cx));
-        }
-        s.commit_rename(cx);
-    })?;
-    shots.bench.settle(|_| true, |s| s.side.renaming.is_none())
+        |s| s.workspace_names().count() == n + 1 && s.waiting_edits.borrow().is_empty(),
+    )
 }
 
 fn fill(shots: &mut Shots) -> anyhow::Result<()> {
@@ -67,17 +102,24 @@ fn fill(shots: &mut Shots) -> anyhow::Result<()> {
     workspace(shots, LONG)?;
     workspace(shots, "Headphones")?;
     field::pages(shots)?;
-    shots.bench.update(|s, _, _| {
-        s.new_note("What matters".into());
-        let pages: Vec<_> = s.cards().iter().map(|c| c.id).take(3).collect();
-        for id in pages {
-            s.enqueue(crate::model::Ask::App(AppAction::Make(id)));
-        }
-    })?;
-    shots.bench.settle(
-        |_| true,
-        |s| s.store.state.places.apps.len() == 3 && s.waiting_edits.borrow().is_empty(),
-    )?;
+    shots
+        .bench
+        .update(|s, _, _| s.new_note("What matters".into()))?;
+    shots
+        .bench
+        .settle(|_| true, |s| s.waiting_edits.borrow().is_empty())?;
+    let pages: Vec<_> = shots
+        .bench
+        .read(|s| s.cards().iter().map(|c| c.id).take(2).collect());
+    for id in pages {
+        let n = shots.bench.read(|s| s.store.state.places.apps.len());
+        shots
+            .bench
+            .update(|s, _, _| s.enqueue(crate::model::Ask::App(AppAction::Make(id))))?;
+        shots
+            .bench
+            .settle(|_| true, |s| s.store.state.places.apps.len() > n)?;
+    }
     shots.bench.update(|s, w, cx| {
         s.go_back(w, cx);
         let here = s.workspace().map(|w| (w, "Headphones".into()));
@@ -104,6 +146,11 @@ fn tell(
 ) -> anyhow::Result<()> {
     shots.bench.update(|s, w, cx| {
         step(s, w, cx);
+        // What the store holds has come in between.
+        if s.workspace_names().count() > 1 {
+            let here = s.workspace().map(|w| (w, "Headphones".into()));
+            s.set_tasks(works(here), cx);
+        }
         s.quiet(cx);
         cx.notify();
     })
@@ -174,8 +221,24 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     tell(shots, |s, w, cx| {
         s.toggle_talk(w, cx);
         s.chrome = Chrome::Mac;
-        s.keep_card(true, cx);
+        s.bring(Panel::Time, cx);
+    })?;
+    shots.rest()?;
+    tell(shots, |s, _, cx| s.present_time(hours(), cx))?;
+    shots.take("20-time-over-page")?;
+    tell(shots, |s, _, cx| s.keep_card(true, cx))?;
+    shots.take("21-time-kept")?;
+    tell(shots, |s, _, cx| s.split_panel(Panel::Time, cx))?;
+    shots.film("22-time-grows", 6)?;
+    shots.rest()?;
+    tell(shots, |s, _, cx| s.present_time(hours(), cx))?;
+    shots.take("23-time-whole")?;
+    tell(shots, |s, _, cx| s.bring(Panel::Notes, cx))?;
+    shots.take("24-notes-beside-time")?;
+    tell(shots, |s, w, cx| {
+        s.show_panel(None, cx);
+        s.show_tool(Tool::Home, w, cx);
         s.store.link.private = true;
     })?;
-    shots.take("20-private")
+    shots.take("25-private")
 }

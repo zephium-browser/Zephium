@@ -173,11 +173,16 @@ fn a_kept_card_holds_the_list_of_what_stands_whole() -> anyhow::Result<()> {
         b.update(|s, _, cx| s.split_panel(Panel::Time, cx))?;
         pass(b, 400)?;
         assert!(b.read(|s| s.shows_home() && s.places.open == Some(Panel::Time)));
+        assert_eq!(b.read(Shell::chosen_tool), Tool::Time);
         // Another place in the middle leaves the card as it is.
         b.update(|s, _, cx| s.bring(Panel::Tasks, cx))?;
         b.update(|s, _, cx| s.show_panel(Some(Panel::Settings), cx))?;
         pass(b, 400)?;
         assert!(b.read(|s| s.card_shows(Panel::Tasks)));
+        assert_eq!(b.read(Shell::chosen_tool), Tool::Tasks);
+        b.update(|s, _, cx| s.show_panel(Some(Panel::History), cx))?;
+        b.update(|s, _, cx| s.keep_card(false, cx))?;
+        assert_eq!(b.read(Shell::chosen_tool), Tool::History);
         Ok(())
     })
 }

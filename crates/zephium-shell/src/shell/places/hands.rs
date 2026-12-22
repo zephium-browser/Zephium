@@ -110,7 +110,7 @@ impl Shell {
     }
 
     /// The words half written there.
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "check-app")))]
     pub(in crate::shell) fn line_at_hand(&self, cx: &Context<Self>) -> Option<String> {
         let (line, _) = self.places.hands.at(self.at()).line.as_ref()?;
         Some(line.read(cx).value().to_string())
