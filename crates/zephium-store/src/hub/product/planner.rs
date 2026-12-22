@@ -528,6 +528,13 @@ impl Edit<'_> {
                                 }))?;
                                 next.plan.duration = *minutes;
                             }
+                            TaskChange::Span(day, time, minutes) => {
+                                require(!next.state.closed() && (1..=1440).contains(minutes))?;
+                                next.due = Some(*day);
+                                next.due_time = Some(time.clone());
+                                next.plan.duration = Some(*minutes);
+                                next.plan.someday = false;
+                            }
                             TaskChange::Deadline(date) => {
                                 next.deadline = *date;
                             }
@@ -783,8 +790,9 @@ pub(super) fn calendar(db: &Connection, scope: Scope, from: Date) -> Result<Agen
     let area = scope.space.to_string();
     let mut tasks = db
         .prepare_cached(&format!(
-            "SELECT id,title,coalesce(due_date,task_deadline),due_time,task_duration
-        FROM user_resources WHERE {LIVE} AND {AREA} AND completed=0 AND someday=0
+            "SELECT id,title,coalesce(due_date,task_deadline),due_time,task_duration,completed
+        FROM user_resources WHERE {LIVE} AND {AREA} AND someday=0
+        AND (completed=0 OR (due_time IS NOT NULL AND status='done'))
         AND (coalesce(due_date,task_deadline) BETWEEN ?2 AND ?3 OR day_due IS NULL)
         AND NOT EXISTS (SELECT 1 FROM watches WHERE watches.id=user_resources.id
                     AND ordinal=0 AND json_type(body,'$.plan')='object')
@@ -803,6 +811,7 @@ pub(super) fn calendar(db: &Connection, scope: Scope, from: Date) -> Result<Agen
                     date: r.get::<_, Option<String>>(2)?.map(parse).transpose()?,
                     time: r.get(3)?,
                     minutes: r.get(4)?,
+                    done: r.get(5)?,
                 })
             },
         )?
