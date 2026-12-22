@@ -828,9 +828,9 @@ impl Shell {
         let rate = rate.filter(|(words, _)| words.trim() == s.query.trim());
         let said = rate.map(|(words, answer)| zephium_search::Said::of(answer, words));
         let origin = self.column_origin(cx);
-        let narrow = self.map_narrow();
+        let room = self.area().free.size;
         self.search
-            .update(cx, |l, cx| l.resume(s, said, card, origin, narrow, cx));
+            .update(cx, |l, cx| l.resume(s, said, card, origin, room, cx));
         if self.search.read(cx).unseen() {
             self.lead_view(cx);
             self.frame_map(cx);
@@ -861,11 +861,6 @@ impl Shell {
             .map(|r| r.end().y + 48.)
             .fold(0., f32::max);
         Point::new(0., below)
-    }
-
-    /// Two columns of results would be too small to read.
-    fn map_narrow(&self) -> bool {
-        self.area().free.size.x < 900.
     }
 
     /// The view a search opens in: all of its width, its top at the top.

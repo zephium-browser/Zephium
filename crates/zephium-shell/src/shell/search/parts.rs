@@ -4,7 +4,6 @@
 use super::place::{Below, Beside};
 use super::*;
 use url::Url;
-use zephium_canvas::model::search::LIST;
 use zephium_search::{Clip, Jump, Page};
 use zephium_ui::parts::found::{
     ClipRow, Facts, Foot, Head, Mark, PageCard, PageRow, Scale, Shelf, Short, Still, Told, Way,
@@ -298,7 +297,7 @@ impl SearchLayer {
             words: words.into(),
             icon,
             picture,
-            slim_from: self.is_beside().then_some(LIST),
+            slim_from: self.is_beside().then_some(self.breadth.list),
             shelf,
             scale,
         }

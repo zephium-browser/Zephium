@@ -164,7 +164,10 @@ pub fn passage(raw: &str) -> Option<String> {
     static TABLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"\p{L}[$€£][0-9]|[$€£][0-9.,]*[0-9]\p{L}").expect("a pattern")
     });
-    (all >= 5 && read * 2 >= all && !TABLE.is_match(text)).then(|| {
+    // Many ends and little between them are the cells of a table as well.
+    let ends = text.matches(". ").count();
+    let cells = ends >= 4 && all < 5 * ends;
+    (all >= 5 && read * 2 >= all && !cells && !TABLE.is_match(text)).then(|| {
         if clipped(text) {
             format!("{}…", text.trim_end_matches(['…', '.', ' ', ',']))
         } else {
@@ -342,6 +345,9 @@ fn a_motto_is_not_a_name() {
 fn codes_and_figures_are_not_a_passage() {
     assert!(passage("E0502 E0503 E0504 E0505 E0506 E0507 E0508 ...").is_none());
     assert!(passage("iPhone 16, iPhone 16 Plus · 1 019,99 € · 699 € · 699 €").is_none());
+    let cells =
+        "for 36 months at a rate of 8.16%. Price to buy. Fixed rate. Rate. Interest in all.";
+    assert!(passage(cells).is_none());
     assert_eq!(
         passage("E0502 means you changed a value while a reference to it was still in use.")
             .as_deref(),

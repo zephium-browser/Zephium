@@ -4,7 +4,7 @@
 use super::*;
 use gpui::App;
 use zephium_canvas::model::search::{
-    self as model, Cards, Group, Line, SheetPlace, SheetPlan, LIST, WIDE,
+    self as model, Breadth, Cards, Group, Line, SheetPlace, SheetPlan,
 };
 use zephium_ui::movement::arrival;
 use zephium_ui::parts::found::{width, Mark, Scale, Shelf};
@@ -130,6 +130,12 @@ fn around() -> f32 {
     zephium_ui::parts::found::MARGIN + model::PAD
 }
 
+/// The parts of a search that fill `room` across, with the hours beside them.
+pub(super) fn breadth(room: Point) -> Breadth {
+    let air = f32::from(zephium_ui::tokens::space::s12());
+    Breadth::of(room.x - around() - 2. * air)
+}
+
 fn within(corner: Point, r: Rect) -> Rect {
     r.translated(corner)
 }
@@ -208,12 +214,14 @@ impl SearchLayer {
 
     fn plan(&self, beside: bool, cx: &App) -> SheetPlan {
         let (one, still) = (Scale(1.), Shelf::default());
-        let wide = if self.narrow { LIST } else { WIDE };
+        let Breadth {
+            whole, list, side, ..
+        } = self.breadth;
         let mut plan = SheetPlan {
-            narrow: self.narrow,
+            breadth: self.breadth,
             name: self
                 .head(still, one)
-                .map_or(0., |head| head.height(wide, cx)),
+                .map_or(0., |head| head.height(whole, cx)),
             foot: self
                 .laid
                 .below
@@ -229,7 +237,7 @@ impl SearchLayer {
             return plan;
         };
         plan.facts = self.facts(one).map_or(0., |facts| facts.height());
-        plan.words = self.told(one).map_or(0., |told| told.height(LIST, cx));
+        plan.words = self.told(one).map_or(0., |told| told.height(list, cx));
         let icon = |url| self.reads.still(url);
         plan.shots = self
             .shots()
@@ -249,7 +257,7 @@ impl SearchLayer {
         if sheet.thing && !beside {
             let own = self.own_way(sheet, still, one);
             let first = sheet.first_pages() - usize::from(own.is_some());
-            let (_, card) = model::cards(first, self.narrow);
+            let (_, card) = self.breadth.cards(first);
             let card = |page| self.page_card(page, None, still, one).height(card, cx);
             plan.pages = shown.iter().map(card).collect();
             plan.cards = Some(Cards {
@@ -264,10 +272,14 @@ impl SearchLayer {
             let row = |(i, page): (usize, &zephium_search::Page)| {
                 let picture = self.picture(page.picture.as_ref());
                 let row = self.page_row(i, page, None, picture, still, one);
-                row.height(LIST, cx)
+                row.height(list, cx)
             };
             plan.pages = shown.iter().enumerate().map(row).collect();
         }
+        let side = match plan.cards {
+            Some(_) => self.breadth.column(self.laid.sides.len()),
+            None => side,
+        };
         plan.side = self
             .laid
             .sides
@@ -278,15 +290,13 @@ impl SearchLayer {
                         Beside::Clips => {
                             let clip = sheet.clips.get(i)?;
                             let picture = self.picture(clip.picture.as_ref());
-                            Some(Self::clip_row(clip, picture, still, one).height(model::SIDE, cx))
+                            Some(Self::clip_row(clip, picture, still, one).height(side, cx))
                         }
                         Beside::Voices => {
                             let row = Self::voice_row(sheet.voices.get(i)?, still, one);
-                            Some(row.height(model::SIDE, cx))
+                            Some(row.height(side, cx))
                         }
-                        _ => {
-                            Some(Self::short(sheet, *kind, i, still, one)?.height(model::SIDE, cx))
-                        }
+                        _ => Some(Self::short(sheet, *kind, i, still, one)?.height(side, cx)),
                     })
                     .collect(),
             })
@@ -350,7 +360,7 @@ impl SearchLayer {
     pub(super) fn lay_from(&mut self, before: HashMap<u64, Rect>, cx: &mut Context<Self>) {
         let open_at = self.trail.len();
         let today = rows::today();
-        let width = if self.narrow { LIST } else { WIDE };
+        let width = self.breadth.whole;
         // An answer stands alone until its pages are asked for.
         let more = self.now.as_ref().is_some_and(|n| n.more);
         let sheet = self.sheet().filter(|s| more || s.first_pages() > 0);
@@ -359,7 +369,7 @@ impl SearchLayer {
         let main = self
             .now
             .as_ref()
-            .filter(|_| !self.narrow)
+            .filter(|_| !self.breadth.is_one())
             .and_then(|n| {
                 let pages = || self.opened_from(&n.row).filter(|p| !p.placed);
                 let front = pages().find(|p| Some(p.card) == self.front);
@@ -546,17 +556,14 @@ impl SearchLayer {
 
     /// How much of the end of a folded search its pages take.
     pub(super) fn seats_width(&self) -> f32 {
-        if self.narrow {
-            SEATS as f32 * (SEAT.x + SEAT_GAP) - SEAT_GAP
-        } else {
-            WIDE - LIST - model::BESIDE
-        }
+        let least = SEATS as f32 * (SEAT.x + SEAT_GAP) - SEAT_GAP;
+        self.breadth.side.max(least)
     }
 
     /// Where the ground of the canvas is plain, so that nothing stands between
     /// the letters.
     pub(in crate::shell) fn clearing(&self) -> Option<Rect> {
-        let width = if self.narrow { LIST } else { WIDE };
+        let width = self.breadth.whole;
         let margin = around();
         let all = Rect::new(-margin, 0., margin + width + model::PAD, self.laid.height);
         self.is_shown()
@@ -681,7 +688,7 @@ impl SearchLayer {
 
     /// The part of the canvas the column covers.
     pub fn bounds(&self) -> Option<Rect> {
-        let width = if self.narrow { LIST } else { WIDE };
+        let width = self.breadth.whole;
         self.is_shown()
             .then(|| self.world(Rect::new(0., 0., width, self.laid.height)))
     }

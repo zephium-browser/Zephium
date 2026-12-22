@@ -509,7 +509,12 @@ pub fn canvas_cost() -> Result<()> {
                     )?);
                 b.update(|s, _, cx| {
                     s.search.update(cx, |layer, cx| {
-                        layer.begin(connect::maps::asked(&subject), Point::default(), false, cx);
+                        layer.begin(
+                            connect::maps::asked(&subject),
+                            Point::default(),
+                            Point::new(1200., 800.),
+                            cx,
+                        );
                         layer.fill(None, subject.clone(), cx);
                         layer.finish(None, cx);
                     })

@@ -216,9 +216,9 @@ impl Shell {
         }
         let saved = search::Row::stored(id, asked(&subject), subject);
         let origin = self.column_origin(cx);
-        let narrow = self.map_narrow();
+        let room = self.area().free.size;
         self.search
-            .update(cx, |l, cx| l.open_run(saved, origin, narrow, cx));
+            .update(cx, |l, cx| l.open_run(saved, origin, room, cx));
         self.map_reopened(Some(id), cx);
         self.canvas.update(cx, |canvas, _| canvas.touch());
         self.frame_map(cx);
@@ -265,9 +265,9 @@ impl Shell {
             return;
         }
         let origin = self.column_origin(cx);
-        let narrow = self.map_narrow();
+        let room = self.area().free.size;
         self.search
-            .update(cx, |l, cx| l.restore(searches, origin, narrow, cx));
+            .update(cx, |l, cx| l.restore(searches, origin, room, cx));
         self.link_search(cx);
     }
     pub(in crate::shell) fn choose_result(
@@ -433,7 +433,7 @@ impl Shell {
         match wish {
             search::Wish::Whole => self.open_card(page, w, cx),
             // There is no room for a page beside the list.
-            search::Wish::Open if self.map_narrow() => self.open_card(page, w, cx),
+            search::Wish::Open if self.search.read(cx).is_narrow() => self.open_card(page, w, cx),
             search::Wish::Open => {
                 self.touch(page);
                 self.search.update(cx, |l, cx| l.put_beside(page, cx));

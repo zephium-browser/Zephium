@@ -51,12 +51,15 @@ const KETTLES: &[(&str, &str)] = &[
     ("three.example/c", "How often to do it"),
 ];
 
-fn begin(layer: &mut SearchLayer, query: &str, narrow: bool, cx: &mut Context<SearchLayer>) {
+/// A window beside the sidebar.
+const ROOM: Point = Point { x: 1116., y: 760. };
+
+fn begin(layer: &mut SearchLayer, query: &str, cx: &mut Context<SearchLayer>) {
     let search = Search {
         query: query.to_owned().into(),
         mode: Mode::Everything,
     };
-    layer.begin(search, Point::new(40., 60.), narrow, cx);
+    layer.begin(search, Point::new(40., 60.), ROOM, cx);
 }
 
 fn look(
@@ -66,7 +69,7 @@ fn look(
     cx: &mut Context<SearchLayer>,
 ) -> anyhow::Result<CardId> {
     let card = CardId::generate();
-    begin(layer, query, false, cx);
+    begin(layer, query, cx);
     layer.fill(Some(card), found(query, rows)?, cx);
     layer.finish(None, cx);
     Ok(card)
@@ -92,7 +95,7 @@ fn opened(card: CardId, layer: &SearchLayer, title: &str) -> Opened {
 #[test]
 fn a_search_shows_everything_at_once() -> anyhow::Result<()> {
     with_map(|layer, cx| {
-        begin(layer, "descale a kettle", false, cx);
+        begin(layer, "descale a kettle", cx);
         layer.fill(None, found("descale a kettle", KETTLES)?, cx);
         assert!(pages(layer).is_empty());
         layer.finish(None, cx);
@@ -104,7 +107,7 @@ fn a_search_shows_everything_at_once() -> anyhow::Result<()> {
 #[test]
 fn what_the_app_works_out_waits_for_nothing_and_stays() -> anyhow::Result<()> {
     with_map(|layer, cx| {
-        begin(layer, "17*23", false, cx);
+        begin(layer, "17*23", cx);
         let said = |layer: &SearchLayer| {
             let said = layer.sheet().and_then(|s| s.said.clone());
             said.map(|s| s.said)
@@ -162,7 +165,7 @@ fn searches_about_one_thing_gather_under_the_first() -> anyhow::Result<()> {
 #[test]
 fn a_page_beside_the_list_leaves_every_row_where_it_was() -> anyhow::Result<()> {
     with_map(|layer, cx| {
-        layer.set_room(false, Point::new(1150., 800.), cx);
+        layer.set_room(Point::new(1150., 800.), cx);
         let search = look(layer, "descale a kettle", KETTLES, cx)?;
         let before = pages(layer);
         let page = CardId::generate();
@@ -177,7 +180,7 @@ fn a_page_beside_the_list_leaves_every_row_where_it_was() -> anyhow::Result<()> 
         let beside = beside.map(|(_, r)| r).unwrap_or_default();
         assert!(after.iter().all(|r| !layer.world(*r).overlaps(beside)));
         // There is no room for it in a narrow window.
-        layer.set_room(true, Point::new(600., 800.), cx);
+        layer.set_room(Point::new(600., 800.), cx);
         assert_eq!(layer.seated(), None);
         Ok(())
     })

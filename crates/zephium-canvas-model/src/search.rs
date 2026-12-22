@@ -5,16 +5,16 @@
 
 use crate::{Point, Rect};
 
-/// How wide a search is, so each lies exactly under the last. It stands whole
-/// and at its natural size on a canvas between two sides.
-pub const WIDE: f32 = 1028.;
+/// How wide a search is at most. Wider lines are harder to read.
+const WIDE: f32 = 1028.;
 /// The pages, in one column with one edge for the eye to follow.
-pub const LIST: f32 = 664.;
-/// What stands beside them, or under the cards in columns.
-pub const SIDE: f32 = 320.;
-/// The most cards in a row, and the most a card is wide.
-pub const ACROSS: usize = 5;
+const LIST: f32 = 664.;
+/// A narrower search has no room for anything beside its pages.
+const BOTH: f32 = 820.;
+const LEAST: f32 = 420.;
+/// The most a card is wide, and the least before a row holds fewer.
 const CARD: f32 = 334.;
+const THIN: f32 = 180.;
 /// How far the ground of a row reaches past its words.
 pub const PAD: f32 = 12.;
 /// The mark of a site, and the words after it.
@@ -26,6 +26,9 @@ const LOW: f32 = 150.;
 const HIGH: f32 = 236.;
 const NEAR: f32 = 12.;
 const APART: f32 = 28.;
+/// Between two columns, and between the pages and what is beside them.
+const COLUMN: f32 = 34.;
+const NEXT: f32 = 44.;
 const HEAD: f32 = 18.;
 const JUMP: f32 = 28.;
 const FIGURE: f32 = 36.;
@@ -38,6 +41,77 @@ pub const BESIDE: f32 = 40.;
 pub const SLIM: f32 = 400.;
 /// Around the search that is open.
 const AROUND: f32 = 32.;
+
+/// How wide the parts of a search are. All searches share it, so each lies
+/// exactly under the last, and all stand whole at their natural size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Breadth {
+    pub whole: f32,
+    pub list: f32,
+    /// What stands beside the pages, or under the cards in columns.
+    pub side: f32,
+    /// How many of those columns there are.
+    columns: usize,
+}
+
+impl Default for Breadth {
+    fn default() -> Self {
+        Self::of(WIDE)
+    }
+}
+
+fn share(whole: f32, n: usize) -> f32 {
+    ((whole - COLUMN * (n as f32 - 1.)) / n as f32).floor()
+}
+
+impl Breadth {
+    pub fn of(room: f32) -> Self {
+        if room < BOTH {
+            let whole = room.clamp(LEAST, LIST).floor();
+            return Self {
+                whole,
+                list: whole,
+                side: share(whole, 2),
+                columns: 2,
+            };
+        }
+        let whole = room.min(WIDE).floor();
+        let side = share(whole, 3);
+        Self {
+            whole,
+            list: whole - side - NEXT,
+            side,
+            columns: 3,
+        }
+    }
+
+    /// How wide each of `groups` is when they stand in columns. One alone lays
+    /// its rows across them.
+    pub fn column(self, groups: usize) -> f32 {
+        match groups {
+            0 | 1 => self.side,
+            n => share(self.whole, n.min(self.columns)),
+        }
+    }
+
+    /// Nothing stands beside the pages.
+    pub fn is_one(self) -> bool {
+        self.columns == 2
+    }
+
+    /// How many cards stand in a row, and how wide each is, when there are
+    /// `first` of them.
+    pub fn cards(self, first: usize) -> (usize, f32) {
+        let first = first.max(1);
+        let wide = |n: usize| (self.whole - NEAR * (n as f32 - 1.)) / n as f32;
+        let most = (1..=first).take_while(|n| *n == 1 || wide(*n) >= THIN);
+        let most = most.last().unwrap_or(1);
+        // Two rows are as full as they can be.
+        let rows = first.div_ceil(most);
+        let across = first.div_ceil(rows);
+        (across, wide(across).min(CARD))
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Group {
@@ -74,7 +148,7 @@ pub struct SheetPlan {
     /// The size of an open page beside the list. What else stands there goes
     /// under it, so the list does not move.
     pub beside: Point,
-    pub narrow: bool,
+    pub breadth: Breadth,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -152,15 +226,6 @@ fn line(widths: &[f32], x: f32, y: f32, end: f32, gap: f32, high: f32) -> Vec<Re
         .collect()
 }
 
-/// How many cards stand in a row, and how wide each is, when there are
-/// `first` of them.
-pub fn cards(first: usize, narrow: bool) -> (usize, f32) {
-    let (width, most) = if narrow { (LIST, 3) } else { (WIDE, ACROSS) };
-    let across = first.clamp(1, most);
-    let wide = (width - NEAR * (across as f32 - 1.)) / across as f32;
-    (across, wide.min(CARD))
-}
-
 /// Figures stand at the end of the name's line, or under it where that has no
 /// room for them.
 fn marks(plan: &SheetPlan, width: f32) -> (Vec<Rect>, f32) {
@@ -186,7 +251,7 @@ fn marks(plan: &SheetPlan, width: f32) -> (Vec<Rect>, f32) {
 fn spread(plan: &SheetPlan, of: Cards, mut y: f32, place: &mut SheetPlace) {
     let width = place.name.size.x;
     let own = usize::from(of.own > 0.);
-    let (across, wide) = cards(of.first, plan.narrow);
+    let (across, wide) = plan.breadth.cards(of.first);
     if plan.pages.len() > own {
         y += APART;
         for row in plan.pages[own..].chunks(across) {
@@ -202,24 +267,25 @@ fn spread(plan: &SheetPlan, of: Cards, mut y: f32, place: &mut SheetPlace) {
         place.foot = line(&plan.foot, -PAD, y, width, 4., FOOT);
         y += FOOT;
     }
-    let columns = if plan.narrow { 2 } else { 3 };
-    let gap = (width - SIDE * columns as f32) / (columns as f32 - 1.);
+    let Breadth { side, columns, .. } = plan.breadth;
     let mut ends = vec![y + APART - PAD; columns];
     if let [group] = &plan.side[..] {
         // One alone uses the width.
-        let head = Rect::new(0., ends[0] + PAD, SIDE, HEAD);
+        let head = Rect::new(0., ends[0] + PAD, side, HEAD);
         let mut y = head.end().y + 6.;
         let mut rows = Vec::new();
         for line in group.rows.chunks(columns) {
             let high = line.iter().copied().fold(0., f32::max);
-            let x = |i| (SIDE + gap) * i as f32;
-            rows.extend(line.iter().enumerate().map(|(i, h)| row(x(i), y, SIDE, *h)));
+            let x = |i| (side + COLUMN) * i as f32;
+            rows.extend(line.iter().enumerate().map(|(i, h)| row(x(i), y, side, *h)));
             y += high;
         }
         place.side.push((head, rows));
         place.size = Point::new(width, y);
         return;
     }
+    let side = plan.breadth.column(plan.side.len());
+    ends.truncate(plan.side.len().max(1));
     for group in &plan.side {
         // Where there is the most room, the first of them if it is the same.
         let (column, top) = ends
@@ -228,8 +294,8 @@ fn spread(plan: &SheetPlan, of: Cards, mut y: f32, place: &mut SheetPlace) {
             .enumerate()
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .unwrap_or_default();
-        let x = (SIDE + gap) * column as f32;
-        let end = stand(group, x, top, SIDE, place);
+        let x = (side + COLUMN) * column as f32;
+        let end = stand(group, x, top, side, place);
         ends[column] = end + APART - PAD;
         y = y.max(end);
     }
@@ -252,7 +318,8 @@ fn stand(group: &Group, x: f32, top: f32, wide: f32, place: &mut SheetPlace) -> 
 }
 
 pub fn sheet(plan: &SheetPlan) -> SheetPlace {
-    let width = if plan.narrow { LIST } else { WIDE };
+    let Breadth { whole: width, .. } = plan.breadth;
+    let breadth = plan.breadth;
     let mut place = SheetPlace {
         name: Rect::new(0., 0., width, plan.name),
         ..SheetPlace::default()
@@ -288,12 +355,12 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
     }
     if plan.words > 0. {
         y += 20.;
-        place.words = Rect::new(0., y, LIST, plan.words);
+        place.words = Rect::new(0., y, breadth.list, plan.words);
         let end = y + plan.words;
-        let (x, top, wide) = if plan.narrow {
-            (0., end + 14., LIST)
+        let (x, top, wide) = if breadth.is_one() {
+            (0., end + 14., width)
         } else {
-            (WIDE - SIDE, y, SIDE)
+            (width - breadth.side, y, breadth.side)
         };
         y = end;
         if plan.facts > 0. {
@@ -312,12 +379,12 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
     };
     let top = left;
     let open = plan.beside.y > 0.;
-    let list = if open { SLIM } else { LIST };
+    let list = if open { SLIM } else { breadth.list };
     for (i, height) in plan.pages.iter().enumerate() {
         place.pages.push(row(0., left, list, *height));
         left += height;
         if i == 0 && plan.own && !plan.jumps.is_empty() {
-            place.jumps = line(&plan.jumps, MARK, left + 2., LIST, 8., JUMP);
+            place.jumps = line(&plan.jumps, MARK, left + 2., breadth.list, 8., JUMP);
             left = place.jumps.last().map_or(left, |r| r.end().y) + PAD;
             let fits = |r: &Rect| r.end().x <= list;
             let fit = place.jumps.iter().take_while(|r| fits(r)).count();
@@ -327,19 +394,19 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
     if !plan.foot.is_empty() {
         left += 8.;
         let x = if plan.pages.is_empty() { 0. } else { MARK } - PAD;
-        place.foot = line(&plan.foot, x, left, LIST, 4., FOOT);
+        place.foot = line(&plan.foot, x, left, breadth.list, 4., FOOT);
         left += FOOT;
     }
     if open {
         let at = Point::new(SLIM + BESIDE, top);
         place.beside = Rect::new(at.x, at.y, plan.beside.x, plan.beside.y);
     }
-    let under = plan.narrow || open;
+    let under = breadth.is_one() || open;
     let mut right = if under { left + APART } else { top };
     let (x, wide) = if under {
         (0., list)
     } else {
-        (WIDE - SIDE, SIDE)
+        (width - breadth.side, breadth.side)
     };
     for group in &plan.side {
         right = stand(group, x, right, wide, &mut place) + APART - PAD;
@@ -530,9 +597,9 @@ mod tests {
 
     #[test]
     fn nothing_covers_anything_else() {
-        for (narrow, own, shots) in [(false, true, 0), (true, true, 0), (false, false, 12)] {
+        for (room, own, shots) in [(1200., true, 0), (500., true, 0), (900., false, 12)] {
             let place = sheet(&SheetPlan {
-                narrow,
+                breadth: Breadth::of(room),
                 own,
                 jumps: vec![90.; 6],
                 facts: 40.,
@@ -551,11 +618,27 @@ mod tests {
     }
 
     #[test]
+    fn a_search_fills_the_room_it_has() {
+        for room in 420..1400 {
+            let breadth = Breadth::of(room as f32);
+            assert!(breadth.whole <= room as f32);
+            assert!(breadth.list <= LIST && breadth.side >= 190.);
+            let (across, wide) = breadth.cards(5);
+            assert!(across as f32 * (wide + NEAR) - NEAR <= breadth.whole + 0.01);
+        }
+        // Side by side when it can be, and never one card alone in a row.
+        assert_eq!(Breadth::of(1028.).cards(5).0, 5);
+        assert_eq!(Breadth::of(850.).cards(5).0, 3);
+        assert_eq!(Breadth::of(664.).list, 664.);
+    }
+
+    #[test]
     fn a_thing_stands_over_its_pages_in_a_row() {
-        for (narrow, first) in [(false, 5), (false, 3), (true, 5), (true, 1)] {
+        for (room, first) in [(1200., 5), (850., 5), (850., 3), (600., 5), (600., 1)] {
+            let breadth = Breadth::of(room);
             let of = |pages: usize| {
                 sheet(&SheetPlan {
-                    narrow,
+                    breadth,
                     own: true,
                     jumps: vec![90.; 6],
                     shots: vec![0.7, 1.5, 1.5, 1.8],
@@ -576,7 +659,7 @@ mod tests {
                     .all(|b| !a.overlaps(*b)));
             }
             // More of them keep the first ones as wide as they were.
-            let (across, wide) = cards(first, narrow);
+            let (across, wide) = breadth.cards(first);
             assert!(few.pages[1..].iter().all(|r| r.size.x == wide));
             let kept = 1 + first - first % across;
             assert_eq!(few.pages[..kept], many.pages[..kept]);

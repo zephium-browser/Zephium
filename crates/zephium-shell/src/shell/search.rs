@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Entity, EventEmitter, RenderImage, SharedString, Subscription, Task};
-use zephium_canvas::model::search::Spot;
+use zephium_canvas::model::search::{Breadth, Spot};
 use zephium_canvas::model::{Camera, Point, Rect};
 use zephium_canvas::Canvas;
 use zephium_host::product::CardId;
@@ -233,9 +233,9 @@ pub struct SearchLayer {
     presented: std::collections::VecDeque<CardId>,
     reads: reads::Reads,
     laid: place::Laid,
-    /// The window has room for one column only.
-    narrow: bool,
+    /// The canvas it stands on, clear of everything over it.
     pub(super) room: Point,
+    breadth: Breadth,
     over: Option<Spot>,
     cursor: Option<Spot>,
     slow: Option<Task<()>>,
@@ -278,8 +278,8 @@ impl SearchLayer {
             presented: Default::default(),
             reads: Default::default(),
             laid: Default::default(),
-            narrow: false,
             room: Point::default(),
+            breadth: Breadth::default(),
             over: None,
             cursor: None,
             slow: None,
@@ -297,10 +297,9 @@ impl SearchLayer {
         self.is_shown().then_some(self.origin)
     }
 
-    /// Starts a search in the column at `origin`. `narrow` gives it one list
-    /// instead of two.
-    pub fn begin(&mut self, search: Search, origin: Point, narrow: bool, cx: &mut Context<Self>) {
-        self.resume(search, None, None, origin, narrow, cx);
+    /// Starts a search in the column at `origin`, as wide as `room` lets it be.
+    pub fn begin(&mut self, search: Search, origin: Point, room: Point, cx: &mut Context<Self>) {
+        self.resume(search, None, None, origin, room, cx);
     }
 
     pub(super) fn resume(
@@ -309,7 +308,7 @@ impl SearchLayer {
         said: Option<Said>,
         card: Option<CardId>,
         origin: Point,
-        narrow: bool,
+        room: Point,
         cx: &mut Context<Self>,
     ) {
         #[cfg(feature = "check-app")]
@@ -320,7 +319,7 @@ impl SearchLayer {
         let before = self.here();
         self.fold_now(cx);
         self.origin = origin;
-        self.narrow = narrow;
+        self.room_is(room);
         let mut row = Row::new(search, card, Sheet::default());
         if said.is_some() {
             row.sheet = Arc::new(Sheet::default().answered(said.clone()));
@@ -401,11 +400,11 @@ impl SearchLayer {
         &mut self,
         rows: Vec<Row>,
         origin: Point,
-        narrow: bool,
+        room: Point,
         cx: &mut Context<Self>,
     ) {
         self.origin = origin;
-        self.narrow = narrow;
+        self.room_is(room);
         self.trail.extend(rows);
         self.trail.sort_by_key(|r| r.time);
         let over = self.trail.len().saturating_sub(PAST_KEPT);
@@ -417,12 +416,12 @@ impl SearchLayer {
         &mut self,
         row: Row,
         origin: Point,
-        narrow: bool,
+        room: Point,
         cx: &mut Context<Self>,
     ) {
         self.fold_now(cx);
         self.origin = origin;
-        self.narrow = narrow;
+        self.room_is(room);
         self.open(row, cx);
         if let Some(now) = &mut self.now {
             now.run = true;
@@ -707,18 +706,23 @@ impl SearchLayer {
         now.chain(self.trail.iter().flat_map(|r| &r.cards)).copied()
     }
 
+    /// There is no room for a page beside its list.
     pub fn is_narrow(&self) -> bool {
-        self.narrow
+        self.breadth.is_one()
     }
 
-    /// A window that became narrower or wider gives the sheet its lists.
-    pub fn set_room(&mut self, narrow: bool, room: Point, cx: &mut Context<Self>) {
-        if self.narrow != narrow || self.room != room {
-            self.room = room;
+    fn room_is(&mut self, room: Point) {
+        self.room = room;
+        self.breadth = place::breadth(room);
+    }
+
+    /// Fits what was found to a canvas that became narrower or wider.
+    pub fn set_room(&mut self, room: Point, cx: &mut Context<Self>) {
+        if self.room != room {
+            let before = self.breadth;
+            self.room_is(room);
             // A page beside the list is as large as the window lets it be.
-            let changed = self.narrow != narrow || !self.opened.is_empty();
-            self.narrow = narrow;
-            if changed {
+            if self.breadth != before || !self.opened.is_empty() {
                 self.lay(cx);
             }
         }
