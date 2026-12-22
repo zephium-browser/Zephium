@@ -794,12 +794,14 @@ impl AnswerLayer {
             Act::new("Ask about it", go).sign(Sign::Answer).bare()
         });
         let mut hands = vec![];
-        if let (Some(Stands::Choice { table, pick, .. }), true) = (
-            on.doc.stands.as_deref().map(|l| &l.stands),
-            on.free && self.theirs(on.doc, cx),
-        ) {
-            let (block, name) = (*table, one.is.name.to_string());
-            if *pick != Some(i) {
+        let own = match on.doc.stands.as_deref().map(|l| &l.stands) {
+            Some(Stands::Choice { table, pick, .. }) => Some((*table, *pick != Some(i))),
+            Some(Stands::Parts(parts)) => super::parts::block_of(parts, on).map(|b| (b, false)),
+            _ => None,
+        };
+        if let Some((block, takes)) = own.filter(|_| on.free && self.theirs(on.doc, cx)) {
+            let name = one.is.name.to_string();
+            if takes {
                 let name = name.clone();
                 let take = self.act(cx, move |this, cx| {
                     let name = name.clone();

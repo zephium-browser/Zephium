@@ -28,6 +28,15 @@ fn rows(count: usize, width: f32) -> usize {
     count.div_ceil(lines)
 }
 
+/// Where they are written.
+pub(super) fn block_of(parts: &[Chapter], on: On) -> Option<u16> {
+    let own = |b: &&Block| match &b.part {
+        Part::Written(Section::Parts { parts: own }) => own == parts,
+        _ => false,
+    };
+    on.doc.blocks.iter().find(own).map(|b| b.id)
+}
+
 impl AnswerLayer {
     pub(super) fn parts(
         &mut self,
@@ -35,10 +44,7 @@ impl AnswerLayer {
         on: On,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let block = on.doc.blocks.iter().find(
-            |b| matches!(&b.part, Part::Written(Section::Parts { parts: own }) if own == parts),
-        );
-        let block = block.map(|b| b.id);
+        let block = block_of(parts, on);
         let s = on.sight.scale;
         let looks: Vec<_> = parts
             .iter()
