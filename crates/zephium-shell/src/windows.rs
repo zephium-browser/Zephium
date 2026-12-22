@@ -1282,12 +1282,6 @@ impl Session {
                 tokio::task::spawn_blocking(move || dir.close()).await,
                 Ok(Ok(()))
             ) {
-            #[cfg(not(windows))]
-            {
-                eprintln!("Temporary storage cleanup failed");
-                return false;
-            }
-            #[cfg(windows)]
             progress.check(false)
         } else {
             clean

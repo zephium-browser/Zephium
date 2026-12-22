@@ -656,8 +656,11 @@ impl Shell {
         let receipt = b.receipt.take();
         let dirty = std::mem::take(&mut d.dirty);
         let body = d.body.clone();
+        let base = (!b.copy && b.conflict.is_none() && !d.summary.id.is_empty())
+            .then(|| d.summary.clone());
         let previous = async move {
-            match receipt?.await {
+            let Some(receipt) = receipt else { return base };
+            match receipt.await {
                 Ok(Reply::Applied { summary, .. }) => Some(summary),
                 _ => None,
             }
