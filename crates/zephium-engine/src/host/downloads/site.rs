@@ -163,7 +163,12 @@ impl Downloads {
         if download_gate(remembered, hold.clicked, preferences.auto_allow_sites)
             == DownloadGate::Open
         {
-            transfer.site = None;
+            let prism = transfer.site.take().and_then(|mut hold| hold.prism.take());
+            drop(active);
+            if prism.is_some_and(|hand| hand()) {
+                self.withdraw_to_prism(id);
+                return true;
+            }
             return false;
         }
         let Some(hold) = transfer.site.as_mut() else {
@@ -386,5 +391,107 @@ impl crate::host::EngineHost {
         if let Some(downloads) = self.downloads.clone() {
             downloads.answer_site(item, request, allow);
         }
+    }
+}
+
+/// Resolves a held site decision against `auto_allow_sites`. Returns `Some(prism)`
+/// when the gate opens (clearing `site` and extracting any Prism handoff callback),
+/// or `None` when the transfer must still wait or be refused.
+#[cfg(test)]
+fn resolve_auto_allow(
+    site: &mut Option<SiteHold>,
+    remembered: Option<bool>,
+    auto_allow_sites: bool,
+) -> Option<Option<Box<dyn FnOnce() -> bool>>> {
+    let hold = site.as_ref()?;
+    if download_gate(remembered, hold.clicked, auto_allow_sites) != DownloadGate::Open {
+        return None;
+    }
+    Some(site.take().and_then(|mut hold| hold.prism.take()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    fn test_site_hold(clicked: bool) -> SiteHold {
+        let origin = url::Url::parse("https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/")
+            .ok()
+            .and_then(|u| PageOrigin::from_url(&u).ok())
+            .expect("valid https origin");
+        let token = Arc::new(AtomicBool::new(true));
+        SiteHold {
+            ask: SiteAsk {
+                item: Rc::new(Cell::new(ItemId::generate())),
+                permit: EventPermit::bound(&token),
+                sink: Sink::new(Arc::new(|_| {})),
+                site: Some(origin.clone()),
+                opened_by_click: clicked,
+            },
+            site: origin,
+            allowed: false,
+            clicked,
+            preferences: None,
+            request: None,
+            prism: None,
+        }
+    }
+
+    #[test]
+    fn auto_allow_on_undecided_site_invokes_prism_handoff() {
+        let mut hold = test_site_hold(true);
+        let handed = Rc::new(Cell::new(false));
+        let flag = handed.clone();
+        hold.hand_to_prism_on_allow(Box::new(move || {
+            flag.set(true);
+            true
+        }));
+        let mut slot = Some(hold);
+
+        let prism = resolve_auto_allow(&mut slot, None, true);
+        assert!(slot.is_none(), "site hold cleared when auto-allow opens");
+        let Some(Some(hand)) = prism else {
+            panic!("expected Prism handoff callback on auto-allow");
+        };
+        assert!(hand());
+        assert!(handed.get(), "Prism handoff callback must be invoked");
+    }
+
+    #[test]
+    fn blocked_site_refuses_and_never_invokes_prism() {
+        let mut hold = test_site_hold(true);
+        let handed = Rc::new(Cell::new(false));
+        let flag = handed.clone();
+        hold.hand_to_prism_on_allow(Box::new(move || {
+            flag.set(true);
+            true
+        }));
+        let mut slot = Some(hold);
+
+        // Explicit block (`Some(false)`) must NOT open even with `auto_allow_sites == true`.
+        assert_eq!(
+            download_gate(Some(false), true, false),
+            DownloadGate::Refuse
+        );
+        assert_eq!(download_gate(Some(false), true, true), DownloadGate::Refuse);
+        assert!(resolve_auto_allow(&mut slot, Some(false), true).is_none());
+        assert!(
+            slot.is_some(),
+            "blocked site must not clear hold via auto-allow"
+        );
+        assert!(
+            !handed.get(),
+            "Prism must never be invoked for a blocked site"
+        );
+    }
+
+    #[test]
+    fn auto_allow_without_prism_callback_continues_native_path() {
+        // e.g. Private Space or "Save link as" leaves `hold.prism == None`.
+        let mut slot = Some(test_site_hold(true));
+        let prism = resolve_auto_allow(&mut slot, None, true);
+        assert!(slot.is_none());
+        assert!(matches!(prism, Some(None)));
     }
 }

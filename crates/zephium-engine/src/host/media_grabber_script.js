@@ -627,6 +627,7 @@
   const DONE_ICON = "m5.5 12.5 4.2 4.2L18.5 8";
   const BUSY_ICON = "M6 12h.01M12 12h.01M18 12h.01";
   const QUICK_TITLE = "Download (Shift+click or right-click for quality)";
+  const PICKER_TITLE = "Choose video or audio quality";
   const FOCUS_RING = "0 0 0 2px #8ab4ff";
 
   function icon(path, size) {
@@ -677,10 +678,16 @@
     });
     if (look.host) css(own, look.host);
     const root = apply(attachShadow, own, [{ mode: "closed" }]);
+    const defaultKind = look.clickKind === "picker" ? "picker" : "quick";
+    const restTitle =
+      look.title || (defaultKind === "picker" ? PICKER_TITLE : QUICK_TITLE);
     const b = apply(createElement, document, ["button"]);
     b.type = "button";
-    b.title = look.title || QUICK_TITLE;
-    b.setAttribute("aria-label", "Download");
+    b.title = restTitle;
+    b.setAttribute(
+      "aria-label",
+      look.ariaLabel || (defaultKind === "picker" ? PICKER_TITLE : "Download"),
+    );
     const rest = look.background || "transparent";
     css(b, {
       all: "unset",
@@ -723,6 +730,11 @@
       apply(arrayPush, intents, [{ kind, media: found }]);
       clearTimeout(busy);
       clearTimeout(done);
+      if (kind === "picker") {
+        setIcon(svg, DOWNLOAD_ICON);
+        b.title = restTitle;
+        return;
+      }
       setIcon(svg, BUSY_ICON);
       b.title = "Starting\u2026";
       busy = setTimeout(() => {
@@ -731,7 +743,7 @@
       }, 450);
       done = setTimeout(() => {
         setIcon(svg, DOWNLOAD_ICON);
-        b.title = look.title || QUICK_TITLE;
+        b.title = restTitle;
       }, FEEDBACK_MS);
     };
     apply(addListener, b, [
@@ -740,7 +752,7 @@
         event.stopPropagation();
         event.preventDefault();
         if (!event.isTrusted) return;
-        fire(event.shiftKey ? "picker" : "quick");
+        fire(event.shiftKey ? "picker" : defaultKind);
       },
     ]);
     apply(addListener, b, [
@@ -936,6 +948,7 @@
                 color: style.color,
                 background,
                 hover: "rgba(127, 127, 127, 0.3)",
+                clickKind: "picker",
               }
             : {
                 tag: "zephium-post-download",
@@ -946,6 +959,7 @@
                 color: style.color,
                 background,
                 hover: "rgba(127, 127, 127, 0.3)",
+                clickKind: "picker",
               },
           describeYoutube,
         ),

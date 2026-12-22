@@ -1280,6 +1280,7 @@ fn hand_to_prism(
         return false;
     };
     if !uri.starts_with("https://") {
+        eprintln!("prism: handoff skipped: scheme_not_https");
         return false;
     }
     let mut total = 0i64;
@@ -1289,6 +1290,7 @@ fn hand_to_prism(
         return false;
     }
     if unsafe { args.SetCancel(true) }.is_err() {
+        eprintln!("prism: handoff skipped: cancel_failed");
         return false;
     }
     let mut path = PWSTR::null();

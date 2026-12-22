@@ -30,13 +30,14 @@ const live: Grabber[] = [];
  * (the browser always leaves it null). The top-frame guard is lifted because
  * the test runner itself is framed.
  */
-function install(href: string): Grabber {
+function install(href: string, { openShadow = false } = {}): Grabber {
   counter += 1;
   const key = `__zephium_mg_test_${counter}`;
-  const source = inject("mediaGrabberRuntime")
+  let source = inject("mediaGrabberRuntime")
     .replace("__ZEPHIUM_MG_KEY__", key)
     .replace("/*__ZEPHIUM_MG_PAGE__*/ null", JSON.stringify(href))
     .replace("if (globalThis.top !== globalThis) return;", "");
+  if (openShadow) source = source.replace('{ mode: "closed" }', '{ mode: "open" }');
   Function(source)();
   const grabber = (globalThis as unknown as Record<string, Grabber | undefined>)[key];
   if (!grabber) throw new Error("the grabber did not install");
@@ -267,7 +268,9 @@ function watchActions() {
 }
 
 test("a YouTube watch page gets one icon right after Share and no floating pill", async () => {
-  const grabber = install("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=10s");
+  const grabber = install("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=10s", {
+    openShadow: true,
+  });
   const holder = watchActions();
   drain(grabber);
   const share = holder.querySelector("#share")!;
@@ -275,6 +278,9 @@ test("a YouTube watch page gets one icon right after Share and no floating pill"
   expect(share.nextElementSibling).toBe(inlineButton());
   // Its colours are the Share button's own, so it reads in light and dark.
   expect(inlineButton()!.style.getPropertyValue("color")).toBe("rgb(15, 15, 15)");
+  const inner = inlineButton()!.shadowRoot!.querySelector("button")!;
+  expect(inner.title).toBe("Choose video or audio quality");
+  expect(inner.getAttribute("aria-label")).toBe("Choose video or audio quality");
   await userEvent.hover(holder.querySelector("video")!);
   expect(pill()).toBeNull();
 
@@ -282,12 +288,17 @@ test("a YouTube watch page gets one icon right after Share and no floating pill"
   let { intents } = drain(grabber);
   expect(intents).toHaveLength(1);
   expect(intents[0]).toMatchObject({
-    kind: "quick",
+    kind: "picker",
     media: {
       url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
       title: "Never Gonna Give You Up",
     },
   });
+  // Opening the picker never flashes "Starting…" or "Downloading".
+  expect(inner.title).toBe("Choose video or audio quality");
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  expect(inner.title).toBe("Choose video or audio quality");
+
   await userEvent.click(inlineButton()!, { button: "right" });
   ({ intents } = drain(grabber));
   expect(intents.map((intent) => intent.kind)).toEqual(["picker"]);
@@ -330,7 +341,10 @@ test("each YouTube Short gets one round icon in its action bar, after Share", as
   expect(holder.querySelector("#share-button")!.nextElementSibling).toBe(inlineButton());
   expect(Math.round(inlineButton()!.getBoundingClientRect().height)).toBe(48);
   await userEvent.click(inlineButton()!);
-  expect(drain(grabber).intents[0]?.media.url).toBe("https://www.youtube.com/shorts/abcdefghijk");
+  expect(drain(grabber).intents[0]).toMatchObject({
+    kind: "picker",
+    media: { url: "https://www.youtube.com/shorts/abcdefghijk" },
+  });
 });
 
 test("a YouTube SPA page is named by its own title, not the site's", () => {

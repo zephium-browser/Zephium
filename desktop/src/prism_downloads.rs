@@ -287,8 +287,19 @@ pub(crate) fn init(app: AppHandle, data_dir: &std::path::Path) {
     zephium_engine::set_prism_handoff(zephium_engine::PrismHandoff {
         wants: Arc::new(|profile, total| {
             let s = cached_settings(profile);
-            s.accelerate_browser_downloads
-                && total.is_some_and(|t| t >= s.accelerate_min_bytes().max(1))
+            if !s.accelerate_browser_downloads {
+                note("handoff skipped: disabled");
+                return false;
+            }
+            let Some(t) = total else {
+                note("handoff skipped: unknown_total_bytes");
+                return false;
+            };
+            if t < s.accelerate_min_bytes().max(1) {
+                note("handoff skipped: below_min_size");
+                return false;
+            }
+            true
         }),
         take: Arc::new(|request| {
             tauri::async_runtime::spawn_blocking(move || take_browser_download(request));
@@ -313,16 +324,32 @@ pub(crate) fn shutdown() {
 }
 
 fn take_browser_download(request: zephium_engine::PrismHandoffRequest) {
-    let Some(manager) = manager() else {
-        return;
+    let notice = take_browser_download_with(manager(), downloads_dir(), request);
+    emit_notice(notice);
+}
+
+fn take_browser_download_with(
+    manager: Option<&PrismManager>,
+    dir: Option<PathBuf>,
+    request: zephium_engine::PrismHandoffRequest,
+) -> PrismNotice {
+    let refused = || PrismNotice {
+        kind: PrismNoticeKind::Refused,
+        site: None,
+        title: None,
+        job_id: None,
     };
     let Ok(url) = zephium_prism::validate_url(&request.url) else {
         note("handoff refused: url");
-        return;
+        return refused();
     };
-    let Some(dir) = downloads_dir() else {
+    let Some(dir) = dir else {
         note("handoff refused: destination");
-        return;
+        return refused();
+    };
+    let Some(manager) = manager else {
+        note("handoff refused: unavailable");
+        return refused();
     };
     match manager.start_file(
         request.storage_profile,
@@ -335,13 +362,16 @@ fn take_browser_download(request: zephium_engine::PrismHandoffRequest) {
             user_agent: None,
         },
     ) {
-        Ok(job) => emit_notice(PrismNotice {
+        Ok(job) => PrismNotice {
             kind: PrismNoticeKind::FileTakenOver,
             site: None,
             title: Some(job.file_name.clone()),
             job_id: Some(job.id),
-        }),
-        Err(_) => note("handoff refused: queue"),
+        },
+        Err(_) => {
+            note("handoff refused: queue");
+            refused()
+        }
     }
 }
 
@@ -573,8 +603,13 @@ async fn media_observed(observed: MediaGrabObserved) {
             .await;
             continue;
         }
-        match intent.kind {
-            MediaIntentKind::Picker => emit_to_privileged(
+        let settings = cached_settings(observed.storage_profile);
+        match decide_media_intent(
+            media.site,
+            intent.kind,
+            settings.auto_download_on_button_click,
+        ) {
+            MediaIntentAction::Picker => emit_to_privileged(
                 app,
                 MAIN_LABEL,
                 EVENT_PICKER,
@@ -583,28 +618,38 @@ async fn media_observed(observed: MediaGrabObserved) {
                     media,
                 },
             ),
-            MediaIntentKind::Quick => {
+            MediaIntentAction::QuickDownload => {
                 if !admit_quick(observed.tab_id, Instant::now()) {
                     note("quick intent throttled");
                     continue;
                 }
-                let settings = cached_settings(observed.storage_profile);
-                if settings.auto_download_on_button_click {
-                    quick_download(observed.storage_profile, Some(observed.tab_id), media, None)
-                        .await;
-                } else {
-                    emit_to_privileged(
-                        app,
-                        MAIN_LABEL,
-                        EVENT_PICKER,
-                        &PrismPickerRequested {
-                            tab_id: tab_id.clone(),
-                            media,
-                        },
-                    );
-                }
+                quick_download(observed.storage_profile, Some(observed.tab_id), media, None).await;
             }
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MediaIntentAction {
+    Picker,
+    QuickDownload,
+}
+
+/// Decides whether an in-page media button press opens the quality picker or
+/// starts a 1-click download. YouTube always opens the picker first so the
+/// user can choose Video (MP4) or Audio (MP3/M4A) before downloading.
+fn decide_media_intent(
+    site: MediaSite,
+    kind: MediaIntentKind,
+    auto_download_on_button_click: bool,
+) -> MediaIntentAction {
+    if site == MediaSite::Youtube {
+        return MediaIntentAction::Picker;
+    }
+    match kind {
+        MediaIntentKind::Picker => MediaIntentAction::Picker,
+        MediaIntentKind::Quick if auto_download_on_button_click => MediaIntentAction::QuickDownload,
+        MediaIntentKind::Quick => MediaIntentAction::Picker,
     }
 }
 
@@ -1469,5 +1514,80 @@ mod tests {
         };
         remember_settings(profile, &custom);
         assert!(!cached_settings(profile).floating_button);
+    }
+
+    #[test]
+    fn refused_browser_handoff_emits_danger_notice_without_leaking_secrets() {
+        let secret_url = "http://insecure.example/debian.iso?token=super_secret_token";
+        let secret_cookie = "session=top_secret_cookie_value";
+        let notice = take_browser_download_with(
+            None,
+            Some(PathBuf::from("C:\\Downloads")),
+            zephium_engine::PrismHandoffRequest {
+                storage_profile: ProfileId::generate(),
+                url: secret_url.into(),
+                file_name: Some("debian.iso".into()),
+                total_bytes: Some(700_000_000),
+                cookies: Some(secret_cookie.into()),
+            },
+        );
+        assert_eq!(notice.kind, PrismNoticeKind::Refused);
+        assert_eq!(notice.site, None);
+        assert_eq!(notice.title, None);
+        assert_eq!(notice.job_id, None);
+        let serialized = serde_json::to_string(&notice).unwrap();
+        assert!(!serialized.contains("super_secret_token"));
+        assert!(!serialized.contains("top_secret_cookie_value"));
+        assert!(!serialized.contains("insecure.example"));
+
+        // Missing destination directory also produces a visible Refused notice.
+        let no_dir = take_browser_download_with(
+            None,
+            None,
+            zephium_engine::PrismHandoffRequest {
+                storage_profile: ProfileId::generate(),
+                url: "https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/debian.iso".into(),
+                file_name: Some("debian.iso".into()),
+                total_bytes: Some(700_000_000),
+                cookies: Some(secret_cookie.into()),
+            },
+        );
+        assert_eq!(no_dir.kind, PrismNoticeKind::Refused);
+        assert_eq!(no_dir.title, None);
+    }
+
+    #[test]
+    fn youtube_always_opens_picker_while_tiktok_and_instagram_auto_download() {
+        // YouTube always routes to the QualityPicker even when auto-download is on.
+        assert_eq!(
+            decide_media_intent(MediaSite::Youtube, MediaIntentKind::Quick, true),
+            MediaIntentAction::Picker
+        );
+        assert_eq!(
+            decide_media_intent(MediaSite::Youtube, MediaIntentKind::Picker, true),
+            MediaIntentAction::Picker
+        );
+        assert_eq!(
+            decide_media_intent(MediaSite::Youtube, MediaIntentKind::Quick, false),
+            MediaIntentAction::Picker
+        );
+
+        // TikTok and Instagram still support fast 1-click download, and open
+        // picker on explicit picker intent (Shift+click / right-click) or when
+        // auto-download is turned off.
+        for site in [MediaSite::Tiktok, MediaSite::Instagram] {
+            assert_eq!(
+                decide_media_intent(site, MediaIntentKind::Quick, true),
+                MediaIntentAction::QuickDownload
+            );
+            assert_eq!(
+                decide_media_intent(site, MediaIntentKind::Picker, true),
+                MediaIntentAction::Picker
+            );
+            assert_eq!(
+                decide_media_intent(site, MediaIntentKind::Quick, false),
+                MediaIntentAction::Picker
+            );
+        }
     }
 }
