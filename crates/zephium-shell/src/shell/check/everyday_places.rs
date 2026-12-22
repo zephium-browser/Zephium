@@ -122,6 +122,15 @@ impl<H: Capture> Check<'_, H> {
         let [first, next] = self
             .update(|s, _, _| s.places.first_pair())?
             .context("missing tasks")?;
+        // Tasks change places within a group: both are being done for this.
+        let doing = |s: &Shell| {
+            let tasks = s.store.state.attention.tasks.values();
+            tasks.filter(|(t, _)| t.state == TaskState::Running).count()
+        };
+        let to = zephium_core::product::TaskChange::MoveTo;
+        self.update(|s, _, cx| s.drop_task(next, to(TaskState::Running), cx))?;
+        ensure!(self.wait("two being done", |s| doing(s) == 2).await?);
+        self.pause(300).await;
         self.key("down")?;
         self.key(if cfg!(windows) {
             "ctrl-alt-down"
@@ -134,6 +143,8 @@ impl<H: Capture> Check<'_, H> {
                 .await?
         );
         self.picture("places-order", None).await?;
+        self.update(|s, _, cx| s.drop_task(next, to(TaskState::Ready), cx))?;
+        ensure!(self.wait("one being done", |s| doing(s) == 1).await?);
         ensure!(
             self.wait("matching task count", |s| s.task_count().as_deref()
                 == Some("2"))

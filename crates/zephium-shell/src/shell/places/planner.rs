@@ -311,6 +311,23 @@ impl Planner {
         scroll.splice(first..old.len() - last, new.len() - last - first);
     }
     /// The tasks that show, in the order they are read.
+    /// The task right above or below in the same group or column.
+    fn neighbour(&self, id: ResourceId, up: bool) -> Option<ResourceId> {
+        let group: Vec<Option<ResourceId>> = if self.on_board {
+            let holds = |c: &&Vec<usize>| c.iter().any(|i| self.rows()[*i].id == id);
+            let column = self.columns.iter().find(holds)?;
+            column.iter().map(|i| Some(self.rows()[*i].id)).collect()
+        } else {
+            let task = |l: &Line| match l {
+                Line::Task(i) => Some(self.rows()[*i].id),
+                _ => None,
+            };
+            self.lines.iter().map(task).collect()
+        };
+        let at = group.iter().position(|other| *other == Some(id))?;
+        let beside = if up { at.checked_sub(1)? } else { at + 1 };
+        group.get(beside).copied().flatten()
+    }
     fn visible(&self) -> Vec<ResourceId> {
         if self.on_board {
             let rows = self.columns.iter().flatten();
@@ -1029,20 +1046,18 @@ impl Shell {
 
     fn reorder_task(&mut self, up: bool, cx: &mut Context<Self>) {
         let plan = &self.places.planner;
-        let rows = plan.visible();
-        let Some(i) = rows.iter().position(|id| Some(*id) == self.places.cursor) else {
-            return;
-        };
-        let Some(first) = i.checked_sub(usize::from(up)) else {
-            return;
-        };
-        let Some(&next) = rows.get(first + 1) else {
+        let Some((first, next)) = self
+            .places
+            .cursor
+            .and_then(|id| Some((id, plan.neighbour(id, up)?)))
+            .map(|(id, other)| if up { (other, id) } else { (id, other) })
+        else {
             return;
         };
         // Moving the lower row before its neighbour also works for the last
         // pair on a page, without jumping over the unseen remainder.
         self.commit_plan(
-            Edit::Change(vec![next], Change::Before(plan.list, Some(rows[first]))),
+            Edit::Change(vec![next], Change::Before(plan.list, Some(first))),
             cx,
         );
     }

@@ -455,6 +455,7 @@ impl Shell {
                 .text_color(look.ink.secondary)
                 .hover(|el| el.text_color(look.ink.primary))
                 .line_clamp(2)
+                .text_ellipsis()
                 .child(project.notes.clone())
                 .on_click(cx.listener(|s, _, w, cx| s.run_command("notes", w, cx)))
                 .into_any_element()
@@ -1172,6 +1173,7 @@ impl Shell {
                         div()
                             .step(text::label())
                             .line_clamp(3)
+                            .text_ellipsis()
                             .text_color(if t.state.closed() {
                                 look.ink.tertiary
                             } else {
