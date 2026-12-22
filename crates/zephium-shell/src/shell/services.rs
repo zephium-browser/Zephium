@@ -1,9 +1,9 @@
 //! Controls belonging to the current address, and native access decisions.
-use super::{places::SettingsGroup, Shell};
+use super::{extension_bar::Mark, Shell};
 use crate::model::{Ask, CardId};
 use gpui::{
-    div, Anchor, AnyElement, Bounds, Context, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Styled, Window,
+    div, Anchor, AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled,
+    Window,
 };
 use std::sync::Arc;
 use zephium_core::{
@@ -11,25 +11,11 @@ use zephium_core::{
     geometry::Rect,
     ports::engine::{Engine, WebExtensionAccessRequest},
 };
-use zephium_host::extensions::{ExtensionAsk, SiteAccess};
 use zephium_ui::{
-    parts::{Body, Button, ButtonSize, Lead, Menu, MenuItem, Opens},
+    parts::{Body, Button, Lead, Menu, MenuItem, Opens},
     sign::Sign,
     tokens::size,
 };
-
-type Mark = std::rc::Rc<std::cell::Cell<Option<Rect>>>;
-
-fn at_button(button: impl IntoElement, anchor: Mark) -> impl IntoElement {
-    div().relative().flex_none().child(button).child(
-        gpui::canvas(
-            |_, _, _| (),
-            move |bounds, _, _, _| anchor.set(Some(crate::pages::rect(bounds))),
-        )
-        .absolute()
-        .inset_0(),
-    )
-}
 
 // A window may close before its native prompt or card creation completes.
 pub(super) struct Decision<T: Default>(pub(super) Option<Box<dyn FnOnce(T)>>);
@@ -60,13 +46,13 @@ pub(super) struct Services {
     pub(super) player_open: std::rc::Rc<std::cell::Cell<bool>>,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(super) popup: Option<(ExtensionRuntimeInstance, zephium_core::ids::ItemId)>,
-    icons: Vec<(ExtensionActionIcon, Arc<gpui::RenderImage>)>,
+    pub(super) icons: Vec<(ExtensionActionIcon, Arc<gpui::RenderImage>)>,
     /// Where a popup hangs: each pinned button, and the list for the others.
-    anchors: Vec<(Option<zephium_core::ids::ExtensionInstallId>, Mark)>,
+    pub(super) anchors: Vec<(Option<zephium_core::ids::ExtensionInstallId>, Mark)>,
     closing: Vec<(ExtensionBrowserRequestId, CardId)>,
     pub(super) own: super::extension_pages::Known,
     consent: Option<Consent>,
-    actions: Option<Arc<ExtensionActionSnapshot>>,
+    pub(super) actions: Option<Arc<ExtensionActionSnapshot>>,
     pub(super) store: super::store_page::StorePage,
 }
 
@@ -85,223 +71,16 @@ impl Shell {
     /// canvas or a page of their own.
     pub(super) fn tell_extensions(&mut self) {
         self.offer_in_store(self.open_page_id());
-        self.services.actions = None;
         let Some(main) = self.pages.borrow().main.clone() else {
             return;
         };
+        self.services.actions = None;
         let Some(view) = &self.everyday.view else {
             return;
         };
         let any = view.extensions.value.installed.iter().any(|e| e.enabled);
         let page = self.open_page_id().filter(|_| any);
         self.services.actions = main.borrow_mut().update_extensions(page, any);
-    }
-
-    pub(super) fn extension_buttons(
-        &mut self,
-        bounds: Bounds<Pixels>,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        let view = &self.everyday.view.as_ref()?.extensions;
-        let installed = &view.value.installed;
-        let card = self
-            .open_page_id()
-            .filter(|_| installed.iter().any(|e| e.enabled));
-        let snapshot = self.services.actions.clone();
-        let id = card?;
-        let site = self
-            .page_state(id)
-            .and_then(|s| url::Url::parse(&s.url).ok())
-            .and_then(|u| u.host_str().map(str::to_owned));
-        let mut entries = Vec::new();
-        // The field also listens for a press. Only the button should arm a click.
-        let mut buttons = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        let mut pins = 0;
-        let menu_anchor = Mark::default();
-        let limit =
-            usize::from(f32::from(bounds.size.width) >= f32::from(size::field_closed())) + 1;
-        let mut marks = Vec::new();
-        let mut anchors = vec![(None, menu_anchor.clone())];
-        for (i, e) in installed.iter().enumerate().filter(|(_, e)| e.enabled) {
-            let install = e.install;
-            let mut rows = Vec::new();
-            if let Some(snapshot) = &snapshot
-                && let Some(action) = snapshot
-                    .actions()
-                    .iter()
-                    .find(|a| a.runtime().install_id() == install)
-            {
-                let snapshot = snapshot.clone();
-                let action = action.clone();
-                let name = if action.badge().is_empty() {
-                    e.name.clone()
-                } else {
-                    format!("{} · {}", e.name, action.badge())
-                };
-                let mut run = MenuItem::new(("extension-run", i), name.clone());
-                let enabled = action.is_enabled();
-                let mut pin = Button::icon(("extension-action", i), Sign::Case, name)
-                    .size(ButtonSize::Small)
-                    .disabled(!enabled);
-                if e.pinned
-                    && pins < limit
-                    && let Some(icon) = action.icon()
-                {
-                    let mark = self
-                        .services
-                        .icons
-                        .iter()
-                        .find(|(k, _)| k == icon)
-                        .map(|(_, image)| image.clone())
-                        .or_else(|| crate::media::extension_mark(icon));
-                    if let Some(image) = mark {
-                        pin = pin.image(image.clone());
-                        marks.push((icon.clone(), image));
-                    }
-                }
-                let pinned_anchor = Mark::default();
-                if enabled {
-                    let invoke = |anchor: Mark| {
-                        let action = action.clone();
-                        let snapshot = snapshot.clone();
-
-                        move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                            #[cfg(all(debug_assertions, feature = "check-app"))]
-                            {
-                                this.services.popup = Some((action.runtime(), snapshot.tab()));
-                            }
-                            if this.open_page_id() != Some(id) {
-                                return;
-                            }
-                            // The transient popup returns focus to its previous owner.
-                            this.return_focus(window, cx);
-                            this.asked_extension(install);
-                            let main = this.pages.borrow().main.clone();
-                            if !main.is_some_and(|m| {
-                                let mut m = m.borrow_mut();
-                                anchor.get().is_some_and(|at| {
-                                    m.engine.set_parent(window)
-                                        && m.invoke_extension(&snapshot, &action, at)
-                                })
-                            }) {
-                                this.notice("This page changed. Try the extension again.", cx)
-                            }
-                        }
-                    };
-                    pin = pin.on_press(self.on_shell(cx, invoke(pinned_anchor.clone())));
-                    run = run.on_press(self.on_shell(cx, invoke(menu_anchor.clone())));
-                }
-                if e.pinned && pins < limit {
-                    #[cfg(all(debug_assertions, feature = "check-app"))]
-                    let pin = super::check::locate(pin, self.services.pin.clone());
-                    anchors.push((Some(install), pinned_anchor.clone()));
-                    buttons = buttons.child(at_button(pin, pinned_anchor));
-                    pins += 1;
-                }
-                rows.push(run);
-            }
-            let pinned = e.pinned;
-            rows.push(
-                MenuItem::new(
-                    ("extension-toggle", i),
-                    if pinned {
-                        "Unpin"
-                    } else {
-                        "Pin beside address"
-                    },
-                )
-                .sign(Sign::Pin)
-                .on_press(self.on_shell(cx, move |this, _, cx| {
-                    this.extend(ExtensionAsk::Pin(install, !pinned), cx)
-                })),
-            );
-            if let Some(site) = site
-                .as_ref()
-                .filter(|s| zephium_host::extensions::requested(&e.hosts, s))
-            {
-                let mut sites = match &e.access {
-                    SiteAccess::Sites { sites } => sites.clone(),
-                    _ => vec![],
-                };
-                let has = sites.contains(site);
-                let label = if has {
-                    sites.retain(|s| s != site);
-                    format!("Remove {site} and subdomains")
-                } else {
-                    sites.push(site.clone());
-                    if e.access == SiteAccess::All {
-                        format!("Limit to {site} and subdomains")
-                    } else {
-                        format!("Allow {site} and subdomains")
-                    }
-                };
-                let revision = view.revision;
-                let navigation = self.page_state(id).and_then(|p| p.navigation);
-                rows.push(
-                    MenuItem::new(("extension-site", i), label).on_press(self.on_shell(
-                        cx,
-                        move |this, _, cx| {
-                            if this.store.link.latest().extensions.revision == revision
-                                && navigation.is_some()
-                                && this.page_state(id).and_then(|p| p.navigation) == navigation
-                                && this.open_page_id() == Some(id)
-                            {
-                                this.extend(
-                                    ExtensionAsk::Access(
-                                        install,
-                                        SiteAccess::Sites {
-                                            sites: sites.clone(),
-                                        },
-                                    ),
-                                    cx,
-                                )
-                            }
-                        },
-                    )),
-                );
-            }
-            if e.options.is_some() && e.running {
-                rows.push(
-                    MenuItem::new(("extension-preferences", i), "Options").on_press(
-                        self.on_shell(cx, move |this, w, cx| this.open_options(install, w, cx)),
-                    ),
-                );
-            }
-            let menu = Menu::new(("extension-choices", i), size::menu_choices()).group(rows);
-            entries.push(MenuItem::new(("extension-entry", i), e.name.clone()).opens(menu));
-        }
-        self.services.icons = marks;
-        self.services.anchors = anchors;
-        let menu = Menu::new("extensions", size::menu_choices())
-            .group(entries)
-            .group(vec![MenuItem::new(
-                "manage-extensions",
-                "Manage extensions",
-            )
-            .sign(Sign::Settings)
-            .on_press(self.on_shell(cx, |this, _, cx| {
-                this.show_settings(SettingsGroup::Extensions, cx)
-            }))]);
-        let open = Opens::new(
-            "extension-list",
-            |on, key| {
-                Button::icon("extensions-button", Sign::Canvas, "Extensions")
-                    .size(ButtonSize::Small)
-                    .on(on)
-                    .on_press(move |w, c| key(w, c))
-            },
-            Body::Menu(menu),
-        )
-        .anchor(Anchor::TopRight);
-        Some(
-            buttons
-                .child(at_button(open, menu_anchor))
-                .into_any_element(),
-        )
     }
 
     #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -357,7 +136,7 @@ impl Shell {
                         s.enqueue(Ask::BringBack(ids.clone()));
                     };
                     this.say(
-                        Sign::Case,
+                        Sign::Extensions,
                         format!("An extension closed {many} pages."),
                         Some(("Undo", std::rc::Rc::new(undo))),
                         cx,
@@ -531,20 +310,24 @@ impl Shell {
         };
         let viewport = window.viewport_size();
         let width = size::ask().min(viewport.width - space::s24());
-        let mut sheet = Ask::new(("extension-access", request), Sign::Case, q.title.clone())
-            .width(width)
-            .tone(Tone::Wait)
-            .inside(
-                div()
-                    .id(("extension-details", request))
-                    .max_h(viewport.height / 3.)
-                    .overflow_y_scroll()
-                    .overflow_x_scroll()
-                    .step(text::small())
-                    .child(q.details.clone()),
-            )
-            .answer(button("extension-allow", "Allow", true))
-            .answer(button("extension-deny", "Don’t allow", false));
+        let mut sheet = Ask::new(
+            ("extension-access", request),
+            Sign::Extensions,
+            q.title.clone(),
+        )
+        .width(width)
+        .tone(Tone::Wait)
+        .inside(
+            div()
+                .id(("extension-details", request))
+                .max_h(viewport.height / 3.)
+                .overflow_y_scroll()
+                .overflow_x_scroll()
+                .step(text::small())
+                .child(q.details.clone()),
+        )
+        .answer(button("extension-allow", "Allow", true))
+        .answer(button("extension-deny", "Don’t allow", false));
         if cfg!(windows) {
             sheet =
                 sheet.means("Until this extension stops. Some features also need browser support.");

@@ -420,10 +420,7 @@ impl Shell {
             .filter(|_| page)
             .and_then(|i| zephium_core::navigation::extension_page(&i.url));
         let (words, detail) = match address {
-            _ if own.is_some() => (
-                board.site_words(&own.unwrap_or_default()).to_string(),
-                None,
-            ),
+            _ if own.is_some() => (board.site_words(&own.unwrap_or_default()).to_string(), None),
             Some(address) => {
                 let cut = address.find('/').unwrap_or(address.len());
                 let (host, rest) = address.split_at(cut);

@@ -391,10 +391,13 @@ impl Shell {
         let about = "A page of this extension, not a website";
         let ink = cx.look().ink.tertiary;
         let head = self.site_head(url, name, about.into(), ink, cx);
+        let id = own.to_owned();
         let manage = Button::new("own-manage", "Manage extension")
             .size(ButtonSize::Small)
-            .on_press(self.on_shell(cx, |this, _, cx| {
-                this.show_settings(crate::shell::places::SettingsGroup::Extensions, cx)
+            .on_press(self.on_shell(cx, move |this, _, cx| {
+                let added = this.added();
+                let own = added.installed.iter().find(|e| e.id == id);
+                this.show_extension(own.map(|e| e.install), cx)
             }));
         let pad = space::s8();
         let line = div()

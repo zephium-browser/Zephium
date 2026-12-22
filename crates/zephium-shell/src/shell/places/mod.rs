@@ -53,6 +53,7 @@ mod bookmarks;
 pub(super) mod books;
 mod downloads;
 pub(super) mod everyday;
+pub(super) mod extensions;
 mod halt;
 mod history;
 mod hours;
@@ -114,6 +115,7 @@ pub enum Panel {
     History,
     Bookmarks,
     Downloads,
+    Extensions,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -667,6 +669,7 @@ impl Shell {
                 self.render_bookmarks(zephium_ui::parts::place::content_width(width), window, cx)
             }
             Panel::Downloads => self.render_downloaded(wide, window, cx),
+            Panel::Extensions => self.render_extensions(wide, window, cx),
         };
         // The well stays opaque even on the first frame over a page.
         let body = if self.reduce() || (panel == Panel::Notes && self.places.books.from.is_some()) {

@@ -18,6 +18,8 @@ pub(super) enum Subject {
     /// A row of the sidebar.
     Row(RowKey),
     App(crate::model::ResourceId),
+    /// One pinned to the page bar.
+    Extension(zephium_core::ids::ExtensionInstallId),
 }
 
 /// The menu and what it was opened for last.
@@ -117,6 +119,7 @@ impl Shell {
             Subject::Canvas => self.canvas_menu(&menu.selected, cx),
             Subject::Row(key) => self.row_menu(key, cx),
             Subject::App(id) => self.app_menu(id, cx),
+            Subject::Extension(id) => self.extension_menu(id, cx),
         }?;
         let element = menu_at(&flyout, menu, window, cx);
         if element.is_none() {

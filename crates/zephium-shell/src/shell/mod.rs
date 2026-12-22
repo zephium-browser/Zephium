@@ -14,6 +14,7 @@ mod cards;
 mod connect;
 mod day;
 pub mod downloads;
+mod extension_bar;
 mod extension_pages;
 mod field;
 pub mod flow;

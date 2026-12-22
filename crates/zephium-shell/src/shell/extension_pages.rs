@@ -241,7 +241,7 @@ impl Shell {
             s.show_page(id, w, cx);
         };
         self.say(
-            Sign::Case,
+            Sign::Extensions,
             format!("{name} opened a page."),
             Some(("Show", std::rc::Rc::new(show))),
             cx,
@@ -316,7 +316,7 @@ impl Shell {
             return Some(
                 Halt::new(
                     "halt",
-                    Sign::Case,
+                    Sign::Extensions,
                     "This page’s extension is gone",
                     "It was removed from Zephium, and its page can’t open without it.",
                 )
@@ -329,7 +329,7 @@ impl Shell {
         Some(if !e.enabled {
             Halt::new(
                 "halt",
-                Sign::Case,
+                Sign::Extensions,
                 format!("{} is turned off", e.name),
                 "Turn it on to use its page again.",
             )
@@ -352,7 +352,7 @@ impl Shell {
             }
             Halt::new(
                 "halt",
-                Sign::Case,
+                Sign::Extensions,
                 format!("{} is starting", e.name),
                 "Its page opens as soon as it is ready.",
             )

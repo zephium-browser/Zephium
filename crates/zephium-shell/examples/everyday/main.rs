@@ -703,6 +703,7 @@ fn extensions() -> zephium_host::extensions::Extensions {
         held: update.then(|| "1.1.0".into()),
         warnings: Vec::new(),
         limitations: Vec::new(),
+        shortcuts: Vec::new(),
         icon: None,
         description: String::new(),
         sideloaded: false,

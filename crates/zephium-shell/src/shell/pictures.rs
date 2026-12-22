@@ -39,6 +39,7 @@ const SCENES: &[(&str, Play)] = &[
     ("first", first::scenes),
     ("settings", settings::scenes),
     ("extensions", extensions::scenes),
+    ("added", extensions::places),
 ];
 
 /// The time between two pictures of something that moves.
