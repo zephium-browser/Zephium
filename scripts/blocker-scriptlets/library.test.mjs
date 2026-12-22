@@ -124,6 +124,19 @@ const player = () => ({
   const text = page('not json');
   text.zephiumJsonPruneFetchResponse('adSlots', '', 'propsToMatch', 'player');
   assert.equal(await (await text.fetch('/player')).text(), 'not json');
+  const plain = page(JSON.stringify(player()));
+  plain.zephiumJsonPruneFetchResponse('adSlots', '', 'propsToMatch', 'method:GET');
+  assert.equal((await (await plain.fetch('/x')).json()).adSlots, undefined);
+  const lower = page(JSON.stringify(player()));
+  lower.zephiumJsonPruneFetchResponse('adSlots', '', 'propsToMatch', 'method:POST');
+  assert.equal((await (await lower.fetch('/x', { method: 'post' })).json()).adSlots, undefined);
+  const post = new Request('https://example.test/x', { method: 'POST' });
+  assert.equal((await (await lower.fetch(post, { method: undefined })).json()).adSlots, undefined);
+  assert.ok((await (await lower.fetch(post, { method: 'get' })).json()).adSlots);
+  const inherited = Object.create({ method: 'post' });
+  assert.equal((await (await lower.fetch('/x', inherited)).json()).adSlots, undefined);
+  lower.Request = class extends Request {};
+  assert.equal((await (await lower.fetch(post)).json()).adSlots, undefined);
 }
 
 // json-prune-xhr-response: text and json response types.
