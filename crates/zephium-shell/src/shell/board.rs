@@ -333,8 +333,12 @@ impl Cards for Painter {
     ) -> bool {
         let look = cx.look();
         let corner = radius::well();
-        window.paint_quad(gpui::fill(area, look.tone.well).corner_radii(corner));
         let pan = point(px(origin.x), px(origin.y)) - area.origin;
+        #[cfg(feature = "measure")]
+        if super::measure::material_ground(area, pan, zoom, window, cx) {
+            return true;
+        }
+        window.paint_quad(gpui::fill(area, look.tone.well).corner_radii(corner));
         paint_dots(area, pan, zoom, window, cx);
         true
     }
@@ -345,6 +349,11 @@ impl Cards for Painter {
 
     fn in_use(&self, card: Id) -> bool {
         self.board.borrow().in_use == Some(card.into())
+    }
+
+    fn interactive(&self, card: Id) -> bool {
+        let id = CardId::from(card);
+        self.live.borrow().contains_key(&id) && self.board.borrow().reveals.contains_key(&id)
     }
 
     fn pressed(&mut self) {
@@ -414,7 +423,12 @@ impl Cards for Painter {
         let spare = |p: &PagePlacement| Some(CardId::from(p.id)) != needed;
         chosen.sort_by(|a, b| {
             let order = distance(a).total_cmp(&distance(b));
-            spare(a).cmp(&spare(b)).then(order)
+            spare(a)
+                .cmp(&spare(b))
+                .then_with(|| {
+                    (Some(b.id.into()) == board.in_use).cmp(&(Some(a.id.into()) == board.in_use))
+                })
+                .then(order)
         });
         // A page nobody sees takes one of the places.
         let unseen = needed.filter(|_| {

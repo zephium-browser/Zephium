@@ -257,6 +257,21 @@ async fn answer_only_pages_finish_and_consent_never_becomes_an_answer() {
     );
 }
 
+#[test]
+fn score_stays_with_its_team_when_the_teams_appear_in_reverse_order() {
+    let pages = fixtures(include_str!("fixtures/answers/pl.json"));
+    let [Answer::Panel(score)] = &answers(&pages["sport"])[..] else {
+        panic!("missing scoreboard")
+    };
+    assert_eq!(score.kind, PanelKind::Sport);
+    assert_eq!(score.facts[0].label, "Kraków");
+    assert_eq!(score.facts[0].value, "2");
+    assert_eq!(score.facts[1].label, "Gdańsk");
+    assert_eq!(score.facts[1].value, "1");
+    assert!(matches!(&answers(&pages["music"])[..],
+        [Answer::Panel(p)] if p.kind == PanelKind::Music && p.facts[0].value == "Fala"));
+}
+
 #[tokio::test]
 async fn related_questions_alone_never_hide_a_page_that_could_not_be_read() {
     let html = "<main></main><!--answers:[{\"kind\":\"question\",\"question\":\"Why?\"}]-->";
@@ -282,4 +297,24 @@ fn a_weather_box_named_only_for_itself_is_not_a_place() {
     let unnamed = weather.replace("\"place\":\"London\"", "\"place\":\"Weather\"");
     assert_ne!(*weather, unnamed);
     assert!(answers(&unnamed).is_empty());
+}
+
+#[test]
+fn news_redirects_cannot_supply_artwork_or_open_ads() {
+    let news = &fixtures(FR)["news-article"];
+    let coded = "/goto?url=CAESsecond";
+    let story = news.replace(
+        r#""publisher""#,
+        r#""picture":"https://www.google.com/goto?url=CAESsecond","publisher""#,
+    );
+    assert!(matches!(&answers(&story)[..], [Answer::TopStory(s)] if
+        zephium_search::is_result_redirect(&s.url) && s.picture.is_none()));
+    for url in [
+        "/aclk?url=CAESsecond",
+        "/goto?url=CAESsecond&adurl=paid",
+        "https://www.googleadservices.com/aclk?url=CAESsecond",
+    ] {
+        let changed = news.replace(coded, url);
+        assert!(answers(&changed).is_empty());
+    }
 }

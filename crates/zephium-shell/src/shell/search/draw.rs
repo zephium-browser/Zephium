@@ -73,6 +73,12 @@ impl SearchLayer {
         dark: bool,
     ) -> Option<Arc<RenderImage>> {
         let found = icon.and_then(|i| Some(self.reads.ready(i)?.0.clone()));
+        if zephium_search::is_result_redirect(url) {
+            return self
+                .reads
+                .ready(url)
+                .map(|(image, _, _)| self.icons.tune(image.clone(), dark));
+        }
         let host = url.host_str()?;
         let host = host.strip_prefix("www.").unwrap_or(host);
         let mark = found.or_else(|| self.icons.bundled(host))?;
@@ -497,6 +503,9 @@ impl SearchLayer {
                     .into_any_element(),
             );
         }
+        // Hold one snapshot across image scheduling. Copying an entire
+        // entry here also copied every picture URL and series on each pinch.
+        let story = self.now.as_ref().map(|n| n.story.clone());
         for &(spot, id) in self.laid.spots.clone().iter() {
             let Some(rect) = self.rect(spot).map(|r| self.world(r)) else {
                 continue;
@@ -595,18 +604,23 @@ impl SearchLayer {
                     )
                 }
                 Spot::Cell(arm, i) => {
-                    let Some(entry) = self.entry(arm, i).cloned() else {
+                    let laid = &self.laid.arms[arm];
+                    let Some(entry) = story
+                        .as_ref()
+                        .and_then(|s| s.branch(laid.topic))
+                        .and_then(|b| b.entries.get(*laid.slots.get(i)?))
+                    else {
                         continue;
                     };
-                    if !self.fits(self.laid.arms[arm].topic, &entry) {
+                    if !self.fits(laid.topic, entry) {
                         seen *= 0.28;
                     }
-                    let face = self.face(arm, i, &entry, rect.size, sight, cx);
+                    let face = self.face(arm, i, entry, rect.size, sight, cx);
                     let name = match entry.seconds {
                         Some(seconds) if self.laid.arms[arm].topic == Topic::Videos => {
                             format!("{}, {}", entry.title, clock(seconds))
                         }
-                        _ => entry.title,
+                        _ => entry.title.clone(),
                     };
                     (face, name)
                 }
@@ -676,6 +690,7 @@ impl Render for SearchLayer {
             self.look = None;
         }
         let root = div()
+            .quantize_glyphs()
             .id(("map", cx.entity_id().as_u64()))
             .track_focus(&self.focus)
             .on_scroll(cx.listener(|this, _, _, _| this.pin()))

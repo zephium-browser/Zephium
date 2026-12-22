@@ -136,6 +136,10 @@ pub trait Cards: 'static {
     fn in_use(&self, _card: Id) -> bool {
         true
     }
+    /// Only a revealed native page may receive a press through its card.
+    fn interactive(&self, card: Id) -> bool {
+        self.in_use(card)
+    }
     /// The person pressed the canvas itself.
     fn pressed(&mut self) {}
     /// Complete visible set, in paint order. Hide attachments missing from it.
@@ -175,6 +179,8 @@ pub enum Intent {
     },
     /// Asked to open a card: a double click, or Enter on the focused one.
     Open(Id),
+    /// A native page took the first press on its card.
+    UsePage(Id),
     /// Escape: back out of whatever is open.
     Back,
     /// A travel finished, inside `entered` or back on the canvas.
@@ -264,6 +270,7 @@ pub struct Canvas {
     views: HashMap<Id, AnyView>,
     images: images::Images,
     gesture: Option<input::Gesture>,
+    first_press: Option<Id>,
     space: bool,
     /// The person chose to move the view by hand.
     hand: bool,
@@ -330,6 +337,7 @@ impl Canvas {
             views: HashMap::new(),
             culling: Culling::default(),
             gesture: None,
+            first_press: None,
             space: false,
             hand: false,
             over: None,

@@ -466,11 +466,11 @@ impl SearchLayer {
         let Some(now) = &mut self.now else { return };
         let engine = now.subject.as_ref().is_some_and(|s| s.engine().is_some());
         if engine {
-            now.story.fill_page(&page, detail.as_ref());
+            Arc::make_mut(&mut now.story).fill_page(&page, detail.as_ref());
         }
         now.details.insert(page, detail);
         if let Some(subject) = now.subject.as_ref().filter(|_| engine) {
-            now.story.select_pictures(subject, &now.details);
+            Arc::make_mut(&mut now.story).select_pictures(subject, &now.details);
             self.reads.assign(&now.story);
             now.remeasure = true;
             cx.notify();

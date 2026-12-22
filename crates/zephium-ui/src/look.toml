@@ -10,10 +10,8 @@
 
 # Dark is the first design. In the dark, edges catch light.
 [dark]
-# How much of the sidebar is material and not the desktop behind it. At 1
-# the window needs nothing from the system; a system that can show a
-# blurred desktop may go lower.
-sidebar_cover = 0.8
+# Leave the system material clear. Solid and high contrast looks cover it.
+sidebar_cover = 0.0
 # How buttons and chips look: "lit" is a raised piece with a lit edge, "quiet"
 # is one soft tone.
 buttons = "lit"
@@ -130,7 +128,7 @@ overlay = [{ y = 4, blur = 10, spread = 0, dark = 0.3 }, { y = 20, blur = 44, sp
 # Light is its own answer, not an inversion: the near edge is the paper itself
 # at full white, and the far edge falls into shade.
 [light]
-sidebar_cover = 0.74
+sidebar_cover = 0.0
 buttons = "lit"
 sidebar_pieces = "raised"
 chosen_row = "quiet"

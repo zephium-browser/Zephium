@@ -18,7 +18,7 @@ pub(super) fn read(row: &Value) -> Option<Product> {
     let price = text(row, "price", 64)?;
     let currency = [
         "$", "€", "£", "¥", "₹", "₩", "US$", "CA$", "A$", "USD", "EUR", "GBP", "JPY", "CAD", "AUD",
-        "CHF", "INR", "KRW",
+        "CHF", "INR", "KRW", "PLN", "zł", "CZK", "Kč",
     ];
     if !currency.into_iter().any(|unit| {
         price
@@ -34,7 +34,7 @@ pub(super) fn read(row: &Value) -> Option<Product> {
     let offer = Offer {
         shop: text(row, "shop", 160)?,
         price,
-        url: link(row, "url")?,
+        url: super::action(row)?,
     };
     Some(Product {
         name: text(row, "name", 256)?,

@@ -61,6 +61,7 @@ struct FocusOnShow {
 
 #[derive(Default)]
 pub struct Surfaces {
+    pub(crate) resizing: bool,
     peers: Vec<std::rc::Weak<RefCell<Surfaces>>>,
     window: Option<gpui::AnyWindowHandle>,
     claim: Option<CardId>,
@@ -414,6 +415,23 @@ impl Surfaces {
             .as_ref()
             .is_some_and(|m| m.borrow_mut().capture(id))
     }
+    #[cfg(all(feature = "measure", target_os = "macos"))]
+    pub(crate) fn measured_renderers(&self) -> Vec<i32> {
+        self.surfaces
+            .values()
+            .filter_map(|(_, s)| s.measured_renderer())
+            .collect()
+    }
+
+    #[cfg(feature = "measure")]
+    pub(crate) fn measure_click(&self, id: CardId) -> anyhow::Result<f64> {
+        let (_, surface) = self
+            .surfaces
+            .get(&id)
+            .ok_or_else(|| anyhow::anyhow!("missing page"))?;
+        surface.measure_click()
+    }
+
     pub fn presented(&self, id: CardId) -> bool {
         let Some(main) = &self.main else {
             return self.frame.contains(&id);
@@ -778,6 +796,11 @@ impl Surfaces {
             scale: f64::from(live.scale),
             order: live.order,
             under: live.under,
+        };
+        let placement = if self.resizing {
+            surface.during_resize(placement)
+        } else {
+            placement
         };
         let placed = surface.place(placement, window).and_then(|_| {
             if main.covered {

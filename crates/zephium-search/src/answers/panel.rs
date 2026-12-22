@@ -7,6 +7,8 @@ pub enum PanelKind {
     Person,
     Place,
     Company,
+    Music,
+    Sport,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,6 +41,8 @@ pub(super) fn read(row: &Value) -> Option<Panel> {
     for item in row.get("facts")?.as_array()?.iter().take(16) {
         let id = item.get("id")?.as_str()?;
         let category = match id.strip_prefix("kc:/")?.split_once('/')?.0 {
+            "music" => PanelKind::Music,
+            "sports" | "soccer" | "basketball" | "baseball" => PanelKind::Sport,
             "film" => PanelKind::Movie,
             "tv" => PanelKind::Show,
             "people" => PanelKind::Person,

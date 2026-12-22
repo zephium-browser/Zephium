@@ -13,7 +13,7 @@ pub(super) fn read(row: &Value) -> Option<TopStory> {
     Some(TopStory {
         title: text(row, "title", 512)?,
         publisher: text(row, "publisher", 160)?,
-        url: link(row, "url")?,
+        url: super::action(row)?,
         picture: link(row, "picture"),
         published: text(row, "published", 80),
     })

@@ -10,6 +10,21 @@ mod destination;
 mod entity;
 pub(crate) use entity::site_profile;
 
+/// Apply the same ad and engine redirect rules to links in rich results.
+pub fn result_link(engine: SearchEngine, source: &Url) -> Option<Url> {
+    let base = engine.search("q")?;
+    let host = base.host_str()?;
+    Rules {
+        engine,
+        own: host,
+        page_host: host,
+    }
+    .destination(source)
+    .ok()
+}
+
+pub use destination::is_result_redirect;
+
 pub const MAX_RESULTS: usize = 20;
 pub const MAX_SITELINKS: usize = 8;
 pub const MAX_SOCIAL: usize = 10;
@@ -45,6 +60,8 @@ pub struct ResultBrand {
     pub duration: Option<String>,
     pub age: Option<String>,
     pub site: Option<String>,
+    pub shown_address: Option<String>,
+    pub(crate) direct: Option<Url>,
     pub icon: ResultIcon,
 }
 
@@ -199,6 +216,7 @@ fn engine_icon(engine: SearchEngine, page: &Url, icon: &Url) -> bool {
             && icon.query().is_none()
             && icon.as_str().len() <= MAX_RESULT_ICON_CHARS
             && [
+                zephium_core::icon::RGBA32_MIME,
                 "image/png",
                 "image/jpeg",
                 "image/gif",
@@ -494,7 +512,7 @@ impl<'a> Page<'a> {
         let c = self.context[at];
         !c.hidden && !c.chrome && !c.widget && (!self.has_main || c.main)
     }
-    fn titles(&self, rules: &Rules) -> Vec<Title> {
+    fn titles(&self, rules: &Rules, deferred: bool) -> Vec<Title> {
         let mut titles = Vec::new();
         for (at, n) in self.nodes.iter().enumerate() {
             if n.role != Role::Link
@@ -516,7 +534,11 @@ impl<'a> Page<'a> {
                     self.ancestors(at)
                         .find(|&p| matches!(self.nodes[p].role, Role::Heading { level: _ }))
                 });
-            let destination = rules.destination(source);
+            let destination = if deferred && heading.is_some() && is_result_redirect(source) {
+                rules.session_link(source, self.brands.get(&at).and_then(|b| b.direct.as_ref()))
+            } else {
+                rules.destination(source)
+            };
             let text = if let Some(h) = heading {
                 let own = words(n);
                 let head = words(&self.nodes[h]);
@@ -588,10 +610,10 @@ impl<'a> Page<'a> {
                     }))
     }
 
-    fn primary_titles(&self, rules: &Rules) -> Vec<Title> {
+    fn primary_titles(&self, rules: &Rules, deferred: bool) -> Vec<Title> {
         let mut primary = Vec::new();
         let mut site = None;
-        for title in self.titles(rules) {
+        for title in self.titles(rules, deferred) {
             let destination_site = title.destination.as_ref().ok().and_then(SiteKey::from_url);
             if site.is_some()
                 && site == destination_site
@@ -736,6 +758,34 @@ pub fn read_results_with_stats(
     doc: &Doc,
     counts: &mut ResultStats,
 ) -> ResultsRead {
+    read(engine, own_host, query, doc, counts, false)
+}
+
+/// Only an interactive map can defer a destination until the person clicks.
+pub fn read_browser_results(
+    engine: SearchEngine,
+    own_host: Option<&str>,
+    query: &QueryRead,
+    doc: &Doc,
+) -> ResultsRead {
+    read(
+        engine,
+        own_host,
+        query,
+        doc,
+        &mut ResultStats::default(),
+        true,
+    )
+}
+
+fn read(
+    engine: SearchEngine,
+    own_host: Option<&str>,
+    query: &QueryRead,
+    doc: &Doc,
+    counts: &mut ResultStats,
+    interactive: bool,
+) -> ResultsRead {
     let own = own_host.unwrap_or_else(|| doc.page().host_str().unwrap_or_default());
     if own.len() > MAX_URL_BYTES || own.is_empty() {
         return ResultsRead::Wall {
@@ -749,7 +799,12 @@ pub fn read_results_with_stats(
         page_host: doc.page().host_str().unwrap_or_default(),
     };
     let page = Page::new(doc);
-    let titles = page.primary_titles(&rules);
+    let deferred = interactive
+        && engine == SearchEngine::Google
+        && doc.page().scheme() == "https"
+        && doc.page().host_str() == Some("www.google.com")
+        && doc.page().port().is_none();
+    let titles = page.primary_titles(&rules, deferred);
     let scopes: Vec<_> = titles
         .iter()
         .enumerate()
@@ -836,6 +891,11 @@ pub fn read_results_with_stats(
     }
     page.groups(&mut layer, &rules, first_title.unwrap_or(page.nodes.len()));
     page.enrich(&mut layer, &rules, query, &excluded, &positions);
+    for row in &mut layer.organic {
+        if is_result_redirect(&row.url) {
+            row.official = None;
+        }
+    }
     if layer.organic.is_empty() {
         if doc.body_truncated() && layer.images.is_empty() && layer.video.is_empty() {
             return ResultsRead::Wall {

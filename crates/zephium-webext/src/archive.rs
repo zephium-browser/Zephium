@@ -289,6 +289,8 @@ mod tests {
             "CON",
             "js/nul.txt",
             "js/com1.js",
+            "js/CON .txt",
+            "js/COM\u{b9}.js",
             "js/trailing.",
             "js/trailing ",
             "../outside",

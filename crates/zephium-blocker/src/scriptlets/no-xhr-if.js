@@ -70,7 +70,7 @@ function zephiumNoXhrIf(conditions = '', directive = '') {
         apply(target, self, args) {
             const details = { method: method(args[0]), url: String(args[1]) };
             if (tests.every((test) => test(details))) {
-                defused.set(self, { url: resolved(details.url), sync: args[2] === false, sent: false, done: false, text: body() });
+                defused.set(self, { url: resolved(details.url), sync: args.length >= 3 && !args[2], sent: false, done: false, text: body() });
             } else {
                 defused.delete(self);
             }

@@ -12,7 +12,7 @@ pub struct Video {
 pub(super) fn read(row: &Value) -> Option<Video> {
     Some(Video {
         title: text(row, "title", 512)?,
-        url: link(row, "url")?,
+        url: super::action(row)?,
         picture: link(row, "picture"),
         publisher: text(row, "publisher", 160),
         duration: text(row, "duration", 12).filter(|s| {

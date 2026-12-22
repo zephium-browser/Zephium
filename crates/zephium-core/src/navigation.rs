@@ -49,11 +49,17 @@ pub fn search_query(input: &str) -> Option<Url> {
     if value.is_empty() || looks_like_local_path(value) {
         return None;
     }
-    if has_leading_scheme_separator(value) || Url::parse(value).is_ok() {
-        let parsed = Url::parse(value).ok()?;
-        if !is_allowed(&parsed) && !opaque_search_phrase(value, &parsed) {
+    if let Ok(parsed) = Url::parse(value) {
+        let searchable = is_allowed(&parsed)
+            || opaque_search_phrase(value, &parsed)
+            || (parsed.cannot_be_a_base()
+                && !is_reserved_host(parsed.scheme())
+                && bare_host_with_port(value));
+        if !searchable {
             return None;
         }
+    } else if has_leading_scheme_separator(value) {
+        return None;
     }
     if !embedded_web_targets_allowed(value) {
         return None;
@@ -248,7 +254,13 @@ fn embedded_web_targets_allowed(value: &str) -> bool {
 }
 
 fn looks_like_local_path(s: &str) -> bool {
-    s.starts_with('/')
+    let s = ['"', '\'']
+        .into_iter()
+        .find_map(|quote| s.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or(s);
+    s.get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:"))
+        || s.starts_with('/')
         || s.starts_with("~/")
         || s.starts_with("./")
         || s.starts_with("../")
@@ -384,7 +396,7 @@ pub const MAX_APP_LINK_SITES: usize = 512;
 /// A scheme an application link grant may name: one `external_app_link`
 /// itself would hand on.
 pub fn app_link_scheme(scheme: &str) -> bool {
-    scheme.len() <= 64
+    (2..=64).contains(&scheme.len())
         && scheme
             .bytes()
             .next()
@@ -424,13 +436,8 @@ pub fn external_app_link(target: &str) -> Option<Url> {
         return None;
     }
     let url = Url::parse(target).ok()?;
-    let scheme = url.scheme();
-    (scheme.len() <= 64
-        && !NOT_FOR_APPS.contains(&scheme)
-        && !scheme.starts_with("zephium")
-        && url.username().is_empty()
-        && url.password().is_none())
-    .then_some(url)
+    (app_link_scheme(url.scheme()) && url.username().is_empty() && url.password().is_none())
+        .then_some(url)
 }
 
 /// What a link for another application leads to.
@@ -759,6 +766,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn drive_letter_paths_are_not_application_links() {
+        for target in [
+            r"C:\Windows\System32\calc.exe",
+            "C:/Windows/System32/calc.exe",
+            r"d:\payload.bat",
+            "z:notes.txt",
+        ] {
+            assert!(super::external_app_link(target).is_none(), "{target}");
+            let scheme = target.split(':').next().unwrap().to_ascii_lowercase();
+            assert!(!super::app_link_scheme(&scheme), "{target}");
+        }
+        assert!(super::external_app_link("ab:notes").is_some());
+        assert!(super::app_link_scheme("ab"));
+    }
+
     use super::*;
     use proptest::prelude::*;
 
@@ -838,6 +861,27 @@ mod tests {
             search_query("example.com").unwrap().as_str(),
             "https://duckduckgo.com/?q=example.com"
         );
+        for input in [
+            "example.com:8080",
+            "localhost:8080",
+            "myrouter:8080/path?q=a&b",
+        ] {
+            let url = search_query(input).unwrap();
+            assert_eq!(url.host_str(), Some("duckduckgo.com"));
+            assert!(url
+                .query_pairs()
+                .any(|(key, value)| key == "q" && value == input));
+        }
+        for input in [
+            "custom:payload",
+            "example.com:payload",
+            "localhost:65536",
+            "tauri.localhost:8080",
+            "IPC.LOCALHOST.:8080/path",
+            "tel:1234",
+        ] {
+            assert!(search_query(input).is_none(), "{input}");
+        }
         assert!(search_query("https://user:secret@example.com/").is_none());
         assert!(search_query("file:///private.txt").is_none());
         assert!(search_query("https://").is_none());
@@ -913,6 +957,36 @@ mod tests {
         ] {
             assert!(classify(input).is_none(), "accepted {input}");
             assert!(!is_query(input), "searched {input}");
+        }
+    }
+
+    #[test]
+    fn quoted_local_paths_never_reach_the_search_provider() {
+        for input in [
+            r#""C:\Users\alice\private.txt""#,
+            r#""C:/Users/alice/private.txt""#,
+            r#"'C:\Users\alice\private.txt'"#,
+            r#""\\server\share\private.txt""#,
+            r#""file:///C:/Users/alice/notes.md""#,
+            r#""file:/Users/alice/notes.md""#,
+            r#"'FILE:C:/Users/alice/notes.md'"#,
+            r#""/home/alice/private.txt""#,
+        ] {
+            assert!(classify(input).is_none(), "accepted {input}");
+            assert!(!is_query(input), "searched {input}");
+            assert!(search_query(input).is_none(), "sent {input}");
+        }
+        for input in [
+            r#""/home/alice" permissions"#,
+            r#""hello world""#,
+            r#"'quoted phrase'"#,
+        ] {
+            assert!(is_query(input), "{input}");
+            assert_eq!(
+                classify(input).unwrap().host_str(),
+                Some("duckduckgo.com"),
+                "{input}"
+            );
         }
     }
 

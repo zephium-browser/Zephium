@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -1288,8 +1288,7 @@ struct Bridge {
 
 type AccessAnswer = Box<dyn FnOnce(bool)>;
 type DataAnswer = Box<dyn FnOnce(ExtensionDataReply)>;
-/// The shell answers every data request; this bounds one it never could.
-const DATA_TIMEOUT_SECONDS: f64 = 60.0;
+const REPLY_TIMEOUT_SECONDS: f64 = 60.0;
 
 impl Bridge {
     fn request(&self, action: ExtensionBrowserRequestAction, done: TabRequestDone) {
@@ -1681,6 +1680,31 @@ fn extension_of(url: &str) -> Option<&str> {
 }
 
 impl Bridge {
+    fn expire_reply(&self, on_timeout: impl Fn(&Bridge) + 'static) {
+        let bridge = self.self_weak.borrow().clone();
+        let expire = block2::RcBlock::new(
+            move |_timer: std::ptr::NonNull<objc2_foundation::NSTimer>| {
+                if let Some(bridge) = bridge.upgrade() {
+                    on_timeout(&bridge);
+                }
+            },
+        );
+        unsafe {
+            objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(
+                REPLY_TIMEOUT_SECONDS,
+                false,
+                &expire,
+            )
+        };
+    }
+
+    fn track_access(&self, done: AccessAnswer) -> u64 {
+        static NEXT_ACCESS: AtomicU64 = AtomicU64::new(1);
+        let number = NEXT_ACCESS.fetch_add(1, Ordering::Relaxed);
+        self.access.borrow_mut().insert(number, done);
+        number
+    }
+
     fn answer_access(&self, request: u64, allowed: bool) {
         let done = self.access.borrow_mut().remove(&request);
         if let Some(done) = done {
@@ -1701,16 +1725,28 @@ impl Host for Bridge {
         crate::platform::macos::autofill::set_filling(self.profile, enabled);
     }
 
-    fn access_removed(&self, extension: &str, permissions: &[String], patterns: &[String]) {
+    fn access_removed(
+        &self,
+        extension: &str,
+        permissions: &[String],
+        patterns: &[String],
+        done: AccessAnswer,
+    ) {
+        if self.access.borrow().len() >= 8 {
+            return done(false);
+        }
+        let request = self.track_access(done);
         self.sink
             .emit(EngineEvent::WebExtensionAccessRemoved(Box::new(
                 zephium_core::ports::engine::WebExtensionAccessRemoval {
                     profile: self.profile,
+                    request,
                     extension_id: extension.to_owned(),
                     permissions: permissions.to_vec(),
                     patterns: patterns.to_vec(),
                 },
             )));
+        self.expire_reply(move |bridge| bridge.answer_access(request, false));
     }
 
     fn prompt_access(
@@ -1718,9 +1754,7 @@ impl Host for Bridge {
         request: zephium_webext_macos::AccessRequest,
         done: Box<dyn FnOnce(bool)>,
     ) {
-        let number = self.next_request.get();
-        self.next_request.set(number.wrapping_add(1));
-        self.access.borrow_mut().insert(number, done);
+        let number = self.track_access(done);
         self.sink
             .emit(EngineEvent::WebExtensionAccessRequested(Box::new(
                 zephium_core::ports::engine::WebExtensionAccessRequest {
@@ -1752,21 +1786,9 @@ impl Host for Bridge {
                     call,
                 },
             )));
-        let bridge = self.self_weak.borrow().clone();
-        let expire = block2::RcBlock::new(
-            move |_timer: std::ptr::NonNull<objc2_foundation::NSTimer>| {
-                if let Some(bridge) = bridge.upgrade() {
-                    bridge.answer_data(number, ExtensionDataReply::Unavailable);
-                }
-            },
-        );
-        unsafe {
-            objc2_foundation::NSTimer::scheduledTimerWithTimeInterval_repeats_block(
-                DATA_TIMEOUT_SECONDS,
-                false,
-                &expire,
-            )
-        };
+        self.expire_reply(move |bridge| {
+            bridge.answer_data(number, ExtensionDataReply::Unavailable);
+        });
     }
 
     fn downloads(&self, request: DownloadRequest, done: super::webext_downloads::DownloadDone) {

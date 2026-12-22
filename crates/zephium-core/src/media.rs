@@ -227,7 +227,7 @@ impl MediaPlayers {
         self.tabs
             .iter()
             .filter(|(id, tab)| {
-                tab.started > 0
+                (tab.started > 0 || tab.snapshot.in_pip)
                     && !tab.snapshot.ended
                     && tab.dismissed.is_none()
                     && eligible(**id)
@@ -360,6 +360,21 @@ mod tests {
         assert!(players.observe(a, None, Instant::now()));
         assert!(players.get(a).is_none());
         assert!(!players.observe(a, None, Instant::now()));
+    }
+
+    #[test]
+    fn a_first_paused_pip_report_is_eligible_without_claiming_playback_priority() {
+        let (a, b) = (ItemId::generate(), ItemId::generate());
+        let mut players = MediaPlayers::default();
+        let mut pip = media("1", false);
+        pip.in_pip = true;
+        players.observe(a, Some(pip), Instant::now());
+        assert_eq!(shown(&players, &[]), Some(a));
+        assert_eq!(shown(&players, &[a]), None);
+        players.observe(b, Some(media("2", true)), Instant::now());
+        assert_eq!(shown(&players, &[]), Some(b));
+        players.observe(a, Some(media("1", false)), Instant::now());
+        assert_eq!(shown(&players, &[b]), None);
     }
 
     #[test]

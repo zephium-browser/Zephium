@@ -812,7 +812,7 @@ const MAC_ONLY: &[&str] = &["page.autofillPassword"];
 
 /// Overrides one person may hold. Bounded so a stored keymap can never grow
 /// past the registry it describes.
-pub const MAX_OVERRIDES: usize = 64;
+pub const MAX_OVERRIDES: usize = REGISTRY.len();
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedCommand {
@@ -939,6 +939,18 @@ mod tests {
     use super::*;
 
     const PLATFORMS: [Platform; 2] = [Platform::Mac, Platform::Other];
+
+    #[test]
+    fn every_customizable_command_fits_in_the_override_bound() {
+        let customizable = REGISTRY
+            .iter()
+            .filter(|command| command.customizable())
+            .count();
+        assert!(
+            customizable <= MAX_OVERRIDES,
+            "{customizable} customizable commands exceed the {MAX_OVERRIDES} stored overrides"
+        );
+    }
 
     #[test]
     fn ids_are_unique() {

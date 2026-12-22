@@ -242,6 +242,18 @@ impl<'a> Sorted<'a> {
     }
 
     pub fn source(&self, item: &Item) -> Option<String> {
+        if crate::is_result_redirect(&item.url) {
+            let name = &item.site.name;
+            let line = item.facts.iter().find_map(|fact| match &fact.value {
+                crate::Value::Text(s) if fact.name == "address" => Some(s),
+                _ => None,
+            });
+            return Some(match line {
+                Some(s) if name == "Web result" || s == name => s.clone(),
+                Some(s) => format!("{name} · {s}"),
+                None => name.clone(),
+            });
+        }
         let detail = self.details.get(&item.url);
         let said = detail.and_then(|d| d.site.as_deref()).or_else(|| {
             Some(item.site.name.as_str()).filter(|s| !s.contains('.') || s.contains(' '))
@@ -337,7 +349,7 @@ impl<'a> Sorted<'a> {
             stock: detail.and_then(|d| d.in_stock),
             rating: detail.and_then(|d| d.rating),
             seconds: detail.and_then(|d| d.seconds),
-            waiting: !self.details.answered(&item.url),
+            waiting: !forwards(&item.url) && !self.details.answered(&item.url),
             ..Default::default()
         };
         for fact in facts {
@@ -405,7 +417,9 @@ impl<'a> Sorted<'a> {
         let mut titles = HashSet::new();
         let mut put = |topic: Topic, entry: Entry| {
             // Shops often use identical product titles.
-            let known = if matches!(topic, Topic::Pictures | Topic::Shops | Topic::Videos) {
+            let known = if entry.url.as_ref().is_some_and(crate::is_result_redirect)
+                || matches!(topic, Topic::Pictures | Topic::Shops | Topic::Videos)
+            {
                 entry.id.clone()
             } else {
                 joined(&entry.title)
