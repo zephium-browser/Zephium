@@ -16,41 +16,38 @@ pub(super) struct Controls {
 }
 
 impl Shell {
-    pub(super) fn protection_lists(&self, cx: &Context<Self>) -> Row {
-        let lists = *self.store.state.lists;
-        let mut row = SettingRow::new("lists", "Protection lists");
-        if let Some(lists) = lists {
-            let state = match lists.phase {
-                Phase::Fresh if !lists.refresh => "Included with Zephium.",
-                Phase::Fresh => "Up to date.",
-                Phase::Refreshing => "Checking for updates…",
-                Phase::Idle => "Waiting to check.",
-                Phase::Stale => "An update is due.",
-                Phase::Failed(_) => "The last check failed.",
-                Phase::Unavailable(_) | Phase::Shutdown => "Lists unavailable.",
-            };
-            let about = match (lists.count, lists.revision) {
-                (Some(n), Some(rev)) => format!("{n} lists · Version {rev} · {state}"),
-                _ => state.to_owned(),
-            };
-            row = row.about(about);
-            if lists.refresh && !matches!(lists.phase, Phase::Shutdown | Phase::Refreshing) {
-                row = row.control(
-                    Button::new("refresh-lists", self.tr("Refresh")).on_press(act(
-                        cx,
-                        |this, _, cx| {
-                            this.browse(Ask::Site(zephium_host::sites::SiteAsk::RefreshLists), cx);
-                        },
-                    )),
-                );
+    /// What the blocking works from. Nothing while there is nothing to tell.
+    pub(super) fn protection_lists(&self, cx: &Context<Self>) -> Option<Row> {
+        let lists = (*self.store.state.lists)?;
+        let state = match lists.phase {
+            Phase::Fresh if !lists.refresh => "Updated with Zephium.",
+            Phase::Fresh => "Up to date.",
+            Phase::Refreshing => "Looking for newer ones…",
+            Phase::Idle | Phase::Stale => "Newer ones come by themselves.",
+            Phase::Failed(_) => "The last update failed. What is here still works.",
+            Phase::Unavailable(_) | Phase::Shutdown => {
+                "They couldn’t be read. Quit Zephium and open it again."
             }
-        } else {
-            row = row.about("No list information yet.");
+        };
+        let about = match lists.count {
+            Some(n) => format!("{n} lists of ads and trackers. {state}"),
+            None => state.to_owned(),
+        };
+        let mut row = SettingRow::new("lists", "Filter lists").about(about);
+        if lists.refresh && !matches!(lists.phase, Phase::Shutdown | Phase::Refreshing) {
+            row = row.control(
+                Button::new("refresh-lists", self.tr("Refresh")).on_press(act(
+                    cx,
+                    |this, _, cx| {
+                        this.browse(Ask::Site(zephium_host::sites::SiteAsk::RefreshLists), cx);
+                    },
+                )),
+            );
         }
-        (
+        Some((
             "protection refresh filter lists ads blocking update status".into(),
             row.into_any_element(),
-        )
+        ))
     }
 
     pub(super) fn memory_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Row {
@@ -223,7 +220,7 @@ impl Shell {
                 ),
             );
         }
-        row = row.about("Memories for this profile, space and workspace.");
+        row = row.about("What it remembers in this profile, space and workspace.");
         if self.everyday.settings.clearing_memory {
             row = row.about("Clearing memories…");
         } else if query.is_empty() {
@@ -309,10 +306,10 @@ impl Shell {
                     },
                 )));
         } else if controls.report.is_some() {
-            row = row.about("Reading local diagnostics…");
+            row = row.about("Collecting…");
         } else {
             row = row
-                .about("Version, system and session counts. No page or profile details.")
+                .about("For a report: the version, your system and counts. No pages, no names.")
                 .control(
                     Button::new("show-report", "Read").on_press(act(cx, |this, _, cx| {
                         this.everyday.settings.controls.report =

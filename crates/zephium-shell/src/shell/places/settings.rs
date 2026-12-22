@@ -763,10 +763,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Vec<Part> {
         match group {
-            Group::Account => vec![
-                Part::new("", self.account_rows(cx)),
-                Part::new("Profiles", self.profile_rows(cx)),
-            ],
+            Group::Account => {
+                let mut parts = self.account_parts(cx);
+                parts.insert(1, Part::new("Profiles", self.profile_rows(cx)));
+                parts
+            }
             Group::General => self.general_parts(window, cx),
             Group::Look => self.look_parts(columns, window, cx),
             Group::Keys => self.key_parts(cx),
@@ -1099,7 +1100,7 @@ impl Shell {
     fn password_parts(&mut self, cx: &mut Context<Self>) -> Vec<Part> {
         let [mut rows, kept] = self.password_rows(cx);
         rows.push(self.passkeys(cx));
-        vec![Part::new("", rows), Part::new("Kept here", kept)]
+        vec![Part::new("", rows), Part::new("Saved passwords", kept)]
     }
 
     /// Turns to a page, at one of its settings.

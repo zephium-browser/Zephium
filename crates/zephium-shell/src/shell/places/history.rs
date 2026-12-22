@@ -245,7 +245,7 @@ impl Shell {
     }
 
     /// What can be cleared, behind one button.
-    pub(super) fn clear_menu(&self, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn clear_menu(&self, tall: ButtonSize, cx: &Context<Self>) -> impl IntoElement {
         let item = |id: &'static str, name: &'static str, how: Clear| {
             MenuItem::new(id, name)
                 .on_press(act(cx, move |this, _, cx| this.clear_history(how, cx)))
@@ -261,9 +261,9 @@ impl Shell {
             .group(vec![item("clear-all", "All history…", Clear::All).danger()]);
         Opens::new(
             "clear-history",
-            |open, press| {
+            move |open, press| {
                 MenuButton::new("clear-button", "Clear")
-                    .size(ButtonSize::Small)
+                    .size(tall)
                     .open(open)
                     .on_press(move |window, cx| press(window, cx))
             },
@@ -353,7 +353,7 @@ impl Shell {
         };
         let mut title = PlaceHead::new(self.tr("History"));
         if none.is_none() && loaded {
-            title = title.end(self.clear_menu(cx));
+            title = title.end(self.clear_menu(ButtonSize::Small, cx));
         }
         let head = div()
             .flex()
