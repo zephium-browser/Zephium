@@ -184,8 +184,16 @@ impl AnswerLayer {
             _ => (vec![], self.later(layout, on)),
         };
         let large = self.large(large, width, (sight, &trace), cx);
+        // What they moved stands last, and what it changes right under it.
+        let again = window.is_some().then(|| self.again(doc, sight, cx));
+        let again = again.flatten().map(|again| {
+            let wide = sight.scale.at(width.min(super::written::MEASURE));
+            let again = div().w(wide).child(again);
+            div().pt(sight.scale.at(NEAR)).child(again)
+        });
         let foot = self.foot_of(small, on, window, cx);
         self.stand(layout, on, large, cx)
+            .children(again)
             .child(div().pt(sight.scale.at(APART)).child(foot))
             .into_any_element()
     }
@@ -332,6 +340,7 @@ impl AnswerLayer {
             .collect();
         (!drawn.is_empty()).then(|| {
             div()
+                .w(on.sight.scale.at(width))
                 .flex()
                 .flex_col()
                 .gap(on.sight.scale.of(space::s16()))
