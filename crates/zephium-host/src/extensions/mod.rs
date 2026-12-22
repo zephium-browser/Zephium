@@ -22,7 +22,6 @@ pub enum ExtensionAsk {
     Pin(ExtensionInstallId, bool),
     Access(ExtensionInstallId, SiteAccess),
     Retry(ExtensionInstallId),
-    Options(ExtensionInstallId),
     Uninstall(ExtensionInstallId),
     /// Whether it started, as the engine found.
     Settled(ExtensionInstallId, Option<String>),
@@ -37,7 +36,8 @@ pub struct Extension {
     pub version: String,
     pub enabled: bool,
     pub pinned: bool,
-    pub has_options: bool,
+    /// The address of its options page.
+    pub options: Option<String>,
     pub access: SiteAccess,
     pub hosts: Vec<String>,
     pub permissions: Vec<String>,
@@ -47,6 +47,8 @@ pub struct Extension {
     pub warnings: Vec<String>,
     /// What it wants and does not get here.
     pub limitations: Vec<String>,
+    /// Keys that work, and what each does.
+    pub shortcuts: Vec<(String, String)>,
     pub icon: Option<PathBuf>,
     pub description: String,
     /// Added from a file rather than the store.
@@ -203,7 +205,7 @@ pub(crate) fn new(
                             publish = Some(keep(&ext, &p)?);
                             rows[old] = p.entry.clone();
                             if p.entry.enabled {
-                                dispatch = Some((p.entry.clone(), false, false));
+                                dispatch = Some((p.entry.clone(), false));
                             }
                             changed = true;
                             // Its files move to the library below.
@@ -246,15 +248,10 @@ pub(crate) fn new(
                 publish = Some(keep(&ext, p)?);
                 rows.retain(|e| e.id != p.entry.id);
                 rows.push(p.entry.clone());
-                dispatch = Some((p.entry.clone(), false, false));
+                dispatch = Some((p.entry.clone(), false));
                 changed = true;
             }
-            Enable(id, _)
-            | Pin(id, _)
-            | Access(id, _)
-            | Retry(id)
-            | Options(id)
-            | Uninstall(id) => {
+            Enable(id, _) | Pin(id, _) | Access(id, _) | Retry(id) | Uninstall(id) => {
                 let i = rows
                     .iter()
                     .position(|r| r.install == id.to_string())
@@ -265,9 +262,8 @@ pub(crate) fn new(
                         row.pinned = pinned;
                         changed = true
                     }
-                    Options(_) if row.enabled => dispatch = Some((row.clone(), true, false)),
                     Uninstall(_) => {
-                        dispatch = Some((rows.remove(i), false, true));
+                        dispatch = Some((rows.remove(i), true));
                         changed = true
                     }
                     Enable(..) | Retry(_) | Access(..) => {
@@ -292,10 +288,10 @@ pub(crate) fn new(
                             let revision = compat_revision(&row.access);
                             ext.rebuild(profile, row, &revision).map_err(|_| BAD)?;
                         }
-                        dispatch = Some((row.clone(), false, false));
+                        dispatch = Some((row.clone(), false));
                         changed = true;
                     }
-                    _ => return Err("Enable the extension first."),
+                    _ => {}
                 }
             }
         }
@@ -332,16 +328,12 @@ pub(crate) fn new(
         }
         let mut dispatched = false;
         let mut dispatch_error = None;
-        if let (Some((row, options, remove)), Some(engine)) = (dispatch, native) {
+        if let (Some((row, remove)), Some(engine)) = (dispatch, native) {
             let id = ExtensionInstallId::parse(&row.install).ok_or(READ)?;
-            if !options {
-                running.remove(&id);
-                failures.remove(&id);
-            }
+            running.remove(&id);
+            failures.remove(&id);
             let status = if remove {
                 engine.remove_web_extension(profile, ext.load(&row, id, false))
-            } else if options {
-                engine.open_web_extension_options(profile, row.id)
             } else if row.enabled {
                 engine.load_web_extension(profile, ext.load(&row, id, true))
             } else {
@@ -362,7 +354,7 @@ pub(crate) fn new(
                     .or_insert_with(|| Facts::read(&ext.packages(&e.id).join(&e.package), &e));
                 let install = ExtensionInstallId::parse(&e.install).ok_or(READ)?;
                 Ok(Extension {
-                    has_options: e.has_options.unwrap_or(facts.options),
+                    options: facts.options.clone(),
                     id: e.id,
                     install,
                     name: e.name,
@@ -372,6 +364,7 @@ pub(crate) fn new(
                     access: e.access,
                     warnings: permissions::access_warnings(&e.reviewed_permissions, &e.hosts),
                     limitations: facts.limitations.clone(),
+                    shortcuts: facts.shortcuts.clone(),
                     icon: facts.icon.clone(),
                     description: e.description,
                     sideloaded: e.sideloaded,
@@ -393,8 +386,9 @@ pub(crate) fn new(
 }
 /// What the list shows of a package, read once for each version.
 struct Facts {
-    options: bool,
+    options: Option<String>,
     limitations: Vec<String>,
+    shortcuts: Vec<(String, String)>,
     icon: Option<PathBuf>,
 }
 const PLATFORM: limits::Platform = if cfg!(windows) {
@@ -408,14 +402,31 @@ impl Facts {
         Self {
             options: manifest
                 .as_ref()
-                .is_some_and(|m| m.options_page().is_some()),
+                .and_then(Manifest::options_page)
+                .and_then(|page| own_page(&entry.id, &page)),
             limitations: manifest
                 .as_ref()
                 .map(|m| limits::limitations(m, &entry.reviewed_permissions, PLATFORM))
                 .unwrap_or_default(),
+            // WebView2 hears none of them.
+            shortcuts: manifest
+                .as_ref()
+                .filter(|_| cfg!(target_os = "macos"))
+                .map(|m| {
+                    let named = |(what, keys): (Option<String>, String)| {
+                        (what.unwrap_or_else(|| "Its button".into()), keys)
+                    };
+                    m.mac_shortcuts().into_iter().map(named).collect()
+                })
+                .unwrap_or_default(),
             icon: manifest.and_then(|m| icon(dir, &m)),
         }
     }
+}
+fn own_page(id: &str, page: &str) -> Option<String> {
+    let url = url::Url::parse(&format!("chrome-extension://{id}/")).ok()?;
+    let url = url.join(page).ok()?;
+    (zephium_core::navigation::extension_document_id(&url) == Some(id)).then(|| url.into())
 }
 /// The package's own picture, large enough for a list on a dense screen.
 fn icon(dir: &Path, manifest: &Manifest) -> Option<PathBuf> {
@@ -523,6 +534,21 @@ async fn check(ext: &WebExtensions, profile: ProfileId, line: &crate::owner::Lin
             Err(_) => {}
         }
     }
+}
+/// Whether it does what Zephium does itself.
+pub fn blocks_ads(id: &str, name: &str) -> bool {
+    const KNOWN: [&str; 7] = [
+        "gighmmpiobklfepjocnamgkkbiglidom",
+        "cfhdojbkjhnklbpkdaibdccddilifddb",
+        "ddkjiahejlhfcafbddmgiahcphecmpfh",
+        "cjpalhdlnbpafiamejdnhcphjbkeiagm",
+        "bgnkhhnnamicmpeenaelnjfhikgbkllg",
+        "mlomiejdfkolichcflejclcbmpeaniij",
+        "pkehgijcmpdhfbdbbnkijodmdjhbjlgp",
+    ];
+    let name = name.to_lowercase();
+    let named = ["adblock", "ad block", "ad-block"];
+    KNOWN.contains(&id) || named.iter().any(|word| name.contains(word))
 }
 /// The extension whose page in the store this address is.
 pub fn listing(url: &str) -> Option<String> {

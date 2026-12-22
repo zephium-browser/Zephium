@@ -240,8 +240,6 @@ impl EngineHost {
             self.restore_snapshots.remove(&id);
         }
         #[cfg(target_os = "macos")]
-        self.webext.close_page(id);
-        #[cfg(target_os = "macos")]
         self.revoke_page_permission_requests_for_close(id);
         let profile = self
             .partitions

@@ -21,7 +21,7 @@ check-app = [
     "zephium-page-surface/check-app",
     "zephium-host/watch-check", "zephium-host/migration-check",
     "zephium-search/check-pages",
-    "gpui/test-support", "gpui_platform/test-support",
+    "gpui/test-support", "gpui_platform/test-support", "dep:block2",
 ]
 
 [build-dependencies]
@@ -58,6 +58,7 @@ anyhow = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = { version = "0.6", optional = true }
 mach2 = { version = "0.8.1", optional = true }
 objc2 = "0.6"
 objc2-app-kit = "0.3"
