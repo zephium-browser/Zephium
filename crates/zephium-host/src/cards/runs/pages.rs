@@ -9,7 +9,9 @@ use zephium_page_assist::{
     consent,
     steps::{self, StepEffect, StepRequest},
 };
-use zephium_public_fetch::{self as fetch, PageRefusal, PublicReader, RouteSource};
+use zephium_public_fetch::{
+    self as fetch, PageRefusal, PublicReader, ReadRefusal, RouteSource, StatusRefusal,
+};
 
 /// Words enough that nobody else has to be asked for the page.
 const ENOUGH: usize = 1200;
@@ -152,6 +154,9 @@ impl Web {
             // A deeper search can fill in a sparse page, never get around
             // a refusal, a human check or the profile's network route.
             Err(PageRefusal::Empty) => None,
+            Err(PageRefusal::Read(ReadRefusal::Status(StatusRefusal::Missing))) => {
+                return Err(Error::Missing)
+            }
             Err(PageRefusal::Robots | PageRefusal::Read(_)) => return Err(Error::Unavailable),
         };
         let length = |f: &Found| f.passages.iter().map(|p| p.text.len()).sum::<usize>();

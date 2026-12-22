@@ -396,6 +396,73 @@ pub fn access_challenge(title: &str, text: &str) -> bool {
             .to_ascii_lowercase()
             .contains("performing security verification")
 }
+/// A page that only says it has nothing: an error, a door to sign in at, a
+/// notice about cookies, a blank one. It is no source, whatever its site is
+/// worth.
+pub(super) fn says_nothing(title: &str, text: &str) -> bool {
+    const ERRORS: [&str; 26] = [
+        "not found",
+        "404",
+        "error 500",
+        "server error",
+        "bad gateway",
+        "page unavailable",
+        "service unavailable",
+        "temporarily unavailable",
+        "access denied",
+        "just a moment",
+        "attention required",
+        "verify you are human",
+        "are you a robot",
+        "nothing here",
+        "page doesn't exist",
+        "page doesn’t exist",
+        "page does not exist",
+        "page isn't available",
+        "page isn’t available",
+        "something went wrong",
+        "nicht gefunden",
+        "introuvable",
+        "no encontrada",
+        "não encontrada",
+        "non trovata",
+        "не найдена",
+    ];
+    const DOORS: [&str; 18] = [
+        "log in",
+        "login",
+        "sign in",
+        "cookie",
+        "enable javascript",
+        "anmelden",
+        "einloggen",
+        "se connecter",
+        "connexion",
+        "iniciar sesión",
+        "inicia sesión",
+        "iniciar sessão",
+        "accedi",
+        "inloggen",
+        "zaloguj",
+        "войти",
+        "увійти",
+        "ログイン",
+    ];
+    let title = title.to_lowercase();
+    let start = text[..text.floor_char_boundary(1024)].to_lowercase();
+    let words = split(text).take(120).count();
+    let has = |of: &[&str], s: &str| of.iter().any(|w| s.contains(w));
+    // A long page may well write about a missing page.
+    has(&ERRORS, &title) && words < 120
+        || words < 120
+            && start
+                .lines()
+                .take(6)
+                .any(|l| l.len() < 80 && has(&ERRORS, l))
+        || words < 60 && (has(&DOORS, &title) || has(&DOORS, &start))
+        || words == 0
+}
+
 impl super::Found {
     pub fn blocked(&self) -> bool {
         self.passages
@@ -415,6 +482,22 @@ mod tests {
             heading: false,
             text: text.into(),
         }
+    }
+
+    #[test]
+    fn a_page_that_has_nothing_is_no_source() {
+        let shut = "Plausible logo\n404\nOops! There's nothing here\nLog in\nGo to homepage";
+        assert!(says_nothing("Plausible · Web analytics", shut));
+        assert!(says_nothing(
+            "Sign in · Shop",
+            "Welcome back\nEmail\nPassword"
+        ));
+        assert!(says_nothing("Seite nicht gefunden", "Zur Startseite"));
+        assert!(says_nothing("Shop", ""));
+        let long = "How to answer a missing page\n".to_owned()
+            + &"A good 404 page tells people where to go next. ".repeat(30);
+        assert!(!says_nothing("What a 404 is", &long));
+        assert!(!says_nothing("Metro", "A ride costs €1.90"));
     }
 
     #[test]
