@@ -177,7 +177,12 @@ impl Shell {
         let site = shortcut.domain.trim_start_matches("www.").to_owned();
         if !words.is_empty() {
             let known = self.find_pages(words).into_iter().map(|m| m.row);
-            rows.extend(known.filter(|r| r.detail.starts_with(&site)).take(4));
+            // "github.community" is not a part of "github.com".
+            let is_there = |r: &Row| {
+                let rest = r.detail.strip_prefix(&*site);
+                rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?']))
+            };
+            rows.extend(known.filter(is_there).take(4));
             if here && let Some(row) = self.web_row(words) {
                 rows.push(row);
             }
