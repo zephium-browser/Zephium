@@ -185,6 +185,8 @@ impl Shell {
         }
         let light = self.page_coming(window, cx);
         let covers = hang.bounds();
+        #[cfg(feature = "measure")]
+        super::super::measure::field(covers, cx);
         Drawn {
             outline: div()
                 .absolute()

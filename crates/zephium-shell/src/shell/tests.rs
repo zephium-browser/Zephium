@@ -116,6 +116,36 @@ fn a_refused_place_returns_and_a_second_step_starts_from_the_first() -> anyhow::
 }
 
 #[test]
+fn the_field_keeps_site_destinations_and_refuses_invalid_shortcuts() -> anyhow::Result<()> {
+    use super::field::Pick;
+    run(|b| {
+        b.update(|s, w, cx| {
+            s.type_in_field("amazon", w, cx);
+            assert!(matches!(
+                &s.field.rows[..],
+                [field::Row { pick: Pick::Go(url), .. }, field::Row { pick: Pick::Search { .. }, .. }, ..]
+                    if url == "https://www.amazon.com/"
+            ));
+            let query = "coastal walk !videos";
+            let video = Pick::Site("https://www.google.com/search?tbm=vid&q=coastal%20walk".into());
+            s.type_in_field(query, w, cx);
+            assert_eq!(s.field.rows.len(), 1);
+            assert_eq!(s.field.rows[0].pick, video);
+            assert_eq!(s.spoken_site(query), Some(video));
+            for rejected in ["gv /Users/me/Documents", r"!maps C:\notes"] {
+                s.type_in_field(rejected, w, cx);
+                assert!(s.field.rows.is_empty(), "{rejected}");
+                assert!(s.spoken_site(rejected).is_none());
+            }
+            for long in ["why ".repeat(70), "a".repeat(3000)] {
+                s.type_in_field(long.trim(), w, cx);
+                assert!(!s.field.rows.is_empty(), "{} bytes", long.len());
+            }
+        })
+    })
+}
+
+#[test]
 fn explicit_destinations_do_not_become_web_queries() -> anyhow::Result<()> {
     use super::field::Pick;
     run(|b| {
@@ -189,6 +219,54 @@ fn arriving_frames_an_unseen_map_only_once() -> anyhow::Result<()> {
             assert!(!s.search.read(cx).unseen());
             arrive(s, cx);
             assert_eq!(s.canvas.read(cx).camera(), far);
+        })
+    })
+}
+
+#[test]
+fn late_memory_keeps_the_selected_site_or_search() -> anyhow::Result<()> {
+    use super::field::Pick;
+    use zephium_core::product::{FieldEntry, FieldTarget};
+    use zephium_host::{memory::Memory, owner::State};
+
+    const HOME: &str = "https://www.amazon.com/";
+    run(|b| {
+        b.update(|s, w, cx| {
+            let scope = s.store.scope().0;
+            let card = CardId::generate();
+            let target = FieldTarget::Card(scope.space, scope.workspace.unwrap(), card);
+            let mut frame = s.store.link.latest();
+            let mut publish =
+                |s: &mut Shell, w: &mut Window, cx: &mut Context<Shell>, url: Option<&str>| {
+                    let rows = url
+                        .into_iter()
+                        .map(|address| FieldEntry {
+                            title: "Amazon".into(),
+                            address: address.to_owned(),
+                            target: target.clone(),
+                        })
+                        .collect();
+                    let revision = frame.memory.revision + 1;
+                    Arc::make_mut(&mut frame).memory = Arc::new(State {
+                        revision,
+                        value: Arc::new(Memory::new(rows, vec![])),
+                        error: None,
+                    });
+                    s.browser_changed(&frame, w, cx);
+                };
+            for (url, search) in [(HOME, false), (HOME, true), ("https://amazon.com/", false)] {
+                publish(s, w, cx, None);
+                s.type_in_field("amazon", w, cx);
+                assert_eq!(s.field.rows[0].pick, Pick::Go(HOME.into()));
+                assert!(matches!(s.field.rows[1].pick, Pick::Search { .. }));
+                s.field.highlight = usize::from(search);
+                let before = s.field.rows[s.field.highlight].pick.clone();
+                publish(s, w, cx, Some(url));
+                assert!(s.field.rows.iter().any(|row| row.pick == Pick::Card(card)));
+                assert_eq!(s.field.rows[s.field.highlight].pick, before);
+                s.type_in_field("amazon", w, cx);
+                assert_eq!(s.field.rows[0].pick, Pick::Card(card));
+            }
         })
     })
 }
@@ -731,7 +809,7 @@ fn a_canvas_page_loads_at_the_destination_zoom() -> anyhow::Result<()> {
 }
 
 #[test]
-fn a_page_on_the_canvas_leaves_the_pointer_to_it_until_it_is_used() -> anyhow::Result<()> {
+fn a_live_page_takes_the_first_press_and_an_entry_double_click_opens_it() -> anyhow::Result<()> {
     run(|b| {
         let id = distant_pages(b, 1)?[0];
         b.update(|s, _, cx| {
@@ -745,16 +823,16 @@ fn a_page_on_the_canvas_leaves_the_pointer_to_it_until_it_is_used() -> anyhow::R
         assert!(b.read(|s| s.pages.borrow().presented(id)));
         use gpui::{MouseDownEvent, MouseUpEvent, PlatformInput};
         let middle = b.update(|s, _, _| s.well().center())?;
-        let press = |b: &mut Bench| -> anyhow::Result<bool> {
+        let press = |b: &mut Bench, click_count| -> anyhow::Result<bool> {
             b.cx.update_window(b.window, |_, w, cx| {
                 let down = MouseDownEvent {
                     position: middle,
-                    click_count: 1,
+                    click_count,
                     ..Default::default()
                 };
                 let up = MouseUpEvent {
                     position: middle,
-                    click_count: 1,
+                    click_count,
                     ..Default::default()
                 };
                 w.dispatch_event(PlatformInput::MouseDown(down), cx);
@@ -762,14 +840,22 @@ fn a_page_on_the_canvas_leaves_the_pointer_to_it_until_it_is_used() -> anyhow::R
             })?;
             b.update(|s, w, cx| s.pages.borrow().has_keyboard(id, w, cx))
         };
-        assert!(!press(b)?, "the page took a press meant for its card");
+        let hand = |b: &mut Bench, hand| {
+            b.update(|s, _, cx| s.canvas.update(cx, |c, cx| c.set_hand(hand, cx)))?;
+            draw(b)
+        };
+        hand(b, true)?;
+        assert!(!press(b, 1)?, "panning sent a press to the page");
+        hand(b, false)?;
+        assert!(press(b, 1)?, "the live page did not take the first press");
         b.update(|s, _, cx| {
             let chosen = s.canvas.read(cx).selection.ids.clone();
             assert!(chosen.contains(&canvas_id(id)));
         })?;
-        b.update(|s, w, cx| s.use_here(Some(id), w, cx))?;
         draw(b)?;
-        assert!(press(b)?, "the page in use did not take the press");
+        press(b, 2)?;
+        draw(b)?;
+        assert_eq!(b.read(|s| s.place.card()), Some(id));
         Ok(())
     })
 }
@@ -1444,6 +1530,98 @@ fn camera_motion_reuses_the_field_and_sidebar() -> anyhow::Result<()> {
             assert!(rows.row(side::card_key(ids[1].0)).unwrap().selected);
             assert!(!rows.row(side::card_key(ids[0].0)).unwrap().selected);
         })
+    })
+}
+
+#[test]
+fn a_line_end_stays_with_its_card_during_a_slow_pinch() -> anyhow::Result<()> {
+    run(|b| {
+        b.update(|_, window, cx| {
+            let width = |zoom: f32, window: &mut Window, cx: &mut gpui::App| {
+                paint::line(
+                    window,
+                    cx,
+                    "The train leaves from platform three".into(),
+                    gpui::Point::default(),
+                    paint::Text {
+                        size: f32::from(text::reading().size) * zoom,
+                        weight: gpui::FontWeight::NORMAL,
+                        color: gpui::transparent_black(),
+                        max: 600. * zoom,
+                    },
+                ) / zoom
+            };
+            let mut last = width(1., window, cx);
+            let mut jump = 0_f32;
+            for step in 1..=120 {
+                let current = width(1. + step as f32 / 1000., window, cx);
+                jump = jump.max((current - last).abs());
+                last = current;
+            }
+            assert!(jump < 1., "line end jumped {jump} points within the card");
+        })
+    })
+}
+
+#[test]
+fn answer_zoom_does_not_trigger_a_second_draw() -> anyhow::Result<()> {
+    run(|b| {
+        use answer::{AnswerView, Block, Part, Source};
+        let doc = AnswerView {
+            card: CardId::from(1u128),
+            asked: "Which route has the shortest travel time?".into(),
+            blocks: vec![Block {
+                id: 1,
+                part: Part::Text {
+                    title: "Route 1".into(),
+                    text: "The direct train saves twenty minutes each way.".into(),
+                    sources: vec![1],
+                    live: false,
+                },
+            }],
+            sources: vec![Source {
+                card: None,
+                site: "Timetable".into(),
+                icon: None,
+                title: "Service 1".into(),
+                url: Some("https://example.invalid/1".into()),
+                live: false,
+                picture: None,
+                entered: false,
+            }],
+            next: None,
+        };
+        b.update(|s, w, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            s.show_answer(Some(doc), cx);
+            s.canvas.update(cx, |c, cx| {
+                c.set_camera(Camera::new(Point::default(), 1.), cx)
+            });
+            s.focus_canvas(w, cx);
+        })?;
+        for _ in 0..10 {
+            b.cx.advance_clock(zephium_ui::motion::FADE);
+            draw(b)?;
+        }
+        b.update(|s, _, cx| {
+            assert!(s.answer_bounds(cx).is_some());
+            assert!(s.has_tools(cx));
+        })?;
+        let before_shell = bench::SHELL.get();
+        let before_counts = (bench::SIDE.get(), bench::FIELD.get());
+        let steps = 8u32;
+        for i in 1..=steps {
+            let zoom = 1. + 0.1 * (i as f32 * 0.4).sin();
+            b.update(|s, _, cx| {
+                s.canvas.update(cx, |c, cx| {
+                    c.set_camera(Camera::new(Point::default(), zoom), cx)
+                });
+            })?;
+            draw(b)?;
+        }
+        assert_eq!(bench::SHELL.get() - before_shell, steps);
+        assert_eq!((bench::SIDE.get(), bench::FIELD.get()), before_counts);
+        Ok(())
     })
 }
 

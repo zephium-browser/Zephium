@@ -77,6 +77,7 @@ const PREFIX_STOPLIST: &[&str] = &[
     "wiki",
     "images",
     "maps",
+    "videos",
     "twitter",
     "crates",
     "crate",
@@ -178,6 +179,20 @@ impl ShortcutRegistry {
                 return None;
             }
         }
+        let mut missing = defaults.0.into_iter().filter(|e| !ids.contains(&e.id));
+        if entries.len() < MAX_SHORTCUTS
+            && let Some(mut videos) = missing.next()
+            && videos.id == "videos"
+            && missing.next().is_none()
+        {
+            videos.keywords.retain(|key| !keywords.contains(key));
+            if !videos.keywords.is_empty() {
+                entries.push(videos);
+                if serde_json::to_vec(&entries).ok()?.len() > MAX_SHORTCUT_SETTINGS_BYTES {
+                    entries.pop();
+                }
+            }
+        }
         Some(Self(entries))
     }
 
@@ -206,12 +221,14 @@ impl ShortcutRegistry {
     /// even when the general-purpose parser reserves a common word.
     pub fn active<'a, 'b>(&'a self, input: &'b str) -> Option<(&'a SearchShortcut, Cow<'b, str>)> {
         if input.len() > 2048
+            || !input.contains([' ', '!'])
             || input.chars().any(char::is_control)
-            || input.starts_with('/')
+            || input.trim_start().starts_with('/')
             || !navigation::is_query(input)
         {
             return None;
         }
+        let input = input.trim_start();
         if let Some((key, words)) = input.split_once(' ')
             && let Some(entry) = self.keyword(key)
             && (entry.id.starts_with("custom:")
@@ -380,7 +397,7 @@ mod tests {
     #[test]
     fn defaults_and_settings_are_bounded_and_round_trip() {
         let registry = ShortcutRegistry::default();
-        assert_eq!(registry.entries().len(), 28);
+        assert_eq!(registry.entries().len(), 29);
         let stored = serde_json::to_string(registry.entries()).unwrap();
         assert!(stored.len() < MAX_SHORTCUT_SETTINGS_BYTES);
         assert_eq!(
@@ -389,7 +406,11 @@ mod tests {
         );
         let mut entries = registry.0;
         entries[0].enabled = false;
-        entries[9].keywords = vec!["video".into()];
+        entries
+            .iter_mut()
+            .find(|e| e.id == "youtube")
+            .unwrap()
+            .keywords = vec!["video".into()];
         entries.push(custom());
         let saved = serde_json::to_string(&entries).unwrap();
         let loaded = ShortcutRegistry::from_setting(&saved).unwrap();
@@ -398,7 +419,7 @@ mod tests {
         assert_eq!(loaded.parse("ex cats").shortcut, Some("custom:example"));
         assert_eq!(
             ShortcutRegistry::from_setting("").unwrap().entries().len(),
-            28
+            29
         );
     }
 
@@ -427,6 +448,88 @@ mod tests {
     }
 
     #[test]
+    fn existing_shortcuts_keep_their_keys_when_video_search_arrives() {
+        let mut entries = ShortcutRegistry::default().0;
+        entries.retain(|e| e.id != "videos");
+        entries[0].enabled = false;
+        let mut personal = custom();
+        personal.keywords = vec!["GV".into()];
+        entries.push(personal);
+        let saved = serde_json::to_string(&entries).unwrap();
+        let registry = ShortcutRegistry::from_setting(&saved).unwrap();
+        assert_eq!(registry.parse("gv coast").shortcut, Some("custom:example"));
+        assert_eq!(registry.parse("coast !videos").shortcut, Some("videos"));
+        assert!(!registry.entries()[0].enabled);
+
+        let mut updated = registry.0;
+        updated
+            .iter_mut()
+            .find(|e| e.id == "videos")
+            .unwrap()
+            .enabled = false;
+        let saved = serde_json::to_string(&updated).unwrap();
+        let registry = ShortcutRegistry::from_setting(&saved).unwrap();
+        assert_eq!(registry.parse("coast !videos").shortcut, None);
+        assert_eq!(registry.to_setting().as_deref(), Some(saved.as_str()));
+    }
+
+    #[test]
+    fn video_search_never_takes_personal_keys_or_displaces_a_full_list() {
+        let mut entries = ShortcutRegistry::default().0;
+        entries.retain(|entry| entry.id != "videos");
+        let mut taken = entries.clone();
+        taken.push(SearchShortcut {
+            keywords: vec!["GV".into(), "videos".into()],
+            ..custom()
+        });
+        entries.extend((entries.len()..MAX_SHORTCUTS).map(|i| SearchShortcut {
+            id: format!("custom:site{i}"),
+            keywords: vec![format!("site{i}")],
+            ..custom()
+        }));
+        for saved in [taken, entries] {
+            let value = serde_json::to_string(&saved).unwrap();
+            let registry = ShortcutRegistry::from_setting(&value).unwrap();
+            assert_eq!(registry.entries(), saved);
+            assert_eq!(registry.to_setting(), Some(value));
+        }
+    }
+
+    #[test]
+    fn video_search_is_added_only_when_the_saved_shortcuts_still_fit() {
+        let mut entries = ShortcutRegistry::default().0;
+        entries[0].enabled = false;
+        let defaults = entries.len();
+        entries.extend((0..16).map(|i| SearchShortcut {
+            id: format!("custom:site{i}"),
+            keywords: vec![format!("site{i}")],
+            ..custom()
+        }));
+        let mut padding = MAX_SHORTCUT_SETTINGS_BYTES - serde_json::to_vec(&entries).unwrap().len();
+        for entry in &mut entries[defaults..] {
+            let bytes = padding.min(1800);
+            entry.home_url.push_str(&"x".repeat(bytes));
+            padding -= bytes;
+        }
+
+        entries.retain(|entry| entry.id != "videos");
+        assert!(entries.len() < MAX_SHORTCUTS);
+        let saved = serde_json::to_string(&entries).unwrap();
+        let upgraded = ShortcutRegistry::from_setting(&saved).unwrap();
+        assert!(upgraded.get("videos").is_some());
+        assert_eq!(
+            upgraded.to_setting().unwrap().len(),
+            MAX_SHORTCUT_SETTINGS_BYTES
+        );
+
+        entries.last_mut().unwrap().home_url.push('x');
+        let saved = serde_json::to_string(&entries).unwrap();
+        let preserved = ShortcutRegistry::from_setting(&saved).unwrap();
+        assert_eq!(preserved.entries(), entries);
+        assert_eq!(preserved.to_setting().as_deref(), Some(saved.as_str()));
+    }
+
+    #[test]
     fn a_list_saved_with_a_retired_default_loads_without_it() {
         let mut entries = ShortcutRegistry::default().0;
         entries[1].enabled = false;
@@ -442,7 +545,7 @@ mod tests {
         });
         let loaded =
             ShortcutRegistry::from_setting(&serde_json::to_string(&entries).unwrap()).unwrap();
-        assert_eq!(loaded.entries().len(), 28);
+        assert_eq!(loaded.entries().len(), 29);
         assert!(loaded.entries().iter().all(|entry| entry.id != "npm"));
         assert!(!loaded.entries()[1].enabled);
         assert_eq!(loaded.parse("npm cats").shortcut, None);

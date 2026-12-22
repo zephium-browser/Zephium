@@ -380,3 +380,8 @@ Rollback and teardown disconnect the visual before retryable controller close.
 Reparenting a composed view is refused. Recheck two simultaneous views,
 construction rollback, overlapping commits and device recovery on Windows
 when rebasing. Upstream and standalone dependencies are unchanged.
+
+- Focused macOS child views forward Cmd+Z, Shift+Cmd+Z, and Cmd+A to WebKit
+  before the Edit menu (#663). Key translation uses the Command layout with
+  Shift and Caps Lock removed. The event's Shift flag still distinguishes
+  redo from undo and excludes Shift+Cmd+A.

@@ -3,11 +3,51 @@ use std::time::Duration;
 use url::Url;
 use zephium_core::search::SearchEngine;
 pub use zephium_map::session::Failure as PageFailure;
-use zephium_map::{query::Confidence, read_query, read_results, FirstLayer, ResultsRead, Wall};
-pub use zephium_map_driver::{
-    inspect_results, IllustratedPage, PageTile, Reading, ResultsPage, ResultsSource,
+use zephium_map::{
+    query::Confidence, read_query, results::read_browser_results as read_results, FirstLayer,
+    ResultsRead, Wall,
 };
 use zephium_map_driver::{parse_results_page, MAX_RESULTS_SOURCE_BYTES};
+pub use zephium_map_driver::{IllustratedPage, PageTile, Reading, ResultsPage, ResultsSource};
+
+pub fn inspect_results(
+    page: &ResultsPage,
+    engine: SearchEngine,
+    query: &str,
+) -> zephium_map_driver::ResultsInspection {
+    let mut inspection = zephium_map_driver::inspect_results(page, engine, query);
+    if inspection.pending
+        && engine == SearchEngine::Google
+        && !page.html.starts_with("<!--loading-->")
+        && answers::read_answers(page, query)
+            .is_ok_and(|found| found.iter().any(answers::Answer::stands_alone))
+    {
+        inspection.pending = false;
+    }
+    inspection
+}
+
+/// Only committed external pages can become cards. Reject other engine
+/// hops, ad targets, credentials and non-public destinations.
+pub fn result_destination(raw: &str) -> Option<Url> {
+    if raw.len() > zephium_core::navigation::MAX_URL_BYTES {
+        return None;
+    }
+    let url = Url::parse(raw).ok()?;
+    if matches!(
+        url.host_str(),
+        Some("consent.google.com" | "accounts.google.com" | "sorry.google.com")
+    ) || !address(&url)
+        || !zephium_public_fetch::guard::public_target(&url)
+    {
+        return None;
+    }
+    let direct = zephium_map::results::result_link(SearchEngine::Google, &url)?;
+    (direct.host_str() == url.host_str()
+        && direct.path() == url.path()
+        && direct.query() == url.query())
+    .then_some(url)
+}
 
 /// Budget for optional page details and artwork from submission, leaving
 /// room for the last layout pass before the four-second mark.
@@ -70,13 +110,15 @@ pub fn tile_limit(engine: SearchEngine, url: &Url, continuation: bool) -> usize 
     }
 }
 
+struct Loaded {
+    layer: FirstLayer,
+    tiles: Vec<PageTile>,
+    answers: Vec<answers::Answer>,
+}
+
 /// A continuation is only offered to the window displaying the original map.
 impl HiddenPage<'_> {
-    async fn load(
-        &self,
-        request: &Request,
-        continuation: bool,
-    ) -> Result<(FirstLayer, Vec<PageTile>)> {
+    async fn load(&self, request: &Request, continuation: bool) -> Result<Loaded> {
         let engine = self.engine;
         let url = request.engine_page(engine).ok_or(Error::Invalid)?;
         let query = request.query.clone();
@@ -84,6 +126,8 @@ impl HiddenPage<'_> {
         let (page, tiles) = tokio::time::timeout(
             if media.is_some() {
                 TAB_TIMEOUT
+            } else if engine == SearchEngine::Google {
+                Duration::from_secs(2)
             } else {
                 Duration::from_secs(21)
             },
@@ -97,10 +141,26 @@ impl HiddenPage<'_> {
             return Err(Error::Refused);
         }
         let language = request.language.clone();
+        let general = engine == SearchEngine::Google && request.parts.is_empty();
         tokio::task::spawn_blocking(move || {
-            extract(page, engine, query).map(|mut layer| {
-                super::languages::prefer(&mut layer, &language);
-                (layer, tiles)
+            let answers = if general {
+                answers::read_answers(&page, &query)?
+            } else {
+                Vec::new()
+            };
+            let mut layer = match extract(page, engine, query) {
+                Err(Error::Wall(Wall::Unreadable))
+                    if answers.iter().any(answers::Answer::stands_alone) =>
+                {
+                    FirstLayer::default()
+                }
+                result => result?,
+            };
+            super::languages::prefer(&mut layer, &language);
+            Ok(Loaded {
+                layer,
+                tiles,
+                answers,
             })
         })
         .await
@@ -124,7 +184,7 @@ impl HiddenPage<'_> {
         }
         let mut tab = original.request.clone();
         tab.parts = vec![kind];
-        let (layer, tiles) = self.load(&tab, true).await?;
+        let Loaded { layer, tiles, .. } = self.load(&tab, true).await?;
         Ok(MediaTab {
             request: original.request.clone(),
             engine: self.engine,
@@ -310,13 +370,47 @@ fn collect(
                 source: None,
             });
         }
+        if let Some(line) = brand.shown_address {
+            facts.push(Fact {
+                name: "address".into(),
+                value: Value::Text(line),
+                unit: None,
+                as_of: None,
+                source: None,
+            });
+        }
+        // Keep captured marks with session pixels. They belong to this
+        // exact row, never to the redirect service's origin.
+        if kind == Kind::Web
+            && is_result_redirect(&url)
+            && let zephium_map::results::ResultIcon::Source(mark) = &brand.icon
+            && let Some(encoded) = mark
+                .path()
+                .strip_prefix(zephium_core::icon::RGBA32_MIME)
+                .and_then(|s| s.strip_prefix(";base64,"))
+            && let Some(rgba) = zephium_core::icon::decode_rgba32(encoded)
+        {
+            let side = zephium_core::icon::ICON_SIDE as u32;
+            subject.tiles.push(std::sync::Arc::new(PageTile {
+                url: url.clone(),
+                width: side,
+                height: side,
+                rgba,
+            }));
+        }
         let item = Item {
             id: format!("{prefix}-{rank}"),
             site: Site {
                 name: brand
                     .site
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| url.host_str().unwrap_or_default().into()),
+                    .unwrap_or_else(|| {
+                        if is_result_redirect(&url) {
+                            "Web result".into()
+                        } else {
+                            url.host_str().unwrap_or_default().into()
+                        }
+                    }),
                 icon: match brand.icon {
                     zephium_map::results::ResultIcon::Source(icon) if address(&icon) => {
                         Some((*icon).clone())
@@ -470,9 +564,14 @@ impl Source for HiddenPage<'_> {
         publish(&subject);
         // Retry only unreadable web results, never a challenge, a refusal,
         // a media tab or a page which has already published rows.
-        let (layer, tiles) = tokio::time::timeout(Duration::from_secs(21), async {
+        let Loaded {
+            layer,
+            tiles,
+            answers,
+        } = tokio::time::timeout(Duration::from_secs(21), async {
             let first = self.load(&subject.request, false).await;
-            if subject.request.parts.is_empty()
+            if self.engine != SearchEngine::Google
+                && subject.request.parts.is_empty()
                 && matches!(first, Err(Error::Wall(Wall::Unreadable)))
             {
                 self.load(&subject.request, false).await
@@ -482,6 +581,7 @@ impl Source for HiddenPage<'_> {
         })
         .await
         .map_err(|_| Error::Unavailable)??;
+        subject.answers = answers.into();
         subject.tiles = tiles.into_iter().map(std::sync::Arc::new).collect();
         subject.expected.clear();
         collect(&mut subject, layer, None, publish)?;

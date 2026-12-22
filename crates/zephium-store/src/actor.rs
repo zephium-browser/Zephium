@@ -682,6 +682,56 @@ impl SqliteStore {
         reply.recv_timeout(STORE_RPC_TIMEOUT).ok()
     }
 
+    pub fn replace_setting_pair(
+        &self,
+        pair: [(String, Option<String>, Option<String>); 2],
+    ) -> Option<bool> {
+        if pair[0].0 == pair[1].0
+            || pair.iter().any(|(key, before, after)| {
+                key.is_empty()
+                    || key.len() > MAX_SETTING_KEY_BYTES
+                    || before
+                        .iter()
+                        .chain(after)
+                        .any(|s| s.len() > MAX_SETTING_VALUE_BYTES)
+                    || (before.is_some() && after.is_none())
+            })
+        {
+            return None;
+        }
+        let pending = self.pending_settings.clone();
+        self.control_request(move |hub| {
+            let lock = || pending.lock().unwrap_or_else(|e| e.into_inner());
+            let mut mailbox = lock();
+            if pair
+                .iter()
+                .any(|(key, _, _)| mailbox.pending.contains_key(key))
+            {
+                return None;
+            }
+            let added: Vec<_> = pair
+                .iter()
+                .filter(|(key, _, next)| next.is_some() && !mailbox.contains_key(key))
+                .map(|(key, _, _)| key.clone())
+                .collect();
+            if mailbox.unique_keys() + added.len() > MAX_PENDING_SETTINGS {
+                return None;
+            }
+            mailbox.known_keys.extend(added.iter().cloned());
+            drop(mailbox);
+            let result = hub.replace_setting_pair(&pair).ok();
+            if result != Some(true) && !added.is_empty() {
+                let mut mailbox = lock();
+                for key in added {
+                    if !mailbox.pending.contains_key(&key) {
+                        mailbox.known_keys.remove(&key);
+                    }
+                }
+            }
+            result
+        })?
+    }
+
     pub(crate) fn control_request<T: Send + 'static>(
         &self,
         request: impl FnOnce(&mut Hub) -> T + Send + 'static,
@@ -2050,7 +2100,7 @@ impl Store for SqliteStore {
 
 fn admissible_session(session: &SessionState) -> bool {
     const MAX_NAME_BYTES: usize = MAX_SESSION_NAME_CHARS * 4;
-    const MAX_URL_BYTES: usize = 8 * 1024;
+    const MAX_URL_BYTES: usize = navigation::MAX_URL_BYTES;
     const MAX_TITLE_BYTES: usize = zephium_core::item::MAX_PAGE_TITLE_CHARS * 4;
 
     session.profiles.len() <= MAX_SESSION_PROFILES

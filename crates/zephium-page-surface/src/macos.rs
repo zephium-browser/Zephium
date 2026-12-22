@@ -426,7 +426,7 @@ impl Sent {
     }
 }
 
-#[cfg(all(debug_assertions, feature = "check-app"))]
+#[cfg(any(feature = "measure", all(debug_assertions, feature = "check-app")))]
 impl Host {
     fn page_hit(&self, local: NSPoint) -> Option<Retained<NSView>> {
         let hit = self
@@ -434,6 +434,34 @@ impl Host {
             .hitTest(self.scaler.convertPoint_toView(local, Some(&self.root)))?;
         let page = page_in(&self.scaler)?;
         hit.isDescendantOf(&page).then_some(hit)
+    }
+
+    #[cfg(feature = "measure")]
+    pub(super) fn renderer(&self) -> Option<i32> {
+        let page = page_in(&self.scaler)?;
+        // SAFETY: page_in found a live WKWebView on the main thread.
+        // Match the optional process query used by the engine's page probe.
+        let supported: bool =
+            unsafe { msg_send![&*page, respondsToSelector: objc2::sel!(_webProcessIdentifier)] };
+        if !supported {
+            return None;
+        }
+        // SAFETY: the selector above returns pid_t on macOS.
+        let pid: i32 = unsafe { msg_send![&*page, _webProcessIdentifier] };
+        (pid > 0).then_some(pid)
+    }
+
+    #[cfg(feature = "measure")]
+    pub(super) fn measure_click(&self, x: f64, y: f64) -> Result<()> {
+        self.send_click(x, y)
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl Host {
+    pub(super) fn click(&self, x: f64, y: f64) -> Result<()> {
+        ensure!(self.scaler.window().is_some_and(|w| w.isKeyWindow()));
+        self.send_click(x, y)
     }
 
     // A background check can inspect its own first responder without
@@ -453,9 +481,11 @@ impl Host {
         self.page_hit(NSPoint::new(size.width / 2., size.height / 2.))
             .is_some()
     }
-
+}
+#[cfg(any(feature = "measure", all(debug_assertions, feature = "check-app")))]
+impl Host {
     /// Straight to the page, even if another window is in front.
-    pub(super) fn click(&self, x: f64, y: f64) -> Result<()> {
+    fn send_click(&self, x: f64, y: f64) -> Result<()> {
         let local = NSPoint::new(x, self.scaler.bounds().size.height - y);
         let hit = self
             .page_hit(local)
@@ -465,7 +495,9 @@ impl Host {
         hit.mouseUp(&up);
         Ok(())
     }
-
+}
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl Host {
     /// What the window is sent when a person presses there.
     pub(super) fn press(&self, x: f64, y: f64) -> Result<Option<Sent>> {
         let local = NSPoint::new(x, self.scaler.bounds().size.height - y);
@@ -483,6 +515,7 @@ impl Host {
         }
         if !window.isKeyWindow() {
             println!("SEEN press the window has lost the front, someone may be using the computer");
+            anyhow::bail!("page window is not key");
         }
         println!(
             "SEEN press local hit={:?} exposed={} hidden={} ground={}",
@@ -531,12 +564,13 @@ impl Host {
             frame: self.root.clone(),
         })
     }
-
+}
+#[cfg(any(feature = "measure", all(debug_assertions, feature = "check-app")))]
+impl Host {
     fn mouse(&self, local: NSPoint) -> Result<[Retained<objc2_app_kit::NSEvent>; 2]> {
         use objc2_app_kit::{NSEvent, NSEventType};
         use objc2_foundation::NSProcessInfo;
         let window = self.scaler.window().context("missing window")?;
-        ensure!(window.isKeyWindow());
         let point = self.scaler.convertPoint_toView(local, None);
         // Each press has its own number, as a mouse gives them.
         static PRESS: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(1);

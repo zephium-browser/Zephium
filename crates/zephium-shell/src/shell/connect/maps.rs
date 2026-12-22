@@ -144,27 +144,39 @@ impl Shell {
             };
             let _ = this.update_in(cx, |this, w, cx| {
                 let problem = result.err();
-                this.search.update(cx, |l, cx| l.finish(problem, cx));
-                let needs_page = match problem {
-                    Some(zephium_search::Error::Wall(wall)) => {
-                        wall == zephium_search::Wall::Unreadable
-                    }
-                    Some(_) => true,
-                    None => false,
-                };
+                use zephium_search::{Error, Wall};
+                let needs_page = matches!(
+                    problem,
+                    Some(
+                        Error::Wall(
+                            Wall::Unreadable
+                                | Wall::Consent
+                                | Wall::Challenge
+                                | Wall::LoginRequired
+                        ) | Error::Unavailable
+                            | Error::Limit
+                            | Error::Protocol
+                            | Error::Offline
+                    )
+                );
                 // Following a profile search never asks to navigate this window.
                 if requested_here
-                    && this.store.link.private
                     && needs_page
+                    && this.places.open.is_none()
                     && this.place == Place::Canvas
                     && this
                         .search
                         .read(cx)
                         .subject()
-                        .is_some_and(|s| s.hits().is_empty())
+                        .is_some_and(|s| s.hits().is_empty() && s.answers().is_empty())
                     && let Some(url) = this.search.read(cx).engine_page()
                 {
+                    this.search.update(cx, |l, cx| l.return_to_previous(cx));
+                    this.connected.map.current = this.search.read(cx).card();
+                    this.link_search(cx);
                     this.open_page(url.to_string(), Origin::Field);
+                } else {
+                    this.search.update(cx, |l, cx| l.finish(problem, cx));
                 }
                 this.connected.map.task = None;
                 if let Ok(id) = result {
@@ -439,6 +451,55 @@ impl Shell {
             let camera = self.canvas.read(cx).camera();
             let to = crate::shell::camera::reveal(camera, seen, self.area());
             self.canvas.update(cx, |c, cx| c.glide(to, cx));
+        }
+        if let Ok(link) = url::Url::parse(&e.url)
+            && zephium_search::is_result_redirect(&link)
+        {
+            let scope = self.store.state.canvas.scope;
+            if !self.store.state.canvas.bindings.cards.contains_key(&id) {
+                return;
+            }
+            let (key, keep, title) = (e.key, e.keep, e.title.to_string());
+            if self.connected.map.keep.contains_key(&key) {
+                return;
+            }
+            let (Some(host), Some(subject)) = (self.search_source(), subject) else {
+                self.notice("Couldn’t open this result", cx);
+                return;
+            };
+            let task = cx.spawn(async move |this, cx| {
+                let destination = host.follow_result(&subject, &link).await;
+                let _ = this.update(cx, |s, cx| {
+                    s.connected.map.keep.remove(&key);
+                    if !s.current_search(id)
+                        || s.store.state.canvas.scope != scope
+                        || !s.store.state.canvas.bindings.cards.contains_key(&id)
+                        || !s
+                            .search
+                            .read(cx)
+                            .subject()
+                            .is_some_and(|current| current.contains_action(&link))
+                    {
+                        return;
+                    }
+                    if let Some(url) = destination {
+                        s.save_result(
+                            id,
+                            key,
+                            keep,
+                            p::Open::Page {
+                                url: url.into(),
+                                title,
+                            },
+                            pos,
+                        );
+                    } else {
+                        s.notice("Couldn’t open this result", cx);
+                    }
+                });
+            });
+            self.connected.map.keep.insert(key, task);
+            return;
         }
         let picture = e.picture.as_ref().zip(subject.as_ref());
         if let Some((item_id, subject)) = picture

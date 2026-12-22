@@ -202,10 +202,10 @@ pub(crate) fn new(store: Arc<SqliteStore>, id: ProfileId) -> Bookmarks {
                 let (nodes, partial) =
                     zephium_import::bookmarks(&locations, browser, &profile).map_err(unread)?;
                 // Nothing to offer is no reason to refuse the rest.
-                list.pinned = zephium_import::essentials(&locations, browser, &profile)
-                    .unwrap_or_default()
-                    .into();
-                skipped = partial;
+                let (pinned, cut) =
+                    zephium_import::essentials(&locations, browser, &profile).unwrap_or_default();
+                list.pinned = pinned.into();
+                skipped = partial || cut;
                 Some(R::Import {
                     folder: browser.name().into(),
                     nodes,

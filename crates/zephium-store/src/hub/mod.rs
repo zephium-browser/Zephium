@@ -619,6 +619,8 @@ fn invalid_data(message: &str) -> rusqlite::Error {
 }
 
 mod carry;
+#[cfg(feature = "migration-check")]
+pub mod legacy_fixture;
 mod publish;
 pub use carry::{import_browser, BrowserImport, ImportProgress, StagedProfiles};
 pub use publish::{ImportPlan, IMPORT_REPORT};

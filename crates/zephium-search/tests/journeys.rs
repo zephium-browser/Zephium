@@ -352,6 +352,11 @@ async fn localized_results_preserve_distinct_products_and_the_original_query() {
     let engine = SearchEngine::default();
     let url = req.engine_page(engine).unwrap();
     assert!(engine.shows_results_for(&url, "Apple"));
+    assert_eq!(engine, SearchEngine::Google);
+    for key in ["hl", "gl"] {
+        assert!(url.query_pairs().any(|(k, v)| k == key && v == "pl"));
+    }
+    let url = req.engine_page(SearchEngine::DuckDuckGo).unwrap();
     assert!(url.query_pairs().any(|(k, v)| k == "kl" && v == "pl-pl"));
     let reader=Saved("<main><article><h2><a href='https://apple.com/en/store?id=1'>Apple store</a></h2></article><article><h2><a href='https://apple.com/pl/store?id=1'>Apple sklep</a></h2></article><article><h2><a href='https://apple.com/pl/store?id=2'>Apple sklep 2</a></h2></article></main>".into());
     let subject = HiddenPage {

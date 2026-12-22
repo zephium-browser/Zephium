@@ -53,13 +53,8 @@ fn line(a: Point, b: Point, color: Hsla, window: &mut Window) {
     }
 }
 
-fn text_size(base: f32, zoom: f32, moving: bool) -> f32 {
-    let size = (base * zoom).clamp(6., 128.);
-    if moving {
-        (size / 2.).round() * 2.
-    } else {
-        size
-    }
+fn text_size(base: f32, zoom: f32) -> f32 {
+    ((base * zoom).clamp(6., 128.) * 32.).round() / 32.
 }
 
 impl Canvas {
@@ -147,13 +142,7 @@ impl Canvas {
                 continue;
             }
             let detail = detail(id);
-            let text = (detail != Detail::Far).then(|| {
-                text_size(
-                    self.style.text_size,
-                    scale,
-                    self.travel.is_some() || self.manipulating(),
-                )
-            });
+            let text = (detail != Detail::Far).then(|| text_size(self.style.text_size, scale));
             let frame = CardFrame {
                 id,
                 bounds: projected,
@@ -249,9 +238,14 @@ impl Canvas {
         }
         self.cards.pages(&pages, self.manipulating(), window, cx);
         if self.opened.is_none() {
-            for page in pages.iter().filter(|page| !self.cards.in_use(page.id)) {
+            for page in &pages {
                 let at = bounds(page.clip);
-                let mut guard = self.guard(cx);
+                let mut guard =
+                    if !page.moving && !self.moves_by_hand() && self.cards.interactive(page.id) {
+                        self.page_input(page.id, cx)
+                    } else {
+                        self.guard(cx)
+                    };
                 guard.prepaint_as_root(at.origin, at.size.into(), window, cx);
                 prepared[page.order].guard = Some(guard);
             }
@@ -340,8 +334,33 @@ impl Canvas {
 }
 
 impl Canvas {
-    /// What keeps the pointer from a page, so that the canvas moves and its
-    /// card can be taken there too.
+    // Native surfaces skip bubbling. Observe the press in capture and leave
+    // it to the native view unless it completes an entry double click.
+    // Once inside, further double clicks belong to text selection.
+    fn page_input(&self, id: Id, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .size_full()
+            .capture_any_mouse_down(cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                if e.button != gpui::MouseButton::Left {
+                    this.first_press = None;
+                    return;
+                }
+                if e.click_count == 2 && this.first_press.take() == Some(id) {
+                    cx.stop_propagation();
+                    cx.emit(Intent::Open(id));
+                } else if !this.cards.in_use(id) {
+                    this.first_press = Some(id);
+                    this.selection.select(id, false);
+                    this.touched = true;
+                    cx.emit(Intent::UsePage(id));
+                    cx.notify();
+                } else {
+                    this.first_press = None;
+                }
+            }))
+            .into_any_element()
+    }
+
     fn guard(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("guard")
@@ -409,6 +428,7 @@ impl Render for Canvas {
             .map(|id| self.cards.label(id))
             .unwrap_or_else(|| self.style.label.clone());
         div()
+            .quantize_glyphs()
             .id("workspace-canvas")
             .size_full()
             .track_focus(&self.focus)
@@ -426,9 +446,10 @@ impl Render for Canvas {
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(Self::down))
             .on_mouse_down(gpui::MouseButton::Middle, cx.listener(Self::down))
             .on_key_down(cx.listener(Self::key))
-            .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, _| {
-                if event.keystroke.key == "space" {
+            .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, cx| {
+                if event.keystroke.key == "space" && this.space {
                     this.space = false;
+                    cx.notify();
                 }
             }))
             .child(

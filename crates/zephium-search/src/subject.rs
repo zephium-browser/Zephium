@@ -91,6 +91,9 @@ struct Index {
 }
 
 fn story(item: &Item) -> Option<String> {
+    if crate::is_result_redirect(&item.url) {
+        return None;
+    }
     if !matches!(item.kind, Kind::Web | Kind::News | Kind::Paper) {
         return None;
     }
@@ -122,6 +125,7 @@ pub struct Subject {
     pub(crate) entity: Option<Entity>,
     pub(crate) entity_at: usize,
     pub(crate) tiles: Vec<std::sync::Arc<PageTile>>,
+    pub(crate) answers: std::sync::Arc<[answers::Answer]>,
     hits: Vec<Hit>,
     index: Index,
     folded: bool,
@@ -141,6 +145,7 @@ impl Subject {
             entity: None,
             entity_at: 0,
             tiles: vec![],
+            answers: Default::default(),
             hits: vec![],
             index: Index::default(),
             folded: false,
@@ -152,6 +157,23 @@ impl Subject {
     }
     pub fn take_tiles(&mut self) -> Vec<std::sync::Arc<PageTile>> {
         std::mem::take(&mut self.tiles)
+    }
+    pub fn contains_action(&self, url: &url::Url) -> bool {
+        use answers::Answer;
+        self.hits()
+            .iter()
+            .flat_map(Hit::records)
+            .any(|r| r.item.url == *url)
+            || self.answers().iter().any(|answer| match answer {
+                Answer::Video(v) => v.url == *url,
+                Answer::TopStory(s) => s.url == *url,
+                Answer::Product(p) => p.offers.iter().any(|o| o.url == *url),
+                _ => false,
+            })
+    }
+
+    pub fn answers(&self) -> &[answers::Answer] {
+        &self.answers
     }
     pub fn page_pictures(&self) -> impl Iterator<Item = &Url> {
         self.hits
@@ -393,6 +415,9 @@ impl Subject {
                 .find(|r| r.item.id == *id)
                 .ok_or(Error::Invalid)?
                 .item;
+            if crate::is_result_redirect(&item.url) {
+                return Err(Error::Refused);
+            }
             batch.push((
                 Open::Page {
                     url: item.url.to_string(),
@@ -411,7 +436,11 @@ impl Subject {
     pub fn image_link(&self, id: &str) -> Result<Open> {
         let hit = self.find(id).ok_or(Error::Invalid)?;
         let item = &hit.first.item;
-        if item.kind != Kind::Image || item.id != id || item.picture.is_none() {
+        if crate::is_result_redirect(&item.url)
+            || item.kind != Kind::Image
+            || item.id != id
+            || item.picture.is_none()
+        {
             return Err(Error::Invalid);
         }
         Ok(Open::Page {
@@ -456,6 +485,7 @@ impl Subject {
             .hits
             .iter()
             .flat_map(Hit::records)
+            .filter(|r| !crate::is_result_redirect(&r.item.url))
             .map(|r| match r.item.keep {
                 Keep::Always => Saved::Full(Box::new(r.clone())),
                 Keep::Session => Saved::Link {

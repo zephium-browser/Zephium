@@ -396,13 +396,22 @@ pub(crate) fn portable_name(part: &str) -> bool {
     if part.contains(':') || part.ends_with('.') || part.ends_with(' ') {
         return false;
     }
-    let stem = part.split('.').next().unwrap_or(part).to_ascii_uppercase();
+    let stem = part
+        .split('.')
+        .next()
+        .unwrap_or(part)
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
     let device = matches!(
         stem.as_str(),
         "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || ((stem.starts_with("COM") || stem.starts_with("LPT"))
-        && stem.len() == 4
-        && stem.as_bytes()[3].is_ascii_digit());
+    ) || stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|number| {
+            (number.len() == 1 && number.as_bytes()[0].is_ascii_digit())
+                || matches!(number, "\u{b9}" | "\u{b2}" | "\u{b3}")
+        });
     !device
 }
 
@@ -591,7 +600,17 @@ mod tests {
             super::normalize_resource("/js/app.js").as_deref(),
             Some("js/app.js")
         );
-        for path in ["C:/x.js", "js/CON.js", "js/a.js:zone", "js/a."] {
+        for path in [
+            "C:/x.js",
+            "js/CON.js",
+            "js/CON .txt",
+            "js/COM0.js",
+            "js/LPT0.txt",
+            "js/COM\u{b9}.js",
+            "js/LPT\u{b2}.log",
+            "js/a.js:zone",
+            "js/a.",
+        ] {
             assert_eq!(super::normalize_resource(path), None, "{path}");
         }
     }

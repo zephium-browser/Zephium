@@ -128,6 +128,20 @@ impl Placement {
         dx * dx + dy * dy <= r * r
     }
 
+    // Clip a narrowing pane. When it grows beyond the old surface, fill
+    // both axes uniformly, keeping the document anchored at the top left.
+    fn holding(mut self, previous: Placement) -> Self {
+        // Keep the intended hit region even when the caller supplied a clip
+        // spanning several panes and the old surface is wider than this one.
+        self.clip = self.visible().unwrap_or(Rect::new(0., 0., 0., 0.));
+        let frame = previous.native_frame();
+        let fill = (self.bounds.height / frame.height).max(1.);
+        self.bounds.width = self.bounds.width.max(frame.width * fill);
+        self.laid = Some((frame.width, frame.height));
+        self.scale = previous.scale;
+        self
+    }
+
     fn visible(self) -> Option<Rect> {
         let a = self.bounds;
         let b = self.clip;
@@ -185,6 +199,18 @@ impl Surface {
     /// The layout the page has now, if it is on screen.
     fn laid(&self) -> Option<Placement> {
         self.placement.filter(|_| self.active.is_some())
+    }
+
+    /// Keep a live viewport fixed until the divider is released.
+    pub fn during_resize(&self, next: Placement) -> Placement {
+        #[cfg(windows)]
+        if !self.native.composed() {
+            return next;
+        }
+        match self.laid() {
+            Some(previous) if next.laid.is_none() => next.holding(previous),
+            _ => next,
+        }
     }
 
     /// On its way a page keeps the layout it has. It only grows at its foot,
@@ -412,6 +438,26 @@ impl PageSurface for Surface {
     }
 }
 
+#[cfg(feature = "measure")]
+impl Surface {
+    #[cfg(target_os = "macos")]
+    pub fn measured_renderer(&self) -> Option<i32> {
+        self.native.renderer()
+    }
+
+    /// Local fixture only. Exercise the renderer zoom without moving keyboard focus.
+    pub fn measure_click(&self) -> Result<f64> {
+        let p = self
+            .placement
+            .ok_or_else(|| anyhow::anyhow!("missing placement"))?;
+        ensure!(self.shown && p.laid.is_none() && p.scale < 1.);
+        let (x, y) = (p.bounds.width / 2., p.bounds.height / 2.);
+        ensure!(p.contains(p.bounds.x + x, p.bounds.y + y, &[]));
+        self.native.measure_click(x, y)?;
+        Ok(p.scale)
+    }
+}
+
 #[cfg(all(debug_assertions, feature = "check-app"))]
 impl Surface {
     pub fn ready_for_input(&self) -> bool {
@@ -481,6 +527,41 @@ mod tests {
         for scale in [0., f64::NAN, -1., 0.00001] {
             assert!(Placement { scale, ..p }.viewport().is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn reversing_a_divider_keeps_one_viewport_until_release() -> Result<()> {
+        let original = Placement {
+            bounds: Rect::new(0., 0., 800., 600.),
+            clip: Rect::new(0., 0., 800., 600.),
+            laid: None,
+            scale: 0.8,
+            radius: 0.,
+            round: Round::All,
+            order: 0,
+            under: None,
+        };
+        let mut shown = original;
+        for i in 0..240 {
+            let offset = f64::from(i - 120);
+            let slot = Rect::new(offset, 10., 800. - offset, 600. + offset);
+            let target = Placement {
+                bounds: slot,
+                clip: Rect::new(-200., 0., 1400., 800.),
+                ..original
+            };
+            shown = target.holding(shown);
+            assert_eq!(shown.viewport()?, original.viewport()?);
+            assert_eq!(shown.visible(), Some(slot));
+            assert!(shown.native_frame().height * shown.stretch() >= slot.height - 0.001);
+        }
+        let released = Placement {
+            bounds: shown.clip,
+            laid: None,
+            ..shown
+        };
+        assert_ne!(released.viewport()?, original.viewport()?);
         Ok(())
     }
 

@@ -327,6 +327,11 @@ fn note(plan: &Plan, face: &Face, look: &Look, window: &mut Window, cx: &mut App
         text::reading()
     };
     let size = plan.text(title);
+    // At overview scale even the first line can fall outside the card.
+    // Avoid measuring a title that cannot fit or painting over the next row.
+    if room < size || plan.card.top() + pad + title.line * (size / title.size) > foot {
+        return;
+    }
     let mut y = plan.card.top() + pad + title.line * (size / title.size) / 2.;
     Words {
         words: face.title.clone(),

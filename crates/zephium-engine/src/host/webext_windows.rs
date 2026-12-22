@@ -200,8 +200,28 @@ struct Install {
     runtime: ExtensionRuntimeInstance,
     id: String,
     native: ICoreWebView2BrowserExtension,
+    options: Option<Box<url::Url>>,
     bridge: ExtensionView,
     action: Rc<RefCell<Action>>,
+}
+
+impl crate::WebviewEngine {
+    pub fn create_options_view(
+        &self,
+        item: ItemId,
+        partition: Partition,
+        install: ExtensionInstallId,
+        id: &str,
+        bounds: zephium_core::geometry::Rect,
+    ) -> bool {
+        let Some(runtime) = super::dispatch::extension_options_runtime(partition, install, id)
+        else {
+            return false;
+        };
+        self.queue_view(item, partition, move |h, active| {
+            h.create_windows_options_view(item, partition, runtime, bounds, active);
+        })
+    }
 }
 
 impl super::EngineHost {
@@ -412,6 +432,51 @@ impl super::EngineHost {
         self.windows_extensions.startups.clear();
     }
 
+    pub(super) fn windows_extension_options(
+        &self,
+        profile: ProfileId,
+        install: ExtensionInstallId,
+        id: &str,
+    ) -> Option<ExtensionRuntimeInstance> {
+        if self.windows_view_admission_blocked(profile)
+            || self.erasure_tombstones.contains(&profile)
+        {
+            return None;
+        }
+        let current = self.windows_extensions.installs.get(&(profile, install))?;
+        let url = current.options.as_deref()?;
+        (current.bridge.alive.get()
+            && current.id == id
+            && zephium_core::navigation::extension_document_id(url) == Some(id))
+        .then_some(current.runtime)
+    }
+
+    fn create_windows_options_view(
+        &mut self,
+        item: ItemId,
+        partition: Partition,
+        runtime: ExtensionRuntimeInstance,
+        bounds: zephium_core::geometry::Rect,
+        active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        if !active.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+        let url = self
+            .windows_extensions
+            .installs
+            .get(&(partition.profile(), runtime.install_id()))
+            .filter(|current| current.runtime == runtime && current.bridge.alive.get())
+            .and_then(|current| current.options.clone());
+        let Some(url) = url else {
+            self.sink
+                .emit_for(active, EngineEvent::ViewCreationFailed { id: item });
+            return;
+        };
+        self.create_view(item, partition, url.as_str(), bounds, active.clone());
+        self.install_restore_cover(item, &active, None);
+    }
+
     pub(crate) fn load_web_extension(&mut self, profile: ProfileId, load: WebExtensionLoad) {
         let install = load.install;
         let result = self.load_windows_extension(profile, load);
@@ -444,6 +509,13 @@ impl super::EngineHost {
         profile: ProfileId,
         load: WebExtensionLoad,
     ) -> Result<WebExtensionLoaded, String> {
+        if let Some(old) = self
+            .windows_extensions
+            .installs
+            .get_mut(&(profile, load.install))
+        {
+            old.options = None;
+        }
         if self.windows_view_admission_blocked(profile)
             || self.erasure_tombstones.contains(&profile)
         {
@@ -593,6 +665,7 @@ impl super::EngineHost {
                 runtime,
                 id: load.extension_id,
                 native: item,
+                options: loaded.options.clone(),
                 bridge,
                 action,
             },
@@ -1343,6 +1416,7 @@ impl super::EngineHost {
             .with_browser_extension_startup_gate(move |env, core| startup.authenticate(env, core))
             .with_initialization_script(&initialization)
             .with_initialization_script(zephium_webext::windows::POPUP_SIZE_SCRIPT)
+            .with_initialization_script(zephium_webext::windows::WINDOW_REMOVE_SCRIPT)
             .with_url("about:blank")
             .with_background_color(popup::BACKGROUND)
             .with_visible(true)

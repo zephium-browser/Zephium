@@ -7,7 +7,7 @@ import vm from 'node:vm';
 const library = new URL('../../crates/zephium-blocker/src/scriptlets/', import.meta.url);
 const source = (name) => readFileSync(new URL(name, library), 'utf8')
   .split('\n').filter((line) => !line.startsWith('//')).join('\n');
-const files = ['pattern.js', 'json-pruner.js', 'request-matcher.js', 'timer-booster.js', 'text-replacer.js',
+const files = ['pattern.js', 'constant.js', 'set-constant.js', 'json-pruner.js', 'request-matcher.js', 'timer-booster.js', 'text-replacer.js',
   'json-prune.js', 'json-prune-fetch-response.js', 'json-prune-xhr-response.js', 'nano-settimeout-booster.js',
   'nano-setinterval-booster.js', 'trusted-replace-fetch-response.js', 'trusted-replace-xhr-response.js',
   'trusted-prevent-dom-bypass.js', 'no-xhr-if.js', 'object-editor.js', 'trusted-edit-inbound-object.js',
@@ -88,6 +88,14 @@ const player = () => ({
   assert.ok(!context.zephiumPattern('/(/')('anything'));
 }
 
+{
+  const context = page('{}');
+  context.zephiumSetConstant('lowerBound', '-32767');
+  assert.equal(context.lowerBound, -32767);
+  context.zephiumSetConstant('outOfRange', '-32768');
+  assert.equal(context.outOfRange, undefined);
+}
+
 // json-prune: JSON.parse and Response.json.
 {
   const context = page('{}');
@@ -116,6 +124,19 @@ const player = () => ({
   const text = page('not json');
   text.zephiumJsonPruneFetchResponse('adSlots', '', 'propsToMatch', 'player');
   assert.equal(await (await text.fetch('/player')).text(), 'not json');
+  const plain = page(JSON.stringify(player()));
+  plain.zephiumJsonPruneFetchResponse('adSlots', '', 'propsToMatch', 'method:GET');
+  assert.equal((await (await plain.fetch('/x')).json()).adSlots, undefined);
+  const lower = page(JSON.stringify(player()));
+  lower.zephiumJsonPruneFetchResponse('adSlots', '', 'propsToMatch', 'method:POST');
+  assert.equal((await (await lower.fetch('/x', { method: 'post' })).json()).adSlots, undefined);
+  const post = new Request('https://example.test/x', { method: 'POST' });
+  assert.equal((await (await lower.fetch(post, { method: undefined })).json()).adSlots, undefined);
+  assert.ok((await (await lower.fetch(post, { method: 'get' })).json()).adSlots);
+  const inherited = Object.create({ method: 'post' });
+  assert.equal((await (await lower.fetch('/x', inherited)).json()).adSlots, undefined);
+  lower.Request = class extends Request {};
+  assert.equal((await (await lower.fetch(post)).json()).adSlots, undefined);
 }
 
 // json-prune-xhr-response: text and json response types.
@@ -140,6 +161,14 @@ const player = () => ({
   const early = request('https://www.youtube.com/youtubei/v1/player', '');
   early.readyState = 3;
   assert.ok(JSON.parse(early.responseText).adPlacements);
+  const lower = page('{}');
+  lower.zephiumJsonPruneXhrResponse('adSlots', '', 'propsToMatch', 'method:POST');
+  const posted = new lower.XMLHttpRequest();
+  posted.open('post', '/player');
+  posted.responseType = '';
+  posted.readyState = 4;
+  posted.body = JSON.stringify(player());
+  assert.equal(JSON.parse(posted.responseText).adSlots, undefined);
 }
 
 // The text replacer: `*`, strings and regular expressions as String.prototype.replace, and `includes`.
@@ -310,6 +339,16 @@ const playerText = () => JSON.stringify({
   qoe.open('GET', '/api/stats/qoe?x=1#frag', false);
   qoe.send();
   assert.equal(qoe.responseURL, 'https://www.youtube.com/api/stats/qoe?x=1');
+  for (const flag of [false, 0, null, '', undefined]) {
+    const xhr = new context.XMLHttpRequest();
+    const seen = [];
+    for (const type of ['readystatechange', 'load', 'loadend']) {
+      xhr.addEventListener(type, () => seen.push(type));
+    }
+    xhr.open('POST', 'https://www.youtube.com/api/stats/atr?ns=yt&docid=abc', flag);
+    xhr.send();
+    assert.deepEqual(seen, ['readystatechange', 'load', 'loadend']);
+  }
   const get = open('GET', 'https://www.youtube.com/api/stats/atr?ns=yt&docid=abc');
   get.send();
   await task();
@@ -797,6 +836,26 @@ const playerText = () => JSON.stringify({
   late.at(62000);
   late.at(63000);
   assert.deepEqual(late.player.loads, [['v1', 0]]);
+
+  // Returning to a tab while a navigation is still in flight must not
+  // reload the previous video, by either the poll or the player's event.
+  for (const signal of [false, true]) {
+    const returning = youtube();
+    returning.find();
+    returning.context.document.visibilityState = 'hidden';
+    returning.fire('yt-navigate-start');
+    returning.context.document.visibilityState = 'visible';
+    returning.fire('visibilitychange');
+    if (signal) { returning.signal(); }
+    returning.at(250);
+    returning.at(1250);
+    assert.deepEqual(returning.player.loads, []);
+    returning.player.id = 'v2';
+    returning.fire('yt-navigate-finish');
+    returning.at(1500);
+    returning.at(2500);
+    assert.deepEqual(returning.player.loads, [['v2', 0]]);
+  }
 
   // A navigation that never finished guards the player only for a while,
   // and not past playback asked for again.

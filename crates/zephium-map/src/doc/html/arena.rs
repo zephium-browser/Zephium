@@ -39,6 +39,8 @@ const ATTRIBUTE_NAMES: &[&str] = &[
     "data-layout",
     "data-result-icon",
     "data-result-site",
+    "data-result-address",
+    "data-result-direct",
     "data-result-duration",
     "data-result-age",
     "data-result-views",
@@ -291,6 +293,8 @@ impl Arena {
                 name,
                 "data-result-icon"
                     | "data-result-site"
+                    | "data-result-address"
+                    | "data-result-direct"
                     | "data-result-duration"
                     | "data-result-age"
                     | "data-result-views"
@@ -336,6 +340,8 @@ impl Arena {
             let cap = match name {
                 "data-result-icon" => crate::results::MAX_RESULT_ICON_CHARS,
                 "data-result-site" => 300,
+                "data-result-address" => 720,
+                "data-result-direct" => 2048,
                 "data-result-duration" => 12,
                 "data-result-age" | "data-result-views" | "data-result-clip" => 64,
                 "data-result-size" => 12,

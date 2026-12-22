@@ -790,7 +790,10 @@ impl w::Host for Host {
                 let mut text = String::new();
                 for hit in subject.hits() {
                     let i = &hit.first.item;
-                    if !safe(&i.title) || !page_reader::public_target(i.url.as_str()) {
+                    if zephium_search::is_result_redirect(&i.url)
+                        || !safe(&i.title)
+                        || !page_reader::public_target(i.url.as_str())
+                    {
                         continue;
                     }
                     let mut line = format!("{} {}", i.title, i.url);

@@ -20,6 +20,7 @@ function grid(tab) {
     item(i) { return this[i] ?? null; }
   }
   class Element extends Node {
+    matches() { return false; }
     getAttribute(key) { return this[key] ?? null; }
     closest(selector) { return selector === 'a[href]' ? this.link : null; }
     querySelector(selector) { return selector.startsWith('img') ? this.img : null; }
@@ -48,6 +49,7 @@ function grid(tab) {
     return Object.assign(img, { mode: 'lazy', loaded: false, alt: 'Coast', src });
   }
   class Document {
+    get readyState() { return "complete"; }
     querySelector() { return null; }
     querySelectorAll() { return tab === 'videos' ? pictures.map(img => img.link) : pictures; }
     elementFromPoint(x) { return pictures.find(img => img.box.left <= x && x < img.box.right); }

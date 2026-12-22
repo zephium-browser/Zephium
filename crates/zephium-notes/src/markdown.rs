@@ -82,6 +82,11 @@ pub fn outline(markdown: &str) -> Outline {
                     link_type,
                     dest_url,
                     ..
+                }
+                | Tag::Image {
+                    link_type: link_type @ LinkType::WikiLink { .. },
+                    dest_url,
+                    ..
                 } = tag
                 {
                     let key = if matches!(link_type, LinkType::WikiLink { .. }) {
@@ -157,12 +162,12 @@ pub fn outline(markdown: &str) -> Outline {
 /// anchor, no `.md` suffix, NFC, case-folded, single-spaced.
 pub fn link_key(target: &str) -> String {
     let target = target.split(['#', '^']).next().unwrap_or_default().trim();
-    let target = target
-        .strip_suffix(".md")
-        .or_else(|| target.strip_suffix(".MD"))
-        .unwrap_or(target);
+    let stem = target
+        .rsplit_once('.')
+        .filter(|(_, extension)| extension.eq_ignore_ascii_case("md"))
+        .map_or(target, |(stem, _)| stem);
     let mut key = String::new();
-    push_collapsed(&mut key, &target.nfc().collect::<String>().to_lowercase());
+    push_collapsed(&mut key, &stem.nfc().collect::<String>().to_lowercase());
     key.trim().to_string()
 }
 
@@ -269,5 +274,15 @@ mod tests {
     fn keys_fold_case_and_normalization() {
         assert_eq!(link_key("Cafe\u{301}  Notes"), link_key("CAFÉ notes"));
         assert_eq!(link_key(" Plan.md#Goals "), "plan");
+        assert_eq!(link_key(" Plan.Md#Goals "), "plan");
+        assert_eq!(link_key("Plan.mD"), "plan");
+        assert_eq!(link_key("ΟΣ.Md"), link_key("ΟΣ"));
+        assert_eq!(link_key("Plan.md.md"), "plan.md");
+    }
+
+    #[test]
+    fn an_embedded_wiki_link_is_still_a_link() {
+        let outline = outline("![[Other Note]] and [[Plain|alias]]");
+        assert_eq!(outline.links, vec!["other note", "plain"]);
     }
 }

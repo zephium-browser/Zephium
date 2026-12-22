@@ -2,6 +2,26 @@ use crate::key::{check_url, MAX_URL_BYTES};
 use url::Url;
 use zephium_core::search::SearchEngine;
 
+/// A session-scoped navigation target. Never offer these to the crawler.
+pub fn is_result_redirect(url: &Url) -> bool {
+    let Some(token) = url
+        .as_str()
+        .strip_prefix("https://www.google.com/goto?url=CAES")
+    else {
+        return false;
+    };
+    let valid = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+    };
+    token.len() <= 2048
+        && token.split_once("&gsessionid=").map_or_else(
+            || valid(token),
+            |(code, session)| valid(code) && valid(session),
+        )
+}
+
 pub(super) struct Rules<'a> {
     pub engine: SearchEngine,
     pub own: &'a str,
@@ -55,6 +75,24 @@ impl Rules<'_> {
             || ENGINE_HOSTS
                 .iter()
                 .any(|(engine, hosts)| self.engine == *engine && hosts.iter().any(|h| on(host, h)))
+    }
+
+    /// The cited path is often abbreviated. Trust only a separate, complete
+    /// HTTPS target and run it through the ordinary exclusions first.
+    pub(super) fn session_link(&self, source: &Url, direct: Option<&Url>) -> Result<Url, Drop> {
+        if let Some(target) = direct {
+            match self.destination(target) {
+                Ok(url)
+                    if url.host_str() == target.host_str()
+                        && zephium_core::navigation::is_allowed(&url) =>
+                {
+                    return Ok(url)
+                }
+                Err(Drop::Paid) => return Err(Drop::Paid),
+                _ => (),
+            }
+        }
+        Ok(source.clone())
     }
 
     pub fn destination(&self, source: &Url) -> Result<Url, Drop> {

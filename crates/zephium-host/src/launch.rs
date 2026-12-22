@@ -119,11 +119,14 @@ impl Instance {
             zephium_credentials::set_identity(identifier())
                 .map_err(|_| anyhow::anyhow!("credential identity"))?;
             #[cfg(windows)]
-            crate::default_browser::windows::claim(if cfg!(debug_assertions) {
-                "Zephium2Dev"
-            } else {
-                "Zephium2"
-            });
+            {
+                crate::default_browser::windows::claim(if cfg!(debug_assertions) {
+                    "Zephium2Dev"
+                } else {
+                    "Zephium2"
+                });
+                tokio::task::spawn_blocking(crate::default_browser::windows::repair);
+            }
             (ProfileDirectory::installed()?, None)
         };
         let (send, requests) = async_channel::bounded(MAX_LAUNCHES);

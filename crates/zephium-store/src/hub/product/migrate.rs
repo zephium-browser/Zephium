@@ -110,6 +110,7 @@ pub(super) fn create(
         // history, download path or permission grant in the product copy.
         if source.is_some() {
             tx.execute_batch("DELETE FROM history; DELETE FROM search_queries;
+                DELETE FROM userscripts; DELETE FROM settings;
                 DELETE FROM page_favicons; DELETE FROM site_zoom; DELETE FROM bookmarks;
                 DELETE FROM page_permission_grants; DELETE FROM download_sites;
                 DELETE FROM popup_sites; DELETE FROM app_link_sites;
@@ -631,8 +632,10 @@ fn import_session(db: &Connection, profile: ProfileId, state: &SessionState) -> 
                     ..
                 }
         ) {
-            db.execute("INSERT OR IGNORE INTO apps SELECT ?1,?2,?3,?4 WHERE NOT EXISTS(SELECT 1 FROM apps WHERE url=?3)",
-                params![key,if title.is_empty(){url}else{title},url,index])?;
+            db.execute(
+                "INSERT INTO apps VALUES(?1,?2,?3,?4) ON CONFLICT(id) DO NOTHING",
+                params![key, if title.is_empty() { url } else { title }, url, index],
+            )?;
             if !contains(
                 db,
                 "SELECT 1 FROM cards WHERE kind=?1",

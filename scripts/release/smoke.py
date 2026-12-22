@@ -11,12 +11,12 @@ import sys
 import tempfile
 import time
 
-from bundle import ROOT, EXE, version
+from bundle import EXE, target_dir, version
 
 
 @contextlib.contextmanager
 def installed():
-    build = ROOT / "target/release/bundle"
+    build = target_dir() / "release/bundle"
     if sys.platform == "darwin":
         app = build / "macos/Zephium.app"
         subprocess.run(["codesign", "--verify", "--strict", "--deep", app], check=True)

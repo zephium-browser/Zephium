@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! One search per owner. Poll sources on the host's runtime and drop the
 //! future on cancellation. Only the folded representation is for storage.
+pub mod answers;
 pub mod calculation;
 mod contract;
 mod detail;
@@ -58,3 +59,4 @@ pub use zephium_public_fetch::page_title;
 
 #[cfg(feature = "check-pages")]
 pub mod capture;
+pub use zephium_map::results::is_result_redirect;

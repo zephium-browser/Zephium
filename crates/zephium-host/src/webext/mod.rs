@@ -2,6 +2,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use zephium_core::ids::{ExtensionInstallId, ProfileId};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use zephium_core::ports::engine::Engine as _;
 use zephium_core::ports::engine::WebExtensionAccessRemoval;
 use zephium_core::ports::engine::WebExtensionLoad;
 use zephium_webext::manifest::Manifest;
@@ -134,19 +136,22 @@ async fn publication(
 }
 
 /// Forgets access an extension gave up itself, so the next launch doesn't
-/// grant it again.
+/// grant it again. The extension hears yes only once that is saved.
 pub(crate) fn access_removed(
     extensions: &std::sync::Arc<WebExtensions>,
+    engine: std::sync::Arc<zephium_engine::WebviewEngine>,
     removal: WebExtensionAccessRemoval,
 ) {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let extensions = extensions.clone();
+        let (profile, request) = (removal.profile, removal.request);
         tokio::spawn(async move {
             let result = publication(move || record_removal(&extensions, removal)).await;
-            if let Err(error) = result {
+            if let Err(error) = &result {
                 eprintln!("webext: could not record removed access: {error}");
             }
+            let _ = engine.answer_web_extension_access(profile, request, result.is_ok());
         });
     }
 }

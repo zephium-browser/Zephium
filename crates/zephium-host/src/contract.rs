@@ -226,7 +226,7 @@ impl CanvasView {
 pub enum Ask {
     Watch(crate::watching::WatchAsk),
     Set(SettingChange),
-    ResetSiteZoom(String),
+    ResetSiteZoom(zephium_core::zoom::SavedLevel),
     Site(crate::sites::SiteAsk),
     Extension(crate::extensions::ExtensionAsk),
     Download(crate::downloads::DownloadAsk),

@@ -1,7 +1,7 @@
 //! What can be done with an answer once it is there: ask on, keep a part,
 //! make it something to do, see what was done for it.
 
-use gpui::{Focusable as _, MouseButton};
+use gpui::{ClickEvent, Focusable as _, MouseButton, Role};
 use gpui_component::input::{Input, InputEvent};
 use zephium_ui::parts::answer::{words, Act};
 use zephium_ui::parts::Handler;
@@ -14,6 +14,8 @@ use zephium_host::cards::runs::Section;
 
 /// How long it says that it was copied.
 const COPIED: std::time::Duration = std::time::Duration::from_secs(2);
+
+const FURTHER_LABEL: &str = "Ask further about this answer";
 
 impl AnswerLayer {
     fn act(
@@ -38,45 +40,20 @@ impl AnswerLayer {
         let (s, look) = (sight.scale, sight.look);
         let card = doc.card;
         let title = doc.name();
-        let state = match &self.further {
-            Some((state, _)) => state.clone(),
-            None => {
-                let state = cx.new(|cx| InputState::new(window, cx).placeholder("Ask further"));
-                let sub = cx.subscribe_in(&state, window, move |this, state, e, window, cx| {
-                    if !matches!(e, InputEvent::PressEnter { .. }) {
-                        return cx.notify();
-                    }
-                    let words = state.read(cx).value().trim().to_owned();
-                    let Some(card) = this.doc.as_ref().map(|d| d.0.card) else {
-                        return;
-                    };
-                    if words.is_empty() {
-                        return;
-                    }
-                    state.update(cx, |state, cx| state.set_value("", window, cx));
-                    cx.emit(AnswerIntent::Further(card, words));
-                });
-                self.further = Some((state.clone(), sub));
-                state
-            }
-        };
-        let typing = state.focus_handle(cx).is_focused(window);
-        let typed = !state.read(cx).value().trim().is_empty();
+        let step = text::reading();
         let mut acts = Vec::new();
-        if typing || typed {
-            let state = state.clone();
+        let field = if let Some((state, _)) = &self.further
+            && (state.focus_handle(cx).is_focused(window)
+                || !state.read(cx).value().trim().is_empty())
+        {
+            let ask_state = state.clone();
             let layer = cx.weak_entity();
             acts.push(
                 Act::new(
                     "Ask",
                     std::rc::Rc::new(move |window, cx| {
-                        let words = state.read(cx).value().trim().to_owned();
-                        if words.is_empty() {
-                            return;
-                        }
-                        state.update(cx, |state, cx| state.set_value("", window, cx));
-                        let _ = layer.update(cx, |_, cx| {
-                            cx.emit(AnswerIntent::Further(card, words));
+                        let _ = layer.update(cx, |this, cx| {
+                            this.submit_further(&ask_state, window, cx);
                         });
                     }),
                 )
@@ -84,6 +61,20 @@ impl AnswerLayer {
                 .bare()
                 .draw("answer-ask", &look, s),
             );
+            div()
+                .id("answer-further")
+                .flex_1()
+                .min_w_0()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .text_color(look.ink.primary)
+                .child(
+                    gpui::Styled::h(Input::new(state), s.of(step.line))
+                        .appearance(false)
+                        .px_0()
+                        .py_0()
+                        .text_size(s.step(step).size)
+                        .aria_label(FURTHER_LABEL),
+                )
         } else {
             let copied = self.copied.is_some();
             let copy = self.act(cx, move |layer, cx| {
@@ -130,31 +121,46 @@ impl AnswerLayer {
                 Act::new("Make it a task", make).sign(Sign::Task).bare()
             };
             acts.push(task.draw("answer-task", &look, s));
-        }
-        let step = text::reading();
+            div()
+                .id("answer-further")
+                .role(Role::Button)
+                .aria_label(FURTHER_LABEL)
+                .tab_index(0)
+                .focus_visible(|el| {
+                    el.border(zephium_ui::tokens::line::edge())
+                        .border_color(look.focus)
+                })
+                .flex_1()
+                .min_w_0()
+                .h(s.of(step.line))
+                .flex()
+                .items_center()
+                .cursor_text()
+                .text_color(look.ink.secondary)
+                .text_size(s.step(step).size)
+                .line_height(s.step(step).line)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.focus_further(card, window, cx);
+                    }),
+                )
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    if !matches!(event, ClickEvent::Mouse(_)) {
+                        this.focus_further(card, window, cx);
+                    }
+                }))
+                .child("Ask further")
+        };
         let next = self.next_of(doc, sight, cx);
         let further = div()
             .flex()
             .items_center()
             .gap(s.of(space::s8()))
             .min_h(s.of(size::control_s() + space::s2()))
-            .child(
-                div()
-                    .id("answer-further")
-                    .flex_1()
-                    .min_w_0()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .text_color(look.ink.primary)
-                    .child(
-                        Input::new(&state)
-                            .appearance(false)
-                            .px_0()
-                            .py_0()
-                            .h(s.of(step.line))
-                            .text_size(s.step(step).size)
-                            .aria_label("Ask further about this answer"),
-                    ),
-            )
+            .child(field)
             .children(acts);
         div()
             .flex()
@@ -163,6 +169,64 @@ impl AnswerLayer {
             .children(next)
             .child(further)
             .into_any_element()
+    }
+
+    fn focus_further(&mut self, card: CardId, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .doc
+            .as_ref()
+            .is_none_or(|(doc, _)| doc.card != card || doc.next.is_some())
+        {
+            return;
+        }
+        let state = match &self.further {
+            Some((state, _)) => {
+                let draft = state.read(cx).value();
+                if !draft.is_empty() && draft.trim().is_empty() {
+                    state.update(cx, |state, cx| state.set_value("", window, cx));
+                }
+                state.clone()
+            }
+            None => {
+                let state = cx.new(|cx| InputState::new(window, cx).placeholder("Ask further"));
+                let sub = cx.subscribe_in(&state, window, |this, state, e, window, cx| {
+                    if matches!(e, InputEvent::PressEnter { .. }) {
+                        this.submit_further(state, window, cx);
+                    } else {
+                        cx.notify();
+                    }
+                });
+                self.further = Some((state.clone(), sub));
+                state
+            }
+        };
+        state.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    fn submit_further(
+        &self,
+        state: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((doc, _)) = &self.doc else {
+            return;
+        };
+        if doc.next.is_some()
+            || self
+                .further
+                .as_ref()
+                .is_none_or(|(current, _)| current != state)
+        {
+            return;
+        }
+        let words = state.read(cx).value().trim().to_owned();
+        if words.is_empty() {
+            return;
+        }
+        state.update(cx, |state, cx| state.set_value("", window, cx));
+        cx.emit(AnswerIntent::Further(doc.card, words));
     }
 
     /// What was set differently since the words were written, and a way to
@@ -370,4 +434,129 @@ impl Part {
         lines.retain(|l| !l.trim().is_empty());
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
+}
+
+#[cfg(test)]
+fn recorded_asks(
+    app: &mut gpui::HeadlessAppContext,
+    layer: &Entity<AnswerLayer>,
+) -> Entity<Vec<(CardId, String)>> {
+    app.new(|cx| {
+        cx.subscribe(layer, |sent: &mut Vec<_>, _, intent, _| {
+            if let AnswerIntent::Further(card, words) = intent {
+                sent.push((*card, words.clone()));
+            }
+        })
+        .detach();
+        Vec::new()
+    })
+}
+
+#[test]
+fn extending_answer_retires_draft_and_refuses_stale_ask() -> anyhow::Result<()> {
+    use super::layer::{open_answer, test_answer};
+
+    let (mut app, window, layer) = open_answer(1.)?;
+    let sent = recorded_asks(&mut app, &layer);
+    let first = CardId::from(1u128);
+    let second = CardId::from(2u128);
+    let (old, current) = app.update_window(window, |_, w, cx| {
+        let old = layer.update(cx, |answer, cx| {
+            answer.focus_further(first, w, cx);
+            answer.further.as_ref().unwrap().0.clone()
+        });
+        old.update(cx, |state, cx| state.set_value("Old draft", w, cx));
+        w.draw(cx).clear(cx);
+        assert!(old.focus_handle(cx).is_focused(w));
+        layer.update(cx, |answer, cx| answer.extend_answer(cx));
+        let answer = layer.read(cx);
+        assert!(answer.doc.is_none());
+        assert!(answer.further.is_none());
+        assert_eq!(answer.history.len(), 1);
+        let previous = answer.history[0].read(cx);
+        assert_eq!(previous.doc.as_ref().unwrap().0.card, first);
+        assert!(previous.further.is_none());
+
+        let current = layer.update(cx, |answer, cx| {
+            answer.set_answer(Some((test_answer(2), Point::default())), cx);
+            assert!(answer.further.is_none());
+            answer.focus_further(second, w, cx);
+            answer.further.as_ref().unwrap().0.clone()
+        });
+        assert!(old != current);
+        assert!(current.read(cx).value().is_empty());
+        current.update(cx, |state, cx| state.set_value("Current draft", w, cx));
+        layer.update(cx, |answer, cx| answer.submit_further(&old, w, cx));
+        (old, current)
+    })?;
+    app.update_window(window, |_, w, cx| {
+        assert!(sent.read(cx).is_empty());
+        assert_eq!(old.read(cx).value(), "Old draft");
+        assert_eq!(current.read(cx).value(), "Current draft");
+        assert!(layer.read(cx).further.as_ref().unwrap().0 == current);
+        layer.update(cx, |answer, cx| answer.submit_further(&current, w, cx));
+    })?;
+    app.update_window(window, |_, _, cx| {
+        assert_eq!(
+            sent.read(cx).as_slice(),
+            &[(second, "Current draft".to_owned())]
+        );
+        assert!(current.read(cx).value().is_empty());
+        assert_eq!(old.read(cx).value(), "Old draft");
+    })?;
+    Ok(())
+}
+
+#[test]
+fn pending_answer_refuses_focus_and_submit() -> anyhow::Result<()> {
+    use super::layer::{open_answer, test_answer};
+
+    let (mut app, window, layer) = open_answer(1.)?;
+    let sent = recorded_asks(&mut app, &layer);
+    let card = CardId::from(1u128);
+    let mut pending = test_answer(1);
+    pending.next = Some("Reading the next page".into());
+    let input = app.update_window(window, |_, w, cx| {
+        let input = layer.update(cx, |answer, cx| {
+            answer.set_answer(Some((pending.clone(), Point::default())), cx);
+            answer.focus_further(card, w, cx);
+            assert!(answer.further.is_none());
+
+            answer.set_answer(Some((test_answer(1), Point::default())), cx);
+            answer.focus_further(card, w, cx);
+            answer.further.as_ref().unwrap().0.clone()
+        });
+        input.update(cx, |state, cx| state.set_value("Unsent draft", w, cx));
+        w.blur(cx);
+        layer.update(cx, |answer, cx| {
+            answer.set_answer(Some((pending, Point::default())), cx);
+        });
+        input
+    })?;
+    app.update_window(window, |_, w, cx| {
+        w.draw(cx).clear(cx);
+        assert!(!input.focus_handle(cx).is_focused(w));
+        layer.update(cx, |answer, cx| {
+            answer.focus_further(card, w, cx);
+            answer.submit_further(&input, w, cx);
+        });
+        assert!(!input.focus_handle(cx).is_focused(w));
+        assert_eq!(input.read(cx).value(), "Unsent draft");
+    })?;
+    app.update_window(window, |_, w, cx| {
+        assert!(sent.read(cx).is_empty());
+        layer.update(cx, |answer, cx| {
+            answer.set_answer(Some((test_answer(1), Point::default())), cx);
+            answer.focus_further(card, w, cx);
+            answer.submit_further(&input, w, cx);
+        });
+    })?;
+    app.update_window(window, |_, _, cx| {
+        assert_eq!(
+            sent.read(cx).as_slice(),
+            &[(card, "Unsent draft".to_owned())]
+        );
+        assert!(input.read(cx).value().is_empty());
+    })?;
+    Ok(())
 }

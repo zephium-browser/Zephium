@@ -91,6 +91,14 @@ impl TextStyleStack {
 }
 
 impl TextStyleStack {
+    pub(crate) fn quantize_glyphs(&self) -> bool {
+        self.refinements
+            .iter()
+            .rev()
+            .find_map(|r| r.quantize_glyphs)
+            .unwrap_or_default()
+    }
+
     /// The `text_align` of [`Self::resolve`]'s style, without resolving the
     /// rest of it: the refinement pushed last that sets it decides it.
     pub(crate) fn text_align(&self) -> TextAlign {

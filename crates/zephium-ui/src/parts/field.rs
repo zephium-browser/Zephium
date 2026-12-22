@@ -130,7 +130,14 @@ pub fn body(hang: Hang) -> impl IntoElement {
                 }
                 window.paint_drop_shadows(hung, gpui::Corners::all(cut.field_radius), &shadow);
             });
-            cut.paint_field(look.tone.material, window);
+            let tone = look.tone.material;
+            #[cfg(feature = "measure")]
+            let tone = if cx.try_global::<MeasureField>().is_some_and(|m| m.0) {
+                gpui::transparent_black()
+            } else {
+                tone
+            };
+            cut.paint_field(tone, window);
             Outline::Cut(cut).paint(&look.edge(Relief::Raised, Reach::Window), window);
         },
     )
@@ -139,6 +146,11 @@ pub fn body(hang: Hang) -> impl IntoElement {
     .left_0()
     .size_full()
 }
+
+#[cfg(feature = "measure")]
+pub struct MeasureField(pub bool);
+#[cfg(feature = "measure")]
+impl gpui::Global for MeasureField {}
 
 /// What the line says while the field is closed.
 #[derive(Clone)]

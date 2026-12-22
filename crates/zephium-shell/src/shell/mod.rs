@@ -431,7 +431,6 @@ pub struct Shell {
     followed: Option<(Rect, f32)>,
     /// How far down the field reached when the view last kept clear of it.
     cleared: gpui::Pixels,
-    material: Option<crate::material::Material>,
     top: Spring,
     place: Place,
     front: page::Front,
@@ -719,7 +718,6 @@ impl Shell {
             cleared: gpui::px(0.),
             island: Default::default(),
             voice: Default::default(),
-            material: None,
             top: Spring::new(0.),
             place: Place::Canvas,
             front: Default::default(),
@@ -782,12 +780,6 @@ impl Shell {
             shell.focus_canvas(window, cx);
         }
         shell
-    }
-
-    /// Lays the window's material under the sidebar. The look must already
-    /// say whether it is active.
-    pub fn set_material(&mut self, material: crate::material::Material) {
-        self.material = Some(material);
     }
 
     /// The look changed: light, dark or reduced motion.
@@ -1561,7 +1553,15 @@ impl Shell {
                 self.sync(Some(&old), window, cx);
             }
             CanvasIntent::Connect { .. } => {}
-            CanvasIntent::Open(id) => self.open_card((*id).into(), window, cx),
+            CanvasIntent::UsePage(id) => {
+                let id = CardId::from(*id);
+                self.board.borrow_mut().in_use = Some(id);
+                self.pages.borrow_mut().focus(id, window, cx);
+            }
+            CanvasIntent::Open(id) => {
+                self.board.borrow_mut().in_use = None;
+                self.open_card((*id).into(), window, cx);
+            }
             CanvasIntent::Back => {
                 if self.place != Place::Canvas {
                     self.go_back(window, cx);
@@ -1607,6 +1607,12 @@ impl Shell {
                 && !self.asking.iter().any(|a| a.card == *id)
                 && !self.field.open
         });
+        let front = if self.place == Place::Canvas && self.places.open.is_none() && !self.field.open
+        {
+            self.board.borrow().in_use
+        } else {
+            front
+        };
         self.pages.borrow_mut().give_keyboard(front, w, cx)
     }
     pub(crate) fn ack_pages(

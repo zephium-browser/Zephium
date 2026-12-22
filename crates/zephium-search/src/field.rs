@@ -27,16 +27,24 @@ pub struct Suggestion {
     pub title: String,
     pub kind: Option<&'static str>,
     pub action: Action,
+    pub shortcut_query: Option<String>,
 }
 
 impl Suggestion {
     pub fn shortcut(registry: &ShortcutRegistry, input: &str) -> Option<Self> {
-        let (entry, q) = registry.active(input)?;
-        Some(Self {
+        Self::resolve_shortcut(registry, input).ok().flatten()
+    }
+
+    fn resolve_shortcut(registry: &ShortcutRegistry, input: &str) -> Result<Option<Self>> {
+        let Some((entry, q)) = registry.active(input) else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
             kind: None,
             title: entry.name.clone(),
-            action: Action::Address(entry.resolve(&q)?),
-        })
+            action: Action::Address(entry.resolve(&q).ok_or(Error::Invalid)?),
+            shortcut_query: Some(q.into_owned()),
+        }))
     }
 }
 struct Row {
@@ -95,9 +103,9 @@ impl Field {
             };
             if url.scheme() == "https"
                 && url.port().is_none()
-                && let Some(key) = crate::sites::site_key(&url)
                 && (matches!(row.entry.target, FieldTarget::App(_))
                     || url.path() == "/" && url.query().is_none() && url.fragment().is_none())
+                && let Some(key) = crate::sites::site_key(&url)
             {
                 let key = key.to_ascii_lowercase();
                 let prior = *homes.entry(key.clone()).or_insert(i);
@@ -137,20 +145,37 @@ impl Field {
     }
 
     pub fn shortcut(&self, profile: ProfileId, input: &str) -> Option<Suggestion> {
-        if self.profile != profile {
-            return None;
-        }
-        Suggestion::shortcut(self.shortcuts.as_ref().unwrap_or(&DEFAULTS), input)
+        self.resolve_shortcut(profile, input).ok().flatten()
     }
 
-    pub fn understand(&self, profile: ProfileId, input: &str) -> Result<Action> {
+    fn resolve_shortcut(&self, profile: ProfileId, input: &str) -> Result<Option<Suggestion>> {
         if self.profile != profile {
             return Err(Error::Refused);
         }
-        let text = input.trim();
-        if input.len() > 2048 || text.is_empty() || text.chars().any(char::is_control) {
+        if input.len() > 2048 || input.trim().is_empty() || input.chars().any(char::is_control) {
             return Err(Error::Invalid);
         }
+        Suggestion::resolve_shortcut(self.shortcuts.as_ref().unwrap_or(&DEFAULTS), input)
+    }
+
+    /// Words after a site shortcut that make no address, such as a file path.
+    /// Nothing else should then be offered for them.
+    pub fn rejects_shortcut(&self, input: &str) -> bool {
+        self.shortcuts
+            .as_ref()
+            .unwrap_or(&DEFAULTS)
+            .active(input)
+            .is_some_and(|(entry, words)| entry.resolve(&words).is_none())
+    }
+
+    pub fn understand(&self, profile: ProfileId, input: &str) -> Result<Action> {
+        if let Some(shortcut) = self.resolve_shortcut(profile, input)? {
+            return Ok(shortcut.action);
+        }
+        self.classify(input.trim())
+    }
+
+    fn classify(&self, text: &str) -> Result<Action> {
         if let Some(command) = text.strip_prefix('/') {
             let (name, rest) = command
                 .split_once(char::is_whitespace)
@@ -190,9 +215,6 @@ impl Field {
                 .map(switch)
                 .unwrap_or(Action::Address(url)));
         }
-        if let Some(shortcut) = self.shortcut(profile, input) {
-            return Ok(shortcut.action);
-        }
         if let Some(answer) = crate::instant(text, None) {
             return Ok(Action::Answer(answer));
         }
@@ -205,26 +227,16 @@ impl Field {
             }
             return Ok(switch(&i));
         }
-        let q = normalized(text);
-        if let Some(hit) = self.titles.get(&q) {
+        // What the person named exactly comes before the catalog of sites.
+        if let Some(hit) = self.titles.get(&normalized(text)) {
             return Ok(switch(hit));
         }
         if let Some((_, url)) = crate::known_site(text) {
-            if let Some(i) = self.urls.get(&url) {
-                return Ok(switch(i));
-            }
-            // Keep personal matches ahead of the catalog, without letting a
-            // page merely titled "Apple" intercept the verified site.
-            if self.rows.iter().any(|r| {
-                if r.address.is_empty() {
-                    return normalized_match_quality(&q, &r.title, "") > 0;
-                }
-                normalized_match_quality(&q, "", &r.address) > 0
-                    && Url::parse(&r.address).is_ok_and(|u| crate::matches_site(&u, &url))
-            }) {
-                return Ok(Action::Search(text.into(), Mode::Everything));
-            }
-            return Ok(Action::Address(url));
+            return Ok(self
+                .urls
+                .get(&url)
+                .map(switch)
+                .unwrap_or(Action::Address(url)));
         }
         let query = read_query(text).map_err(|_| Error::Invalid)?;
         Ok(
@@ -263,6 +275,7 @@ impl Field {
                     title: s.name.into(),
                     kind: Some(s.kind),
                     action: Action::Address(s.url()?),
+                    shortcut_query: None,
                 })
             })
             .collect()
@@ -275,16 +288,17 @@ impl Field {
         input: &str,
         web: Option<&WebSuggestions>,
     ) -> Result<Vec<Suggestion>> {
-        let action = self.understand(profile, input)?;
+        if let Some(shortcut) = self.resolve_shortcut(profile, input)? {
+            return Ok(vec![shortcut]);
+        }
+        let action = self.classify(input.trim())?;
         if matches!(action, Action::Command(_) | Action::Mode(_)) {
             return Ok(vec![Suggestion {
                 kind: None,
                 title: input.trim().into(),
                 action,
+                shortcut_query: None,
             }]);
-        }
-        if let Some(shortcut) = self.shortcut(profile, input) {
-            return Ok(vec![shortcut]);
         }
         let q = normalized(input);
         let typing = !web.is_some_and(|w| w.submitted && w.profile == profile && w.query == q);
@@ -313,6 +327,7 @@ impl Field {
             title: input.trim().into(),
             kind: None,
             action: Action::Search(input.trim().into(), Mode::Everything),
+            shortcut_query: None,
         };
         let stale = web.is_some_and(|w| w.profile != profile || w.query != q);
         if matches!(action, Action::Search(..))
@@ -323,7 +338,7 @@ impl Field {
         }
         if matches!(
             action,
-            Action::Address(_) | Action::Switch(_) | Action::Answer(_)
+            Action::Address(_) | Action::Switch(_) | Action::Answer(_) | Action::Question(_)
         ) {
             let matching = destinations.iter().find(|r| r.action == action);
             let title = match &action {
@@ -339,8 +354,11 @@ impl Field {
             };
             out.push(Suggestion {
                 title,
-                kind: matching.and_then(|r| r.kind),
+                kind: matching
+                    .filter(|r| r.shortcut_query.is_none())
+                    .and_then(|r| r.kind),
                 action,
+                shortcut_query: None,
             });
             if navigation::is_query(input) {
                 out.push(search());
@@ -368,6 +386,7 @@ impl Field {
                     title: e.title.clone(),
                     kind: None,
                     action,
+                    shortcut_query: None,
                 });
                 if out.len() == MAX_RESULTS {
                     break;
@@ -391,6 +410,7 @@ impl Field {
                         kind: None,
                         title: phrase.clone(),
                         action: Action::Search(phrase.clone(), Mode::Everything),
+                        shortcut_query: None,
                     });
                 }
             }

@@ -43,6 +43,9 @@ impl Pictures {
 
     /// What the page at `url` says about itself.
     pub async fn detail(&self, url: &url::Url) -> Result<crate::Detail> {
+        if crate::is_result_redirect(url) {
+            return Err(Error::Refused);
+        }
         media::read_destination(&self.io, &self.robots, url, crate::detail::LIMITS, |doc| {
             Ok(crate::detail::detail(doc))
         })
@@ -51,6 +54,9 @@ impl Pictures {
     }
 
     pub async fn fetch(&self, picture: &Picture) -> Result<Fetched> {
+        if crate::is_result_redirect(&picture.url) {
+            return Err(Error::Refused);
+        }
         let bytes = media::read_raster(
             &self.io,
             &self.io,
