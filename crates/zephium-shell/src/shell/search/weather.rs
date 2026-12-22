@@ -78,11 +78,8 @@ impl SearchLayer {
                 falls: hour.rain.map(|rain| f32::from(rain) / 100.),
                 blows: wind.map(|wind| {
                     let number = wind.speed.split_whitespace().next();
-                    let turned = f32::from(wind.turned.unwrap_or_default());
-                    (
-                        number.unwrap_or_default().to_owned().into(),
-                        turned.to_radians(),
-                    )
+                    let turned = wind.turned.map(|turned| f32::from(turned).to_radians());
+                    (number.unwrap_or_default().to_owned().into(), turned)
                 }),
                 told: told.join("   ").into(),
                 begins: i > 0 && hours[i - 1].day != hour.day,

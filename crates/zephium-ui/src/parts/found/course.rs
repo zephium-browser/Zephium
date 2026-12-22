@@ -20,8 +20,9 @@ pub struct Moment {
     pub shown: SharedString,
     /// How likely something falls, from 0 to 1.
     pub falls: Option<f32>,
-    /// How strong it blows, and which way: turned from the east, in radians.
-    pub blows: Option<(SharedString, f32)>,
+    /// How strong it blows, and which way where that is known: turned from the
+    /// east, in radians.
+    pub blows: Option<(SharedString, Option<f32>)>,
     /// All of it in one line, for who points at it.
     pub told: SharedString,
     /// A day begins with it.
@@ -333,12 +334,12 @@ impl RenderOnce for Course {
                 let blows = moment.blows.clone().map(|(words, turned)| {
                     over(*x, laid.wind, BLOWS, s)
                         .gap(s.at(3.))
-                        .child(
+                        .children(turned.map(|turned| {
                             Glyph::new(Sign::Forward)
                                 .size(s.at(12.))
                                 .color(look.ink.tertiary)
-                                .turned(turned),
-                        )
+                                .turned(turned)
+                        }))
                         .child(say(words, text::small(), 1, look.ink.secondary, s).figures())
                 });
                 [
@@ -415,7 +416,7 @@ fn what_stands_at_a_step_fits_there() {
     let moment = |i: usize, falls: f32| Moment {
         value: i as f32,
         falls: Some(falls),
-        blows: Some(("9".into(), 0.)),
+        blows: Some(("9".into(), Some(0.))),
         ..Moment::default()
     };
     for (wide, wet) in [(664., 0.), (664., 1.), (400., 1.), (320., 0.4)] {

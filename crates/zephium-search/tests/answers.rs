@@ -429,6 +429,28 @@ fn a_panel_says_who_plays_and_where_it_can_be_seen() {
 }
 
 #[test]
+fn hours_that_were_never_drawn_are_there_all_the_same() {
+    let read = answers(&fixtures(ROWS)["unseen"]);
+    let [Answer::Weather(w)] = &read[..] else {
+        panic!("missing weather in {read:?}")
+    };
+    let hours = w.hourly.iter().map(|h| (h.temperature, h.rain));
+    assert_eq!(hours.collect::<Vec<_>>(), [(4, Some(15)), (-2, Some(60))]);
+    let wind = w.hourly[1].wind.as_ref().map(|w| (&*w.speed, w.turned));
+    assert_eq!(wind, Some(("14 km/h", None)));
+}
+
+#[test]
+fn a_shop_is_told_by_what_it_is_not_by_its_reviews() {
+    let read = answers(&fixtures(ROWS)["shop"]);
+    let [Answer::Panel(shop)] = &read[..] else {
+        panic!("missing panel in {read:?}")
+    };
+    let said = shop.subtitle.as_deref();
+    assert_eq!(said, Some("Sporting goods store in Harbour City"));
+}
+
+#[test]
 fn what_is_told_of_a_thing_most_says_what_it_is() {
     let fact = |id: &str, n: usize| {
         format!(r#"{{"id":"kc:/{id}:{n}","label":"Fact {n}","value":"Something"}}"#)

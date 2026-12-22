@@ -100,6 +100,33 @@ function answerSnapshot(find) {
       }
       hours[hours.length] = hour;
     }
+    // A page nobody looks at does not draw them. It brings the same hours along
+    // as data, without the way the wind blows.
+    const scripts = hours.length ? null : apply(all, doc, ["script:not([src])"]);
+    let rest = "";
+    for (let i = 0; scripts && unit && !rest && i < 400; i++) {
+      const script = apply(item, scripts, [i]);
+      if (!script) break;
+      const text = apply(first, script, []);
+      const told = text && apply(test, /\\x22wobhl\\x22:\[([^\]]{2,160000})\]/,
+        [apply(substring, text, [0, 2000000])]);
+      if (told) rest = told[1];
+    }
+    const degrees = index ? /\\x22ttm\\x22:\\x22(-|−|\\{1,2}u2212)?(\d{1,3})\\x22/ : /\\x22tm\\x22:\\x22(-|−|\\{1,2}u2212)?(\d{1,3})\\x22/;
+    const speed = index ? /\\x22tws\\x22:\\x22(\d{1,3}\s*(?:mph|km\/h|m\/s))\\x22/ : /\\x22ws\\x22:\\x22(\d{1,3}\s*(?:mph|km\/h|m\/s))\\x22/;
+    while (rest && hours.length < 192) {
+      const one = apply(test, /\\x22dts\\x22:\\x22(?:(?!\\x22).){0,64}?(\d{1,2}(?::\d\d)?)(?:\s|\\{1,2}u202f|\\{1,2}u00a0)*([ap]m)?\\x22,([^}]{0,2000})\}([^]*)$/i, [rest]);
+      if (!one) break;
+      rest = one[4];
+      const warm = apply(test, degrees, [one[3]]);
+      if (!warm) continue;
+      const hour = noPrototype({ at: one[1] + (one[2] ? " " + one[2] : ""), temperature: (warm[1] ? "-" : "") + warm[2] }, null);
+      const rain = apply(test, /\\x22p\\x22:\\x22(\d{1,3})%\\x22/, [one[3]]);
+      if (rain) hour.rain = rain[1];
+      const wind = apply(test, speed, [one[3]]);
+      if (wind) hour.wind = wind[1];
+      hours[hours.length] = hour;
+    }
     if (visible(active) && !(visible(primary) && visible(alternate)) && (unit === "°C" || unit === "°F")) {
       add({
         kind: "weather", unit, temperature: field(active, 12),
@@ -249,6 +276,13 @@ function answerSnapshot(find) {
         if (!rated) about = about ? about + " · " + line : line;
         else if (apply(test, /\s/, [line]) || !apply(test, /^\D+\s\D+$/, [about])) about = line;
       });
+      // A shop has all of it in one line.
+      const count = rated && field(select(under, "a"), 64);
+      for (let i = 0; count && i + count.length < about.length; i++)
+        if (apply(cut, about, [i, i + count.length]) === count) {
+          about = apply(cut, about, [i + count.length]);
+          break;
+        }
       const story = parts(select(panel, "[data-attrid=description]"), 2048);
       let told = "";
       lines(story, (line) => { if (line.length > told.length) told = line; });

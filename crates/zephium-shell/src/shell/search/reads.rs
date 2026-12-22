@@ -19,8 +19,10 @@ const PICTURE_TIME: Duration = Duration::from_secs(8);
 const STILL: u32 = 480;
 /// How large the mark of a site is read.
 pub(in crate::shell) const ICON: u32 = 64;
-/// A picture this small would only be blown up.
+/// A picture this small would only be blown up. A tall or a wide one may be
+/// slim, as a thing photographed alone often is.
 const SMALLEST: i32 = 72;
+const SLIMMEST: i32 = 40;
 /// Bytes of pictures kept ready to draw.
 const KEPT: usize = crate::media::PICTURE_BYTES;
 
@@ -337,7 +339,11 @@ impl SearchLayer {
                 tokio::task::spawn_blocking(move || {
                     let image = crate::media::decode(&fetched.bytes, side)?;
                     let size = image.size(0);
-                    if side > ICON && size.width.0.min(size.height.0) < SMALLEST {
+                    let (long, short) = (
+                        size.width.0.max(size.height.0),
+                        size.width.0.min(size.height.0),
+                    );
+                    if side > ICON && (long < SMALLEST || short < SLIMMEST) {
                         return None;
                     }
                     Some(Ready::new(Arc::new(image)))
