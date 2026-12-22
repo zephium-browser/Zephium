@@ -109,7 +109,8 @@ impl Shell {
         // The answer is given here, so the keyboard comes here too.
         self.pages.borrow_mut().blur(card, &self.focus, window, cx);
         if here.is_none() {
-            self.store_ask(ExtensionAsk::ReviewListing(id), Step::Reading, cx);
+            let listing = format!("https://chromewebstore.google.com/detail/{id}");
+            self.store_ask(ExtensionAsk::ReviewListing(listing), Step::Reading, cx);
         }
         cx.notify();
     }

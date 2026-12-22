@@ -65,6 +65,7 @@ pub(super) struct Services {
     anchors: Vec<(Option<zephium_core::ids::ExtensionInstallId>, Mark)>,
     closing: Vec<(ExtensionBrowserRequestId, CardId)>,
     consent: Option<Consent>,
+    actions: Option<Arc<ExtensionActionSnapshot>>,
     pub(super) store: super::store_page::StorePage,
 }
 
@@ -79,20 +80,33 @@ struct Consent {
 }
 
 impl Shell {
+    /// Extensions learn what is open whatever the window shows: a page, the
+    /// canvas or a page of their own.
+    pub(super) fn tell_extensions(&mut self) {
+        self.offer_in_store(self.open_page_id());
+        self.services.actions = None;
+        let Some(main) = self.pages.borrow().main.clone() else {
+            return;
+        };
+        let Some(view) = &self.everyday.view else {
+            return;
+        };
+        let any = view.extensions.value.installed.iter().any(|e| e.enabled);
+        let page = self.open_page_id().filter(|_| any);
+        self.services.actions = main.borrow_mut().update_extensions(page, any);
+    }
+
     pub(super) fn extension_buttons(
         &mut self,
         bounds: Bounds<Pixels>,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let main = self.pages.borrow().main.clone()?;
-        self.offer_in_store(self.open_page_id());
         let view = &self.everyday.view.as_ref()?.extensions;
         let installed = &view.value.installed;
         let card = self
             .open_page_id()
             .filter(|_| installed.iter().any(|e| e.enabled));
-        let any = installed.iter().any(|e| e.enabled);
-        let snapshot = main.borrow_mut().update_extensions(card, any);
+        let snapshot = self.services.actions.clone();
         let id = card?;
         let site = self
             .page_state(id)
@@ -361,8 +375,9 @@ impl Shell {
             return;
         }
         cx.spawn_in(window, async move |this, cx| {
+            // A tab manager closes its pages one by one; they go as one change.
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(40))
+                .timer(zephium_ui::motion::FADE)
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let all = std::mem::take(&mut this.services.closing);

@@ -450,6 +450,7 @@ impl Render for Shell {
         #[cfg(any(test, feature = "measure"))]
         crate::shell::bench::SHELL.with(|n| n.set(n.get() + 1));
         self.account_time(window);
+        self.tell_extensions();
         let access = self
             .access_sheet(window, cx)
             .or_else(|| self.store_sheet(window, cx));
