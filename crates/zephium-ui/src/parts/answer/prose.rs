@@ -34,6 +34,8 @@ pub struct Cited {
     pub site: SharedString,
     pub title: SharedString,
     pub icon: Option<Arc<RenderImage>>,
+    /// Its own words for it, where they are known.
+    pub says: Option<SharedString>,
 }
 
 #[derive(IntoElement)]
@@ -222,9 +224,10 @@ impl RenderOnce for Prose {
         let mut over = Vec::with_capacity(laid.marks.len());
         for (i, (at, cited)) in laid.marks.into_iter().enumerate() {
             let lit = self.trace.is(Some(cited.source));
-            let tip = match cited.title.is_empty() {
-                true => cited.site.clone(),
-                false => format!("{} · {}", cited.site, cited.title).into(),
+            let tip = match &cited.says {
+                Some(says) => format!("“{says}” · {}", cited.site).into(),
+                None if cited.title.is_empty() => cited.site.clone(),
+                None => format!("{} · {}", cited.site, cited.title).into(),
             };
             let el = div()
                 .id((self.id.clone(), i))

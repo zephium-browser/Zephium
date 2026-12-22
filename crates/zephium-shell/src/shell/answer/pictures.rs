@@ -8,7 +8,7 @@ use zephium_ui::tokens::motion;
 
 use super::layer::AnswerLayer;
 use super::*;
-use crate::shell::search::reads::{beside, ground, ICON};
+use crate::shell::search::reads::{beside, ICON};
 
 /// Pages read at once, and kept.
 const AT_ONCE: usize = 4;
@@ -104,7 +104,7 @@ impl AnswerLayer {
         for (url, image) in looks {
             let bytes = crate::media::bytes(&image);
             let ready = Ready {
-                ground: ground(&image),
+                ground: super::parts::ground(&image),
                 image,
                 at: Instant::now(),
             };
@@ -162,7 +162,7 @@ impl AnswerLayer {
                     if size.width.0.min(size.height.0) < SMALLEST.max(ICON as i32) {
                         return None;
                     }
-                    let ground = ground(&image);
+                    let ground = super::parts::ground(&image);
                     Some((Arc::new(image), ground))
                 })
                 .await

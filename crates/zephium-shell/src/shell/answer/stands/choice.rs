@@ -2,10 +2,10 @@
 //! beside it, and the others stand under that, each with when it is better.
 
 use gpui::prelude::FluentBuilder as _;
-use zephium_host::cards::runs::{spoken, Known, Place, Thing};
+use zephium_host::cards::runs::{currency, spoken, Known, Place, Thing};
 use zephium_ui::material::focus_ring;
-use zephium_ui::parts::answer::{figure, site_mark, Act, Against, Offer, Offered, Run};
-use zephium_ui::parts::found::{Pane, Still};
+use zephium_ui::parts::answer::{figure, site_mark, Act, Against, Offer, Offered, Plate, Run};
+use zephium_ui::parts::found::{lines, Still};
 use zephium_ui::parts::Typed as _;
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{line, radius, Depth, Step};
@@ -15,6 +15,8 @@ use super::*;
 /// How wide its picture stands when it is upright, and when it lies.
 const PLATE: (f32, f32) = (404., 480.);
 const TALL: (f32, f32) = (240., 404.);
+/// From here on what is said of one stands two in a row.
+const PAIR: f32 = 440.;
 /// From this many things said of each on, one reads them across.
 const ACROSS: usize = 3;
 /// A figure with more letters than these is words.
@@ -31,11 +33,7 @@ struct One {
 
 /// The figure someone looks for, and what is said with it: "$349 at Newegg".
 fn parted(words: &str) -> (String, String) {
-    let numeric = |word: &str| {
-        word.contains(|c: char| c.is_ascii_digit())
-            || word.chars().all(|c| "$€£¥₴₽zł".contains(c))
-            || word.len() == 3 && word.chars().all(|c| c.is_ascii_uppercase())
-    };
+    let numeric = |word: &str| word.contains(|c: char| c.is_ascii_digit()) || currency(word);
     let mut end = 0;
     for word in words.split_inclusive(' ') {
         if !numeric(word.trim()) {
@@ -64,7 +62,8 @@ impl AnswerLayer {
         let source = source.filter(|s| on.free || s.site.parse::<Cite>().is_err());
         let source = source.cloned();
         let site = source.as_ref().map(|s| s.site.clone()).unwrap_or_default();
-        if !site.is_empty() && note.to_lowercase().contains(&site.to_lowercase()) {
+        let whose = site.split('.').next().unwrap_or_default().to_lowercase();
+        if !whose.is_empty() && note.to_lowercase().contains(&whose) {
             note = String::new();
         }
         let own = page.filter(|_| thing.own).and_then(|n| on.doc.source(n));
@@ -120,10 +119,14 @@ impl AnswerLayer {
             return div().into_any_element();
         };
         let ones: Vec<One> = things.iter().map(|t| self.one(t, on, cx)).collect();
+        let own = things.iter().filter(|t| t.own);
+        self.stood = own.filter_map(|t| t.page).collect();
         let most = ones.iter().map(|o| o.told.len()).max().unwrap_or(0);
         let explains = drawn.and_then(|id| on.doc.blocks.iter().find(|b| b.id == id));
         let (sight, s) = (on.sight, on.sight.scale);
-        if most >= ACROSS && things.len() <= 4 {
+        let seen = pick.and_then(|i| ones.get(i));
+        let seen = seen.is_some_and(|one| !one.is.picture.is_none());
+        if on.both() && !seen && most >= ACROSS && things.len() <= 4 {
             let against = self.against(things, ones, *pick, *table, on, cx);
             let explains = explains.and_then(|b| {
                 let width = on.width.min(super::super::written::MEASURE);
@@ -168,6 +171,15 @@ impl AnswerLayer {
             on.width
         };
         let tall = (left / shape).clamp(TALL.0, TALL.1);
+        // Ground can go on, a view cannot.
+        let ground = matches!(
+            picture,
+            Still::Ready {
+                ground: Some(_),
+                ..
+            }
+        );
+        let stretch = if ground { 2. } else { STRETCH };
         self.large = one.page.filter(|_| seen);
         let plate = seen.then(|| {
             let look = sight.look;
@@ -175,9 +187,10 @@ impl AnswerLayer {
                 .size_full()
                 .rounded(s.of(radius::card()))
                 .shadow(look.shadow(Depth::Card))
-                .child(Pane {
+                .child(Plate {
                     still: picture,
                     corner: radius::card(),
+                    air: space::s16(),
                     scale: s,
                 })
                 .into_any_element();
@@ -219,7 +232,7 @@ impl AnswerLayer {
                 column(left).child(
                     div()
                         .min_h(s.at(tall))
-                        .max_h(s.at(tall * STRETCH))
+                        .max_h(s.at(tall * stretch))
                         .flex_1()
                         .relative()
                         .children(plate.map(|p| div().absolute().size_full().child(p))),
@@ -250,6 +263,10 @@ impl AnswerLayer {
         let (s, look) = (on.sight.scale, on.sight.look);
         let One { is, told, page, .. } = one;
         let labelled = told.len() > 1;
+        let each = match labelled && on.width >= PAIR {
+            true => ((on.width - NEAR) / 2.).floor(),
+            false => on.width,
+        };
         let figured = !is.figure.is_empty();
         let large = Step {
             weight: text::title().weight,
@@ -303,25 +320,34 @@ impl AnswerLayer {
                         el.children(whose.map(|el| div().flex().pt(s.of(space::s4())).child(el)))
                     }),
             )
-            .children(told.into_iter().enumerate().map(|(at, (label, runs))| {
+            .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(s.of(space::s2()))
-                    .when(labelled, |el| {
-                        el.child(look::words(label, text::small(), 1, look.ink.tertiary, s))
-                    })
-                    .child(Prose {
-                        id: format!("taken-{at}").into(),
-                        runs,
-                        step: text::reading(),
-                        ink: look.ink.primary,
-                        lines: None,
-                        trace: on.trace.clone(),
-                        open: self.follows(cx),
-                        scale: s,
-                    })
-            }))
+                    .flex_wrap()
+                    .gap_x(s.at(NEAR))
+                    .gap_y(s.of(space::s12()))
+                    .children(told.into_iter().enumerate().map(|(at, (label, runs))| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .w(s.at(each))
+                            .gap(s.of(space::s2()))
+                            .when(labelled, |el| {
+                                el.child(look::words(label, text::small(), 1, look.ink.tertiary, s))
+                            })
+                            .child(Prose {
+                                id: format!("taken-{at}").into(),
+                                runs,
+                                step: text::reading(),
+                                ink: look.ink.primary,
+                                lines: None,
+                                trace: on.trace.clone(),
+                                open: self.follows(cx),
+                                scale: s,
+                            })
+                    })),
+            )
             .children(whose.map(|el| div().flex().child(el)))
     }
 
@@ -401,20 +427,27 @@ impl AnswerLayer {
         on: On,
         cx: &mut Context<Self>,
     ) -> Against {
-        let labels = things.first().map_or(&[][..], |t| &t.places);
         let priced = |thing: &Thing, at: usize| {
             let own = thing.places.get(at);
             own.is_some_and(|(_, p)| matches!(p, Place::Known(k) if Some(k) == thing.price()))
         };
+        // The one to take comes first.
+        let mut order: Vec<usize> = (0..things.len()).collect();
+        order.sort_by_key(|i| Some(*i) != pick);
+        let labels = things.first().map_or(&[][..], |t| &t.places);
         let rows = labels
             .iter()
             .enumerate()
             // What each costs stands with its name.
-            .filter(|(at, _)| !things.iter().all(|t| priced(t, *at)))
+            .filter(|(at, _)| {
+                let known = |t: &Thing| matches!(t.places.get(*at), Some((_, Place::Known(_))));
+                !things.iter().any(|t| priced(t, *at))
+                    || things.iter().any(|t| known(t) && !priced(t, *at))
+            })
             .map(|(at, (label, _))| {
-                let cells = things
+                let cells = order
                     .iter()
-                    .map(|t| match t.places.get(at).map(|(_, p)| p) {
+                    .map(|i| match things[*i].places.get(at).map(|(_, p)| p) {
                         Some(Place::Known(known)) => self.runs(on.doc, known.words(), on.sight),
                         Some(Place::Said(words)) => self.runs(on.doc, words, on.sight),
                         _ => vec![],
@@ -422,11 +455,30 @@ impl AnswerLayer {
                 (label.clone().into(), cells.collect())
             })
             .collect();
+        let columns = Against::columns(things.len(), pick.is_some(), on.width);
+        let widths = order.iter().zip(&columns);
+        let set = zephium_ui::parts::answer::name();
+        let names = widths.map(|(i, wide)| lines(&ones[*i].is.name, set, wide - 32., 2, cx));
+        let names = names.max().unwrap_or(1);
+        let pictured = ones.iter().any(|o| !o.is.picture.is_none());
+        let mut ones: Vec<Option<One>> = ones.into_iter().map(Some).collect();
+        let mut heads = Vec::new();
+        for (i, wide) in order.iter().zip(&columns) {
+            let Some(mut one) = ones[*i].take() else {
+                continue;
+            };
+            let is = std::mem::take(&mut one.is);
+            one.is.name = is.name.clone();
+            let look = on.sight.look;
+            let picked = Some(*i) == pick;
+            let head = Against::head(is, picked, (*wide, names), pictured, &look, on.sight.scale);
+            heads.push(self.thing(*i, &one, head.into_any_element(), on, cx));
+        }
         Against {
             id: table,
-            things: ones.into_iter().map(|o| o.is).collect(),
+            heads,
             rows,
-            pick,
+            pick: pick.is_some(),
             width: on.width,
             trace: on.trace.clone(),
             open: self.follows(cx),

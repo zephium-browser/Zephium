@@ -19,7 +19,7 @@ mod text;
 mod world;
 
 pub(super) use control::named;
-pub(super) use image::still;
+pub(super) use image::{ground, still};
 pub(super) use table::empty;
 
 /// A part, ready to be placed.

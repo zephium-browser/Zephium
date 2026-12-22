@@ -4,7 +4,7 @@
 use gpui::prelude::FluentBuilder as _;
 use zephium_host::cards::runs::Span;
 use zephium_ui::material::{edge_layer, Reach, Relief};
-use zephium_ui::parts::found::{lines, PageCard, Shelf, Whose};
+use zephium_ui::parts::found::{lines, PageCard, Shelf, Still, Whose};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{line, radius, size, Depth};
 
@@ -120,15 +120,16 @@ impl AnswerLayer {
     ) -> AnyElement {
         let s = on.sight.scale;
         let both = on.both();
+        let (large, stood) = (self.large.take(), std::mem::take(&mut self.stood));
         let mut leaves = reading.unwrap_or_else(|| {
             let mut pages = self.plan_of(on.doc).leaves.clone();
-            // The one whose picture stands large is seen already.
-            let large = self.large.take();
+            // A thing is the way to its own page.
+            pages.retain(|n| !stood.contains(n));
             pages.sort_by_key(|n| Some(*n) == large);
             pages
                 .iter()
                 .take(LEAVES)
-                .filter_map(|n| self.page_leaf(*n, on, cx))
+                .filter_map(|n| self.page_leaf(*n, Some(*n) == large, on, cx))
                 .collect()
         });
         let room = if both { on.width - OWN.0 } else { on.width };
@@ -181,13 +182,17 @@ impl AnswerLayer {
             .into_any_element()
     }
 
-    fn page_leaf(&mut self, n: Cite, on: On, cx: &mut Context<Self>) -> Option<Leaf> {
+    /// A page in the row. One whose picture stands large already shows what was
+    /// found there, like one without a picture.
+    fn page_leaf(&mut self, n: Cite, seen: bool, on: On, cx: &mut Context<Self>) -> Option<Leaf> {
         let source = on.doc.source(n)?.clone();
-        // Without a picture it shows what was found there.
         let words = self.plan_of(on.doc).found.get(&n).cloned();
         let card = PageCard {
             title: titled(&source),
-            picture: self.page_look(Some(&source), cx),
+            picture: match seen {
+                true => Still::None,
+                false => self.page_look(Some(&source), cx),
+            },
             whose: Whose {
                 icon: self.tuned(&source.icon, &on.sight.look),
                 name: source.site,

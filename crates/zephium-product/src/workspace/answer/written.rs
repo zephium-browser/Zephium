@@ -18,6 +18,11 @@ pub enum Span {
     Code(String),
     /// The number of a page that was read.
     Cite(Citation),
+    /// A page, and the words on it that say so, in its own language.
+    Says {
+        page: Citation,
+        words: String,
+    },
     Link {
         words: String,
         url: String,
@@ -142,7 +147,26 @@ pub(crate) struct Pages<'a> {
     pub(super) sources: &'a [Source],
     pub(super) request: &'a str,
     figures: std::cell::OnceCell<Figures>,
+    folded: std::cell::OnceCell<Vec<String>>,
     missing: std::cell::RefCell<Vec<String>>,
+}
+
+/// Only its letters and figures, so that how something is set, spaced and
+/// quoted makes no difference.
+fn folded(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push(' ');
+    for c in text.chars() {
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase());
+        } else if !matches!(c, '\'' | '’' | '\u{ad}') && !out.ends_with(' ') {
+            out.push(' ');
+        }
+    }
+    if !out.ends_with(' ') {
+        out.push(' ');
+    }
+    out
 }
 
 impl<'a> Pages<'a> {
@@ -151,6 +175,7 @@ impl<'a> Pages<'a> {
             sources,
             request,
             figures: Default::default(),
+            folded: Default::default(),
             missing: Default::default(),
         }
     }
@@ -158,6 +183,37 @@ impl<'a> Pages<'a> {
     /// What was written into a form and stays out of it, as nobody gave it.
     pub(crate) fn missing(self) -> Vec<String> {
         self.missing.into_inner()
+    }
+
+    /// Whether these words stand on a page, whole. What was left out of them
+    /// is marked with dots.
+    pub(super) fn says(&self, n: Citation, words: &str) -> bool {
+        let all = self
+            .folded
+            .get_or_init(|| self.sources.iter().map(|s| folded(&s.text)).collect());
+        let Some(text) = self
+            .get(n)
+            .and_then(|_| all.get(usize::from(n).wrapping_sub(1)))
+        else {
+            return false;
+        };
+        let words = words.replace("...", "…");
+        let mut parts = words.split('…').map(folded).filter(|p| p.len() > 2);
+        let mut from = 0;
+        let long: usize = words
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .map(char::len_utf8)
+            .sum();
+        long >= 6
+            && parts.all(|part| match text[from..].find(&part) {
+                // The space that ends one begins the next.
+                Some(at) => {
+                    from += at + part.len() - 1;
+                    true
+                }
+                None => false,
+            })
     }
 
     /// All figures on them, gathered when the first is looked for.
@@ -235,7 +291,7 @@ pub fn plainly(words: &[Span]) -> String {
         match span {
             Span::Plain(t) | Span::Strong(t) | Span::Soft(t) | Span::Code(t) => out.push_str(t),
             Span::Link { words, .. } => out.push_str(words),
-            Span::Cite(n) => out.push_str(&format!(" [{n}]")),
+            Span::Cite(n) | Span::Says { page: n, .. } => out.push_str(&format!(" [{n}]")),
         }
     }
     out.trim().to_owned()
@@ -245,11 +301,10 @@ pub fn plainly(words: &[Span]) -> String {
 pub fn spoken(words: &[Span]) -> String {
     words
         .iter()
-        .filter(|s| !matches!(s, Span::Cite(_)))
         .map(|s| match s {
             Span::Plain(t) | Span::Strong(t) | Span::Soft(t) | Span::Code(t) => t.as_str(),
             Span::Link { words, .. } => words,
-            Span::Cite(_) => "",
+            Span::Cite(_) | Span::Says { .. } => "",
         })
         .collect::<String>()
         .trim()
@@ -257,10 +312,17 @@ pub fn spoken(words: &[Span]) -> String {
 }
 
 pub(super) fn cited(words: &[Span]) -> impl Iterator<Item = Citation> + '_ {
-    words.iter().filter_map(|s| match s {
-        Span::Cite(n) => Some(*n),
-        _ => None,
-    })
+    words.iter().filter_map(Span::page)
+}
+
+impl Span {
+    /// The page it names, where it is the mark of one.
+    pub fn page(&self) -> Option<Citation> {
+        match self {
+            Self::Cite(n) | Self::Says { page: n, .. } => Some(*n),
+            _ => None,
+        }
+    }
 }
 
 /// Builds one line. Text is kept until its style changes, so a citation
@@ -293,14 +355,38 @@ fn numbers(inside: &str) -> Option<Vec<Citation>> {
     Some(out)
 }
 
+/// A page with the words on it, as in `3 "barely audible"`.
+fn quoted(inside: &str) -> Option<(Citation, &str)> {
+    let (n, words) = inside.trim().split_once(char::is_whitespace)?;
+    let n = n.trim_start_matches('#').trim_end_matches([',', ':']);
+    let marks = ['"', '“', '”', '„', '«', '»', '\'', '‘', '’', ' '];
+    let said = words.trim();
+    let whole = said.starts_with(marks);
+    let words = said.trim_matches(marks);
+    (whole && !words.is_empty()).then_some((n.parse().ok()?, words))
+}
+
 impl Line {
     fn flush(&mut self, pages: &Pages) {
         let text = std::mem::take(&mut self.text);
         let mut tail = text.as_str();
         while let Some(at) = tail.find('[') {
-            let Some((inside, rest)) = tail[at + 1..].split_once(']') else {
+            // What a page says may hold a bracket of its own.
+            let end = tail[at + 1..]
+                .find("\"]")
+                .filter(|_| quoted(&tail[at + 1..]).is_some())
+                .map(|end| at + 2 + end);
+            let end = end.or_else(|| tail[at + 1..].find(']').map(|end| at + 1 + end));
+            let Some(end) = end else {
                 break;
             };
+            let (inside, rest) = (&tail[at + 1..end], &tail[end + 1..]);
+            if let Some((n, words)) = quoted(inside) {
+                self.push(&tail[..at]);
+                self.says(n, words, pages);
+                tail = rest;
+                continue;
+            }
             let numbers = numbers(inside);
             match numbers {
                 Some(numbers) if !inside.trim().is_empty() => {
@@ -319,9 +405,28 @@ impl Line {
         self.push(tail);
     }
 
+    /// The page that says these words. When none does, the number stands for
+    /// what it names, as without them.
+    fn says(&mut self, n: Citation, words: &str, pages: &Pages) {
+        let all = (1..=pages.sources.len()).filter_map(|n| Citation::try_from(n).ok());
+        let Some(page) = std::iter::once(n)
+            .chain(all)
+            .find(|n| pages.says(*n, words))
+        else {
+            return self.cite(n, pages);
+        };
+        if let Some(Span::Plain(t) | Span::Strong(t)) = self.out.last_mut() {
+            t.truncate(t.trim_end().len());
+        }
+        self.out.push(Span::Says {
+            page,
+            words: truncate(words, 200).0,
+        });
+    }
+
     fn cite(&mut self, n: Citation, pages: &Pages) {
         // Only what was said since the last page answers for this one.
-        let from = self.out.iter().rposition(|s| matches!(s, Span::Cite(_)));
+        let from = self.out.iter().rposition(|s| s.page().is_some());
         let run = self.out.len() - from.map_or(0, |at| at + 1);
         let before = match run {
             0 => plainly(&self.out),
@@ -337,12 +442,8 @@ impl Line {
         if let Some(Span::Plain(t) | Span::Strong(t)) = self.out.last_mut() {
             t.truncate(t.trim_end().len());
         }
-        let run = self
-            .out
-            .iter()
-            .rev()
-            .take_while(|s| matches!(s, Span::Cite(_)));
-        if !run.into_iter().any(|s| *s == Span::Cite(n)) {
+        let mut run = self.out.iter().rev().map_while(Span::page);
+        if !run.any(|before| before == n) {
             self.out.push(Span::Cite(n));
         }
     }
@@ -782,9 +883,9 @@ impl Page {
         let source = cited(first).next().unwrap_or(0);
         let picked = first
             .iter()
-            .all(|s| matches!(s, Span::Strong(_) | Span::Cite(_)))
+            .all(|s| matches!(s, Span::Strong(_)) || s.page().is_some())
             && !first.is_empty();
-        first.retain(|s| !matches!(s, Span::Cite(_)));
+        first.retain(|s| s.page().is_none());
         if picked {
             for s in first.iter_mut() {
                 if let Span::Strong(t) = s {

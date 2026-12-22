@@ -35,8 +35,8 @@ use zephium_core::ids::ItemId;
 use zephium_core::ports::engine::Partition;
 use zephium_engine::{page_reader, WebviewEngine};
 pub use zephium_product::workspace::{
-    regional, Activity, Block, Cell, Control, ControlFormat, Document, Effect, Error, Event, Fetch,
-    Input, Key, Op, Output, Part, Permission, Request, Result, Selection, Source,
+    currency, regional, Activity, Block, Cell, Control, ControlFormat, Document, Effect, Error,
+    Event, Fetch, Input, Key, Op, Output, Part, Permission, Request, Result, Selection, Source,
 };
 pub use zephium_product::workspace::{
     spoken, Item, Known, Layout, Place, Row, Section, Shows, Span, Stands, Style, Thing, Words,

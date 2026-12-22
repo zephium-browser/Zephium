@@ -38,6 +38,8 @@ pub struct AnswerLayer {
     pub(super) spots: std::rc::Rc<std::cell::RefCell<super::stands::glide::Spots>>,
     /// The page whose picture stands large in it.
     pub(super) large: Option<Cite>,
+    /// The pages that stand in it as things of their own.
+    pub(super) stood: Vec<Cite>,
     /// What was asked on from this answer, once it is an earlier one, and
     /// the thing it was about.
     pub(super) followed: Option<SharedString>,
@@ -254,6 +256,7 @@ impl AnswerLayer {
             about: None,
             spots: Default::default(),
             large: None,
+            stood: vec![],
             followed: None,
             led: None,
             restored: false,

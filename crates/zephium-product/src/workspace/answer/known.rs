@@ -235,20 +235,39 @@ impl Pages<'_> {
         if text.is_empty() {
             return Place::Empty;
         }
-        let known = |words: Words, basis| Place::Known(Known { words, basis });
+        let known = |mut words: Words, basis| {
+            // Every value from a page names it.
+            if let Basis::Page(n) | Basis::Here(n) = basis
+                && !words.iter().any(|s| s.page().is_some())
+            {
+                words.push(Span::Cite(n));
+            }
+            Place::Known(Known { words, basis })
+        };
         let named: Vec<Citation> = cited(words)
             .chain((owner > 0).then_some(owner))
             .filter(|n| self.get(*n).is_some())
             .collect();
         let sought = sought(&text);
         if sought.is_empty() {
-            if let Some(from) = named.first().and_then(|n| self.basis(*n)) {
-                return known(words.clone(), from);
+            // The words it rests on were looked up when they were read.
+            let says = words.iter().find(|s| matches!(s, Span::Says { .. }));
+            if let Some(says) = says
+                && let Some(from) = says.page().and_then(|n| self.basis(n))
+            {
+                let mut words = only(words, None);
+                words.push(says.clone());
+                return known(words, from);
             }
-            return self
-                .names(&text)
+            let itself =
+                |n: &&Citation| text.split_whitespace().count() > 1 && self.says(**n, &text);
+            return named
+                .iter()
+                .find(itself)
+                .copied()
+                .or_else(|| self.names(&text))
                 .and_then(|n| Some(known(only(words, Some(n)), self.basis(n)?)))
-                .unwrap_or_else(|| Place::Said(words.clone()));
+                .unwrap_or_else(|| Place::Said(only(words, None)));
         }
         let all = self.figures();
         let holds = |n: Citation| {
@@ -359,6 +378,6 @@ impl Pages<'_> {
 
 /// The same words, pointing at `n` alone.
 fn only(words: &Words, n: Option<Citation>) -> Words {
-    let words = words.iter().filter(|s| !matches!(s, Span::Cite(_)));
+    let words = words.iter().filter(|s| s.page().is_none());
     words.cloned().chain(n.map(Span::Cite)).collect()
 }

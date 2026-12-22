@@ -116,7 +116,7 @@ pub(super) fn evidence(i: usize, s: &Source) -> Value {
     value
 }
 
-const ENOUGH: &str = "If this leaves their question open, look on. If it settles it, write the answer now in its three parts, no longer than the two examples. Only a plan, a text or an explanation they asked for runs on.";
+const ENOUGH: &str = "If this leaves their question open, look on. If they will buy or book, and what you would weigh against each other is not here on pages that offer it today where they live, look all of it up now, at once. If it settles it, write the answer now in its three parts, no longer than the two examples, and what there is to choose from in one table. Only a plan, a text or an explanation they asked for runs on.";
 
 impl<H: Host + Checkpoints + 'static> Run<H> {
     pub(super) async fn conversation(&mut self, canvas: &Canvas) -> Result<()> {

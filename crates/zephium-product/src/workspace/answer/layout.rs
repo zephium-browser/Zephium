@@ -224,6 +224,21 @@ impl Found {
                 self.further.extend(opens);
                 self.of[FURTHER].push(id);
             }
+            Section::Grid { columns, rows, .. }
+                if self.facts.is_empty()
+                    && columns.len() > 2
+                    && matches!(&rows[..], [row] if !row.cells[0].is_empty()) =>
+            {
+                let row = &rows[0];
+                self.called = Some(spoken(&row.cells[0]));
+                for (label, value) in columns.iter().zip(&row.cells).skip(1) {
+                    self.told(&[Span::Plain(label.clone())], value, row.source, pages);
+                }
+                if self.facts.is_empty() && self.further.is_empty() {
+                    return false;
+                }
+                self.of[FACTS].push(id);
+            }
             Section::Grid { columns, heads, .. }
                 if self.facts.is_empty() && of_one(section, pages) =>
             {
@@ -532,20 +547,34 @@ fn things(section: &Section, pages: &Pages) -> (Vec<Thing>, Option<usize>) {
         return Default::default();
     }
     for i in 0..things.len() {
-        let page = things[i].page;
-        let alone = things.iter().filter(|t| t.page == page).count() == 1;
-        things[i].own = alone && page.is_some_and(|n| about(pages, n, &things[i].name));
+        let alone = |n: &Citation| {
+            about(pages, *n, &things[i].name)
+                && (0..things.len()).all(|o| o == i || !about(pages, *n, &things[o].name))
+        };
+        // The page it names, the one that sells it, or any that is about it.
+        let read = (1..=pages.sources.len()).filter_map(|n| Citation::try_from(n).ok());
+        let own = things[i]
+            .page
+            .into_iter()
+            .chain(things[i].price().and_then(Known::page))
+            .chain(read)
+            .find(alone);
+        things[i].own = own.is_some();
+        things[i].page = own.or(things[i].page);
     }
     (things, picked)
 }
 
-/// Whether a page is about this thing: most of its name stands in the title.
+/// Whether a page is about this thing: most of its name stands in the title,
+/// and what tells it from the one before it, such as 1000XM6.
 fn about(pages: &Pages, n: Citation, name: &str) -> bool {
     let Some((_, title)) = pages.get(n).and_then(|s| s.page.as_ref()) else {
         return false;
     };
     let (name, title) = (letters(name), letters(title));
-    !name.is_empty() && name.intersection(&title).count() * 2 > name.len()
+    let model = |w: &&String| w.len() > 2 && w.contains(|c: char| c.is_ascii_digit());
+    name.intersection(&title).count() * 2 > name.len()
+        && name.iter().filter(model).all(|w| title.contains(w))
 }
 
 impl Known {
@@ -560,7 +589,7 @@ impl Known {
 
 #[cfg(test)]
 mod tests {
-    use super::super::written::{read, tests::page};
+    use super::super::written::{cited, read, tests::page};
     use super::*;
 
     fn laid(words: &str, sources: &[Source], request: &str) -> Layout {
@@ -670,6 +699,19 @@ mod tests {
     }
 
     #[test]
+    fn a_table_with_one_row_is_about_one_thing() {
+        let words = "# Take the 5060\n\nIt is quiet.\n\n| Card | Price | Memory | Noise |\n|---|---|---|---|\n| **RTX 5060 Ti** [2] | €499 | 16 GB | not checked |";
+        let Stands::Work { name, facts, .. } = laid(words, &cards(), "").stands else {
+            panic!("no work")
+        };
+        let facts: Vec<_> = facts.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            (name.as_deref(), &facts[..]),
+            (None, &["Price", "Memory"][..])
+        );
+    }
+
+    #[test]
     fn a_name_is_from_the_page_that_speaks_of_it() {
         let sources = [
             page("https://a.example/one", "A film about a drummer.", false),
@@ -685,6 +727,58 @@ mod tests {
         };
         let from: Vec<_> = facts.iter().map(|(_, known)| known.basis()).collect();
         assert_eq!(from, [Basis::Page(2), Basis::Page(2)]);
+    }
+
+    #[test]
+    fn words_without_a_figure_are_held_against_the_page() {
+        let sources = [
+            page(
+                "https://a.example/one",
+                "Im Flugzeug ist sie „praktisch unhörbar“, bis  40 dB.\nDie Bügel [aus Titan] drücken nicht.",
+                false,
+            ),
+            page("https://b.example/two", "Costs €300 today.", false),
+        ];
+        let told = |cell: &str| {
+            let words = format!(
+                "# Take it\n\n| | On a plane | Price |\n|---|---|---|\n| **One** [1] | {cell} | €300 [2] |\n| Two [2] | | €300 |"
+            );
+            let Stands::Choice { things, .. } = laid(&words, &sources, "which one?").stands else {
+                panic!("no choice")
+            };
+            things.into_iter().next().unwrap().places.remove(0).1
+        };
+        let from = |cell: &str| match told(cell) {
+            Place::Known(known) => {
+                let said = known.words().iter().find_map(|s| match s {
+                    Span::Says { words, .. } => Some(words.clone()),
+                    _ => None,
+                });
+                Some((known.basis(), said))
+            }
+            _ => None,
+        };
+        // Spaces, case and quotes make no difference, and a wrong number does
+        // not either: the page that says it is found.
+        let says = Some("PRAKTISCH unhörbar bis 40 dB".to_owned());
+        assert_eq!(
+            from("nearly silent [2 \"PRAKTISCH unhörbar bis 40 dB\"]"),
+            Some((Basis::Page(1), says))
+        );
+        assert!(from("titanium [1 \"Die Bügel [aus Titan] drücken nicht\"]").is_some());
+        assert!(from("silent [1 \"im Flugzeug … drücken nicht\"]").is_some());
+        // What no page says has no page, whatever it claims.
+        for made_up in [
+            "silent [1 \"angenehm leise im Flugzeug\"]",
+            "silent [1 \"unhör\"]",
+            "silent [1 \"drücken nicht … im Flugzeug\"]",
+            "silent [1]",
+        ] {
+            assert!(matches!(told(made_up), Place::Said(words) if cited(&words).count() == 0));
+        }
+        // Words that are there prove no figure that is not.
+        assert!(matches!(told("55 dB [1 \"praktisch unhörbar\"]"),
+            Place::Known(known) if spoken(known.words()) == "€300"));
     }
 
     #[test]
@@ -754,7 +848,7 @@ mod tests {
     fn what_is_said_of_one_thing_is_no_choice() {
         let mut sources = [page(
             "https://film.example/w",
-            "Whiplash runs 106 minutes. https://film.example/w/trailer",
+            "Whiplash runs 106 minutes, with Miles Teller. https://film.example/w/trailer",
             true,
         )];
         sources[0].page.as_mut().unwrap().1 = "Whiplash (2014)".into();

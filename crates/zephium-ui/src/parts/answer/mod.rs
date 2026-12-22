@@ -34,7 +34,7 @@ pub use diagram::{Diagram, Joint};
 pub use lead::{Far, Figure, Figures, Lead, Told, PAD};
 pub use letter::Letter;
 pub use listing::{Listed, Listings};
-pub use offer::{figure, Against, Offer, Offered};
+pub use offer::{figure, name, Against, Offer, Offered, Plate};
 pub use options::{Choice, Options};
 pub use page::{PageFace, PageTile};
 pub use pair::{Pair, Reading};

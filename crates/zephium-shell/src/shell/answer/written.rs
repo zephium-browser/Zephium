@@ -102,15 +102,7 @@ impl AnswerView {
 
 /// The pages a section rests on.
 pub(super) fn cites(section: &Section) -> Vec<Cite> {
-    let of = |words: &Words| {
-        words
-            .iter()
-            .filter_map(|s| match s {
-                Span::Cite(n) => Some(*n),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
+    let of = |words: &Words| words.iter().filter_map(Span::page).collect::<Vec<_>>();
     let mut out: Vec<Cite> = match section {
         Section::Title { .. }
         | Section::Heading { .. }
@@ -257,14 +249,11 @@ impl AnswerLayer {
                     Span::Link { words, url } => {
                         Run::Link(words.clone().into(), url.clone().into())
                     }
-                    Span::Cite(n) => {
+                    Span::Cite(n) | Span::Says { page: n, .. } => {
                         // One page that carries several sentences in a row
                         // is named after the last of them.
-                        let next = words[i + 1..].iter().find_map(|s| match s {
-                            Span::Cite(n) => Some(n),
-                            _ => None,
-                        });
-                        if next == Some(n) {
+                        let next = words[i + 1..].iter().find_map(Span::page);
+                        if next == Some(*n) {
                             return None;
                         }
                         let source = doc.source(*n)?;
@@ -273,6 +262,10 @@ impl AnswerLayer {
                             site: source.site.clone(),
                             title: source.title.clone(),
                             icon: self.tuned(&source.icon, &sight.look),
+                            says: match span {
+                                Span::Says { words, .. } => Some(words.clone().into()),
+                                _ => None,
+                            },
                         })
                     }
                 })
@@ -724,10 +717,7 @@ impl AnswerLayer {
                         look::GridCell {
                             figure: None,
                             words: said.into(),
-                            source: words.iter().find_map(|w| match w {
-                                Span::Cite(n) => Some(*n),
-                                _ => None,
-                            }),
+                            source: words.iter().find_map(Span::page),
                             new: 0.,
                         }
                     });
