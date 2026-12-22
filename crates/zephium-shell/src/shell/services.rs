@@ -61,6 +61,17 @@ pub(super) struct Services {
     pub(super) popup: Option<(ExtensionRuntimeInstance, zephium_core::ids::ItemId)>,
     icons: Vec<(ExtensionActionIcon, Arc<gpui::RenderImage>)>,
     access: Option<gpui::Task<()>>,
+    consent: Option<Consent>,
+}
+
+struct Consent {
+    request: u64,
+    title: String,
+    details: String,
+    allow: bool,
+    valid: Box<dyn Fn(&Shell) -> bool>,
+    reply: Decision<bool>,
+    _expiry: gpui::Task<()>,
 }
 
 impl Shell {
@@ -287,7 +298,11 @@ impl Shell {
         let Some(site) = url::Url::parse(&address)
             .ok()
             .map(|u| u.origin().ascii_serialization())
-            .filter(|_| self.services.access.is_none() && self.open_page_id() == Some(opener))
+            .filter(|_| {
+                self.services.access.is_none()
+                    && self.services.consent.is_none()
+                    && self.open_page_id() == Some(opener)
+            })
         else {
             main.borrow().answer_extension_open(request, None);
             return;
@@ -362,22 +377,38 @@ impl Shell {
             .installed
             .iter()
             .find(|e| e.enabled && e.id == r.extension_id);
+        let guest = self.guest.as_ref().map(|g| g.handle.item);
         let page = self
             .open_page_id()
             .and_then(|id| Some((id, self.page_state(id)?.navigation?)));
+        let revision = view.revision;
+        let profile = r.profile;
+        let request = r.request;
+        let reply = Decision(Some(Box::new(move |allow| {
+            let _ = engine.answer_web_extension_access(profile, request, allow);
+        })));
+        let valid = move |s: &Shell| {
+            let main = main.borrow();
+            s.store.link.latest().extensions.revision == revision
+                && main.scope().profile == profile
+                && main.core.active_for_extensions()
+                && s.guest.as_ref().map(|g| g.handle.item) == guest
+                && (guest.is_some()
+                    || page.is_some_and(|(id, nav)| {
+                        s.open_page_id() == Some(id)
+                            && !main.core.anonymous(id)
+                            && main
+                                .resident(id)
+                                .is_some_and(|p| p.shown && p.state_navigation() == Some(nav))
+                    }))
+        };
         let Some(extension) = caller.filter(|e| {
             self.services.access.is_none()
+                && self.services.consent.is_none()
                 && valid_access(&r)
+                && valid(self)
                 && zephium_core::item::sanitize_page_title(&e.name) == e.name
-                && page.is_some_and(|(id, nav)| {
-                    let main = main.borrow();
-                    !main.core.anonymous(id)
-                        && main
-                            .resident(id)
-                            .is_some_and(|p| p.shown && p.state_navigation() == Some(nav))
-                })
         }) else {
-            let _ = engine.answer_web_extension_access(r.profile, r.request, false);
             return;
         };
         let details = r
@@ -388,33 +419,113 @@ impl Shell {
             .map(String::as_str)
             .collect::<Vec<_>>()
             .join("\n");
-        let reply = Decision(Some(Box::new(move |allow| {
-            let _ = engine.answer_web_extension_access(r.profile, r.request, allow);
-        })));
-        let prompted = window.prompt(
-            gpui::PromptLevel::Warning,
-            &format!("Allow additional access for {}?", extension.name),
-            Some(&details),
-            &["Don’t allow", "Allow"],
-            cx,
-        );
-        self.services.access = Some(cx.spawn(async move |this, cx| {
-            let yes = prompted.await == Ok(1);
-            let allowed = this
-                .update(cx, |this, _| {
-                    this.services.access = None;
-                    yes && this.store.link.latest().extensions.revision == view.revision
-                        && page.is_some_and(|(id, nav)| {
-                            this.open_page_id() == Some(id)
-                                && main
-                                    .borrow()
-                                    .resident(id)
-                                    .is_some_and(|p| p.shown && p.state_navigation() == Some(nav))
-                        })
+        let timer = cx
+            .background_executor()
+            .timer(std::time::Duration::from_secs(20));
+        self.services.consent = Some(Consent {
+            request,
+            title: format!("Allow additional access for {}?", extension.name),
+            details,
+            allow: false,
+            valid: Box::new(valid),
+            reply,
+            _expiry: cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |s, cx| s.answer_extension(request, false, cx));
+            }),
+        });
+        if let Some(g) = self.guest.as_mut() {
+            g.yield_to_access(&self.focus, window, cx);
+        } else if let Some((id, _)) = page {
+            self.pages.borrow_mut().blur(id, &self.focus, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn answer_extension(&mut self, request: u64, allow: bool, cx: &mut Context<Self>) {
+        if let Some(q) = self.services.consent.take_if(|q| q.request == request) {
+            q.reply.answer(allow && (q.valid)(self));
+            cx.notify();
+        }
+    }
+
+    pub(super) fn extension_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let Some(q) = self.services.consent.as_mut() else {
+            return false;
+        };
+        let request = q.request;
+        match key {
+            "tab" | "left" | "right" => {
+                q.allow = !q.allow;
+                cx.notify();
+            }
+            "escape" | "enter" | "space" => {
+                let allow = key != "escape" && q.allow;
+                self.answer_extension(request, allow, cx);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn has_consent(&self) -> bool {
+        self.services.consent.is_some()
+    }
+
+    pub(super) fn access_sheet(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        use gpui::StatefulInteractiveElement;
+        use zephium_ui::{
+            parts::{Ask, ButtonKind, Tone, Typed as _},
+            tokens::{space, text},
+        };
+        let q = self.services.consent.as_ref()?;
+        if !(q.valid)(self) {
+            self.services.consent = None;
+            return None;
+        }
+        let request = q.request;
+        let button = |id: &'static str, label: &'static str, allow: bool| {
+            Button::new(id, label)
+                .kind(if allow == q.allow {
+                    ButtonKind::Main
+                } else {
+                    ButtonKind::Usual
                 })
-                .unwrap_or(false);
-            reply.answer(allowed);
-        }));
+                .on_press(self.on_shell(cx, move |s, _, cx| s.answer_extension(request, allow, cx)))
+        };
+        let viewport = window.viewport_size();
+        let width = size::ask().min(viewport.width - space::s24());
+        let mut sheet = Ask::new(("extension-access", request), Sign::Case, q.title.clone())
+            .width(width)
+            .tone(Tone::Wait)
+            .inside(
+                div()
+                    .id(("extension-details", request))
+                    .max_h(viewport.height / 3.)
+                    .overflow_y_scroll()
+                    .overflow_x_scroll()
+                    .step(text::small())
+                    .child(q.details.clone()),
+            )
+            .answer(button("extension-allow", "Allow", true))
+            .answer(button("extension-deny", "Don’t allow", false));
+        if cfg!(windows) {
+            sheet =
+                sheet.means("Until this extension stops. Some features also need browser support.");
+        }
+        Some(
+            self.hang(
+                sheet,
+                width,
+                viewport.width / 2.,
+                f32::from(super::head::bar()),
+            )
+            .0,
+        )
     }
 }
 

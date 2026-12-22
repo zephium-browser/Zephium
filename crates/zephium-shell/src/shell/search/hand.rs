@@ -79,6 +79,13 @@ impl SearchLayer {
         self.thing(spot).is_some()
     }
 
+    /// Its address is known, so it can be kept or carried out as it lies here.
+    /// A coded one is only followed when the person opens it.
+    pub(super) fn is_loose(&self, spot: Spot) -> bool {
+        let thing = self.thing(spot);
+        thing.is_some_and(|(_, url, ..)| !zephium_search::is_result_redirect(url))
+    }
+
     /// Where the first picture in view is in the window.
     #[cfg(feature = "check-app")]
     pub fn a_picture(&self, cx: &gpui::App) -> Option<(Point, String)> {
@@ -158,7 +165,7 @@ impl SearchLayer {
                     this.press(spot, cx);
                 }
             }))
-            .when(self.has_page(spot), |el| {
+            .when(self.is_loose(spot), |el| {
                 el.on_drag(carried, move |_, _, _, cx| {
                     cx.new(|_| InHand {
                         name: name.clone(),

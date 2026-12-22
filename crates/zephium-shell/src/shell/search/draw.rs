@@ -197,7 +197,7 @@ impl SearchLayer {
                 Spot::Past(_) | Spot::Name => 1.,
                 _ => come,
             };
-            let acts = self.over == Some(spot) && sight.scale.0 > 0.7 && self.has_page(spot);
+            let acts = self.over == Some(spot) && sight.scale.0 > 0.7 && self.is_loose(spot);
             out.push(
                 self.wire(placed(div(), sight.at(rect)), spot, id, name, cx)
                     .opacity(seen)

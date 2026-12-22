@@ -35,7 +35,7 @@ pub(in crate::shell) struct Talk {
     shown: usize,
     requested: Vec<m::ResourceId>,
     #[cfg(debug_assertions)]
-    sample: Option<(answer::AnswerView, String)>,
+    pub(in crate::shell) sample: Option<(answer::AnswerView, String)>,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) citation: crate::shell::check::Target,
     #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -507,94 +507,142 @@ impl Shell {
         body.into_any_element()
     }
 
-    fn talk_links<'a>(
+    /// The answer with its places on this page numbered in the order they are
+    /// relied on, and what leads to them: over a number the place is marked on
+    /// the page, a press goes there.
+    fn on_page<'a>(
         &self,
         page: CardId,
         view: &answer::AnswerView,
         passage: impl Fn(usize) -> Option<&'a str>,
         cx: &Context<Self>,
-    ) -> Vec<Vec<AnyElement>> {
-        let look = cx.look();
+    ) -> (answer::AnswerView, Trace) {
+        struct Place {
+            card: Option<CardId>,
+            url: String,
+            quote: String,
+            current: bool,
+        }
         let address = self.page_address(page);
-        let mut marks = Vec::with_capacity(view.blocks.len());
-        for block in &view.blocks {
-            let mut links = vec![];
-            let mut seen = Vec::new();
-            for n in block.citations() {
-                if seen.contains(&n) {
-                    continue;
-                }
-                seen.push(n);
-                let at = usize::from(n).wrapping_sub(1);
-                let Some(s) = view.sources.get(at) else {
-                    continue;
-                };
-                let (Some(url), Some(words)) = (&s.url, passage(at)) else {
-                    continue;
-                };
-                let quote: Rc<str> = words[..words.floor_char_boundary(2048)].into();
-                let epoch = self.front.tools.epoch;
-                let card = s.card;
-                let label = answer::short(&quote, 180);
-                let target = url.to_string();
-                let hover = quote.clone();
-                let current = same_page(address.as_deref(), url);
-                let click = self.on_shell(cx, move |s, w, cx| {
-                    if Some(page) == card {
-                        if !current {
+        let mut view = view.clone();
+        let mut order = Vec::new();
+        for n in view.blocks.iter().flat_map(answer::Block::citations) {
+            if !order.contains(&n) {
+                order.push(n);
+            }
+        }
+        let mut places = std::collections::HashMap::new();
+        for (at, n) in order.into_iter().enumerate() {
+            let i = usize::from(n).wrapping_sub(1);
+            let Some(s) = view.sources.get_mut(i) else {
+                continue;
+            };
+            let (Some(url), Some(words)) = (s.url.clone(), passage(i)) else {
+                continue;
+            };
+            let quote = words[..words.floor_char_boundary(2048)].to_owned();
+            if s.card == Some(page) {
+                s.site = (at + 1).to_string().into();
+                s.title = answer::short(&quote, 180).into();
+                s.icon = None;
+            }
+            places.insert(
+                n,
+                Place {
+                    card: s.card,
+                    current: same_page(address.as_deref(), &url),
+                    url: url.to_string(),
+                    quote,
+                },
+            );
+        }
+        let epoch = self.front.tools.epoch;
+        let places = Rc::new(places);
+        let (shell, hovers) = (cx.weak_entity(), cx.weak_entity());
+        let known = places.clone();
+        let trace = Trace {
+            lit: None,
+            open: Rc::new(move |n, w, cx| {
+                let Some(place) = places.get(&n) else { return };
+                let _ = shell.update(cx, |s, cx| {
+                    if Some(page) == place.card {
+                        if !place.current {
                             return s.notice("This passage belongs to the previous page.", cx);
                         }
+                        let quote = place.quote.clone();
+                        let scroll = true;
                         s.ask_page(
                             PageAsk::Passage {
-                                quote: quote.to_string(),
-                                scroll: true,
+                                quote,
+                                scroll,
                                 epoch,
                             },
                             cx,
                         );
-                    } else if let Some(card) = card.filter(|id| s.card(*id).is_some()) {
+                    } else if let Some(card) = place.card.filter(|id| s.card(*id).is_some()) {
                         s.open_card(card, w, cx)
                     } else {
-                        s.open_page(target.clone(), m::Origin::Field);
+                        s.open_page(place.url.clone(), m::Origin::Field);
                     }
                 });
-                let over = self.on_shell(cx, move |s, _, cx| {
-                    if current && card == Some(page) {
-                        s.ask_page(
-                            PageAsk::Passage {
-                                quote: hover.to_string(),
-                                scroll: false,
-                                epoch,
-                            },
-                            cx,
-                        );
-                    }
-                });
-                let trace = Trace {
-                    lit: None,
-                    open: Rc::new(move |_, w, cx| click(w, cx)),
-                    over: Rc::new(move |source, w, cx| {
-                        if source.is_some() {
-                            over(w, cx)
-                        }
-                    }),
+            }),
+            over: Rc::new(move |n, _, cx| {
+                let Some(place) = n.and_then(|n| known.get(&n)) else {
+                    return;
                 };
-                let mark = citation(n, label.into(), &trace, &look);
-                #[cfg(all(debug_assertions, feature = "check-app"))]
-                if let Some(t) = &self.front.talk
-                    && marks.is_empty()
-                    && links.is_empty()
-                {
-                    links.push(
-                        crate::shell::check::locate(mark, t.citation.clone()).into_any_element(),
-                    );
-                    continue;
+                if !place.current || place.card != Some(page) {
+                    return;
                 }
-                links.push(mark.into_any_element());
+                let _ = hovers.update(cx, |s, cx| {
+                    let quote = place.quote.clone();
+                    let scroll = false;
+                    s.ask_page(
+                        PageAsk::Passage {
+                            quote,
+                            scroll,
+                            epoch,
+                        },
+                        cx,
+                    );
+                });
+            }),
+        };
+        (view, trace)
+    }
+
+    /// The numbers under a part that was not written as a page.
+    fn talk_links(
+        &self,
+        view: &answer::AnswerView,
+        trace: &Trace,
+        cx: &Context<Self>,
+    ) -> Vec<Vec<AnyElement>> {
+        let look = cx.look();
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        let first = std::cell::Cell::new(false);
+        let links = |block: &answer::Block| {
+            let mut seen = Vec::new();
+            for n in block.citations() {
+                if !seen.contains(&n) {
+                    seen.push(n);
+                }
             }
-            marks.push(links);
-        }
-        marks
+            seen.into_iter()
+                .filter_map(|n| Some((n, view.sources.get(usize::from(n).wrapping_sub(1))?)))
+                .map(|(n, s)| {
+                    let mark = citation(n, s.title.clone(), trace, &look);
+                    #[cfg(all(debug_assertions, feature = "check-app"))]
+                    if let Some(t) = &self.front.talk
+                        && !first.replace(true)
+                    {
+                        return crate::shell::check::locate(mark, t.citation.clone())
+                            .into_any_element();
+                    }
+                    mark.into_any_element()
+                })
+                .collect()
+        };
+        view.blocks.iter().map(links).collect()
     }
 
     fn talk_answer<'a>(
@@ -610,10 +658,14 @@ impl Shell {
         let mut body = div().flex().flex_col().gap(space::s12()).flex_none();
         let source = view.sources.iter().rev().find(|s| s.card == Some(page));
         body = body.child(div().step(text::title()).child(view.asked.clone()));
-        let marks = self.talk_links(page, view, passage, cx);
-        let parts = self
-            .answer_layer
-            .update(cx, |layer, cx| layer.margin(view, wide.into(), marks, cx));
+        let (shown, trace) = self.on_page(page, view, passage, cx);
+        let marks = match shown.blocks.iter().any(|b| b.written()) {
+            true => vec![],
+            false => self.talk_links(&shown, &trace, cx),
+        };
+        let parts = self.answer_layer.update(cx, |layer, cx| {
+            layer.margin(&shown, wide.into(), trace, marks, cx)
+        });
         body = body.children(parts);
         if actions != Actions::Live && !view.blocks.is_empty() {
             let mut words = view.kept();

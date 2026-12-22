@@ -223,7 +223,7 @@ pub struct Entity {
 }
 
 pub(crate) fn address(u: &Url) -> bool {
-    navigation::is_allowed(u) && PageKey::from_url(u).is_ok()
+    navigation::is_allowed(u) && !navigation::is_result_endpoint(u) && PageKey::from_url(u).is_ok()
 }
 fn optional(s: &Option<String>, limit: usize) -> bool {
     s.as_ref().is_none_or(|s| bounded(s, limit))
@@ -269,7 +269,7 @@ impl Item {
     pub(crate) fn valid(&self) -> bool {
         bounded(&self.id, 256)
             && bounded(&self.title, 4096)
-            && address(&self.url)
+            && (address(&self.url) || navigation::is_result_redirect(&self.url))
             && bounded(&self.site.name, 512)
             && self.site.icon.as_ref().is_none_or(address)
             && optional(&self.text, 16384)

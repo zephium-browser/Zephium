@@ -63,3 +63,8 @@ local	-	Écris un message très court à Marc pour avancer la démo de 16h à 15
 compare	cars	Zeig mir grafisch, wie sich die Akkukapazität beim ID.3 im Dauertest verändert hat.	Comparable mileage and capacity measurements in a sourced visual.
 workspace	-	what are we building here? use the selected note, one line	Private note, native Rust canvas, both platforms, no search.
 fact	gpui	wo finde ich die offizielle Seite von GPUI und was ist das eigentlich?	Primary site with citation and short accurate explanation.
+fact	film	Whiplash (Film)	A full page about the film without spoiling it
+buy	gpu	I want a GPU for running AI models at home. Which one?	Memory first, measured speed, one pick with a price
+visit	github	Check my GitHub	GitHub only; what waits for them, in order
+visit	github	Go to my GitHub, show me what we have and what I should do today	GitHub only; the state, then today
+attached	phones	Compare the two iPhones I have open. I mostly take photos of my kids	Decides for photos of children, from the two pages

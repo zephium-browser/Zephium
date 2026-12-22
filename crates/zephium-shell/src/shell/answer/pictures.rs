@@ -86,6 +86,22 @@ impl AnswerLayer {
             .sum()
     }
 
+    /// What pages look like, where nothing can read them.
+    #[cfg(test)]
+    pub(in crate::shell) fn show_looks(&mut self, looks: Vec<(String, Arc<RenderImage>)>) {
+        for (url, image) in looks {
+            let bytes = crate::media::bytes(&image);
+            let ready = Ready {
+                ground: ground(&image),
+                image,
+                at: Instant::now(),
+            };
+            self.looks
+                .ready
+                .insert_beside(url, ready, bytes, |_| false, |_| {});
+        }
+    }
+
     /// What reads the pages behind an answer.
     pub fn set_reader(&mut self, reader: Option<Pictures>) {
         self.looks.reader = reader.map(Arc::new);

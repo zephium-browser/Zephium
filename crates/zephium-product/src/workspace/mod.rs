@@ -15,7 +15,7 @@ pub use call::LeadModel;
 pub use evidence::{access_challenge, page_passages, Passage};
 pub(crate) use money::prices;
 pub use money::regional;
-pub use run::{Control, Document, Listing, Run, RunService};
+pub use run::{Control, Document, Listing, Run, RunService, ATTACHED_PAGE};
 use serde::{Deserialize, Serialize};
 pub use skills::{describe, SkillInfo};
 use std::future::Future;
@@ -136,6 +136,8 @@ pub struct Request {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Effect {
     Local,
+    /// Read a site the person named in their own session.
+    Enter,
     Send,
     Publish,
     Pay,
@@ -204,6 +206,9 @@ pub enum ReadMode {
     Public,
     /// Revalidate the caller's current disclosure and document before reading.
     Workspace,
+    /// A site the person named, opened by the run in their own session. Read
+    /// only while they can see it, and never acted on.
+    Personal,
 }
 
 /// A public page read for its words, whole and in reading order.
@@ -225,6 +230,11 @@ pub trait Host: Send + Sync {
     /// A bound window can share names without granting access to contents.
     fn visible_pages(&self, _key: Key) -> Option<Vec<CardId>> {
         None
+    }
+    /// Sites the person comes back to, to read first where results are equal.
+    /// They stay on this computer and are never told to a model.
+    fn familiar_sites(&self, _key: Key) -> impl Future<Output = Vec<String>> + Send {
+        async { Vec::new() }
     }
     fn responding(&self) {}
     fn uses_memory(&self) -> bool {
@@ -269,10 +279,6 @@ pub trait Host: Send + Sync {
         _search: Option<CardId>,
         _url: String,
     ) -> impl Future<Output = Result<Found>> + Send {
-        async { Err(Error::Unavailable) }
-    }
-    /// The bytes of a picture a page that was read names for itself.
-    fn picture(&self, _key: Key, _url: String) -> impl Future<Output = Result<Vec<u8>>> + Send {
         async { Err(Error::Unavailable) }
     }
     /// A page the run opened for the person to see: bring it into view,
@@ -353,6 +359,9 @@ pub struct Source {
     /// The picture the page names for itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     picture: Option<String>,
+    /// Read signed in as the person, so it is looked at nowhere else.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub entered: bool,
     extraction: WorkArtifactId,
 }
 impl Source {
@@ -448,6 +457,12 @@ pub enum Activity {
     Writing,
     /// A page that opens only to those who accept its cookies was left.
     Declining,
+    /// A site the person named, opened as them.
+    Visited(CardId),
+    /// What was written is being held against the pages.
+    Checking,
+    /// How many places that changed.
+    Checked(u8),
 }
 
 impl Activity {
@@ -485,6 +500,10 @@ impl Activity {
             Self::Declining => "Left a page that asks to accept cookies first",
             Self::Considering => "Reviewing the sources",
             Self::Writing => "Started writing the answer",
+            Self::Visited(_) => "Opened a site as you",
+            Self::Checking => "Checking the answer against the pages",
+            Self::Checked(0) => "Checked the answer",
+            Self::Checked(_) => "Corrected the answer",
         }
     }
 }

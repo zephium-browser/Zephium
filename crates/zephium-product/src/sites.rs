@@ -27,6 +27,14 @@ pub fn names_site(text: &str, site: &str) -> bool {
     })
 }
 
+/// Whether the person's words hold an address on this very site.
+pub fn gives_address(text: &str, site: &str) -> bool {
+    text.split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|word| word.contains(['.', '/']))
+        .any(|word| names_site(word, site))
+}
+
 /// Sites whose session the agent never uses unless the person lifts them to
 /// ask: banks and payments, password managers, health and tax portals.
 pub const SENSITIVE_SITES: &[&str] = &[
@@ -755,6 +763,14 @@ impl RunSites {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_no_address() {
+        assert!(gives_address("look at (github.com/acme).", "github.com"));
+        assert!(!gives_address("check my GitHub.", "github.xyz"));
+        assert!(!gives_address("check my GitHub/", "github.xyz"));
+        assert!(!gives_address("see github.com.evil.com", "github.com"));
+    }
 
     #[test]
     fn named_public_reads_and_own_orders_choose_different_sessions() {

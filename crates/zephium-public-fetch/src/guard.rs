@@ -14,7 +14,8 @@ const UNREACHABLE_SUFFIXES: [&str; 3] = ["onion", "arpa", "alt"];
 
 /// Only public HTTPS origins: no loopback, private, link-local, or `.local`.
 pub fn public_https(url: &url::Url) -> bool {
-    if url.scheme() != "https"
+    if zephium_core::navigation::is_result_endpoint(url)
+        || url.scheme() != "https"
         || !url.username().is_empty()
         || url.password().is_some()
         || url.as_str().len() > MAX_URL_BYTES
@@ -311,7 +312,7 @@ mod tests {
         "https://images.example.co.uk/x.jpg?w=200",
     ];
 
-    pub(crate) const PUBLIC_HTTPS_REFUSED: [&str; 14] = [
+    pub(crate) const PUBLIC_HTTPS_REFUSED: [&str; 16] = [
         "http://cdn.example/a.png",
         "https://localhost/a.png",
         "https://api.localhost/a.png",
@@ -326,6 +327,8 @@ mod tests {
         "https://[fe80::1]/a.png",
         "https://user:pw@cdn.example/a.png",
         "https://intranet/a.png",
+        "https://www.google.com/goto?url=CAESfirst&gsessionid=test",
+        "https://www.google.com./goto?gsessionid=test&url=CAESfirst",
     ];
 
     #[test]

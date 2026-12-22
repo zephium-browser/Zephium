@@ -2,25 +2,7 @@ use crate::key::{check_url, MAX_URL_BYTES};
 use url::Url;
 use zephium_core::search::SearchEngine;
 
-/// A session-scoped navigation target. Never offer these to the crawler.
-pub fn is_result_redirect(url: &Url) -> bool {
-    let Some(token) = url
-        .as_str()
-        .strip_prefix("https://www.google.com/goto?url=CAES")
-    else {
-        return false;
-    };
-    let valid = |s: &str| {
-        !s.is_empty()
-            && s.bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-    };
-    token.len() <= 2048
-        && token.split_once("&gsessionid=").map_or_else(
-            || valid(token),
-            |(code, session)| valid(code) && valid(session),
-        )
-}
+pub use zephium_core::navigation::is_result_redirect;
 
 pub(super) struct Rules<'a> {
     pub engine: SearchEngine,

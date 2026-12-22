@@ -7,14 +7,15 @@
 //! stand-in here, and the system's window material doesn't show: both are
 //! judged in the running app.
 
-mod field;
-mod search;
-
 use std::path::PathBuf;
 
 use super::bench::{run_on, Bench, Stage};
 use super::*;
 use zephium_ui::Appearance;
+
+mod answers;
+mod field;
+mod search;
 
 type Play = fn(&mut Shots) -> anyhow::Result<()>;
 
@@ -22,6 +23,10 @@ type Play = fn(&mut Shots) -> anyhow::Result<()>;
 const SCENES: &[(&str, Play)] = &[
     ("start", |s| s.take("")),
     ("notes", notes),
+    ("answers", |s| match std::env::var_os("ZEPHIUM_ANSWERS") {
+        Some(_) => answers::answers(s),
+        None => Ok(()),
+    }),
     ("field", field::scenes),
     ("search", search::ordinary),
     ("day", search::day),
@@ -40,8 +45,8 @@ struct Shots<'a> {
 }
 
 impl Shots<'_> {
-    /// Draws until everything has come to rest, then saves the window.
-    fn take(&mut self, step: &str) -> anyhow::Result<()> {
+    /// Draws until everything has come to rest.
+    fn rest(&mut self) -> anyhow::Result<()> {
         let b = &mut *self.bench;
         for _ in 0..30 {
             b.cx.run_until_parked();
@@ -55,6 +60,12 @@ impl Shots<'_> {
             // What reads a file or asks the store gets a moment to answer.
             std::thread::sleep(frame() / 8);
         }
+        Ok(())
+    }
+
+    /// Saves the window as it is at rest.
+    fn take(&mut self, step: &str) -> anyhow::Result<()> {
+        self.rest()?;
         self.save(step)
     }
 

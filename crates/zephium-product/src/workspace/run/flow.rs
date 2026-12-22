@@ -8,15 +8,14 @@ use futures_util::future::BoxFuture;
 use std::time::Instant;
 use tokio::task::JoinSet;
 use zephium_core::work::model::{
-    WorkModelError, WorkModelMessage, WorkModelPart, WorkModelToolCall,
+    WorkModelError, WorkModelMessage, WorkModelPart, WorkModelReasoning, WorkModelRequest,
+    WorkModelToolCall,
 };
 
-/// Pages an answer is normally written from.
-const MAX_PAGES: usize = 10;
 /// Pages opened where the person watches; the rest are read without it.
 const MAX_WATCHED: usize = 3;
 /// Addresses one run tries before it writes from what it has.
-const MAX_TRIED: usize = 24;
+const MAX_TRIED: usize = 60;
 
 /// What came back of the work under way.
 pub(super) enum Landed {
@@ -25,7 +24,8 @@ pub(super) enum Landed {
     /// A page the run opened, read for its words.
     Page(Selection, Box<Card>, String, Found, Shown),
     Result(CardId, String, Result<Found>),
-    Picture(Block, Citation, Result<Vec<u8>>),
+    /// The answer read a second time against its pages.
+    Checked(Option<(WorkUsage, Vec<model::review::Fix>)>),
 }
 
 /// What is in the air. Dropping it stops it; the journal names what to
@@ -56,12 +56,40 @@ enum Next {
 /// A turn of the model, and what its calls came to so far.
 pub(super) struct Turn {
     model: model::Turn,
+    /// Who wrote it, for a second look at what was written.
+    lead: Option<LeadModel>,
     replies: Vec<Reply>,
     waiting: Vec<(usize, Block)>,
     alone: Option<Tool>,
     received: usize,
+    /// It asked for something to answer from, so its words are not the answer.
+    gathers: bool,
+    /// A part it showed was refused.
+    refused: bool,
+    /// The part it showed says it all.
+    complete: bool,
     next_text: Option<Instant>,
     last: bool,
+}
+
+/// The writer's second look at its own page.
+async fn reread(
+    writer: LeadModel,
+    request: WorkModelRequest,
+) -> Option<(WorkUsage, Vec<model::review::Fix>)> {
+    let call = writer.client.call(request, &|_| {});
+    let reply = tokio::time::timeout(Duration::from_secs(40), call);
+    let reply = reply.await.ok()?.ok()?;
+    let text: String = reply
+        .assistant
+        .iter()
+        .filter_map(|p| match p {
+            WorkModelPart::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    let usage = call::usage(&writer.entry, reply.usage);
+    Some((usage, model::review::fixes(&text)))
 }
 
 /// How long the slowest pages are worth waiting for.
@@ -111,6 +139,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return self.command(command).await;
         }
         if self.pending.is_some() {
+            let asked = Instant::now();
             let command = tokio::time::timeout(
                 zephium_core::work::runtime::WORK_HUMAN_WAIT,
                 self.recv.recv(),
@@ -118,6 +147,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             .await
             .map_err(|_| Error::Unavailable)?
             .ok_or(Error::Stale)?;
+            self.waited += asked.elapsed();
             self.save().await?;
             return self.command(command).await;
         }
@@ -214,23 +244,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 if let Some(t) = self.turn.as_mut() {
                     t.next_text = Some(Instant::now() + Duration::from_millis(32));
                 }
-                // Do not preview a web draft that the second reading can
-                // contradict. Local prose streams only up to the first
-                // formatting boundary, so no partial link can appear.
-                let local = self.state.request.beside
-                    && self
-                        .state
-                        .sources
-                        .iter()
-                        .skip(self.state.earlier.sources)
-                        .filter(|s| s.page.is_some())
-                        .all(|s| self.state.chosen().any(|c| c.card == s.card));
-                if (local || self.pages() == 0)
-                    && let Some(prefix) = speech::preview(&text)
-                {
-                    self.events.push(Event::Text(prefix.to_owned()));
+                if self.turn.as_ref().is_some_and(|t| t.gathers) {
+                    return Ok(());
                 }
-                Ok(())
+                self.stream(&text).await
             }
             Next::Call(call) => self.call(*call).await,
             Next::End(end) => self.end_turn(end).await,
@@ -250,7 +267,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return None;
         }
         if self.closing {
-            return Some(since + Duration::from_secs(5));
+            return Some(since + Duration::from_secs(12));
         }
         // A search still out was asked for because something is missing, and
         // so was one that no page was read from yet.
@@ -270,7 +287,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 .fetches
                 .iter()
                 .any(|(search, _)| !served(*search));
-        Some(since + patience(self.pages(), searching))
+        Some(
+            (since + patience(self.pages(), searching))
+                .min(self.began + self.waited + RESEARCH_TIME),
+        )
     }
 
     pub(super) async fn give_up_waiting(&mut self) -> Result<()> {
@@ -308,7 +328,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     self.work.jobs.spawn(job);
                 }
                 // A card of the run's own that went away is not missed.
-                Err(Error::Missing | Error::Invalid) if !self.chosen(s.card) => {
+                // One they attached that changed since is named as unread.
+                Err(Error::Missing | Error::Invalid)
+                    if !self.chosen(s.card) || !self.state.request.beside =>
+                {
                     self.state.queue.retain(|q| q.card != s.card);
                 }
                 Err(e) => return Err(e),
@@ -358,7 +381,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     pub(super) async fn begin(&mut self, mut s: Selection) -> Result<BoxFuture<'static, Landed>> {
         let key = self.key();
         let item = card(&self.product, key.scope(), s.card).await?;
-        let mode = if self.public_card(s.card) {
+        let mode = if self.state.record.contains(&Activity::Visited(s.card)) {
+            ReadMode::Personal
+        } else if self.public_card(s.card) {
             ReadMode::Public
         } else {
             ReadMode::Workspace
@@ -366,7 +391,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         // A page this run opened changes as it loads and as its neighbours
         // are placed; what it is stays the same. The person's own cards are
         // read only at the revision they chose.
-        if mode == ReadMode::Public {
+        if mode != ReadMode::Workspace {
             s.changed = item.changed;
         }
         require(self.state.admits(&item) && item.changed == s.changed)?;
@@ -482,7 +507,15 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 });
                 let origin = item.origin;
                 let failed = read.is_err();
-                self.land_card(s.clone(), *item, mode, read).await?;
+                match self.land_card(s.clone(), *item, mode, read).await {
+                    // It changed while it was read.
+                    Err(Error::Missing | Error::Invalid | Error::Stale)
+                        if self.chosen(s.card) && !self.state.request.beside =>
+                    {
+                        self.log(Activity::Refused)
+                    }
+                    other => other?,
+                }
                 if failed
                     && !search
                     && mode == ReadMode::Public
@@ -493,21 +526,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
                 if search && mode == ReadMode::Public {
                     self.work.since = None;
-                    // A guide often calls for a comparison across several sites.
-                    let count = if self
+                    let count = self
                         .state
-                        .guides
+                        .depth
                         .iter()
-                        .any(|g| matches!(g.as_str(), "Shop" | "Trip" | "Compare and choose"))
-                    {
-                        if self.state.searches() > 1 {
-                            4
-                        } else {
-                            8
-                        }
-                    } else {
-                        5
-                    };
+                        .find(|(id, _)| *id == s.card)
+                        .map_or(4, |(_, n)| usize::from(*n));
                     self.choose(s.card, count).await?;
                 }
                 Ok(())
@@ -582,20 +606,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     ) => {
                         self.events.push(Event::Result(search, url, Fetch::Failed));
                         // Another result of the same search takes its place.
-                        if self.pages() < MAX_PAGES {
-                            self.choose(search, 1).await?;
-                        }
+                        self.choose(search, 1).await?;
                     }
                     Err(e) => return Err(e),
                 }
                 Ok(())
             }
-            Landed::Picture(block, page, bytes) => {
-                if let Ok(bytes) = bytes
-                    && let Err(e) = self.hang(block, page, bytes).await
-                    && !matches!(e, Error::Invalid | Error::Unavailable | Error::Capacity)
-                {
-                    return Err(e);
+            Landed::Checked(read) => {
+                if let Some((usage, fixes)) = read {
+                    self.log(Activity::Model(usage));
+                    self.amend(&fixes).await?;
                 }
                 Ok(())
             }
@@ -663,10 +683,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         };
         let opened = self.opened_pages().await?;
         let busy = self.state.fetches.len() + self.state.queue.len();
-        let room = MAX_PAGES
-            .saturating_sub(self.pages() + busy)
+        let room = self
+            .state
+            .evidence_room()
+            .saturating_sub(busy)
+            .min(MAX_FETCHES.saturating_sub(self.state.fetches.len()))
             .min(MAX_TRIED.saturating_sub(self.state.tried.len() + busy))
             .min(most);
+        if room == 0 || self.spent() {
+            return Ok(());
+        }
         let taken: Vec<url::Url> = self
             .state
             .tried
@@ -685,7 +711,20 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let terms = Terms::new(
             std::iter::once(words.as_str()).chain(self.queries.iter().map(String::as_str)),
         );
-        let next = evidence::choose(&evidence::hits(&list.text), &terms, &[], &taken, room);
+        let hits = evidence::hits(&list.text);
+        if hits.is_empty() {
+            return Ok(());
+        }
+        if self.familiar.is_none() && self.host.uses_memory() {
+            let sites = self.host.familiar_sites(self.key());
+            self.familiar = Some(
+                tokio::time::timeout(Duration::from_millis(100), sites)
+                    .await
+                    .unwrap_or_default(),
+            );
+        }
+        let familiar = self.familiar.as_deref().unwrap_or_default();
+        let next = evidence::choose(&hits, &terms, familiar, &taken, room);
         let mut watched = opened.len();
         for url in next {
             let url = String::from(url);
@@ -707,30 +746,60 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(())
     }
 
+    /// The next request, with everything said so far.
+    pub(super) fn request(&self, model: &LeadModel, last: bool) -> (LeadModel, WorkModelRequest) {
+        model::turn(
+            model,
+            self.state.chat.messages.clone(),
+            &model::Offered {
+                pages: self.pages(),
+                results: self.host.reads_results(),
+                unnamed: self.state.chat.unnamed,
+                memories: !self.state.chat.memories.is_empty(),
+                acts: !self.actions.is_empty(),
+                last,
+                stronger: self.state.chat.stronger,
+            },
+            &self.state.request,
+        )
+    }
+
+    /// Who goes on. The small model finds the way and answers what is quick.
+    /// A question that took more than one search is one to weigh, so the
+    /// stronger model reads what was found and writes. What is the person's
+    /// own stays with the model they talk to.
+    fn writer<'a>(&mut self, lead: &'a LeadModel) -> &'a LeadModel {
+        let stronger = lead
+            .page
+            .as_deref()
+            .filter(|_| !self.private() && self.state.searches() > 1 && self.pages() > 1);
+        if std::mem::replace(&mut self.state.chat.stronger, stronger.is_some())
+            != stronger.is_some()
+        {
+            // What one model thought is no use to the other.
+            for m in &mut self.state.chat.messages {
+                if let WorkModelMessage::Assistant(parts) = m {
+                    parts.retain(|p| !matches!(p, WorkModelPart::Replay(_)));
+                }
+            }
+        }
+        stronger.unwrap_or(lead)
+    }
+
     async fn start_turn(&mut self, model: &LeadModel, canvas: &Canvas) -> Result<()> {
         self.conversation(canvas).await?;
         let pages = self.pages();
-        let turns = self
-            .state
-            .record
-            .iter()
-            .filter(|a| matches!(a, Activity::Model(_)))
-            .count();
         let near_limit = match self.budget() {
             Ok(near_limit) => near_limit,
             Err(_) if self.has_answer() => return self.complete().await,
             Err(e) => return Err(e),
         };
-        let limit = if self.state.acts() { 10 } else { 4 };
-        let last = self.state.chat.conclude
-            || turns >= limit
-            || self.began.elapsed().as_secs() >= 180
-            || near_limit;
+        let last = self.state.chat.conclude || near_limit;
         if last {
             let instruction = if self.state.chat.conclude && self.has_answer() {
-                "Continue the interrupted answer without repeating it. Finish using only the available evidence."
+                "The answer was cut off. Write it again whole, from what was already gathered."
             } else {
-                "Conclude now using only the evidence already gathered. State any gap briefly."
+                "The time to look is over. Write the answer now from what was gathered, and say what is still open."
             };
             self.state
                 .chat
@@ -739,42 +808,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     instruction.into(),
                 )]));
         }
-        let review = if pages > 0
-            && !self.state.acts()
-            && !near_limit
-            && !self.state.earlier.private
-            && !self.state.private_outline
-            && self.state.recalled.is_empty()
-            && self.state.earlier.sources == 0
-            && self.began.elapsed().as_secs() < 180
-        {
-            Some(model::review::Review {
-                prepare: !last && pages >= 6,
-                shopping: self.state.guides.iter().any(|g| g == "Shop"),
-                trip: self.state.guides.iter().any(|g| g == "Trip"),
-                question: self.state.words(),
-                pages: self
-                    .state
-                    .sources
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| s.page.is_some() && !matches!(s.kind, CardKind::Image(_)))
-                    .map(|(i, s)| conversation::evidence(i, s))
-                    .collect(),
-                boundary: zephium_agentic::PageDataBoundary::for_run(self.key().run.bytes()),
-            })
-        } else {
-            None
-        };
-        let (model, request) = model::turn(
-            model,
-            self.state.chat.messages.clone(),
-            pages,
-            self.host.reads_results(),
-            self.state.chat.unnamed,
-            last || review.as_ref().is_some_and(|r| r.prepare),
-            &self.state.request,
-        );
+        let model = self.writer(model).clone();
+        let (model, request) = self.request(&model, last);
         let host = self.host.clone();
         if pages > 0
             && matches!(
@@ -786,8 +821,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         self.state.chat.first = self.state.sources.len();
         self.state.chat.since = self.state.record.len();
+        self.settled = 0;
         self.turn = Some(Turn {
-            model: model::start(&model, request, review, move || {
+            lead: Some(model.clone()),
+            model: model::start(&model, request, move || {
                 if pages == 0 {
                     host.responding();
                 }
@@ -796,6 +833,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             waiting: vec![],
             alone: None,
             received: 0,
+            gathers: false,
+            refused: false,
+            complete: false,
             next_text: None,
             last,
         });
@@ -806,13 +846,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let Some(mut turn) = self.turn.take() else {
             return Ok(());
         };
-        if turn.model.preparing {
-            if call.name == "prepare_answer" {
-                self.observations(&call.arguments, true).await?;
-            }
-            self.turn = Some(turn);
-            return Ok(());
-        }
         turn.received += 1;
         let mut reply = Reply {
             id: call.id.clone(),
@@ -847,21 +880,19 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 .unwrap_or(100);
             call.arguments["id"] = json!(id);
         }
-        if matches!(call.name.as_str(), "show_products" | "show_stays")
-            && model::valid_reply(&call.arguments)
-        {
-            let shown = self
-                .listings(&call.arguments["items"], call.name == "show_stays")
-                .await?;
-            if shown.is_empty() {
-                reply.refuse("Use a page number and a short exact name from that page.");
-            } else {
-                reply.body = json!({"shown":shown});
-            }
-            turn.replies.push(reply);
-            self.turn = Some(turn);
-            return Ok(());
+        let shows = call.name.starts_with("show_");
+        // What stood there so far was a word on the way to it.
+        if !shows && call.name != "name_workspace" && !std::mem::replace(&mut turn.gathers, true) {
+            self.unwrite()?;
         }
+        let complete = shows
+            && call
+                .arguments
+                .as_object_mut()
+                .and_then(|a| a.remove("complete"))
+                == Some(Value::Bool(true))
+            // Once pages were read, a figure still wants the answer in words.
+            && self.pages() == 0;
         match model::parse(call) {
             Err(reason) => reply.refuse(&reason),
             Ok(t @ (Tool::Use { .. } | Tool::Workflow { .. })) => {
@@ -888,6 +919,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             Ok(t) => self.carry(t, &mut reply).await?,
         }
+        turn.refused |= shows && reply.error;
+        turn.complete |= complete && !reply.error;
         turn.replies.push(reply);
         self.turn = Some(turn);
         Ok(())
@@ -908,11 +941,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     .map(str::to_ascii_lowercase)
             }
             Tool::Read { card } => r.card = Some(*card),
+            Tool::VisitSite { .. } => r.visit = true,
             Tool::ReadResults { urls } => r.more = urls.clone(),
             Tool::Publish { block } => {
-                if matches!(block.part, Part::Image { .. }) {
-                    r.picture = Some(block.id);
-                }
                 if !matches!(block.part, Part::Control { .. })
                     && let Some(existing) =
                         self.answer().blocks().iter().find(|b| b.part == block.part)
@@ -1030,8 +1061,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             Ok(e) => e,
             Err(e) => {
                 let interrupted = turn.received == 0 && safe(&partial, 32768);
-                if interrupted {
-                    self.speak(&partial).await?;
+                if interrupted && !partial.is_empty() {
+                    self.write(&partial).await?;
+                    self.state.chat.page = partial.clone();
                     self.state
                         .chat
                         .messages
@@ -1039,7 +1071,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             partial,
                         )]));
                 }
-                if !turn.last
+                // A line that breaks off is no reason to leave half an answer.
+                let again = interrupted && self.broken < 2;
+                self.broken += u8::from(interrupted);
+                if (!turn.last || again)
                     && (interrupted || self.pages() > 0)
                     && matches!(
                         e,
@@ -1091,14 +1126,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         } else {
             text.as_str()
         };
-        let checked = if let Some((usage, value)) = ended.checked {
-            self.log(Activity::Model(usage));
-            self.checked(&value).await?
-        } else {
-            false
-        };
-        if !checked && !text.trim().is_empty() {
-            self.speak(text).await?;
+        // Words beside a search announce it. The answer is what is written
+        // once nothing more is asked for.
+        let answers = !turn.gathers && !text.trim().is_empty();
+        if answers {
+            self.write(text).await?;
+            self.state.chat.page = answer::written::whole(text, 32 * 1024).to_owned();
         }
         let mut seen = std::collections::HashSet::new();
         let parts: Vec<_> = ended
@@ -1137,7 +1170,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
             }
         }
-        let calls = turn.replies.len();
+        let asked = turn.gathers
+            || turn.refused
+            || (!answers && !turn.complete && !turn.replies.is_empty());
         self.state.chat.pending = turn.replies;
         if self.state.status != TaskState::Running {
             return Ok(());
@@ -1146,8 +1181,25 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.state.chat.conclude = true;
             return Ok(());
         }
-        if turn.last || (calls == 0 && self.has_answer()) {
+        if turn.last || (!asked && self.has_answer()) {
             self.append_results()?;
+            if answers
+                && !turn.last
+                && let Some(ask) = self.second_reading()
+                && let Some(writer) = turn.lead.take()
+            {
+                let (writer, mut request) = self.request(&writer, false);
+                let ask = vec![WorkModelPart::Text(ask)];
+                request.messages.push(WorkModelMessage::User(ask));
+                request.max_output_tokens = 2048.min(writer.entry.max_output);
+                request.reasoning = request.reasoning.map(|_| WorkModelReasoning::Low);
+
+                self.log(Activity::Checking);
+                self.work.since = Some(Instant::now());
+                self.work
+                    .jobs
+                    .spawn(async move { Landed::Checked(reread(writer, request).await) });
+            }
             if !self.work.jobs.is_empty() {
                 self.closing = true;
                 return Ok(());
@@ -1182,80 +1234,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                         | Activity::Arranged(_)
                 )
             })
-    }
-
-    /// Fetches the picture a page names for itself, for an image part that
-    /// cites the page. A page without one leaves the part out.
-    pub(super) fn picture(&mut self, block: Block, page: Citation) -> Result<()> {
-        let Some(url) = self.state.source(page)?.picture.clone() else {
-            self.dropped = Some(format!("source {page} has no picture"));
-            return Ok(());
-        };
-        let host = self.host.clone();
-        let key = self.key();
-        self.work.since.get_or_insert_with(Instant::now);
-        self.work.jobs.spawn(async move {
-            let bytes = tokio::time::timeout(Duration::from_secs(8), host.picture(key, url))
-                .await
-                .unwrap_or(Err(Error::Unavailable));
-            Landed::Picture(block, page, bytes)
-        });
-        Ok(())
-    }
-
-    /// Puts a fetched picture on the canvas beside the pages and publishes
-    /// the part that shows it.
-    async fn hang(&mut self, mut block: Block, page: Citation, bytes: Vec<u8>) -> Result<()> {
-        let Part::Image { source, alt } = &mut block.part else {
-            return Err(Error::Invalid);
-        };
-        let from = self.state.source(page)?.clone();
-        let (url, title) = from.page.clone().ok_or(Error::Invalid)?;
-        let address = from.picture.clone().ok_or(Error::Invalid)?;
-        let scope = self.key().scope();
-        // The store takes a fetched picture only as something a search led to.
-        let mut search = None;
-        for id in
-            std::iter::once(from.card).chain(self.state.record.iter().filter_map(|a| match a {
-                Activity::Search(id) => Some(*id),
-                _ => None,
-            }))
-        {
-            if card(&self.product, scope, id)
-                .await
-                .is_ok_and(|c| matches!(c.kind, CardKind::Search(_)))
-            {
-                search = Some(id);
-                break;
-            }
-        }
-        let op = self
-            .submit(Intent::Open {
-                origin: Origin::Search(search.ok_or(Error::Invalid)?),
-                content: Open::Picture {
-                    title: truncate(alt, 256).0,
-                    url: address,
-                    bytes: bytes.into(),
-                },
-            })
-            .await?;
-        let item = self.new_card(&op).await?;
-        let item = self.lay_out(item).await;
-        require(self.state.sources.len() < MAX_SOURCES)?;
-        self.state.sources.push(Source {
-            card: item.id,
-            changed: item.changed,
-            kind: item.kind,
-            detail: None,
-            text: truncate(alt, 512).0,
-            page: Some((url, title)),
-            read_ms: from.read_ms,
-            dated: from.dated,
-            picture: None,
-            extraction: WorkArtifactId::generate(),
-        });
-        *source = self.state.sources.len() as Citation;
-        self.publish(block).await
     }
 
     fn read_pages(&self) -> Vec<Citation> {

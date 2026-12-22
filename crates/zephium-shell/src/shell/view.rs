@@ -447,7 +447,8 @@ impl Render for Shell {
         #[cfg(any(test, feature = "measure"))]
         crate::shell::bench::SHELL.with(|n| n.set(n.get() + 1));
         self.account_time(window);
-        let parts = if let Some(parts) = self.render_guest(window, cx) {
+        let access = self.access_sheet(window, cx);
+        let mut parts = if let Some(parts) = self.render_guest(window, cx) {
             parts
         } else {
             match self.follow_screen(window, cx) {
@@ -467,7 +468,7 @@ impl Render for Shell {
                     );
                     let start = self.render_start(window, cx);
                     let watch = self.render_watch(window.viewport_size().width, cx);
-                    let starting = start.is_some() || watch.is_some();
+                    let starting = access.is_some() || start.is_some() || watch.is_some();
                     parts.extend(start.map(IntoElement::into_any_element));
                     parts.extend(watch);
                     let owner = cx.weak_entity();
@@ -496,6 +497,7 @@ impl Render for Shell {
                 }
             }
         };
+        parts.extend(access);
         let shell = div()
             .id("shell")
             .key_context("Shell")
@@ -562,7 +564,8 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_keys(Some(false), cx)))
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                 let key = e.keystroke.key.as_str();
-                if this.switcher.is_some() && this.switch_key(e, window, cx)
+                if this.extension_key(key, cx)
+                    || this.switcher.is_some() && this.switch_key(e, window, cx)
                     || !this.outside.is_empty()
                     || this.places.open.is_none()
                         && !this.starting()

@@ -712,7 +712,7 @@ impl RunView {
                     self.status = step.words().into()
                 }
                 match step {
-                    Opened(c) | Search(c) => self.reading = Some(c),
+                    Opened(c) | Search(c) | Visited(c) => self.reading = Some(c),
                     Read(..) | Used(..) | Refused | Declining => self.reading = None,
                     Approved | Declined | Corrected | Paused | Stopped => {
                         self.permission = None;

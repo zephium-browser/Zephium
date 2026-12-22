@@ -10,6 +10,9 @@ reviewed native security adapter under active hardening, not an unmodified copy
 of the crates.io package and not yet an externally audited production boundary.
 Its security-relevant deltas currently enforce these invariants:
 
+- On macOS an embedder can defer the next admitted main-frame policy reply.
+  Stop, replacement and teardown cancel the outstanding reply exactly once.
+  Subframes and refused requests never wait.
 - macOS file selection is deny-by-default with an explicit embedder callback.
   Native frame origins are bounded before Rust allocation. The single-use,
   non-Send responder cancels on drop, including unwind, and returns only native

@@ -282,7 +282,7 @@ impl<H: Capture> Check<'_, H> {
                 && s.place == Place::Open(page)
                 && a.done
                 && !a.live
-                && agent.calls() == before + 4
+                && agent.calls() == before + 2
                 && a.document.as_ref().is_some_and(|d| {
                     d.request() == talk::SECOND
                         && d.sources

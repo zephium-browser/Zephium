@@ -283,6 +283,15 @@ impl Shell {
         if let Some((_, page)) = kept {
             return self.show_result(page, e.wish, w, cx);
         }
+        // Keep, drag and bulk keep create cards without opening them. None
+        // authorizes a network visit just to discover a durable address.
+        let selected = url::Url::parse(&e.url)
+            .ok()
+            .filter(zephium_search::is_result_redirect);
+        if matches!(e.wish, search::Wish::Keep | search::Wish::Lay(_)) && selected.is_some() {
+            self.notice("Open this result first to keep its page", cx);
+            return;
+        }
         let layer = self.search.read(cx);
         let subject = layer.subject().cloned();
         // It lies with its search unless it was let go somewhere else.
@@ -305,9 +314,7 @@ impl Shell {
             }
             return;
         }
-        if let Ok(link) = url::Url::parse(&e.url)
-            && zephium_search::is_result_redirect(&link)
-        {
+        if let Some(link) = selected {
             let scope = self.store.state.canvas.scope;
             if !self.store.state.canvas.bindings.cards.contains_key(&id) {
                 return;

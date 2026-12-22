@@ -131,6 +131,7 @@ impl ContextNavigationTarget {
     pub fn try_new(target: Url) -> Result<Self, ContextPortContractError> {
         if target.as_str().len() > MAX_CONTEXT_NAVIGATION_TARGET_BYTES
             || !zephium_core::navigation::is_allowed(&target)
+            || zephium_core::navigation::is_result_endpoint(&target)
         {
             return Err(ContextPortContractError::NavigationTarget);
         }
@@ -1369,6 +1370,7 @@ mod tests {
     #[test]
     fn navigation_targets_reject_secrets_local_access_and_internal_principals() {
         for target in [
+            "https://www.google.com/goto?url=CAESfirst",
             "javascript:alert(1)",
             "file:///private/secret",
             "https://user:secret@example.test/",

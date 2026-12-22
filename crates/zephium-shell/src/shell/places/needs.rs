@@ -74,18 +74,13 @@ pub(in crate::shell) struct DayNeed {
 
 impl Shell {
     pub(in crate::shell) fn day_needs(&self) -> Vec<DayNeed> {
-        let short = |need: Need| {
-            let mut about: Vec<_> = need.over.into_iter().collect();
-            if !need.means.is_empty() {
-                about.push(need.means);
-            }
-            DayNeed {
-                key: need.key,
-                sign: need.sign,
-                tone: need.tone,
-                asks: need.asks,
-                about: about.join(" · ").into(),
-            }
+        // What an answer would mean is said where it is given.
+        let short = |need: Need| DayNeed {
+            key: need.key,
+            sign: need.sign,
+            tone: need.tone,
+            asks: need.asks,
+            about: need.over.unwrap_or(need.means),
         };
         self.needs().into_iter().map(short).collect()
     }
@@ -161,12 +156,7 @@ impl Shell {
                 ));
             }
             answers.push((
-                if manual {
-                    "I’ve done it"
-                } else {
-                    "I’ll do it"
-                }
-                .into(),
+                stop.kind.refuse(manual).into(),
                 ButtonKind::Usual,
                 Act::Flow(FlowIntent::DoItMyself),
             ));

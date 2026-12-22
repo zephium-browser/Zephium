@@ -93,6 +93,8 @@ impl AnswerLayer {
             Part::Letter {
                 to, subject, body, ..
             } => Some(self.letter(id, (to, subject, body), sight, cx)),
+            // The page is laid out as a whole.
+            Part::Written(_) => None,
         }
     }
 }
@@ -111,6 +113,7 @@ pub(super) fn cited(part: &Part) -> Vec<Cite> {
         Part::Listing(item) => vec![item.source],
         Part::Day { events, .. } => events.iter().filter_map(|e| e.source).collect(),
         Part::Letter { source, .. } => source.iter().copied().collect(),
+        Part::Written(section) => super::written::cites(section),
         Part::Control { .. } => vec![],
     }
 }

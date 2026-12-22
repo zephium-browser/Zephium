@@ -1176,6 +1176,7 @@ fn a_page_citation_tracks_the_end_of_the_last_line() -> anyhow::Result<()> {
                         card: Some(page),
                         title: "Camera".into(),
                         site: "Camera".into(),
+                        entered: false,
                         url: Some(url.into()),
                         live: true,
                         icon: None,
@@ -1515,6 +1516,7 @@ fn answer_zoom_does_not_trigger_a_second_draw() -> anyhow::Result<()> {
                 url: Some("https://example.invalid/1".into()),
                 live: false,
                 picture: None,
+                entered: false,
             }],
             next: None,
         };

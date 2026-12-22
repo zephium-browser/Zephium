@@ -279,7 +279,7 @@ impl<H: Capture> Check<'_, H> {
                 let a = &s.connected.agent;
                 a.done
                     && !a.live
-                    && script.calls() == before + 4
+                    && script.calls() == before + 2
                     && a.document.as_ref().is_some_and(|d| {
                         d.request() == SECOND
                             && d.sources
@@ -291,7 +291,7 @@ impl<H: Capture> Check<'_, H> {
         .await?;
         self.question("What is included?")?;
         self.talk_step("answer pending", "third question still running", |s| {
-            script.calls() == before + 5
+            script.calls() == before + 3
                 && s.connected
                     .agent
                     .projected

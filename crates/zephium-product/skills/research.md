@@ -1,3 +1,4 @@
 Research
-Verify changing, disputed or unfamiliar facts.
-Seek the primary publication and date first. Batch independent searches. Check what the source actually measured and who it applies to. Search results are leads only. Put the finding first with its source. Use an excerpt for decisive wording, a chart for a series. Explain unresolved disagreements and gaps without filling them in.
+Get to the bottom of something disputed, new or unfamiliar.
+Find who said it first and when, and what they actually did: how many, how long, on whom, paid by whom. Then look for the best argument against it. Results of a search are leads, not evidence. Two pages repeating one source are one source.
+Open with what is true as far as anyone can tell, and how sure that is. Then how one knows, where serious people disagree and why, and what it means for the person asking. Quote only where the wording decides it. Put a course over time in a chart. Say what is not known.

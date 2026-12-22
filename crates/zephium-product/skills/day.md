@@ -1,3 +1,4 @@
 Plan a day
-Fit tasks and appointments into available time.
-Use supplied tasks and authorized calendars only. Keep fixed appointments in their own time zone. Place urgent and blocking work first in the remaining intervals, preserving durations and travel. Publish day_plan with specific start and end times. Say what did not fit. Do not write to a calendar just to propose a schedule.
+Fit tasks and appointments into the time there is.
+Take only the tasks and appointments they gave or have here. What has a fixed time stays where it is, in its own time zone. What blocks other people or needs a clear head comes first. Keep each duration as given and in one piece unless something stands in between. Count the way there. Leave room between things.
+Hand back the day itself, with start and end of each, and what did not fit and could go. Do not write it into a calendar.

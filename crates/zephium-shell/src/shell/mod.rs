@@ -1884,6 +1884,9 @@ impl Shell {
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.extension_key("escape", cx) {
+            return;
+        }
         if self.guest.is_some() {
             self.close_guest(window, cx);
             return;

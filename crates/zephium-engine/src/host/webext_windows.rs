@@ -1,7 +1,10 @@
 //! Windows owns native extension profiles and their bounded presentation views.
 use crate::platform::imp::extensions as native;
+#[path = "webext_windows_access.rs"]
+mod access;
 #[path = "webext_windows_popup.rs"]
 mod popup;
+use zephium_webext::windows::access::Access;
 
 use super::resources::{NativeResourceClass, NativeResourceLease};
 use serde_json::{json, Value};
@@ -41,6 +44,7 @@ struct Action {
     state: Option<ExtensionActionState>,
     popup: Option<String>,
     native_tab: Option<i64>,
+    access_click: Option<(ItemId, std::time::Instant)>,
     open_request: Option<(ItemId, std::time::Instant, u8)>,
 }
 
@@ -197,6 +201,10 @@ struct Popup {
 }
 
 struct Install {
+    optional: Access,
+    granted: Access,
+    preferences: [Option<bool>; 3],
+    pending: Option<access::Question>,
     runtime: ExtensionRuntimeInstance,
     id: String,
     native: ICoreWebView2BrowserExtension,
@@ -282,6 +290,14 @@ impl super::EngineHost {
     }
 
     fn extension_host_crashed(&mut self, runtime: ExtensionRuntimeInstance) {
+        if self
+            .windows_extensions
+            .installs
+            .get(&(runtime.profile(), runtime.install_id()))
+            .is_some_and(|i| i.runtime == runtime)
+        {
+            self.cancel_question(runtime.profile(), runtime.install_id());
+        }
         let Some(install) = self
             .windows_extensions
             .installs
@@ -295,6 +311,7 @@ impl super::EngineHost {
             action.state = None;
             action.popup = None;
             action.native_tab = None;
+            action.access_click = None;
             action.open_request = None;
             action.recovery.next(std::time::Instant::now())
         };
@@ -407,6 +424,7 @@ impl super::EngineHost {
             .copied()
             .collect();
         for key in keys {
+            self.cancel_access(key.0, key.1);
             if let Some(install) = self.windows_extensions.installs.remove(&key) {
                 install.bridge.alive.set(false);
                 // Persisted enabled workers can keep WebView2's process group
@@ -662,6 +680,10 @@ impl super::EngineHost {
         self.windows_extensions.installs.insert(
             (profile, load.install),
             Install {
+                optional: Access::optional(&manifest),
+                granted: Access::default(),
+                preferences: [None; 3],
+                pending: None,
                 runtime,
                 id: load.extension_id,
                 native: item,
@@ -679,6 +701,7 @@ impl super::EngineHost {
         }) {
             self.close_windows_extension_popup();
         }
+        self.cancel_access(profile, install);
         if let Some(install) = self.windows_extensions.installs.remove(&(profile, install)) {
             self.windows_extensions
                 .revoke_navigation(profile, &install.id);
@@ -696,6 +719,7 @@ impl super::EngineHost {
 
     pub(crate) fn remove_web_extension(&mut self, profile: ProfileId, load: WebExtensionLoad) {
         self.close_windows_extension_popup();
+        self.cancel_access(profile, load.install);
         let mut native_change_started = false;
         let result = (|| -> Result<(), String> {
             if let Some(install) = self
@@ -858,6 +882,12 @@ impl super::EngineHost {
                 let Ok(value) = serde_json::from_str::<Value>(message.body()) else {
                     return;
                 };
+                if value["kind"] == "access" {
+                    super::dispatch::best_effort_with(move |host| {
+                        host.extension_access_message(runtime, value, false)
+                    });
+                    return;
+                }
                 if value["kind"] == "ready" {
                     sink.emit(EngineEvent::ExtensionActionsInvalidated { profile });
                     return;
@@ -1030,6 +1060,9 @@ impl super::EngineHost {
         let Some(popup) = self.windows_extensions.popup.take() else {
             return;
         };
+        if popup.window.paused() {
+            self.cancel_question(popup.runtime.profile(), popup.runtime.install_id());
+        }
         let restore_focus = popup.window.restore_owner_focus();
         drop(popup.escape);
         let ExtensionView {
@@ -1157,6 +1190,22 @@ impl super::EngineHost {
                 !crate::platform::imp::same_environment(environment, &features.opener.environment)
             })
         {
+            return wry::NewWindowResponse::Deny;
+        }
+        if let Some(payload) = url.strip_prefix("about:blank#access=") {
+            if payload.len() <= 32768
+                && self
+                    .windows_extensions
+                    .installs
+                    .get(&(profile, runtime.install_id()))
+                    .is_some_and(|install| {
+                        install.bridge.view.webview().as_raw() == features.opener.webview.as_raw()
+                    })
+                && let Some((text, _)) = url::form_urlencoded::parse(payload.as_bytes()).next()
+                && let Ok(value) = serde_json::from_str(&text)
+            {
+                self.extension_access_message(runtime, value, true);
+            }
             return wry::NewWindowResponse::Deny;
         }
         // A manager may open a child only during a bounded, explicit toolbar
@@ -1309,6 +1358,7 @@ impl super::EngineHost {
             .native_tab
             .ok_or(ExtensionActionRejection::TabUnavailable)?;
         let Some(url) = action.popup.clone() else {
+            action.access_click = Some((request.tab(), std::time::Instant::now()));
             action.open_request = Some((
                 request.tab(),
                 std::time::Instant::now() + std::time::Duration::from_secs(5),

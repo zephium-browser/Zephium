@@ -48,6 +48,7 @@ pub struct AnswerLayer {
     pub(super) high: std::rc::Rc<std::cell::Cell<f32>>,
     /// The whole answer is on the person's list.
     pub(super) tasked: bool,
+    pub(super) copied: Option<gpui::Task<()>>,
     /// How wide the sheet was, how wide it is to be, and since when.
     pub(super) wide: Option<(f32, f32, Instant)>,
     /// The way to the answer is shown again, how far it is open, and how
@@ -124,6 +125,7 @@ impl AnswerLayer {
         &mut self,
         doc: &AnswerView,
         width: f32,
+        trace: Trace,
         marks: Vec<Vec<AnyElement>>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -137,6 +139,9 @@ impl AnswerLayer {
             scale: Scale(1.),
             look: cx.look(),
         };
+        if doc.written() {
+            return vec![self.paper_of(doc, width, (&sight, &trace), (false, false), cx)];
+        }
         doc.blocks
             .iter()
             .zip(marks)
@@ -213,6 +218,7 @@ impl AnswerLayer {
             first: None,
             high: Default::default(),
             tasked: false,
+            copied: None,
             wide: None,
             unfolded: false,
             failures: false,
@@ -284,6 +290,7 @@ impl AnswerLayer {
             if matches!(
                 intent,
                 AnswerIntent::OpenRead(..)
+                    | AnswerIntent::OpenLink(..)
                     | AnswerIntent::OpenSource(_)
                     | AnswerIntent::Look(_)
                     | AnswerIntent::Keep(_)
@@ -367,6 +374,7 @@ impl AnswerLayer {
             self.first = None;
             self.high.set(0.);
             self.tasked = false;
+            self.copied = None;
             self.extent.set(None);
             self.wide = None;
         }

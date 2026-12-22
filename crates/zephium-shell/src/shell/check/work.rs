@@ -1,6 +1,9 @@
 use super::*;
-use crate::pages::runs::{replay::Scripted, Activity, Output};
-use answer::{AnswerIntent, Now, RunIntent};
+use crate::pages::runs::{
+    replay::{self, Scripted},
+    Activity, Output,
+};
+use answer::{Now, RunIntent};
 use field::Pick;
 use flow::FlowIntent;
 use places::{Panel, PlaceIntent};
@@ -45,6 +48,14 @@ impl<H: Capture> Check<'_, H> {
                 .await?
         );
         self.update(|s, w, cx| s.escape(w, cx))
+    }
+    /// Asks the agent, as a person does who turned the switch to it.
+    pub(super) fn ask(&mut self, words: &str) -> Result<()> {
+        self.update(|s, w, cx| {
+            s.new_field(w, cx);
+            s.turn_agent(true, w, cx);
+        })?;
+        self.submit(words, |p| matches!(p, Pick::Agent(_)))
     }
     pub(super) fn submit(&mut self, text: &str, accept: impl FnOnce(&Pick) -> bool) -> Result<()> {
         ensure!(self.update(|s, w, cx| {
@@ -252,9 +263,8 @@ impl<H: Capture> Check<'_, H> {
     /// The sixth scripted call stays pending until the run is paused.
     pub(super) async fn pending_agent(&mut self, port: u16, journey: bool) -> Result<Scripted> {
         let words = "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?";
-        let agent = |p: &Pick| matches!(p, Pick::Agent(_));
         if journey && std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_none() {
-            self.submit(words, agent)?;
+            self.ask(words)?;
             ensure!(
                 self.wait("not set up", |s| matches!(
                     s.running.as_ref().map(|r| &r.view.now),
@@ -267,7 +277,7 @@ impl<H: Capture> Check<'_, H> {
         }
         let script = Scripted::local(port).ok().context("local script")?;
         self.update(|s, _, _| s.connected.agent.script = Some(script.clone()))?;
-        self.submit(words, agent)?;
+        self.ask(words)?;
         // The sheet names the site, never its address.
         let site = media::site_name(&self.url).context("check site")?;
         for (calls, choice) in [(2, FlowIntent::DoItMyself), (5, FlowIntent::AllowOnce)] {
@@ -317,15 +327,9 @@ impl<H: Capture> Check<'_, H> {
                 let a = &s.connected.agent;
                 a.done
                     && a.load.is_none()
-                    && a.document.as_ref().is_some_and(|d| {
-                        matches!(
-                            d.outputs.get(&3),
-                            Some(Output::Comparison {
-                                recommended: Some(1),
-                                ..
-                            })
-                        )
-                    })
+                    && a.document
+                        .as_ref()
+                        .is_some_and(|d| replay::left(&d.outputs) == Some(replay::LEFT))
             })
             .await?
         );
@@ -336,7 +340,7 @@ impl<H: Capture> Check<'_, H> {
             .await?
         );
         ensure!(
-            self.wait("finished answer has its values", |s| {
+            self.wait("finished answer says what it came to", |s| {
                 let Some(key) = s.connected.agent.key else {
                     return false;
                 };
@@ -345,11 +349,7 @@ impl<H: Capture> Check<'_, H> {
                     .attention
                     .outcomes
                     .get(&key.run)
-                    .is_some_and(|o| {
-                        o.line.contains("9")
-                            && o.line.contains("700")
-                            && !o.line.contains(['{', '}'])
-                    })
+                    .is_some_and(|o| o.line.contains("A7C II") && !o.line.contains(['#', '*']))
             })
             .await?
         );
@@ -370,35 +370,19 @@ impl<H: Capture> Check<'_, H> {
                 let a = &s.connected.agent;
                 a.edit.is_none()
                     && a.load.is_none()
-                    && a.document.as_ref().is_some_and(|d| {
-                        matches!(
-                            d.outputs.get(&3),
-                            Some(Output::Comparison {
-                                recommended: Some(2),
-                                ..
-                            })
-                        )
-                    })
+                    && a.document
+                        .as_ref()
+                        .is_some_and(|d| replay::left(&d.outputs) == Some(replay::LEFT_LESS))
             })
             .await?
         );
         let doc = runs.document(id).await.ok().context("answer")?;
         record(
             "budget changed",
-            matches!(doc.outputs.get(&4),Some(Output::Chart(v)) if v==&[-599,101])
+            replay::left(&doc.outputs) == Some(replay::LEFT_LESS)
                 && doc.answer.written_for().get(&2) == Some(&2400),
         );
         self.picture("14-budget", None).await?;
-        self.update(|_, _, cx| cx.emit(AnswerIntent::Rewrite(id)))?;
-        ensure!(
-            self.wait("opening rewritten", |s| s
-                .connected
-                .agent
-                .document
-                .as_ref()
-                .is_some_and(|d| d.answer.written_for().get(&2) == Some(&1600)))
-                .await?
-        );
         let log = runs.history(key).await.ok().context("history")?;
         record("agent refused", log.contains(&Activity::Declined));
         record(
@@ -412,7 +396,7 @@ impl<H: Capture> Check<'_, H> {
         );
         record(
             "agent replay",
-            script.calls() == 11
+            script.calls() == 8
                 && log.contains(&Activity::Paused)
                 && log.contains(&Activity::Continued)
                 && log.contains(&Activity::Adjusted(2)),
@@ -558,13 +542,9 @@ impl<H: Capture> Check<'_, H> {
                 .read(cx)
                 .doc
                 .as_ref()
-                .is_some_and(|(doc, _)| {
-                    doc.blocks.iter().any(|b| {
-                        matches!(&b.part, answer::Part::Text { text, .. } if !text.trim().is_empty())
-                    })
-                })
+                .is_some_and(|(doc, _)| doc.blocks.iter().any(answer::Block::written))
         })?;
-        ensure!(record("live agent", plan && (page || read) && written));
+        ensure!(record("live agent", (page || read) && written));
         // The whole run at once: question, what was read, the answer.
         self.update(|s, _, cx| {
             let answer = s.answer_bounds(cx);

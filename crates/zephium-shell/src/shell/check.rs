@@ -925,6 +925,8 @@ impl<H: Capture> Check<'_, H> {
             s.type_in_field("Coastal walk", w, cx);
         })?;
         self.pause(150).await;
+        // The engine's own page is the last row, a note the one before it.
+        self.key("up")?;
         self.key("up")?;
         let selected = self.shell.read_with(self.cx, |s, _| {
             matches!(

@@ -8,8 +8,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use objc2::rc::Retained;
+use objc2::rc::{Retained, Weak};
 use objc2::{MainThreadMarker, Message};
+use objc2_app_kit::{
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+    NSPopover,
+};
 use objc2_app_kit::{NSMenu, NSMenuItem, NSPopoverBehavior, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSRectEdge, NSSize, NSString};
 use objc2_web_kit::{WKWebExtensionAction, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore};
@@ -50,6 +54,61 @@ pub(crate) struct WebextHost {
     unsupported: bool,
 }
 
+struct Popup {
+    anchor: Weak<NSView>,
+    popover: Weak<NSPopover>,
+    page: Weak<WKWebView>,
+}
+
+thread_local! {
+    static POPUP: RefCell<Option<Popup>> = const { RefCell::new(None) };
+    static DARK: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+fn style_popup(page: &WKWebView, dark: bool) {
+    // The shell can override the system appearance. Apply it only to the
+    // extension view, leaving the browser window's system observer alone.
+    let name = unsafe {
+        if dark {
+            NSAppearanceNameDarkAqua
+        } else {
+            NSAppearanceNameAqua
+        }
+    };
+    page.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+}
+
+pub fn extension_appearance(dark: bool) {
+    DARK.set(Some(dark));
+    if let Some(page) = POPUP.with_borrow(|slot| slot.as_ref()?.page.load()) {
+        style_popup(&page, dark);
+    }
+}
+
+/// Called for browser windows only. A sheet or a file panel temporarily
+/// taking key status must leave the extension document alive.
+pub fn extension_window(window: &dyn raw_window_handle::HasWindowHandle, showing: bool) {
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let raw_window_handle::RawWindowHandle::AppKit(raw) = handle.as_raw() else {
+        return;
+    };
+    let close = POPUP.with_borrow_mut(|slot| {
+        let popup = slot.as_ref()?;
+        let same = popup
+            .anchor
+            .load()
+            .is_some_and(|parent| std::ptr::eq(&*parent, raw.ns_view.as_ptr().cast::<NSView>()));
+        (showing != same)
+            .then(|| slot.take()?.popover.load())
+            .flatten()
+    });
+    if let Some(popover) = close.filter(|p| p.isShown()) {
+        popover.close();
+    }
+}
+
 const UNSUPPORTED: &str = "Extensions need macOS 15.4 or later";
 
 /// An extension page shown in an extension-owned tab.
@@ -72,7 +131,69 @@ pub(crate) enum BrowserRequestOutcome {
     },
 }
 
+// One deadline for the whole batch. A slow extension cannot renew it.
+struct Startup {
+    deadline: Instant,
+    waiting: RefCell<Vec<(EventPermit, wry::NavigationDecision)>>,
+}
+
+impl Startup {
+    fn new() -> Self {
+        Self {
+            deadline: Instant::now() + Duration::from_millis(1500),
+            waiting: RefCell::default(),
+        }
+    }
+
+    fn wait(self: &Rc<Self>, permit: EventPermit, answer: wry::NavigationDecision) {
+        use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes, NSTimer};
+        if permit.active_token().is_none() {
+            return;
+        }
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || self.waiting.borrow().len() >= 64 {
+            answer.allow();
+            return;
+        }
+        self.waiting.borrow_mut().push((permit, answer));
+        if self.waiting.borrow().len() != 1 {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let release = block2::RcBlock::new(move |_: std::ptr::NonNull<NSTimer>| {
+            if let Some(group) = weak.upgrade() {
+                group.release();
+            }
+        });
+        // The timer must run during a menu or modal sheet as well.
+        unsafe {
+            let timer = NSTimer::scheduledTimerWithTimeInterval_repeats_block(
+                remaining.as_secs_f64(),
+                false,
+                &release,
+            );
+            NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+        }
+    }
+
+    fn release(&self) {
+        let waiting = self.waiting.take();
+        for (permit, answer) in waiting {
+            if permit.active_token().is_some() {
+                answer.allow();
+            }
+        }
+    }
+}
+
+impl Drop for Startup {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
 struct ProfileRuntime {
+    starting: std::rc::Weak<Startup>,
     runtime: Option<Runtime>,
     store: Retained<WKWebsiteDataStore>,
     bridge: Rc<Bridge>,
@@ -249,6 +370,7 @@ impl WebextHost {
                 zephium_webext_macos::PageScript::new(runtime.controller(), identifier.is_none())
             });
             ProfileRuntime {
+                starting: Default::default(),
                 runtime,
                 store,
                 bridge,
@@ -258,6 +380,33 @@ impl WebextHost {
                 page_script,
             }
         })
+    }
+
+    pub(super) fn await_extensions(
+        &self,
+        partition: Partition,
+        view: &wry::WebView,
+        permit: &EventPermit,
+    ) {
+        use wry::WebViewExtMacOS;
+        if !crate::store_allows_extensions(partition) {
+            return;
+        }
+        let Some(profile) = self.profiles.get(&partition.profile()) else {
+            return;
+        };
+        let group = profile.starting.clone();
+        if group.strong_count() == 0 {
+            return;
+        }
+        let permit = permit.clone();
+        view.defer_next_navigation(move |answer| {
+            if let Some(startup) = group.upgrade() {
+                startup.wait(permit, answer);
+            } else if permit.active_token().is_some() {
+                answer.allow();
+            }
+        });
     }
 
     pub(crate) fn load(&mut self, profile: ProfileId, load: WebExtensionLoad, sink: &Sink) {
@@ -279,6 +428,7 @@ impl WebextHost {
             .auth_extensions
             .borrow_mut()
             .remove(&load.extension_id);
+        entry.bridge.deny_access(Some(&load.extension_id));
         cancel_extension_auth_flows(profile, &load.extension_id);
         if let Some(install) = entry.installs.remove(&load.install) {
             entry
@@ -286,6 +436,7 @@ impl WebextHost {
                 .auth_extensions
                 .borrow_mut()
                 .remove(&install.extension_id);
+            entry.bridge.deny_access(Some(&install.extension_id));
             cancel_extension_auth_flows(profile, &install.extension_id);
             // Their views belong to the context being replaced.
             entry.close_pages(&install.extension_id);
@@ -334,6 +485,13 @@ impl WebextHost {
             sink.emit(EngineEvent::ExtensionActionsInvalidated { profile });
             return;
         };
+        // Each native completion owns one strong reference. The last one
+        // releases the profile's initial navigations, including on failure.
+        let startup = entry.starting.upgrade().unwrap_or_else(|| {
+            let group = Rc::new(Startup::new());
+            entry.starting = Rc::downgrade(&group);
+            group
+        });
         runtime.load(spec, move |result| {
             let result = result.map(|loaded| {
                 let extension_id = loaded.id.clone();
@@ -364,6 +522,7 @@ impl WebextHost {
                             runtime.start_background(&extension_id, |_| {});
                         }
                     }
+                    drop(startup);
                 });
                 WebExtensionLoaded {
                     name: loaded.name,
@@ -391,6 +550,7 @@ impl WebextHost {
                 .auth_extensions
                 .borrow_mut()
                 .remove(&install.extension_id);
+            entry.bridge.deny_access(Some(&install.extension_id));
             cancel_extension_auth_flows(profile, &install.extension_id);
             entry.close_pages(&install.extension_id);
             if let Some(runtime) = &entry.runtime {
@@ -412,6 +572,7 @@ impl WebextHost {
             .auth_extensions
             .borrow_mut()
             .remove(&load.extension_id);
+        entry.bridge.deny_access(Some(&load.extension_id));
         cancel_extension_auth_flows(profile, &load.extension_id);
         entry.installs.remove(&load.install);
         sink.emit(EngineEvent::ExtensionActionsInvalidated { profile });
@@ -566,6 +727,7 @@ impl WebextHost {
     pub(super) fn cancel_profile_auth_flows(&mut self, profile: ProfileId) {
         if let Some(entry) = self.profiles.get(&profile) {
             entry.bridge.auth_enabled.set(false);
+            entry.bridge.deny_access(None);
         }
         settle_auth_flows(
             |flow| flow.profile == profile,
@@ -577,6 +739,7 @@ impl WebextHost {
     pub(super) fn cancel_auth_flows(&mut self) {
         for entry in self.profiles.values() {
             entry.bridge.auth_enabled.set(false);
+            entry.bridge.deny_access(None);
         }
         settle_auth_flows(|_| true, "The browser is shutting down.", false);
     }
@@ -1280,10 +1443,18 @@ struct Bridge {
     popup_click: Cell<u64>,
     self_weak: RefCell<std::rc::Weak<Bridge>>,
     repeats: RefCell<HashMap<u64, (std::time::Instant, u32)>>,
-    access: RefCell<HashMap<u64, AccessAnswer>>,
+    access: RefCell<HashMap<u64, (String, AccessAnswer)>>,
     auth_enabled: Cell<bool>,
     auth_extensions: RefCell<std::collections::HashSet<String>>,
     data: RefCell<HashMap<u64, DataAnswer>>,
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        for (_, (_, answer)) in self.access.get_mut().drain() {
+            answer(false);
+        }
+    }
 }
 
 type AccessAnswer = Box<dyn FnOnce(bool)>;
@@ -1698,16 +1869,29 @@ impl Bridge {
         };
     }
 
-    fn track_access(&self, done: AccessAnswer) -> u64 {
+    fn deny_access(&self, extension: Option<&str>) {
+        let answers = self
+            .access
+            .borrow_mut()
+            .extract_if(|_, (id, _)| extension.is_none_or(|e| e == id))
+            .collect::<Vec<_>>();
+        for (_, (_, done)) in answers {
+            done(false);
+        }
+    }
+
+    fn track_access(&self, extension: &str, done: AccessAnswer) -> u64 {
         static NEXT_ACCESS: AtomicU64 = AtomicU64::new(1);
         let number = NEXT_ACCESS.fetch_add(1, Ordering::Relaxed);
-        self.access.borrow_mut().insert(number, done);
+        self.access
+            .borrow_mut()
+            .insert(number, (extension.to_owned(), done));
         number
     }
 
     fn answer_access(&self, request: u64, allowed: bool) {
         let done = self.access.borrow_mut().remove(&request);
-        if let Some(done) = done {
+        if let Some((_, done)) = done {
             done(allowed);
         }
     }
@@ -1732,10 +1916,10 @@ impl Host for Bridge {
         patterns: &[String],
         done: AccessAnswer,
     ) {
-        if self.access.borrow().len() >= 8 {
+        if !self.auth_enabled.get() || self.access.borrow().len() >= 8 {
             return done(false);
         }
-        let request = self.track_access(done);
+        let request = self.track_access(extension, done);
         self.sink
             .emit(EngineEvent::WebExtensionAccessRemoved(Box::new(
                 zephium_core::ports::engine::WebExtensionAccessRemoval {
@@ -1754,7 +1938,11 @@ impl Host for Bridge {
         request: zephium_webext_macos::AccessRequest,
         done: Box<dyn FnOnce(bool)>,
     ) {
-        let number = self.track_access(done);
+        if !self.auth_enabled.get() || self.access.borrow().len() >= 8 {
+            return done(false);
+        }
+        let number = self.track_access(&request.extension, done);
+        self.expire_reply(move |bridge| bridge.answer_access(number, false));
         self.sink
             .emit(EngineEvent::WebExtensionAccessRequested(Box::new(
                 zephium_core::ports::engine::WebExtensionAccessRequest {
@@ -2078,6 +2266,12 @@ impl Host for Bridge {
         let Some(popover) = (unsafe { action.popupPopover() }) else {
             return false;
         };
+        if !parent
+            .window()
+            .is_some_and(|window| window.isVisible() && !window.isMiniaturized())
+        {
+            return false;
+        }
         let bounds = parent.bounds();
         let flipped = parent.isFlipped();
         let y = if flipped {
@@ -2094,9 +2288,22 @@ impl Host for Bridge {
         } else {
             NSRectEdge::MinY
         };
-        popover.setBehavior(NSPopoverBehavior::Transient);
+        popover.setBehavior(NSPopoverBehavior::Semitransient);
         popover.showRelativeToRect_ofView_preferredEdge(rect, &parent, edge);
-        popover.isShown()
+        if !popover.isShown() {
+            return false;
+        }
+        if let Some(page) = unsafe { action.popupWebView() } {
+            if let Some(dark) = DARK.get() {
+                style_popup(&page, dark);
+            }
+            POPUP.set(Some(Popup {
+                anchor: Weak::from_retained(&parent),
+                popover: Weak::from_retained(&popover),
+                page: Weak::from_retained(&page),
+            }));
+        }
+        true
     }
 }
 

@@ -656,7 +656,7 @@ pub struct SearchView<'a> {
 }
 
 impl WorkspaceSearch {
-    /// Called only on an explicit open or keep. The temporary view never
+    /// Called only on an explicit open. The temporary view never
     /// belongs to a card, so its intermediate URL cannot enter history.
     pub async fn follow_result(&self, subject: &Subject, link: &url::Url) -> Option<url::Url> {
         let search = &self.search;

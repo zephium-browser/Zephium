@@ -87,6 +87,8 @@ mod style_worker;
 #[cfg(target_os = "macos")]
 mod webext;
 #[cfg(target_os = "macos")]
+pub use webext::{extension_appearance, extension_window};
+#[cfg(target_os = "macos")]
 mod webext_downloads;
 #[cfg(target_os = "windows")]
 mod webext_windows;
