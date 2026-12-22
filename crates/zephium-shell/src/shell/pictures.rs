@@ -18,6 +18,7 @@ mod extensions;
 mod field;
 mod first;
 mod search;
+mod sessions;
 mod settings;
 mod tools;
 
@@ -68,6 +69,7 @@ const SCENES: &[(&str, Play)] = &[
     ("moves", settings::moves),
     ("settings", settings::scenes),
     ("extensions", extensions::scenes),
+    ("sessions", sessions::scenes),
 ];
 
 /// The time between two pictures of something that moves.

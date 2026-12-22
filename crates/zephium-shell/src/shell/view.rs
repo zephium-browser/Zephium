@@ -393,6 +393,9 @@ impl Shell {
                         if !self.answer_layer.read(cx).is_empty() {
                             layers = layers.child(self.answer_layer.clone().cached(fill()));
                         }
+                        if !self.session_layer.read(cx).is_empty() {
+                            layers = layers.child(self.session_layer.clone().cached(fill()));
+                        }
                         el.child(layers)
                     })
                     .on_mouse_down(

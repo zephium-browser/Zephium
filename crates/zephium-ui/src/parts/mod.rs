@@ -26,6 +26,7 @@ mod person;
 pub mod place;
 mod row;
 mod scene;
+pub mod session;
 mod setting;
 pub mod sidebar;
 mod slide;

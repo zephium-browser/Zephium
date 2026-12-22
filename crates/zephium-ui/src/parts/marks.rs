@@ -291,7 +291,7 @@ impl RenderOnce for RunMark {
 
 /// A ring with a light going round it. It is drawn once and turned where it
 /// lies in the finished window, so nothing is drawn again while it goes.
-fn working_ring(side: Pixels, turning: Turning) -> Svg {
+pub(super) fn working_ring(side: Pixels, turning: Turning) -> Svg {
     let ring = svg().path(sign::ring(side)).size(side).flex_none();
     match turning {
         Turning::Going => ring.with_timed_transformation(

@@ -16,8 +16,8 @@ use zephium_product::{
 
 pub use zephium_agents as protocol;
 pub use zephium_product::outside::{
-    Attachment, Conversation, Entry, Feed, Message, Registration, ResultItem, Review, Selected,
-    Session, Settlement, TurnChanges,
+    words::read as read_words, Attachment, Conversation, Entry, Feed, Message, Registration,
+    ResultItem, Review, Selected, Session, Settlement, TurnChanges,
 };
 
 pub struct Access {

@@ -204,6 +204,7 @@ impl Connection {
 
 mod conversation;
 pub use conversation::*;
+pub mod words;
 
 struct Live {
     terminals: tokio::sync::watch::Sender<()>,

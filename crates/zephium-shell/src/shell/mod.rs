@@ -35,6 +35,7 @@ pub mod places;
 mod private;
 pub mod search;
 mod services;
+pub mod sessions;
 mod side;
 mod sight;
 mod status;
@@ -467,6 +468,7 @@ pub struct Shell {
     notices: notices::Notices,
     flow_layer: Entity<flow::FlowLayer>,
     answer_layer: Entity<answer::AnswerLayer>,
+    session_layer: Entity<sessions::SessionLayer>,
     day_layer: Entity<day::DayLayer>,
     sight: day::Sight,
     running: Option<answer::Running>,
@@ -656,6 +658,14 @@ impl Shell {
                 }
             },
         ));
+        let session_layer = {
+            let canvas = canvas.clone();
+            cx.new(|cx| sessions::SessionLayer::new(canvas, cx))
+        };
+        subs.push(cx.subscribe(
+            &session_layer,
+            |this: &mut Self, _, e: &sessions::SessionIntent, cx| this.session_intent(e, cx),
+        ));
         let day_layer = {
             let (shell, canvas) = (cx.weak_entity(), canvas.clone());
             cx.new(|cx| day::DayLayer::new(shell, canvas, cx))
@@ -761,6 +771,7 @@ impl Shell {
             notices: Default::default(),
             flow_layer,
             answer_layer,
+            session_layer,
             day_layer,
             sight: None,
             running: None,
@@ -819,6 +830,7 @@ impl Shell {
         self.search.update(cx, |_, cx| cx.notify());
         self.flow_layer.update(cx, |s, cx| s.set_look(look, cx));
         self.answer_layer.update(cx, |_, cx| cx.notify());
+        self.session_layer.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
 
