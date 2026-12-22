@@ -86,6 +86,25 @@ impl Shell {
         }
     }
 
+    /// Opens its popup, where that needs no page.
+    pub(super) fn extension_opener(
+        &self,
+        install: ExtensionInstallId,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let used = self
+            .use_of(install)
+            .filter(|u| u.action.presents_popup() && u.action.is_enabled())?;
+        let mark = Mark::default();
+        let at = mark.clone();
+        let button = Button::new("extension-open", "Open")
+            .size(ButtonSize::Small)
+            .on_press(self.on_shell(cx, move |this, window, cx| {
+                this.use_extension(&used, at.get(), window, cx)
+            }));
+        Some(at_button(button, mark).into_any_element())
+    }
+
     /// A line for each that is on: a press uses it, with its popup at
     /// `anchor`, and the pin keeps it in the page bar.
     pub(super) fn extension_lines(&self, anchor: &Mark, cx: &Context<Self>) -> Vec<MenuItem> {

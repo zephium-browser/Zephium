@@ -521,6 +521,7 @@ impl Shell {
             .flex()
             .items_center()
             .gap(space::s8())
+            .children(self.extension_opener(install, cx))
             .when(e.options.is_some() && e.running, |el| {
                 el.child(
                     Button::new("extension-options", "Its settings")

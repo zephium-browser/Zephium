@@ -349,7 +349,10 @@ impl Walk<'_> {
         );
 
         // What each costs, on the place of all of them.
-        self.at(0).update(|s, _, cx| s.show_extension(None, cx))?;
+        self.at(0).update(|s, _, cx| {
+            let vault = installed(s, VAULT).map(|e| e.0);
+            s.show_extension(vault, cx)
+        })?;
         let weighed = |s: &Shell| s.everyday.added.weights.values().any(|mb| *mb > 0);
         let weighed = self.at(0).within_seconds("weights", 15, weighed).await?;
         let weights = self.at(0).update(|s, _, _| {
