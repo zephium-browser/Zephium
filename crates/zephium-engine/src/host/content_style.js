@@ -129,6 +129,107 @@
     else scheduleGeneric();
     return true;
   }
+  // Only literal alternatives and anchors leave the compiler. Page text
+  // never reaches a regular expression compiled from list data.
+  function textTest(raw) {
+    if (!raw.startsWith("/")) return value => value.includes(raw);
+    const fold = raw.endsWith("/i");
+    const parts = raw.slice(1, fold ? -2 : -1).split("|").map(part => {
+      const start = part.startsWith("^"), end = part.endsWith("$");
+      const word = part.slice(+start, part.length - end);
+      return { start, end, word: fold ? word.toLowerCase() : word };
+    });
+    return value => {
+      if (fold) value = value.toLowerCase();
+      return parts.some(({ start, end, word }) => start
+        ? (end ? value === word : value.startsWith(word))
+        : (end ? value.endsWith(word) : value.includes(word)));
+    };
+  }
+  function hasText(root, test, budget) {
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_ALL);
+    let text = "";
+    for (let node; (node = walk.nextNode());) {
+      if (--budget.nodes < 0) return false;
+      if (node.nodeType !== Node.TEXT_NODE) continue;
+      if (text.length + node.length > 8192) return false;
+      text += node.data;
+    }
+    return test(text);
+  }
+  function stepFor(step) {
+    if (step.text) {
+      const test = textTest(step.text);
+      return (node, budget) => hasText(node, test, budget) && node;
+    }
+    if (step.descendant) {
+      const [selector, text] = step.descendant, test = textTest(text);
+      return (node, budget) => {
+        const walk = document.createTreeWalker(node, NodeFilter.SHOW_ALL);
+        for (let child; (child = walk.nextNode()) && --budget.nodes >= 0;) {
+          if (child.nodeType === Node.ELEMENT_NODE && child.matches(selector) &&
+              hasText(child, test, budget)) return node;
+        }
+      };
+    }
+    if (step.upward) {
+      const levels = Number(step.upward);
+      return node => {
+        for (let i = 1; i <= 16 && (node = node.parentElement); i++) {
+          if (levels ? levels === i : node.matches(step.upward)) return node;
+        }
+      };
+    }
+    if (step.css) {
+      const [pseudo, name, value] = step.css;
+      const test = value.startsWith("/") ? textTest(value) : actual => actual === value;
+      return node => test(getComputedStyle(node, pseudo || null).getPropertyValue(name).slice(0, 8192)) && node;
+    }
+    if (step.path) {
+      const negate = step.path.startsWith("~"), value = step.path.slice(+negate);
+      return node => (location.pathname + location.search).includes(value) !== negate && node;
+    }
+    return () => false;
+  }
+  function prepareAction(sheet, [selector, action]) {
+    const filter = action.filter;
+    const steps = filter ? filter.steps.map(stepFor) : [];
+    const remove = action === "remove" || filter.remove;
+    // The marker is unrelated to the native document identity. Removing
+    // this sheet on pause immediately stops all its effects.
+    const marker = "data-" + crypto.getRandomValues(new Uint32Array(2)).join("-");
+    if (!remove) sheet.insertRule(`[${marker}]{${filter.style || "display:none!important"}}`, sheet.cssRules.length);
+    const previous = new WeakMap(), counts = new WeakMap();
+    return (source, removals) => {
+      let target = source.matches(selector) ? source : null;
+      const old = previous.get(source);
+      if (!target && !old) return;
+      if (target && steps.length) {
+        const budget = { nodes: 128 };
+        for (const step of steps) {
+          target = step(target, budget);
+          if (!target) break;
+        }
+      }
+      if (target === document.documentElement || target === document.body) target = null;
+      if (remove) {
+        if (target) removals.push(target);
+        return;
+      }
+      if (old === target) return;
+      if (old) {
+        previous.delete(source);
+        const left = counts.get(old) - 1;
+        counts.set(old, left);
+        if (!left) old.removeAttribute(marker);
+      }
+      if (target) {
+        previous.set(source, target);
+        counts.set(target, (counts.get(target) || 0) + 1);
+        target.setAttribute(marker, "");
+      }
+    };
+  }
   function scheduleGeneric() {
     const state = generic;
     if (!state || (state.seen.size >= 2048 && !state.actions.length) || document.hidden || state.blocked || state.idle !== null || (!state.walker && !state.roots.size)) return;
@@ -180,10 +281,8 @@
         }
         if (state.blocked) break;
         if (state.actions.length && node !== document.documentElement && node !== document.body) {
-          for (const [selector, action] of state.actions) {
-            try {
-              if (action === "remove" && node.matches(selector)) { removals.push(node); break; }
-            } catch (_) {} // A selector unsupported by this browser.
+          for (const action of state.actions) {
+            try { action(node, removals); } catch (_) {} // Unsupported selector.
           }
         }
         state.cursor = null; visited++;
@@ -205,7 +304,7 @@
   }
   function observeGeneric() {
     if (!generic || (generic.seen.size >= 2048 && !generic.actions.length) || document.hidden) return;
-    generic.observer.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["id", "class"] });
+    generic.observer.observe(document, { subtree: true, childList: true, characterData: generic.watchText, attributes: true, attributeFilter: ["id", "class"] });
     if (document.documentElement) generic.roots.set(document.documentElement, true);
     scheduleGeneric();
   }
@@ -245,7 +344,10 @@
       if (!lookup && !actions.length) return true;
       const sheet = slots.get("subscription").sheet;
       if (!getSheets().includes(sheet)) setSheets([...getSheets(), sheet]);
-      const state = { fingerprint, sheet, remote, lookup, actions, index: remote ? null : new Map(entries), exceptions: new Set(exceptions), seen: new Set(), roots: new Map(), walker: null, cursor: null, first: false, idle: null, observer: null,
+      const state = { fingerprint, sheet, remote, lookup,
+        actions: actions.map(action => prepareAction(sheet, action)),
+        watchText: actions.some(([, action]) => action.filter?.steps.some(step => step.text || step.descendant)),
+        index: remote ? null : new Map(entries), exceptions: new Set(exceptions), seen: new Set(), roots: new Map(), walker: null, cursor: null, first: false, idle: null, observer: null,
         tokens: new Set(), tokenBytes: 0, pending: new Set(), pendingBytes: 0, batch: null, serial: 0, waiter: null, blocked: false };
       state.observer = new MutationObserver(records => {
         if (generic !== state || document.hidden) return;
@@ -254,6 +356,14 @@
         scan: for (const record of records) {
           if (whole && state.roots.get(whole) === true) break;
           if (++admitted > 256 || state.roots.size >= 256) { overflow = true; break; }
+          if (state.watchText && record.type !== "attributes") {
+            let parent = record.type === "characterData" ? record.target.parentElement : record.target;
+            for (let n = 0; parent && n < 8; n++, parent = parent.parentElement) {
+              if (state.roots.size >= 256) { overflow = true; break scan; }
+              if (!state.roots.has(parent)) state.roots.set(parent, false);
+            }
+            if (record.type === "characterData") continue;
+          }
           if (record.type === "attributes") {
             if (!state.roots.has(record.target)) state.roots.set(record.target, false);
           }

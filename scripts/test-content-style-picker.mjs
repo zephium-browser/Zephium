@@ -55,6 +55,7 @@ function fixture() {
     attachShadow() {
       return new Element('#shadow-root');
     }
+    removeAttribute(name) { this.attributes.delete(name); }
     contains(other) { return this === other; }
     matches(selector) { return selector === '#' + this.getAttribute('id'); }
     remove() {
@@ -85,7 +86,8 @@ function fixture() {
     sheets = [];
     listeners = new Map();
     createTreeWalker(root) {
-      return { root, currentNode: root, nextNode() { return null; } };
+      let i = 0;
+      return { root, currentNode: root, nextNode() { return root.children[i++] ?? null; } };
     }
     createElement(tag) {
       return new HTMLElement(tag);
@@ -138,7 +140,7 @@ function fixture() {
     HTMLElement,
     SVGElement,
     MutationObserver,
-    Node: { ELEMENT_NODE: 1 },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
     NodeFilter: { SHOW_ELEMENT: 1 },
     requestIdleCallback(callback) { idle.set(callback, callback); return callback; },
     cancelIdleCallback(callback) { idle.delete(callback); },
@@ -199,4 +201,32 @@ test('removal works with generic hiding off and queued work respects pause', () 
     assert.equal(victim.isConnected, pause);
     assert.equal(idle.size, 0);
   }
+});
+
+test('late text, recycled boxes, visibility and mutation floods share one idle walk', () => {
+  const { api, document, victim, mutate, flush, idle } = fixture();
+  const { token, url } = api.inspect();
+  const text = { nodeType: 3, parentElement: victim, data: 'Advertisement', get length() { return this.data.length; } };
+  victim.append(text);
+  const actions = [['#victim', { filter: { steps: [{ text: 'Advertisement' }], remove: false, style: null } }]];
+  assert.ok(api.subscription(token, url, '0000000000000001', 'a'.repeat(64), '', false, '', JSON.stringify(actions)));
+  flush();
+  const edit = () => mutate({ type: 'characterData', target: text });
+  for (let n = 0; n < 10000; n++) edit();
+  assert.equal(idle.size, 1);
+  flush();
+  const marker = [...victim.attributes.keys()].find(name => name.startsWith('data-'));
+  assert.ok(marker && document.sheets[0].cssRules.some(rule => rule.includes(marker)));
+  text.data = 'Forecast';
+  edit();
+  flush();
+  assert.ok(!victim.attributes.has(marker));
+  text.data = 'Advertisement' + 'x'.repeat(8192);
+  edit();
+  flush();
+  assert.ok(!victim.attributes.has(marker));
+  document.hidden = true;
+  document.listeners.get('visibilitychange')();
+  edit();
+  assert.equal(idle.size, 0);
 });

@@ -1,5 +1,6 @@
-//! Bounded static CSS policy, plus the scriptlet rules the scriptlet program is
-//! built from (see `scriptlets`). No replacement code or DOM scanning.
+//! Bounded cosmetic policy and scriptlet admission.
+
+mod procedural;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -78,6 +79,7 @@ struct Rule {
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Action {
+    Filter(procedural::Filter),
     Style(String),
     Remove,
 }
@@ -507,6 +509,7 @@ impl CosmeticPolicy {
         for (index, rule) in data.rules.iter().enumerate() {
             validate_selector(&rule.selector)?;
             if rule.action.is_some() && rule.include.is_empty()
+                || matches!(&rule.action, Some(Action::Filter(f)) if !f.valid())
                 || matches!(&rule.action,Some(Action::Style(s)) if !valid_style(s))
             {
                 return Err(CosmeticError::InvalidPolicy);
@@ -832,7 +835,7 @@ impl zephium_core::blocker::DocumentStyleProvider for CosmeticPolicy {
                     css.push_str(style);
                     css.push_str("}\n");
                 }
-                Action::Remove => dom.push((selector, action)),
+                Action::Remove | Action::Filter(_) => dom.push((selector, action)),
             }
         }
         let actions = serde_json::to_string(&dom).map_err(|_| DocumentStyleFailure::Unavailable)?;
@@ -931,6 +934,9 @@ fn normalize_domain(domain: &str) -> Option<String> {
 }
 
 fn validate_selector(selector: &str) -> Result<(), CosmeticError> {
+    if procedural::extended(selector) {
+        return Err(CosmeticError::InvalidPolicy);
+    }
     if selector.is_empty() || selector.len() > MAX_SELECTOR_BYTES {
         return Err(CosmeticError::InvalidPolicy);
     }
@@ -1091,11 +1097,7 @@ fn parse_rule(line: &str) -> Result<Rule, CosmeticError> {
         }
         _ => return Err(CosmeticError::InvalidPolicy),
     };
-    let selector = parsed
-        .plain_css_selector()
-        .ok_or(CosmeticError::InvalidPolicy)?
-        .to_owned();
-    validate_selector(&selector)?;
+    let (selector, action) = procedural::compile(&parsed, action)?;
     let (scope, _) = line.split_once('#').ok_or(CosmeticError::InvalidPolicy)?;
     let mut include = BTreeSet::new();
     let mut exclude = BTreeSet::new();
@@ -1308,6 +1310,39 @@ mod tests {
     }
 
     #[test]
+    fn procedural_rules_are_scoped_bounded_and_never_personal_css() {
+        let policy = CosmeticPolicy::compile([concat!(
+            "weather.com#?#.bg-gray-100:has-text(Advertisement)\n",
+            "weather.com##.promo:has-text(/Sponsored|Sale/i):upward(2)\n",
+            "weather.com##.item:has(span:has-text(Sponsored))\n",
+            "weather.com##.slot:matches-css(position: relative):remove()\n",
+            "weather.com##.evil:has-text(/(a+)+$/)\n",
+            "weather.com##.evil:upward(99999)\n",
+            "##.evil:has-text(ad)\n",
+        )])
+        .unwrap();
+        let plan = policy.document_plan("https://weather.com/").unwrap();
+        assert!(plan.actions.contains("Advertisement"), "{plan:?}");
+        assert!(
+            plan.actions.contains(".promo")
+                && plan.actions.contains(".item")
+                && plan.actions.contains(".slot")
+        );
+        assert!(!plan.actions.contains("evil"));
+        assert_eq!(policy.report().rejected, 3);
+        assert!(plan.css.is_empty());
+        assert_eq!(
+            policy
+                .document_plan("https://evil.com/")
+                .unwrap()
+                .actions
+                .as_ref(),
+            "[]"
+        );
+        assert!(validate_personal_selector(".slot:has-text(foo)").is_none());
+    }
+
+    #[test]
     fn scopes_exceptions_and_generic_controls_compose_across_sources() {
         let policy = CosmeticPolicy::compile([
             "##.ad\nexample.com##.specific\n~safe.example.com##.banner\n",
@@ -1333,7 +1368,7 @@ mod tests {
     #[test]
     fn unsupported_code_and_selector_injection_are_never_css() {
         let policy = CosmeticPolicy::compile([
-            "example.com##+js(foo)\nexample.com##.ad:remove(junk)\nexample.com##.ad:has-text(foo)\nexample.com##.ad{}body{color:red}\nex*ample.com##.ad\n##.good",
+            "example.com##+js(foo)\nexample.com##.ad:remove(junk)\nexample.com##.ad:has-text(/(a+)+$/)\nexample.com##.ad{}body{color:red}\nex*ample.com##.ad\n##.good",
         ]).unwrap();
         assert_eq!(policy.report().accepted, 1);
         // The scriptlet rule goes to the scriptlet program, never into CSS.
