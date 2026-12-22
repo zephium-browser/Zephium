@@ -6,8 +6,8 @@ use super::*;
 use url::Url;
 use zephium_search::{Clip, Jump, Page};
 use zephium_ui::parts::found::{
-    ClipRow, Facts, Foot, Head, Mark, PageCard, PageRow, Scale, Shelf, Short, Still, Told, Way,
-    Whose,
+    ClipRow, Fact, Facts, Foot, Head, Mark, PageCard, PageRow, Scale, Shelf, Short, Still, Told,
+    Way, Whose,
 };
 use zephium_ui::sign::Sign;
 
@@ -268,8 +268,13 @@ impl SearchLayer {
             rows: self.is_beside() || self.is_told(sheet) || self.told(scale).is_some(),
             facts: facts
                 .iter()
-                .map(|(name, value)| (name.clone().into(), value.clone().into()))
+                .map(|(name, value)| Fact {
+                    name: name.clone().into(),
+                    value: value.clone().into(),
+                    page: None,
+                })
                 .collect(),
+            open: None,
             scale,
         })
     }
