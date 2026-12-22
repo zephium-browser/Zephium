@@ -474,6 +474,15 @@ pub(super) fn answers(shots: &mut Shots) -> anyhow::Result<()> {
             shots
                 .bench
                 .update(|s, w, cx| put(s, &mut kept, at, w, cx))?;
+            // With the agent's place open beside it.
+            if std::env::var_os("ZEPHIUM_ASIDE").is_some() {
+                shots.bench.update(|s, w, cx| {
+                    let here = s.workspace().map(|id| (id, "Today".into()));
+                    s.set_tasks(super::window::works(here), cx);
+                    s.toggle_talk(w, cx)
+                })?;
+                shots.rest()?;
+            }
             shots.bench.settle(|_| true, |_| true)?;
             shots.rest()?;
             shots.bench.update(|s, _, cx| s.face_answer(cx))?;

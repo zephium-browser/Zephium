@@ -35,6 +35,8 @@ pub struct AnswerLayer {
     pub(super) evened: HashMap<u64, f32>,
     /// All of it was there before it was first drawn, so nothing comes in.
     pub(super) settled: bool,
+    /// It stands on the canvas, where the person can write in it.
+    pub(super) free: bool,
     /// The thing the pointer is on, and the one that is asked about.
     pub(super) at: Option<usize>,
     pub(super) about: Option<(usize, SharedString)>,
@@ -267,6 +269,7 @@ impl AnswerLayer {
             came: HashMap::new(),
             evened: HashMap::new(),
             settled: false,
+            free: false,
             at: None,
             about: None,
             spots: Default::default(),

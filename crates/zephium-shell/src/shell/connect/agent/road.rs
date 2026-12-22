@@ -346,7 +346,7 @@ impl Shell {
         let (name, face) = self.whose();
         let give = |id: &'static str, name: &'static str, doer: Doer| {
             let ticked = !open && *now == doer;
-            let item = self.item(id, name, cx, move |s, _, cx| {
+            let item = self.item(id, name, cx, move |s, _, _| {
                 s.on_the_way(Some((vec![i], doer.clone())), false)
             });
             if ticked {
@@ -365,7 +365,7 @@ impl Shell {
         let flows = &self.store.state.attention.workflows;
         own.extend(flows.iter().take(6).enumerate().map(|(n, (id, flow))| {
             let id = *id;
-            self.item(("step-flow", n), flow.name.clone(), cx, move |s, _, cx| {
+            self.item(("step-flow", n), flow.name.clone(), cx, move |s, _, _| {
                 s.on_the_way(Some((vec![i], Doer::Workflow(id))), false)
             })
             .sign(Sign::Play)

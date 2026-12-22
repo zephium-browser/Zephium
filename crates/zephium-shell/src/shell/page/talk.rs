@@ -97,7 +97,10 @@ impl Shell {
         } else if self.open_page_id().is_some() {
             self.open_talk(w, cx)
         } else {
+            self.field.close(w, cx);
             self.show_aside(true, cx);
+            self.keep_speaking(w, cx);
+            self.speak_here(w, cx);
         }
     }
 

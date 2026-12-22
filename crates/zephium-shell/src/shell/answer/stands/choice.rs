@@ -2,8 +2,8 @@
 //! beside it, and the others stand under that, each with when it is better.
 
 use gpui::prelude::FluentBuilder as _;
-use zephium_host::cards::runs::{currency, spoken, Hand, Known, Place, Spot, Thing};
-use zephium_ui::material::focus_ring;
+use zephium_host::cards::runs::{currency, spoken, Hand, Known, Place, Section, Spot, Thing};
+use zephium_ui::material::{focus_ring, Lit as _, Reach, Relief};
 use zephium_ui::parts::answer::{
     figure, site_mark, Act, Held, Measure, Offer, Offered, Plate, Run,
 };
@@ -20,6 +20,8 @@ const PLATE: (f32, f32) = (404., 480.);
 const TALL: (f32, f32) = (240., 404.);
 /// From here on what is said of one stands two in a row.
 const PAIR: f32 = 440.;
+/// The air inside the sheet of the one to take.
+const ON_SHEET: f32 = 28.;
 /// A figure with more letters than these is words.
 const FIGURE: usize = 14;
 
@@ -285,9 +287,11 @@ impl AnswerLayer {
             self.thing(i, &one, plate, on, cx)
         });
         let said = !named.contains(&one.is.name.to_lowercase());
-        let words = self.taken(i, one, said, on.wide(right), cx);
+        // Where nothing shows it, a sheet of its own lifts it over the others.
+        let inside = if seen { right } else { left - ON_SHEET * 2. };
+        let words = self.taken((i, one), said, *table, on.wide(inside), cx);
         let explains = explains.and_then(|b| {
-            let width = if seen { right } else { left };
+            let width = inside;
             self.said(on.doc, b, width, (sight, on.trace), true, cx)
         });
         let others = (!others.is_empty()).then(|| {
@@ -330,10 +334,28 @@ impl AnswerLayer {
                     .child(words)
                     .children(others),
             ),
-            (false, explains) => (
-                column(left).child(words).children(explains),
-                column(right).children(others),
-            ),
+            (false, explains) => {
+                let look = sight.look;
+                let whose = match layout.chosen {
+                    true => "Your pick",
+                    false => "My choice",
+                };
+                let sheet = div()
+                    .flex()
+                    .flex_col()
+                    .p(s.at(ON_SHEET))
+                    .rounded(s.of(radius::card()))
+                    .bg(look.tone.raised)
+                    .shadow(look.shadow(Depth::Card))
+                    .lit(
+                        s.of(radius::card()),
+                        look.edge(Relief::Raised, Reach::Panel),
+                    )
+                    .child(look::words(whose, text::label(), 1, look.ink.tertiary, s))
+                    .child(div().pt(s.of(space::s8())).child(words))
+                    .children(explains.map(|el| div().pt(s.at(ON_SHEET)).child(el)));
+                (column(left).child(sheet), column(right).children(others))
+            }
         };
         div()
             .flex()
@@ -347,7 +369,14 @@ impl AnswerLayer {
 
     /// What is said of the one to take, straight on the canvas. Its name is
     /// said again only where the head did not.
-    fn taken(&mut self, i: usize, one: One, named: bool, on: On, cx: &mut Context<Self>) -> Div {
+    fn taken(
+        &mut self,
+        (i, one): (usize, One),
+        named: bool,
+        table: u16,
+        on: On,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let (s, look) = (on.sight.scale, on.sight.look);
         let One { is, told, page, .. } = one;
         let labelled = told.len() > 1;
@@ -389,6 +418,51 @@ impl AnswerLayer {
                 None => row,
             }
         });
+        let of = is.name.to_string();
+        // It can be written in where it is a table's.
+        let ruled = on
+            .doc
+            .blocks
+            .iter()
+            .any(|b| b.id == table && matches!(b.part, Part::Written(Section::Grid { .. })));
+        let mut values = Vec::with_capacity(told.len());
+        for (at, (label, runs)) in told.into_iter().enumerate() {
+            let (step, ink) = (text::reading(), look.ink.primary);
+            let place = Where {
+                block: table,
+                at: Spot::Cell {
+                    of: of.clone(),
+                    what: label.to_string(),
+                },
+                words: runs.iter().map(Run::said).collect(),
+            };
+            let drawn = Prose {
+                id: format!("taken-{at}").into(),
+                runs,
+                step,
+                ink,
+                lines: None,
+                trace: on.trace.clone(),
+                open: self.follows(cx),
+                scale: s,
+            };
+            let value = match ruled {
+                true => self.open_to(on.doc, place, drawn, (step, ink), on.sight, cx),
+                false => drawn.into_any_element(),
+            };
+            values.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .w(s.at(each))
+                    .gap(s.of(space::s2()))
+                    .when(labelled, |el| {
+                        el.child(look::words(label, text::small(), 1, look.ink.tertiary, s))
+                    })
+                    .child(value),
+            );
+        }
         div()
             .flex()
             .flex_col()
@@ -415,27 +489,7 @@ impl AnswerLayer {
                     .flex_wrap()
                     .gap_x(s.at(NEAR))
                     .gap_y(s.of(space::s12()))
-                    .children(told.into_iter().enumerate().map(|(at, (label, runs))| {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_none()
-                            .w(s.at(each))
-                            .gap(s.of(space::s2()))
-                            .when(labelled, |el| {
-                                el.child(look::words(label, text::small(), 1, look.ink.tertiary, s))
-                            })
-                            .child(Prose {
-                                id: format!("taken-{at}").into(),
-                                runs,
-                                step: text::reading(),
-                                ink: look.ink.primary,
-                                lines: None,
-                                trace: on.trace.clone(),
-                                open: self.follows(cx),
-                                scale: s,
-                            })
-                    })),
+                    .children(values),
             )
             .children(whose.map(|el| div().flex().child(el)))
     }
@@ -628,7 +682,14 @@ impl AnswerLayer {
                 true => "Your pick".into(),
                 false => "My choice".into(),
             });
-            let head = Held::head(one.is.name.clone(), mark, choice, (things.len(), on.width), &look, s);
+            let head = Held::head(
+                one.is.name.clone(),
+                mark,
+                choice,
+                (things.len(), on.width),
+                &look,
+                s,
+            );
             heads.push(self.thing(i, &one, head.into_any_element(), on, cx));
         }
         let pick = pick.map(|i| match self.pick_from(table) {

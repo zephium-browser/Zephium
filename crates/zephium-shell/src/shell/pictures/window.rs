@@ -10,7 +10,7 @@ use zephium_core::time::{BucketTime, Overview, SiteTime, TimeReport};
 
 const LONG: &str = "A very long name for a workspace about moving house";
 
-fn works(workspace: Option<(WorkspaceId, gpui::SharedString)>) -> TasksView {
+pub(super) fn works(workspace: Option<(WorkspaceId, gpui::SharedString)>) -> TasksView {
     let run = |id: u128, title: &str, state, detail: &str| TaskRow {
         run: true,
         agent: true,

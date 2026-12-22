@@ -174,6 +174,7 @@ impl AnswerLayer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.settled = true;
+        self.free = false;
         let on = On {
             doc,
             sight,
@@ -195,6 +196,7 @@ impl AnswerLayer {
     ) -> AnyElement {
         let trace = self.trace(cx);
         self.settled = self.came.is_empty() || sight.look.reduce_motion;
+        self.free = true;
         let on = On {
             doc,
             sight,
@@ -404,23 +406,34 @@ impl AnswerLayer {
         } else {
             text::reading()
         };
-        let told: Vec<_> = words
-            .iter()
-            .enumerate()
-            .map(|(i, words)| Prose {
+        let ink = on.sight.look.ink.secondary;
+        let mut told = Vec::new();
+        for (i, words) in words.iter().enumerate() {
+            let drawn = Prose {
                 id: format!("told-{i}").into(),
                 runs: match layout.stands {
                     Stands::Waits { .. } => self.unrepeated(self.runs(on.doc, words, on.sight)),
                     _ => self.runs(on.doc, words, on.sight),
                 },
                 step,
-                ink: on.sight.look.ink.secondary,
+                ink,
                 lines: None,
                 trace: on.trace.clone(),
                 open: self.follows(cx),
                 scale: s,
-            })
-            .collect();
+            };
+            told.push(match super::written::of_block(on.doc, words) {
+                Some(block) => {
+                    let place = Where {
+                        block,
+                        at: Spot::All,
+                        words: spoken(words),
+                    };
+                    self.open_to(on.doc, place, drawn, (step, ink), on.sight, cx)
+                }
+                None => drawn.into_any_element(),
+            });
+        }
         // One paragraph never leaves a word alone on its last line.
         let most = match &words[..] {
             [only] => self.even(&spoken(only), step, on.width.min(LINE), cx),

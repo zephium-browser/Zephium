@@ -12,6 +12,7 @@ mod camera;
 mod captions;
 #[path = "../host/canvas.rs"]
 mod cards;
+mod companion;
 mod connect;
 pub mod creature;
 mod day;
@@ -420,6 +421,7 @@ pub struct Shell {
     focus: FocusHandle,
     field: FieldState,
     island: island::IslandState,
+    companion: companion::Companion,
     voice: voice::VoiceState,
     side: SideState,
     window_layer: Entity<view::WindowLayer>,
@@ -713,6 +715,7 @@ impl Shell {
             followed: None,
             cleared: gpui::px(0.),
             island: Default::default(),
+            companion: Default::default(),
             voice: Default::default(),
             top: Spring::new(0.),
             place: Place::Canvas,

@@ -151,3 +151,86 @@ impl Road {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::setup;
+
+    fn asked() -> Request {
+        Request {
+            words: "Compare three tools and set one up".into(),
+            typed: true,
+            selected: vec![],
+            beside: false,
+            workspace: false,
+            workflows: vec![],
+            before: vec![],
+        }
+    }
+
+    fn step(title: &str, doer: Does, after: Vec<u8>) -> Proposed {
+        Proposed {
+            title: title.into(),
+            doer,
+            after,
+            makes: String::new(),
+        }
+    }
+
+    async fn given(product: &ProductService, scope: Scope) -> Vec<Doer> {
+        let WorkView::Plan(page, _) = product.work(scope, WorkRead::Plan).await.unwrap() else {
+            panic!()
+        };
+        page.rows.into_iter().map(|w| w.assignment.doer).collect()
+    }
+
+    #[tokio::test]
+    async fn nothing_is_a_task_before_the_person_starts_it_and_one_undo_takes_all_of_it_back() {
+        let (_dir, product, scope) = setup().await;
+        let steps = vec![
+            step("Decide", Does::Person, vec![]),
+            step("Run it here", Does::Code, vec![0]),
+            step("See the first visit", Does::Zephium, vec![1]),
+        ];
+        let mut road = Road::proposed(steps, &asked()).unwrap();
+        // Who works on this computer is for the person to say.
+        assert!(!road.ready());
+        road.offer(&product, scope).await.unwrap();
+        assert!(given(&product, scope).await.is_empty());
+        road.give(1, Doer::Zephium).unwrap();
+        assert!(road.ready());
+        assert!(road.give(9, Doer::Person).is_err());
+        road.begin(&product, scope).await.unwrap();
+        assert_eq!(road.tasks.len(), 3);
+        let doers = [Doer::Person, Doer::Zephium, Doer::Zephium];
+        assert_eq!(given(&product, scope).await, doers);
+        let base = product.snapshot(scope).await.unwrap().revision;
+        let undo = CanvasEdit::Planner(PlannerEdit::Undo);
+        product.edit(scope, base, undo).await.unwrap();
+        assert!(given(&product, scope).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_plan_can_still_be_started_after_its_proposal_is_gone() {
+        let (_dir, product, scope) = setup().await;
+        let steps = vec![step("Read the brief", Does::Zephium, vec![])];
+        let mut road = Road::proposed(steps, &asked()).unwrap();
+        road.offered = Some(ResourceId::generate());
+        road.begin(&product, scope).await.unwrap();
+        assert_eq!(given(&product, scope).await, [Doer::Zephium]);
+    }
+
+    #[test]
+    fn a_plan_that_makes_no_sense_or_asks_for_a_workflow_it_was_not_given_is_refused() {
+        let no = |steps| assert!(Road::proposed(steps, &asked()).is_err());
+        no(vec![]);
+        no(vec![step("", Does::Person, vec![])]);
+        no(vec![step("First", Does::Person, vec![1])]);
+        let workflow = ResourceId::generate();
+        no(vec![step("Tidy", Does::Workflow { workflow }, vec![])]);
+        no((0..=STEPS)
+            .map(|_| step("Again", Does::Person, vec![]))
+            .collect());
+    }
+}

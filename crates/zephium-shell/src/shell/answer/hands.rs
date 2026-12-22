@@ -104,6 +104,30 @@ impl AnswerLayer {
             .into_any_element()
     }
 
+    /// Words that can be changed where they stand, once the answer is theirs.
+    pub(super) fn open_to(
+        &self,
+        doc: &AnswerView,
+        place: Where,
+        drawn: impl IntoElement,
+        step: (Step, gpui::Hsla),
+        sight: &Sight,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if !self.free || !self.theirs(doc, cx) {
+            return drawn.into_any_element();
+        }
+        let id = format!("write-at-{}-{}", place.block, place.name());
+        self.writable(
+            ElementId::from(SharedString::from(id)),
+            place,
+            drawn,
+            step,
+            sight,
+            cx,
+        )
+    }
+
     /// Whether this answer can be changed where it stands: it is done, and
     /// the one that is asked on from.
     pub(super) fn theirs(&self, doc: &AnswerView, cx: &gpui::App) -> bool {

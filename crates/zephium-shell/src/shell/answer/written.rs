@@ -2,7 +2,7 @@
 //! words, so that the eye never leaves its edge.
 
 use gpui::prelude::FluentBuilder as _;
-use zephium_host::cards::runs::{spoken, Item, Section, Span, Style, Wait, Words};
+use zephium_host::cards::runs::{spoken, Item, Section, Span, Spot, Style, Wait, Words};
 use zephium_ui::parts::answer::{
     self as look, Act, Cited, Course, Hears, Lines, Mark, Onward, Prose, Quote, Run, Shelf, Shot,
     Snippet, Strip, Thing, Trace, Way,
@@ -11,6 +11,7 @@ use zephium_ui::parts::found::{self, Still, Whose};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{space, text, Step};
 
+use super::hands::Where;
 use super::layer::{AnswerLayer, Sight};
 use super::parts::{capital, empty};
 use super::*;
@@ -25,6 +26,12 @@ impl Block {
     pub(in crate::shell) fn written(&self) -> bool {
         section(self).is_some()
     }
+}
+
+/// The block these words are the whole of.
+pub(super) fn of_block(doc: &AnswerView, words: &[Span]) -> Option<u16> {
+    let is = |b: &&Block| matches!(section(b), Some(Section::Text { words: w }) if w == words);
+    doc.blocks.iter().find(is).map(|b| b.id)
 }
 
 fn section(block: &Block) -> Option<&Section> {
@@ -342,6 +349,7 @@ impl AnswerLayer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let s = sight.scale;
+        self.free = false;
         let mut page = div().flex().flex_col().w(s.at(room));
         if asked {
             let asked = zephium_host::cards::runs::regional(&super::after::first_line(&doc.asked));
@@ -513,42 +521,55 @@ impl AnswerLayer {
                     .into_any_element()
             }
             Section::Heading { text: words } => {
-                look::words(words.clone(), heading(), 3, look.ink.primary, s).into_any_element()
+                let (step, ink) = (heading(), look.ink.primary);
+                let drawn = look::words(words.clone(), step, 3, ink, s);
+                let place = Where {
+                    block: id,
+                    at: Spot::All,
+                    words: words.clone(),
+                };
+                self.open_to(doc, place, drawn, (step, ink), sight, cx)
             }
-            Section::Text { words } => Prose {
-                id: format!("text-{id}").into(),
-                runs: self.runs(doc, words, sight),
-                step: match voice {
+            Section::Text { words } => {
+                let step = match voice {
                     Voice::Glance => Step {
                         weight: text::label().weight,
                         ..text::heading()
                     },
                     Voice::Opens => text::lead(),
                     Voice::Goes | Voice::After => text::reading(),
-                },
-                ink: match voice {
+                };
+                let ink = match voice {
                     Voice::After => look.ink.secondary,
                     _ => look.ink.primary,
-                },
-                lines: None,
-                trace: trace.clone(),
-                open: self.follows(cx),
-                scale: s,
+                };
+                let drawn = Prose {
+                    id: format!("text-{id}").into(),
+                    runs: self.runs(doc, words, sight),
+                    step,
+                    ink,
+                    lines: None,
+                    trace: trace.clone(),
+                    open: self.follows(cx),
+                    scale: s,
+                };
+                let place = Where {
+                    block: id,
+                    at: Spot::All,
+                    words: spoken(words),
+                };
+                self.open_to(doc, place, drawn, (step, ink), sight, cx)
             }
-            .into_any_element(),
             Section::List {
                 style: Style::Tasks,
                 items,
             } => self.tasks(doc, id, items, (sight, trace), live, cx),
             Section::List { style, items } => Lines {
-                id,
-                items: items.iter().map(|w| self.runs(doc, w, sight)).collect(),
+                items: self.lines_of(doc, id, items, (sight, trace), cx),
                 mark: match style {
                     Style::Steps => Mark::Step,
                     _ => Mark::Point,
                 },
-                trace: trace.clone(),
-                open: self.follows(cx),
                 scale: s,
             }
             .into_any_element(),
@@ -682,6 +703,39 @@ impl AnswerLayer {
         Some(div().opacity(came).child(drawn).into_any_element())
     }
 
+    /// The words of each line, which can be written over where they stand.
+    fn lines_of(
+        &self,
+        doc: &AnswerView,
+        id: u16,
+        items: &[Words],
+        (sight, trace): (&Sight, &Trace),
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let (step, ink) = (text::reading(), sight.look.ink.primary);
+        let mut lines = Vec::with_capacity(items.len());
+        for (i, words) in items.iter().enumerate() {
+            let drawn = Prose {
+                id: format!("line-{id}-{i}").into(),
+                runs: self.runs(doc, words, sight),
+                step,
+                ink,
+                lines: None,
+                trace: trace.clone(),
+                open: self.follows(cx),
+                scale: sight.scale,
+            };
+            let said = spoken(words);
+            let place = Where {
+                block: id,
+                at: Spot::One(said.clone()),
+                words: said,
+            };
+            lines.push(self.open_to(doc, place, drawn, (step, ink), sight, cx));
+        }
+        lines
+    }
+
     /// A clock, a sum or a control that stands in the page.
     fn tool(
         &mut self,
@@ -727,11 +781,8 @@ impl AnswerLayer {
         let s = sight.scale;
         let made = self.made.contains(&id);
         let list = Lines {
-            id,
-            items: items.iter().map(|w| self.runs(doc, w, sight)).collect(),
+            items: self.lines_of(doc, id, items, (sight, trace), cx),
             mark: if made { Mark::Made } else { Mark::ToDo },
-            trace: trace.clone(),
-            open: self.follows(cx),
             scale: s,
         };
         let act = if made {

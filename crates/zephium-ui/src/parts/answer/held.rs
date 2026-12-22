@@ -64,7 +64,7 @@ impl Columns {
 
 fn columns(things: usize, width: f32) -> Columns {
     let names = if width >= BESIDE {
-        (width * 0.2).clamp(116., 220.).round()
+        (width * 0.2).clamp(128., 220.).round()
     } else {
         0.
     };

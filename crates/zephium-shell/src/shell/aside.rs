@@ -1,17 +1,16 @@
 //! The place of the agent: its face at the right end of the bar, and the room
-//! beside the page where it answers. The face never moves, so the same spot
+//! beside the page or the canvas where it answers. The face never moves, so the same spot
 //! that opens its place closes it.
 
 use gpui::{
     div, point, px, AnyElement, Bounds, Context, Focusable as _, InteractiveElement, IntoElement,
     ParentElement, Pixels, StatefulInteractiveElement as _, Styled, Window,
 };
-use zephium_ui::parts::tools as kit;
-use zephium_ui::parts::{Button, Typed as _};
+use zephium_ui::parts::Button;
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{size, space, text, ActiveLook as _};
+use zephium_ui::tokens::{size, space};
 
-use super::{Chrome, Place, Shell};
+use super::{creature, Chrome, Place, Shell};
 
 /// The least a page keeps beside it. In a smaller window the page stays as
 /// wide as it is and is seen less far.
@@ -65,15 +64,17 @@ impl Shell {
 
     /// Whether the keyboard is in the card.
     pub(super) fn writes_aside(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.front
-            .talk
-            .as_ref()
-            .is_some_and(|talk| talk.input.focus_handle(cx).is_focused(window))
+        let talk = self.front.talk.as_ref();
+        self.speaks_here(window, cx)
+            || talk.is_some_and(|talk| talk.input.focus_handle(cx).is_focused(window))
     }
 
     /// The card stays while the person goes from page to page, and is about
     /// the one in front. What it showed goes once it has slid away.
-    pub(super) fn keep_aside(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn keep_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.aside_out() {
+            self.keep_speaking(window, cx);
+        }
         let open = self.aside_out();
         let talks = self.front.talk.is_some();
         if !open && talks && !self.tools.aside.moving() {
@@ -121,14 +122,19 @@ impl Shell {
         let at = self.face_at(width);
         let open = self.aside_out();
         let name = if open { "Close the agent" } else { "Agent" };
+        let face = Button::icon("agent-face", Sign::Agent, name);
+        // It says how its work stands, also while its place is closed.
+        let face = match creature::face(creature::chosen(), self.face_state()) {
+            Some(picture) => face.image(picture),
+            None => face,
+        };
         Some(
             div()
                 .absolute()
                 .left(at.left())
                 .top(at.top())
                 .child(
-                    Button::icon("agent-face", Sign::Agent, name)
-                        .on(open)
+                    face.on(open)
                         .help_keys(if cfg!(target_os = "macos") {
                             "⌥⌘P"
                         } else {
@@ -179,64 +185,21 @@ impl Shell {
 
     /// What stands in the card. Its first line leaves the face's place free.
     fn aside_card(&mut self, room: gpui::Size<Pixels>, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(talk) = self.render_talk(room, cx) {
-            return talk;
-        }
-        self.work_here(cx)
-    }
-
-    /// Where no page is in front: what the agent has done and does here, and
-    /// the way to ask for more.
-    fn work_here(&self, cx: &Context<Self>) -> AnyElement {
-        const MOST: usize = 12;
-        let look = cx.look();
-        let here = self.workspace();
-        let tasks = self.places.tasks.tasks.iter();
-        let rows: Vec<_> = tasks
-            .filter(|t| t.run && t.workspace.as_ref().map(|w| w.0) == here)
-            .take(MOST)
-            .map(|task| self.work_row(b"here", task, cx).into_any_element())
-            .collect();
-        let quiet = rows.is_empty().then(|| {
-            div()
-                .px(space::s8())
-                .pt(space::s8())
-                .step(text::body())
-                .text_color(look.ink.tertiary)
-                .child(self.tr("Nothing here yet. What you ask for is done on the canvas."))
+        let Some(talk) = self.render_talk(room, cx) else {
+            return self.beside_canvas(room, cx);
+        };
+        // Beside a page the question of a run stands under what was said.
+        let waits = self.flow.stop.is_some().then(|| {
+            let pad = space::s8();
+            let waits = self.waits_here(room.width - pad * 2., cx);
+            div().flex_none().px(pad).pb(space::s8()).children(waits)
         });
         div()
             .size_full()
-            .px(space::s8())
-            .pb(space::s16())
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(size::field_bar())
-                    .px(space::s8())
-                    .step(text::title())
-                    .text_color(look.ink.primary)
-                    .child(self.tr("Agent")),
-            )
-            .children(quiet)
-            .child(
-                div()
-                    .id("work-here")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .children(rows),
-            )
-            .child(
-                div().px(space::s8()).child(
-                    kit::AskLine::new(self.tr("Ask for something"))
-                        .on_press(self.on_shell(cx, |s, w, cx| s.ask_in_field(w, cx))),
-                ),
-            )
+            .child(div().flex_1().min_h_0().child(talk))
+            .children(waits)
             .into_any_element()
     }
 }
