@@ -64,12 +64,7 @@ impl Tool {
     fn in_card(self) -> bool {
         matches!(
             self,
-            Self::Home
-                | Self::Tasks
-                | Self::Notes
-                | Self::Time
-                | Self::Extensions
-                | Self::Bell
+            Self::Home | Self::Tasks | Self::Notes | Self::Time | Self::Extensions | Self::Bell
         )
     }
 

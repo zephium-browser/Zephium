@@ -88,6 +88,7 @@ impl<H: Capture> Check<'_, H> {
                 (Tool::Tasks, "tasks"),
                 (Tool::Notes, "notes"),
                 (Tool::Time, "time"),
+                (Tool::Extensions, "extensions"),
             ] {
                 self.update(|s, _, cx| s.turn_card_to(tool, cx))?;
                 self.stand_for(&name(state)).await?;
