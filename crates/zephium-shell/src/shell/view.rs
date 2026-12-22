@@ -570,7 +570,7 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &gpui_component::input::Copy, _, cx| {
-                if !this.copy_marked(cx) {
+                if !this.copy_said(cx) {
                     cx.propagate()
                 }
             }))
@@ -613,7 +613,7 @@ impl Render for Shell {
 
 impl Shell {
     /// Takes the words along that are marked in an answer.
-    fn copy_marked(&mut self, cx: &mut Context<Self>) -> bool {
+    fn copy_said(&mut self, cx: &mut Context<Self>) -> bool {
         let beside = self.front.talk.as_ref().and_then(|t| t.marks.words());
         let Some(words) = beside.or_else(|| self.answer_layer.read(cx).marked(cx)) else {
             return false;
@@ -631,7 +631,7 @@ impl Shell {
         let mut with = Vec::new();
         if self.answer_layer.read(cx).marked(cx).is_some() {
             let copy = self.item("copy", "Copy", cx, |this, _, cx| {
-                this.copy_marked(cx);
+                this.copy_said(cx);
             });
             with.push(copy.sign(Sign::Copy).keys(keys("C")));
         }

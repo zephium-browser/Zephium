@@ -141,7 +141,7 @@ impl AnswerLayer {
         let words = if again {
             None
         } else {
-            self.told(&layout.words, on, cx)
+            self.told(layout, on, cx)
         };
         let from =
             (!sources.is_empty()).then(|| self.origins(on.doc, &sources, (on.sight, on.trace)));

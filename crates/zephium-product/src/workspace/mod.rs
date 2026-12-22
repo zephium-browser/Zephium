@@ -569,6 +569,7 @@ impl LeadModel {
             words,
             selected: vec![],
             beside: false,
+            typed: false,
             workspace: false,
             workflows: vec![],
         };

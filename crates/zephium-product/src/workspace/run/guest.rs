@@ -58,6 +58,7 @@ impl Worker<'_> {
             words: title.clone(),
             selected: vec![],
             beside: false,
+            typed: false,
             workspace: false,
             workflows: vec![],
         };

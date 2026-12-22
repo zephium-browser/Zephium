@@ -36,7 +36,10 @@ impl AnswerLayer {
             return div().into_any_element();
         };
         let s = on.sight.scale;
-        let presses = |i: &Wait| !i.url.is_empty() && !(i.reply.is_empty() && i.press.is_empty());
+        let presses = |i: &Wait| {
+            let said = !(i.reply.is_empty() && i.press.is_empty());
+            !i.url.is_empty() && (said || asks(i) && !i.who.is_empty())
+        };
         let all = All {
             items,
             lead: items.iter().position(presses),
@@ -52,11 +55,22 @@ impl AnswerLayer {
         }
         let mut others = &others[..];
         if let Some(i) = asked {
-            let beside = if on.both() { others.len().min(2) } else { 0 };
+            // One that would be left alone under them stands beside it too.
+            let beside = match others.len() {
+                _ if !on.both() => 0,
+                3 => 1,
+                n => n.min(2),
+            };
+            // They stand in the order to deal with them.
+            let first = others.first().is_some_and(|o| *o < i);
             let gap = APART + NEAR;
             let (left, right) = match beside {
                 0 => (on.width.min(LINE), 0.),
-                1 => ((on.width * 0.5).round(), on.width * 0.5 - gap),
+                // Its edge is that of the two below.
+                1 => {
+                    let half = ((on.width - NEAR) / 2.).floor();
+                    (on.width - half - gap, half)
+                }
                 _ => ((on.width * ASKED).round(), on.width * (1. - ASKED) - gap),
             };
             let (near, after) = others.split_at(beside);
@@ -68,6 +82,7 @@ impl AnswerLayer {
                     .flex()
                     .items_stretch()
                     .gap(s.at(gap))
+                    .when(first, |el| el.flex_row_reverse().justify_end())
                     .child(div().flex_none().w(s.at(left)).child(question))
                     .children(near)
                     .into_any_element(),
@@ -249,7 +264,7 @@ impl AnswerLayer {
         let (s, look, card) = (on.sight.scale, on.sight.look, on.doc.card);
         let act = if !item.reply.is_empty() {
             let name = match (item.press.is_empty(), item.who.is_empty()) {
-                (false, _) => item.press.clone(),
+                (false, _) => super::super::parts::capital(&item.press),
                 (true, false) => format!("Answer {}", item.who),
                 (true, true) => "Answer".to_owned(),
             };
@@ -267,7 +282,10 @@ impl AnswerLayer {
                 Some(n) => self.turn_to(n, on),
                 None => self.lead_to(item.url.clone(), cx),
             };
-            Act::new(item.press.clone(), go)
+            Act::new(super::super::parts::capital(&item.press), go)
+        } else if asks(item) && !item.who.is_empty() {
+            let go = self.lead_to(item.url.clone(), cx);
+            Act::new(format!("Answer {}", item.who), go)
         } else {
             return None;
         };

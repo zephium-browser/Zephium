@@ -1638,7 +1638,7 @@ pub(super) mod tests {
         let Section::Text { words } = &within[0] else {
             panic!()
         };
-        assert_eq!(plainly(words), "Look at the review in.");
+        assert_eq!(spoken(words), "Look at the review in.");
         assert_eq!(cited(words).collect::<Vec<_>>(), [1]);
         // An address nobody showed the run could carry off what it read.
         let made_up = pieces(

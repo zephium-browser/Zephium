@@ -5,7 +5,7 @@
 use std::hash::{Hash, Hasher};
 
 use zephium_host::cards::runs::{Layout, Stands, Words};
-use zephium_ui::parts::answer::{self as look, Hears, Prose, Trace};
+use zephium_ui::parts::answer::{self as look, Hears, Prose, Run, Trace};
 use zephium_ui::parts::found::lines;
 use zephium_ui::tokens::{motion, space, text, Step};
 
@@ -276,7 +276,7 @@ impl AnswerLayer {
         let wide = self.even(&head, step, on.width.min(BROAD), cx);
         let head = (on.trace.words(head, step, 4, ink.primary, s)).max_w(s.at(wide));
         let head = self.coming("head", head, on.sight);
-        let words = self.told(&layout.words, on, cx);
+        let words = self.told(layout, on, cx);
         div()
             .flex()
             .flex_col()
@@ -316,8 +316,8 @@ impl AnswerLayer {
     }
 
     /// The words that carry it.
-    fn told(&mut self, words: &[Words], on: On, cx: &mut Context<Self>) -> Option<Div> {
-        let s = on.sight.scale;
+    fn told(&mut self, layout: &Layout, on: On, cx: &mut Context<Self>) -> Option<Div> {
+        let (s, words) = (on.sight.scale, &layout.words);
         if words.is_empty() {
             return None;
         }
@@ -331,7 +331,10 @@ impl AnswerLayer {
             .enumerate()
             .map(|(i, words)| Prose {
                 id: format!("told-{i}").into(),
-                runs: self.runs(on.doc, words, on.sight),
+                runs: match layout.stands {
+                    Stands::Waits { .. } => self.unrepeated(self.runs(on.doc, words, on.sight)),
+                    _ => self.runs(on.doc, words, on.sight),
+                },
                 step,
                 ink: on.sight.look.ink.secondary,
                 lines: None,
@@ -347,6 +350,19 @@ impl AnswerLayer {
             .gap(s.of(space::s8()))
             .children(told);
         Some(self.coming("told", told, on.sight))
+    }
+
+    /// The words without several marks in a row of pages that each stand below
+    /// them as a thing of their own.
+    fn unrepeated(&self, runs: Vec<Run>) -> Vec<Run> {
+        let mark = |at: usize| matches!(runs.get(at), Some(Run::Mark(_)));
+        let row = |at: usize| mark(at + 1) || at > 0 && mark(at - 1);
+        let again = |run: &Run| matches!(run, Run::Mark(c) if self.stood.contains(&c.source));
+        let kept: Vec<bool> = (0..runs.len())
+            .map(|at| !(again(&runs[at]) && row(at)))
+            .collect();
+        let runs = runs.into_iter().zip(kept);
+        runs.filter_map(|(run, kept)| kept.then_some(run)).collect()
     }
 
     /// What has no place of its own, one below the other as it was written.

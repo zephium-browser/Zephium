@@ -37,13 +37,15 @@ pub struct Money {
 
 const HIGH: f32 = 52.;
 const GAP: f32 = 4.;
-/// Under this its amount would not fit into it.
-const LEAST: f32 = 100.;
+/// Under this its amount and a name of two lines would not fit into it.
+const LEAST: f32 = 128.;
 /// From here on they stand side by side with their words in them.
 const ROOMY: f32 = 560.;
 const BAR: f32 = 10.;
 /// What a letter of its name takes.
 const LETTER: f32 = 6.4;
+/// Rows are read across, so they run no wider than this.
+const READ: f32 = 616.;
 
 /// Every part as wide as it weighs, none so narrow that it cannot be read.
 fn widths(parts: &[f32], width: f32, least: f32) -> Vec<f32> {
@@ -83,6 +85,11 @@ impl Share {
         self.called().chars().count() as f32 * LETTER <= wide - 24.
     }
 
+    /// Whether two lines hold its name. The first may end early.
+    fn holds(&self, wide: f32) -> bool {
+        self.name.chars().count() as f32 * LETTER <= (wide - 24.) * 1.7
+    }
+
     fn inks(&self, look: &Look) -> (gpui::Hsla, gpui::Hsla) {
         if self.over {
             (look.status.wait.text, look.ink.secondary)
@@ -103,13 +110,18 @@ impl RenderOnce for Money {
             trace,
             scale: s,
         } = self;
-        let roomy = width >= ROOMY;
-        let least = if roomy { LEAST } else { BAR };
         let parts: Vec<f32> = shares.iter().map(|s| s.part).collect();
-        let wide = widths(&parts, width, least);
+        let mut wide = widths(&parts, width, LEAST);
+        let mut each = shares.iter().zip(&wide);
+        let roomy = width >= ROOMY && each.all(|(share, wide)| share.holds(*wide));
+        let width = if roomy { width } else { width.min(READ) };
+        if !roomy {
+            wide = widths(&parts, width, BAR);
+        }
         // Either each of them says that it is set aside, or one line for all.
+        let all = shares.len() > 1 && shares.iter().all(|share| share.aside || share.left);
         let mut aside = shares.iter().zip(&wide).filter(|(share, _)| share.aside);
-        let each = !roomy || aside.all(|(share, wide)| share.fits(*wide));
+        let each = !all && (!roomy || aside.all(|(share, wide)| share.fits(*wide)));
         let corner = s.of(if roomy { radius::row() } else { radius::mark() });
         let bar = shares.iter().zip(wide).enumerate().map(|(i, (share, w))| {
             let (ink, soft) = share.inks(&look);
@@ -118,7 +130,10 @@ impl RenderOnce for Money {
                 .id(("share", i))
                 .flex_none()
                 .w(s.at(w))
-                .h(s.at(if roomy { HIGH } else { BAR }))
+                .map(|el| match roomy {
+                    true => el.min_h(s.at(HIGH)).py(s.of(space::s6())),
+                    false => el.h(s.at(BAR)),
+                })
                 .rounded(corner)
                 .map(|el| match share.source.is_some() && !share.over {
                     true => el.bg(if lit {
@@ -148,7 +163,7 @@ impl RenderOnce for Money {
                                 share.name.clone()
                             },
                             text::small(),
-                            1,
+                            2,
                             soft,
                             s,
                         ))
@@ -161,7 +176,12 @@ impl RenderOnce for Money {
         let rows = (!roomy).then(|| {
             div().flex().flex_col().children(shares.iter().map(|share| {
                 let (ink, soft) = share.inks(&look);
-                let name = trace.words(share.called(), text::body(), 1, soft, s);
+                let name = if each {
+                    share.called()
+                } else {
+                    share.name.clone()
+                };
+                let name = trace.words(name, text::body(), 1, soft, s);
                 let value = trace.words(share.value.clone(), text::label(), 1, ink, s);
                 div()
                     .flex()
@@ -173,7 +193,10 @@ impl RenderOnce for Money {
             }))
         });
         let note = (!each).then(|| {
-            let said = "What is only outlined is set aside, no page asks it.";
+            let said = match all {
+                true => "All of it is only set aside. No page has asked for it yet.",
+                false => "What is only outlined is set aside, no page asks it.",
+            };
             trace.words(said, text::small(), 2, look.ink.tertiary, s)
         });
         div()
