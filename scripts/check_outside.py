@@ -44,12 +44,13 @@ def last_id(text):
 def errands(z):
     first = z("look")
     own = next(line for line in first.splitlines() if "  page  " in line).split()[0]
-    z.check("outside sees the canvas", "the person's own page" in first)
+    z.check("outside sees the canvas", "  page  private" in first)
 
     # Compare two things and leave the outcome beside them.
     z("arrange", "new", "Which camera")
-    found = z("search", "lume")
-    z.check("outside searches", ".1" in found and BELOW in found)
+    # The check's site answers no engine. What a person's window finds is seen
+    # with ZEPHIUM_CHECK_ERRANDS.
+    z.check("outside hears why a search fails", "Try other words" in z("search", "Lume", ok=False))
     a = z("open", "https://cameras.example.org/a7c-ii")
     b = z("open", "https://cameras.example.org/a7-iii")
     z.check("outside reads its pages", "2199 USD" in a and "1499 USD" in b)
@@ -72,11 +73,11 @@ def errands(z):
     today = z("look", "workspaces")
     z.check("outside sees workspaces", "Which camera" in today.split(BELOW)[1])
     z.check("outside cannot remove", "Only cards you added" in z(
-        "arrange", "remove", own, ok=False))
+        "arrange", "remove", own, "--in", first.split()[1].rstrip(","), ok=False))
     for address in ("http://127.0.0.1:8080/", "file:///etc/passwd", "https://192.168.1.1/"):
         z.check("outside stays on public pages", "Only public pages" in z("open", address, ok=False))
-    theirs = z("read", own)
-    z.check("outside reads as the person after a yes", "1499 USD" in theirs)
+    # The person's page stands at a local address here: no yes opens those.
+    z.check("outside leaves private pages", "1499 USD" not in z("read", own, ok=False))
     z("arrange", "remove", note)
     canvas = z("look")
     z.check("outside keeps the canvas in order", note not in canvas and one in canvas)

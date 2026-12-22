@@ -20,7 +20,7 @@ pub const VERSION: &str = match option_env!("ZEPHIUM_CLI_VERSION") {
 pub struct Cli {
     /// The name the person sees you under
     #[arg(long = "as", global = true, value_name = "NAME", env = "ZEPHIUM_AS")]
-    pub name: Option<String>,
+    pub who: Option<String>,
     /// The profile, by name or id
     #[arg(long, global = true)]
     pub profile: Option<String>,

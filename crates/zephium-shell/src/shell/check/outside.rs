@@ -7,10 +7,13 @@ use flow::FlowIntent;
 impl<H: Capture> Check<'_, H> {
     pub(super) async fn outside(&mut self, port: u16) -> Result<()> {
         self.fresh().await?;
+        let live = std::env::var("ZEPHIUM_CHECK_ERRANDS_PAGE").ok();
         // Lets the two camera pages load from the check's own site.
-        let _site = zephium_host::cards::runs::replay::Scripted::local(port)
-            .ok()
-            .context("local pages")?;
+        if live.is_none() {
+            zephium_host::cards::runs::replay::Scripted::local(port)
+                .ok()
+                .context("local pages")?;
+        }
         let host = self
             .update(|s, _, _| s.connected.outside.clone())?
             .context("no place for other agents")?;
@@ -22,7 +25,10 @@ impl<H: Capture> Check<'_, H> {
             self.pause(50).await;
         }
         ensure!(record("outside listening", host.listening()));
-        let own = self.enter("https://cameras.example.org/a7-iii").await?;
+        let own = live
+            .as_deref()
+            .unwrap_or("https://cameras.example.org/a7-iii");
+        self.enter(own).await?;
         self.update(|s, w, cx| s.escape(w, cx))?;
         std::fs::write(
             self.out.join("outside-ready"),
@@ -63,11 +69,19 @@ impl<H: Capture> Check<'_, H> {
                     } else {
                         "outside-4-press"
                     };
-                    self.picture(name, Some(own)).await?;
+                    self.picture(name, None).await?;
                 }
                 self.flow(FlowIntent::AllowOnce)?;
             }
-            let live = self.update(|s, _, _| {
+            // It works in a workspace of its own. The person goes and looks.
+            self.update(|s, w, cx| {
+                if let Some(key) = s.store.state.runs.active.iter().next().copied()
+                    && s.workspace() != Some(key.workspace)
+                {
+                    s.switch_workspace(key.workspace, w, cx);
+                }
+            })?;
+            let busy = self.update(|s, _, _| {
                 s.connected.agent.live
                     && s.cards()
                         .iter()
@@ -75,7 +89,7 @@ impl<H: Capture> Check<'_, H> {
                         .count()
                         > 2
             })?;
-            if live && !worked {
+            if busy && !worked {
                 worked = true;
                 self.picture("outside-2-works", None).await?;
             }
@@ -93,8 +107,12 @@ impl<H: Capture> Check<'_, H> {
             self.pause(100).await;
         }
         record("outside asked to join", joined);
-        record("outside asked for a site", asked);
-        record("outside asked before a press", pressed);
+        // Only a real site can ask for the first, and only the check's for the
+        // second.
+        println!("SEEN outside site question {asked}, press {pressed}");
+        if std::env::var_os("ZEPHIUM_CHECK_ERRANDS").is_none() {
+            record("outside asked before a press", pressed);
+        }
         self.update(|s, _, cx| s.show_settings(places::settings::Group::Connections, cx))?;
         self.pause(500).await;
         self.picture("outside-6-settings", None).await

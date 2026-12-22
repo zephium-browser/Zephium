@@ -13,7 +13,7 @@ fn cards(w: &Worker, scope: Scope, ids: &[String]) -> Told<Vec<Card>> {
                 Ok(card)
             } else {
                 Err(Refusal::say(format!(
-                    "Some of those cards are in workspace {}. Give it as workspace.",
+                    "Some of those cards are in workspace {}. Name that workspace too.",
                     look::here(w, of)?
                 )))
             }

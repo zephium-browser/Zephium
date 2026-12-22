@@ -454,7 +454,7 @@ fn named<'a>(active: impl Iterator<Item = &'a Workspace>, name: &str) -> Told<Wo
     let ids: Vec<_> = active.iter().map(|v| v.id.to_string()).collect();
     let mut same = active
         .iter()
-        .filter(|v| v.name.trim().eq_ignore_ascii_case(name.trim()));
+        .filter(|v| look::called(v).trim().eq_ignore_ascii_case(name.trim()));
     match (same.next(), same.next()) {
         (Some(one), None) => return Ok(one.id),
         (Some(_), Some(_)) => {

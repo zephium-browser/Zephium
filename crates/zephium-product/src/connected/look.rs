@@ -149,6 +149,16 @@ fn cards(w: &Worker, scope: Scope, label: &str, sites: &[String]) -> Told<Vec<It
     Ok(rows)
 }
 
+/// A workspace as the person sees it named.
+pub(super) fn called(v: &Workspace) -> String {
+    if v.day.is_some() {
+        "Today".into()
+    } else if v.name.is_empty() {
+        v.hint.as_deref().map(open_words).unwrap_or_default()
+    } else {
+        open_words(&v.name)
+    }
+}
 fn workspaces(w: &Worker, scope: Scope) -> Told<Vec<Item>> {
     let snapshot = w.snapshot(scope).map_err(refusal)?;
     let active: Vec<_> = snapshot
@@ -160,11 +170,7 @@ fn workspaces(w: &Worker, scope: Scope) -> Told<Vec<Item>> {
     let rows = active.iter().map(|v| Item {
         id: short(&v.id.to_string(), &ids),
         kind: "workspace".into(),
-        title: if v.name.is_empty() {
-            v.hint.as_deref().map(open_words).unwrap_or_default()
-        } else {
-            open_words(&v.name)
-        },
+        title: called(v),
         facts: v.day.map(|d| d.to_string()).unwrap_or_default(),
         text: String::new(),
     });

@@ -92,7 +92,7 @@ fn run(cli: Cli, command: &str) -> Result<(), Failure> {
         }
         Command::Mcp { grant } => {
             let grant = grant.or_else(|| std::env::var_os("ZEPHIUM_GRANT").map(Into::into));
-            zephium_control::mcp::serve_stdio(identity, cli.profile, grant, cli.name)?;
+            zephium_control::mcp::serve_stdio(identity, cli.profile, grant, cli.who)?;
             return Ok(());
         }
         other => other.call(|| {
@@ -113,7 +113,7 @@ fn run(cli: Cli, command: &str) -> Result<(), Failure> {
             } else {
                 ClientKind::Cli
             },
-            name: cli.name.unwrap_or_else(|| "Command line".into()),
+            name: cli.who.unwrap_or_else(|| "Command line".into()),
             version: args::VERSION.into(),
         },
         grant,

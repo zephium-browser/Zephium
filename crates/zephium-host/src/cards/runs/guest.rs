@@ -104,7 +104,7 @@ impl Web for Guests {
     fn address(&self, url: &str) -> Option<String> {
         let address = url::Url::parse(url).ok()?;
         let runs = self.book.template().ok()?;
-        (url::Url::parse(&page_url(url)).is_ok_and(|url| pages::public_page(&url))
+        (pages::public_page(&address)
             && address.username().is_empty()
             && address.password().is_none()
             && runs.allowed_site(address.as_str()))

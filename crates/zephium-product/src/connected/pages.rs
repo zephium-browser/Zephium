@@ -309,7 +309,7 @@ impl WorkspaceControl {
         if text.len() < LITTLE {
             match shown_page(web.as_ref(), key, card).await {
                 Ok(read) if read.text.len() > text.len() => text = read.text,
-                Err(e) if text.is_empty() => return Err(unread(e)),
+                Err(e) if text.is_empty() => return Err(e),
                 _ => {}
             }
         }
@@ -357,6 +357,9 @@ impl WorkspaceControl {
                         "Reading a page is work, and the person lets you only look. They can change that in Settings, under Connections.",
                     ));
                 }
+                if !public {
+                    kept_private(self.web()?.as_ref(), &url)?;
+                }
                 // It works where the page is.
                 let at = Place { scope, ..at };
                 let visit = self.visit(&at, title_or_host(&card.title, &url)).await?;
@@ -384,9 +387,6 @@ impl WorkspaceControl {
         url: &str,
     ) -> Told<Arc<str>> {
         let web = self.web()?;
-        if web.address(url).is_none() || WorkContextTabV1::from_page("", url).is_none() {
-            return Err(Refusal::Private);
-        }
         let site = sites::site_of(url).ok_or(Refusal::Private)?;
         let grant = at.grant()?;
         if !grant.pages && !grant.sites.contains(&site) {
@@ -428,6 +428,7 @@ impl WorkspaceControl {
                 }
             })
             .await?;
+        kept_private(web.as_ref(), &now)?;
         if sites::site_of(&now).as_ref() != Some(&site) {
             return Err(Refusal::say(
                 "The page is on another site now. Read it again if you still need it.",
@@ -502,7 +503,7 @@ impl WorkspaceControl {
                 }
                 None => None,
             };
-            let read = shown_page(web.as_ref(), key, &card).await.map_err(unread)?;
+            let read = shown_page(web.as_ref(), key, &card).await?;
             at.still(Right::Change)?;
             let (scope, id) = (at.scope, card.id);
             let changed = at
@@ -543,13 +544,24 @@ impl WorkspaceControl {
     }
 }
 
+/// Pages that no yes opens for an agent.
+fn kept_private(web: &dyn Web, url: &str) -> Told<()> {
+    if web.address(url).is_none() || WorkContextTabV1::from_page("", url).is_none() {
+        return Err(Refusal::Private);
+    }
+    Ok(())
+}
+
 /// How long a page may take to come on screen, where alone it is run.
 const ON_SCREEN: std::time::Duration = std::time::Duration::from_secs(60);
 
-async fn shown_page(web: &dyn Web, key: Key, card: &Card) -> workspace::Result<workspace::Reading> {
+async fn shown_page(web: &dyn Web, key: Key, card: &Card) -> Told<workspace::Reading> {
     tokio::time::timeout(ON_SCREEN, web.read(key, card, ReadMode::Public))
         .await
-        .unwrap_or(Err(workspace::Error::Unavailable))
+        .map_err(|_| {
+            Refusal::say("This page shows its words only on screen, and its workspace is not in front. The person can open it, or try another page.")
+        })?
+        .map_err(unread)
 }
 
 fn line_part(text: &str) -> String {

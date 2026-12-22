@@ -82,7 +82,7 @@ impl Reply {
             }
         }
         if let Some(text) = &self.text {
-            out.push_str(&clean(text));
+            out.push_str(clean(text).trim_end());
             out.push('\n');
         }
         if out.len() > most {

@@ -366,7 +366,7 @@ def report(out, log, status, samples, windows, *, camera=True):
     if outside:
         required_steps = ("clean quit", "journey complete", "outside listening", "outside asked to join")
         if "ZEPHIUM_CHECK_ERRANDS" not in os.environ:
-            required_steps += ("outside asked for a site", "outside asked before a press", "outside work stopped",
+            required_steps += ("outside asked before a press", "outside work stopped",
                                "outside stays stopped")
     watch = only == "watch"
     if watch:
@@ -539,6 +539,9 @@ def environment(out, *, camera=True, quit_kind=None):
             env["ZEPHIUM_SEARCH_ORIGIN"] = f"http://127.0.0.1:{site.server_port}"
         else:
             env["ZEPHIUM_SEARCH_ORIGIN"] = local[0]
+        # Errands on the real web go the way an ordinary window goes.
+        if "ZEPHIUM_CHECK_ERRANDS" in env:
+            env.pop("ZEPHIUM_SEARCH_ORIGIN")
         for server in (other, site):
             threading.Thread(target=server.serve_forever, args=(0.05 if quit_kind else 0.5,), daemon=True).start()
         try:

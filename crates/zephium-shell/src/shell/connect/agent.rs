@@ -531,6 +531,18 @@ impl Shell {
         else {
             return;
         };
+        // A program from outside that went away and came back works in a new
+        // run. The person sees that one, and it is the one they stop.
+        if !row.live
+            && row.by.is_some()
+            && let Some(next) = state
+                .runs
+                .entries
+                .values()
+                .find(|r| r.live && r.by == row.by && r.key.scope() == key.scope())
+        {
+            return self.select_agent(next.key.run, w, cx);
+        }
         if self.connected.agent.page.is_none() && self.connected.agent.projected.is_none() {
             self.connected.agent.page = self.thread_page(key.run);
         }
