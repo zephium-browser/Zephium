@@ -15,6 +15,7 @@ required-features = ["file-probe"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace"] }
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
@@ -24,6 +25,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSError",
     "NSLocale",
     "NSOperation",
+    "NSNotification",
+    "NSDistributedNotificationCenter",
+    "block2",
     "NSSet",
     "NSString",
 ] }
@@ -46,6 +50,8 @@ objc2-avf-audio = { version = "=0.3.2", default-features = false, features = [
     "AVAudioApplication",
     "AVAudioBuffer",
     "AVAudioEngine",
+    "AVAudioPlayerNode",
+    "AVAudioMixerNode",
     "AVAudioFormat",
     "AVAudioIONode",
     "AVAudioNode",
@@ -67,3 +73,10 @@ windows = { version = "0.61", features = [
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 embed_plist = "=1.2.2"
+
+[dependencies]
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "macros"] }
+tokio-tungstenite = "0.30"
+futures-util = { version = "0.3", features = ["sink"] }
+serde.workspace = true
+serde_json.workspace = true

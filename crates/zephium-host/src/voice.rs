@@ -6,8 +6,10 @@ use std::{
     },
     time::{Duration, Instant},
 };
+pub use zephium_agents::contains_recognized_secret;
 pub use zephium_voice::{
-    Control, Conversation, Ending, Fault, Listener, Stop, SystemVoice, Utterance, HOLD, MAX_MS,
+    live, Control, Conversation, Ending, Fault, Listener, Stop, SystemVoice, Utterance, HOLD,
+    MAX_MS,
 };
 #[cfg(windows)]
 mod window;
