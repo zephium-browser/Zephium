@@ -1,4 +1,3 @@
-use super::super::settings_owned::Row;
 use super::*;
 use zephium_core::product::Scope;
 use zephium_host::{
@@ -11,7 +10,6 @@ pub(super) struct State {
     skills: Option<(Scope, Vec<SkillInfo>)>,
     reading: Option<gpui::Task<()>>,
     problem: Option<&'static str>,
-    pub(super) open: bool,
     inside: Option<String>,
     draft: Option<(Scope, [Entity<InputState>; 3])>,
     history: bool,
@@ -20,8 +18,7 @@ fn row(words: &str, r: SettingRow) -> Row {
     (words.to_owned(), r.into_any_element())
 }
 const SKILLS: &str = "skills instructions add write import file turn off";
-const SITES: &str =
-    "sites addresses websites agent access allow block never pages deny domain history";
+const SITES: &str = "sites addresses websites agent access allow block never pages deny domain";
 const ACTIONS: [(Action, &str, &str); 6] = [
     (
         Action::Local,
@@ -84,7 +81,6 @@ impl Shell {
                             state.skills = Some((scope, list));
                             if adding {
                                 state.draft = None;
-                                state.open = true;
                             }
                         }
                         Err(_) => {
@@ -175,32 +171,6 @@ impl Shell {
             .as_ref()
             .filter(|(s, _)| *s == scope)
             .map(|(_, list)| list);
-        let label = if state.reading.is_some() {
-            "Reading…"
-        } else if state.open {
-            "Hide skills"
-        } else {
-            "Show skills"
-        };
-        let header = SettingRow::new("skills", self.tr("Skills"))
-            .about("Instructions the agent can use in this space.")
-            .error(state.problem)
-            .control(
-                Button::new("show-skills", label)
-                    .disabled(state.reading.is_some())
-                    .on_press(act(cx, move |this, _, cx| {
-                        let state = &mut this.everyday.settings.agent;
-                        state.open = !state.open;
-                        if state.open {
-                            this.read_skills(None, cx)
-                        }
-                        cx.notify();
-                    })),
-            );
-        rows.push(row(SKILLS, header));
-        if !state.open {
-            return rows;
-        }
         if let Some((_, [n, h, b])) = state.draft.as_ref().filter(|(s, _)| *s == scope) {
             let fields = div()
                 .flex()
@@ -259,9 +229,10 @@ impl Shell {
                 .child(
                     Button::new("import-skill", "From file…").on_press(act(cx, Self::skill_file)),
                 );
-            let row_title=SettingRow::new("add-skill","Add a skill")
-                .about("In a text file, put the name first, a description on the next line and instructions below.")
-                .under(add);
+            let row_title = SettingRow::new("add-skill", "Teach it something")
+                .about("A skill is a name, when to use it, and what to do. A text file has them in that order, one below the other.")
+                .error(state.problem)
+                .control(add);
             rows.push(row(SKILLS, row_title));
         }
         for (i, s) in skills.into_iter().flatten().enumerate() {
@@ -441,40 +412,56 @@ impl Shell {
         .anchor(gpui::Anchor::TopRight)
         .into_any_element()
     }
-    pub(super) fn access_rows(
-        &mut self,
-        headings: bool,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<Row> {
+    pub(super) fn agent_parts(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Vec<Part> {
         let rules = self.store.state.settings.value.rules();
         let mut general = self.agent_rows(cx).into_iter();
-        let mut rows: Vec<Row> = general.next().into_iter().collect();
-        let section = |rows: &mut Vec<Row>, id: &'static str, title: &'static str| {
-            if headings {
-                rows.push((
-                    String::new(),
-                    GroupHead::new(id, title, 0).into_any_element(),
-                ))
-            }
-        };
-        section(&mut rows, "agent-answers", "Answers");
-        rows.extend(self.model_rows(cx));
-        rows.extend(self.skill_rows(&rules, cx));
-        section(&mut rows, "agent-voice", "Voice");
-        rows.extend(self.voice_rows(cx));
-        section(&mut rows, "agent-actions", "What it may do");
-        for (i, (a, label, _)) in ACTIONS.iter().copied().enumerate() {
-            rows.push(row(
-                &format!("agent permissions actions ask never without asking rules {label}"),
-                SettingRow::new(("action", i), label).control(self.rule_picker(
-                    i,
-                    Rule::Action(a),
-                    rules.action(a),
+        let mut parts = vec![Part::new("", general.next().into_iter().collect())];
+        if !(self.is_on(P::Agents, true) && self.is_on(P::Work, true)) {
+            return parts;
+        }
+        parts.push(Part::new("Answers", self.model_rows(cx)));
+        parts.push(Part::new("Voice", self.voice_rows(cx)));
+        let may = ACTIONS
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(i, (a, label, _))| {
+                row(
+                    &format!("agent permissions actions ask never without asking rules {label}"),
+                    SettingRow::new(("action", i), label).control(self.rule_picker(
+                        i,
+                        Rule::Action(a),
+                        rules.action(a),
+                        cx,
+                    )),
+                )
+            });
+        parts.push(Part::new("What it may do", may.collect()));
+        parts.push(Part::new(
+            "Sites it may read",
+            self.reading_rows(&rules, w, cx),
+        ));
+        parts.push(Part::new("Skills", self.skill_rows(&rules, cx)));
+        let mut memory = vec![row(
+            "memory off remember forget facts",
+            SettingRow::new("use-memory", "Remember things about you")
+                .about("Turned off, what it knows stays here and is left out of answers.")
+                .control(self.rule_switch(
+                    "use-memories",
+                    "Remember things about you",
+                    Rule::Memory,
+                    rules.memory(),
                     cx,
                 )),
-            ));
-        }
+        )];
+        memory.push(self.memory_row(w, cx));
+        memory.extend(general);
+        parts.push(Part::new("Memory", memory));
+        parts
+    }
+
+    fn reading_rows(&mut self, rules: &Rules, w: &mut Window, cx: &mut Context<Self>) -> Vec<Row> {
+        let mut rows = Vec::new();
         let other = if rules.other_sites() {
             Access::Allow
         } else {
@@ -574,21 +561,6 @@ impl Shell {
             history = history.under(list)
         }
         rows.push(row("history permissions rules sites changes", history));
-        section(&mut rows, "agent-memory", self.tr("Memory"));
-        rows.push(row(
-            "memory off remember forget facts",
-            SettingRow::new("use-memory", "Use memories")
-                .about("Use saved facts in new answers. Turning this off keeps your memories.")
-                .control(self.rule_switch(
-                    "use-memories",
-                    "Use memories",
-                    Rule::Memory,
-                    rules.memory(),
-                    cx,
-                )),
-        ));
-        rows.push(self.memory_row(w, cx));
-        rows.extend(general);
         rows
     }
 }

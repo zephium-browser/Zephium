@@ -254,11 +254,14 @@ impl Shell {
                 .unwrap_or_else(|| one.origin.as_str().to_owned());
             sites.entry(site).or_default().push((n, one));
         }
-        let row = SettingRow::new("sites-may", "What sites may do").about(if sites.is_empty() {
-            "No site has asked for your camera, your location or anything like it yet."
+        let row = if sites.is_empty() {
+            SettingRow::new("sites-may", "No site has asked yet").about(
+                "What you decide about your camera, your location and the like is listed here.",
+            )
         } else {
-            "What you decided when a site asked. Take one away, and the site asks again."
-        });
+            SettingRow::new("sites-may", "What you decided")
+                .about("Take one away, and the site asks again.")
+        };
         let mut words = "what sites may do permissions camera microphone location notifications pop-up clipboard sensors downloads music fonts".to_owned();
         for site in sites.keys() {
             words.push(' ');

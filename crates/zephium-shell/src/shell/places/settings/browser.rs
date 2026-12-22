@@ -31,28 +31,63 @@ impl Shell {
     }
 
     pub(super) fn startup_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Row> {
-        let mut rows = Vec::new();
         let startup = self.word(P::Startup, "continue");
         let pages = self.word(P::StartupPages, "");
-        let mut options = vec![("Continue", "continue"), ("Canvas", "new-tab")];
-        if !pages.is_empty() {
-            options.push(("Saved pages", "pages"));
-        }
-        let index = options.iter().position(|v| v.1 == startup).unwrap_or(0);
-        rows.push((
-            "on startup start session reopen tabs resume".into(),
-            self.choice(
-                P::Startup,
-                "When you start Zephium",
-                "Your workspaces stay in the sidebar.".into(),
-                options
-                    .into_iter()
-                    .map(|(name, v)| (name.into(), V::Text(v.into())))
-                    .collect(),
-                index,
+        let choosing = self.everyday.settings.choosing;
+        let chosen = match startup.as_str() {
+            _ if choosing => 2,
+            "pages" if !pages.is_empty() => 2,
+            "new-tab" => 1,
+            _ => 0,
+        };
+        let names = ["Where you left off", "The canvas", "Pages you choose"];
+        let items = names.iter().enumerate().map(|(n, name)| {
+            let item = MenuItem::new(("startup-choice", n), *name).on_press(act(
                 cx,
-            ),
-        ));
+                move |this, _, cx| {
+                    let kept = !this.word(P::StartupPages, "").is_empty();
+                    // It can only start with pages once there is one.
+                    this.everyday.settings.choosing = n == 2 && !kept;
+                    if n < 2 || kept {
+                        let what = ["continue", "new-tab", "pages"][n];
+                        this.set(P::Startup, V::Text(what.into()), cx);
+                    }
+                    cx.notify();
+                },
+            ));
+            if n == chosen {
+                item.ticked()
+            } else {
+                item
+            }
+        });
+        let menu = Menu::new("startup-menu", size::kept() * 1.7).group(items.collect());
+        let name = names[chosen];
+        let mut rows = vec![(
+            "on startup start session reopen tabs resume continue".into(),
+            SettingRow::new("startup", self.tr("When you start Zephium"))
+                .about(match chosen {
+                    0 => "The page you had open comes back.",
+                    1 => "The canvas of the workspace you were in.",
+                    _ => "The same pages open every time.",
+                })
+                .control(
+                    Opens::new(
+                        "startup-open",
+                        move |open, press| {
+                            MenuButton::new("startup-value", name)
+                                .open(open)
+                                .on_press(move |window, cx| press(window, cx))
+                        },
+                        Body::Menu(menu),
+                    )
+                    .anchor(gpui::Anchor::TopRight),
+                )
+                .into_any_element(),
+        )];
+        if chosen != 2 {
+            return rows;
+        }
         let handle = window.window_handle();
         let input = self.typed(
             "startup-list",
@@ -118,15 +153,26 @@ impl Shell {
                     ),
             );
         }
-        let row = SettingRow::new("startup-pages", "Startup pages")
-            .about("Add addresses here, then choose Saved pages above.")
-            .control(TextField::new(
-                &input,
-                "Add startup page",
-                size::kept() * 1.7,
-            ));
+        let row = SettingRow::new("startup-pages", "Pages to start with")
+            .about("Up to ten addresses.")
+            .control(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::s8())
+                    .child(
+                        Button::new("save-open", "Add what’s open")
+                            .kind(ButtonKind::Bare)
+                            .on_press(act(cx, |this, _, cx| this.add_workspace_pages(cx))),
+                    )
+                    .child(TextField::new(
+                        &input,
+                        "Add a page to start with",
+                        size::kept() * 1.7,
+                    )),
+            );
         rows.push((
-            "start pages addresses startup".into(),
+            "start pages addresses startup use current open workspace".into(),
             if pages.is_empty() {
                 row
             } else {
@@ -134,9 +180,13 @@ impl Shell {
             }
             .into_any_element(),
         ));
+        rows
+    }
+
+    pub(super) fn home_row(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Row {
         let home = self.typed(
             "home",
-            "Web address",
+            "The canvas",
             self.word(P::Home, ""),
             |this, words, cx| {
                 if !words.is_empty() && zephium_core::preferences::new_tab_page(&words).is_none() {
@@ -151,19 +201,17 @@ impl Shell {
             window,
             cx,
         );
-        let keys = self
-            .keys_of("nav.home")
-            .map_or(String::new(), |k| format!(" ({k})"));
-        rows.push((
+        let about = match self.keys_of("nav.home") {
+            Some(keys) => format!("Where {keys} takes you. Empty is the canvas."),
+            None => "Where Go Home takes you. Empty is the canvas.".to_owned(),
+        };
+        (
             "home page address go home".into(),
             SettingRow::new("go-home", "Home page")
-                .about(format!(
-                    "Go home{keys} opens this address. Leave it empty for the canvas."
-                ))
+                .about(about)
                 .control(TextField::new(&home, "Home page", size::kept() * 1.7))
                 .into_any_element(),
-        ));
-        rows
+        )
     }
 
     fn save_startup(
@@ -212,6 +260,12 @@ impl Shell {
                         });
                     }
                 }
+                if done.is_ok()
+                    && std::mem::take(&mut this.everyday.settings.choosing)
+                    && !this.word(P::StartupPages, "").is_empty()
+                {
+                    this.set(P::Startup, V::Text("pages".into()), cx);
+                }
                 this.startup_settled(done, cx);
             },
             cx,
@@ -249,32 +303,40 @@ impl Shell {
         }
     }
 
-    pub(super) fn more_general(&self, cx: &Context<Self>) -> Vec<Row> {
-        let mut rows = vec![(
-            "import bookmarks history browser data".into(),
-            SettingRow::new("import-browser", "Bring data from another browser")
-                .control(
-                    Button::new("bring-settings", "Import…")
-                        .on_press(act(cx, |this, _, cx| this.show_bringing(cx))),
-                )
+    /// Sites that were zoomed by hand, each with a press to forget it.
+    pub(super) fn level_row(&self, cx: &Context<Self>) -> Option<Row> {
+        let levels = &self.everyday.view.as_ref()?.levels.value;
+        if levels.is_empty() {
+            return None;
+        }
+        let mut words = "zoom site page size reset".to_owned();
+        let chips = levels.iter().enumerate().map(|(i, level)| {
+            words.push(' ');
+            words.push_str(&level.site);
+            let back = level.clone();
+            Chip::new(
+                ("site-level", i),
+                format!("{} {}%", level.site, level.percent),
+            )
+            .removable()
+            .on_press(act(cx, move |this, _, cx| {
+                this.browse(Ask::ResetSiteZoom(back.clone()), cx)
+            }))
+        });
+        let chips: Vec<_> = chips.collect();
+        Some((
+            words,
+            SettingRow::new("site-levels", "Sites with their own size")
+                .under(div().flex().flex_wrap().gap(space::s6()).children(chips))
                 .into_any_element(),
-        )];
-        let current = SettingRow::new("workspace-start", "Use this workspace at startup")
-            .about("Add its pages to your startup list, up to ten addresses in total.")
-            .control(
-                Button::new("save-open", "Add pages").on_press(act(cx, |this, _, cx| {
-                    this.add_workspace_pages(cx);
-                })),
-            );
-        rows.push((
-            "startup use current open workspace pages tabs".into(),
-            current.into_any_element(),
-        ));
+        ))
+    }
+
+    pub(super) fn data_rows(&self, cx: &Context<Self>) -> Vec<Row> {
         use zephium_host::data_export::ExportKindView;
-        let actions = div()
+        let export = div()
             .flex()
             .gap(space::s8())
-            .flex_wrap()
             .child(
                 Button::new("export-bookmarks", "Bookmarks…").on_press(act(cx, |this, _, cx| {
                     this.export_browser(ExportKindView::Bookmarks, cx)
@@ -285,42 +347,43 @@ impl Shell {
                     this.export_browser(ExportKindView::History, cx)
                 })),
             );
-        let export = SettingRow::new("export-data", "Export your data")
-            .about("Anyone with the HTML or CSV file can read it.")
-            .control(actions);
-        rows.push((
-            "export bookmarks history html csv backup".into(),
-            export.into_any_element(),
-        ));
-        if let Some(view) = &self.everyday.view {
-            for (i, level) in view.levels.value.iter().enumerate() {
-                let level = level.clone();
-                rows.push((
-                    format!("zoom site page size reset {}", level.site),
-                    SettingRow::new(("site-level", i), level.site.clone())
-                        .about(format!("{}%", level.percent))
-                        .control(
-                            Button::new(("level-reset", i), "Reset")
-                                .kind(ButtonKind::Bare)
-                                .on_press(act(cx, move |this, _, cx| {
-                                    this.browse(Ask::ResetSiteZoom(level.clone()), cx)
-                                })),
-                        )
-                        .into_any_element(),
-                ));
-            }
+        vec![
+            (
+                "import bring bookmarks history from another browser data".into(),
+                SettingRow::new("import-browser", "Bring from another browser")
+                    .about("Bookmarks, history and pinned sites. The other browser keeps its own.")
+                    .control(
+                        Button::new("bring-settings", "Bring over…")
+                            .on_press(act(cx, |this, _, cx| this.show_bringing(cx))),
+                    )
+                    .into_any_element(),
+            ),
+            (
+                "export bookmarks history html csv backup".into(),
+                SettingRow::new("export-data", "Take a copy with you")
+                    .about("A file any browser can read, and anybody who has it.")
+                    .control(export)
+                    .into_any_element(),
+            ),
+        ]
+    }
+
+    /// Whether passkeys work here is looked up, never asked for: the
+    /// system's own question comes from a press.
+    pub(super) fn read_passkeys(&self) {
+        if self.store.state.credentials.passkeys == Passkeys::Unchecked {
+            let _ = self
+                .pages
+                .borrow()
+                .credential(&self.store.link, CredentialAsk::Check);
         }
-        rows
     }
 
     pub(super) fn passkeys(&self, cx: &Context<Self>) -> Row {
         let state = self.store.state.credentials.passkeys;
         let (words, action) = match state {
-            Passkeys::Unchecked => (
-                "Check whether you can sign in with passkeys on this computer.",
-                Some("Check"),
-            ),
-            Passkeys::Authorized => ("You can sign in with passkeys.", Some("Check again")),
+            Passkeys::Unchecked => ("Sign in to sites without a password.", None),
+            Passkeys::Authorized => ("You can sign in to sites with them.", None),
             Passkeys::Denied => (
                 "Allow passkeys for Zephium in System Settings.",
                 Some("Check again"),

@@ -361,12 +361,12 @@ impl Shell {
             )
     }
 
-    pub(super) fn look_rows(
+    pub(super) fn look_parts(
         &mut self,
         columns: u16,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<(String, AnyElement)> {
+    ) -> Vec<Part> {
         let (book, id) = self.library();
         let current = book.current(&id).recipe;
         let (name, base) = book.source(&id);
@@ -427,7 +427,8 @@ impl Shell {
             }
             heading = heading.control(controls.child(adjust));
         }
-        let mut rows = vec![(words, heading.under(picks).into_any_element())];
+        let themes = vec![(words, heading.under(picks).into_any_element())];
+        let mut rows = Vec::new();
         let places = &self.store.state.places;
         let space_name = places
             .spaces
@@ -458,22 +459,20 @@ impl Shell {
                 ))
                 .into_any_element(),
         ));
-        let mut appearance = SettingRow::new("appearance", self.tr("Appearance")).under(segments(
+        let appearance = SettingRow::new("appearance", self.tr("Appearance")).control(segments(
             "appearance-choice",
             Light::ALL.iter().map(|v| v.label()),
             current.appearance as usize,
             cx,
             |r, i| r.appearance = Light::ALL[i],
         ));
-        if current.appearance != base.appearance {
-            appearance = appearance.control(reset("appearance", cx, move |r| {
-                r.appearance = base.appearance
-            }));
-        }
-        rows.push((
-            "appearance dark light system mode".into(),
-            appearance.into_any_element(),
-        ));
+        rows.insert(
+            0,
+            (
+                "appearance dark light system mode".into(),
+                appearance.into_any_element(),
+            ),
+        );
         rows.push((
             "less movement animation reduce motion accessibility".into(),
             self.switch(
@@ -488,6 +487,8 @@ impl Shell {
                 cx,
             ),
         ));
+        let light = rows;
+        let mut rows = Vec::new();
         let mode = self.word(P::Sidebar, "default");
         rows.push((
             "sidebar show hide collapse expanded narrow icons".into(),
@@ -517,7 +518,11 @@ impl Shell {
         {
             rows.extend(self.tuning(current, base, window, cx));
         }
-        rows
+        vec![
+            Part::new("", themes).bare(),
+            Part::new("", light),
+            Part::new("Window", rows),
+        ]
     }
 
     pub(super) fn adjustments(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
