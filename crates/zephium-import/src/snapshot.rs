@@ -15,11 +15,17 @@ pub(crate) struct Snapshot {
 
 fn stamp(path: &Path) -> Result<Option<(u64, std::time::SystemTime)>, ImportError> {
     let meta = match path.symlink_metadata() {
-        Ok(meta) if meta.is_file() => meta,
-        Ok(_) => return Err(ImportError::Unreadable),
+        Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
+    fingerprint(&meta).map(Some)
+}
+
+fn fingerprint(meta: &fs::Metadata) -> Result<(u64, std::time::SystemTime), ImportError> {
+    if !meta.is_file() {
+        return Err(ImportError::Unreadable);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -27,7 +33,7 @@ fn stamp(path: &Path) -> Result<Option<(u64, std::time::SystemTime)>, ImportErro
             return Err(ImportError::Unreadable);
         }
     }
-    Ok(Some((meta.len(), meta.modified()?)))
+    Ok((meta.len(), meta.modified()?))
 }
 
 pub(crate) fn open(path: &Path) -> Result<Snapshot, ImportError> {
@@ -58,7 +64,23 @@ pub(crate) fn open(path: &Path) -> Result<Snapshot, ImportError> {
     for ((source, target), stamp) in files.iter().zip(&before) {
         let Some((size, _)) = *stamp else { continue };
         left = left.checked_sub(size).ok_or(ImportError::Unreadable)?;
-        let mut input = fs::File::open(source)?.take(size + 1);
+        let mut options = fs::File::options();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+        }
+        let source = options.open(source)?;
+        if Some(fingerprint(&source.metadata()?)?) != *stamp {
+            return Err(ImportError::Busy);
+        }
+        let mut input = source.take(size + 1);
         let mut out = fs::File::create_new(target)?;
         if std::io::copy(&mut input, &mut out)? != size {
             return Err(ImportError::Busy);
