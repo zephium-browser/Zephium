@@ -132,7 +132,9 @@ impl Runs {
             })
         };
         let mut lead = resolve(WorkModelRole::Lead, defaults.lead)?;
-        if let Ok(page) = resolve(WorkModelRole::Page, defaults.page)
+        // A model they chose answers everything itself.
+        if chosen.is_empty()
+            && let Ok(page) = resolve(WorkModelRole::Page, defaults.page)
             && page.entry.id != lead.entry.id
         {
             lead.page = Some(Arc::new(page));
