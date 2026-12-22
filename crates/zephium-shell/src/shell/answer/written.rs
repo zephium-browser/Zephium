@@ -338,19 +338,14 @@ impl AnswerLayer {
         items: &[(&String, &[Span])],
         sight: &Sight,
     ) -> Vec<(SharedString, Vec<Run>)> {
-        let line = |(at, (label, value)): (usize, &(&String, &[Span]))| {
+        let line = |(label, value): &(&String, &[Span])| {
             let mut runs = self.runs(doc, value, sight);
-            // Facts of one page in a row name it once.
-            let next = items.get(at + 1).and_then(|(_, next)| next.last());
-            if value.last().is_some() && value.last() == next {
-                runs.retain(|r| !matches!(r, Run::Mark(_)));
-            }
             if let Some(Run::Plain(first)) = runs.first_mut() {
                 *first = capital(first).into();
             }
             ((*label).clone().into(), runs)
         };
-        items.iter().enumerate().map(line).collect()
+        items.iter().map(line).collect()
     }
 
     /// One part of the page where it stands by itself.

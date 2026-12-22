@@ -670,6 +670,24 @@ mod tests {
     }
 
     #[test]
+    fn a_name_is_from_the_page_that_speaks_of_it() {
+        let sources = [
+            page("https://a.example/one", "A film about a drummer.", false),
+            page(
+                "https://b.example/two",
+                "Directed by Damien Chazelle. With Miles Teller, J. K. Simmons.",
+                false,
+            ),
+        ];
+        let words = "# Watch Whiplash tonight\n\n```facts\nDirector: Damien Chazelle\nCast: Miles Teller and J. K. Simmons\nWhere: Prime Video\nMood: tense\n```";
+        let Stands::Work { facts, .. } = laid(words, &sources, "whiplash (film)").stands else {
+            panic!("no work")
+        };
+        let from: Vec<_> = facts.iter().map(|(_, known)| known.basis()).collect();
+        assert_eq!(from, [Basis::Page(2), Basis::Page(2)]);
+    }
+
+    #[test]
     fn each_kind_of_answer_stands_its_own_way() {
         let sources = [page(
             "https://film.example/w",

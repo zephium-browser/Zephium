@@ -140,9 +140,11 @@ impl AnswerLayer {
         };
         leaves.truncate(fit);
         let left = on.width - (leaf + NEAR) * leaves.len() as f32;
-        // At work it says one line, and spreads once there is a way on.
+        // At work it says one line, and spreads once there is a way on. It never
+        // ends just short of what stands above it.
         let wide = match (both, &on.doc.next) {
-            (true, Some(_)) => left.min(OWN.1),
+            (true, Some(_)) if left > OWN.1 * 1.25 => OWN.1,
+            (true, Some(_)) => left,
             (true, None) => left,
             _ => on.width,
         };

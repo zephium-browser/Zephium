@@ -242,8 +242,13 @@ impl Pages<'_> {
             .collect();
         let sought = sought(&text);
         if sought.is_empty() {
-            let from = named.first().and_then(|n| self.basis(*n));
-            return from.map_or(Place::Said(words.clone()), |f| known(words.clone(), f));
+            if let Some(from) = named.first().and_then(|n| self.basis(*n)) {
+                return known(words.clone(), from);
+            }
+            return self
+                .names(&text)
+                .and_then(|n| Some(known(only(words, Some(n)), self.basis(n)?)))
+                .unwrap_or_else(|| Place::Said(words.clone()));
         }
         let all = self.figures();
         let holds = |n: Citation| {
@@ -287,6 +292,39 @@ impl Pages<'_> {
         others
             .find_map(|n| Some((n, self.basis(n).filter(|_| holds(n))?)))
             .map_or(Place::Empty, |(n, from)| known(only(words, Some(n)), from))
+    }
+
+    /// The page that speaks of the people and things a value consists of, when
+    /// it consists of nothing else.
+    fn names(&self, text: &str) -> Option<Citation> {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let big = |w: &&str| w.chars().next().is_some_and(char::is_uppercase);
+        let small = |w: &&str| w.chars().count() <= 3 && w.chars().all(char::is_lowercase);
+        if words.iter().filter(|w| big(w)).count() < 2 || !words.iter().all(|w| big(w) || small(w))
+        {
+            return None;
+        }
+        let mut names = vec![String::new()];
+        for word in &words {
+            let ends = !big(word) || word.ends_with([',', ';']);
+            if big(word)
+                && let Some(name) = names.last_mut()
+            {
+                name.push_str(if name.is_empty() { "" } else { " " });
+                name.push_str(word.trim_end_matches([',', ';']));
+            }
+            if ends {
+                names.push(String::new());
+            }
+        }
+        names.retain(|name| !name.is_empty());
+        let told = |s: &Source| {
+            names
+                .iter()
+                .all(|name| s.text.contains(name.as_str()) && contains_value(&s.text, name))
+        };
+        let at = self.sources.iter().position(told)?;
+        Citation::try_from(at + 1).ok()
     }
 
     /// Every place of a table but the names. `heads` are the pages of the

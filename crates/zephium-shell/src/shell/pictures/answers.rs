@@ -239,9 +239,16 @@ fn comes(shots: &mut Shots, kept: &mut Kept) -> anyhow::Result<()> {
     view.next = Some("Writing the answer".into());
     let there = &kept.blocks[..kept.blocks.len().min(WRITTEN)];
     view.stands = answer::stands_as(Layout::so_far(there, &kept.pages, &view.asked));
-    shots
-        .bench
-        .update(|s, _, cx| s.show_answer(Some(view), cx))?;
+    shots.bench.update(|s, w, cx| {
+        let run = RunView {
+            id: 1 + At::Writing as u64,
+            asked: view.asked.clone(),
+            now: Now::Working("Writing the answer".into()),
+            pages: vec![],
+        };
+        s.set_run(Some(run), w, cx);
+        s.show_answer(Some(view), cx);
+    })?;
     shots.film(&format!("{name}-comes-1"), 4)?;
     shots.take(&format!("{name}-comes-2"))?;
     let done = kept.view.clone();
