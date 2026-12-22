@@ -1,7 +1,6 @@
 //! A second profile beside the first: its sign-ins, its settings, its runs.
 use super::*;
 use crate::pages::runs::replay::Scripted;
-use field::Pick;
 use zephium_host::profiles::ProfileAsk;
 
 const SIDE: &str = "sidebar.toggleCompact";
@@ -166,7 +165,7 @@ impl Walk<'_> {
         let words = "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD?";
         self.at(0)
             .update(|s, _, _| s.connected.agent.script = Some(script.clone()))?;
-        self.at(0).submit(words, |p| matches!(p, Pick::Agent(_)))?;
+        self.at(0).ask(words)?;
         let waits = |s: &Shell| s.flow.stop.is_some();
         ensure!(self.at(0).wait("run waits for the person", waits).await?);
         ensure!(
