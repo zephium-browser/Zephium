@@ -110,6 +110,8 @@ pub struct PageRow {
     pub words: SharedString,
     pub icon: Option<Arc<RenderImage>>,
     pub picture: Still,
+    /// It was made for a small place, and is soft in a large one.
+    pub slight: bool,
     /// How wide it stands there.
     pub wide: f32,
     /// It stands in a slimmer list than the one it was measured in, and keeps
@@ -134,7 +136,7 @@ impl PageRow {
     fn picture(&self) -> f32 {
         match (self.picture.is_none(), self.first) {
             (true, _) => 0.,
-            (_, true) => Self::FIRST_PICTURE,
+            (_, true) if !self.slight => Self::FIRST_PICTURE,
             _ => Self::PICTURE,
         }
     }
@@ -628,6 +630,8 @@ pub struct Told {
     pub words: SharedString,
     /// Who says it, where that is a page of its own.
     pub whose: Option<Whose>,
+    /// It is what was looked for, and is read before anything else.
+    pub grand: bool,
     /// How wide it stands there.
     pub wide: f32,
     pub shelf: Shelf,
@@ -638,8 +642,19 @@ impl Told {
     const SIGN: f32 = 14.;
     const ABOVE: f32 = 8.;
 
+    fn step(&self) -> Step {
+        match self.grand {
+            // As large as a name, but still a sentence.
+            true => Step {
+                weight: text::reading().weight,
+                ..text::heading()
+            },
+            false => text::reading(),
+        }
+    }
+
     pub fn height(&self, wide: f32, cx: &App) -> f32 {
-        let step = text::reading();
+        let step = self.step();
         let words = fit_told(&self.words, step, wide, WORDS_OF_IT, cx);
         let words = high(step, lines(&words, step, wide, WORDS_OF_IT, cx));
         let whose = self.whose.as_ref();
@@ -657,6 +672,11 @@ impl RenderOnce for Told {
         } else {
             look.ink.secondary
         };
+        let step = self.step();
+        let words = match self.grand {
+            true => look.ink.primary,
+            false => look.ink.secondary,
+        };
         let whose = self.whose.map(|whose| {
             div()
                 .mt(s.at(Self::ABOVE))
@@ -670,10 +690,10 @@ impl RenderOnce for Told {
             .size_full()
             .relative()
             .child(say(
-                fit_told(&self.words, text::reading(), self.wide, WORDS_OF_IT, cx),
-                text::reading(),
+                fit_told(&self.words, step, self.wide, WORDS_OF_IT, cx),
+                step,
                 WORDS_OF_IT,
-                look.ink.secondary,
+                words,
                 s,
             ))
             .children(whose)
