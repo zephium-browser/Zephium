@@ -1241,14 +1241,7 @@ impl super::EngineHost {
             let Some(owner) = self
                 .extension_browser_surfaces
                 .get(&profile)
-                .and_then(|surface| {
-                    surface
-                        .windows()
-                        .iter()
-                        .find(|window| window.active() == Some(*tab))
-                })
-                .and_then(|window| self.stages.get(&window.id()))
-                .and_then(|stage| stage.parent_window())
+                .and_then(|surface| self.extension_owner_window(surface, *tab))
             else {
                 return wry::NewWindowResponse::Deny;
             };
@@ -1326,12 +1319,8 @@ impl super::EngineHost {
         {
             return Err(ExtensionActionRejection::TabUnavailable);
         }
-        let owner = surface
-            .windows()
-            .iter()
-            .find(|window| window.active() == Some(request.tab()))
-            .and_then(|window| self.stages.get(&window.id()))
-            .and_then(|stage| stage.parent_window())
+        let owner = self
+            .extension_owner_window(surface, request.tab())
             .ok_or(ExtensionActionRejection::TabUnavailable)?;
         let install = self
             .windows_extensions
