@@ -70,7 +70,8 @@ macro_rules! known {
     };
 }
 
-const KNOWN: &[Known] = known! {
+// A static: every use of a constant would carry all the pictures again.
+static KNOWN: &[Known] = known! {
     "pip" "Pip" Some("Snow"), "Flies out and brings something back.";
     "pip-robin" "Pip" Some("Robin"), "Flies out and brings something back.";
     "pip-tit" "Pip" Some("Blue tit"), "Flies out and brings something back.";
