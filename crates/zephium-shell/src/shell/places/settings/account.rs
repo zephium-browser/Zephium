@@ -277,6 +277,7 @@ impl Shell {
             state
                 .models
                 .iter()
+                .filter(|m| m.plan.is_none())
                 .map(|m| (m.name.clone().into(), V::Text(m.id.clone()))),
         );
         if !options.iter().any(|(_, v)| v == &V::Text(selected.clone())) {
@@ -340,13 +341,13 @@ impl Shell {
                     .under(controls),
             ));
         }
-        if state.models.iter().any(|m| m.id == selected && m.thinks) {
-            let modes = [
-                ("Automatic", "auto"),
-                ("Low", "low"),
-                ("Medium", "medium"),
-                ("High", "high"),
-            ];
+        let levels = state.models.iter().find(|m| m.id == selected);
+        if let Some(levels) = levels.map(|m| &m.levels).filter(|l| !l.is_empty()) {
+            let mut modes = vec![("Automatic", "auto")];
+            modes.extend(levels.iter().map(|l| {
+                let id = zephium_host::settings::account::level(*l);
+                (crate::shell::field::models::level(id).0, id)
+            }));
             let choice = self.word(P::Thinking, "auto");
             rows.push((
                 "effort reasoning thinking think harder".into(),

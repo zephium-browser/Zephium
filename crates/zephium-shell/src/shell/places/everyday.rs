@@ -690,7 +690,7 @@ impl Shell {
         Some((line, gpui::Bounds::new(at, gpui::size(wide, tall))))
     }
 
-    pub(super) fn set(
+    pub(in crate::shell) fn set(
         &mut self,
         what: zephium_core::preferences::Preference,
         to: zephium_core::preferences::PreferenceValue,

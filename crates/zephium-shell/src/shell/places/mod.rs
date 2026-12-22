@@ -63,7 +63,7 @@ mod passwords;
 pub(super) mod people;
 mod person;
 mod planner;
-mod settings;
+pub(super) mod settings;
 mod settings_owned;
 mod start;
 mod start_field;

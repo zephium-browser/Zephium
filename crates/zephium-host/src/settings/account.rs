@@ -3,6 +3,7 @@
 use crate::account::session;
 use std::sync::Arc;
 use zephium_account::AccountError;
+use zephium_core::work::model::{WorkModelProvider, WorkModelReasoning};
 use zephium_store::SqliteStore;
 
 /// Only the issuing window can finish a challenge. The token stays inside Service.
@@ -50,7 +51,24 @@ pub enum Reply {
 pub struct Model {
     pub id: String,
     pub name: String,
-    pub thinks: bool,
+    /// Who made it.
+    pub maker: WorkModelProvider,
+    pub about: Option<String>,
+    /// The plan that opens it, when the person has a smaller one.
+    pub plan: Option<String>,
+    pub recommended: bool,
+    /// How hard it can be told to think, least first.
+    pub levels: Vec<WorkModelReasoning>,
+}
+/// How a level is kept among the settings.
+pub fn level(level: WorkModelReasoning) -> &'static str {
+    match level {
+        WorkModelReasoning::Low => "low",
+        WorkModelReasoning::Medium => "medium",
+        WorkModelReasoning::High => "high",
+        WorkModelReasoning::XHigh => "xhigh",
+        WorkModelReasoning::Max => "max",
+    }
 }
 fn clean(text: &str) -> String {
     text.chars()
@@ -198,7 +216,7 @@ pub(crate) async fn request(
                     .models
                     .into_iter()
                     .filter(|r| {
-                        r.available
+                        (r.available || r.plan_min.is_some())
                             && r.entry.roles.contains(&WorkModelRole::Lead)
                             && r.entry.supports.tools
                             && r.entry.id.len() <= 160
@@ -206,9 +224,17 @@ pub(crate) async fn request(
                     })
                     .take(64)
                     .map(|r| Model {
-                        id: r.entry.id,
                         name: clean(&r.entry.display_name),
-                        thinks: r.entry.supports.reasoning,
+                        maker: r.upstream,
+                        about: r.description.as_deref().map(clean),
+                        plan: r.plan_min.filter(|_| !r.available).map(|p| clean(&p)),
+                        recommended: r.entry.recommended,
+                        levels: if r.entry.supports.reasoning {
+                            zephium_agentic::lead::models::efforts(r.upstream, &r.entry.model.model)
+                        } else {
+                            Vec::new()
+                        },
+                        id: r.entry.id,
                     })
                     .collect(),
             ));

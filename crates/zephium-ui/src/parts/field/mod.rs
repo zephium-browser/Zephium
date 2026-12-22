@@ -1,9 +1,16 @@
 //! The field: the window's own material, hanging from the top edge into the
-//! canvas. Closed it is one line; open it is the line, one row with
-//! everything, and what was found.
+//! canvas. Closed it is one line; open it is the line and one row that says
+//! who is asked and with what.
+//!
+//! What it leads to lies in a card of its own [`under`] it, with a gap, so
+//! the field never changes its size while words are typed.
 //!
 //! Its owner keeps how far it is open and says what is in it; this draws it
 //! and the one edge around it and the canvas.
+
+pub mod models;
+pub mod sites;
+pub mod under;
 
 use std::rc::Rc;
 
@@ -169,7 +176,8 @@ pub struct Field {
     hang: Hang,
     rest: Rest,
     writing: Writing,
-    site: Option<Lead>,
+    lead: Option<AnyElement>,
+    token: Option<AnyElement>,
     end: Option<AnyElement>,
     parts: Vec<AnyElement>,
     open: Option<Handler>,
@@ -181,14 +189,22 @@ impl Field {
             hang,
             rest,
             writing,
-            site: None,
+            lead: None,
+            token: None,
             end: None,
             parts: Vec::new(),
             open: None,
         }
     }
-    pub fn site(mut self, site: Lead) -> Self {
-        self.site = Some(site);
+    /// The mark before the words while they are written, in place of the one
+    /// it has at rest.
+    pub fn lead(mut self, lead: impl IntoElement) -> Self {
+        self.lead = Some(lead.into_any_element());
+        self
+    }
+    /// Where the words go, when that is not everywhere: it stands before them.
+    pub fn token(mut self, token: impl IntoElement) -> Self {
+        self.token = Some(token.into_any_element());
         self
     }
     /// What stands at the end of the line, closed or open.
@@ -338,22 +354,29 @@ impl RenderOnce for Field {
             .pr(pad())
             .h(size::field_bar())
             .step(text::reading())
-            .when(closed > 0., |el| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .w((size::icon_m() + space::s2()) * closed)
-                        .opacity(seen.rest.min(closed))
-                        .child(self.rest.lead.clone().draw(lead_ink, &look)),
-                )
-            })
-            .when_some(self.site.filter(|_| writes), |el, site| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .opacity(seen.typed)
-                        .child(site.draw(lead_ink, &look)),
-                )
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .size(size::icon_m())
+                    .mr(space::s2())
+                    .map(|el| match self.lead.filter(|_| writes) {
+                        // One mark gives way to the other in the same place.
+                        Some(lead) => el
+                            .when(seen.rest > 0. && !stays, |el| {
+                                el.child(
+                                    div()
+                                        .absolute()
+                                        .opacity(seen.rest)
+                                        .child(self.rest.lead.clone().draw(lead_ink, &look)),
+                                )
+                            })
+                            .child(div().absolute().opacity(seen.typed).child(lead)),
+                        None => el.child(self.rest.lead.clone().draw(lead_ink, &look)),
+                    }),
+            )
+            .when_some(self.token.filter(|_| writes), |el, token| {
+                el.child(div().flex_none().opacity(seen.typed).child(token))
             })
             .child(words)
             .when_some(self.rest.keys.filter(|_| closed > 0.), |el, keys| {

@@ -25,6 +25,8 @@ pub struct MenuItem {
     sign: Option<Sign>,
     /// Whose line it is, in place of a sign.
     avatar: Option<Avatar>,
+    /// The picture of the site it stands for.
+    picture: Option<std::sync::Arc<gpui::RenderImage>>,
     keys: Option<SharedString>,
     ticked: bool,
     submenu: bool,
@@ -47,6 +49,7 @@ impl MenuItem {
             name: name.into(),
             sign: None,
             avatar: None,
+            picture: None,
             keys: None,
             ticked: false,
             submenu: false,
@@ -65,6 +68,11 @@ impl MenuItem {
     /// The person or profile it stands for.
     pub fn avatar(mut self, avatar: Avatar) -> Self {
         self.avatar = Some(avatar.size(size::badge()));
+        self
+    }
+    /// A site's own picture, in place of a sign.
+    pub fn picture(mut self, picture: Option<std::sync::Arc<gpui::RenderImage>>) -> Self {
+        self.picture = picture;
         self
     }
     pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
@@ -150,6 +158,14 @@ impl RenderOnce for MenuItem {
                     .justify_center()
                     .w(size::icon_m())
                     .child(avatar)
+            }))
+            .children(self.picture.map(|picture| {
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_center()
+                    .w(size::icon_m())
+                    .child(super::marks::site(picture))
             }))
             .child(self.name)
             .child(div().flex_1().min_w(space::s16()))

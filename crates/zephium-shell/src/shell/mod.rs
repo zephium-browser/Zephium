@@ -1930,7 +1930,7 @@ impl Shell {
         }
     }
 
-    fn return_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn return_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.place, Place::Open(_))
             && let Some(id) = self.open_page_id()
         {
@@ -2006,7 +2006,7 @@ impl Shell {
     }
 
     /// Recent cards first, then the rest in canvas order.
-    fn recent_list(&self) -> Vec<CardId> {
+    pub(super) fn recent_list(&self) -> Vec<CardId> {
         let mut list: Vec<CardId> = self
             .recent
             .iter()

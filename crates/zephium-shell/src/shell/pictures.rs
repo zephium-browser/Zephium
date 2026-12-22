@@ -7,6 +7,8 @@
 //! stand-in here, and the system's window material doesn't show: both are
 //! judged in the running app.
 
+mod field;
+
 use std::path::PathBuf;
 
 use super::bench::{run_on, Bench, Stage};
@@ -16,7 +18,11 @@ use zephium_ui::Appearance;
 type Play = fn(&mut Shots) -> anyhow::Result<()>;
 
 /// Each scene starts from an empty profile.
-const SCENES: &[(&str, Play)] = &[("start", |s| s.take("")), ("notes", notes)];
+const SCENES: &[(&str, Play)] = &[
+    ("start", |s| s.take("")),
+    ("notes", notes),
+    ("field", field::scenes),
+];
 
 struct Shots<'a> {
     bench: &'a mut Bench,
@@ -28,15 +34,38 @@ impl Shots<'_> {
     /// Draws until everything has come to rest, then saves the window.
     fn take(&mut self, step: &str) -> anyhow::Result<()> {
         let b = &mut *self.bench;
-        for _ in 0..40 {
+        for _ in 0..30 {
             b.cx.run_until_parked();
             b.cx.update_window(b.window, |_, w, cx| {
                 w.simulate_next_frame(cx);
                 w.refresh();
                 w.draw(cx).clear(cx);
             })?;
-            std::thread::sleep(Duration::from_millis(16));
+            // The window's own clock stands still until it is told.
+            b.cx.advance_clock(Duration::from_millis(33));
+            std::thread::sleep(Duration::from_millis(4));
         }
+        self.save(step)
+    }
+
+    /// Saves frames `apart` from each other while something moves.
+    fn film(&mut self, step: &str, frames: usize, apart: Duration) -> anyhow::Result<()> {
+        for n in 0..frames {
+            let b = &mut *self.bench;
+            b.cx.run_until_parked();
+            b.cx.update_window(b.window, |_, w, cx| {
+                w.simulate_next_frame(cx);
+                w.refresh();
+                w.draw(cx).clear(cx);
+            })?;
+            self.save(&format!("{step}-{n:02}"))?;
+            self.bench.cx.advance_clock(apart);
+        }
+        Ok(())
+    }
+
+    fn save(&mut self, step: &str) -> anyhow::Result<()> {
+        let b = &mut *self.bench;
         let step = if step.is_empty() {
             String::new()
         } else {

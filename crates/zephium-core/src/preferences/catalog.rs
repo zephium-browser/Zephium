@@ -200,7 +200,7 @@ catalog! {
         Screenshots "work.screenshots" Switch, PreferenceValue::Switch(false) => "Allow page pictures in authorised work.";
         AgentRules "work.agent-rules" Text, PreferenceValue::Text(String::new()) => "Choose what the agent may use.";
         AnswerModel "work.answer-model" Text, PreferenceValue::Text(String::new()), check=|v| v.is_empty() || (v.len()<=160 && v.bytes().all(|c|c.is_ascii_graphic())) => "Choose the answering model.";
-        Thinking "work.thinking" Choice(&["auto","low","medium","high"]), PreferenceValue::Text("auto".into()) => "Set how hard the agent thinks.";
+        Thinking "work.thinking" Choice(&["auto","low","medium","high","xhigh","max"]), PreferenceValue::Text("auto".into()) => "Set how hard the agent thinks.";
         Models "work.favourite-models" Lines, PreferenceValue::Text("".into()), check=models => "Show favourite models first in the picker.";
         Notes "notes.enabled" Switch, PreferenceValue::Switch(true) => "Show notes in your workspace.";
         Tasks "tasks.enabled" Switch, PreferenceValue::Switch(true) => "Show tasks in your workspace.";
