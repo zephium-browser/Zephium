@@ -44,6 +44,13 @@ test('late native answers cannot override expiry or answer a callback twice', as
   assert.equal(timers.size, 0);
 });
 
+test('what Windows cannot give is refused in words', async () => {
+  const {api, answer} = fixture();
+  const decision = api.request(spec);
+  answer({unavailable: ['history']});
+  await assert.rejects(decision, /can't give: history/);
+});
+
 test('a gesture is needed and the first browser answer wins', async () => {
   const {api, active, requests, answer, timers} = fixture();
   active.isActive = false;

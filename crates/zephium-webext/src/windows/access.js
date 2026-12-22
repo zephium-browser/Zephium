@@ -25,10 +25,9 @@
     port.onDisconnect.addListener(() => { void runtime.lastError; finish(false); });
     try { port.postMessage({op, value}); } catch { finish(false); }
   });
-  const reply = (task, callback) => {
-    const result = task.catch(() => false);
-    if (typeof callback !== 'function') return result;
-    result.then(callback);
+  const reply = (task, callback, asked) => {
+    if (typeof callback !== 'function') return asked ? task : task.catch(() => false);
+    task.catch(why => { if (asked) console.warn(why.message); return false; }).then(callback);
   };
   const keys = ['permissions', 'origins'];
   const normalize = value => {
@@ -49,9 +48,14 @@
     const spec = normalize(value);
     if (!spec) return false;
     busy = true;
-    try { return await call('ask', spec) === true; }
+    try {
+      const answer = await call('ask', spec);
+      if (answer === true || await native.contains?.(spec)) return true;
+      if (answer?.unavailable) throw Error(`Zephium on Windows can't give: ${answer.unavailable.join(', ')}`);
+      return false;
+    }
     finally { busy = false; }
-  })(), callback);
+  })(), callback, true);
   permissions.getAll = callback => reply((async () => combine(await native.getAll(), await call('read')))(), callback);
   permissions.contains = (value, callback) => reply((async () => {
     const spec = normalize(value);

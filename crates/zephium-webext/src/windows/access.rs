@@ -30,6 +30,16 @@ impl Access {
                 .all(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
     }
 
+    /// What WebView2 has no way to give a running extension. Only `privacy`
+    /// is ours to give; a yes to anything else would be an empty promise.
+    pub fn beyond_reach(&self) -> Vec<&str> {
+        let permissions = self.permissions.iter().filter(|p| *p != "privacy");
+        permissions
+            .chain(&self.origins)
+            .map(String::as_str)
+            .collect()
+    }
+
     pub fn missing(&self, ask: &Self) -> Self {
         Self {
             permissions: &ask.permissions - &self.permissions,
@@ -42,6 +52,9 @@ impl Access {
     }
 
     pub fn add(&mut self, next: Self) -> bool {
+        if !next.beyond_reach().is_empty() {
+            return false;
+        }
         if self.permissions.len() + self.origins.len() + next.permissions.len() + next.origins.len()
             > 128
         {
@@ -65,6 +78,39 @@ impl Access {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn what_windows_cannot_give_is_never_put_to_the_person() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            temp.path().join("manifest.json"),
+            json!({"manifest_version":3,"name":"a","version":"1",
+                "optional_permissions":["privacy","history"],
+                "optional_host_permissions":["https://one.test/*"]})
+            .to_string(),
+        )
+        .unwrap();
+        let declared = Access::optional(&Manifest::load(temp.path()).unwrap());
+        let ask = |permissions: &[&str], origins: &[&str]| -> Access {
+            serde_json::from_value(json!({"permissions":permissions,"origins":origins})).unwrap()
+        };
+        let mut granted = Access::default();
+        for (ask, beyond) in [
+            (ask(&["history", "privacy"], &[]), "history"),
+            (
+                ask(&["privacy"], &["https://one.test/*"]),
+                "https://one.test/*",
+            ),
+        ] {
+            assert!(declared.admits(&ask));
+            assert_eq!(ask.beyond_reach(), [beyond]);
+            assert!(!granted.add(ask));
+            assert!(granted.empty());
+        }
+        let privacy = ask(&["privacy"], &[]);
+        assert!(declared.admits(&privacy) && privacy.beyond_reach().is_empty());
+        assert!(granted.add(privacy));
+    }
 
     #[test]
     fn narrowed_optional_hosts_and_api_permissions_cannot_be_widened() {
