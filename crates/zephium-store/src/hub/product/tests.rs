@@ -2231,6 +2231,25 @@ fn from_66_notes_keep_their_identity_and_hours_follow_the_workspace() {
         (w.to_string(), task.to_string())
     );
     assert_eq!(report.workspaces[0].1, report.report.sites[0].spent_ms);
+    store
+        .edit_with_records(|tx| {
+            let own = tx.today_by_workspace(s, 4 * HOUR_MS)?;
+            assert_eq!(own.len(), 1);
+            assert_eq!(own[0].1, 5000);
+            let other = Scope {
+                space: SpaceId::generate(),
+                ..s
+            };
+            assert!(tx.today_by_workspace(other, 4 * HOUR_MS)?.is_empty());
+            let foreign = Scope {
+                profile: ProfileId::generate(),
+                ..s
+            };
+            assert!(tx.today_by_workspace(foreign, 4 * HOUR_MS).is_err());
+            assert!(tx.today_by_workspace(s, 24 * HOUR_MS)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
     assert!(store
         .overview(q.clone(), Some(4), 4 * HOUR_MS)
         .unwrap()
