@@ -61,25 +61,43 @@ function answerSnapshot(find) {
       if (apply(item, nodes, [2]) || visible(apply(item, nodes, [1 - index]))) return;
       return field(apply(item, nodes, [index]), size);
     };
+    // The unit in use is plain words, and the other one a link.
     const unit = selected(weather, ".wob-unit .wob_t", 8) ||
+      field(oneVisible(weather, '.wob-unit span.wob_t[aria-disabled=true]'), 8) ||
       field(oneVisible(weather, '[role=radio][aria-checked=true],[aria-pressed=true],[data-attrid=temperature_unit]'), 8);
     const location = field(find("#wob_loc"));
     const place = !location || apply(test, /^(weather|météo)$/i, [location])
       ? read(weather, '[data-attrid=location],[itemprop=addressLocality]') : location;
+    // Each hour is named in both units, inside a drawing.
+    const hours = noPrototype([], null);
+    const named = apply(many, weather, ['#wob_gs text[aria-label]']);
+    for (let i = 0; unit && i < 96 && hours.length < 24; i++) {
+      const el = apply(item, named, [i]);
+      if (!el) break;
+      const label = attribute(el, "aria-label");
+      const said = label.length <= 96 &&
+        apply(test, /^([−-]?\d{1,3})\s*°\s*(C|F)[a-zé]*\s.*?(\d{1,2}(?::\d\d)?(?:\s*[ap]m)?)$/i, [label]);
+      if (said && "°" + said[2] === unit)
+        hours[hours.length] = noPrototype({ at: said[3], temperature: said[1] }, null);
+    }
     if (visible(active) && !(visible(primary) && visible(alternate)) && (unit === "°C" || unit === "°F")) {
       add({
         kind: "weather", unit, temperature: field(active, 12),
         place, at: read(weather, "#wob_dts"),
         condition: read(weather, "#wob_dc"),
-        hourly: list(weather, '#wob_gs [aria-label]', 32, (el) => {
+        rain: read(weather, "#wob_pp", 8), humidity: read(weather, "#wob_hm", 8),
+        wind: field(oneVisible(weather, "#wob_ws,#wob_tws"), 32),
+        hourly: hours.length ? hours : list(weather, '#wob_gs [aria-label]', 32, (el) => {
           const label = prop(el, "aria-label", 96);
           const parts = label && apply(test, /^(\d{1,2}(?::\d\d)?\s*(?:am|pm)?)\s*[:,]\s*([−-]?\d{1,3})\s*°([CF])?$/i, [label]);
           if (parts && (!parts[3] || "°" + parts[3] === unit))
             return { at: parts[1], temperature: parts[2] };
         }),
         days: list(weather, "#wob_dp .wob_df", 10, (day) => {
-          const high = selected(select(day, ".gNCp2e,.wob_max"), ".wob_t", 12);
-          const low = selected(select(day, ".QrNVmd,.wob_min"), ".wob_t", 12);
+          const high = selected(select(day, ".gNCp2e,.wob_max"), ".wob_t", 12) ||
+            field(oneVisible(select(day, ".ho95cb"), ".wob_t"), 12);
+          const low = selected(select(day, ".QrNVmd,.wob_min"), ".wob_t", 12) ||
+            field(oneVisible(select(day, ".qGLnBf"), ".wob_t"), 12);
           if (low && high) return {
             name: prop(select(day, "[aria-label]"), "aria-label", 64),
             condition: prop(select(day, "img"), "alt", 128),
@@ -176,9 +194,16 @@ function answerSnapshot(find) {
     if (status && left && right && left.label !== right.label)
       add({ kind: "panel", name: left.label + " – " + right.label, subtitle: status, facts: noPrototype([left, right], null) });
   }
-  const panel = find("#rhs .kp-wholepage, #rhs .osrp-blk, #rhs .kp-blk") ||
+  let panel = find("#rhs .kp-wholepage, #rhs .osrp-blk, #rhs .kp-blk") ||
     oneVisible(find("html"), '#rhs > div:has([data-attrid=title]):has([data-attrid^="kc:/"]),[data-attrid=knowledge_panel]') ||
     oneVisible(search, '[role=region]:has([data-attrid=title]):has([data-attrid^="kc:/"])');
+  // On wide pages the name stands above the whole page and the facts beside
+  // the results. There is one such name or none.
+  const labels = ".w8qArf,dt,[role=rowheader],[data-attrid=label]";
+  const page = find("html");
+  const titled = oneVisible(page, "[data-attrid=title]");
+  if (titled && (!visible(panel) || !oneVisible(panel, "[data-attrid=title]")) &&
+      select(page, '#rhs [data-attrid^="kc:/"],[data-attrid^="lab/fact/"],[data-attrid=description]')) panel = page;
   if (visible(panel)) {
     const name = field(oneVisible(panel, '[data-attrid=title]'), 256);
     const offers = select(panel, "[data-attrid=organic_offers_grid]");
@@ -194,19 +219,50 @@ function answerSnapshot(find) {
         });
       });
     } else if (name) {
+      const under = select(panel, "[data-attrid=subtitle]");
+      const rated = select(under, ".Aq14fc,.yi40Hd");
+      const said = visible(under) ? parts(under, 512, null, unseen + ",[role=tooltip]") : "";
+      let about = "";
+      // After how it is rated stands what it is.
+      lines(said, (line) => { about = rated || !about ? line : about + " · " + line; });
+      const story = parts(select(panel, "[data-attrid=description]"), 2048);
+      let told = "";
+      lines(story, (line) => { if (line.length > told.length) told = line; });
+      const facts = list(panel, '[data-attrid^="kc:/"]:has(' + labels + ")", 20, (fact) => ({
+          id: prop(fact, "data-attrid", 128),
+          label: read(fact, labels, 96),
+          value: read(fact, ".kno-fv,.LrzXr,dd,[role=cell],[data-attrid=value]", 512),
+        }));
+      list(panel, '[data-attrid^="lab/fact/"]', 8, (fact) => {
+        let label = "", value = "";
+        lines(parts(fact, 512), (line) => {
+          if (label) value += (value && ", ") + line; else label = line;
+        });
+        if (value && facts.length < 24) facts[facts.length] = noPrototype({
+          id: prop(fact, "data-attrid", 128), label, value }, null);
+      });
       add({
         kind: "panel", name,
-        subtitle: read(panel, "[data-attrid=subtitle]"),
+        subtitle: about && about.length <= 160 ? about : undefined,
+        raters: (rated && field(select(under, "a"), 64)) || undefined,
+        text: told.length >= 40 ? told : undefined,
+        people: list(panel, '[data-attrid$=":cast"] [role=listitem]', 12, (one) => {
+          const said = parts(one, 256, null, unseen);
+          let name = "", role = "";
+          lines(said, (line) => { if (!name) name = line; else if (!role) role = line; });
+          if (name) return { name, role: role || undefined };
+        }),
         picture: photo(select(panel, "[data-attrid=image] img")),
-        rating: read(panel, "[data-attrid$=':rating'] [aria-label],.Aq14fc,[itemprop=ratingValue]", 32),
-        site: href(panel, '[data-attrid$=":website"] a[href],a[aria-label="Website"],a[aria-label="Site Web"]'),
-        facts: list(panel, '[data-attrid^="kc:/"]', 16, (fact) => ({
-          id: prop(fact, "data-attrid", 128),
-          label: read(fact, ".w8qArf,dt,[role=rowheader],[data-attrid=label]", 96),
-          value: read(fact, ".kno-fv,.LrzXr,dd,[role=cell],[data-attrid=value]", 512),
+        rating: read(panel, "[data-attrid$=':rating'] [aria-label],[itemprop=ratingValue]", 32) ||
+          (rated && lines(parts(rated, 32, null, unseen), (line) => line)) || undefined,
+        site: href(panel, '[data-attrid$=":website"] a[href],a[aria-label="Website"],a[aria-label="Site Web"],[data-attrid=ShoppingMerchantWebsite] a[href]'),
+        facts,
+        watch: list(panel, '[data-attrid$=":watch"] a[href],[data-attrid$=":watch_options"] a[href],[data-attrid=VisualDigestWatchAction] a[href]:has([role=listitem])', 8, (a) => ({
+          url: prop(a, "href"), service: read(a, ".bclEt", 96) || field(a, 96) || prop(a, "aria-label", 96),
+          terms: read(a, ".rsj3fb", 48),
         })),
-        watch: list(panel, '[data-attrid$=":watch"] a[href],[data-attrid$=":watch_options"] a[href]', 8, (a) => ({
-          url: prop(a, "href"), service: field(a, 96) || prop(a, "aria-label", 96),
+        profiles: list(panel, '[data-attrid$=":social media presence"] a[href]', 6, (a) => ({
+          url: prop(a, "href"), service: field(a, 48),
         })),
       });
     }

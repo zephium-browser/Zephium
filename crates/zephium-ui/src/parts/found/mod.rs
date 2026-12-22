@@ -5,14 +5,16 @@
 //! out before anything on it is drawn, and fills whatever place it is given.
 
 mod cable;
+mod facts;
 mod picture;
 mod sheet;
 mod things;
 
 pub use cable::{cables, paint_cable, Cable};
+pub use facts::{Fact, Facts, Source};
 pub use picture::{ground_for, Pane, Still};
 pub use sheet::{
-    heading, width, ClipRow, Facts, Foot, Head, PageRow, Shelf, Short, Shot, Strip, Told, MARGIN,
+    heading, width, ClipRow, Foot, Head, PageRow, Shelf, Short, Shot, Strip, Told, MARGIN,
 };
 pub use things::{Mark, PageCard, Way, Whose};
 

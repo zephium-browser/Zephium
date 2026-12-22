@@ -47,7 +47,10 @@ impl Mark {
     }
 
     pub fn width(&self, cx: &App) -> f32 {
-        let value = width(&self.value, text::title(), cx);
+        // Its digits are all as wide as the widest.
+        let figures = |c: char| if c.is_ascii_digit() { '0' } else { c };
+        let value = self.value.chars().map(figures).collect::<String>();
+        let value = width(&value, text::title(), cx) + 2.;
         value.max(width(&self.note, text::small(), cx)) + self.lead() + 1.
     }
 }
@@ -80,9 +83,11 @@ impl RenderOnce for Mark {
 /// it is, and its title.
 #[derive(Clone, IntoElement)]
 pub struct PageCard {
+    /// Empty where it says no more than the name of the thing: then the site
+    /// is what tells it apart.
     pub title: SharedString,
     pub whose: Whose,
-    /// What it says of itself, where it has no picture.
+    /// What it says of itself.
     pub words: SharedString,
     pub price: SharedString,
     pub picture: Still,
@@ -93,31 +98,57 @@ pub struct PageCard {
 impl PageCard {
     const IN: f32 = 12.;
     const SIGN: f32 = 14.;
-    /// Its picture's width over its height.
-    const SHAPE: f32 = 16. / 9.;
-    const WORDS: usize = 4;
+    /// The side of its picture. Those that come with a page of results are
+    /// not made for more.
+    const SEEN: f32 = 56.;
 
+    /// How many lines its title may take.
     fn titled(&self) -> usize {
-        // Where a picture speaks, one line of title is enough.
-        if self.picture.is_none() {
-            2
-        } else {
-            1
+        match self.words.is_empty() {
+            true => 3,
+            false => 2,
+        }
+    }
+
+    /// How many lines of words there may be.
+    fn told(&self) -> usize {
+        match (self.words.is_empty(), self.title.is_empty()) {
+            (true, _) => 0,
+            (_, true) => 4,
+            (_, false) => 3,
+        }
+    }
+
+    /// How high what stands beside its picture is, and what is under both.
+    fn blocks(&self, wide: f32, cx: &App) -> (f32, f32) {
+        let inner = wide - 2. * Self::IN;
+        let aside = match self.picture.is_none() {
+            true => 0.,
+            false => Self::SEEN + Self::IN,
+        };
+        let told = |wide| lines(&self.words, text::body(), wide, self.told(), cx);
+        if self.title.is_empty() {
+            let mut top = high(text::label(), 1);
+            if self.told() > 0 {
+                top += 4. + high(text::body(), told(inner - aside));
+            }
+            return (top, 0.);
+        }
+        let title = lines(&self.title, text::label(), inner - aside, self.titled(), cx);
+        let top = high(text::small(), 1) + 4. + high(text::label(), title);
+        match self.told() {
+            0 => (top, 0.),
+            _ => (top, 8. + high(text::body(), told(inner))),
         }
     }
 
     /// In a row where it is this wide.
     pub fn height(&self, wide: f32, cx: &App) -> f32 {
-        let inner = wide - 2. * Self::IN;
-        let title = lines(&self.title, text::label(), inner, self.titled(), cx);
-        let mut all = high(text::small(), 1) + 4. + high(text::label(), title);
+        let (mut top, under) = self.blocks(wide, cx);
         if !self.picture.is_none() {
-            all += wide / Self::SHAPE;
-        } else if !self.words.is_empty() {
-            let said = lines(&self.words, text::body(), inner, Self::WORDS, cx);
-            all += 8. + high(text::body(), said);
+            top = top.max(Self::SEEN);
         }
-        all + 2. * Self::IN
+        2. * Self::IN + top + under
     }
 }
 
@@ -125,7 +156,13 @@ impl RenderOnce for PageCard {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let s = self.scale;
-        let titled = self.titled();
+        let (told, titled) = (self.told(), self.titled());
+        let bare = self.title.is_empty();
+        let (step, ink) = match bare {
+            true => (text::label(), look.ink.primary),
+            false => (text::small(), look.ink.secondary),
+        };
+        let named = say(self.whose.name.clone(), step, 1, ink, s);
         let corner = s.of(radius::card());
         let pictured = !self.picture.is_none();
         let ground = if self.shelf.open || self.shelf.over {
@@ -133,65 +170,53 @@ impl RenderOnce for PageCard {
         } else {
             look.tone.raised
         };
+        let mark = site_mark(self.whose.icon, &self.whose.name, Self::SIGN, &look, s);
+        let price = (!self.price.is_empty()).then(|| {
+            say(self.price, text::label(), 1, look.ink.primary, s)
+                .flex_none()
+                .figures()
+        });
+        let site = div()
+            .flex()
+            .items_center()
+            .gap(s.of(space::s6()))
+            .child(mark)
+            .child(named.flex_1())
+            .children(price);
+        let words = (told > 0).then(|| say(self.words, text::body(), told, look.ink.secondary, s));
+        let (beside, under) = match bare {
+            true => (words, None),
+            false => (None, words),
+        };
+        let title = (!bare)
+            .then(|| say(self.title, text::label(), titled, look.ink.primary, s).mt(s.at(4.)));
+        let top = div()
+            .flex()
+            .gap(s.at(Self::IN))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(site)
+                    .children(title)
+                    .children(beside.map(|words| words.mt(s.at(4.)))),
+            )
+            .when(pictured, |el| {
+                let seen = Pane {
+                    still: self.picture,
+                    corner: radius::row(),
+                    scale: s,
+                };
+                el.child(div().flex_none().size(s.at(Self::SEEN)).child(seen))
+            });
         lifted(corner, &look)
             .relative()
             .rounded(corner)
             .overflow_hidden()
             .bg(ground)
-            .flex()
-            .flex_col()
-            .when(pictured, |el| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .w_full()
-                        .aspect_ratio(Self::SHAPE)
-                        .child(Pane {
-                            still: self.picture,
-                            corner: gpui::px(0.),
-                            scale: s,
-                        }),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .p(s.at(Self::IN))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(s.of(space::s6()))
-                            .child(site_mark(
-                                self.whose.icon,
-                                &self.whose.name,
-                                Self::SIGN,
-                                &look,
-                                s,
-                            ))
-                            .child(
-                                say(self.whose.name, text::small(), 1, look.ink.secondary, s)
-                                    .flex_1(),
-                            )
-                            .when(!self.price.is_empty(), |el| {
-                                let price = self.price;
-                                el.child(
-                                    say(price, text::label(), 1, look.ink.primary, s)
-                                        .flex_none()
-                                        .figures(),
-                                )
-                            }),
-                    )
-                    .child(say(self.title, text::label(), titled, look.ink.primary, s).mt(s.at(4.)))
-                    .when(!pictured && !self.words.is_empty(), |el| {
-                        let words = self.words;
-                        el.child(
-                            say(words, text::body(), Self::WORDS, look.ink.secondary, s)
-                                .mt(s.at(8.)),
-                        )
-                    }),
-            )
+            .p(s.at(Self::IN))
+            .child(top)
+            .children(under.map(|words| words.mt(s.at(8.))))
             .when(self.shelf.focused, |el| el.child(focus_ring(corner, &look)))
     }
 }
@@ -201,6 +226,8 @@ impl RenderOnce for PageCard {
 #[derive(Clone, IntoElement)]
 pub struct Way {
     pub name: SharedString,
+    /// What it costs there, or another short word on it.
+    pub note: SharedString,
     pub icon: Option<Arc<RenderImage>>,
     /// The one most people want.
     pub main: bool,
@@ -215,7 +242,11 @@ impl Way {
 
     pub fn width(&self, cx: &App) -> f32 {
         let lead = self.icon.as_ref().map_or(0., |_| Self::SIGN + 6.);
-        width(&self.name, text::label(), cx) + lead + 2. * Self::IN + 1.
+        let note = match self.note.is_empty() {
+            true => 0.,
+            false => width(&self.note, text::label(), cx) + 6.,
+        };
+        width(&self.name, text::label(), cx) + note + lead + 2. * Self::IN + 1.
     }
 }
 
@@ -249,6 +280,9 @@ impl RenderOnce for Way {
                     .map(|icon| gpui::img(icon).flex_none().size(s.at(Self::SIGN))),
             )
             .child(say(self.name, text::label(), 1, ink, s))
+            .when(!self.note.is_empty(), |el| {
+                el.child(say(self.note, text::label(), 1, look.ink.tertiary, s).flex_none())
+            })
             .when(self.shelf.focused, |el| el.child(focus_ring(corner, &look)))
     }
 }
