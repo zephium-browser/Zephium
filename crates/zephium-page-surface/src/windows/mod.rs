@@ -31,7 +31,7 @@ mod input;
 mod material;
 mod overlay;
 mod pointer;
-pub use material::MaterialCard;
+pub use material::{MaterialCard, MaterialLayer};
 pub use overlay::EdgeSlide;
 
 pub(super) struct Host {
@@ -571,7 +571,7 @@ impl Page {
         let Some((p, dpi)) = self.geometry.get() else {
             return false;
         };
-        !material::current(self.hwnd).is_some_and(|shape| shape.contains(point))
+        material::hit(self.hwnd, point).is_none()
             && p.contains(
                 point.x as f64 / dpi,
                 point.y as f64 / dpi,
@@ -798,6 +798,7 @@ pub struct OverlayState {
     pub hwnd: isize,
     pub live: bool,
     pub masked: bool,
+    pub mask_activity: [u64; 2],
     pub generation: u64,
     pub keyboard: &'static str,
     pub bounds: Rect,
@@ -831,10 +832,13 @@ impl Surface {
                 "unknown"
             }
         };
+        let binding = page.binding()?;
+        let target = binding.target.try_borrow().ok()?;
         Some(OverlayState {
             hwnd: hwnd.0 as isize,
             live,
-            masked: page.binding()?.target.try_borrow().ok()?.masked(),
+            masked: target.masked(),
+            mask_activity: target.mask_activity(),
             generation: page.generation.get(),
             keyboard,
             bounds: placement.bounds,

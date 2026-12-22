@@ -25,7 +25,7 @@ pub use platform::trace_press;
 #[cfg(all(windows, feature = "measure-overlay"))]
 pub use platform::OverlayState;
 #[cfg(windows)]
-pub use platform::{EdgeSlide, MaterialCard};
+pub use platform::{EdgeSlide, MaterialCard, MaterialLayer};
 #[cfg(feature = "reveal")]
 pub use reveal::{Presented, Reveal};
 #[cfg(all(debug_assertions, feature = "check-app"))]
