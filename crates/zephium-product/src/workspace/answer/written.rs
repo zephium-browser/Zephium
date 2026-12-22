@@ -826,6 +826,14 @@ fn diagram(title: &str, body: &str) -> Vec<Part> {
     let mut nodes: Vec<Node> = vec![];
     let mut edges = vec![];
     let mut node = |name: &str| {
+        let marks = ['"', '“', '”', '`'];
+        let name = name.trim();
+        // A name in quotes as a whole needs none in a box of its own.
+        let inside = name
+            .strip_prefix(marks)
+            .and_then(|n| n.strip_suffix(marks))
+            .filter(|n| !n.contains(marks));
+        let name = inside.unwrap_or(name);
         let label = truncate(name.trim(), 48).0;
         match nodes.iter().find(|n| n.label == label) {
             Some(n) => n.id.clone(),
@@ -859,7 +867,7 @@ fn diagram(title: &str, body: &str) -> Vec<Part> {
                 edges.push(Edge {
                     from,
                     to,
-                    label: truncate(label, 32).0,
+                    label: truncate(label, 48).0,
                 });
             }
         }
@@ -1704,6 +1712,14 @@ pub(super) mod tests {
         assert_eq!(numbers("5-2"), None);
         let day = "```day 2026-12-22\n09:00-10:00 Write```";
         let parts = read(day, &Pages::new(&[], "a day"));
+        let drawn = "```diagram: What it means\n\"it\" -> glass -> Meaning of \"it\": adds up\n  ^      |\n```";
+        let parts_of = read(drawn, &Pages::new(&[], "a drawing"));
+        let Some(Part::Diagram { nodes, edges, .. }) = parts_of.first() else {
+            panic!()
+        };
+        let names: Vec<_> = nodes.iter().map(|n| n.label.as_str()).collect();
+        assert_eq!(names, ["it", "glass", "Meaning of \"it\""]);
+        assert_eq!(edges[1].label, "adds up");
         let Some(Part::DayPlan { events, .. }) = parts.first() else {
             panic!("no day");
         };

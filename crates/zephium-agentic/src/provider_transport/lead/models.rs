@@ -576,9 +576,7 @@ pub fn efforts(upstream: WorkModelProvider, model: &str) -> Vec<WorkModelReasoni
         }
         P::Anthropic => vec![Low, Medium, High, XHigh, Max],
         P::Google if model.starts_with("gemini-3-pro") => vec![Low, High],
-        P::Google
-            if ["gemini-4-neon", "gemini-4-hydrogen", "gemini-helium"].contains(&model) =>
-        {
+        P::Google if ["gemini-4-neon", "gemini-4-hydrogen", "gemini-helium"].contains(&model) => {
             vec![Low, Medium, High, XHigh]
         }
         P::Google => vec![Low, Medium, High],

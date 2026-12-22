@@ -48,6 +48,8 @@ const NAMED: f32 = 8.4;
 /// From here on a name is read at the size of the words around it.
 const ROOMY: f32 = 200.;
 const WIDEST: f32 = 300.;
+/// What is said on a line runs no wider than this, in two lines.
+const SAYS: f32 = 128.;
 /// The straight piece at the end where many meet in one.
 const STUB: f32 = 26.;
 
@@ -189,7 +191,12 @@ impl RenderOnce for Diagram {
                 } else {
                     (y + end) / 2.
                 };
-                says.push((at, beside, label));
+                let room = match (parts, meets) {
+                    (true, _) => to - turn,
+                    (false, true) => turn - x,
+                    (false, false) => to - x,
+                };
+                says.push((at, beside, room - 12., label));
                 vec![(x, y), (turn, y), (turn, end), (to, end)]
             } else {
                 let (x, y) = (a[0] + a[2] / 2., a[1] + a[3]);
@@ -201,7 +208,7 @@ impl RenderOnce for Diagram {
                     true => (beside, (y + middle) / 2.),
                     false => ((x + end) / 2., middle),
                 };
-                says.push((beside, at, label));
+                says.push((beside, at, SAYS, label));
                 vec![(x, y), (x, middle), (end, middle), (end, to)]
             };
             lines.push(Cable {
@@ -220,19 +227,24 @@ impl RenderOnce for Diagram {
             .child(cables(lines, s))
             .children(
                 says.into_iter()
-                    .filter(|l| !l.2.is_empty())
-                    .map(|(x, y, label)| {
+                    .filter(|l| !l.3.is_empty())
+                    .map(|(x, y, room, label)| {
+                        let room = room.min(SAYS);
+                        let line = f32::from(text::caption().line);
                         div()
                             .absolute()
-                            .left(s.at(x - 60.))
-                            .w(s.at(120.))
-                            .top(s.at(y - f32::from(text::caption().line) / 2.))
+                            .left(s.at(x - room / 2.))
+                            .w(s.at(room))
+                            .top(s.at(y - line))
+                            .h(s.at(line * 2.))
                             .flex()
+                            .items_center()
                             .justify_center()
                             .child(
                                 // On its line, which it interrupts.
-                                words(label, text::caption(), 1, look.ink.tertiary, s)
+                                words(label, text::caption(), 2, look.ink.tertiary, s)
                                     .px(s.of(space::s4()))
+                                    .text_center()
                                     .bg(look.tone.well),
                             )
                     }),

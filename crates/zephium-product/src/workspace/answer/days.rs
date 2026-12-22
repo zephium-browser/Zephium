@@ -80,7 +80,7 @@ fn stop(at: &str, text: &str, pages: &Pages) -> Option<Stop> {
         && url.is_none()
         && !head.is_empty()
         && name.chars().count() <= 16
-        && name.split_whitespace().count() <= 2
+        && name.split_whitespace().count() <= 3
         && !name.split_whitespace().any(shares)
     {
         at = std::mem::replace(&mut name, truncate(head, 120).0);
@@ -332,7 +332,10 @@ mod tests {
         let stops: Vec<_> = apart.iter().map(|d| d.stops.len()).collect();
         assert_eq!(stops, [2, 1]);
         let alfama = &apart[0].stops[0];
-        assert_eq!((&alfama.at[..], &alfama.name[..]), ("Late afternoon", "Alfama"));
+        assert_eq!(
+            (&alfama.at[..], &alfama.name[..]),
+            ("Late afternoon", "Alfama")
+        );
 
         let costs = Costs::read(
             "€900",
