@@ -35,7 +35,7 @@ pub enum SessionIntent {
     Answer(CardId, usize),
     /// Shows a file it changed.
     File(CardId, usize),
-    Link(CardId, String),
+    Link(String),
     /// Puts the page it serves beside it.
     Serve(CardId),
     Copy(String),
@@ -73,7 +73,7 @@ struct Held {
 pub struct SessionLayer {
     pub(super) frame: Entity<(Camera, Rect)>,
     canvas: Option<gpui::WeakEntity<Canvas>>,
-    pub(super) works: Vec<Work>,
+    pub(in crate::shell) works: Vec<Work>,
     places: HashMap<CardId, Point>,
     pub(super) far: Opening,
     pub(super) distant: Option<bool>,
@@ -333,7 +333,7 @@ impl SessionLayer {
             trace: traceless(),
             open: std::rc::Rc::new(move |url: SharedString, _, cx| {
                 let _ = layer.update(cx, |_, cx| {
-                    cx.emit(SessionIntent::Link(card, url.to_string()));
+                    cx.emit(SessionIntent::Link(url.to_string()));
                 });
             }),
         }

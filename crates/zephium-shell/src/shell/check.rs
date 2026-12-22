@@ -18,6 +18,7 @@ mod quit;
 mod resize;
 mod searches;
 mod services;
+mod sessions;
 mod talk;
 mod voice;
 mod watches;
@@ -1311,8 +1312,10 @@ pub async fn run<H: Capture>(
         return Ok(());
     }
     // One part alone, for work on it.
-    if let Ok(only @ ("browse" | "workflow" | "agent" | "morning" | "places" | "map" | "outside")) =
-        std::env::var("ZEPHIUM_CHECK_ONLY").as_deref()
+    if let Ok(
+        only @ ("browse" | "workflow" | "agent" | "morning" | "places" | "map" | "outside"
+        | "sessions"),
+    ) = std::env::var("ZEPHIUM_CHECK_ONLY").as_deref()
     {
         let part = match only {
             "places" => check.everyday_places().await,
@@ -1321,6 +1324,7 @@ pub async fn run<H: Capture>(
             "browse" => check.browse(false).await,
             "agent" => check.agent(port, today).await,
             "outside" => check.outside(port).await,
+            "sessions" => check.sessions().await,
             _ => check.workflow().await,
         };
         if let Err(why) = part {

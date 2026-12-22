@@ -19,7 +19,7 @@ use crate::model::{CanvasBounds as _, CardKind};
 pub(super) type Key = zephium_host::cards::outside::Session;
 
 /// One agent of this workspace, for as long as it is shown.
-pub(super) struct Live {
+pub(in crate::shell) struct Live {
     pub key: Key,
     pub provider: agent::Provider,
     pub native: Option<NativeId>,
@@ -449,7 +449,7 @@ impl Shell {
     }
 
     /// Stops what it is at. What it did stays.
-    pub(super) fn halt_session(&mut self, card: CardId, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn halt_session(&mut self, card: CardId, cx: &mut Context<Self>) {
         self.session_act(card, Action::Pause, "It could not be stopped just now.", cx);
     }
 

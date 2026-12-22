@@ -14,6 +14,7 @@ import time
 # Other scripts run this file by its path, without its folder to import from.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_outside
+import check_sessions
 import check_windows
 import check_quit
 
@@ -370,6 +371,13 @@ PARTS = {
     "map": (
         "search map", "searches come back",
     ),
+    "sessions": (
+        "agents found", "it asks", "early key is no answer", "answered with a key", "it is ready", "changes told",
+        "its page is found", "its page is on the canvas", "back with one key", "can be taken back", "taken back",
+        "works again", "stopped", "a question", "chosen", "asks to delete", "refused", "asks to change",
+        "no yes to what is not shown", "answered where all is shown", "many steps done", "limit reached",
+        "it quit", "goes on after it quit", "five at once", "all ready", "still there",
+    ),
     "live": (
         "live search 1",
     ),
@@ -615,6 +623,8 @@ def environment(out, *, camera=True, quit_kind=None):
         # What asks the real web goes the way an ordinary window goes.
         if "ZEPHIUM_CHECK_ERRANDS" in env or env.get("ZEPHIUM_CHECK_ONLY") == "live":
             env.pop("ZEPHIUM_SEARCH_ORIGIN")
+        if env.get("ZEPHIUM_CHECK_ONLY") == "sessions":
+            env.update(check_sessions.prepare(out))
         for server in (other, site):
             threading.Thread(target=server.serve_forever, args=(0.05 if quit_kind else 0.5,), daemon=True).start()
         try:

@@ -1,0 +1,414 @@
+use super::*;
+use crate::shell::sessions::SessionIntent;
+use zephium_canvas::model::{Camera, Point};
+use zephium_host::cards::outside::protocol::{Provider, State};
+
+/// Coding agents, played by a script in place of the real ones. This side is
+/// the person: starts them, watches, answers, steers and reads.
+impl<H: Capture> Check<'_, H> {
+    async fn sees(
+        &self,
+        label: &str,
+        seconds: u64,
+        when: impl Fn(&Shell, &gpui::App) -> bool,
+    ) -> Result<bool> {
+        let start = Instant::now();
+        while !self.shell.read_with(self.cx, |s, cx| when(s, cx))? {
+            if start.elapsed() > Duration::from_secs(seconds) {
+                let states = self.shell.read_with(self.cx, |s, cx| {
+                    let works = s.session_layer.read(cx).works.iter();
+                    works
+                        .map(|w| format!("{}: {:?}", w.title, w.state))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                })?;
+                println!("SEEN {label}: {states}");
+                return Ok(record(label, false));
+            }
+            self.pause(20).await;
+        }
+        Ok(record(label, true))
+    }
+
+    async fn says(&mut self, words: &str) -> Result<()> {
+        self.update(|s, w, cx| {
+            s.open_words(w, cx);
+            s.set_field(words.into(), w, cx);
+        })?;
+        self.pause(60).await;
+        self.key("enter")
+    }
+
+    async fn begins(&mut self, who: Provider, words: &str) -> Result<CardId> {
+        let folder = self.out.join("reading-list");
+        self.update(|s, w, cx| {
+            s.begin_session(who, w, cx);
+            if let Some(new) = &mut s.working.new {
+                new.folder = Some(folder);
+            }
+        })?;
+        self.pause(200).await;
+        self.says(words).await?;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(10) {
+            let real = self.shell.read_with(self.cx, |s, cx| {
+                let chosen = s.working.chosen?;
+                s.session_layer.read(cx).work(chosen)?;
+                s.working.live.contains_key(&chosen).then_some(chosen)
+            })?;
+            if let Some(card) = real {
+                return Ok(card);
+            }
+            self.pause(20).await;
+        }
+        anyhow::bail!("it did not start")
+    }
+
+    fn ready(s: &Shell, cx: &gpui::App, card: CardId) -> bool {
+        let layer = s.session_layer.read(cx);
+        layer
+            .work(card)
+            .is_some_and(|w| matches!(w.state, State::Ready { .. }) && w.ended.is_some())
+    }
+
+    fn asks_now(s: &Shell, cx: &gpui::App, card: CardId) -> bool {
+        let layer = s.session_layer.read(cx);
+        layer.work(card).is_some_and(|w| w.request().is_some())
+    }
+
+    fn look_at(&mut self, zoom: f32, all: bool) -> Result<()> {
+        self.update(|s, _, cx| {
+            let layer = s.session_layer.read(cx);
+            let each: Vec<_> = match (all, s.working.chosen) {
+                (false, Some(card)) => layer.bounds(card).into_iter().collect(),
+                _ => layer
+                    .works
+                    .iter()
+                    .filter_map(|w| layer.bounds(w.card))
+                    .collect(),
+            };
+            let Some(whole) = each.into_iter().reduce(|a, b| a.union(b)) else {
+                return;
+            };
+            let center = Point::new(whole.center().x, whole.center().y);
+            s.canvas
+                .update(cx, |c, cx| c.glide(Camera::new(center, zoom), cx));
+        })
+    }
+
+    /// How evenly the window is drawn for a while.
+    async fn frames(&mut self, seconds: u64) -> Result<String> {
+        let seen: Rc<std::cell::RefCell<Vec<Instant>>> = Rc::default();
+        fn again(seen: Rc<std::cell::RefCell<Vec<Instant>>>, w: &mut Window, until: Instant) {
+            w.on_next_frame(move |w, _| {
+                seen.borrow_mut().push(Instant::now());
+                if Instant::now() < until {
+                    again(seen, w, until);
+                }
+            });
+        }
+        let until = Instant::now() + Duration::from_secs(seconds);
+        let to = seen.clone();
+        self.cx.update(move |w, _| again(to, w, until))?;
+        self.pause(seconds * 1000 + 200).await;
+        let seen = seen.borrow();
+        let mut gaps: Vec<f32> = seen
+            .windows(2)
+            .map(|w| (w[1] - w[0]).as_secs_f32() * 1000.)
+            .collect();
+        gaps.sort_by(f32::total_cmp);
+        let at = |part: f32| gaps.get((gaps.len() as f32 * part) as usize).copied();
+        Ok(format!(
+            "{:.1} frames a second, half within {:.1} ms, 99 of 100 within {:.1} ms, longest {:.1} ms",
+            gaps.len() as f32 / seconds as f32,
+            at(0.5).unwrap_or(0.),
+            at(0.99).unwrap_or(0.),
+            gaps.last().copied().unwrap_or(0.)
+        ))
+    }
+
+    pub(super) async fn sessions(&mut self) -> Result<()> {
+        self.fresh().await?;
+        self.host()?.borrow_mut().hold_active();
+        ensure!(
+            self.sees("agents found", 10, |s, _| s.working.installed.len() == 3)
+                .await?
+        );
+        self.update(|s, w, cx| s.begin_session(Provider::Claude, w, cx))?;
+        self.picture("sessions-1-start", None).await?;
+        self.update(|s, w, cx| s.escape(w, cx))?;
+
+        // It starts, asks, and is answered with a key.
+        let before = Instant::now();
+        let a = self
+            .begins(
+                Provider::Claude,
+                "Sort the reading list by date and show it to me",
+            )
+            .await?;
+        println!("SEEN started in {} ms", before.elapsed().as_millis());
+        self.look_at(1., false)?;
+        ensure!(
+            self.sees("it asks", 20, |s, cx| Self::asks_now(s, cx, a))
+                .await?
+        );
+        // A key that was on its way when the question came is no answer.
+        self.key("1")?;
+        self.pause(60).await;
+        let still = self
+            .shell
+            .read_with(self.cx, |s, cx| Self::asks_now(s, cx, a))?;
+        record("early key is no answer", still);
+        self.update(|s, w, cx| s.choose_session(Some(a), w, cx))?;
+        self.pause(600).await;
+        self.picture("sessions-2-asks", None).await?;
+        self.look_at(0.42, false)?;
+        self.pause(900).await;
+        self.picture("sessions-2-asks-far", None).await?;
+        self.look_at(1., false)?;
+        self.pause(700).await;
+        self.update(|s, w, cx| s.focus_canvas(w, cx))?;
+        self.key("1")?;
+        self.sees("answered with a key", 5, |s, cx| !Self::asks_now(s, cx, a))
+            .await?;
+        self.pause(700).await;
+        self.picture("sessions-3-writes", None).await?;
+        self.sees("it is ready", 40, |s, cx| Self::ready(s, cx, a))
+            .await?;
+        self.sees("changes told", 5, |s, cx| {
+            let layer = s.session_layer.read(cx);
+            layer.work(a).is_some_and(|w| w.files().len() == 2)
+        })
+        .await?;
+        self.sees("its page is found", 12, |s, cx| {
+            let layer = s.session_layer.read(cx);
+            layer
+                .work(a)
+                .is_some_and(|w| w.serves.is_some() || w.page.is_some())
+        })
+        .await?;
+        self.picture("sessions-4-done", None).await?;
+        self.update(|s, w, cx| s.session_intent(&SessionIntent::Serve(a), w, cx))?;
+        self.sees("its page is on the canvas", 10, |s, cx| {
+            let page = s.session_layer.read(cx).work(a).and_then(|w| w.page);
+            page.is_some_and(|p| s.pages.borrow().presented(p))
+        })
+        .await?;
+        self.pause(1200).await;
+        self.look_at(0.7, false)?;
+        self.pause(700).await;
+        self.picture("sessions-5-page", None).await?;
+
+        // In full.
+        self.update(|s, w, cx| s.open_whole(a, Some(0), w, cx))?;
+        self.picture("sessions-6-changes", None).await?;
+        self.update(|s, w, cx| {
+            s.close_whole(w, cx);
+            s.open_whole(a, None, w, cx);
+        })?;
+        self.pause(700).await;
+        self.picture("sessions-7-beside", None).await?;
+        self.key("escape")?;
+        self.sees("back with one key", 3, |s, cx| {
+            s.session_layer.read(cx).whole.is_none()
+        })
+        .await?;
+
+        // What it changed is taken back, in the folder too.
+        self.sees("can be taken back", 8, |s, cx| {
+            s.session_layer.read(cx).work(a).is_some_and(|w| w.undoes)
+        })
+        .await?;
+        self.update(|s, w, cx| s.session_intent(&SessionIntent::Undo(a), w, cx))?;
+        let list = self.out.join("reading-list/src/list.ts");
+        let start = Instant::now();
+        let back = loop {
+            let now = std::fs::read_to_string(&list)?;
+            if !now.contains("sorted") {
+                break true;
+            }
+            if start.elapsed() > Duration::from_secs(8) {
+                break false;
+            }
+            self.pause(50).await;
+        };
+        record("taken back", back);
+
+        // It is told something while it works, and stopped.
+        self.update(|s, w, cx| s.choose_session(Some(a), w, cx))?;
+        self.says("stream it").await?;
+        self.sees("works again", 8, |s, cx| {
+            let layer = s.session_layer.read(cx);
+            layer.work(a).is_some_and(|w| w.works())
+        })
+        .await?;
+        self.pause(900).await;
+        self.says("and then the archive").await?;
+        self.pause(300).await;
+        self.picture("sessions-8-told", None).await?;
+        self.update(|s, _, cx| s.halt_session(a, cx))?;
+        self.sees("stopped", 10, |s, cx| {
+            let layer = s.session_layer.read(cx);
+            layer.work(a).is_some_and(|w| !w.works())
+        })
+        .await?;
+        self.picture("sessions-9-stopped", None).await?;
+
+        // What it asks in other ways.
+        self.says("choose").await?;
+        self.sees("a question", 10, |s, cx| Self::asks_now(s, cx, a))
+            .await?;
+        self.pause(500).await;
+        self.picture("sessions-10-question", None).await?;
+        self.key("2")?;
+        self.sees("chosen", 8, |s, cx| !Self::asks_now(s, cx, a))
+            .await?;
+        self.sees("ready after choosing", 10, |s, cx| Self::ready(s, cx, a))
+            .await?;
+        self.says("delete the build").await?;
+        self.sees("asks to delete", 10, |s, cx| Self::asks_now(s, cx, a))
+            .await?;
+        self.pause(500).await;
+        self.picture("sessions-11-deletes", None).await?;
+        self.key("3")?;
+        self.sees("refused", 8, |s, cx| !Self::asks_now(s, cx, a))
+            .await?;
+        self.sees("ready after refusing", 10, |s, cx| Self::ready(s, cx, a))
+            .await?;
+        self.says("change it").await?;
+        self.sees("asks to change", 10, |s, cx| Self::asks_now(s, cx, a))
+            .await?;
+        self.pause(500).await;
+        self.picture("sessions-12-long-change", None).await?;
+        self.key("1")?;
+        self.pause(400).await;
+        let still = self
+            .shell
+            .read_with(self.cx, |s, cx| Self::asks_now(s, cx, a))?;
+        record("no yes to what is not shown", still);
+        self.update(|s, w, cx| s.open_whole(a, None, w, cx))?;
+        self.pause(500).await;
+        self.picture("sessions-13-whole-change", None).await?;
+        self.key("1")?;
+        self.sees("answered where all is shown", 8, |s, cx| {
+            !Self::asks_now(s, cx, a)
+        })
+        .await?;
+        self.sees("ready after changing", 10, |s, cx| Self::ready(s, cx, a))
+            .await?;
+
+        // A very long one.
+        self.says("many steps").await?;
+        self.pause(1500).await;
+        self.sees("many steps done", 60, |s, cx| Self::ready(s, cx, a))
+            .await?;
+        self.pause(500).await;
+        self.picture("sessions-14-long", None).await?;
+        let smooth = self.frames(2).await?;
+        println!("SEEN long session {smooth}");
+        self.key("escape")?;
+
+        // What goes wrong.
+        self.says("limit").await?;
+        self.sees("limit reached", 10, |s, cx| {
+            let layer = s.session_layer.read(cx);
+            layer.work(a).is_some_and(|w| w.failure().is_some())
+        })
+        .await?;
+        self.pause(400).await;
+        self.look_at(1., false)?;
+        self.picture("sessions-15-limit", None).await?;
+        let b = self
+            .begins(
+                Provider::Acp {
+                    preset_or_custom: "gemini".into(),
+                },
+                "leave",
+            )
+            .await?;
+        self.sees("it quit", 15, |s, cx| {
+            let layer = s.session_layer.read(cx);
+            layer.work(b).is_some_and(|w| w.failure().is_some())
+        })
+        .await?;
+        self.look_at(1., false)?;
+        self.pause(900).await;
+        self.picture("sessions-16-quit", None).await?;
+        self.says("go on with the list").await?;
+        self.sees("goes on after it quit", 15, |s, cx| {
+            let chosen = s.working.chosen;
+            let layer = s.session_layer.read(cx);
+            chosen
+                .and_then(|c| layer.work(c))
+                .is_some_and(|w| w.failure().is_none() && w.ended.is_some())
+        })
+        .await?;
+
+        // Five at once.
+        let gemini = Provider::Acp {
+            preset_or_custom: "gemini".into(),
+        };
+        for (who, words) in [
+            (Provider::Claude, "stream the summaries"),
+            (gemini.clone(), "stream the archive"),
+            (Provider::Claude, "stream the covers"),
+            (gemini, "stream the authors"),
+        ] {
+            self.begins(who, words).await?;
+        }
+        self.update(|s, w, cx| s.choose_session(Some(a), w, cx))?;
+        self.says("stream the dates").await?;
+        self.look_at(0.42, true)?;
+        self.pause(1200).await;
+        let working = self.shell.read_with(self.cx, |s, cx| {
+            let layer = s.session_layer.read(cx);
+            layer.works.iter().filter(|w| w.works()).count()
+        })?;
+        println!("SEEN {working} at work at once");
+        record("five at once", working == 5);
+        let smooth = self.frames(4).await?;
+        println!("SEEN five from afar {smooth}");
+        self.picture("sessions-17-five", None).await?;
+        self.look_at(0.75, false)?;
+        self.pause(700).await;
+        let smooth = self.frames(4).await?;
+        println!("SEEN five near {smooth}");
+        self.sees("all ready", 90, |s, cx| {
+            let layer = s.session_layer.read(cx);
+            layer.works.iter().all(|w| !w.works())
+        })
+        .await?;
+
+        // A narrow window.
+        self.cx
+            .update(|w, _| w.resize(gpui::size(gpui::px(900.), gpui::px(700.))))?;
+        self.pause(900).await;
+        self.look_at(0.7, false)?;
+        self.pause(700).await;
+        self.picture("sessions-18-narrow", None).await?;
+        self.update(|s, w, cx| s.open_whole(a, None, w, cx))?;
+        self.pause(700).await;
+        self.picture("sessions-19-narrow-whole", None).await?;
+        self.key("escape")?;
+        self.cx
+            .update(|w, _| w.resize(gpui::size(gpui::px(1440.), gpui::px(900.))))?;
+        self.pause(1500).await;
+
+        // They are still there after going away and coming back.
+        let many = self.shell.read_with(self.cx, |s, cx| {
+            s.session_layer.read(cx).works.iter().count()
+        })?;
+        self.update(|s, _, cx| {
+            s.leave_sessions(cx);
+            s.read_sessions(cx);
+        })?;
+        self.sees("still there", 10, |s, cx| {
+            let layer = s.session_layer.read(cx);
+            layer.works.iter().count() == many
+        })
+        .await?;
+        println!("REST");
+        self.pause(12_000).await;
+        Ok(())
+    }
+}

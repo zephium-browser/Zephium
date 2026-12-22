@@ -7,7 +7,6 @@ use zephium_host::cards::outside::protocol as agent;
 use zephium_ui::sign::Sign;
 
 use super::live::Key;
-use super::model::known;
 use super::*;
 
 /// Something that goes along with what is said.

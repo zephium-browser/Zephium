@@ -47,7 +47,7 @@ struct Come {
 /// What the window knows of the coding agents of its workspace.
 #[derive(Default)]
 pub(super) struct Working {
-    live: HashMap<CardId, live::Live>,
+    pub(super) live: HashMap<CardId, live::Live>,
     /// The one that is spoken to.
     pub(super) chosen: Option<CardId>,
     /// The one that is about to be started.
@@ -127,7 +127,7 @@ impl Shell {
             SessionIntent::Open(card) => self.open_whole(*card, None, window, cx),
             SessionIntent::Answer(card, n) => self.answer_session(*card, *n, cx),
             SessionIntent::File(card, n) => self.open_whole(*card, Some(*n), window, cx),
-            SessionIntent::Link(_, url) => {
+            SessionIntent::Link(url) => {
                 self.session_layer.update(cx, |l, cx| l.open(None, cx));
                 self.open_page(url.clone(), crate::model::Origin::Field);
             }

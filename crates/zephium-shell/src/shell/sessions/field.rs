@@ -81,7 +81,7 @@ impl Shell {
     }
 
     /// Gives the keyboard to the field, with what was begun there before.
-    pub(super) fn open_words(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn open_words(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_words(window, cx);
         if let Some(field) = &self.working.field {
             field.input.update(cx, |s, cx| s.focus(window, cx));
@@ -254,7 +254,12 @@ impl Shell {
         }
     }
 
-    fn set_field(&mut self, words: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn set_field(
+        &mut self,
+        words: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(field) = &self.working.field {
             field.input.update(cx, |s, cx| {
                 s.set_value(words, window, cx);
