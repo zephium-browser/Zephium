@@ -256,7 +256,6 @@ impl Shell {
             )
             .control(
                 Button::new("profiles-new", "New profile")
-                    .size(ButtonSize::Small)
                     .on_press(act(cx, |this, window, cx| this.new_profile(window, cx))),
             );
         let mut rows = vec![(

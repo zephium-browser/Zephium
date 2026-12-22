@@ -14,7 +14,7 @@ impl Shell {
             Part::new("Downloads", self.saving_rows(cx)),
             Part::new("Memory and battery", self.rest_rows(window, cx)),
             Part::new("Language", self.language_rows(cx)),
-            Part::new("Your data", self.data_rows(cx)),
+            Part::new("Import and export", self.data_rows(cx)),
         ]
     }
 
@@ -114,7 +114,7 @@ impl Shell {
                 P::SwitchOpen,
                 "Switch to an open page",
                 self.is_on(P::SwitchOpen, false),
-                "Reuse a page in this workspace when you open the same address.",
+                "Opening an address again brings you to the page you have.",
                 cx,
             ),
         ));
@@ -123,9 +123,9 @@ impl Shell {
             "keep videos in view picture in picture video small window".into(),
             self.switch(
                 P::Pip,
-                "Keep videos in view",
+                "Picture in picture",
                 pip,
-                "A playing video goes on in a small window when you leave its page.",
+                "A playing video stays in a small window when you leave its page.",
                 cx,
             ),
         ));
@@ -229,7 +229,7 @@ impl Shell {
                     this.set(P::Exceptions, V::Text(left.join("\n")), cx);
                 }))
         });
-        let row = SettingRow::new("awake", "Sites that never rest")
+        let row = SettingRow::new("awake", "Sites that never sleep")
             .about("For a site that has to keep working behind the others, like a call or music.")
             .control(TextField::new(&input, "Add a site", size::kept() * 1.7));
         if sites.is_empty() {

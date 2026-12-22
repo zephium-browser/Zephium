@@ -23,11 +23,10 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     ] {
         shots.bench.update(|s, _, cx| s.show_settings(group, cx))?;
         shots.rest()?;
-        // Nothing downloads here, and that says so.
-        shots.bench.update(|s, _, cx| s.unsay(cx))?;
         shots.take(name)?;
     }
     sites(shots)?;
+    account(shots)?;
     for (name, words) in [
         ("find-sleep", "sleep"),
         ("find-many", "history"),
@@ -114,4 +113,80 @@ fn sites(shots: &mut Shots) -> anyhow::Result<()> {
         .bench
         .update(|s, _, cx| s.look_at_one_site("meet.google.com", cx))?;
     shots.take("sites-one")
+}
+
+/// Somebody signed in, what could not be read, and a model of one's own.
+fn account(shots: &mut Shots) -> anyhow::Result<()> {
+    use zephium_host::settings::{
+        account::{Device, Summary},
+        provider::Here,
+    };
+    let device = |id: &str, name: &str, current| Device {
+        id: id.into(),
+        name: name.into(),
+        current,
+    };
+    let person = |name: &str, devices| Summary {
+        id: "person".into(),
+        person: name.into(),
+        email: "jona.lindqvist@example.com".into(),
+        plan: Some("Zephium Pro".into()),
+        usage: Some("12.40 of 40.00 credits used from your current allowance.".into()),
+        devices,
+        billing: true,
+        paid: true,
+    };
+    let devices = vec![
+        device("1", "Zephium on macOS", true),
+        device("2", "Zephium on Windows", false),
+        device("3", "Zephium on macOS", false),
+    ];
+    shots.bench.update(|s, _, cx| {
+        s.show_settings(Group::Account, cx);
+        s.pretend_account(
+            Some(person("Jona Lindqvist", Some(devices))),
+            None,
+            None,
+            vec![],
+            cx,
+        )
+    })?;
+    shots.take("account-in")?;
+    let why = Some("Your account couldn’t be reached. Check your connection.");
+    shots
+        .bench
+        .update(|s, _, cx| s.pretend_account(Some(person("", None)), why, None, vec![], cx))?;
+    shots.take("account-stale")?;
+    shots
+        .bench
+        .update(|s, _, cx| s.pretend_account(None, why, None, vec![], cx))?;
+    shots.take("account-offline")?;
+    let models = ["qwen3-coder:30b", "gpt-oss:20b", "llama3.3:70b"];
+    let here = || {
+        vec![Here {
+            name: "Ollama",
+            base: "http://localhost:11434/v1",
+            models: models.map(str::to_owned).into(),
+        }]
+    };
+    shots.bench.update(|s, _, cx| {
+        s.show_settings(Group::Connections, cx);
+        s.pretend_account(
+            None,
+            None,
+            Some("qwen3-coder:30b · http://localhost:11434/v1"),
+            vec![],
+            cx,
+        )
+    })?;
+    shots.take("connections-own")?;
+    shots.bench.update(|s, w, cx| {
+        s.pretend_account(None, None, None, here(), cx);
+        s.connect_a_model(w, cx)
+    })?;
+    shots.take("connections-form")?;
+    shots.bench.update(|s, _, cx| {
+        s.pretend_account(None, None, None, vec![], cx);
+        s.show_settings(Group::Agent, cx)
+    })
 }

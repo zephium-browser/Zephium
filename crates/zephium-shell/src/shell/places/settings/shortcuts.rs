@@ -2,6 +2,17 @@
 
 use super::*;
 
+/// Its keys as people write them when they look for a key: "cmd shift t".
+fn spelled(entry: &zephium_host::keymap::KeymapEntry) -> String {
+    let keys = entry.accelerator.as_deref().unwrap_or_default();
+    let mac = cfg!(target_os = "macos");
+    let named = keys.replace(
+        "CmdOrCtrl",
+        if mac { "cmd command" } else { "ctrl control" },
+    );
+    named.replace('+', " ").to_lowercase()
+}
+
 impl Shell {
     fn listen_for_keys(
         &mut self,
@@ -251,10 +262,11 @@ impl Shell {
             let part = parts.len() - 1;
             parts[part].rows.push((
                 format!(
-                    "{} shortcut keyboard {} {}",
+                    "{} shortcut keyboard {} {} {}",
                     known.name,
                     known.group,
-                    keys.unwrap_or_default()
+                    keys.unwrap_or_default(),
+                    entry.map_or_else(String::new, spelled)
                 ),
                 row.into_any_element(),
             ));
