@@ -113,7 +113,7 @@ pub enum Command {
         #[arg(long)]
         from: Option<u32>,
     },
-    /// See what can be pressed on a page you opened, or press it
+    /// List controls on a page you opened, press one or fill a field
     Use {
         id: String,
         /// The number from the list
@@ -131,9 +131,9 @@ pub enum Command {
         #[command(flatten)]
         place: Place,
     },
-    /// Leave a note on the canvas
+    /// Leave a note or cited answer on the canvas
     Put {
-        /// The note, its first line as the title. - reads it from standard input
+        /// Use the first line as the title. Pass - to read from standard input
         #[arg(required = true)]
         text: Vec<String>,
         /// Write a Markdown answer. Give page ids in citation order, separated by commas

@@ -40,10 +40,10 @@ zephium use 9fbm 4                         # press number 4 of that list
 zephium use 9fbm 3 --value "oak"           # fill field 3 without submitting
 zephium ask "How do I compare two warranties?"
 zephium time                               # today in this space
-zephium put 'The oak desk costs $40 [1].' --pages 9fbm
+zephium put "The oak desk costs 40 USD [1]." --pages 9fbm
 ```
 
-For a whole answer, pipe Markdown to `zephium put - --pages 9fbm,7k2q`. Give the ids of pages you just read in order. Cite facts with [1] or [2]. In a comparison table, cite each price and put the page number by each name. Use ![Oak desk](1) for the picture from page 1. Never supply an image address.
+For a whole answer, pipe Markdown to `zephium put - --pages 9fbm,7k2q`. Give up to eight signed-out page ids in order. Read them in this workspace before you submit the answer. A saved answer ends this run. Cite facts with [1] or [2]. In a comparison table, cite each price and put the page number by each name. Use ![Oak desk](1) for the picture from page 1. Never supply an image address.
 
 Your own pages are signed out. A page the person has open is read as they see it, and only when they allow that site. They are asked before anything that sends, pays, publishes or deletes.
 
