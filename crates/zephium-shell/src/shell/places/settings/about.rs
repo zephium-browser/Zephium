@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// Where else Zephium is.
+const LINKS: [(&str, &str); 5] = [
+    ("Website", "https://zephium.app"),
+    ("Help", "https://zephium.app/docs"),
+    ("GitHub", "https://github.com/zephium-browser/Zephium"),
+    ("Discord", "https://discord.gg/tyveTUyEp7"),
+    ("YouTube", "https://www.youtube.com/@crynta"),
+];
+
 impl Shell {
     /// None where this copy doesn't update itself.
     fn update_state(&self) -> Option<Update> {
@@ -42,8 +51,55 @@ impl Shell {
         let (words, action) = self.update_words();
         let update = self.update_state();
         let turns = action.is_none() && update.is_some();
+        let look = cx.look();
+        let mark = self.everyday.settings.mark.get_or_insert_with(|| {
+            let mark = include_bytes!("../../../../../../packaging/icons/128x128@2x.png");
+            crate::media::decode(mark, 256).map(std::sync::Arc::new)
+        });
+        let links = LINKS.iter().enumerate().map(|(n, (name, url))| {
+            Button::new(("elsewhere", n), *name)
+                .size(ButtonSize::Small)
+                .on_press(act(cx, move |this, window, cx| {
+                    this.open_from_place((*url).into(), (*name).into(), window, cx)
+                }))
+        });
+        let who = div()
+            .flex()
+            .items_center()
+            .gap(space::s16())
+            .px(space::s12())
+            .children(
+                mark.clone()
+                    .map(|mark| gpui::img(mark).size(size::greeting() / 2.)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::s12())
+                    .child(
+                        div()
+                            .child(
+                                div()
+                                    .step(text::heading())
+                                    .text_color(look.ink.primary)
+                                    .child("Zephium"),
+                            )
+                            .child(
+                                div()
+                                    .step(text::body())
+                                    .text_color(look.ink.tertiary)
+                                    .child("A browser and a workspace, for you and your agents."),
+                            ),
+                    )
+                    .child(div().flex().flex_wrap().gap(space::s6()).children(links)),
+            );
+        let who = vec![(
+            "zephium website help docs github discord youtube community".into(),
+            who.into_any_element(),
+        )];
         let mut version =
-            SettingRow::new("version", concat!("Zephium ", env!("CARGO_PKG_VERSION"))).about(words);
+            SettingRow::new("version", concat!("Version ", env!("CARGO_PKG_VERSION"))).about(words);
         if turns {
             version = version.control(zephium_ui::parts::RunMark::new(
                 zephium_ui::parts::RunState::Working(Turning::Going),
@@ -115,6 +171,7 @@ impl Shell {
             "https://easylist.to/",
         ));
         vec![
+            Part::new("", who).bare(),
             Part::new("", rows),
             Part::new("Built on the work of others", thanks),
         ]

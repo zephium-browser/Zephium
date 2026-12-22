@@ -434,7 +434,7 @@ impl Shell {
         }
     }
 
-    fn remove_site(&mut self, words: &str, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn remove_site(&mut self, words: &str, w: &mut Window, cx: &mut Context<Self>) {
         let Some(site) = zephium_core::time::normalize_site(words.trim()) else {
             self.notice("Enter a site like example.com.", cx);
             return;
@@ -456,7 +456,12 @@ impl Shell {
                         }
                         this.browse_then(
                             Ask::Site(SiteAsk::ClearData(origin)),
-                            Self::clear_done,
+                            move |this, done, cx| {
+                                if done.is_ok() {
+                                    this.forget_cookies_of(&site);
+                                }
+                                this.clear_done(done, cx);
+                            },
                             cx,
                         );
                     },
@@ -467,40 +472,8 @@ impl Shell {
         );
     }
 
-    pub(super) fn site_data_rows(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Vec<Row> {
-        let input = self.typed(
-            "cookie-site",
-            "example.com",
-            String::new(),
-            |_, _, _| false,
-            w,
-            cx,
-        );
-        let entry = input.clone();
-        let data = SettingRow::new("site-data", "Data by site")
-            .control(
-                Button::new("list-storage", "List sites").on_press(act(cx, |this, _, cx| {
-                    this.browse(Ask::Site(SiteAsk::StoredSites), cx);
-                })),
-            )
-            .under(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(space::s8())
-                    .child(TextField::new(&input, "Site to clear", size::kept() * 1.7))
-                    .child(Button::new("clear-site-data", "Remove…").on_press(act(
-                        cx,
-                        move |this, w, cx| {
-                            let words = entry.read(cx).value();
-                            this.remove_site(&words, w, cx);
-                        },
-                    ))),
-            );
-        let mut rows = vec![(
-            "clear cookies site data storage sign out".into(),
-            data.into_any_element(),
-        )];
+    pub(super) fn erase_rows(&self, cx: &Context<Self>) -> Vec<Row> {
+        let mut rows = Vec::new();
         for (kind, title, detail, terms) in [
             (
                 Erase::Cookies,
@@ -525,58 +498,6 @@ impl Shell {
                 .about(detail)
                 .control(kind.menu(title, detail, cx));
             rows.push((format!("clear remove {terms}"), row.into_any_element()));
-        }
-        if let Some((sites, partial)) = self
-            .everyday
-            .view
-            .as_ref()
-            .and_then(|v| v.sites.value.stored.as_ref())
-        {
-            let query = self
-                .everyday
-                .settings
-                .find
-                .as_ref()
-                .map(|f| f.read(cx).value().trim().to_lowercase())
-                .unwrap_or_default();
-            let matches = sites.iter().filter(|s| {
-                query
-                    .split_whitespace()
-                    .all(|w| s.name.contains(w) || "privacy cookies storage site data".contains(w))
-            });
-            let count = matches.clone().count();
-            let detail = match (partial, count) {
-                (true, _) => "This system can list only some sites.",
-                (_, 0) => "No sites found.",
-                (_, n) if n > 32 => {
-                    "Showing the first 32. Search settings for a site to narrow the list."
-                }
-                _ => "Remove a site’s data to sign out.",
-            };
-            rows.push((
-                "stored site data cookies".into(),
-                SettingRow::new("storage-count", format!("{count} sites"))
-                    .about(detail)
-                    .into_any_element(),
-            ));
-            for (i, site) in matches.take(32).enumerate() {
-                let name = site.name.clone();
-                let row = SettingRow::new(("stored-site", i), name.clone())
-                    .about(match (site.cookies, site.storage) {
-                        (true, true) => "Cookies and storage",
-                        (true, false) => "Cookies",
-                        _ => "Storage",
-                    })
-                    .control(
-                        Button::new(("clear-stored", i), "Remove…")
-                            .kind(ButtonKind::Bare)
-                            .on_press(act(cx, move |this, w, cx| this.remove_site(&name, w, cx))),
-                    );
-                rows.push((
-                    format!("cookies storage site data {}", site.name),
-                    row.into_any_element(),
-                ));
-            }
         }
         rows
     }

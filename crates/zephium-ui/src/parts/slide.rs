@@ -259,7 +259,7 @@ impl RenderOnce for Switch {
                                     gpui::white()
                                 };
                                 let side = size::switch_mark();
-                                let thin = px(1.5);
+                                let thin = line::focus();
                                 let mark = area(side + (thin - side) * part, side);
                                 window.paint_quad(gpui::quad(
                                     Bounds::centered_at(piece.center(), mark),

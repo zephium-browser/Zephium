@@ -22,7 +22,7 @@ use zephium_ui::parts::{
     Typed as _,
 };
 use zephium_ui::sign::{Glyph, Sign};
-use zephium_ui::tokens::{line, radius, size, space, text, ActiveLook as _, Look};
+use zephium_ui::tokens::{line, motion, radius, size, space, text, ActiveLook as _, Look};
 
 mod about;
 mod account;
@@ -35,6 +35,7 @@ mod general;
 mod languages;
 mod permissions;
 mod shortcuts;
+mod sites;
 mod themes;
 use super::keys::{pressed, shown, KNOWN};
 use super::settings_owned::Row;
@@ -50,6 +51,7 @@ pub enum Group {
     Look,
     Keys,
     Search,
+    Sites,
     Privacy,
     Passwords,
     Extensions,
@@ -65,6 +67,7 @@ impl Group {
         &[Self::General, Self::Look, Self::Keys],
         &[
             Self::Search,
+            Self::Sites,
             Self::Privacy,
             Self::Passwords,
             Self::Extensions,
@@ -83,6 +86,7 @@ impl Group {
             Self::Look => "Look",
             Self::Passwords => "Passwords",
             Self::Search => "Search",
+            Self::Sites => "Sites",
             Self::Privacy => "Privacy",
             Self::Agent => "Agent",
             Self::Extensions => "Extensions",
@@ -98,6 +102,7 @@ impl Group {
             Self::Look => Sign::Moon,
             Self::Passwords => Sign::Key,
             Self::Search => Sign::Search,
+            Self::Sites => Sign::Page,
             Self::Privacy => Sign::Shield,
             Self::Agent => Sign::Agent,
             Self::Extensions => Sign::Canvas,
@@ -195,18 +200,18 @@ fn land(row: AnyElement, anchor: gpui::ScrollAnchor, look: &Look) -> AnyElement 
                 .size(line::edge())
                 .anchor_scroll(Some(anchor)),
         )
-        .child(
-            wash.with_animation("landed-light", Animation::new(LANDED), move |el, part| {
+        .child(wash.with_animation(
+            "landed-light",
+            Animation::new(motion::fresh()),
+            move |el, part| {
                 // Held for a moment, then gone.
                 let left = if still { 1. } else { (1. - part) * 2. };
                 el.bg(light.opacity(left.clamp(0., 1.)))
-            }),
-        )
+            },
+        ))
         .child(row)
         .into_any_element()
 }
-
-const LANDED: std::time::Duration = std::time::Duration::from_millis(1600);
 
 /// Where a search came down: its row is brought into view and lights up once.
 struct Landed {
@@ -229,6 +234,41 @@ fn veil(look: &Look) -> gpui::Div {
             gpui::linear_color_stop(ground, 0.),
             gpui::linear_color_stop(ground.opacity(0.), 1.),
         ))
+}
+
+/// A value that opens the few it can be.
+fn choice(
+    id: impl Into<gpui::ElementId>,
+    now: &'static str,
+    of: Vec<(
+        &'static str,
+        bool,
+        impl Fn(&mut Window, &mut gpui::App) + 'static,
+    )>,
+) -> AnyElement {
+    let id = id.into();
+    let part = |name: &'static str| gpui::ElementId::from((id.clone(), name));
+    let items = of.into_iter().map(|(word, chosen, press)| {
+        let item = MenuItem::new(part(word), word).on_press(press);
+        if chosen {
+            item.ticked()
+        } else {
+            item
+        }
+    });
+    let menu = Menu::new(part("menu"), size::kept() * 1.7).group(items.collect());
+    let value = part("value");
+    Opens::new(
+        part("open"),
+        move |open, press| {
+            MenuButton::new(value.clone(), now)
+                .open(open)
+                .on_press(move |w, cx| press(w, cx))
+        },
+        Body::Menu(menu),
+    )
+    .anchor(gpui::Anchor::TopRight)
+    .into_any_element()
 }
 
 /// How wide the index is, and the page beside it.
@@ -267,7 +307,9 @@ pub(in crate::shell) struct Place {
     preview: Option<zephium_ui::recipe::Library>,
     edit_generation: u64,
     saving_startup: Option<gpui::EntityId>,
-    inspected: Option<zephium_core::permissions::PageOrigin>,
+    sites: sites::State,
+    /// Zephium's own mark, for About.
+    mark: Option<Option<std::sync::Arc<gpui::RenderImage>>>,
     editing: Option<String>,
     transfer: Option<gpui::Task<()>>,
     find: Option<Entity<InputState>>,
@@ -307,7 +349,7 @@ impl Place {
         self.naming = false;
         self.custom = false;
         self.controls = Default::default();
-        self.inspected = None;
+        self.sites = Default::default();
         self.transfer = None;
         self.listens = None;
         self.landed = None;
@@ -376,9 +418,7 @@ impl Shell {
                 .update(cx, |input, cx| input.set_value("", window, cx));
             return true;
         }
-        if std::mem::take(&mut place.naming)
-            || place.inspected.take().is_some()
-            || place.editing.take().is_some()
+        if std::mem::take(&mut place.naming) || place.sites.fold() || place.editing.take().is_some()
         {
             cx.notify();
             return true;
@@ -732,6 +772,7 @@ impl Shell {
             Group::Keys => self.key_parts(cx),
             Group::Search => self.search_parts(window, cx),
             Group::Privacy => self.privacy_parts(window, cx),
+            Group::Sites => self.site_parts(window, cx),
             Group::Passwords => self.password_parts(cx),
             Group::Extensions => vec![Part::new("", self.extension_rows(window, cx))],
             Group::Agent => self.agent_parts(window, cx),

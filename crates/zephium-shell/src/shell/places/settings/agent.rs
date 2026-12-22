@@ -272,6 +272,9 @@ impl Shell {
         }
         rows
     }
+    pub(super) fn rules(&self) -> std::sync::Arc<Rules> {
+        self.store.state.settings.value.rules()
+    }
     fn rule_switch(
         &self,
         id: impl Into<gpui::ElementId>,
@@ -413,7 +416,7 @@ impl Shell {
         .into_any_element()
     }
     pub(super) fn agent_parts(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Vec<Part> {
-        let rules = self.store.state.settings.value.rules();
+        let rules = self.rules();
         let mut general = self.agent_rows(cx).into_iter();
         let mut parts = vec![Part::new("", general.next().into_iter().collect())];
         if !(self.is_on(P::Agents, true) && self.is_on(P::Work, true)) {
@@ -439,7 +442,7 @@ impl Shell {
         parts.push(Part::new("What it may do", may.collect()));
         parts.push(Part::new(
             "Sites it may read",
-            self.reading_rows(&rules, w, cx),
+            self.reading_rows(&rules, cx),
         ));
         parts.push(Part::new("Skills", self.skill_rows(&rules, cx)));
         let mut memory = vec![row(
@@ -460,65 +463,75 @@ impl Shell {
         parts
     }
 
-    fn reading_rows(&mut self, rules: &Rules, w: &mut Window, cx: &mut Context<Self>) -> Vec<Row> {
-        let mut rows = Vec::new();
-        let other = if rules.other_sites() {
-            Access::Allow
+    /// What holds for every site without a rule of its own.
+    pub(super) fn other_sites_row(&self, rules: &Rules, cx: &Context<Self>) -> Row {
+        let any = rules.other_sites();
+        let said = if any {
+            "Any public page"
         } else {
-            Access::Never
+            "Only sites you allow"
         };
+        let choices = [
+            ("Any public page", Access::Allow),
+            ("Only sites you allow", Access::Never),
+        ]
+        .map(|(word, value)| {
+            let now = any == (value == Access::Allow);
+            let press = act(cx, move |this: &mut Self, w, cx| {
+                this.change_access(Rule::OtherSites, None, Some(value), w, cx)
+            });
+            (word, now, press)
+        });
+        row(
+            SITES,
+            SettingRow::new("other-sites", "The agent reads")
+                .about("On every site without a rule of its own.")
+                .control(choice("other-sites-menu", said, choices.into())),
+        )
+    }
+
+    pub(super) fn reading_picker(
+        &self,
+        name: &str,
+        now: Option<Access>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let word = |value| match value {
+            None => "As every other site",
+            Some(Access::Never) => "Never reads it",
+            Some(_) => "May read it",
+        };
+        let choices = [None, Some(Access::Allow), Some(Access::Never)].map(|value| {
+            let site = name.to_owned();
+            let press = act(cx, move |this: &mut Self, w, cx| {
+                if value != now {
+                    this.change_access(Rule::Site(site.clone()), now, value, w, cx)
+                }
+            });
+            (word(value), value == now, press)
+        });
+        choice("site-agent-menu", word(now), choices.into())
+    }
+
+    fn reading_rows(&mut self, rules: &Rules, cx: &mut Context<Self>) -> Vec<Row> {
+        let mut rows = Vec::new();
+        rows.push(self.other_sites_row(rules, cx));
+        let own = rules.sites.len();
         rows.push(row(
             SITES,
-            SettingRow::new("other-sites", "Read unlisted sites")
-                .about("Choose Never to limit the agent to sites you allow below.")
-                .control(self.rule_picker(ACTIONS.len() + 64, Rule::OtherSites, other, cx)),
+            SettingRow::new("agent-sites", "Single sites")
+                .about(match own {
+                    0 => "Let it read one site, or keep it out of one.".to_owned(),
+                    1 => "One site has a rule of its own.".to_owned(),
+                    n => format!("{n} sites have a rule of their own."),
+                })
+                .control(
+                    Button::new("agent-sites-open", "Sites…")
+                        .on_press(act(cx, |this, window, cx| {
+                            this.turn_group(Group::Sites, window, cx)
+                        })),
+                ),
         ));
-        let input = self.typed(
-            "agent-site",
-            "example.com",
-            String::new(),
-            |_, _, _| false,
-            w,
-            cx,
-        );
-        let mut controls = div()
-            .flex()
-            .flex_wrap()
-            .gap(space::s8())
-            .child(TextField::new(&input, "Site", size::kept() * 1.65));
-        for (label, value) in [("Never", Access::Never), ("Allow", Access::Allow)] {
-            let input = input.clone();
-            controls = controls.child(Button::new(label, self.tr(label)).on_press(act(
-                cx,
-                move |this, w, cx| {
-                    let words = input.read(cx).value();
-                    let site = zephium_core::time::normalize_site(&words)
-                        .filter(|_| !words.contains(['/', ':', '?', '#', '@', '\\']));
-                    let Some(site) = site else {
-                        this.notice("Write a site like example.com.", cx);
-                        return;
-                    };
-                    this.change_access(Rule::Site(site), None, Some(value), w, cx)
-                },
-            )));
-        }
-        rows.push(row(
-            SITES,
-            SettingRow::new("agent-access", "Sites the agent can use")
-                .about("Rules cover subdomains. A block always wins. Sensitive pages stay private.")
-                .under(controls),
-        ));
-        for (i, (site, value)) in rules.sites.iter().enumerate() {
-            rows.push(row(
-                SITES,
-                SettingRow::new(("site-rule", i), site.clone()).control(self.rule_picker(
-                    ACTIONS.len() + i,
-                    Rule::Site(site.clone()),
-                    *value,
-                    cx,
-                )),
-            ));
-        }
         let show = self.everyday.settings.agent.history;
         let mut history = SettingRow::new("rule-history", "Rule history")
             .about("The last 64 changes in this profile.")
