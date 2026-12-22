@@ -1,6 +1,7 @@
 //! What the lead writes becomes the answer: piece by piece while it is being
 //! written, then once more as a whole.
 use super::*;
+use crate::workspace::answer::layout;
 use crate::workspace::answer::written::{self, Pages};
 
 impl<H: Host + Checkpoints + 'static> Run<H> {
@@ -69,8 +70,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let choice = self.answer().blocks().iter().any(|b| {
             matches!(&b.part, Part::Written { section: Section::Grid { rows, .. } } if rows.len() > 1)
         });
+        let unsold = layout::unsold(
+            self.answer().blocks(),
+            &self.state.sources,
+            &self.state.request.words,
+        );
         (choice || !doubtful.is_empty() || !missing.is_empty())
-            .then(|| model::review::ask(&doubtful, &missing))
+            .then(|| model::review::ask(&doubtful, &missing, &unsold))
     }
 
     pub(super) async fn amend(&mut self, fixes: &[model::review::Fix]) -> Result<()> {

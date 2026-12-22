@@ -2,12 +2,13 @@
 //! exact decimals, without jumps, recursion or calls.
 mod days;
 mod known;
-mod layout;
+pub(crate) mod layout;
 mod world;
 pub use days::{Cost, Costs, Day, Stop};
 pub use known::{Basis, Known, Place};
 pub use layout::{Layout, Shows, Stands, Thing};
 pub use world::{Appointment, Clock};
+mod sold;
 mod sums;
 mod verdict;
 mod waits;
@@ -866,7 +867,8 @@ impl Answer {
         request: &str,
     ) -> Result<BTreeMap<u16, Output>> {
         let mut lead = None;
-        let values = self.evaluate(sources, request, &mut lead)?;
+        let mut values = self.evaluate(sources, request, &mut lead)?;
+        self.settle(&mut values, sources, request);
         if let Some(part) = lead {
             require(
                 self.blocks
@@ -876,6 +878,72 @@ impl Answer {
             )?;
         }
         Ok(values)
+    }
+
+    /// The one the figures pick out, where the head takes another: a figure
+    /// that decided nothing marks none of them, also after a setting moves.
+    fn settle(&self, values: &mut BTreeMap<u16, Output>, sources: &[Source], request: &str) {
+        let Some(head) = self.blocks.iter().find_map(|b| match &b.part {
+            Part::Written {
+                section: Section::Title { text },
+            } => Some(text),
+            _ => None,
+        }) else {
+            return;
+        };
+        let picks = |out: &Output| {
+            matches!(
+                out,
+                Output::Table(_, Some(_))
+                    | Output::Comparison {
+                        recommended: Some(_),
+                        ..
+                    }
+            )
+        };
+        if !values.values().any(picks) {
+            return;
+        }
+        // As it was when the head was written.
+        let mut before = self.clone();
+        for block in &mut before.blocks {
+            if let Part::Control { value, .. } = &mut block.part {
+                *value = self.written_for.get(&block.id).map_or(*value, |old| *old);
+            }
+        }
+        let then = match before == *self {
+            true => None,
+            false => before.evaluate(sources, request, &mut None).ok(),
+        };
+        for block in &self.blocks {
+            let Some(now) = values.get_mut(&block.id) else {
+                continue;
+            };
+            let was = then.as_ref().and_then(|then| then.get(&block.id));
+            let (names, pick): (Vec<&str>, _) = match (&block.part, was.unwrap_or(now)) {
+                (Part::Table { columns, .. }, Output::Table(_, Some(pick))) => {
+                    (columns.iter().map(String::as_str).collect(), *pick)
+                }
+                (_, Output::Comparison { rows, recommended }) => {
+                    let Some(pick) = rows
+                        .iter()
+                        .position(|row| Some(row.name.source) == *recommended)
+                    else {
+                        continue;
+                    };
+                    (rows.iter().map(|r| r.name.text.as_str()).collect(), pick)
+                }
+                _ => continue,
+            };
+            if layout::agrees(head, names, pick) {
+                continue;
+            }
+            match now {
+                Output::Table(_, pick) => *pick = None,
+                Output::Comparison { recommended, .. } => *recommended = None,
+                _ => {}
+            }
+        }
     }
 
     fn evaluate(

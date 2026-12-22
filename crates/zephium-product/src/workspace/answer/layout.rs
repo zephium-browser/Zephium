@@ -417,9 +417,13 @@ impl Found {
         } else if !self.things.is_empty() {
             // The pictures of a choice are those of the things themselves.
             left(&[&facts, &further, &fact]);
+            let (things, pick) = on_sale(self.things, self.pick, head, pages);
             Stands::Choice {
-                pick: self.pick.filter(|i| agrees(head, &self.things, *i)),
-                things: telling(self.things),
+                pick: pick.filter(|i| {
+                    let names = things.iter().map(|t| t.name.as_str());
+                    agrees(head, names, *i)
+                }),
+                things: telling(things),
                 drawn: self.drawn,
                 table: self.table,
             }
@@ -560,11 +564,16 @@ fn letters(text: &str) -> HashSet<String> {
 }
 
 /// Whether the head does not speak for another of these things than the one
-/// in bold. Where the two differ, none of them is held out as the one.
-fn agrees(head: &str, things: &[Thing], pick: usize) -> bool {
+/// picked out. Where the two differ, none of them is held out as the one.
+pub(super) fn agrees<'a>(
+    head: &str,
+    names: impl IntoIterator<Item = &'a str>,
+    pick: usize,
+) -> bool {
     let head = letters(head);
-    let names = things.iter().map(|t| letters(&t.name));
     let named: Vec<(usize, HashSet<String>)> = names
+        .into_iter()
+        .map(letters)
         .enumerate()
         .filter(|(_, name)| !name.is_empty() && name.is_subset(&head))
         .collect();
@@ -577,6 +586,57 @@ fn agrees(head: &str, things: &[Thing], pick: usize) -> bool {
         })
         .peekable();
     whole.peek().is_none() || whole.any(|(i, _)| *i == pick)
+}
+
+/// What of these can be bought today, where that leaves a choice, and which
+/// of it the head takes. The one it takes stays whatever its page says: an
+/// answer never takes what it does not show.
+fn on_sale(
+    things: Vec<Thing>,
+    pick: Option<usize>,
+    head: &str,
+    pages: &Pages,
+) -> (Vec<Thing>, Option<usize>) {
+    let used = sold::wants_used(pages.request);
+    let head = letters(head);
+    let named = |t: &Thing| {
+        let name = letters(&t.name);
+        !name.is_empty() && name.is_subset(&head)
+    };
+    let stays: Vec<bool> = things
+        .iter()
+        .map(|t| named(t) || sold::sold(t, pages, used))
+        .collect();
+    if stays.iter().filter(|s| **s).count() < 2 {
+        return (things, pick);
+    }
+    let pick = pick.filter(|i| stays.get(*i) == Some(&true));
+    let pick = pick.map(|i| stays[..i].iter().filter(|s| **s).count());
+    let mut stays = stays.iter();
+    let things: Vec<Thing> = things
+        .into_iter()
+        .filter(|_| stays.next() == Some(&true))
+        .collect();
+    let pick = pick.or_else(|| {
+        let mut heads = (0..things.len()).filter(|i| named(&things[*i]));
+        heads.next().filter(|_| heads.next().is_none())
+    });
+    (things, pick)
+}
+
+/// What these blocks offer to buy that nobody sells today, by name.
+pub(crate) fn unsold(blocks: &[Block], sources: &[Source], request: &str) -> Vec<String> {
+    let pages = Pages::new(sources, request);
+    let used = sold::wants_used(request);
+    let mut gone = vec![];
+    for block in blocks {
+        if let Part::Written { section } = &block.part {
+            let (things, _) = things(section, &pages);
+            let not = things.into_iter().filter(|t| !sold::sold(t, &pages, used));
+            gone.extend(not.map(|t| t.name));
+        }
+    }
+    gone
 }
 
 /// The things without what is the same of all of them, which helps nobody to
@@ -996,16 +1056,10 @@ mod tests {
 
     #[test]
     fn what_the_head_speaks_against_is_not_held_out() {
-        let thing = |name: &str| Thing {
-            name: name.into(),
-            page: None,
-            own: false,
-            places: vec![],
-        };
-        let phones = [thing("iPhone 17"), thing("iPhone 17 Pro")];
-        assert!(!agrees("Choose the iPhone 17 Pro for the kids", &phones, 0));
-        assert!(agrees("Choose the iPhone 17 Pro for the kids", &phones, 1));
-        assert!(agrees("The iPhone 17 is plenty", &phones, 0));
-        assert!(agrees("The cheaper one is plenty", &phones, 0));
+        let phones = ["iPhone 17", "iPhone 17 Pro"];
+        assert!(!agrees("Choose the iPhone 17 Pro for the kids", phones, 0));
+        assert!(agrees("Choose the iPhone 17 Pro for the kids", phones, 1));
+        assert!(agrees("The iPhone 17 is plenty", phones, 0));
+        assert!(agrees("The cheaper one is plenty", phones, 0));
     }
 }
