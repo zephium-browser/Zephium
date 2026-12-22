@@ -12,7 +12,8 @@
         "url": "/login.html",
         "eval": "await focusFields(); return document.getElementById('1p-menu-live-region') !== null"
       }
-    ]
+    ],
+    "known": "its button in sign-in fields waits for an account"
   },
   {
     "name": "AdBlock",
