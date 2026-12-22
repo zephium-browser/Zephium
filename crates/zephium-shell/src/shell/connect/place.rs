@@ -52,21 +52,11 @@ impl Shell {
         }));
     }
 
-    fn suggestion(&self, pending: &records::Pending) -> Suggestion {
+    fn suggestion(&self, pending: &records::Pending) -> Option<Suggestion> {
         let state = &self.store.state;
-        match &pending.proposal {
-            records::Proposal::Plan(steps) => Suggestion {
-                id: pending.id,
-                text: steps
-                    .iter()
-                    .map(|s| s.title.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" · ")
-                    .into(),
-                from: "Proposed plan".into(),
-                holds: "Starts the available tasks".into(),
-                watches: false,
-            },
+        Some(match &pending.proposal {
+            // It stands with the answer it belongs to, and is started there.
+            records::Proposal::Plan(_) => return None,
             records::Proposal::Learn(l) => Suggestion {
                 id: pending.id,
                 text: l.text.clone().into(),
@@ -102,7 +92,7 @@ impl Shell {
                 holds: "".into(),
                 watches: true,
             },
-        }
+        })
     }
 
     /// The name of any workspace, as the sidebar says it.
@@ -418,7 +408,7 @@ impl Shell {
             .attention
             .suggestions
             .values()
-            .map(|s| self.suggestion(s))
+            .filter_map(|s| self.suggestion(s))
             .collect();
         self.set_suggestions(suggestions, cx);
     }
