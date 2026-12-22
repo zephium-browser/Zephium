@@ -1024,6 +1024,21 @@ const playerText = () => JSON.stringify({
   assert.ok(!home.finding());
   assert.equal(home.player.events[EVENT].length, 1);
 
+  // A watch page can request playback and signal the hold between polls,
+  // before DOMContentLoaded. A media event alone must never force a reload.
+  for (const event of ['emptied', 'play', 'waiting']) {
+    const direct = youtube({ readyState: 'loading' });
+    direct.fire(event);
+    assert.deepEqual(direct.player.loads, []);
+    direct.signal();
+    assert.deepEqual(direct.player.loads, [['v1', 0]], event);
+    direct.fire('play');
+    direct.fire('waiting');
+    direct.signal();
+    assert.equal(direct.player.events[EVENT].length, 1);
+    assert.equal(direct.player.loads.length, 1);
+  }
+
   // An event before watching began starts it.
   const beforeWatch = youtube({ readyState: 'loading' });
   beforeWatch.find();

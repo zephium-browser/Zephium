@@ -440,6 +440,12 @@ reported upstream when it applies there.
   about 1.5 s before the poll acted, and on none of the 8 loads that played;
   the other 2 were raised before the listener attached. No global function is
   wrapped: a wrapped `Map.prototype.has` would show in its `toString`.
+  On macOS on 2026-12-22, a direct load signalled a hold at 599 ms,
+  before DOMContentLoaded at 664 ms. Reload came at 2783 ms and content at
+  3529 ms. Another signalled at 720 ms and reloaded at 721 ms. Discovery
+  now also runs on captured media startup events (emptied, play, waiting),
+  as the probe attached in time there. Only the player's announcement and
+  checked hold state can accelerate a retry. The poll remains as fallback.
   With it (macOS, 2026-11-06, 5 videos x 5 runs and two in-page clicks per
   run): no in-page video was held 1 s or more (0 of 10, against 10 of 10
   before), and the event ended 10 of 25 direct-load holds, with a stall of
