@@ -306,7 +306,7 @@ pub(super) fn weather(shots: &mut Shots) -> anyhow::Result<()> {
     if let Some(hour) = hour {
         shots.point(hour)?;
         shots.take("hour")?;
-        shots.point(gpui::point(gpui::px(2.), gpui::px(2.)))?;
+        shots.point(gpui::Point::default())?;
     }
     shots.bench.update(|s, _, cx| {
         s.search.update(cx, |layer, cx| layer.choose_day(4, cx));
