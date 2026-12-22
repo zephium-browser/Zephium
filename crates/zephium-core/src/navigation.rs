@@ -384,7 +384,7 @@ pub const MAX_APP_LINK_SITES: usize = 512;
 /// A scheme an application link grant may name: one `external_app_link`
 /// itself would hand on.
 pub fn app_link_scheme(scheme: &str) -> bool {
-    scheme.len() <= 64
+    (2..=64).contains(&scheme.len())
         && scheme
             .bytes()
             .next()
@@ -424,13 +424,8 @@ pub fn external_app_link(target: &str) -> Option<Url> {
         return None;
     }
     let url = Url::parse(target).ok()?;
-    let scheme = url.scheme();
-    (scheme.len() <= 64
-        && !NOT_FOR_APPS.contains(&scheme)
-        && !scheme.starts_with("zephium")
-        && url.username().is_empty()
-        && url.password().is_none())
-    .then_some(url)
+    (app_link_scheme(url.scheme()) && url.username().is_empty() && url.password().is_none())
+        .then_some(url)
 }
 
 /// What a link for another application leads to.
@@ -757,6 +752,22 @@ mod tests {
         ] {
             assert!(super::external_app_link(link).is_none(), "{link}");
         }
+    }
+
+    #[test]
+    fn drive_letter_paths_are_not_application_links() {
+        for target in [
+            r"C:\Windows\System32\calc.exe",
+            "C:/Windows/System32/calc.exe",
+            r"d:\payload.bat",
+            "z:notes.txt",
+        ] {
+            assert!(super::external_app_link(target).is_none(), "{target}");
+            let scheme = target.split(':').next().unwrap().to_ascii_lowercase();
+            assert!(!super::app_link_scheme(&scheme), "{target}");
+        }
+        assert!(super::external_app_link("ab:notes").is_some());
+        assert!(super::app_link_scheme("ab"));
     }
 
     use super::*;
