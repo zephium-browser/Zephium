@@ -46,7 +46,7 @@ const MONTHS: [&str; 12] = [
     "november",
     "december",
 ];
-const WORKDAYS: u8 = 0b001_1111;
+pub(super) const WORKDAYS: u8 = 0b001_1111;
 
 /// Where words about time were found, and what they said.
 #[derive(Default)]
@@ -214,12 +214,12 @@ fn step(words: &[Word], today: Date, week_start: u8, found: &mut Found) -> usize
         found.extra.marks.push(span(1));
         return 1;
     }
-    if let Some(minutes) = duration(first)
-        && found.extra.duration.is_none()
+    if found.extra.duration.is_none()
+        && let Some((n, minutes)) = length(words)
     {
         found.extra.duration = Some(minutes);
-        found.extra.marks.push(span(1));
-        return 1;
+        found.extra.marks.push(span(n));
+        return n;
     }
     if found.repeat.is_none()
         && let Some((n, repeat)) = repeat(words)
@@ -251,6 +251,23 @@ fn step(words: &[Word], today: Date, week_start: u8, found: &mut Found) -> usize
         found.later = Some(span(1));
     }
     1
+}
+
+/// How long it takes: "30min", "30 min", "for an hour".
+fn length(words: &[Word]) -> Option<(usize, u32)> {
+    let told = words[0].text == "for";
+    let words = words.get(usize::from(told)..)?;
+    let first = words.first()?.text.as_str();
+    let used = usize::from(told);
+    if let Some(minutes) = duration(first) {
+        return Some((used + 1, minutes));
+    }
+    let many = match first {
+        "a" | "an" if told => "1",
+        n => n,
+    };
+    let unit = &words.get(1)?.text;
+    Some((used + 2, duration(&format!("{many}{unit}"))?))
 }
 
 fn weekday(word: &str, short: bool) -> Option<u8> {
@@ -511,6 +528,22 @@ pub(in crate::shell) fn say_whole_day(date: Date) -> String {
     format!("{weekday}, {} {month}", date.day())
 }
 
+/// "Fri".
+pub(super) fn say_weekday(date: Date) -> String {
+    short(&DAYS, date.weekday().into())
+}
+
+/// The first letter of a day of the week, Monday being 0.
+pub(super) fn weekday_letter(day: u8) -> String {
+    short(&DAYS, day.into()).chars().take(1).collect()
+}
+
+/// "December 2026".
+pub(super) fn say_month(date: Date) -> String {
+    let month = long(&MONTHS, usize::from(date.month()).saturating_sub(1));
+    format!("{month} {}", date.year())
+}
+
 pub fn say_repeat(repeat: &Repeat) -> String {
     let unit = match repeat.unit {
         RepeatUnit::Day => "day",
@@ -617,6 +650,9 @@ mod tests {
                 "Backup | 2026-12-19 | Every 2 weeks",
             ),
             ("Learn the piano someday", "Learn the piano | later"),
+            ("Call Anna for 30 min", "Call Anna | 30min"),
+            ("Read for an hour", "Read | 60min"),
+            ("Clean 2 hours tomorrow", "Clean | 2026-12-20 | 120min"),
         ] {
             assert_eq!(line(text), want, "{text}");
         }
@@ -630,6 +666,8 @@ mod tests {
             "March for the planet",
             "Meet at the station",
             "Buy 12 eggs",
+            "Wait for an answer",
+            "Room for 12",
             "Plan \"Good Friday\" menu",
             "Explain why every test is slow",
             "Later is better than never",

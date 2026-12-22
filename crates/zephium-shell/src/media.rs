@@ -368,6 +368,28 @@ pub fn screen_page(bytes: &[u8]) -> Option<RenderImage> {
     pixels(bytes, u32::MAX).map(render)
 }
 
+/// A picture made small enough to be kept in what one writes, as a JPEG.
+pub fn small_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
+    const MOST: usize = 384 * 1024;
+    let mut picture = pixels(bytes, 1600)?;
+    // What was clear is paper.
+    for pixel in picture.pixels_mut() {
+        let a = u32::from(pixel[3]);
+        for c in 0..3 {
+            pixel[c] = ((u32::from(pixel[c]) * a + 255 * (255 - a)) / 255) as u8;
+        }
+        pixel[3] = 255;
+    }
+    let picture = image::DynamicImage::ImageRgba8(picture).into_rgb8();
+    [85, 70, 50].into_iter().find_map(|quality| {
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
+            .encode_image(&picture)
+            .ok()?;
+        (out.len() <= MOST).then_some(out)
+    })
+}
+
 fn pixels(bytes: &[u8], side: u32) -> Option<RgbaImage> {
     if bytes.len() > 48 * 1024 * 1024 {
         return None;

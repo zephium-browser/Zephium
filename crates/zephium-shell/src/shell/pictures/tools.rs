@@ -1,0 +1,380 @@
+//! Tasks and notes as they stand beside a page, and in the middle.
+
+use super::*;
+use crate::model::ResourceId;
+use crate::shell::places::planner::TaskMenu;
+use crate::shell::places::Panel;
+use zephium_core::product::{
+    CardKind, Owner, PlannerEdit as Edit, Task, TaskContext, TaskPlan, TaskProject, TaskState,
+};
+use zephium_core::tasks::{Date, TaskPriority as Weight, TaskStep};
+
+fn task(title: &str, due: Option<Date>) -> Task {
+    Task {
+        plan: Box::default(),
+        id: ResourceId::generate(),
+        title: title.into(),
+        notes: String::new(),
+        due,
+        due_time: None,
+        deadline: None,
+        repeat: None,
+        project: None,
+        context: TaskContext {
+            owner: Owner::Person,
+            workspace: None,
+            cards: vec![],
+            source: None,
+            watch: None,
+        },
+        state: TaskState::Ready,
+        run: false,
+        review: false,
+    }
+}
+
+fn steps(done: usize, names: &[&str]) -> Vec<TaskStep> {
+    let steps = names.iter().enumerate();
+    steps
+        .map(|(i, name)| TaskStep {
+            id: ResourceId::generate().to_string(),
+            title: (*name).into(),
+            completed: i < done,
+        })
+        .collect()
+}
+
+fn seed(shots: &mut Shots) -> anyhow::Result<()> {
+    shots.bench.update(|s, _, cx| {
+        let today = s.today();
+        let day = |n: i32| today.add_days(n);
+        let projects = [
+            ("Winter exhibition", "Opening night at the print studio on 8 January."),
+            ("New headphones", ""),
+            ("Home", ""),
+        ]
+        .map(|(title, notes)| TaskProject {
+            id: ResourceId::generate(),
+            title: title.into(),
+            notes: notes.into(),
+            headings: if notes.is_empty() {
+                vec![]
+            } else {
+                vec!["Catalogue".into(), "Opening night".into()]
+            },
+        });
+        let [show, sound, home] = projects.each_ref().map(|p| Some(p.id));
+        let page = |n: usize| {
+            let mut pages = s.cards().iter().filter(|c| matches!(c.kind, CardKind::Page(_)));
+            pages.nth(n).map(|c| c.id).into_iter().collect::<Vec<_>>()
+        };
+        let here = s.workspace();
+        let mut tasks = vec![
+            Task {
+                due_time: Some("15:00".into()),
+                project: sound,
+                notes: "Under 400, and they have to be quiet on a plane.".into(),
+                plan: Box::new(TaskPlan {
+                    duration: Some(30),
+                    steps: steps(
+                        2,
+                        &["Read three reviews", "Try them on at the shop", "Ask about returns"],
+                    ),
+                    ..Default::default()
+                }),
+                context: TaskContext {
+                    owner: Owner::Person,
+                    workspace: here,
+                    cards: page(1),
+                    source: None,
+                    watch: None,
+                },
+                ..task("Choose the headphones", day(0))
+            },
+            Task {
+                project: show,
+                plan: Box::new(TaskPlan {
+                    priority: Weight::Urgent,
+                    ..Default::default()
+                }),
+                ..task("Send the print estimate to Ada", day(-1))
+            },
+            Task {
+                due_time: Some("11:30".into()),
+                project: show,
+                plan: Box::new(TaskPlan {
+                    heading: Some("Catalogue".into()),
+                    duration: Some(20),
+                    ..Default::default()
+                }),
+                ..task("Call Leon about the proofs", day(0))
+            },
+            task("Reply to the landlord", day(0)),
+            Task {
+                project: show,
+                plan: Box::new(TaskPlan {
+                    priority: Weight::High,
+                    heading: Some("Catalogue".into()),
+                    labels: vec!["print".into()],
+                    steps: steps(1, &["Cover", "Captions", "Print copy"]),
+                    ..Default::default()
+                }),
+                deadline: day(9),
+                ..task(
+                    "Prepare the winter catalogue with all the photographs from last year’s opening",
+                    day(0),
+                )
+            },
+            Task {
+                project: home,
+                ..task("Water the olive tree", day(0))
+            },
+            Task {
+                project: show,
+                plan: Box::new(TaskPlan {
+                    heading: Some("Opening night".into()),
+                    ..Default::default()
+                }),
+                ..task("Order flowers for the entrance", day(3))
+            },
+            Task {
+                due_time: Some("09:00".into()),
+                ..task("Dentist", day(6))
+            },
+            Task {
+                project: home,
+                ..task("Find a frame for the hall", None)
+            },
+            task("Look at trains to Gdańsk", None),
+        ];
+        tasks.extend(["Pay the studio rent", "Book the photographer"].map(|t| task(t, day(0))));
+        let finished = tasks[10..].iter().map(|t| t.id).collect::<Vec<_>>();
+        let doing = tasks[0].id;
+        for project in projects {
+            s.commit_plan(Edit::Project(project), cx);
+        }
+        s.commit_plan(Edit::Add(tasks, None), cx);
+        use zephium_core::product::TaskChange as Change;
+        s.commit_plan(Edit::Change(finished, Change::Complete), cx);
+        s.commit_plan(Edit::Change(vec![doing], Change::MoveTo(TaskState::Running)), cx);
+    })?;
+    shots.bench.settle(|_| true, |s| s.settled_tasks())
+}
+
+/// The first page fills the middle.
+fn page(shots: &mut Shots) -> anyhow::Result<()> {
+    shots.bench.update(|s, w, cx| {
+        s.quiet(cx);
+        let page = s
+            .cards()
+            .iter()
+            .find(|c| matches!(c.kind, CardKind::Page(_)));
+        if let Some(id) = page.map(|c| c.id) {
+            s.open_card(id, w, cx);
+        }
+    })?;
+    shots.rest()
+}
+
+fn open(shots: &mut Shots, title: &str) -> anyhow::Result<()> {
+    shots.bench.update(|s, w, cx| {
+        if let Some(id) = s.task_named(title) {
+            s.open_pin(id, w, cx);
+        }
+    })
+}
+
+pub(super) fn tasks(shots: &mut Shots) -> anyhow::Result<()> {
+    field::pages(shots)?;
+    seed(shots)?;
+    page(shots)?;
+    shots
+        .bench
+        .update(|s, _, cx| s.show_panel(Some(Panel::Tasks), cx))?;
+    shots.film("01-comes", 8)?;
+    shots.take("02-beside")?;
+    shots.bench.update(|s, _, cx| {
+        s.agent_works("Reply to the landlord", TaskState::NeedsYou);
+        s.agent_works("Call Leon", TaskState::Running);
+        cx.notify();
+    })?;
+    shots.take("03-agent")?;
+    open(shots, "Choose the headphones")?;
+    shots.film("04-unfolds", 6)?;
+    shots.take("05-open")?;
+    for (n, menu) in [
+        ("06-day", TaskMenu::Day as fn(ResourceId) -> TaskMenu),
+        ("07-state", TaskMenu::State),
+        ("08-project", TaskMenu::Project),
+        ("09-priority", TaskMenu::Priority),
+        ("10-more", TaskMenu::Task),
+    ] {
+        shots.bench.update(|s, w, cx| {
+            if let Some(id) = s.task_named("Choose the headphones") {
+                s.task_menu(menu(id), w, cx);
+            }
+        })?;
+        shots.take(n)?;
+        shots.bench.update(|s, _, _| s.menu = None)?;
+    }
+    shots.bench.update(|s, w, cx| s.places_escape(w, cx))?;
+    shots.take("11-folded")?;
+    shots
+        .bench
+        .update(|s, w, cx| s.write_in_place("Call Anna tomorrow 17:00 #home for 30 min", w, cx))?;
+    shots.take("12-writing")?;
+    shots.bench.update(|s, w, cx| {
+        s.write_in_place("", w, cx);
+        s.task_menu(TaskMenu::Lists, w, cx);
+    })?;
+    shots.take("13-lists")?;
+    shots.bench.update(|s, w, cx| {
+        s.menu = None;
+        s.run_command("/", w, cx);
+        s.write_in_place("win", w, cx);
+    })?;
+    shots.take("14-found")?;
+    shots.bench.update(|s, w, cx| {
+        s.places_escape(w, cx);
+        s.split_panel(cx);
+    })?;
+    shots.film("15-grows", 8)?;
+    shots.take("16-whole")?;
+    open(shots, "Prepare the winter catalogue")?;
+    shots.take("17-whole-open")?;
+    shots.bench.update(|s, w, cx| {
+        s.places_escape(w, cx);
+        s.tasks_on_board(cx);
+    })?;
+    shots.take("18-board")?;
+    open(shots, "Prepare the winter catalogue")?;
+    shots.take("19-board-open")?;
+    Ok(())
+}
+
+pub(super) fn empty(shots: &mut Shots) -> anyhow::Result<()> {
+    field::pages(shots)?;
+    page(shots)?;
+    shots
+        .bench
+        .update(|s, _, cx| s.show_panel(Some(Panel::Tasks), cx))?;
+    shots.take("beside")?;
+    shots.bench.update(|s, _, cx| s.split_panel(cx))?;
+    shots.take("whole")
+}
+
+const EXHIBITION: &str = "# Winter exhibition
+The first room is about **light**. Keep the two small prints together, with a little more air above them.
+
+PAGE
+## Before the opening
+- [x] Reserve the press
+- [ ] Check the paper stock
+- [ ] Send the final dimensions to Mara
+
+> Start with the palest ink and work towards the shadows.
+
+### Prices so far
+1. Frames, 420 for twelve
+2. Paper, 96 a ream
+
+Try a second proof on *warm white* paper, and look at <https://www.apple.com/iphone/> for the captions.";
+
+fn write_notes(shots: &mut Shots) -> anyhow::Result<()> {
+    use zephium_core::notes::NoteCall;
+    use zephium_host::product::Book;
+    let notes = [
+        "# Paper sizes\nCut four test sheets before Friday. The A2 ones go to the framer.",
+        "# Gallery visit with the whole family and everyone who said that they would come along\nThe west wall catches the last light, so the big print goes there and not by the door.",
+        "Milk, bread, the good olives",
+        "# Places to print",
+        "# Questions for the landlord\nWho pays for the boiler? Can the bikes stay in the yard?",
+        "# Lisbon in January\nFly on the 9th, back on the 14th. Alfama is steep with a suitcase.",
+        EXHIBITION,
+    ];
+    let count = notes.len();
+    shots.bench.update(|s, _, _| {
+        let page = s
+            .cards()
+            .iter()
+            .find(|c| c.title.starts_with("Whiplash"))
+            .map(|c| format!("[Whiplash](page:{})", c.id))
+            .unwrap_or_default();
+        for text in notes {
+            drop(s.store.link.book(Book::Call(NoteCall::Create {
+                request_id: ResourceId::generate().to_string(),
+                markdown: text.replace("PAGE", &page),
+            })));
+        }
+    })?;
+    shots
+        .bench
+        .update(|s, _, cx| s.show_panel(Some(Panel::Notes), cx))?;
+    for _ in 0..20 {
+        shots.rest()?;
+        let there = shots.bench.read(|s| s.notes_listed());
+        if there == count {
+            return Ok(());
+        }
+        shots.bench.update(|s, w, cx| s.list_notes_again(w, cx))?;
+    }
+    anyhow::bail!("the notes did not come")
+}
+
+pub(super) fn notebook(shots: &mut Shots) -> anyhow::Result<()> {
+    field::pages(shots)?;
+    page(shots)?;
+    write_notes(shots)?;
+    shots.take("01-beside")?;
+    shots.bench.update(|s, w, cx| {
+        let id = s.note_named("Winter exhibition");
+        s.note_menu(id, w, cx);
+    })?;
+    shots.take("02-menu")?;
+    shots.bench.update(|s, w, cx| {
+        s.menu = None;
+        s.write_in_place("lis", w, cx);
+    })?;
+    shots.take("03-found")?;
+    shots.bench.update(|s, w, cx| s.write_in_place("", w, cx))?;
+    shots.rest()?;
+    shots.bench.update(|s, w, cx| {
+        s.open_named_note("Winter exhibition", w, cx);
+    })?;
+    shots.take("04-open")?;
+    shots
+        .bench
+        .update(|s, w, cx| s.write_line(14, "/", w, cx))?;
+    shots.take("05-slash")?;
+    shots
+        .bench
+        .update(|s, w, cx| s.write_line(14, "See @", w, cx))?;
+    shots.take("06-mention")?;
+    shots
+        .bench
+        .update(|s, w, cx| s.mark_line(1, 22..27, w, cx))?;
+    shots.take("07-marked")?;
+    shots.bench.update(|s, _, cx| s.split_panel(cx))?;
+    shots.film("08-grows", 8)?;
+    shots.take("09-whole")?;
+    shots
+        .bench
+        .update(|s, w, cx| s.open_named_note("Places to print", w, cx))?;
+    shots.take("10-short")?;
+    shots.bench.update(|s, _, cx| s.notes_fail(cx))?;
+    shots.take("11-failed")?;
+    Ok(())
+}
+
+pub(super) fn empty_notes(shots: &mut Shots) -> anyhow::Result<()> {
+    field::pages(shots)?;
+    page(shots)?;
+    shots
+        .bench
+        .update(|s, _, cx| s.show_panel(Some(Panel::Notes), cx))?;
+    shots.take("beside")?;
+    shots.bench.update(|s, w, cx| s.show_all_notes(w, cx))?;
+    shots.take("list")?;
+    shots.bench.update(|s, _, cx| s.split_panel(cx))?;
+    shots.take("whole")
+}

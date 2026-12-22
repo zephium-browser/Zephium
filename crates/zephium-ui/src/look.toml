@@ -314,6 +314,8 @@ menu_pad = 5
 # How wide a menu is: of a few choices, and of things to do with their keys.
 menu_choices = 200
 menu_wide = 220
+# A tool beside the page.
+tool = 340
 # A workspace at a glance.
 peek = 296
 indent = 18

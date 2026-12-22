@@ -62,7 +62,7 @@ mod needs;
 mod passwords;
 pub(super) mod people;
 mod person;
-mod planner;
+pub(super) mod planner;
 pub(super) mod settings;
 mod settings_owned;
 mod start;
@@ -228,7 +228,6 @@ struct Position {
     scroll: gpui::ScrollHandle,
     list: UniformListScrollHandle,
     cursor: Option<ResourceId>,
-    beside: bool,
     line: Option<Line>,
     to_agent: bool,
     planner: Option<Box<planner::Planner>>,
@@ -243,9 +242,14 @@ pub struct PlacesState {
     positions: HashMap<Panel, Position>,
     planner: planner::Planner,
     today_badge: planner::TodayBadge,
+    sending: planner::Sending,
     books: books::Books,
     hours: hours::Hours,
-    beside: bool,
+    /// The tools that are not where they stand by themselves: beside the
+    /// page, or in the middle.
+    moved: Vec<Panel>,
+    /// It was opened from the canvas, into all of its room.
+    whole: bool,
     ticks: Vec<planner::Tick>,
     pub(super) open: Option<Panel>,
     pub(super) today: Option<Date>,
@@ -299,7 +303,6 @@ impl PlacesState {
                     scroll: std::mem::take(&mut self.scroll),
                     list: std::mem::take(&mut self.list),
                     cursor: self.cursor,
-                    beside: self.beside,
                     line: self.line.take(),
                     to_agent: self.to_agent,
                     planner,
@@ -327,8 +330,8 @@ impl PlacesState {
         let returning = saved.is_some();
         let position = saved.unwrap_or_default();
         self.planner = position.planner.map(|p| *p).unwrap_or_default();
-        self.beside = position.beside;
         self.arriving = panel.is_some();
+        self.whole = false;
         self.open = panel;
         self.editing = None;
         self.cursor = position.cursor;
@@ -493,6 +496,7 @@ impl Shell {
                 line.set_value(words.to_owned(), window, cx);
             });
             self.places.written = Some(words::parse(words, self.today(), week_start(), None));
+            self.find_as_typed(cx);
             cx.notify();
         }
     }
@@ -612,23 +616,131 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn task_width() -> gpui::Pixels {
+    /// The page in front, where there is one.
+    fn front_page(&self) -> Option<crate::model::CardId> {
+        use zephium_core::product::CardKind;
+        let id = self.front_card()?;
+        matches!(self.card(id)?.kind, CardKind::Page(_)).then_some(id)
+    }
+
+    /// What is said now is written down.
+    fn hears(&self) -> bool {
+        use super::island::Voice;
+        matches!(
+            self.island.voice,
+            Some(Voice::Listening(_) | Voice::Finishing)
+        )
+    }
+
+    /// How wide the talk about a page is.
+    pub(super) fn talk_width() -> gpui::Pixels {
         size::menu_wide() * 2.
     }
 
+    /// Takes an open tool from beside the page to the middle, or back.
     pub fn split_panel(&mut self, cx: &mut Context<Self>) {
-        self.places.beside = !self.places.beside;
+        let Some(panel) = self.places.open else {
+            return;
+        };
+        if std::mem::take(&mut self.places.whole) {
+            self.places.moved.retain(|p| *p != panel);
+            return cx.notify();
+        }
+        let moved = &mut self.places.moved;
+        match moved.iter().position(|p| *p == panel) {
+            Some(at) => {
+                moved.remove(at);
+            }
+            None => moved.push(panel),
+        }
         cx.notify()
     }
+
+    /// The open tool stands beside the page. It does so only where the page
+    /// keeps enough room.
     pub(super) fn panel_beside(&self) -> bool {
-        self.tasks_beside()
-            || self.places.beside && matches!(self.places.open, Some(Panel::Notes | Panel::Time))
+        let Some(panel) = self.places.open else {
+            return false;
+        };
+        let by_itself = match panel {
+            Panel::Tasks | Panel::Notes => true,
+            Panel::Time => false,
+            _ => return false,
+        };
+        let taken = size::tool() + self.side_width() * self.sidebar.target();
+        !self.places.whole
+            && by_itself != self.places.moved.contains(&panel)
+            && px(self.size.0) - taken >= size::find() + space::s32()
     }
 
     pub(super) fn tasks_beside(&self) -> bool {
-        self.places.open == Some(Panel::Tasks)
-            && self.places.planner.split
-            && !self.places.planner.in_calendar()
+        self.places.open == Some(Panel::Tasks) && self.panel_beside()
+    }
+
+    /// The tool beside the page, on the window's own material.
+    pub(super) fn render_tool(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.panel_beside() {
+            return None;
+        }
+        let panel = self.places.open?;
+        self.arrive_once(panel, window, cx);
+        let width = size::tool();
+        let body = self.panel_body(panel, width, true, window, cx);
+        // The window's own buttons stand above it on Windows.
+        let top = match self.chrome {
+            super::Chrome::Windows => size::rim() + size::field_bar(),
+            super::Chrome::Mac => size::rim() + space::s4(),
+        };
+        Some(
+            div()
+                .id("tool")
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right_0()
+                .w(width)
+                .occlude()
+                .pt(top)
+                .child(body)
+                .into_any_element(),
+        )
+    }
+
+    fn arrive_once(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.places.arriving) {
+            self.arrive(panel, window, cx);
+        }
+    }
+
+    fn panel_body(
+        &mut self,
+        panel: Panel,
+        width: gpui::Pixels,
+        side: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let wide = column(width);
+        match panel {
+            _ if self.store.link.private && panel != Panel::Downloads => {
+                self.render_not_here(panel, wide, cx)
+            }
+            Panel::Needs => self.render_needs(wide, window, cx),
+            Panel::Tasks => self.render_tasks(width, side, window, cx),
+            Panel::Notes => self.render_books(width, side, window, cx),
+            Panel::Time => self.render_hours(width, window, cx),
+            Panel::Knows => self.render_system(wide, window, cx),
+            Panel::Settings => self.render_settings(width - space::s24() * 2., window, cx),
+            Panel::History => self.render_history(wide, window, cx),
+            Panel::Bookmarks => {
+                self.render_bookmarks(zephium_ui::parts::place::content_width(width), window, cx)
+            }
+            Panel::Downloads => self.render_downloaded(wide, window, cx),
+        }
     }
 
     /// An open place, over the whole room of the canvas.
@@ -640,33 +752,16 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, gpui::Bounds<gpui::Pixels>)> {
         let panel = self.places.open?;
-        let look = cx.look();
-        let split = self.panel_beside();
-        let width = if split {
-            Self::task_width().min(px(cw))
-        } else {
-            px(cw)
-        };
-        let wide = column(width);
-        if std::mem::take(&mut self.places.arriving) {
-            self.arrive(panel, window, cx);
+        if self.panel_beside() {
+            return None;
         }
-        let body = match panel {
-            _ if self.store.link.private && panel != Panel::Downloads => {
-                self.render_not_here(panel, wide, cx)
-            }
-            Panel::Needs => self.render_needs(wide, window, cx),
-            Panel::Tasks => self.render_tasks(width, window, cx),
-            Panel::Notes => self.render_books(width, window, cx),
-            Panel::Time => self.render_hours(width, window, cx),
-            Panel::Knows => self.render_system(wide, window, cx),
-            Panel::Settings => self.render_settings(px(cw) - space::s24() * 2., window, cx),
-            Panel::History => self.render_history(wide, window, cx),
-            Panel::Bookmarks => {
-                self.render_bookmarks(zephium_ui::parts::place::content_width(width), window, cx)
-            }
-            Panel::Downloads => self.render_downloaded(wide, window, cx),
-        };
+        let look = cx.look();
+        let width = px(cw);
+        self.arrive_once(panel, window, cx);
+        // It is laid out once for where the window comes to rest.
+        let settled = self.settled_well().size.width;
+        let body = self.panel_body(panel, settled, false, window, cx);
+        let body = div().h_full().w(settled).child(body).into_any_element();
         // The well stays opaque even on the first frame over a page.
         let body = if self.reduce() || (panel == Panel::Notes && self.places.books.from.is_some()) {
             body
@@ -699,7 +794,6 @@ impl Shell {
             .pt(size::field_bar() + space::s32())
             .child(body);
         let el = if panel == Panel::Notes
-            && !split
             && !self.reduce()
             && let Some(start) = self.places.books.from
         {
@@ -799,6 +893,7 @@ impl Shell {
                     .is_none_or(|(active, _)| active != line) => {}
                 InputEvent::Change => {
                     this.read_line(cx);
+                    this.find_as_typed(cx);
                     cx.notify();
                 }
                 InputEvent::PressEnter { secondary, .. } => enter(this, *secondary, window, cx),

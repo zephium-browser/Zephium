@@ -15,6 +15,7 @@ use zephium_ui::Appearance;
 
 mod answers;
 mod field;
+mod tools;
 
 type Play = fn(&mut Shots) -> anyhow::Result<()>;
 
@@ -27,6 +28,10 @@ const SCENES: &[(&str, Play)] = &[
         None => Ok(()),
     }),
     ("field", field::scenes),
+    ("tasks", tools::tasks),
+    ("empty-tasks", tools::empty),
+    ("notebook", tools::notebook),
+    ("empty-notes", tools::empty_notes),
 ];
 
 /// The time between two pictures of something that moves.

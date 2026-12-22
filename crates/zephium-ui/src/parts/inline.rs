@@ -2,7 +2,7 @@
 use gpui::{div, App, Context, Entity, FontWeight, IntoElement, ParentElement, Styled, Window};
 pub use gpui_base::input::{Rope, RopeExt};
 pub use gpui_component::input::{
-    Enter, Indent, InputEvent, InputState, MoveDown, MoveUp, Redo, TextareaState, Undo,
+    Enter, Indent, InputEvent, InputState, MoveDown, MoveUp, Paste, Redo, TextareaState, Undo,
 };
 use gpui_component::input::{Input, Textarea};
 use gpui_component::{
@@ -10,7 +10,7 @@ use gpui_component::{
     Size,
 };
 
-use crate::tokens::{space, text};
+use crate::tokens::text;
 
 pub fn line(
     state: &Entity<InputState>,
@@ -27,10 +27,25 @@ pub fn line(
         .aria_label(name)
 }
 
+/// The same in another size, without moving the words it takes the place of.
+pub fn words(
+    state: &Entity<InputState>,
+    name: &'static str,
+    step: crate::tokens::Step,
+) -> impl IntoElement {
+    Input::new(state)
+        .appearance(false)
+        .px_0()
+        .py_0()
+        .h(step.line)
+        .text_size(step.size)
+        .font_weight(FontWeight(step.weight))
+        .aria_label(name)
+}
+
 pub fn note(
     state: &Entity<TextareaState>,
     name: &'static str,
-    rows: usize,
     open: impl Fn(String, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     div().mx(-Size::Medium.input_px()).child(
@@ -42,7 +57,6 @@ pub fn note(
             .px_0()
             .text_size(text::body().size)
             .py_0()
-            .h(text::reading().line * rows as f32 + space::s16())
             .aria_label(name),
     )
 }
@@ -127,10 +141,12 @@ pub fn paragraph(
     step: crate::tokens::Step,
     paste: impl Fn(String, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    div().mx(-Size::Medium.input_px()).child(
+    div().child(
         Textarea::new(state)
             .appearance(false)
             .bordered(false)
+            .px_0()
+            .py_0()
             .aria_label("Note paragraph")
             .font_weight(FontWeight(step.weight))
             .text_size(step.size)

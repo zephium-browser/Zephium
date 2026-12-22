@@ -46,11 +46,15 @@ pub(super) fn projects(db: &Connection, space: SpaceId) -> Result<Vec<TaskProjec
     .query_map([space.to_string()],|r|Ok(TaskProject{id:parse(r.get(0)?)?,title:r.get(1)?,notes:r.get(2)?,headings:decode(r.get_ref(3)?.as_str()?)?}))?.collect()
 }
 
+const GONE: &str = "kind='task' AND trashed=1 AND task_unreadable=0";
+/// How far past today the first list looks.
+const AHEAD: &str = "'+7 days'";
+
 // The only SQL fragments below are fixed by the list enum.
 fn parts(list: TaskList) -> (&'static str, &'static str, &'static str) {
     match list {
-        TaskList::Board => ("task_owner='you' AND task_run IS NULL AND status IN ('inbox','ready','running','waiting','done')","sort_key","id"),
-        TaskList::Trash => ("status='cancelled' AND task_run IS NULL","task_changed DESC","id"),
+        TaskList::All => ("1", "sort_key", "id"),
+        TaskList::Trash => ("1", "task_changed DESC", "id"),
         TaskList::Today => (
             "completed=0 AND day_due IS NOT NULL AND day_due<=?2",
             "today_order",
@@ -67,26 +71,35 @@ fn parts(list: TaskList) -> (&'static str, &'static str, &'static str) {
             "sort_key",
         ),
         TaskList::Someday => ("completed=0 AND someday=1", "someday_order", "sort_key"),
-        TaskList::Done => ("status='done'", "done_order", "task_completed_at DESC"),
-        TaskList::Project(_) => (
-            "completed=0 AND task_project=?2",
-            "project_order",
-            "sort_key",
+        TaskList::Done => (
+            "completed=1",
+            "coalesce(task_completed_at,updated_at) DESC",
+            "id",
         ),
+        TaskList::Project(_) => ("task_project=?2", "project_order", "sort_key"),
     }
 }
 
-fn index(list: TaskList) -> String {
-    let index = match list {
-        TaskList::Board | TaskList::Trash => return String::new(),
-        TaskList::Today => "planner_today",
-        TaskList::Upcoming => "planner_upcoming",
-        TaskList::Anytime => "planner_any",
-        TaskList::Someday => "planner_some",
-        TaskList::Done => "planner_done",
-        TaskList::Project(_) => "planner_project",
-    };
-    format!("INDEXED BY {index}")
+/// What a list shows, which can be more than what can be put in order in it.
+fn shown(list: TaskList) -> (String, String) {
+    let (membership, rank, secondary) = parts(list);
+    match list {
+        // Local midnight, as the day of the person is.
+        TaskList::Today => (
+            format!(
+                "((completed=0 AND (status IN ('running','needs_you') OR day_due<=date(?2,{AHEAD})
+                    OR task_run IN (SELECT id FROM runs WHERE state IN ('running','waiting','needs_you'))))
+                OR (completed=1 AND CAST(coalesce(task_completed_at,updated_at) AS INTEGER)
+                    >=unixepoch(?2,'utc')*1000))"
+            ),
+            format!("completed,ifnull(day_due,?2)>?2,CASE WHEN day_due>?2 THEN day_due END,{rank},{secondary}"),
+        ),
+        TaskList::Upcoming => (membership.into(), format!("day_due,{rank}")),
+        TaskList::Project(_) | TaskList::All => {
+            (membership.into(), format!("completed,{rank},{secondary}"))
+        }
+        _ => (membership.into(), format!("{rank},{secondary}")),
+    }
 }
 
 fn key(list: TaskList, today: Date) -> String {
@@ -106,15 +119,16 @@ pub(super) fn list(
     filter: &str,
 ) -> Result<TaskPage> {
     require(text(filter, 256) && offset <= 100_000)?;
-    let (membership, rank, secondary) = parts(list);
-    let index = index(list);
+    let (membership, order) = shown(list);
+    let live = if list == TaskList::Trash { GONE } else { LIVE };
     let mut query=db.prepare_cached(&format!("SELECT id,title,due_date,due_time,task_deadline,task_priority,task_duration,labels,heading,status,task_steps_done,task_steps,task_owner,task_run,
-    (SELECT state FROM runs WHERE runs.id=user_resources.task_run),task_context->>'$.workspace',task_project
-    FROM user_resources {index} WHERE {LIVE} AND {AREA} AND {membership}
+    (SELECT state FROM runs WHERE runs.id=user_resources.task_run),task_context->>'$.workspace',task_project,
+    task_context->>'$.cards[0]'
+    FROM user_resources WHERE {live} AND {AREA} AND {membership}
     AND NOT EXISTS (SELECT 1 FROM watches WHERE watches.id=user_resources.id
                     AND ordinal=0 AND json_type(body,'$.plan')='object')
     AND (?3='' OR instr(lower(title),lower(?3)) OR instr(lower(labels),lower(?3)))
-    ORDER BY {rank},{secondary},id LIMIT ?4 OFFSET ?5"))?;
+    ORDER BY {order},id LIMIT ?4 OFFSET ?5"))?;
     let mut rows = query
         .query_map(
             params![
@@ -146,6 +160,7 @@ pub(super) fn list(
                         .zip(r.get::<_, Option<String>>(14)?.map(parse).transpose()?),
                     workspace: r.get::<_, Option<String>>(15)?.map(parse).transpose()?,
                     project: r.get::<_, Option<String>>(16)?.map(parse).transpose()?,
+                    page: r.get::<_, Option<String>>(17)?.map(parse).transpose()?,
                 })
             },
         )?
@@ -226,6 +241,7 @@ pub(super) fn conflicts(
         PlannerEdit::LinkRun(id, _) | PlannerEdit::Pin(id, _) => stale(*id),
         PlannerEdit::Update(t) | PlannerEdit::Promote(t, _) => stale(t.id),
         PlannerEdit::Project(p) => stale(p.id),
+        PlannerEdit::RemoveProject(id) => stale(*id),
         PlannerEdit::Add(_, Some((_, id))) => stale(*id),
         PlannerEdit::Calendar(_) | PlannerEdit::Add(_, None) => Ok(false),
         PlannerEdit::Undo => Ok(true),
@@ -238,6 +254,9 @@ enum Previous {
     Order(TaskList, Vec<(ResourceId, i64)>),
     Added(Vec<ResourceId>),
     Promoted(Box<Task>, ResourceId),
+    Trashed(Vec<ResourceId>),
+    Restored(Vec<ResourceId>),
+    Project(ResourceId, Vec<Task>),
 }
 
 impl Edit<'_> {
@@ -299,6 +318,26 @@ impl Edit<'_> {
                 self.changes.push(Change::Task(p.id));
                 return Ok(());
             }
+            PlannerEdit::RemoveProject(id) => {
+                let ids = db
+                    .prepare_cached(&format!(
+                        "SELECT id FROM user_resources WHERE {LIVE} AND {AREA} AND task_project=?2"
+                    ))?
+                    .query_map(params![area, id.to_string()], |r| {
+                        parse::<ResourceId>(r.get(0)?)
+                    })?
+                    .collect::<Result<Vec<_>>>()?;
+                let mut old = Vec::new();
+                for task in ids {
+                    let mut t = detail(db, space, task)?;
+                    old.push(t.clone());
+                    t.project = None;
+                    t.plan.heading = None;
+                    self.save_task(t)?;
+                }
+                self.keep_project(id, false)?;
+                Previous::Project(id, old)
+            }
             PlannerEdit::Add(tasks, after) => {
                 require(!tasks.is_empty())?;
                 limit(tasks.len() <= MAX_BATCH)?;
@@ -333,7 +372,7 @@ impl Edit<'_> {
             }
             PlannerEdit::Pin(id, bounds) => {
                 let t = detail(db, space, id)?;
-                require(t.state != TaskState::Cancelled && bounds.valid())?;
+                require(bounds.valid())?;
                 return self.open(
                     Open::Batch(vec![(
                         Open::Reference {
@@ -400,15 +439,21 @@ impl Edit<'_> {
                 limit(ids.len() <= MAX_BATCH)?;
                 if let TaskChange::Before(list, before) = change {
                     self.order(&ids, list, before, false)?
+                } else if matches!(change, TaskChange::Remove | TaskChange::Restore) {
+                    let gone = matches!(change, TaskChange::Remove);
+                    for id in &ids {
+                        self.trash(*id, gone)?;
+                    }
+                    if gone {
+                        Previous::Trashed(ids)
+                    } else {
+                        Previous::Restored(ids)
+                    }
                 } else {
                     let mut old = Vec::new();
                     let mut bytes = 0;
                     for id in ids {
                         let t = detail(db, space, id)?;
-                        require(
-                            (t.state == TaskState::Cancelled)
-                                == matches!(change, TaskChange::Restore),
-                        )?;
                         bytes += json(&t)?.len();
                         limit(bytes <= 4 * 1024 * 1024)?;
                         let mut next = t.clone();
@@ -419,19 +464,21 @@ impl Edit<'_> {
                                 next.complete(self.today)
                             }
                             TaskChange::Reopen => {
-                                require(next.state == TaskState::Done)?;
+                                require(next.state.closed())?;
                                 next.state = TaskState::Ready
                             }
-                            TaskChange::Restore => {
-                                require(db.prepare_cached("SELECT 1 FROM user_resources WHERE id=?1 AND task_run IS NULL")?.exists([id.to_string()])?)?;
-                                next.state = TaskState::Ready;
-                            }
                             TaskChange::MoveTo(state) => {
-                                require(next.context.owner==Owner::Person
-                                    && matches!(state,TaskState::Ready|TaskState::Running|TaskState::Waiting|TaskState::Done)
-                                    && !matches!(next.state,TaskState::NeedsYou)
-                                    && db.prepare_cached("SELECT 1 FROM user_resources WHERE id=?1 AND task_run IS NULL AND task_owner='you'")?
-                                        .exists([id.to_string()])?
+                                require(
+                                    match state {
+                                        TaskState::Ready
+                                        | TaskState::Done
+                                        | TaskState::Cancelled => true,
+                                        TaskState::Running | TaskState::Waiting => {
+                                            next.context.owner == Owner::Person
+                                                && next.state != TaskState::NeedsYou
+                                        }
+                                        TaskState::Inbox | TaskState::NeedsYou => false,
+                                    } && !self.works(id)?,
                                 )?;
                                 if *state == TaskState::Done && !next.state.closed() {
                                     next.complete(self.today)
@@ -439,7 +486,6 @@ impl Edit<'_> {
                                     next.state = *state
                                 }
                             }
-                            TaskChange::Remove => next.state = TaskState::Cancelled,
                             TaskChange::Schedule(date, time) => {
                                 next.due = *date;
                                 next.due_time = time.clone();
@@ -448,9 +494,33 @@ impl Edit<'_> {
                                     next.repeat = None;
                                 }
                             }
+                            TaskChange::Day(date) => {
+                                next.due = *date;
+                                next.plan.someday = false;
+                                if date.is_none() {
+                                    next.due_time = None;
+                                    next.repeat = None;
+                                }
+                            }
+                            TaskChange::Time(time) => {
+                                next.due_time = time.clone();
+                                if time.is_some() {
+                                    next.due = next.due.or(Some(self.today));
+                                    next.plan.someday = false;
+                                }
+                            }
+                            TaskChange::Repeat(repeat) => {
+                                next.repeat = *repeat;
+                                if repeat.is_some() {
+                                    next.due = next.due.or(Some(self.today));
+                                    next.plan.someday = false;
+                                }
+                            }
                             TaskChange::Duration(minutes) => {
-                                require(!next.state.closed() && (1..=1440).contains(minutes))?;
-                                next.plan.duration = Some(*minutes);
+                                require(minutes.is_none_or(|m| {
+                                    !next.state.closed() && (1..=1440).contains(&m)
+                                }))?;
+                                next.plan.duration = *minutes;
                             }
                             TaskChange::Deadline(date) => {
                                 next.deadline = *date;
@@ -462,8 +532,9 @@ impl Edit<'_> {
                                 next.repeat = None;
                             }
                             TaskChange::Priority(p) => next.plan.priority = *p,
-                            TaskChange::Label(l) => {
-                                if !next.plan.labels.contains(l) {
+                            TaskChange::Label(l, on) => {
+                                next.plan.labels.retain(|label| label != l);
+                                if *on {
                                     next.plan.labels.push(l.clone())
                                 }
                             }
@@ -475,7 +546,9 @@ impl Edit<'_> {
                                 require(next.context.cards.is_empty())?;
                                 next.context.workspace = Some(*w);
                             }
-                            TaskChange::Before(..) => return Err(DbError::InvalidQuery),
+                            TaskChange::Before(..) | TaskChange::Remove | TaskChange::Restore => {
+                                return Err(DbError::InvalidQuery)
+                            }
                         }
                         if next.due_time.is_none() {
                             next.plan
@@ -506,16 +579,30 @@ impl Edit<'_> {
                     Previous::Promoted(parent, id) => {
                         unchanged(parent.id)?;
                         unchanged(id)?;
-                        let mut child = detail(db, space, id)?;
-                        child.state = TaskState::Cancelled;
-                        self.save_task(child)?;
+                        self.trash(id, true)?;
                         self.save_task(*parent)?;
                     }
                     Previous::Added(ids) => {
                         for id in ids {
                             unchanged(id)?;
-                            let mut t = detail(db, space, id)?;
-                            t.state = TaskState::Cancelled;
+                            self.trash(id, true)?;
+                        }
+                    }
+                    Previous::Trashed(ids) => {
+                        for id in ids {
+                            self.trash(id, false)?;
+                        }
+                    }
+                    Previous::Restored(ids) => {
+                        for id in ids {
+                            unchanged(id)?;
+                            self.trash(id, true)?;
+                        }
+                    }
+                    Previous::Project(id, tasks) => {
+                        self.keep_project(id, true)?;
+                        for t in tasks {
+                            unchanged(t.id)?;
                             self.save_task(t)?;
                         }
                     }
@@ -544,6 +631,48 @@ impl Edit<'_> {
         Ok(())
     }
 
+    /// An agent is at it now.
+    fn works(&self, id: ResourceId) -> Result<bool> {
+        self.db
+            .prepare_cached(
+                "SELECT 1 FROM user_resources u JOIN runs r ON r.id=u.task_run
+                 WHERE u.id=?1 AND r.state NOT IN ('done','cancelled')",
+            )?
+            .exists([id.to_string()])
+    }
+
+    /// A task in the trash keeps its state, and comes back in it.
+    fn trash(&mut self, id: ResourceId, gone: bool) -> Result<()> {
+        require(!self.works(id)?)?;
+        let changed = self.db.execute(
+            &format!(
+                "UPDATE user_resources SET trashed=?3,task_changed=?4,revision=revision+1,updated_at=?5
+                 WHERE {} AND {AREA} AND id=?2",
+                if gone { LIVE } else { GONE }
+            ),
+            params![self.scope.space.to_string(), id.to_string(), gone, self.next, self.now],
+        )?;
+        found(changed == 1)?;
+        self.changes.push(Change::Task(id));
+        Ok(())
+    }
+
+    fn keep_project(&mut self, id: ResourceId, keep: bool) -> Result<()> {
+        let changed = self.db.execute(
+            "UPDATE projects SET deleted=?3,updated_ms=?4,revision=revision+1
+             WHERE id=?1 AND area=?2 AND deleted<>?3",
+            params![
+                id.to_string(),
+                self.scope.space.to_string(),
+                !keep,
+                self.now
+            ],
+        )?;
+        found(changed == 1)?;
+        self.changes.push(Change::Task(id));
+        Ok(())
+    }
+
     fn order(
         &mut self,
         ids: &[ResourceId],
@@ -551,10 +680,12 @@ impl Edit<'_> {
         before: Option<ResourceId>,
         after: bool,
     ) -> Result<Previous> {
-        require(!matches!(list, TaskList::Board | TaskList::Trash))?;
+        require(!matches!(
+            list,
+            TaskList::All | TaskList::Done | TaskList::Trash
+        ))?;
         let (membership, rank, secondary) = parts(list);
-        let index = index(list);
-        let mut query=self.db.prepare_cached(&format!("SELECT id,{rank} FROM user_resources {index} WHERE {LIVE} AND {AREA} AND {membership} AND ?2 IS NOT NULL ORDER BY {rank},{secondary},id LIMIT 100001"))?;
+        let mut query=self.db.prepare_cached(&format!("SELECT id,{rank} FROM user_resources WHERE {LIVE} AND {AREA} AND {membership} AND ?2 IS NOT NULL ORDER BY {rank},{secondary},id LIMIT 100001"))?;
         let rows = query
             .query_map(
                 params![self.scope.space.to_string(), key(list, self.today)],

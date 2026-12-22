@@ -14,6 +14,7 @@ use zephium_ui::parts::inline::{Rope, RopeExt};
 
 mod commands;
 mod draw;
+mod list;
 
 #[derive(Default)]
 pub(super) struct Books {
@@ -29,9 +30,9 @@ pub(super) struct Books {
     loaded: bool,
     opened: bool,
     menu: bool,
-    actions: usize,
     pub(super) from: Option<zephium_canvas::model::Rect>,
-    folder: bool,
+    /// The note that gets a folder of its own.
+    folder: Option<String>,
     before_folder: Option<super::Line>,
     doc: Option<Document>,
     listing: Option<gpui::Task<()>>,
@@ -44,7 +45,7 @@ pub(super) struct Books {
 
 impl Books {
     pub(super) fn end_folder(&mut self, line: &mut Option<super::Line>) {
-        if std::mem::take(&mut self.folder) {
+        if self.folder.take().is_some() {
             *line = self.before_folder.take();
         }
     }
@@ -54,9 +55,9 @@ impl Books {
         self.loaded = false;
         self.from = None;
         self.before_folder = None;
-        self.folder = false;
-        self.menu = false;
-        self.actions = 0;
+        self.folder = None;
+        // The open note, or the list to find one.
+        self.menu = !(returning && self.doc.is_some());
         if returning && self.doc.is_some() {
             return;
         }
@@ -361,16 +362,10 @@ impl Shell {
             }
         }));
     }
-    fn locate_note(&mut self, cx: &mut Context<Self>) {
-        let Some(d) = &self.places.books.doc else {
-            return;
-        };
+    fn locate_note(&mut self, id: String, cx: &mut Context<Self>) {
         let profile = self.store.scope().0.profile;
         let (send, recv) = tokio::sync::oneshot::channel();
-        let reply = self
-            .store
-            .link
-            .book(Book::Locate(d.summary.id.clone(), send));
+        let reply = self.store.link.book(Book::Locate(id, send));
         self.places.books.action = Some(cx.spawn(async move |weak, cx| {
             let _ = reply.await;
             let path = recv.await;
@@ -412,7 +407,11 @@ impl Shell {
                 }
                 b.loaded = true;
                 if let Ok(Reply::Page { items, next }) = answer {
-                    b.items = items;
+                    if more {
+                        b.items.extend(items);
+                    } else {
+                        b.items = items;
+                    }
                     b.next = next;
                     if !b.trash
                         && b.mentions.is_none()
@@ -420,12 +419,23 @@ impl Shell {
                         && b.opening.is_none()
                         && s.places.open == Some(Panel::Notes)
                     {
-                        if let Some(id) = b.resume.take().filter(|_| search.is_empty() && !more) {
+                        if let Some(id) = b
+                            .resume
+                            .take()
+                            .filter(|_| search.is_empty() && !more && !s.panel_beside())
+                        {
                             s.read_note(Call::Get { id }, w, cx);
-                        } else if let Some(note) = b.items.iter().find(|r| r.editable) {
+                        } else if s.panel_beside() && !s.places.books.items.is_empty() {
+                            // Beside a page the list stands first.
+                        } else if let Some(note) = s.places.books.items.iter().find(|r| r.editable)
+                        {
                             let id = note.id.clone();
                             s.read_note(Call::Get { id }, w, cx);
-                        } else if !b.opened && b.items.is_empty() && search.is_empty() && !more {
+                        } else if !s.places.books.opened
+                            && s.places.books.items.is_empty()
+                            && search.is_empty()
+                            && !more
+                        {
                             s.read_note(command(String::new()), w, cx);
                         }
                     }
@@ -469,8 +479,9 @@ impl Shell {
         if self.places.open != Some(Panel::Notes) {
             return;
         }
-        if !self.reduce() && from.overlaps(self.area().view) {
-            self.places.books.from = Some(from)
+        if from.overlaps(self.area().view) {
+            self.places.whole = true;
+            self.places.books.from = (!self.reduce()).then_some(from);
         }
         self.read_note(
             Call::Get {
@@ -547,13 +558,15 @@ impl Shell {
                     })
                     .filter(|_| b.focused_editor(w, cx).is_some());
                 b.error = None;
-                b.items.retain(|i| i.id != record.summary.id);
-                let at = if record.summary.pinned {
-                    0
-                } else {
-                    b.items.partition_point(|i| i.pinned)
-                };
-                if !b.trash && b.mentions.is_none() {
+                // To read a note doesn't move it.
+                if let Some(old) = b.items.iter_mut().find(|i| i.id == record.summary.id) {
+                    *old = record.summary.clone();
+                } else if !b.trash && b.mentions.is_none() && b.search.is_empty() {
+                    let at = if record.summary.pinned {
+                        0
+                    } else {
+                        b.items.partition_point(|i| i.pinned)
+                    };
                     b.items.insert(at, record.summary.clone());
                 }
                 b.doc = Some(Document::new(record));
@@ -645,7 +658,7 @@ impl Shell {
                             b.conflict = Some(current);
                             "This note changed elsewhere."
                         } else {
-                            "Couldn’t save changes. Try again."
+                            "The last changes aren’t saved yet."
                         });
                     }
                 }
@@ -810,10 +823,9 @@ impl Shell {
             });
         }));
     }
-    fn note_enter(&mut self, _: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if self.places.books.folder {
-            if let Some(d) = &self.places.books.doc {
-                let id = d.summary.id.clone();
+    fn note_enter(&mut self, secondary: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.places.books.folder.clone() {
+            {
                 let folder = self
                     .places
                     .line
@@ -823,8 +835,15 @@ impl Shell {
                 self.places.books.end_folder(&mut self.places.line);
                 self.book_action(Book::File(id, folder), w, cx);
             }
-        } else if let Some(i) = self.places.books.items.first() {
-            self.read_note(Call::Get { id: i.id.clone() }, w, cx)
+        } else {
+            let title = self.places.books.search.trim().to_owned();
+            match self.places.books.items.first() {
+                Some(i) if !secondary && !title.is_empty() => {
+                    let id = i.id.clone();
+                    self.read_note(Call::Get { id }, w, cx)
+                }
+                _ => self.start_note(&title, w, cx),
+            }
         }
     }
     pub(super) fn clip_note(&mut self, picture: bool, w: &mut Window, cx: &mut Context<Self>) {
@@ -914,7 +933,7 @@ impl Shell {
                 let current = s.places.books.doc.take();
                 s.show_panel(Some(Panel::Notes), cx);
                 s.places.books.doc = current;
-                s.places.beside = true;
+                s.places.moved.retain(|p| *p != Panel::Notes);
                 if let Some(d) = &mut s.places.books.doc {
                     let at = d.body.len();
                     if !d.change(at..at, &format!("\n{body}"), false) {
@@ -929,6 +948,12 @@ impl Shell {
             });
         }));
     }
+    /// Beside a page the note stays, for what it speaks of to stand next to it.
+    fn leave_notes(&mut self, cx: &mut Context<Self>) {
+        if !self.panel_beside() {
+            self.show_panel(None, cx)
+        }
+    }
     fn reference(&mut self, target: &str, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = target.strip_prefix("note:") {
             self.read_note(Call::Get { id: id.into() }, w, cx)
@@ -937,14 +962,14 @@ impl Shell {
             .and_then(p::WorkspaceId::parse)
         {
             if self.store.state.places.active.iter().any(|r| r.id == id) {
-                self.show_panel(None, cx);
+                self.leave_notes(cx);
                 self.enter_workspace(id, w, cx)
             }
         } else if let Some(id) = target.strip_prefix("task:").and_then(ResourceId::parse) {
             self.open_pin(id, w, cx)
         } else if let Some(id) = target.strip_prefix("page:").and_then(p::CardId::parse) {
             if self.card(id).is_some() {
-                self.show_panel(None, cx);
+                self.leave_notes(cx);
                 self.open_card(id, w, cx)
             }
         } else if (target.starts_with("https://") || target.starts_with("http://"))
@@ -1020,6 +1045,68 @@ fn literal(line: &str) -> String {
 }
 
 impl Shell {
+    /// A picture or a page, that has no words to write in.
+    fn stands_alone(&self, row: usize) -> bool {
+        let Some(d) = &self.places.books.doc else {
+            return false;
+        };
+        if d.in_code(row) {
+            return false;
+        }
+        // A picture is a very long line, so only its beginning is read.
+        let line = d.body.slice_line(row);
+        let start: String = line.chars().take(4096).collect();
+        (start.starts_with("![") && start.contains("](data:image/"))
+            || self.lone_page(&start).is_some()
+    }
+
+    /// A copied picture goes under the line one writes on.
+    fn paste_picture(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let picture = item.entries().iter().find_map(|entry| match entry {
+            gpui::ClipboardEntry::Image(picture) => Some(picture.bytes.clone()),
+            _ => None,
+        });
+        let (Some(bytes), None) = (picture, item.text().filter(|t| !t.is_empty())) else {
+            return;
+        };
+        cx.stop_propagation();
+        let Some(note) = self.places.books.current_note() else {
+            return;
+        };
+        let small = cx.background_executor().spawn(async move {
+            use base64::Engine as _;
+            let bytes = crate::media::small_jpeg(&bytes)?;
+            Some(base64::engine::general_purpose::STANDARD.encode(bytes))
+        });
+        self.places.books.clip = Some(cx.spawn_in(w, async move |weak, cx| {
+            let small = small.await;
+            let _ = weak.update_in(cx, |s, w, cx| {
+                if s.places.books.current_note() != Some(note) {
+                    return;
+                }
+                let Some(data) = small else {
+                    return s.notice("Couldn’t read this picture", cx);
+                };
+                let Some(d) = &mut s.places.books.doc else {
+                    return;
+                };
+                let row = d.row.min(d.body.lines_len() - 1);
+                let at = d.body.line_end_offset(row);
+                let bare = d.body.line_len(row) == 0;
+                let line = format!("![Picture](data:image/jpeg;base64,{data})\n");
+                let line = if bare { line } else { format!("\n{line}") };
+                if !d.change(at..at, &line, false) {
+                    return s.notice("This note has no more room for pictures", cx);
+                }
+                s.paragraph(row + 2 - usize::from(bare), 0, w, cx);
+                s.save_note(cx);
+            });
+        }));
+    }
+
     fn undo_paragraph(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         w.prevent_default();
         cx.stop_propagation();
@@ -1116,19 +1203,34 @@ impl Shell {
         {
             return;
         }
+        let Some(d) = &self.places.books.doc else {
+            return;
+        };
+        let (row, last) = (d.row, d.body.lines_len());
+        // What has no words of its own is stepped over.
+        let above = (0..row).rev().find(|&r| !self.stands_alone(r));
+        let below = (row + 1..last).find(|&r| !self.stands_alone(r));
+        let alone = row > 0 && self.stands_alone(row - 1);
         let Some(d) = &mut self.places.books.doc else {
             return;
         };
         let Some((field, _)) = &d.input else { return };
         let field = field.read(cx);
         let cursor = field.cursor();
-        let row = d.row;
         let start = d.body.line_start_offset(row);
         let end = d.body.line_end_offset(row);
         let (next, caret) = match k.key.as_str() {
             "z" if k.modifiers.secondary(cx) => return self.undo_paragraph(w, cx),
-            "up" if row > 0 && !k.modifiers.modified() => (row - 1, cursor),
-            "down" if row + 1 < d.body.lines_len() && !k.modifiers.modified() => (row + 1, cursor),
+            "up" if above.is_some() && !k.modifiers.modified() => {
+                (above.unwrap_or_default(), cursor)
+            }
+            "down" if below.is_some() && !k.modifiers.modified() => {
+                (below.unwrap_or_default(), cursor)
+            }
+            "backspace" if cursor == 0 && alone && field.selected_range().is_empty() => {
+                self.drop_line(row - 1, cx);
+                (row - 1, 0)
+            }
             "backspace" if cursor == 0 && start > 0 && field.selected_range().is_empty() => {
                 let at = d.body.line_len(row - 1);
                 d.row -= 1;
@@ -1151,13 +1253,14 @@ impl Shell {
         self.save_note(cx);
     }
 
-    fn pieces(&self) -> Vec<(String, String)> {
+    fn pieces(&self) -> Vec<(String, &'static str, String)> {
         let mut pieces = vec![];
-        let mut push = |label: &str, kind: &str, id: String| {
+        let mut push = |label: &str, kind: &'static str, id: String| {
             let title = literal(label);
             let mark = if kind == "image" { "!" } else { "" };
             pieces.push((
-                format!("{label} · {kind}"),
+                label.to_owned(),
+                kind,
                 format!("{mark}[{title}]({kind}:{id}) "),
             ));
         };
@@ -1320,6 +1423,88 @@ impl super::PlacesState {
             .doc
             .as_ref()
             .is_some_and(|d| d.input.is_some() && d.body == text)
+    }
+}
+
+/// What the pictures do in place of a hand.
+#[cfg(test)]
+impl Shell {
+    pub(in crate::shell) fn notes_listed(&self) -> usize {
+        self.places.books.items.len()
+    }
+    pub(in crate::shell) fn list_notes_again(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.list_notes(false, w, cx)
+    }
+    pub(in crate::shell) fn note_named(&self, title: &str) -> Option<ResourceId> {
+        let note = self.places.books.items.iter().find(|n| n.title == title)?;
+        ResourceId::parse(&note.id)
+    }
+    pub(in crate::shell) fn note_menu(
+        &mut self,
+        id: Option<ResourceId>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = id {
+            let at = gpui::point(
+                w.viewport_size().width * 0.86,
+                w.viewport_size().height * 0.3,
+            );
+            self.open_menu(crate::shell::menu::Subject::Note(id), at, w, cx)
+        }
+    }
+    pub(in crate::shell) fn open_named_note(
+        &mut self,
+        title: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(id) = self.note_named(title) {
+            self.read_note(Call::Get { id: id.to_string() }, w, cx)
+        }
+    }
+    pub(in crate::shell) fn write_line(
+        &mut self,
+        row: usize,
+        words: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.paragraph(row, 0, w, cx);
+        let doc = self.places.books.doc.as_ref();
+        if let Some((field, _)) = doc.and_then(|d| d.input.as_ref()) {
+            field.clone().update(cx, |field, cx| {
+                field.set_selected_range(0..field.value().len(), cx);
+                field.replace(words.to_owned(), w, cx)
+            })
+        }
+    }
+    pub(in crate::shell) fn mark_line(
+        &mut self,
+        row: usize,
+        range: std::ops::Range<usize>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.paragraph(row, 0, w, cx);
+        let doc = self.places.books.doc.as_ref();
+        if let Some((field, _)) = doc.and_then(|d| d.input.as_ref()) {
+            let set = |f: &mut TextareaState, cx: &mut Context<TextareaState>| {
+                f.set_selected_range(range, cx)
+            };
+            field.clone().update(cx, set)
+        }
+    }
+    pub(in crate::shell) fn notes_fail(&mut self, cx: &mut Context<Self>) {
+        let b = &mut self.places.books;
+        if let Some(d) = &mut b.doc {
+            d.dirty = true;
+        }
+        b.error = Some("The last changes aren’t saved yet.");
+        cx.notify()
+    }
+    pub(in crate::shell) fn show_all_notes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.show_notes(w, cx)
     }
 }
 

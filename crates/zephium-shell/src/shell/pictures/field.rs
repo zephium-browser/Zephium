@@ -142,7 +142,7 @@ fn models() -> Vec<Model> {
     ]
 }
 
-fn pages(shots: &mut Shots) -> anyhow::Result<()> {
+pub(super) fn pages(shots: &mut Shots) -> anyhow::Result<()> {
     shots
         .bench
         .update(|s, _, cx| s.set_travel(Duration::ZERO, cx))?;

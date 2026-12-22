@@ -14,13 +14,17 @@ pub struct TaskPlan {
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TaskList {
+    /// What is being done, what is due, what comes in the week after it, and
+    /// what was finished today.
     #[default]
     Today,
     Upcoming,
     Anytime,
     Someday,
+    /// Finished, or given up on.
     Done,
-    Board,
+    /// Every task that is not in the trash, by its state.
+    All,
     Trash,
     Project(ResourceId),
 }
@@ -60,9 +64,11 @@ pub struct TaskSummary {
     pub agent: bool,
     pub run: Option<(ResourceId, TaskState)>,
     pub workspace: Option<WorkspaceId>,
+    /// It came from a page, or holds one.
+    pub page: Option<CardId>,
 }
 
-pub const TASK_PAGE: usize = 48;
+pub const TASK_PAGE: usize = 200;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskPage {
     pub rows: Vec<TaskSummary>,
@@ -78,11 +84,17 @@ pub enum TaskChange {
     Restore,
     MoveTo(TaskState),
     Schedule(Option<Date>, Option<String>),
-    Duration(u32),
+    /// Moves it to another day at its own time.
+    Day(Option<Date>),
+    /// Without a day of its own it is meant for today.
+    Time(Option<String>),
+    Repeat(Option<Repeat>),
+    Duration(Option<u32>),
     Deadline(Option<Date>),
     Someday,
     Priority(TaskPriority),
-    Label(String),
+    /// Puts a label on it, or takes it off.
+    Label(String, bool),
     Project(Option<ResourceId>, Option<String>),
     Workspace(WorkspaceId),
     Before(TaskList, Option<ResourceId>),
@@ -94,6 +106,8 @@ pub enum PlannerEdit {
     Project(TaskProject),
     Add(Vec<Task>, Option<(TaskList, ResourceId)>),
     Update(Box<Task>),
+    /// Its tasks stay, and belong to no project.
+    RemoveProject(ResourceId),
     Promote(Box<Task>, String),
     Calendar(Bounds),
     Pin(ResourceId, Bounds),

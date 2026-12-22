@@ -9,13 +9,11 @@ use gpui::{
 };
 use zephium_core::tasks::Date;
 use zephium_ui::parts::place::{self, Compose, Empty, GroupHead, PlaceRow};
-use zephium_ui::parts::{
-    Button, ButtonKind, ButtonSize, RunMark, RunState, Tone, Turning, Typed as _,
-};
+use zephium_ui::parts::{Button, ButtonKind, ButtonSize, RunMark, RunState, Tone, Turning};
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{size, space, text, ActiveLook as _};
+use zephium_ui::tokens::{space, ActiveLook as _};
 
-use super::words::{say_day, say_repeat};
+use super::words::say_day;
 use super::{act, Panel, PlaceIntent, TaskRow, TaskState};
 use crate::model::ResourceId;
 use crate::shell::Shell;
@@ -165,7 +163,7 @@ impl Shell {
             .pb(space::s32())
             .into_any_element()
         };
-        let compose = self.render_compose(today, window, cx);
+        let compose = self.render_compose(false, window, cx);
         let head = div()
             .flex()
             .flex_col()
@@ -200,66 +198,35 @@ impl Shell {
     }
 
     /// The line a task is written on, with what was understood at its end.
-    pub(super) fn render_compose(
+    /// The line itself, with what it understood underlined.
+    pub(super) fn compose_field(
         &mut self,
-        today: Date,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let line = self.line("Write a task", Self::write_task, window, cx);
-        let agent = self.places.to_agent;
-        let look = cx.look();
-        let mut compose = Compose::new(&line, "Write a task");
-        if let Some(w) = &self.places.written
-            && !self.has_plan_command()
-        {
-            let when = match (w.due, &w.time) {
-                (Some(due), Some(time)) => format!("{}, {time}", say_day(due, today)),
-                (Some(due), None) => say_day(due, today),
-                (None, _) if w.later => "Later".into(),
-                (None, _) if agent => "Now".into(),
-                (None, _) => match self.places.planner.list {
-                    zephium_core::product::TaskList::Today => "Today",
-                    zephium_core::product::TaskList::Upcoming => "Tomorrow",
-                    zephium_core::product::TaskList::Someday => "Someday",
-                    _ => "Anytime",
+        let line = self.line("Add a task, or say it", Self::write_task, window, cx);
+        let mut compose = Compose::new(&line, "Add a task");
+        match self.places.planner.command() {
+            Some("/") => compose = compose.sign(Sign::Search),
+            Some(_) => compose = compose.sign(Sign::Rename),
+            None => {
+                let hears = self.hears();
+                if hears || line.read(cx).value().is_empty() {
+                    let name = if hears { "Stop dictating" } else { "Dictate" };
+                    let into = line.clone();
+                    let hear = act(cx, move |s, w, cx| {
+                        into.update(cx, |line, cx| line.focus(w, cx));
+                        s.toggle_voice(w, cx);
+                    });
+                    compose = compose.end(
+                        Button::icon("dictate-task", Sign::Speak, name)
+                            .kind(ButtonKind::Bare)
+                            .size(ButtonSize::Small)
+                            .on(hears)
+                            .on_press(hear),
+                    );
                 }
-                .into(),
-            };
-            let mut read = vec![when];
-            if let Some(repeat) = &w.repeat {
-                read.push(say_repeat(repeat));
             }
-            if let Some(m) = w.duration {
-                read.push(format!("{m} min"));
-            }
-            if let Some(d) = w.deadline {
-                read.push(format!("By {}", say_day(d, today)));
-            }
-            compose = compose
-                .end(
-                    div()
-                        .max_w(size::peek())
-                        .step(text::body())
-                        .one_line()
-                        .text_color(look.ink.tertiary)
-                        .child(read.join(" · ")),
-                )
-                .end(
-                    Button::icon("to-agent", Sign::Agent, "Give to agent")
-                        .help_keys(if cfg!(windows) {
-                            "Ctrl Enter"
-                        } else {
-                            "⌘↩"
-                        })
-                        .kind(ButtonKind::Bare)
-                        .size(ButtonSize::Small)
-                        .on(agent)
-                        .on_press(act(cx, |s, _, cx| {
-                            s.places.to_agent = !s.places.to_agent;
-                            cx.notify();
-                        })),
-                );
         }
         let marks = self
             .places

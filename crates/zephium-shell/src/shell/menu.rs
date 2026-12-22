@@ -18,6 +18,11 @@ pub(super) enum Subject {
     /// A row of the sidebar.
     Row(RowKey),
     App(crate::model::ResourceId),
+    Note(crate::model::ResourceId),
+    /// All of the notes.
+    Notes,
+    /// Something of a task, or of its list.
+    Task(super::places::planner::TaskMenu),
 }
 
 /// The menu and what it was opened for last.
@@ -117,6 +122,9 @@ impl Shell {
             Subject::Canvas => self.canvas_menu(&menu.selected, cx),
             Subject::Row(key) => self.row_menu(key, cx),
             Subject::App(id) => self.app_menu(id, cx),
+            Subject::Note(id) => self.render_note_menu(id, cx),
+            Subject::Notes => self.render_notes_menu(cx),
+            Subject::Task(menu) => self.render_task_menu(menu, cx),
         }?;
         let element = menu_at(&flyout, menu, window, cx);
         if element.is_none() {

@@ -29,11 +29,7 @@ impl Shell {
         if !matches!(self.card(id)?.kind, CardKind::Page(_)) {
             return None;
         }
-        let mut at = ground::well_with_width(
-            window.viewport_size(),
-            self.sidebar.target(),
-            self.side_width(),
-        );
+        let mut at = self.settled_well();
         if self.front.beside.is_some() {
             at.size.width = self.first_settled(at.size.width);
         }
@@ -44,7 +40,16 @@ impl Shell {
     fn parts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut moving = false;
         let now = cx.background_executor().now();
-        for spring in [&mut self.sidebar, &mut self.dock, &mut self.top] {
+        let aside = f32::from(self.panel_beside());
+        if self.aside.target() != aside {
+            self.aside.set(aside, self.reduce());
+        }
+        for spring in [
+            &mut self.sidebar,
+            &mut self.aside,
+            &mut self.dock,
+            &mut self.top,
+        ] {
             moving |= spring.step(now);
         }
         if moving {
@@ -79,9 +84,9 @@ impl Shell {
         }
         let well = self.well();
         let (cw, ch) = (f32::from(well.size.width), f32::from(well.size.height));
+        let settled = self.settled_well();
         {
             let mut b = self.board.borrow_mut();
-            let settled = ground::well_with_width(whole, self.sidebar.target(), self.side_width());
             b.doc_width = f32::from(settled.size.width).max(320.);
             b.center = well.center();
         }
@@ -153,6 +158,7 @@ impl Shell {
                 .collect();
             let resizing = self.side.resize.is_some()
                 || self.sidebar.moving()
+                || self.aside.moving()
                 || self.front.beside.as_ref().is_some_and(|b| b.held.is_some());
             let ended =
                 std::mem::replace(&mut self.pages.borrow_mut().resizing, resizing) && !resizing;
@@ -229,6 +235,7 @@ impl Shell {
             overlays.push(b);
             el
         });
+        let tool = self.render_tool(window, cx);
         let account = self.account_sheet(cx);
         if account.is_some() || self.carrying_page() {
             overlays.push(gpui::Bounds::new(Default::default(), well.size))
@@ -420,6 +427,7 @@ impl Shell {
 
         // A real window has its own corners.
         let mut parts = vec![ground::material(whole, well, px(0.), &look).into_any_element()];
+        parts.extend(tool);
         parts.push(content.into_any_element());
         parts.push(ground::corners(well, &look).into_any_element());
         parts.push(drawn.outline.into_any_element());
