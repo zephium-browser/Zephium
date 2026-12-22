@@ -279,3 +279,21 @@ fn rejected_shortcut_queries_cannot_fall_back_to_an_ordinary_search() {
         ));
     }
 }
+
+#[test]
+fn a_workspace_named_like_a_site_still_opens_by_its_name() {
+    let profile = 1.into();
+    let workspace = FieldTarget::Workspace(1.into(), 2.into());
+    let field = Field::new(
+        profile,
+        [FieldEntry {
+            title: "GitHub".into(),
+            address: String::new(),
+            target: workspace.clone(),
+        }],
+    );
+    assert_eq!(
+        field.understand(profile, "github"),
+        Ok(Action::Switch(workspace))
+    );
+}

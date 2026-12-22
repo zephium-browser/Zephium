@@ -158,6 +158,16 @@ impl Field {
         Suggestion::resolve_shortcut(self.shortcuts.as_ref().unwrap_or(&DEFAULTS), input)
     }
 
+    /// Words after a site shortcut that make no address, such as a file path.
+    /// Nothing else should then be offered for them.
+    pub fn rejects_shortcut(&self, input: &str) -> bool {
+        self.shortcuts
+            .as_ref()
+            .unwrap_or(&DEFAULTS)
+            .active(input)
+            .is_some_and(|(entry, words)| entry.resolve(&words).is_none())
+    }
+
     pub fn understand(&self, profile: ProfileId, input: &str) -> Result<Action> {
         if let Some(shortcut) = self.resolve_shortcut(profile, input)? {
             return Ok(shortcut.action);
@@ -217,15 +227,16 @@ impl Field {
             }
             return Ok(switch(&i));
         }
+        // What the person named exactly comes before the catalog of sites.
+        if let Some(hit) = self.titles.get(&normalized(text)) {
+            return Ok(switch(hit));
+        }
         if let Some((_, url)) = crate::known_site(text) {
             return Ok(self
                 .urls
                 .get(&url)
                 .map(switch)
                 .unwrap_or(Action::Address(url)));
-        }
-        if let Some(hit) = self.titles.get(&normalized(text)) {
-            return Ok(switch(hit));
         }
         let query = read_query(text).map_err(|_| Error::Invalid)?;
         Ok(

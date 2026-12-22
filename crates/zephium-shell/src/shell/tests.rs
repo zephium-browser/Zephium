@@ -137,6 +137,10 @@ fn the_field_keeps_site_destinations_and_refuses_invalid_shortcuts() -> anyhow::
                 assert!(s.field.rows.is_empty(), "{rejected}");
                 assert!(s.spoken_site(rejected).is_none());
             }
+            for long in ["why ".repeat(70), "a".repeat(3000)] {
+                s.type_in_field(long.trim(), w, cx);
+                assert!(!s.field.rows.is_empty(), "{} bytes", long.len());
+            }
         })
     })
 }

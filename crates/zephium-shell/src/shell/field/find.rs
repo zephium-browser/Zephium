@@ -68,13 +68,18 @@ impl Shell {
     pub(super) fn offer(&mut self, input: &str, here: bool, selected: Option<&str>) -> Vec<Row> {
         let profile = self.store.scope().0.profile;
         let words = input.trim();
-        let local = self.local_field().suggest(profile, input, None);
-        if let Some(row) = self.direct(input, local.as_deref().unwrap_or_default()) {
+        let field = self.local_field();
+        let local = field.suggest(profile, input, None);
+        let refused = local.is_err() && field.rejects_shortcut(input);
+        // Words the catalog cannot read, such as a long question, still get
+        // the window's own rows.
+        let local = local.unwrap_or_default();
+        if let Some(row) = self.direct(input, &local) {
             return vec![row];
         }
-        let Ok(local) = local else {
+        if refused {
             return Vec::new();
-        };
+        }
         if let Some(minutes) = words
             .trim()
             .strip_prefix("focus ")
