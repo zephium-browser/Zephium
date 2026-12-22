@@ -422,7 +422,7 @@ def report(out, log, status, samples, windows, *, camera=True):
             steps.setdefault(run, []).append(f"{what} {int(ms) / 1000:.1f} s")
         elif re.match(r"extension [a-p]{32} ", line):
             continue  # What an extension writes about itself.
-        elif any(s in line.lower() for s in ("error", "failed", "refused", "panic", "unavailable", "incomplete", "cannot", "could not", "no longer waits")):
+        elif any(s in line.lower() for s in ("error", "failed", "refused", "panic", "unavailable", "incomplete", "cannot", "could not", "no longer waits", "timed out")):
             # Keep diagnostics categorical. Never persist URLs, paths or arbitrary site text.
             errors.append(next((term for term in ("panic", "shutdown", "cleanup", "workspace", "policy", "page", "window", "profile") if term in line.lower()), "other"))
     if status != 0:
