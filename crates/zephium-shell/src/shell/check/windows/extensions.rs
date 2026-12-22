@@ -438,11 +438,15 @@ impl Walk<'_> {
         let before = self.at(0).update(|s, _, _| tree(s))?;
         let pressed = self.popup(0, ONE_TAB, "one-tab").await;
         self.pause(2500).await;
-        let (left, front) = self.at(0).update(|s, _, _| (tree(s).len(), s.own_page()))?;
+        let (left, front, stays) = self.at(0).update(|s, _, _| {
+            let left = tree(s);
+            let stays: Vec<_> = left.iter().map(|(id, _)| s.store.address(*id)).collect();
+            (left.len(), s.own_page(), format!("{stays:?}"))
+        })?;
         observed(
             "gathered every page into its own",
             before.len() >= 3 && left == 0 && front.as_deref() == Some(ONE_TAB),
-            (before.len(), left, front, own.len(), pressed),
+            (before.len(), stays, front, own.len(), pressed),
         );
         self.at(0).picture("gathered", None).await?;
         let text = self.at(0).update(|s, w, cx| s.check_undo(w, cx))?;
@@ -517,7 +521,9 @@ impl Walk<'_> {
             let live = self
                 .at(0)
                 .update(|s, _, _| s.page_state(own).is_some_and(|p| !p.gone && !p.failed))?;
-            observed(name, live == on, live);
+            // It greets again after its start, and does so behind.
+            let front = self.at(0).update(|s, _, _| s.open_page_id())?;
+            observed(name, live == on && front == Some(own), (live, front, own));
         }
         self.at(0)
             .update(|s, _, cx| s.extend(ExtensionAsk::Uninstall(install), cx))?;

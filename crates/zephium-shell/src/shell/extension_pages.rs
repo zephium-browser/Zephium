@@ -160,13 +160,13 @@ impl Shell {
         let Some(e) = view.extensions.value.installed.iter().find(|e| e.id == by) else {
             return false;
         };
-        if own
-            .asked
-            .is_some_and(|(id, at)| id == e.install && at.elapsed() < WANTED)
-        {
+        // One that opens a page before its start was heard of only just started.
+        let started = own.started.get(&e.install);
+        let asked = own.asked.filter(|(id, _)| *id == e.install);
+        if started.is_some() && asked.is_some_and(|(_, at)| at.elapsed() < WANTED) {
             return true;
         }
-        let greets = match own.started.get(&e.install) {
+        let greets = match started {
             Some(at) => at.is_some_and(|at| at.elapsed() < GREETS),
             None => true,
         };
