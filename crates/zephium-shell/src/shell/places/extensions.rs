@@ -395,6 +395,7 @@ impl Shell {
                 let id = e.id.clone();
                 el.child(
                     small("extension-update", "Review")
+                        .spoken(format!("Review the new version of {}", e.name))
                         .busy(asks.then_some(Turning::Going))
                         .on_press(act(cx, move |this, _, cx| {
                             this.review_extension(
@@ -407,9 +408,11 @@ impl Shell {
             })
             .when(e.enabled && e.failure.is_some(), |el| {
                 el.child(
-                    small("extension-retry", "Try again").on_press(act(cx, move |this, _, cx| {
-                        this.extend(ExtensionAsk::Retry(install), cx)
-                    })),
+                    small("extension-retry", "Try again")
+                        .spoken(format!("Try {} again", e.name))
+                        .on_press(act(cx, move |this, _, cx| {
+                            this.extend(ExtensionAsk::Retry(install), cx)
+                        })),
                 )
             })
             .when(e.enabled, |el| {
@@ -426,6 +429,11 @@ impl Shell {
                     .kind(ButtonKind::Bare)
                     .size(ButtonSize::Small)
                     .on(pinned)
+                    .spoken(if pinned {
+                        format!("Unpin {} from the page bar", e.name)
+                    } else {
+                        format!("Pin {} to the page bar", e.name)
+                    })
                     .on_press(act(cx, move |this, _, cx| {
                         this.extend(ExtensionAsk::Pin(install, !pinned), cx)
                     })),
@@ -786,6 +794,7 @@ impl Shell {
                 )
                 .child(
                     Button::new(("extension-get", n), "Get")
+                        .spoken(format!("Get {}", w.name))
                         .size(ButtonSize::Small)
                         .busy(reads.then_some(Turning::Going))
                         .on_press(act(cx, |this, _, cx| {

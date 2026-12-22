@@ -445,12 +445,19 @@ impl Walk<'_> {
         self.pause(2500).await;
         let (left, front, stays) = self.at(0).update(|s, _, _| {
             let left = tree(s);
-            (left.len(), s.own_page(), addresses(s, &left))
+            let stays = addresses(s, &left);
+            (left, s.own_page(), stays)
+        })?;
+        // The second window shows this workspace too. A page loaded there is
+        // there to an extension, and stays.
+        let there = self.at(second).update(|s, _, _| {
+            let mut left = left.iter();
+            left.all(|(id, _)| s.page_state(*id).is_some_and(|p| !p.gone))
         })?;
         observed(
             "gathered every page into its own",
-            before.len() >= 3 && left == 0 && front.as_deref() == Some(ONE_TAB),
-            (before.len(), &stays, front, own.len(), pressed),
+            before.len() >= 3 && left.len() <= 1 && there && front.as_deref() == Some(ONE_TAB),
+            (before.len(), &stays, there, front, own.len(), pressed),
         );
         self.at(0).picture("gathered", None).await?;
         // What went must be in its list, or a person loses it.

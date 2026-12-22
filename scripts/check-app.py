@@ -354,7 +354,8 @@ def report(out, log, status, samples, windows, *, camera=True):
     if only == "extensions":
         required_steps = ("clean quit", "journey complete", "each extension alone", "popup in the second window",
                           "popup in the first window again", "the other profile has none", "popup after off and on",
-                          "gathered every page into its own", "one undo brings them back")
+                          "gathered every page into its own", "its list holds every page that went",
+                          "one undo brings them back to their places", "store question", "added from its page")
     if only == "browse":
         required_steps = ("clean quit", "journey complete", "loopback address", "address card",
                           "typed address went straight to the page", "document ready", "page kept the canvas",
