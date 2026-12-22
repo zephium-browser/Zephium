@@ -443,10 +443,6 @@ def report(out, log, status, samples, windows, *, camera=True):
         failures += broken
     full = not only and not any(name in os.environ for name in (
         "ZEPHIUM_CHECK_SEARCHES", "ZEPHIUM_CHECK_LIVE_ONLY"))
-=======
-    full = not (talk or voice or watch or morning or press or quitting
-                or only in ("browse", "workflow", "agent", "pages", "places", "services", "extensions", "migration"))
->>>>>>> two-daily
     if (full and not {5, 60} <= set(samples)) or ((full or only == "browse") and elapsed == "missing"):
         failures.append("missing measurements")
     if errors:
