@@ -213,7 +213,7 @@ impl Shell {
                     place::Empty::new(name, "Recording is off. You can track time spent on sites and in workspaces on this device.")
                         .action(Button::new("start-tracking", "Turn on recording").on_press(act(cx, |s, _, cx| s.set(P::Track, V::Switch(true), cx))))
                 };
-                stack().child(message)
+                stack().mx(-space::s12()).child(message)
             } else {
                 self.chart(cx)
             };
@@ -407,7 +407,7 @@ impl Shell {
             } else {
                 content
                     .child(report)
-                    .child(focus)
+                    .child(focus.when(empty, |el| el.mt(space::s12())))
                     .child(lists.mt(space::s12()))
             };
         }

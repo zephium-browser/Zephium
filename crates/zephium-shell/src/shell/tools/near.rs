@@ -38,6 +38,8 @@ pub(super) struct Near {
     /// the pointer has been elsewhere.
     sent: bool,
     called: Called,
+    /// The pointer is on the line or on the card.
+    here: bool,
 }
 
 /// Whether the card came by key, and where the pointer lay then.
@@ -59,15 +61,22 @@ impl Near {
     pub fn called(&mut self) {
         *self = Self {
             called: Called::Now,
+            here: self.here,
             ..Self::default()
         };
     }
 
     pub fn send_away(&mut self) {
         *self = Self {
-            sent: true,
+            sent: self.here,
+            here: self.here,
             ..Self::default()
         };
+    }
+
+    /// Only remembers where the pointer is, while the card is kept.
+    pub fn passes(&mut self, zone: Zone) {
+        self.here = zone != Zone::Away;
     }
 
     /// Follows the pointer. `held` keeps the card out whatever it does.
@@ -79,6 +88,7 @@ impl Near {
         held: bool,
         now: Instant,
     ) -> Turn {
+        self.passes(zone);
         if let Called::Now = self.called {
             self.called = Called::At(at);
         }
@@ -268,11 +278,17 @@ mod tests {
         let at = |after: u64| start + ms(after);
         let here = point(28., 180.);
         let mut near = Near::default();
+        near.moved(Zone::Card, here, true, false, at(0));
         near.send_away();
-        near.moved(Zone::Line, here, false, false, at(0));
+        near.moved(Zone::Line, here, false, false, at(10));
         assert_eq!(near.turn(false, false, at(900)), Turn::Nothing);
         near.moved(Zone::Away, point(300., 180.), false, false, at(1000));
         near.moved(Zone::Line, here, false, false, at(1100));
         assert_eq!(near.turn(false, false, at(1200)), Turn::Come);
+        // Sent away by key with the pointer elsewhere, it comes at once.
+        near.moved(Zone::Away, point(300., 180.), true, false, at(2000));
+        near.send_away();
+        near.moved(Zone::Line, here, false, false, at(2100));
+        assert_eq!(near.turn(false, false, at(2200)), Turn::Come);
     }
 }

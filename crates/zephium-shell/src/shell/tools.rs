@@ -460,7 +460,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if self.keeps_card() {
-            return;
+            let zone = at.map_or(Zone::Away, |at| self.zone(at, window));
+            return self.tools.near.passes(zone);
         }
         let over = self.tools.over;
         // A press that goes on belongs to whatever it began on, unless it

@@ -142,6 +142,8 @@ impl<H: Capture> Check<'_, H> {
                 && s.card_shows(Panel::Tasks))
                 .await?
         );
+        // It has to be on screen before a press can reach it.
+        self.pause(300).await;
         let field = card(whole);
         let field = point(
             field.center().x,
