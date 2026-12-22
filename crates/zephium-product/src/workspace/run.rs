@@ -224,10 +224,10 @@ impl State {
                 && self.key == key
                 && self.generation > 0
                 && self.revision > 0
-                && self
-                    .named
-                    .as_ref()
-                    .is_none_or(|name| safe(name, 160) && self.request.words.contains(name))
+                && self.named.as_ref().is_none_or(|name| {
+                    let words = self.request.words.to_lowercase();
+                    safe(name, 160) && words.contains(&name.to_lowercase())
+                })
                 && self.plan.len() <= 64
                 && self.guides.len() <= 8
                 && self.guides.iter().all(|n| safe(n, 128))

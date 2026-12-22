@@ -437,8 +437,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                         host.read_result(key, from, url.clone()),
                     )
                     .await;
-                    let Ok(Ok(found)) = result else {
-                        return Err(Error::Unavailable);
+                    let found = match result {
+                        Ok(Ok(found)) => found,
+                        // The site says there is no such page, so nobody
+                        // has to look at its excuse.
+                        Ok(Err(Error::Missing)) => return Err(Error::Invalid),
+                        _ => return Err(Error::Unavailable),
                     };
                     if found.blocked() {
                         return Err(Error::Invalid);
@@ -947,6 +951,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             Tool::Read { card } => r.card = Some(*card),
             Tool::VisitSite { .. } => r.visit = true,
+            Tool::ProposePlan { .. } => {
+                r.body = json!("The steps stand beside your answer now. Repeat none of them there, and write no list of things to do.");
+            }
             Tool::ReadResults { urls } => r.more = urls.clone(),
             Tool::Publish { block } => {
                 if !matches!(block.part, Part::Control { .. })
@@ -1188,6 +1195,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         if ended.cut && !turn.last {
             self.state.chat.conclude = true;
+            return Ok(());
+        }
+        if answers
+            && !turn.last
+            && !asked
+            && let Some(ask) = self.too_little()
+        {
+            self.state.chat.thin = true;
+            let ask = vec![WorkModelPart::Text(ask)];
+            (self.state.chat.messages).push(WorkModelMessage::User(ask));
             return Ok(());
         }
         if turn.last || (!asked && self.has_answer()) {

@@ -248,22 +248,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         ))?;
         // A missing page is not a source.
         if page.as_ref().is_some_and(|(_, title)| {
-            if access_challenge(title, &text) {
-                return true;
-            }
-            let t = title.to_lowercase();
-            [
-                "not found",
-                "404",
-                "page unavailable",
-                "access denied",
-                "just a moment",
-                "attention required",
-                "verify you are human",
-                "are you a robot",
-            ]
-            .iter()
-            .any(|w| t.contains(w))
+            access_challenge(title, &text) || !own && evidence::says_nothing(title, &text)
         }) {
             return Err(why("that page did not open; choose another".into()));
         }
@@ -574,6 +559,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                         .as_ref()
                         .is_some_and(|c| self.state.can_name(c)),
                 )?;
+                // It is a name now, wherever in the sentence it stood.
+                let mut letters = name.chars();
+                let name: String = (letters.next().into_iter().flat_map(char::to_uppercase))
+                    .chain(letters)
+                    .collect();
                 self.submit(Intent::RenameWorkspace(name.clone())).await?;
                 self.state.named = Some(name);
             }

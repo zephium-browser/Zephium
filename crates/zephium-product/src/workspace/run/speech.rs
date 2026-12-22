@@ -56,6 +56,36 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(())
     }
 
+    /// It looked and hardly read anything, and still settles on one of them
+    /// or writes as if it had. Asks it to go on, once.
+    pub(super) fn too_little(&self) -> Option<String> {
+        let looked = (self.state.record.iter())
+            .any(|a| matches!(a, Activity::Search(_) | Activity::Opened(_)));
+        if !looked || self.state.chat.thin || self.state.request.beside || self.state.acted() {
+            return None;
+        }
+        let blocks = self.answer().blocks();
+        let words = &self.state.request.words;
+        let picks = match layout::Layout::of(blocks, &self.state.sources, words).stands {
+            layout::Stands::Choice {
+                things,
+                pick: Some(pick),
+                ..
+            } => things.get(pick).map(|thing| {
+                let read = |p: &answer::Place| matches!(p, answer::Place::Known(k) if k.basis() != answer::Basis::Worked);
+                thing.places.iter().any(|(_, p)| read(p))
+            }),
+            _ => None,
+        };
+        let why = match (self.pages(), picks) {
+            (0, _) => "You looked, and no page of it opened.",
+            (1, Some(_)) => "You would have them choose, and you have read a single page.",
+            (_, Some(false)) => "Nothing you read says anything about the one you would take.",
+            _ => return None,
+        };
+        Some(format!("{why} Go on looking before you answer: in other words, on the pages of those who make it, by their address, at others who write about it. Only if it cannot be found, write the answer again: say plainly what you could not find out, and settle on nothing that rests on it."))
+    }
+
     /// Figures on the page that nothing read supports, or a choice someone
     /// will act on: both are worth a second look. Asks for it.
     pub(super) fn second_reading(&self) -> Option<String> {

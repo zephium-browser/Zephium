@@ -18,6 +18,9 @@ pub(super) struct Conversation {
     /// The stronger model has taken over.
     #[serde(default)]
     pub stronger: bool,
+    /// It was told once that what it had read carries no answer.
+    #[serde(default)]
+    pub thin: bool,
     /// The answer as it was written.
     #[serde(default)]
     pub page: String,
