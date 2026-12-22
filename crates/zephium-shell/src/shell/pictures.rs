@@ -35,6 +35,9 @@ const SCENES: &[(&str, Play)] = &[
     ("steps", search::steps),
     ("known", search::known),
     ("first", first::scenes),
+    ("faces", settings::faces),
+    ("looks", settings::looks),
+    ("moves", settings::moves),
     ("settings", settings::scenes),
 ];
 
@@ -76,6 +79,10 @@ impl Shots<'_> {
 
     /// Saves the frames of something that moves.
     fn film(&mut self, step: &str, frames: usize) -> anyhow::Result<()> {
+        self.film_every(step, frames, frame())
+    }
+
+    fn film_every(&mut self, step: &str, frames: usize, every: Duration) -> anyhow::Result<()> {
         for n in 0..frames {
             let b = &mut *self.bench;
             b.cx.run_until_parked();
@@ -86,7 +93,7 @@ impl Shots<'_> {
                 println!("{step} {n}: {:?}", began.elapsed());
             })?;
             self.save(&format!("{step}-{n:02}"))?;
-            self.bench.cx.advance_clock(frame());
+            self.bench.cx.advance_clock(every);
         }
         Ok(())
     }

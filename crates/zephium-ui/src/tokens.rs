@@ -512,9 +512,18 @@ pub(crate) fn recipe() -> crate::recipe::Recipe {
 }
 
 macro_rules! adjusted {
-    (text, family, $value:expr) => {
-        $value
-    };
+    (text, family, $value:expr) => {{
+        use crate::recipe::Face;
+        let mac = cfg!(target_os = "macos");
+        match recipe().face {
+            Face::Geist => $value,
+            Face::System => ".SystemUIFont",
+            // Both systems have it.
+            Face::Serif => "Georgia",
+            Face::Mono if mac => "Menlo",
+            Face::Mono => "Consolas",
+        }
+    }};
     (text, $name:ident, $value:expr) => {{
         use crate::recipe::Type;
         let mut step = $value;

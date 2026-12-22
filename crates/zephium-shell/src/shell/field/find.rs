@@ -138,7 +138,7 @@ impl Shell {
             let ask = Row {
                 pick: Pick::Agent(words.to_owned()),
                 lead: Lead::Sign(Sign::Agent),
-                name: "Ask the agent".into(),
+                name: crate::shell::creature::ask(),
                 detail: words.to_owned().into(),
                 tag: None,
             };

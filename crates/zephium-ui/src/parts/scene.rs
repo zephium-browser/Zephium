@@ -8,6 +8,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 
+use super::menu::Tooltip;
 use super::{Handler, Held, Touch, Typed};
 use crate::material::{focus_ring, Edge, Lit, Reach, Relief};
 use crate::recipe::{Corners, Density, Light, Pattern, Recipe};
@@ -240,6 +241,137 @@ impl RenderOnce for SceneCard {
                     })
                     .child(div().min_w_0().one_line().child(self.name)),
             );
+        touch.wire(el, self.press)
+    }
+}
+
+/// A small picture to choose, named by a help tag.
+#[derive(IntoElement)]
+pub struct PictureTile {
+    id: ElementId,
+    name: SharedString,
+    chosen: bool,
+    picture: Option<gpui::AnyElement>,
+    press: Option<Handler>,
+}
+
+impl PictureTile {
+    pub fn new(id: impl Into<ElementId>, name: impl Into<SharedString>, chosen: bool) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            chosen,
+            picture: None,
+            press: None,
+        }
+    }
+    pub fn child(mut self, picture: impl IntoElement) -> Self {
+        self.picture = Some(picture.into_any_element());
+        self
+    }
+    pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.press = Some(Rc::new(press));
+        self
+    }
+}
+
+impl RenderOnce for PictureTile {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let touch = Touch::new(&self.id, Held::default(), window, cx);
+        let warm = touch.warm(window, cx);
+        let side = size::control_l() + space::s16() + space::s6();
+        let round = radius::groove();
+        let help = Tooltip::new(self.name.clone());
+        let el = div()
+            .id(self.id)
+            .role(Role::RadioButton)
+            .aria_label(self.name)
+            .aria_selected(self.chosen)
+            .relative()
+            .flex_none()
+            .size(side)
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(round)
+            .bg(if self.chosen {
+                look.fill.slip
+            } else {
+                look.fill.quiet.opacity(warm.heat)
+            })
+            .children(self.picture)
+            .when(touch.shows_focus(window), |el| {
+                el.child(focus_ring(round, &look))
+            })
+            .tooltip(move |_, cx| help.clone().view(cx));
+        touch.wire(el, self.press)
+    }
+}
+
+/// One of a few words under a picture, that say what is shown.
+#[derive(IntoElement)]
+pub struct Word {
+    id: ElementId,
+    word: SharedString,
+    chosen: bool,
+    held: Held,
+    press: Option<Handler>,
+}
+
+super::held!(Word);
+
+impl Word {
+    pub fn new(id: impl Into<ElementId>, word: impl Into<SharedString>, chosen: bool) -> Self {
+        Self {
+            id: id.into(),
+            word: word.into(),
+            chosen,
+            held: Held::default(),
+            press: None,
+        }
+    }
+    pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.press = Some(Rc::new(press));
+        self
+    }
+}
+
+impl RenderOnce for Word {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let touch = Touch::new(&self.id, self.held, window, cx);
+        let warm = touch.warm(window, cx);
+        let ink = if self.chosen {
+            look.ink.primary
+        } else {
+            look.ink
+                .tertiary
+                .blend(look.ink.primary.opacity(warm.heat * 0.6))
+        };
+        let round = size::control_s() / 2.;
+        let el = div()
+            .id(self.id)
+            .role(Role::RadioButton)
+            .aria_label(self.word.clone())
+            .aria_selected(self.chosen)
+            .relative()
+            .flex_none()
+            .flex()
+            .items_center()
+            .h(size::control_s())
+            .px(space::s8())
+            .rounded(round)
+            .when(self.chosen, |el| el.bg(look.fill.slip))
+            .step(text::small())
+            .text_color(ink)
+            .when(self.held.disabled, |el| {
+                el.opacity(crate::tokens::opacity::disabled())
+            })
+            .child(self.word)
+            .when(touch.shows_focus(window), |el| {
+                el.child(focus_ring(round, &look))
+            });
         touch.wire(el, self.press)
     }
 }
