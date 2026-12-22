@@ -201,8 +201,13 @@ impl<H: Capture> Check<'_, H> {
                 .await?
         );
         self.picture("card-whole", None).await?;
+        // Once out of the line, once out of Tasks.
         self.key("escape")?;
-        ensure!(self.wait_open(page).await?);
+        self.key("escape")?;
+        ensure!(
+            self.wait("back over the page", |s| s.places.open.is_none())
+                .await?
+        );
         self.update(|s, _, cx| s.turn_card_to(Tool::Home, cx))?;
         self.picture("card-kept", Some(page)).await?;
 

@@ -2,6 +2,7 @@
 //! that the chosen one opens. Its owner says where they stand and this draws
 //! them.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -123,7 +124,12 @@ impl RenderOnce for ToolButton {
             },
             look.fill.quiet_pressed,
         );
+        let at = Rc::new(Cell::new(Bounds::default()));
         let el = div()
+            .on_children_prepainted({
+                let at = at.clone();
+                move |plate, _, _| at.set(plate.first().copied().unwrap_or_default())
+            })
             .id(self.id)
             .role(Role::Tab)
             .aria_label(label)
@@ -133,8 +139,8 @@ impl RenderOnce for ToolButton {
             .w(size::tools())
             .h(size::tool_step())
             .when(!chosen && !self.open, |el| {
-                el.tooltip(move |_, cx| {
-                    let tip = Tooltip::new(name.clone());
+                el.tooltip(move |window, cx| {
+                    let tip = Tooltip::new(name.clone()).beside(at.get(), window);
                     match &keys {
                         Some(keys) => tip.keys(keys.clone()),
                         None => tip,

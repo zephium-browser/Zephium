@@ -692,16 +692,13 @@ impl Cards for Painter {
     fn paint(&self, frame: &CardFrame, window: &mut Window, cx: &mut App) {
         let id = CardId::from(frame.id);
         let board = self.board.borrow();
-        // Pages in a grid cover the canvas, and only ground shows between them.
-        if !board.tiles.is_empty() {
-            return;
-        }
         let Some(face) = board.faces.get(&id) else {
             return;
         };
         let live = |window: &mut Window, cx: &mut App| {
             let Some(layers) = self.live.borrow_mut().remove(&id) else {
-                return false;
+                // Between pages in a grid only ground shows, no picture.
+                return !board.tiles.is_empty();
             };
             for mut layer in layers {
                 layer.paint(window, cx);

@@ -4,9 +4,9 @@ use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, size as area, AnyView, App, AppContext as _, Bounds, Context, ElementId,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement, Styled, Window,
+    canvas, div, point, px, size as area, AnyView, App, AppContext as _, Bounds, Context,
+    ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, Render,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 
 use super::flyout::{panel, From, Line, Places};
@@ -671,6 +671,8 @@ pub struct Tooltip {
     words: SharedString,
     wrap: bool,
     keys: Option<SharedString>,
+    /// How far from where the renderer puts it.
+    by: Point<Pixels>,
 }
 
 impl Tooltip {
@@ -679,7 +681,20 @@ impl Tooltip {
             words: words.into(),
             wrap: false,
             keys: None,
+            by: Point::default(),
         }
+    }
+    /// At the right of what it is about, not at the pointer. Asked for as it
+    /// is about to come.
+    pub(in crate::parts) fn beside(mut self, about: Bounds<Pixels>, window: &Window) -> Self {
+        let (pointer, high) = (window.mouse_position(), size::control_m());
+        let mut put = pointer + point(px(1.), px(1.));
+        if put.y + high > window.viewport_size().height {
+            put.y = pointer.y - high - px(1.);
+        }
+        let to = point(about.right() + space::s8(), about.center().y - high / 2.);
+        self.by = to - put;
+        self
     }
     pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
         self.keys = Some(keys.into());
@@ -708,7 +723,8 @@ impl Render for Help {
         let shown = self.arrival.shown();
         div()
             .relative()
-            .top(motion::menu_rise() / 2. * (shown.way - 1.))
+            .left(self.words.by.x)
+            .top(self.words.by.y + motion::menu_rise() / 2. * (shown.way - 1.))
             .opacity(shown.seen)
             .child(self.words.clone())
     }
