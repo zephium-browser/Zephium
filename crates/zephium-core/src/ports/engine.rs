@@ -1688,6 +1688,7 @@ pub struct WebExtensionDataRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WebExtensionAccessRemoval {
     pub profile: ProfileId,
+    pub request: u64,
     pub extension_id: String,
     pub permissions: Vec<String>,
     pub patterns: Vec<String>,
