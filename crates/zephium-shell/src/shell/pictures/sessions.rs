@@ -575,24 +575,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         .bench
         .update(|s, w, cx| s.choose_session(Some(a), w, cx))?;
     shots.take("b1-near")?;
-    shots.bench.update(|s, w, cx| {
-        s.choose_session(None, w, cx);
-        s.session_layer.update(cx, |l, cx| {
-            l.column = true;
-            l.place(&[(b, Point::new(0., 2000.))], cx);
-            cx.notify();
-        });
-    })?;
-    look(shots, Camera::new(Point::new(560., 290.), 1.))?;
-    shots.take("b2-column")?;
-    shots.bench.update(|s, w, cx| {
-        s.session_layer.update(cx, |l, cx| {
-            l.column = false;
-            l.place(&[(b, Point::new(0., 560.))], cx);
-            cx.notify();
-        });
-        s.choose_session(Some(d), w, cx);
-    })?;
+    shots.bench.update(|s, w, cx| s.choose_session(Some(d), w, cx))?;
     look(shots, Camera::new(Point::new(1880., 330.), 1.))?;
     shots.take("d-asks")?;
     shots

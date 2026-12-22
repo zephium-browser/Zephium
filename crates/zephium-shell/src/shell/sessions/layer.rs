@@ -80,8 +80,6 @@ pub struct SessionLayer {
     pub(super) turning: Turning,
     /// How high the words of each came out, and the room they had.
     pub(super) high: HashMap<CardId, std::rc::Rc<std::cell::Cell<(f32, f32)>>>,
-    #[cfg(test)]
-    pub(in crate::shell) column: bool,
 }
 
 impl EventEmitter<SessionIntent> for SessionLayer {}
@@ -103,8 +101,6 @@ impl SessionLayer {
             others: vec![],
             turning: Turning::Going,
             high: HashMap::new(),
-            #[cfg(test)]
-            column: false,
         }
     }
 

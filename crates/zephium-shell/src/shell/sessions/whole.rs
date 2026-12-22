@@ -188,7 +188,7 @@ impl SessionLayer {
             ),
             scale: s,
         };
-        let mut told = self.told(work, &page, Some(&whole.opened), cx);
+        let mut told = self.told(work, &page, &whole.opened, cx);
         let hidden = told.len().saturating_sub(whole.most);
         told.drain(..hidden);
         let trouble = self.trouble(work, s, cx);

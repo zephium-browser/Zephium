@@ -399,10 +399,6 @@ impl SessionLayer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        #[cfg(test)]
-        if self.column {
-            return self.near_column(work, s, cx);
-        }
         let look = cx.look();
         let page = self.page(work.card, s, cx);
         let head = Head {
@@ -494,60 +490,14 @@ impl SessionLayer {
         self.opens(work.card, "work", body, cx)
     }
 
-    /// The other answer: everything in its order, the newest at the foot.
-    #[cfg(test)]
-    fn near_column(&mut self, work: &mut Work, s: Scale, cx: &mut Context<Self>) -> AnyElement {
-        const COLUMN: f32 = 520.;
-        let look = cx.look();
-        let page = self.page(work.card, s, cx);
-        let head = Head {
-            maker: work.maker,
-            state: work.mark(self.turning),
-            title: work.title.clone(),
-            about: work.about(self.chosen == Some(work.card)),
-            end: None,
-            scale: s,
-        };
-        let column = div()
-            .absolute()
-            .bottom_0()
-            .left(s.at(18.))
-            .w(s.at(COLUMN - 18.))
-            .flex()
-            .flex_col()
-            .gap(s.of(space::s12()))
-            .children(self.told(work, &page, None, cx));
-        let body = div()
-            .w(s.at(COLUMN))
-            .child(div().h(s.at(HEAD)).child(head))
-            .child(
-                div()
-                    .relative()
-                    .h(s.at(HIGH + 120. - HEAD))
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .absolute()
-                            .left(s.at(1.))
-                            .top_0()
-                            .bottom_0()
-                            .w(s.at(1.25))
-                            .bg(look.link),
-                    )
-                    .child(column)
-                    .child(fading(s.at(56.), &look, true)),
-            );
-        self.opens(work.card, "work", body, cx)
-    }
 
     /// Everything it was asked, said and did, in its order.
     pub(super) fn told(
         &self,
         work: &mut Work,
         page: &super::words::Page,
-        // What is unfolded where everything is told. The last turn alone
-        // without it.
-        opened: Option<&HashSet<u64>>,
+        // The stretches that are shown one by one.
+        opened: &HashSet<u64>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let s = page.scale;
@@ -563,11 +513,7 @@ impl SessionLayer {
             .collect();
         let mut out: Vec<AnyElement> = Vec::new();
         let turns = work.turns();
-        let skip = match opened {
-            Some(_) => 0,
-            None => turns.len().saturating_sub(1),
-        };
-        for turn in turns.into_iter().skip(skip) {
+        for turn in turns {
             if let Some((words, _)) = turn.asked {
                 let words = words.trim().to_owned();
                 out.push(
@@ -596,10 +542,6 @@ impl SessionLayer {
                     Stretch::Did(items) => {
                         let first = items[0].seq;
                         let mut step = work.together(&items, self.turning);
-                        let Some(opened) = opened else {
-                            out.push(steps(first, vec![step], s).into_any_element());
-                            continue;
-                        };
                         step.press = Some(self.unfolds(first, cx));
                         let open = opened.contains(&first);
                         div()
