@@ -83,6 +83,9 @@ impl Shell {
                 let sent = if let Some(id) = self.connected.agent.permission {
                     if let Some(key) = self.connected.agent.key {
                         use runs::RunAsk;
+                        let reads = self.flow.stop.as_ref();
+                        self.connected.agent.let_read = matches!(i, I::AllowOnce)
+                            && reads.is_some_and(|s| s.kind == flow::Consequence::LetRead);
                         let ask = match i {
                             I::Stop => RunAsk::Pause(key),
                             I::AllowOnce => RunAsk::Allow(key, id),

@@ -60,6 +60,8 @@ pub(in crate::shell) struct Agent {
     /// Sites whose icons were asked for.
     icons: std::collections::HashSet<String>,
     pub(in crate::shell) done: bool,
+    /// They just let another program read a page. It is read from the screen.
+    pub(in crate::shell) let_read: bool,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) script: Option<runs::replay::Scripted>,
 }
@@ -629,6 +631,10 @@ impl Shell {
             let now = if let Some(e) = row.error {
                 self.stopped_at_limit(e).unwrap_or_else(|| failure(e))
             } else if let Some(id) = row.needs_page {
+                if std::mem::take(&mut self.connected.agent.let_read) && self.place == Place::Canvas
+                {
+                    cx.defer_in(w, move |this, w, cx| this.open_card(id, w, cx));
+                }
                 Now::NeedsPage(id)
             } else if row.live {
                 Now::Working(match &row.by {

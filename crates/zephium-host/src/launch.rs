@@ -289,7 +289,7 @@ async fn listen(
         send.try_send(open(inputs.to_vec()))?;
     }
     files.publish(&Discovery {
-        protocol: 1,
+        protocol: zephium_control::wire::PROTOCOL,
         endpoint: listener.endpoint().into(),
         pid: std::process::id(),
         exe: std::env::current_exe()?.canonicalize()?,
@@ -496,7 +496,7 @@ mod tests {
         launches
             .files
             .publish(&Discovery {
-                protocol: 1,
+                protocol: zephium_control::wire::PROTOCOL,
                 endpoint: old.endpoint().into(),
                 pid: std::process::id(),
                 exe: std::env::current_exe().unwrap().canonicalize().unwrap(),

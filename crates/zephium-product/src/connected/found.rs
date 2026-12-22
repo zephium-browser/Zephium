@@ -58,8 +58,7 @@ fn row(subject: &Subject, hit: &Hit, id: String) -> Item {
     facts.extend(
         item.published
             .as_deref()
-            .and_then(|d| d.get(..10))
-            .map(str::to_owned),
+            .map(|d| d.chars().take(16).collect()),
     );
     match subject.recognition(hit).map(|r| r.0) {
         Some(Role::Official) => facts.push("official site".into()),
