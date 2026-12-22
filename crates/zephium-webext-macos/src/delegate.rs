@@ -10,11 +10,22 @@ use objc2_web_kit::{
     WKWebExtensionAction, WKWebExtensionContext, WKWebExtensionController,
     WKWebExtensionControllerDelegate, WKWebExtensionMatchPattern, WKWebExtensionMessagePort,
     WKWebExtensionPermission, WKWebExtensionTab, WKWebExtensionTabConfiguration,
-    WKWebExtensionWindow, WKWebExtensionWindowConfiguration,
+    WKWebExtensionWindow, WKWebExtensionWindowConfiguration, WKWebView,
 };
 
 use crate::runtime::Shared;
-use crate::{access, bridge, error, events, native, socket, TabRequest};
+use crate::surface::Tab;
+use crate::{access, bridge, created, error, events, native, socket, TabRequest};
+
+/// WebKit draws a popup with the system's colours: in the dark its plain
+/// words are white and its ground is dark, whatever the page is written for.
+/// Everywhere else a page is light until it says it can be dark.
+fn as_a_web_page(page: &WKWebView) {
+    let system = objc2::sel!(_setUseSystemAppearance:);
+    if page.respondsToSelector(system) {
+        let _: () = unsafe { msg_send![page, _setUseSystemAppearance: false] };
+    }
+}
 
 pub(crate) struct Ivars {
     shared: RcWeak<Shared>,
@@ -164,22 +175,25 @@ define_class!(
             shared.host().tab_request(
                 request,
                 Box::new(move |result| {
-                    let tab = match (result, weak.upgrade()) {
-                        (Ok(Some(id)), Some(shared)) => shared.graph.borrow().tab(id),
-                        (Err(message), _) => {
-                            let error = error(&message);
-                            return completion
-                                .call((std::ptr::null_mut(), Retained::as_ptr(&error).cast_mut()));
-                        }
-                        _ => None,
-                    };
-                    match tab {
+                    let refused = completion.clone();
+                    let answer = move |tab: Option<Retained<Tab>>| match tab {
                         Some(tab) => {
                             let tab = ProtocolObject::<dyn WKWebExtensionTab>::from_retained(tab);
                             completion
                                 .call((Retained::as_ptr(&tab).cast_mut(), std::ptr::null_mut()));
                         }
                         None => completion.call((std::ptr::null_mut(), std::ptr::null_mut())),
+                    };
+                    match (result, weak.upgrade()) {
+                        (Ok(Some(id)), Some(shared)) => {
+                            created::when_open(&shared, id, Box::new(answer))
+                        }
+                        (Err(message), _) => {
+                            let error = error(&message);
+                            refused
+                                .call((std::ptr::null_mut(), Retained::as_ptr(&error).cast_mut()));
+                        }
+                        _ => answer(None),
                     }
                 }),
             );
@@ -205,6 +219,9 @@ define_class!(
                 .filter_map(|url| url.absoluteString().map(|url| url.to_string()))
                 .collect();
             let extension = unsafe { _context.uniqueIdentifier() }.to_string();
+            let mut popouts = shared.popouts.borrow_mut();
+            popouts.entry(extension.clone()).or_default();
+            drop(popouts);
             for url in &urls {
                 let weak = Rc::downgrade(&shared);
                 let extension = extension.clone();
@@ -373,6 +390,9 @@ define_class!(
             completion: &DynBlock<dyn Fn(*mut NSError)>,
         ) {
             let id = unsafe { context.uniqueIdentifier() }.to_string();
+            if let Some(page) = unsafe { action.popupWebView() } {
+                as_a_web_page(&page);
+            }
             let shown = self
                 .shared()
                 .is_some_and(|shared| shared.host().present_popup(&id, action));

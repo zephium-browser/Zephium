@@ -114,6 +114,7 @@ impl Shell {
     }
     pub(super) fn close_guest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.guest = None;
+        self.tell_put_away(cx);
         self.focus.focus(window, cx);
         cx.notify();
     }

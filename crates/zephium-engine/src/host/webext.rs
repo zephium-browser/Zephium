@@ -50,6 +50,8 @@ pub(crate) struct WebextHost {
     // back on, an update) gets no startup event to wake its worker.
     loaded_before: std::collections::HashSet<(ProfileId, String)>,
     pages: HashMap<ItemId, Page>,
+    /// Watches for the shortcuts extensions registered, once one is on.
+    keys: Option<Retained<objc2::runtime::AnyObject>>,
     #[cfg(test)]
     unsupported: bool,
 }
@@ -76,6 +78,13 @@ fn style_popup(page: &WKWebView, dark: bool) {
         }
     };
     page.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+    // WebKit leaves the popup clear, and dark words of a popup that names no
+    // ground then stand on the window's dark material. Every other browser
+    // gives it the page's own canvas.
+    let on = objc2_foundation::NSNumber::new_bool(true);
+    let _: () = unsafe {
+        objc2::msg_send![page, setValue: &*on, forKey: objc2_foundation::ns_string!("drawsBackground")]
+    };
 }
 
 pub fn extension_appearance(dark: bool) {
@@ -521,6 +530,7 @@ impl WebextHost {
                         if start_background && let Some(runtime) = &entry.runtime {
                             runtime.start_background(&extension_id, |_| {});
                         }
+                        host.webext.watch_keys();
                     }
                     drop(startup);
                 });
@@ -539,6 +549,31 @@ impl WebextHost {
             });
             sink.emit(EngineEvent::ExtensionActionsInvalidated { profile });
         });
+    }
+
+    /// A page never sees a key an extension's shortcut takes, as in Chrome.
+    fn watch_keys(&mut self) {
+        if self.keys.is_some() {
+            return;
+        }
+        let taken = block2::RcBlock::new(|event: std::ptr::NonNull<objc2_app_kit::NSEvent>| {
+            // SAFETY: AppKit lends the event for this local callback.
+            let took = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::perform_extension_command(unsafe { event.as_ref() })
+            }));
+            if took.unwrap_or_default() {
+                std::ptr::null_mut()
+            } else {
+                event.as_ptr()
+            }
+        });
+        // SAFETY: a local, main-thread monitor needs no input permission.
+        self.keys = unsafe {
+            objc2_app_kit::NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+                objc2_app_kit::NSEventMask::KeyDown,
+                &taken,
+            )
+        };
     }
 
     pub(crate) fn unload(&mut self, profile: ProfileId, install: ExtensionInstallId, sink: &Sink) {
