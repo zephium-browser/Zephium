@@ -335,6 +335,7 @@ impl Shell {
         let reduce = self.reduce();
         self.tools.kept.turn(keep, reduce);
         self.tools.out.turn(keep, reduce);
+        self.moves(cx);
         self.tools.over = false;
         self.tools.near.send_away();
         cx.notify();
@@ -352,6 +353,7 @@ impl Shell {
         self.tools.over = true;
         let reduce = self.reduce();
         self.tools.out.turn(true, reduce);
+        self.moves(cx);
         cx.notify();
     }
 
@@ -363,6 +365,13 @@ impl Shell {
         cx.notify();
     }
 
+    /// A side starts to move. The pages lie in the canvas, and what is drawn
+    /// around them must not be a frame ahead of them, also in the first one.
+    pub(super) fn moves(&self, cx: &mut Context<Self>) {
+        let canvas = self.canvas.clone();
+        cx.defer(move |cx| canvas.update(cx, |_, cx| cx.notify()));
+    }
+
     /// Slides it away again. Whether it was out.
     pub(super) fn go_in(&mut self, cx: &mut Context<Self>) -> bool {
         if !std::mem::take(&mut self.tools.over) {
@@ -370,6 +379,7 @@ impl Shell {
         }
         let reduce = self.reduce();
         self.tools.out.turn(false, reduce);
+        self.moves(cx);
         self.tools.near.send_away();
         cx.notify();
         true

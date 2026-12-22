@@ -60,6 +60,7 @@ impl Shell {
     pub(super) fn show_aside(&mut self, open: bool, cx: &mut Context<Self>) {
         let reduce = self.reduce();
         self.tools.aside.turn(open, reduce);
+        self.moves(cx);
         cx.notify();
     }
 
