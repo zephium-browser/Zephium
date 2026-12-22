@@ -5,7 +5,7 @@ use workspace::{Activity, Event};
 use zephium_core::tasks::{TaskPriority, TaskStep};
 
 /// Cards of this one workspace, by their short names.
-fn cards(w: &Worker, scope: Scope, ids: &[String]) -> Told<Vec<Card>> {
+pub(super) fn cards(w: &Worker, scope: Scope, ids: &[String]) -> Told<Vec<Card>> {
     ids.iter()
         .map(|id| {
             let (of, card) = find(w, scope, id)?;
@@ -59,7 +59,7 @@ impl WorkspaceControl {
         self.visits.settle(&at.caller.client, visit.key().workspace);
         if let Ok(web) = self.web() {
             for step in steps {
-                web.tell(session.run, Event::Step(step));
+                visit.step(web.as_ref(), step);
             }
         }
         for words in visit.said() {
@@ -73,6 +73,9 @@ impl WorkspaceControl {
             return Err(Refusal::say(
                 "That holds something like a key or a password. Leave it out.",
             ));
+        }
+        if let Some(ids) = p.pages {
+            return self.put_answer(at, ids, p.text).await;
         }
         let card = p.beside.as_ref().filter(|_| p.workspace.is_none());
         let at = where_it_is(at, card).await?;
@@ -150,6 +153,14 @@ impl WorkspaceControl {
                         Ok((id, format!("Made workspace {short}. You work there now.")))
                     })
                     .await?;
+                if let Some(old) = self
+                    .visits
+                    .live()
+                    .into_iter()
+                    .find(|v| v.client == at.caller.client)
+                {
+                    self.leave(&old, TaskState::Done).await;
+                }
                 self.visits.settle(&at.caller.client, id);
                 Ok(Reply::said(said))
             }
@@ -177,12 +188,16 @@ impl WorkspaceControl {
                 .await
             }
             Do::Move => {
+                let caller = at.caller.clone();
                 let to = p.to.unwrap_or_default();
                 if at.caller.session.is_some() {
                     return Err(Refusal::Bound);
                 }
                 self.change(&at, "Tidying up", move |w, _| {
                     let cards = cards(w, scope, &p.ids)?;
+                    if !cards.iter().all(|c| w.made_by(scope, c, &caller)) {
+                        return Err(Refusal::say("Only cards you added can be moved."));
+                    }
                     let snapshot = w.snapshot(scope).map_err(refusal)?;
                     let active = snapshot.active.iter().filter(|v| v.space == scope.space);
                     let to = named(active, &to)?;
@@ -206,12 +221,12 @@ impl WorkspaceControl {
                 .await
             }
             Do::Remove => {
-                let label = at.caller.label.clone();
+                let caller = at.caller.clone();
                 self.change(&at, "Tidying up", move |w, session| {
                     let cards = cards(w, scope, &p.ids)?;
-                    if !cards.iter().all(|c| w.made_by(scope, c, &label)) {
+                    if !cards.iter().all(|c| w.made_by(scope, c, &caller)) {
                         return Err(Refusal::say(
-                            "Only cards you added can be removed. Move the person's cards to another workspace, or ask them.",
+                            "Only cards you added can be removed. Ask the person to remove their own cards.",
                         ));
                     }
                     if cards.iter().any(|c| c.id == session.card) {
@@ -309,6 +324,7 @@ impl WorkspaceControl {
         let grant = at.grant()?;
         let (control, scope, access) = (self.clone(), at.scope, at.execution.access());
         let client = at.caller.client.clone();
+        let cancel = at.revoked.clone();
         at.step(Right::Change, move |w| {
             let all = w.library(scope, "").map_err(refusal)?.workflows;
             let ids: Vec<_> = grant.workflows.iter().map(ToString::to_string).collect();
@@ -328,11 +344,7 @@ impl WorkspaceControl {
             else {
                 return Err(Refusal::NotFound);
             };
-            let cancel = {
-                let grants = control.grants.lock().map_err(|_| Refusal::Unavailable)?;
-                let live = grants.get(&(client, scope.space)).ok_or(Refusal::Scope)?;
-                live.cancel.subscribe()
-            };
+
             control
                 .workflows
                 .try_send(WorkflowRequest {
@@ -348,5 +360,38 @@ impl WorkspaceControl {
             ))
         })
         .await
+    }
+}
+
+impl WorkspaceControl {
+    async fn put_answer(&self, at: Place, ids: Vec<String>, text: String) -> Told<Reply> {
+        let visit = self.visit(&at, "Writing an answer").await?;
+        let (reader, session, scope) = (visit.0.clone(), visit.session, at.scope);
+        let web = self.web()?.clone();
+        let check = web.clone();
+        let save = move |w: &mut Worker| {
+            let mut sources = Vec::new();
+            for card in cards(w, scope, &ids)? {
+                let CardKind::Page(id) = card.kind else {
+                    return Err(Refusal::Invalid);
+                };
+                let View::Page { url, .. } = w.read(scope, Query::Page(id)).map_err(refusal)?
+                else {
+                    return Err(Refusal::NotFound);
+                };
+                if check.address(&url).is_none() {
+                    return Err(Refusal::Private);
+                }
+                sources.push(reader.source(&card, &url)?);
+            }
+            let card = w.guest_answer(session,&text,sources).map_err(|_|Refusal::say("Could not save this answer. Check its citations and figures against the pages you read."))?;
+            let placed = w.lay_out(&session, card).map_err(refusal)?;
+            Ok((card, placed.kind, card_name(w, scope, card)?))
+        };
+        let (card, kind, name) = visit.unless_stopped(at.step(Right::Change, save)).await?;
+        web.tell(session.run, Event::Card(card, kind));
+        visit.step(web.as_ref(), Activity::Answer(card));
+        self.leave(&visit.0, TaskState::Done).await;
+        Ok(Reply::said(format!("Put answer {name} on the canvas.")))
     }
 }

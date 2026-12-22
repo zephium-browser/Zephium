@@ -633,12 +633,17 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
         let View::Task(task) = self.product.read(key.scope(), Query::Task(key.run)).await? else {
             return Err(Error::Missing);
         };
+        // A connected program can leave a completed answer with its own
+        // checkpoint. Only its history is shared. Resume still requires our run.
+        let guest =
+            task.context.owner == Owner::OutsideAgent(key.run) && task.state == TaskState::Done;
         require(
             task.run
-                && task.context.owner == Owner::Agent
+                && (task.context.owner == Owner::Agent || guest)
                 && task.context.workspace == Some(key.workspace),
         )?;
         let saved = self.load(key).await?;
+        require(!guest || (saved.status == TaskState::Done && saved.card.is_some()))?;
         Ok((saved.plan, saved.record))
     }
 
