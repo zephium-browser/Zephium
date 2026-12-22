@@ -708,16 +708,18 @@ impl Shell {
 
     pub(in crate::shell) fn commit_plan(&mut self, edit: Edit, cx: &mut Context<Self>) {
         let plan = &mut self.places.planner;
-        let base = plan
-            .calendar
-            .as_ref()
-            .and_then(|c| c.agenda.as_ref().map(|a| a.revision))
-            .or_else(|| plan.page.as_ref().map(|p| p.revision))
+        let agenda = plan.calendar.as_ref().and_then(|c| c.agenda.as_ref());
+        // Whichever of the two was read last is what the person sees.
+        let seen = plan.page.as_ref().map(|p| p.revision);
+        let base = seen
+            .max(agenda.map(|a| a.revision))
             .unwrap_or(self.store.state.revision);
         plan.selected.clear();
         let start = match &edit {
             Edit::Add(tasks, _)
                 if tasks.len() == 1
+                    // What was drawn into the hours is the person's.
+                    && tasks[0].due_time.is_none()
                     && self.places.hands.tasks.to_agent
                     && self
                         .places
@@ -1346,7 +1348,7 @@ impl Shell {
         let row = plan.rows().iter().find(|r| r.id == id);
         let change = match key {
             // Pressed again it goes on to the name.
-            "enter" if plan.editor.as_ref().is_some_and(|e| e.task.id == id) => {
+            "enter" if plan.opened(At::Tasks).is_some_and(|e| e.task.id == id) => {
                 return self.write_title(window, cx)
             }
             "enter" | "i" => return self.unfold(id, key == "i", window, cx),
@@ -1577,6 +1579,63 @@ mod tests {
                     "Book a train tomorrow"
                 );
             })
+        })
+    }
+
+    /// Time in the card beside Tasks in the middle: each has its own line and
+    /// its own open task.
+    #[test]
+    fn the_hours_and_the_tasks_are_used_beside_each_other() -> anyhow::Result<()> {
+        crate::shell::bench::run(|b| {
+            let draw = |b: &mut crate::shell::bench::Bench| {
+                b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))
+            };
+            b.update(|s, _, cx| s.show_panel(Some(Panel::Tasks), cx))?;
+            b.update(|s, _, cx| s.bring(Panel::Time, cx))?;
+            draw(b)?;
+            b.settle(|_| true, |s| s.calendar_agenda().is_some())?;
+            b.settle(|_| true, |s| s.places.planner.page.is_some())?;
+            assert!(b.read(|s| s.in_sight(Panel::Tasks) && s.in_sight(Panel::Time)));
+
+            // Words for the agent stand in the tasks while hours are drawn.
+            b.update(|s, w, cx| {
+                s.write_at(At::Tasks, "Find a hotel", w, cx);
+                s.places.hands.tasks.to_agent = true;
+                s.draw_slot([20 * 60, 21 * 60], true, w, cx);
+                s.write_at(At::Time, "Swim", w, cx);
+            })?;
+            draw(b)?;
+            b.update(|s, w, cx| {
+                let save = s.places.hands.time.line.is_some();
+                assert!(save, "the line of the hours is its own");
+                s.calendar_slot_saved(w, cx);
+            })?;
+            b.settle(
+                |_| true,
+                |s| s.settled_tasks() && s.planned("Swim").is_some(),
+            )?;
+            let line = |s: &Shell| {
+                s.places
+                    .hands
+                    .tasks
+                    .written
+                    .as_ref()
+                    .map(|w| w.title.clone())
+            };
+            assert_eq!(b.read(line).as_deref(), Some("Find a hotel"));
+            assert!(b.read(|s| s.places.hands.tasks.to_agent && !s.places.planner.runs));
+
+            // It opens where it was pressed, and only there.
+            b.update(|s, w, cx| {
+                let id = s.planned("Swim").expect("planned");
+                s.unfold_at(At::Time, id, w, cx);
+            })?;
+            b.settle(|_| true, |s| s.places.planner.is_opened(At::Time))?;
+            assert!(!b.read(|s| s.places.planner.is_opened(At::Tasks)));
+            // Leaving the tasks leaves it open.
+            b.update(|s, _, cx| s.show_panel(None, cx))?;
+            assert!(b.read(|s| s.places.planner.is_opened(At::Time)));
+            Ok(())
         })
     }
 }

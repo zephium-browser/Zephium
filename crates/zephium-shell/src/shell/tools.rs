@@ -618,11 +618,7 @@ impl Shell {
     /// system's buttons, or over the line where those stand elsewhere.
     fn corner_button(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let side = size::control_m();
-        let middle = if self.corner(window) > px(0.) {
-            size::corner() - space::s6() - side / 2.
-        } else {
-            size::tools() / 2.
-        };
+        let middle = self.corner_middle(window);
         let name = if self.keeps_card() {
             "Hide the sidebar"
         } else {
@@ -630,13 +626,22 @@ impl Shell {
         };
         div()
             .absolute()
-            .left((middle - side / 2.).round())
-            .top(size::rim() + (size::field_bar() - side) / 2.)
+            .left((middle.x - side / 2.).round())
+            .top(middle.y - side / 2.)
             .child(
                 Button::icon("toggle-sidebar", Sign::Sidebar, name)
                     .help_keys(self.shortcut("sidebar.toggleCompact"))
                     .on_press(self.on_shell(cx, |s, window, cx| s.toggle_sidebar(window, cx))),
             )
+    }
+
+    pub(super) fn corner_middle(&self, window: &Window) -> Point<Pixels> {
+        let across = if self.corner(window) > px(0.) {
+            size::corner() - space::s6() - size::control_m() / 2.
+        } else {
+            size::tools() / 2.
+        };
+        gpui::point(across, size::rim() + size::field_bar() / 2.)
     }
 
     /// How far the system's buttons reach into the window from the left, when

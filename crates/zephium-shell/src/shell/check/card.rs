@@ -183,27 +183,48 @@ impl<H: Capture> Check<'_, H> {
         self.key(key!("shift-e"))?;
         self.gone("goes by its key").await?;
 
-        // Kept by the button, whole in the middle, and hidden again.
+        // Kept and hidden by the button in the corner, and by its key.
+        let corner = self.update(|s, w, _| s.corner_middle(w))?;
         self.point_at(line)?;
         ensure!(self.wait("comes again", Shell::card_over).await?);
+        self.point_at(corner)?;
+        self.click(corner).await?;
+        ensure!(
+            self.wait("kept by the button", |s| s.keeps_card() && !s.card_over())
+                .await?
+        );
+        self.click(corner).await?;
+        self.point_at(over_page)?;
+        self.gone("hidden by the button").await?;
         self.key(key!("shift-s"))?;
         ensure!(
             self.wait("kept by key", |s| s.keeps_card() && !s.card_over())
                 .await?
         );
-        self.update(|s, _, cx| {
-            s.turn_card_to(Tool::Tasks, cx);
-            s.split_panel(Panel::Tasks, cx);
-        })?;
-        ensure!(
-            self.wait("lists beside their tasks", |s| s
-                .lists_in_card(Panel::Tasks))
-                .await?
-        );
-        self.picture("card-whole", None).await?;
-        // Once out of the line, once out of Tasks.
-        self.key("escape")?;
-        self.key("escape")?;
+
+        // Each tool whole in the middle, with its list in the card.
+        for (tool, panel, name) in [
+            (Tool::Notes, Panel::Notes, "card-whole-notes"),
+            (Tool::Time, Panel::Time, "card-whole-time"),
+            (Tool::Tasks, Panel::Tasks, "card-whole"),
+        ] {
+            self.update(|s, _, cx| {
+                s.turn_card_to(tool, cx);
+                s.split_panel(panel, cx);
+            })?;
+            ensure!(self.wait(name, |s| s.lists_in_card(panel)).await?);
+            self.picture(name, None).await?;
+        }
+        for _ in 0..8 {
+            if self
+                .shell
+                .read_with(self.cx, |s, _| s.places.open.is_none())?
+            {
+                break;
+            }
+            self.key("escape")?;
+            self.pause(100).await;
+        }
         ensure!(
             self.wait("back over the page", |s| s.places.open.is_none())
                 .await?

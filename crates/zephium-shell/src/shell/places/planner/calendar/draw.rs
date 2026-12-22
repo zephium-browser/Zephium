@@ -77,6 +77,9 @@ impl Shell {
             div()
                 .id("opened-in-calendar")
                 .flex_none()
+                // The room its shadow needs.
+                .m(-space::s8())
+                .p(space::s8())
                 .max_h(gpui::relative(0.6))
                 .overflow_y_scroll()
                 .child(self.render_opened(e, true, window, cx))
@@ -124,6 +127,8 @@ impl Shell {
             main.child(
                 div()
                     .id("time-card")
+                    .mx(-space::s8())
+                    .px(space::s8())
                     .flex()
                     .flex_col()
                     .flex_1()

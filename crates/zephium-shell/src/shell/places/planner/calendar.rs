@@ -697,6 +697,14 @@ impl Shell {
         self.calendar().hold = Some(hold);
         cx.notify();
     }
+    /// Enter in the line of a time that was drawn.
+    pub(in crate::shell::places) fn calendar_slot_saved(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_slot(false, w, cx);
+    }
     /// Has a task under the pointer, on its way to another time.
     pub(in crate::shell) fn hold_slot(&mut self, title: &str, from: u16, cx: &mut Context<Self>) {
         let cal = self.calendar();

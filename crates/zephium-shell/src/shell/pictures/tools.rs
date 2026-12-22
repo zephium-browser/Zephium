@@ -352,9 +352,7 @@ pub(super) fn time(shots: &mut Shots) -> anyhow::Result<()> {
     })?;
     shots.bench.settle(|_| true, |s| s.settled_tasks())?;
     page(shots)?;
-    shots
-        .bench
-        .update(|s, _, cx| s.show_panel(Some(Panel::Time), cx))?;
+    shots.bench.update(|s, _, cx| s.bring(Panel::Time, cx))?;
     shots.rest()?;
     shots.take("01-beside")?;
     shots.bench.update(|s, _, cx| s.loose_tasks(cx))?;

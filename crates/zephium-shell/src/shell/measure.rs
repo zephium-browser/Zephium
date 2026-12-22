@@ -773,7 +773,7 @@ async fn divider(
                 }
             } else {
                 // It turns round on its way, as a person does who changes their mind.
-                let keep = start.elapsed().as_millis() / 400 % 2 == 0;
+                let keep = (start.elapsed().as_millis() / 400).is_multiple_of(2);
                 if keep != s.keeps_card() {
                     s.keep_card(keep, cx);
                 }
