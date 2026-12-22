@@ -201,6 +201,35 @@ class Site(http.server.BaseHTTPRequestHandler):
                     + b"".join(b"<p style='height:68px;margin:0;padding:32px 48px 0;"
                                b"background:%s;color:white'>Mile %d</p>"
                                % ((b"#174c42", b"#2c6a5d")[n % 2], n) for n in range(1, 41)))
+        elif self.path == "/playing":
+            # Moves without end. Scrolling makes it say how evenly it did.
+            data = b"""<!doctype html><title>Playing</title><style>
+            body{margin:0;height:300vh;background:#174c42}
+            canvas{position:fixed;inset:0;width:100vw;height:100vh}</style><canvas></canvas><script>
+            const view = document.querySelector('canvas'), draw = view.getContext('2d');
+            let last = 0, gaps = [];
+            const step = now => {
+                if (last) gaps.push(now - last);
+                last = now;
+                if (view.width != innerWidth) view.width = innerWidth;
+                if (view.height != innerHeight) view.height = innerHeight;
+                draw.clearRect(0, 0, view.width, view.height);
+                draw.fillStyle = '#2c6a5d';
+                for (let n = 0; n < 24; n++) {
+                    const x = (now / 4 + n * 173) % (view.width + 120) - 120;
+                    draw.fillRect(x, n * 61 % view.height, 120, 36);
+                }
+                requestAnimationFrame(step);
+            };
+            requestAnimationFrame(step);
+            onscroll = () => {
+                if (gaps.length < 20) return;
+                gaps.sort((a, b) => a - b);
+                const at = part => gaps[Math.min(gaps.length - 1, Math.floor(gaps.length * part))].toFixed(1);
+                document.title = `${gaps.length} frames, median ${at(.5)} p95 ${at(.95)} worst ${at(1)} ms`;
+                gaps = [];
+            };
+            </script>"""
         elif self.path == "/journal.txt":
             slow = getattr(self.server, "slow_journal", False)
             data = b"Coastal walks\n" * 2048 if slow else b"Coastal walks"
@@ -351,6 +380,13 @@ PARTS = {
         "saved board task", "board opened", "moved to active", "second board task", "two tasks today",
         "reordered by keyboard", "formatted note", "matching task count", "board columns",
         "time recorded today", "earlier time report", "saved typed bookmark",
+    ),
+    "card": (
+        "hidden by key", "comes for the pointer", "stays under the pointer", "goes with the pointer",
+        "tool by a press", "words in the card", "words hold it", "goes by escape",
+        "the page has the keyboard again", "tool by key", "by key it waits for the pointer",
+        "goes by its key", "comes again", "kept by key", "lists beside their tasks",
+        "page before", "page while it makes room", "page at rest", "page under the card",
     ),
     "morning": (
         "captured a task for today", "calendar loaded the task", "placed on the nine row",

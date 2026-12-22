@@ -4,9 +4,9 @@ use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, size as area, AnyView, App, AppContext as _, Bounds, Context, ElementId,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement, Styled, Window,
+    canvas, div, point, px, size as area, AnyView, App, AppContext as _, Bounds, Context,
+    ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, Render,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 
 use super::flyout::{panel, From, Line, Places};
@@ -40,8 +40,19 @@ pub struct MenuItem {
     /// Set by a menu that keeps one highlight for the pointer and the keys.
     active: Option<bool>,
     place: Option<(Place, u128)>,
+    /// What else can be done with it, at its end.
+    also: Option<Also>,
+    tall: bool,
     held: Held,
     press: Option<Handler>,
+}
+
+/// A second thing a line does, which leaves the menu open.
+struct Also {
+    sign: Sign,
+    name: SharedString,
+    on: bool,
+    press: Handler,
 }
 
 held!(MenuItem);
@@ -63,6 +74,8 @@ impl MenuItem {
             danger: false,
             active: None,
             place: None,
+            also: None,
+            tall: false,
             held: Held::default(),
             press: None,
         }
@@ -111,6 +124,23 @@ impl MenuItem {
         self.danger = true;
         self
     }
+    /// A small button at its end, `on` while what it does holds. The menu
+    /// stays open; the keyboard presses it with the right arrow.
+    pub fn also(
+        mut self,
+        sign: Sign,
+        name: impl Into<SharedString>,
+        on: bool,
+        press: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.also = Some(Also {
+            sign,
+            name: name.into(),
+            on,
+            press: Rc::new(press),
+        });
+        self
+    }
     pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.press = Some(Rc::new(press));
         self
@@ -136,6 +166,23 @@ impl RenderOnce for MenuItem {
         };
         let corner = radius::inner(radius::card(), size::menu_pad());
         let slides = self.place.is_some();
+        let also = self.also.map(|also| {
+            let press = also.press;
+            // The line under it would hear the press as its own.
+            div()
+                .flex_none()
+                .mr(-space::s4())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(Mark {
+                    id: (self.id.clone(), "also").into(),
+                    sign: also.sign,
+                    name: also.name,
+                    on: also.on,
+                    near: here,
+                    press,
+                })
+        });
         let el = div()
             .id(self.id)
             .role(Role::MenuItem)
@@ -144,7 +191,11 @@ impl RenderOnce for MenuItem {
             .flex()
             .items_center()
             .gap(space::s8())
-            .h(size::menu_row())
+            .h(if self.tall {
+                size::menu_tall()
+            } else {
+                size::menu_row()
+            })
             .px(space::s8())
             .rounded(corner)
             .when(here && !slides, |el| {
@@ -211,8 +262,56 @@ impl RenderOnce for MenuItem {
                         .size(size::icon_s())
                         .color(look.ink.tertiary),
                 )
-            });
+            })
+            .children(also);
         touch.wire(el, self.press)
+    }
+}
+
+/// The small mark at a line's end, bright while it is on.
+#[derive(IntoElement)]
+struct Mark {
+    id: ElementId,
+    sign: Sign,
+    name: SharedString,
+    on: bool,
+    /// The line it stands in is the active one.
+    near: bool,
+    press: Handler,
+}
+
+impl RenderOnce for Mark {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let touch = Touch::new(&self.id, Held::default(), window, cx);
+        let warm = touch.warm(window, cx);
+        let rest = match (self.on, self.near) {
+            (true, _) => look.ink.primary,
+            (_, true) => look.ink.tertiary,
+            _ => look.ink.faint,
+        };
+        let name = self.name.clone();
+        let el = div()
+            .id(self.id)
+            .role(Role::Button)
+            .aria_label(self.name)
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(size::control_s())
+            .rounded(radius::groove())
+            .bg(warm.tone(
+                gpui::transparent_black(),
+                look.fill.quiet_hover,
+                look.fill.quiet_pressed,
+            ))
+            .tooltip(move |_, cx| Tooltip::new(name.clone()).view(cx))
+            .child(Glyph::new(self.sign).size(size::icon_s()).color(warm.tone(
+                rest,
+                look.ink.primary,
+                look.ink.primary,
+            )));
+        touch.wire(el, Some(self.press))
     }
 }
 
@@ -228,6 +327,7 @@ pub struct Menu {
     /// Whose menu it is.
     head: Option<Box<(Avatar, SharedString, SharedString)>>,
     groups: Vec<Lines>,
+    tall: bool,
     /// Something of its own under the lines, and how high it is.
     foot: Option<(Pixels, gpui::AnyElement)>,
     shown: Shown,
@@ -254,6 +354,7 @@ impl Menu {
             width,
             head: None,
             groups: Vec::new(),
+            tall: false,
             foot: None,
             shown: Shown::WHOLE,
             from: From::default(),
@@ -270,6 +371,11 @@ impl Menu {
         about: impl Into<SharedString>,
     ) -> Self {
         self.head = Some(Box::new((avatar, name.into(), about.into())));
+        self
+    }
+    /// Its lines get more room, for the few things that matter.
+    pub fn tall_lines(mut self) -> Self {
+        self.tall = true;
         self
     }
     /// How high it comes out, to place it above something.
@@ -343,6 +449,7 @@ impl Menu {
             .map(|item| Line {
                 press: item.press.clone(),
                 disabled: item.held.disabled,
+                also: item.also.as_ref().map(|also| also.press.clone()),
                 inside: item.inside.as_ref().map_or_else(Vec::new, |m| m.lines()),
             })
             .collect()
@@ -365,6 +472,14 @@ impl Menu {
         }
     }
 
+    fn row(&self) -> Pixels {
+        if self.tall {
+            size::menu_tall()
+        } else {
+            size::menu_row()
+        }
+    }
+
     fn height(&self) -> Pixels {
         let mut height = size::menu_pad() * 2.;
         if self.head.is_some() {
@@ -377,7 +492,7 @@ impl Menu {
             if let Some((_, lead)) = title {
                 height += space::s6() + Self::title(lead.as_ref()) + space::s2();
             }
-            height += size::menu_row() * items.len() as f32;
+            height += self.row() * items.len() as f32;
         }
         if let Some((foot, _)) = &self.foot {
             height += space::s8() + *foot;
@@ -410,9 +525,11 @@ impl RenderOnce for Menu {
             .at_once(guide.at_once)
         });
         let mut line = 0;
+        let tall = self.tall;
         let mut guided = |mut item: MenuItem| {
             let at = line;
             line += 1;
+            item.tall = tall;
             let Some(guide) = &self.guide else {
                 return item.into_any_element();
             };
@@ -481,13 +598,13 @@ impl RenderOnce for Menu {
                                 .text_color(look.ink.primary)
                                 .child(name),
                         )
-                        .child(
+                        .children((!about.is_empty()).then(|| {
                             div()
                                 .one_line()
                                 .step(text::caption())
                                 .text_color(look.ink.tertiary)
-                                .child(about),
-                        ),
+                                .child(about)
+                        })),
                 )
         });
         let groups: Vec<_> = self
@@ -554,6 +671,8 @@ pub struct Tooltip {
     words: SharedString,
     wrap: bool,
     keys: Option<SharedString>,
+    /// How far from where the renderer puts it.
+    by: Point<Pixels>,
 }
 
 impl Tooltip {
@@ -562,7 +681,20 @@ impl Tooltip {
             words: words.into(),
             wrap: false,
             keys: None,
+            by: Point::default(),
         }
+    }
+    /// At the right of what it is about, not at the pointer. Asked for as it
+    /// is about to come.
+    pub(in crate::parts) fn beside(mut self, about: Bounds<Pixels>, window: &Window) -> Self {
+        let (pointer, high) = (window.mouse_position(), size::control_m());
+        let mut put = pointer + point(px(1.), px(1.));
+        if put.y + high > window.viewport_size().height {
+            put.y = pointer.y - high - px(1.);
+        }
+        let to = point(about.right() + space::s8(), about.center().y - high / 2.);
+        self.by = to - put;
+        self
     }
     pub fn keys(mut self, keys: impl Into<SharedString>) -> Self {
         self.keys = Some(keys.into());
@@ -591,7 +723,8 @@ impl Render for Help {
         let shown = self.arrival.shown();
         div()
             .relative()
-            .top(motion::menu_rise() / 2. * (shown.way - 1.))
+            .left(self.words.by.x)
+            .top(self.words.by.y + motion::menu_rise() / 2. * (shown.way - 1.))
             .opacity(shown.seen)
             .child(self.words.clone())
     }

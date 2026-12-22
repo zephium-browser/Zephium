@@ -697,7 +697,8 @@ impl Cards for Painter {
         };
         let live = |window: &mut Window, cx: &mut App| {
             let Some(layers) = self.live.borrow_mut().remove(&id) else {
-                return false;
+                // Between pages in a grid only ground shows, no picture.
+                return !board.tiles.is_empty();
             };
             for mut layer in layers {
                 layer.paint(window, cx);

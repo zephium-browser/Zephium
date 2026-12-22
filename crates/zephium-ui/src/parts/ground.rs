@@ -8,25 +8,15 @@ use gpui::{
 
 use crate::tokens::{line, radius, size, space, ActiveLook, Look};
 
-/// The canvas inside a window, beside as much of the sidebar as shows, from 0
-/// to 1.
-pub fn well(window: Size<Pixels>, sidebar: f32) -> Bounds<Pixels> {
-    well_between(window, sidebar, size::sidebar(), Pixels::ZERO)
-}
-
-/// The same with a sidebar of its own width, and `aside` left free at the
-/// other end for a tool that stands beside the page.
-pub fn well_between(
-    window: Size<Pixels>,
-    sidebar: f32,
-    width: Pixels,
-    aside: Pixels,
-) -> Bounds<Pixels> {
-    let left = size::rim() + (width - size::rim()) * sidebar;
+/// The canvas inside a window: right of the line of tools and of as much of
+/// their card as is kept open, left of as much of the agent's card as is.
+pub fn well(window: Size<Pixels>, card: f32, agent: f32) -> Bounds<Pixels> {
+    let left = size::tools() + (size::card() + size::rim()) * card;
+    let right = size::rim() + (size::agent() + size::rim()) * agent;
     Bounds::from_corners(
         point(left.round(), size::rim()),
         point(
-            (window.width - size::rim().max(aside)).round(),
+            (window.width - right).round().max(left.round()),
             window.height - size::rim(),
         ),
     )

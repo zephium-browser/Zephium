@@ -24,7 +24,7 @@ fn icon(id: &'static str, sign: Sign, name: &'static str) -> Button {
 }
 
 impl Shell {
-    /// `side` is the card beside the page; otherwise it has the middle.
+    /// `side` is the card; otherwise it has the middle.
     pub(in crate::shell::places) fn render_calendar(
         &mut self,
         room: Pixels,
@@ -48,7 +48,7 @@ impl Shell {
             place::content_width(room)
         };
         let rail = Month::width();
-        let apart = !side && !self.places.listed && !place::narrow(room);
+        let apart = !side && !self.lists_in_card(Panel::Time) && !place::narrow(room);
         let wide = if apart {
             width - rail - space::s32()
         } else {
@@ -68,15 +68,18 @@ impl Shell {
         let Some(cal) = &self.places.planner.calendar else {
             return div().into_any_element();
         };
-        let trouble = (cal.agenda.is_none() && self.places.planner.loading.is_none())
-            .then(|| self.calendar_trouble(cx));
+        let trouble =
+            (cal.agenda.is_none() && cal.loading.is_none()).then(|| self.calendar_trouble(cx));
         let hours = self.render_hours_of(cal, window, cx);
         // In the card an open task stands over the hours, which stay.
-        let open = self.places.planner.editor.as_ref().filter(|_| side);
+        let open = self.places.planner.opened(At::Time).filter(|_| side);
         let open = open.map(|e| {
             div()
                 .id("opened-in-calendar")
                 .flex_none()
+                // The room its shadow needs.
+                .m(-space::s8())
+                .p(space::s8())
                 .max_h(gpui::relative(0.6))
                 .overflow_y_scroll()
                 .child(self.render_opened(e, true, window, cx))
@@ -124,6 +127,8 @@ impl Shell {
             main.child(
                 div()
                     .id("time-card")
+                    .mx(-space::s8())
+                    .px(space::s8())
                     .flex()
                     .flex_col()
                     .flex_1()
@@ -137,7 +142,7 @@ impl Shell {
         } else {
             main.child(sheet)
         };
-        self.place_frame("time", cx)
+        self.place_frame(At::Time, "time", cx)
             .key_context(if writes { "Place" } else { "Place Calendar" })
             .on_action(
                 cx.listener(|s, _: &crate::shell::actions::NextSlot, _, cx| {
@@ -151,7 +156,8 @@ impl Shell {
             )
             .on_key_down(cx.listener(Self::calendar_key))
             .on_action(cx.listener(|s, _: &crate::shell::actions::Undo, w, cx| {
-                if s.places.focus.as_ref().is_some_and(|f| f.is_focused(w)) {
+                let focus = s.places.hands.time.focus.as_ref();
+                if focus.is_some_and(|f| f.is_focused(w)) {
                     s.undo_task(cx);
                 } else {
                     cx.propagate();
@@ -163,6 +169,33 @@ impl Shell {
             .mx_auto()
             .children(beside)
             .child(main)
+            .into_any_element()
+    }
+
+    /// The days, the focus and what has no day in the card, while the hours
+    /// stand in the middle.
+    pub(in crate::shell::places) fn calendar_side(
+        &mut self,
+        room: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.load_calendar(cx);
+        let width = room - space::s8() * 2.;
+        let list = self.calendar_list(width, false, window, cx);
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .px(space::s8())
+            .child(
+                place::toolbar()
+                    .pl(space::s8())
+                    .step(text::title())
+                    .text_color(cx.look().ink.primary)
+                    .child("Time"),
+            )
+            .child(div().flex_1().min_h_0().child(list))
             .into_any_element()
     }
 
@@ -259,12 +292,12 @@ impl Shell {
         bar.child(
             icon("time-spent", Sign::Bars, "Time spent").on_press(act(cx, |s, w, cx| {
                 s.show_time_spent(true, cx);
-                s.focus_place(w, cx);
+                s.focus_at(At::Time, w, cx);
             })),
         )
         .child(
             place::split_button("beside-time", side)
-                .on_press(act(cx, |s, _, cx| s.split_panel(cx))),
+                .on_press(act(cx, |s, _, cx| s.split_panel(Panel::Time, cx))),
         )
         .into_any_element()
     }
@@ -282,10 +315,7 @@ impl Shell {
             .child(
                 Button::new("retry", "Try again")
                     .size(ButtonSize::Small)
-                    .on_press(act(cx, |s, _, cx| {
-                        s.places.planner.key = None;
-                        cx.notify()
-                    })),
+                    .on_press(act(cx, |s, _, cx| s.refresh_calendar(cx))),
             )
             .into_any_element()
     }
@@ -293,14 +323,12 @@ impl Shell {
     /// The days to pick from: a week in the card, a month where there is room
     /// or where it was asked for.
     fn pick_days(&self, cal: &Calendar, side: bool, cx: &Context<Self>) -> AnyElement {
+        let over = |days: AnyElement| div().flex().justify_center().child(days);
         if !side {
-            return self.days_of(cal, true, cx);
+            return over(self.days_of(cal, true, cx)).into_any_element();
         }
         let open = cal.month.is_some();
-        let month = div()
-            .flex()
-            .justify_center()
-            .child(self.days_of(cal, true, cx));
+        let month = over(self.days_of(cal, true, cx));
         div()
             .flex()
             .flex_col()

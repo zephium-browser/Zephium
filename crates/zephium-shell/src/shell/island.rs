@@ -14,14 +14,14 @@ use gpui::{
 use zephium_ui::movement::{Opening, Spring};
 use zephium_ui::parts::island::{apart, Island, Spoken};
 use zephium_ui::parts::{
-    Button, ButtonKind, ButtonSize, ListRow, RunMark, RunState, TextField, Turning, Typed as _,
+    Button, ButtonKind, ButtonSize, ListRow, RunState, TextField, Turning, Typed as _,
 };
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{motion, size, space, text, ActiveLook as _};
 
 use super::answer::{Remedy, RunIntent};
 use super::status::RunLine;
-use super::{Place, Shell};
+use super::{creature, Place, Shell};
 
 mod focus;
 mod tools;
@@ -248,12 +248,7 @@ impl Shell {
         }
         let beside = self.beside_card(cx);
         let has_tools = self.island.voice.is_none() && self.has_tools(cx);
-        let room = if self.front.talk.is_some() {
-            self.first_width(well.width)
-        } else {
-            well.width
-        };
-        let most = room - space::s16() * 2.;
+        let most = well.width - space::s16() * 2.;
         let wide = size::ask().min(most - Island::pad() * 2.);
         let (over, held) = self.with_focus(wide, window, cx);
         let reduce = self.reduce();
@@ -315,7 +310,10 @@ impl Shell {
                 }));
             (el.into_any_element(), px(over_w), island.words.part())
         });
-        let at = point((room - now_w) / 2., well.height - space::s16() - now_h);
+        let at = point(
+            (well.width - now_w) / 2.,
+            well.height - space::s16() - now_h,
+        );
         let covers = Bounds::new(at, area(now_w, now_h));
         let seen = match (over, self.place) {
             (Over::Voice, _) => 1.,
@@ -367,7 +365,7 @@ impl Shell {
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| this.open_run(true, cx)))
             })
-            .child(RunMark::new(mark).size(size::icon_s()))
+            .child(creature::at_work(mark))
             .child(
                 div()
                     .max_w(size::ask() - space::s32() * 2.)
@@ -463,7 +461,7 @@ impl Shell {
                 runs.into_iter()
                     .enumerate()
                     .map(|(i, (run, mark, asked, does))| {
-                        let mark = RunMark::new(mark).size(size::icon_s());
+                        let mark = creature::at_work(mark);
                         let here = run.scope() == self.store.state.canvas.scope;
                         let pick = ListRow::new(("island-agent", i), asked)
                             .lead(mark)
@@ -574,7 +572,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(space::s8())
-                    .child(RunMark::new(line.mark()).size(size::icon_s()))
+                    .child(creature::at_work(line.mark()))
                     .child(
                         div()
                             .flex_1()

@@ -112,6 +112,10 @@ fn address(s: &str) -> bool {
 // One predicate for both the outline and the threshold for a name.
 pub(super) const KEPT: &str = "(c.kind ->> '$.Note' IS NOT NULL OR c.kind ->> '$.File' IS NOT NULL
     OR p.kept=1)";
+/// The search a workspace began with. What was asked says better what it is
+/// about than the first page that was opened for it.
+pub(super) const BEGAN: &str = "(c.kind ->> '$.Search' IS NOT NULL AND c.id=(
+    SELECT min(f.card) FROM placements f WHERE f.workspace=p.workspace AND f.removed=0))";
 pub(super) const RUN:&str = "EXISTS (SELECT 1 FROM runs r WHERE r.id=c.kind ->> '$.AgentSession'
     AND (r.state IN ('running','waiting','needs_you') OR r.review=1)
     AND NOT EXISTS (SELECT 1 FROM cards page WHERE page.id=c.origin ->> '$.Card'
@@ -128,20 +132,21 @@ pub(super) fn outline(db: &Connection, w: WorkspaceId) -> Result<Vec<CardId>> {
     .collect()
 }
 
-/// A name from what was kept, once there are two such things.
+/// A name from what was asked or kept, once there are two things to keep.
 pub(super) fn name(db: &Connection, w: WorkspaceId) -> Result<()> {
     if !unnamed(db, w)? {
         return Ok(());
     }
     let kept = db
         .prepare_cached(&format!(
-            "SELECT c.title FROM placements p JOIN cards c ON c.id=p.card
-        WHERE p.workspace=?1 AND p.removed=0 AND {KEPT} ORDER BY p.ordinal,c.id"
+            "SELECT c.title,{BEGAN} FROM placements p JOIN cards c ON c.id=p.card
+        WHERE p.workspace=?1 AND p.removed=0 AND ({KEPT} OR {BEGAN})
+        ORDER BY {BEGAN} DESC,p.ordinal,c.id"
         ))?
-        .query_map([w.to_string()], |r| r.get::<_, String>(0))?
-        .collect::<Result<Vec<_>>>()?;
-    if kept.len() > 1
-        && let Some(label) = kept.iter().find(|t| speaks(t))
+        .query_map([w.to_string()], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?
+        .collect::<Result<Vec<(_, bool)>>>()?;
+    if kept.iter().filter(|(_, began)| !began).count() > 1
+        && let Some((label, _)) = kept.iter().find(|(t, _)| speaks(t))
     {
         take(db, w, label)?;
     }

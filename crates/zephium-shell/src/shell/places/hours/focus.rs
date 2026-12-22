@@ -59,7 +59,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let whole = !self.panel_beside();
+        let whole = self.places.open == Some(Panel::Time);
         let open = self.places.hours.dial.unwrap_or(whole);
         let line = self.focus_line_of(open, whole, cx);
         #[cfg(all(debug_assertions, feature = "check-app"))]

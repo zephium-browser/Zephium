@@ -65,6 +65,9 @@ pub struct Hang {
     /// Where it lies closed when that isn't the middle: its left and right
     /// edge, counted from the canvas's corner. It opens around the same place.
     pub over: Option<(Pixels, Pixels)>,
+    /// Where the window's own buttons end, where they stand in the canvas's
+    /// left or right upper corner.
+    pub corners: (Option<Pixels>, Option<Pixels>),
 }
 
 impl Hang {
@@ -76,10 +79,17 @@ impl Hang {
             tall,
             beside,
             over,
+            corners,
         } = *self;
         let mix = |a: Pixels, b: Pixels, t: f32| a + (b - a) * t;
         let wide = (open / motion::width_ahead()).min(1.);
-        let room = well.size.width - space::s32() * 2.;
+        // Clear of the sides, and of the window's own buttons.
+        let from = corners.0.map_or(well.left() + space::s32(), |end| {
+            (end + space::s24()).max(well.left() + space::s32())
+        });
+        let to = corners.1.map_or(well.right() - space::s32(), |end| {
+            (end - space::s24()).min(well.right() - space::s32())
+        });
         // At rest both sides lie on whole points; on the way they glide.
         let closed = match over {
             Some((left, right)) => (well.left() + left, well.left() + right),
@@ -89,11 +99,9 @@ impl Hang {
                 (middle - width / 2., middle + width / 2.)
             }
         };
-        let opened = size::field_open().min(room);
+        let opened = size::field_open().min((to - from).max(Pixels::ZERO));
         let left = (closed.0 + closed.1 - opened) / 2.;
-        let left = left
-            .min(well.right() - space::s32() - opened)
-            .max(well.left() + space::s32());
+        let left = left.min(to - opened).max(from);
         CanvasCut {
             well,
             radius: radius::well(),
@@ -102,6 +110,9 @@ impl Hang {
             field_bottom: well.top() + mix(size::field_bar(), tall, open),
             field_radius: radius::window(),
             shoulder: radius::well(),
+            left: corners.0,
+            right: corners.1,
+            corner_bottom: well.top() + size::field_bar(),
         }
     }
 
@@ -144,6 +155,7 @@ pub fn body(hang: Hang) -> impl IntoElement {
             } else {
                 tone
             };
+            cut.paint_corners(tone, window);
             cut.paint_field(tone, window);
             Outline::Cut(cut).paint(&look.edge(Relief::Raised, Reach::Window), window);
         },

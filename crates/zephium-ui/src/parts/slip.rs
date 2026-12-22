@@ -52,12 +52,14 @@ pub enum Ground {
     Menu,
     /// A line of a menu that takes something away.
     Danger,
+    /// The line of tools.
+    Tools,
 }
 
 impl Ground {
     /// Lies on its list and is not only a tone.
     fn raised(self, look: &Look) -> bool {
-        self == Self::Sidebar && look.chosen_row == Pieces::Raised
+        self == Self::Tools || self == Self::Sidebar && look.chosen_row == Pieces::Raised
     }
     fn tone(self, look: &Look) -> Hsla {
         match self {
@@ -65,6 +67,7 @@ impl Ground {
             Self::Sidebar | Self::Window => look.fill.slip,
             Self::Menu => look.fill.quiet_hover,
             Self::Danger => look.status.bad.wash,
+            Self::Tools => look.fill.plate,
         }
     }
 }
@@ -154,13 +157,18 @@ impl RenderOnce for Slip {
                     ends
                 };
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                    if raised {
+                    if raised && ground != Ground::Tools {
                         let corners = gpui::Corners::all(corner);
                         window.paint_drop_shadows(slip, corners, &look.shadow(look.slip_depth()));
                     }
                     window.paint_quad(fill(slip, ground.tone(&look)).corner_radii(corner));
                     if raised {
-                        let edge = look.edge(Relief::Raised, Reach::Panel).turned(at.lean());
+                        let reach = if ground == Ground::Tools {
+                            Reach::Control
+                        } else {
+                            Reach::Panel
+                        };
+                        let edge = look.edge(Relief::Raised, reach).turned(at.lean());
                         Outline::rounded(slip, corner).paint(&edge, window);
                     }
                 });

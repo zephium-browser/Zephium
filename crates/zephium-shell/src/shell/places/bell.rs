@@ -21,6 +21,7 @@ use zephium_ui::parts::{
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{motion, size, space, text, ActiveLook as _};
 
+use super::hands::At;
 use super::needs::{Act, Need};
 use super::{act, words, Panel, TaskState};
 use crate::model::ResourceId;
@@ -486,7 +487,7 @@ impl Shell {
             })
             .child(
                 place::split_button("beside-bell", side)
-                    .on_press(act(cx, |s, _, cx| s.split_panel(cx))),
+                    .on_press(act(cx, |s, _, cx| s.split_panel(Panel::Needs, cx))),
             )
     }
 
@@ -566,7 +567,7 @@ impl Shell {
                     vec![body.into_any_element()],
                 ));
         }
-        self.place_frame("needs-place", cx)
+        self.place_frame(At::Bell, "needs-place", cx)
             .gap(if side { space::s2() } else { space::s16() })
             .child(div().flex_none().w(wide).mx_auto().child(head))
             .child(
@@ -575,7 +576,7 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .track_scroll(&self.places.scroll)
+                    .track_scroll(&self.places.hands.bell.scroll)
                     .child(list),
             )
             .into_any_element()
@@ -589,7 +590,7 @@ impl Shell {
     #[cfg(test)]
     pub(in crate::shell) fn fold_watches(&mut self, open: bool, cx: &mut Context<Self>) {
         self.places.watching = open;
-        self.places.scroll.scroll_to_bottom();
+        self.places.hands.bell.scroll.scroll_to_bottom();
         cx.notify();
     }
 
@@ -608,9 +609,7 @@ impl Shell {
         empty.action(
             Button::new("see-tasks", "Show them")
                 .size(ButtonSize::Small)
-                .on_press(act(cx, |this, _, cx| {
-                    this.show_panel(Some(Panel::Tasks), cx)
-                })),
+                .on_press(act(cx, |this, _, cx| this.bring(Panel::Tasks, cx))),
         )
     }
 }

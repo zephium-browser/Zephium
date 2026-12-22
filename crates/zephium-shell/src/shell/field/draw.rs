@@ -126,6 +126,7 @@ impl Shell {
             open,
             tall: gpui::px(self.field.tall.value()),
             beside,
+            corners: self.cut_corners(),
             over,
         };
         let mut parts: Vec<AnyElement> = Vec::new();

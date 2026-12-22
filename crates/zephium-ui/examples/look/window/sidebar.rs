@@ -7,15 +7,13 @@ use gpui::{Context, SharedString};
 use super::desks::{Card, Desk, Desks, Kind, REVIEWS};
 use super::{press, Workspace};
 use zephium_ui::parts::sidebar::{
-    Band, Foot, FootPlace, OutlineKey, RowKey, Sidebar, SidebarActions, SidebarApp, SidebarModel,
-    SidebarRow,
+    OutlineKey, RowKey, Sidebar, SidebarActions, SidebarApp, SidebarModel, SidebarRow,
 };
 use zephium_ui::parts::{Lead, Menu, MenuItem, RunState};
 use zephium_ui::sign::Sign;
 
 /// The apps and what they are called.
 const APPS: [&str; 5] = ["Gmail", "Calendar", "YouTube", "GitHub", "Slack"];
-const FOOT: [FootPlace; 3] = [FootPlace::NeedsYou, FootPlace::Tasks, FootPlace::System];
 
 /// Keys of folders start here, and of what is in a card's group here.
 const FOLDERS: u128 = 1_000;
@@ -110,15 +108,6 @@ impl Workspace {
                 .map(|at| self.desk_row(at, run, &time))
                 .collect(),
             current: Some(self.here as u128),
-            foot: Foot {
-                needs_you: 1,
-                tasks: Some("3".into()),
-                open: self.here.checked_sub(workspaces).map(|at| FOOT[at]),
-                person: "Crynta".into(),
-                face: Default::default(),
-                alone: false,
-            },
-            hide_keys: "⌘B".into(),
             new_keys: Some("⌘N".into()),
             ..SidebarModel::default()
         };
@@ -129,7 +118,7 @@ impl Workspace {
             row.chosen = true;
         }
         let view = cx.entity();
-        let (foot, fold) = (view.clone(), view.clone());
+        let fold = view.clone();
         let press_row = move |(key, _): (RowKey, usize), window: &mut _, cx: &mut gpui::App| {
             view.update(cx, |this, cx| {
                 match key {
@@ -156,15 +145,6 @@ impl Workspace {
                     cx.notify();
                 })
             })),
-            on_foot: Some(Rc::new(move |place, _, cx| {
-                foot.update(cx, |this, cx| {
-                    let at = FOOT.iter().position(|foot| *foot == place);
-                    this.go_to(workspaces + at.unwrap_or_default(), cx);
-                })
-            })),
-            on_hide: Some(super::act(&cx.entity(), |this, _, cx| {
-                this.turn_sidebar(cx)
-            })),
             on_new_workspace: Some(super::act(&cx.entity(), |this, _, cx| {
                 this.new_workspace(cx)
             })),
@@ -184,8 +164,6 @@ impl Workspace {
         Sidebar::new(model, actions)
             .list(&self.places)
             .space_menu(Some(menu("space-menu", ["Personal", "Work", "New space"])))
-            .person_menu(menu("person-menu", ["Crynta", "Work", "Guest"]))
-            .band(if self.live { Band::Mac } else { Band::Still })
     }
 
     fn fold(&mut self, folder: &'static str) {

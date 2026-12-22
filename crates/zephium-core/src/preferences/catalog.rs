@@ -151,6 +151,7 @@ catalog! {
         CodeFont "ui.code-font" Choice(super::CODE_FONTS), PreferenceValue::Text("system".into()) => "Choose the font for code.";
         Sidebar "sidebar.mode" Choice(&["default", "compact", "hidden"]), PreferenceValue::Text("default".into()) => "Choose how much of the sidebar to show.";
         SidebarRows "sidebar.rows" Lines, PreferenceValue::Text(String::new()), check=|v| v.lines().count()<=512 && v.lines().all(|l|l.split_once(' ').is_some_and(|(id,flags)|id.parse::<u128>().is_ok() && flags.parse::<u8>().is_ok_and(|n|n<24))) => "Remember folded workspaces and their symbols.";
+        Tools "toolbar.tools" Lines, PreferenceValue::Text(String::new()), check=|v| v.lines().count()<=8 && v.lines().all(|l|matches!(l,"history"|"bookmarks"|"downloads"|"extensions"|"passwords")) => "Remember what stays in the toolbar.";
         Width "sidebar.width" Number, PreferenceValue::Number(240), check=|v|v.parse().is_ok_and(|n:u16|(180..=460).contains(&n)) => "Set the width of the open sidebar.";
     }
     "Voice" {

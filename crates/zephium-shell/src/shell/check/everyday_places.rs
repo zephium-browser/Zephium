@@ -80,8 +80,6 @@ impl<H: Capture> Check<'_, H> {
             self.wait("saved board task", |s| state(s).is_some())
                 .await?
         );
-        // The board needs the middle of the window.
-        self.update(|s, _, cx| s.split_panel(cx))?;
         self.pause(500).await;
         let board = self
             .update(|s, _, _| s.places.control.take())?

@@ -653,13 +653,14 @@ impl Render for Workspace {
         }
         let whole = window.viewport_size();
         let (open, side) = (self.opening.part(), self.sidebar.part());
-        let well = well(whole, side);
+        let well = well(whole, side, 0.);
         let hang = Hang {
             well,
             open,
             tall: px(self.tall.value()),
             beside: px(0.),
             over: None,
+            corners: (None, None),
         };
         // A real window has its own corners.
         let corner = if self.live { px(0.) } else { radius::window() };
@@ -772,9 +773,10 @@ impl Render for Workspace {
                         .child(
                             div()
                                 .absolute()
-                                .top_0()
-                                .left(well.left() - size::sidebar())
-                                .h_full()
+                                .left(size::tools())
+                                .top(size::rim() + size::field_bar())
+                                .bottom(size::rim())
+                                .w(size::card())
                                 .opacity(arrival(side, 0.))
                                 .children(sidebar),
                         ),

@@ -256,7 +256,7 @@ impl Shell {
                     self.go_to_need(need, window, cx);
                 }
             }
-            Item::MoreNeeds => self.show_panel(Some(Panel::Needs), cx),
+            Item::MoreNeeds => self.bring(Panel::Needs, cx),
             // What is only words is changed in the list of all tasks.
             Item::Task(i) => match day.tasks.get(i) {
                 Some(task) if task.workspace.is_some() => {

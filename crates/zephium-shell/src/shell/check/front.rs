@@ -179,7 +179,7 @@ impl<H: Capture> Check<'_, H> {
 
     #[cfg(windows)]
     async fn fullscreen(&mut self, id: CardId) -> Result<()> {
-        let before = self.update(|s, w, _| (s.place, s.sidebar.target(), w.is_fullscreen()))?;
+        let before = self.update(|s, w, _| (s.place, s.tools.kept.goal(), w.is_fullscreen()))?;
         // A loaded page can still be on its way to the screen, and takes no
         // press until it is there.
         let since = std::time::Instant::now();
@@ -216,7 +216,7 @@ impl<H: Capture> Check<'_, H> {
             })
             .await?
         );
-        let after = self.update(|s, w, _| (s.place, s.sidebar.target(), w.is_fullscreen()))?;
+        let after = self.update(|s, w, _| (s.place, s.tools.kept.goal(), w.is_fullscreen()))?;
         record("same page and sidebar and window", before == after);
         Ok(())
     }

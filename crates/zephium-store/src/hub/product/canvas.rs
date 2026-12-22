@@ -106,15 +106,19 @@ fn workspaces() -> String {
                     WHERE other.workspace=w.id AND other.removed=0
                       AND result.kind ->> '$.Search' IS NOT NULL
                       AND trim(result.title)<>trim(c.title) COLLATE NOCASE
+                ) AND NOT EXISTS (
+                    SELECT 1 FROM placements p JOIN cards c ON c.id=p.card
+                    WHERE p.workspace=w.id AND p.removed=0 AND {0}
                 ) THEN w.created_ms END)
             FROM placements p JOIN cards c ON c.id=p.card
             WHERE p.workspace=w.id AND p.removed=0
-            ORDER BY ({}) DESC,p.ordinal,c.id LIMIT 1
+            ORDER BY {1} DESC,({0}) DESC,p.ordinal,c.id LIMIT 1
         ) END, (SELECT u.url FROM placements p JOIN cards c ON c.id=p.card
            JOIN pages u ON u.id=c.kind ->> '$.Page'
            WHERE p.workspace=w.id AND p.removed=0 AND p.kept=1 AND u.anonymous=0
            ORDER BY p.ordinal,c.id LIMIT 1) FROM live_workspaces w",
-        home::KEPT
+        home::KEPT,
+        home::BEGAN
     )
 }
 

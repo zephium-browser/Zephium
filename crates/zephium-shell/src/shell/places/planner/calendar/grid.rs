@@ -78,7 +78,7 @@ fn lies_over(look: &Look) -> impl IntoElement {
 
 impl Shell {
     fn take_hold(&mut self, what: What, p: Point<Pixels>, w: &mut Window, cx: &mut Context<Self>) {
-        let open = self.places.planner.editing();
+        let open = self.places.planner.opened(At::Time).is_some();
         let cal = self.calendar();
         if cal.writing.is_some() {
             return self.save_slot(false, w, cx);
@@ -313,7 +313,7 @@ impl Shell {
         let mark = marks.then(|| {
             let was = t.done;
             let press = act(cx, move |s, w, cx| {
-                s.focus_place(w, cx);
+                s.focus_at(At::Time, w, cx);
                 s.tick_task(id, was, cx);
             });
             div()
@@ -507,7 +507,9 @@ impl Shell {
     fn drawn_slot(&self, slot: Slot, names: bool, cx: &Context<Self>) -> AnyElement {
         let look = cx.look();
         let r = radius::row();
-        let line = names.then_some(self.places.line.as_ref()).flatten();
+        let line = names
+            .then_some(self.places.hands.time.line.as_ref())
+            .flatten();
         div()
             .id("drawn-slot")
             .relative()
@@ -662,7 +664,7 @@ impl Shell {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|s, e: &MouseDownEvent, w, cx| {
-                    s.focus_place(w, cx);
+                    s.focus_at(At::Time, w, cx);
                     s.take_hold(What::New, e.position, w, cx)
                 }),
             )
@@ -706,7 +708,7 @@ impl Shell {
             layer = layer.child(stand(at, self.drawn_slot(slot, true, cx)));
         }
         if cal.whole
-            && let Some(e) = self.places.planner.editor.as_ref()
+            && let Some(e) = self.places.planner.opened(At::Time)
         {
             layer = layer.child(self.opened_by_hour(cal, e, window, cx));
         }
@@ -837,7 +839,7 @@ impl Shell {
         let stand = if ticking { Stand::Done } else { Stand::Todo };
         let carried: SharedString = t.title.clone().into();
         let press = act(cx, move |s, w, cx| {
-            s.focus_place(w, cx);
+            s.focus_at(At::Time, w, cx);
             s.tick_task(id, false, cx);
         });
         let late = t.date.is_some_and(|d| d < self.today());
@@ -886,7 +888,7 @@ impl Shell {
             .on_click(cx.listener(move |s, _, w, cx| {
                 cx.stop_propagation();
                 s.calendar().selected = Some(id);
-                s.unfold(id, false, w, cx);
+                s.unfold_at(At::Time, id, w, cx);
             }))
             .on_drag(
                 Carry::Task(u128::from_be_bytes(id.bytes())),

@@ -508,21 +508,16 @@ impl Shell {
         let mut window_rows = self.canvas_rows(current, cx);
         let mode = self.word(P::Sidebar, "default");
         window_rows.push((
-            "sidebar show hide collapse expanded narrow icons".into(),
+            "sidebar show hide collapse expanded".into(),
             self.choice(
                 P::Sidebar,
-                "Sidebar size",
-                "How much of it stays in view.".into(),
+                "Sidebar",
+                "Hidden, it comes out while the pointer is at the left edge.".into(),
                 vec![
-                    ("Full".into(), V::Text("default".into())),
-                    ("Narrow".into(), V::Text("compact".into())),
-                    ("Hidden".into(), V::Text("hidden".into())),
+                    ("Show".into(), V::Text("default".into())),
+                    ("Hide".into(), V::Text("hidden".into())),
                 ],
-                match mode.as_str() {
-                    "compact" => 1,
-                    "hidden" => 2,
-                    _ => 0,
-                },
+                usize::from(mode == "hidden"),
                 cx,
             ),
         ));

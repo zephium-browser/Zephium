@@ -413,6 +413,8 @@ pub enum Lead {
     Picture(Arc<RenderImage>),
     Letter(SharedString),
     Run(RunState),
+    /// The same with the picture of who does it.
+    By(RunState, Arc<RenderImage>),
 }
 
 impl Lead {
@@ -434,6 +436,9 @@ impl Lead {
                 .child(letter(&name, size::mark(), look).text_size(size::mark() * LETTER))
                 .into_any_element(),
             Self::Run(run) => slot.child(RunMark::new(run)).into_any_element(),
+            Self::By(_, who) => slot
+                .child(img(who).flex_none().size(size::icon_l()))
+                .into_any_element(),
         }
     }
 }

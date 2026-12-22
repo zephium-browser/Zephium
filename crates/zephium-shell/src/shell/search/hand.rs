@@ -62,7 +62,7 @@ impl Render for InHand {
         }
         held.px(space::s12())
             .py(space::s8())
-            .max_w(size::sidebar())
+            .max_w(size::card())
             .child(say(
                 self.name.clone(),
                 text::label(),

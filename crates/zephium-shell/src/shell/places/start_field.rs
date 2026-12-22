@@ -155,6 +155,8 @@ impl Shell {
     ) {
         let here = self
             .places
+            .hands
+            .middle
             .focus
             .as_ref()
             .is_some_and(|focus| focus.is_focused(window));
@@ -272,6 +274,7 @@ impl Shell {
             well,
             open,
             beside: px(0.),
+            corners: (None, None),
             over: None,
             tall: tall(size::control_l() * rows),
         };
