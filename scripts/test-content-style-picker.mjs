@@ -55,6 +55,8 @@ function fixture() {
     attachShadow() {
       return new Element('#shadow-root');
     }
+    contains(other) { return this === other; }
+    matches(selector) { return selector === '#' + this.getAttribute('id'); }
     remove() {
       this.connected = false;
     }
@@ -82,6 +84,9 @@ function fixture() {
     activeElement = null;
     sheets = [];
     listeners = new Map();
+    createTreeWalker(root) {
+      return { root, currentNode: root, nextNode() { return null; } };
+    }
     createElement(tag) {
       return new HTMLElement(tag);
     }
@@ -113,9 +118,12 @@ function fixture() {
       return index;
     }
   }
+  let mutate;
+  const idle = new Map();
   class MutationObserver {
-    observe() {}
-    disconnect() {}
+    constructor(callback) { this.callback = callback; }
+    observe() { mutate = this.callback; }
+    disconnect() { mutate = undefined; }
   }
   const document = new Document();
   const victim = new HTMLElement('div');
@@ -130,6 +138,10 @@ function fixture() {
     HTMLElement,
     SVGElement,
     MutationObserver,
+    Node: { ELEMENT_NODE: 1 },
+    NodeFilter: { SHOW_ELEMENT: 1 },
+    requestIdleCallback(callback) { idle.set(callback, callback); return callback; },
+    cancelIdleCallback(callback) { idle.delete(callback); },
     crypto: webcrypto,
     performance,
     setTimeout,
@@ -143,7 +155,14 @@ function fixture() {
   };
   context.globalThis = context;
   runInNewContext(`${source('picker_kit.js')}\n${source('content_style.js')}`, context);
-  return { api: context.__zephium_content_style_v1__, victim, listeners };
+  return { api: context.__zephium_content_style_v1__, victim, listeners, document, idle,
+    mutate: record => mutate?.([record]),
+    flush() {
+      const jobs = [...idle.keys()];
+      idle.clear();
+      for (const job of jobs) job(null);
+    },
+  };
 }
 
 test('ending a picking session restores an element hidden only for it', () => {
@@ -165,4 +184,19 @@ test('ending a picking session restores an element hidden only for it', () => {
     '',
     'a temporary hide must not outlive its picking session'
   );
+});
+
+test('removal works with generic hiding off and queued work respects pause', () => {
+  for (const pause of [false, true]) {
+    const { api, victim, mutate, flush, idle } = fixture();
+    const { token, url } = api.inspect();
+    assert.ok(api.subscription(token, url, '0000000000000001', 'a'.repeat(64), '', false, '',
+      JSON.stringify([['#victim', 'remove']])));
+    flush();
+    mutate({ type: 'attributes', target: victim });
+    if (pause) assert.ok(api.subscription(token, url, '0000000000000002', 'b'.repeat(64), '', false, ''));
+    flush();
+    assert.equal(victim.isConnected, pause);
+    assert.equal(idle.size, 0);
+  }
 });

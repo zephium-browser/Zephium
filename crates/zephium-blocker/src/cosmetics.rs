@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::Sha256;
-use adblock::filters::cosmetic::{CosmeticFilter, CosmeticFilterMask};
+use adblock::filters::cosmetic::{CosmeticFilter, CosmeticFilterAction, CosmeticFilterMask};
 use adblock::{Engine, FilterSet};
 use serde::{Deserialize, Serialize};
 
@@ -68,9 +68,37 @@ pub enum CosmeticError {
 #[serde(deny_unknown_fields)]
 struct Rule {
     selector: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    action: Option<Action>,
     include: Vec<String>,
     exclude: Vec<String>,
     exception: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Action {
+    Style(String),
+    Remove,
+}
+
+// Only flat declarations. CSS escapes, resource functions, comments and
+// nested rules cannot cross this boundary, including on a cache hit.
+fn valid_style(style: &str) -> bool {
+    let style = style.trim().trim_end_matches(';');
+    style.len() <= MAX_SELECTOR_BYTES
+        && style.split(';').all(|declaration| {
+            let Some((name, value)) = declaration.split_once(':') else {
+                return false;
+            };
+            let name = name.trim();
+            !name.is_empty()
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !value.trim().is_empty()
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b" .,%!#-_".contains(&b))
+        })
 }
 
 // Keep entity keys distinct from literal hostnames, including public suffixes.
@@ -252,6 +280,7 @@ impl CosmeticPolicy {
             scriptlets: Vec::new(),
             report: CosmeticReport::default(),
         };
+        let mut missing_replacements = BTreeSet::new();
         let mut bytes = 0usize;
         let mut lines = 0usize;
         let mut predicates = 0usize;
@@ -331,10 +360,31 @@ impl CosmeticPolicy {
                             return Err(CosmeticError::ResourceLimit);
                         }
                     }
-                    Err(_) => data.report.rejected += 1,
+                    Err(_) => {
+                        data.report.rejected += 1;
+                        // A paired exception must not undo the original hide
+                        // when its replacement could not be represented.
+                        if let Some((base, _)) = line
+                            .split_once(":style(")
+                            .or_else(|| line.split_once(":remove("))
+                            && let Ok(mut rule) = parse_rule(base)
+                            && !rule.exception
+                            && rule.action.is_none()
+                            && !rule.include.is_empty()
+                            && rule.exclude.is_empty()
+                        {
+                            rule.exception = true;
+                            missing_replacements.insert(rule);
+                            if missing_replacements.len() > MAX_RULES {
+                                return Err(CosmeticError::ResourceLimit);
+                            }
+                        }
+                    }
                 }
             }
         }
+        data.rules
+            .retain(|rule| !rule.exception || !missing_replacements.contains(rule));
         data.rules.sort();
         data.rules.dedup();
         data.controls.sort();
@@ -456,6 +506,11 @@ impl CosmeticPolicy {
         let mut predicates = 0usize;
         for (index, rule) in data.rules.iter().enumerate() {
             validate_selector(&rule.selector)?;
+            if rule.action.is_some() && rule.include.is_empty()
+                || matches!(&rule.action,Some(Action::Style(s)) if !valid_style(s))
+            {
+                return Err(CosmeticError::InvalidPolicy);
+            }
             if rule.include.len() + rule.exclude.len() > MAX_SCOPE_DOMAINS {
                 return Err(CosmeticError::InvalidPolicy);
             }
@@ -705,7 +760,7 @@ impl zephium_core::blocker::DocumentStyleProvider for CosmeticPolicy {
         let exceptions = styles
             .scoped
             .matching(host, false)
-            .filter(|r| r.exception)
+            .filter(|r| r.exception && r.action.is_none())
             .map(|r| r.selector.clone())
             .collect();
         let mut matched = styles.selective.hidden_class_id_selectors(
@@ -743,7 +798,18 @@ impl zephium_core::blocker::DocumentStyleProvider for CosmeticPolicy {
         }
         let mut exceptions = BTreeSet::new();
 
+        let mut actions = BTreeSet::new();
+        let mut cancelled = BTreeSet::new();
         for rule in styles.scoped.matching(host, !resources.generichide) {
+            if let Some(action) = &rule.action {
+                let set = if rule.exception {
+                    &mut cancelled
+                } else {
+                    &mut actions
+                };
+                set.insert((rule.selector.as_str(), action));
+                continue;
+            }
             if rule.exception {
                 exceptions.insert(rule.selector.as_str());
             } else {
@@ -757,11 +823,25 @@ impl zephium_core::blocker::DocumentStyleProvider for CosmeticPolicy {
             css.push_str(&selector);
             css.push_str("{display:none!important}\n");
         }
-        if css.len() > MAX_STYLESHEET_BYTES {
+        let mut dom = Vec::new();
+        for &(selector, action) in actions.difference(&cancelled) {
+            match action {
+                Action::Style(style) => {
+                    css.push_str(selector);
+                    css.push('{');
+                    css.push_str(style);
+                    css.push_str("}\n");
+                }
+                Action::Remove => dom.push((selector, action)),
+            }
+        }
+        let actions = serde_json::to_string(&dom).map_err(|_| DocumentStyleFailure::Unavailable)?;
+        if dom.len() > 64 || actions.len() > 64 * 1024 || css.len() > MAX_STYLESHEET_BYTES {
             return Err(DocumentStyleFailure::ResourceLimit);
         }
 
         Ok(DocumentStylePlan {
+            actions: actions.into(),
             css: css.into(),
             generic_index: if resources.generichide {
                 Arc::from("[]")
@@ -983,7 +1063,14 @@ fn parse_rule(line: &str) -> Result<Rule, CosmeticError> {
         .ok_or(CosmeticError::InvalidPolicy)?
         + first
         + 1;
-    selector_preflight(&line[second + 1..])?;
+    let body = &line[second + 1..];
+    if body.len() > MAX_SELECTOR_BYTES {
+        return Err(CosmeticError::ResourceLimit);
+    }
+    selector_preflight(
+        body.split_once(":style(")
+            .map_or(body, |(selector, _)| selector),
+    )?;
     // Validate the selector independently so an invalid IDN cannot discard
     // valid siblings before scope normalization.
     let checked = if first == 0 {
@@ -993,9 +1080,17 @@ fn parse_rule(line: &str) -> Result<Rule, CosmeticError> {
     };
     let parsed = CosmeticFilter::parse(&checked, false, Default::default())
         .map_err(|_| CosmeticError::InvalidPolicy)?;
-    if parsed.action.is_some() || parsed.mask.contains(CosmeticFilterMask::SCRIPT_INJECT) {
+    if parsed.mask.contains(CosmeticFilterMask::SCRIPT_INJECT) {
         return Err(CosmeticError::InvalidPolicy);
     }
+    let action = match &parsed.action {
+        None => None,
+        Some(CosmeticFilterAction::Remove) => Some(Action::Remove),
+        Some(CosmeticFilterAction::Style(style)) if valid_style(style) => {
+            Some(Action::Style(style.clone()))
+        }
+        _ => return Err(CosmeticError::InvalidPolicy),
+    };
     let selector = parsed
         .plain_css_selector()
         .ok_or(CosmeticError::InvalidPolicy)?
@@ -1030,7 +1125,11 @@ fn parse_rule(line: &str) -> Result<Rule, CosmeticError> {
     if parsed.mask.contains(CosmeticFilterMask::UNHIDE) && !exclude.is_empty() {
         return Err(CosmeticError::InvalidPolicy);
     }
+    if action.is_some() && include.is_empty() {
+        return Err(CosmeticError::InvalidPolicy);
+    }
     Ok(Rule {
+        action,
         selector,
         include: include.into_iter().collect(),
         exclude: exclude.into_iter().collect(),
@@ -1172,6 +1271,43 @@ mod tests {
     }
 
     #[test]
+    fn style_replacement_survives_hide_exception_without_admitting_css_injection() {
+        let policy = CosmeticPolicy::compile([concat!(
+            "bing.com##.b_ad\nbing.com#@#.b_ad\n",
+            "bing.com##.b_ad:style(position: absolute !important; top: -9999px !important;)\n",
+            "bing.com##.bad:style(background: url(https://evil.invalid))\n",
+            "bing.com##.bad:style(color:red}body{display:none)\n",
+            "bing.com##.bad:style(color: red; @import 'evil')\n",
+            "bing.com##.gone:remove()\nbing.com#@#.gone:remove()",
+        )])
+        .unwrap();
+        let plan = policy.document_plan("https://www.bing.com/").unwrap();
+        assert_eq!(
+            &*plan.css,
+            ".b_ad{position: absolute !important; top: -9999px !important;}\n"
+        );
+        assert_eq!(policy.report().rejected, 3);
+        assert_eq!(&*plan.actions, "[]");
+        let fallback = CosmeticPolicy::compile([
+            "##.ad\nbing.com#@#.ad\nbing.com##.ad:style(background:url(x))",
+        ])
+        .unwrap();
+        assert!(fallback
+            .stylesheet("https://bing.com/")
+            .unwrap()
+            .contains(".ad{"));
+        let removed = CosmeticPolicy::compile(["bing.com##.gone:remove()"])
+            .unwrap()
+            .document_plan("https://bing.com/")
+            .unwrap();
+        assert_eq!(&*removed.actions, r#"[[".gone","remove"]]"#);
+        assert_ne!(
+            removed.fingerprint(),
+            zephium_core::blocker::DocumentStylePlan::empty().fingerprint()
+        );
+    }
+
+    #[test]
     fn scopes_exceptions_and_generic_controls_compose_across_sources() {
         let policy = CosmeticPolicy::compile([
             "##.ad\nexample.com##.specific\n~safe.example.com##.banner\n",
@@ -1197,7 +1333,7 @@ mod tests {
     #[test]
     fn unsupported_code_and_selector_injection_are_never_css() {
         let policy = CosmeticPolicy::compile([
-            "example.com##+js(foo)\nexample.com##.ad:remove()\nexample.com##.ad:has-text(foo)\nexample.com##.ad{}body{color:red}\nex*ample.com##.ad\n##.good",
+            "example.com##+js(foo)\nexample.com##.ad:remove(junk)\nexample.com##.ad:has-text(foo)\nexample.com##.ad{}body{color:red}\nex*ample.com##.ad\n##.good",
         ]).unwrap();
         assert_eq!(policy.report().accepted, 1);
         // The scriptlet rule goes to the scriptlet program, never into CSS.

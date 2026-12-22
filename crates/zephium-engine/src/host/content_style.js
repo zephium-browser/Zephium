@@ -45,6 +45,7 @@
     if (generic.waiter) { const done = generic.waiter; generic.waiter = null; done(null); }
   }
   function addGenericToken(state, key) {
+    if (!state.lookup || state.seen.size >= 2048) return true;
     if (state.remote) {
       // The immutable host index has ASCII class/id keys. Escaped and Unicode
       // selectors already belong to the unconditional native-supplied CSS.
@@ -66,7 +67,7 @@
         // No further rule can be admitted in this document/policy. Stop
         // observing rather than scanning every later mutation forever,
         // and release the now-unused per-document lookup payload.
-        stopGeneric(); state.index.clear(); state.exceptions.clear();
+        if (!state.actions.length) stopGeneric(); state.index.clear(); state.exceptions.clear();
         return true;
       }
     }
@@ -124,17 +125,18 @@
       state.tokens.add(key); state.tokenBytes += key.length;
     }
     state.batch = null; state.blocked = false;
-    if (state.seen.size >= 2048) stopGeneric();
+    if (state.seen.size >= 2048 && !state.actions.length) stopGeneric();
     else scheduleGeneric();
     return true;
   }
   function scheduleGeneric() {
     const state = generic;
-    if (!state || state.seen.size >= 2048 || document.hidden || state.blocked || state.idle !== null || (!state.walker && !state.roots.size)) return;
+    if (!state || (state.seen.size >= 2048 && !state.actions.length) || document.hidden || state.blocked || state.idle !== null || (!state.walker && !state.roots.size)) return;
     const callback = deadline => {
       state.idle = null;
       if (generic !== state || document.hidden) return;
       const end = performance.now() + 2;
+      const removals = [];
       let visited = 0;
       while (visited < 200 && performance.now() < end && (!deadline || deadline.timeRemaining() > 1 || deadline.didTimeout)) {
         if (!state.walker) {
@@ -177,7 +179,23 @@
           cursor.index++;
         }
         if (state.blocked) break;
+        if (state.actions.length && node !== document.documentElement && node !== document.body) {
+          for (const [selector, action] of state.actions) {
+            try {
+              if (action === "remove" && node.matches(selector)) { removals.push(node); break; }
+            } catch (_) {} // A selector unsupported by this browser.
+          }
+        }
         state.cursor = null; visited++;
+      }
+      // Keep the walker attached across batches, even if its last element
+      // or an ancestor is removed.
+      for (const node of removals) {
+        if (state.walker && node.contains(state.walker.currentNode)) {
+          if (state.walker.root === node) state.walker = null;
+          else { state.walker.currentNode = node.parentElement; state.first = false; }
+        }
+        node.remove();
       }
       settleGeneric(state); scheduleGeneric();
     };
@@ -186,7 +204,7 @@
       : setTimeout(() => callback(null), 32);
   }
   function observeGeneric() {
-    if (!generic || generic.seen.size >= 2048 || document.hidden) return;
+    if (!generic || (generic.seen.size >= 2048 && !generic.actions.length) || document.hidden) return;
     generic.observer.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["id", "class"] });
     if (document.documentElement) generic.roots.set(document.documentElement, true);
     scheduleGeneric();
@@ -205,7 +223,8 @@
     if (generic?.remote && generic.waiter) { const done = generic.waiter; generic.waiter = null; done(null); }
     return true;
   }
-  function setSubscription(expectedToken, expectedUrl, generation, fingerprint, css, indexJson, exceptionJson) {
+  function setSubscription(expectedToken, expectedUrl, generation, fingerprint, css, indexJson, exceptionJson, actionJson = "[]") {
+    if (typeof actionJson !== "string" || actionJson.length > 65536) return false;
     const remote = typeof indexJson === "boolean";
     if (!matches(expectedToken, expectedUrl) || (!remote && (typeof indexJson !== "string" || indexJson.length > 1048576)) ||
         typeof exceptionJson !== "string" || exceptionJson.length > 1048576) return false;
@@ -216,14 +235,17 @@
       old.generation = generation; return true;
     }
     try {
+      const actions = JSON.parse(actionJson);
+      if (!Array.isArray(actions) || actions.length > 64) return false;
       const entries = remote ? [] : JSON.parse(indexJson), exceptions = remote ? [] : JSON.parse(exceptionJson);
       if (!Array.isArray(entries) || entries.length > 50000 || !Array.isArray(exceptions) || exceptions.length > 50000) return false;
       stopGeneric(); generic = null;
       if (!setStyle("subscription", expectedToken, expectedUrl, generation, fingerprint, css)) return false;
-      if (remote ? !indexJson : !entries.length) return true;
+      const lookup = remote ? indexJson : entries.length > 0;
+      if (!lookup && !actions.length) return true;
       const sheet = slots.get("subscription").sheet;
       if (!getSheets().includes(sheet)) setSheets([...getSheets(), sheet]);
-      const state = { fingerprint, sheet, remote, index: remote ? null : new Map(entries), exceptions: new Set(exceptions), seen: new Set(), roots: new Map(), walker: null, cursor: null, first: false, idle: null, observer: null,
+      const state = { fingerprint, sheet, remote, lookup, actions, index: remote ? null : new Map(entries), exceptions: new Set(exceptions), seen: new Set(), roots: new Map(), walker: null, cursor: null, first: false, idle: null, observer: null,
         tokens: new Set(), tokenBytes: 0, pending: new Set(), pendingBytes: 0, batch: null, serial: 0, waiter: null, blocked: false };
       state.observer = new MutationObserver(records => {
         if (generic !== state || document.hidden) return;

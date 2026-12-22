@@ -493,7 +493,8 @@ impl Delivery {
                     fingerprint,
                     plan.css.as_ref(),
                     plan.generic_index.as_ref() != "[]",
-                    ""
+                    "",
+                    plan.actions.as_ref()
                 ]);
                 let action = format!("((p)=>{{const a=globalThis.__zephium_content_style_v1__;if(!a||!a.subscription(...p))return false;
                     globalThis.__labBatch=null; a.pullGeneric(p[0],p[1],p[3])?.then(b=>globalThis.__labBatch=b);return true;}})({args})");
