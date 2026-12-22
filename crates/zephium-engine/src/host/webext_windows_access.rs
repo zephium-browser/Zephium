@@ -176,6 +176,10 @@ impl super::super::EngineHost {
         if !admitted || i.pending.is_some() || !i.optional.admits(&access) {
             return i.respond(&ticket, json!(false));
         }
+        let beyond = access.beyond_reach();
+        if !beyond.is_empty() {
+            return i.respond(&ticket, json!({"unavailable": beyond}));
+        }
         let access = i.granted.missing(&access);
         if access.empty() {
             return i.respond(&ticket, json!(true));

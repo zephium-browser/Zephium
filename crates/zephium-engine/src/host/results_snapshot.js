@@ -20,13 +20,19 @@ const first = get(Node.prototype, "firstChild");
 const next = get(Node.prototype, "nextSibling");
 const parent = get(Node.prototype, "parentNode");
 const kind = get(Node.prototype, "nodeType");
+const tag = get(Element.prototype, "localName");
 const substring = CharacterData.prototype.substringData;
+const cut = String.prototype.slice;
 const test = RegExp.prototype.exec;
 const decode = decodeURIComponent;
+const parseJson = JSON.parse;
+const owns = Object.prototype.hasOwnProperty;
 const select = (el, selector) => el && apply(one, el, [selector]);
 const attribute = (el, key) => (el && apply(attr, el, [key])) || "";
 const within = (el, selector) => apply(nearest, el, [selector]);
 const hiddenText = 'script,style,svg,template,noscript,[hidden],[inert],[aria-hidden="true"],[style*="display:none" i],[style*="display: none" i],[style*="visibility:hidden" i],[style*="visibility: hidden" i]';
+// Not on the page at all. What is only hidden from a voice still is.
+const unseen = 'script,style,svg,template,noscript,[hidden],[style*="display:none" i],[style*="display: none" i]';
 const excluded = hiddenText +
   ',a[rel~="sponsored"],.result--ad,#tads,#tadsb,.uEierd,[data-text-ad],.commercial-unit-desktop-top,.related-question-pair,[data-initq],#bres,g-accordion-expander,[aria-label="People also ask"],[aria-label="AI Overview"],[data-attrid="wa:/description"],[jsname="N760b"],.b_ad,[data-layout="ad"],[data-type="ad"],[data-testid="ad"],[aria-label="Sponsored"],[aria-label="Sponsorisé"],[aria-label="Sponsorisé par"],[aria-label="Annonces"],[aria-label="Ads"]';
 const escape = (value) => {
@@ -85,11 +91,67 @@ function words(root, limit, video, omit, checked = false) {
   }
   return omit && node ? "" : out;
 }
+// What stands in a box, one line for each part the page sets apart: a block
+// of its own, or a name between dots. `without` is left out with all it holds.
+const separate = /^\s*[·•‧⋅|]\s*$/, block = /^(?:div|p|li|h[1-6]|tr|td|section|article)$/;
+function parts(root, limit, without, omit = hiddenText) {
+  let out = "", node = root, apart = false;
+  const add = (text) => {
+    if (apply(test, separate, [text])) return void (apart = true);
+    if (!apply(test, /\S/, [text])) return void (out && !apart && (out += " "));
+    if (apart && out) out += "\n";
+    apart = false;
+    for (let i = 0; i < text.length; i++) out += text[i] === "\n" ? " " : text[i];
+  };
+  for (let steps = 0; node && steps < 512 && out.length < limit; steps++) {
+    const type = apply(kind, node, []);
+    if (type === 3) add(apply(substring, node, [0, limit - out.length]));
+    const box = type === 1 && apply(test, block, [apply(tag, node, [])]);
+    if (box) apart = true;
+    if (type === 1 && node !== without) {
+      const child = apply(first, node, []);
+      if (node !== root && apply(matches, node, [omit])) {
+        // A dot between two names is often hidden from a reader's voice.
+        if (child && apply(kind, child, []) === 3 &&
+            apply(test, separate, [apply(substring, child, [0, 8])])) apart = true;
+      } else if (child) {
+        node = child;
+        continue;
+      }
+    }
+    while (node !== root && !apply(next, node, [])) {
+      node = apply(parent, node, []);
+      if (apply(test, block, [apply(tag, node, [])])) apart = true;
+    }
+    node = node === root ? null : apply(next, node, []);
+  }
+  return out;
+}
+// Calls `take` with every line until it answers.
+function lines(text, take) {
+  let line = "";
+  for (let i = 0; i <= text.length; i++) {
+    if (i < text.length && text[i] !== "\n") { line += text[i]; continue; }
+    const found = line && take(line);
+    if (found) return found;
+    line = "";
+  }
+  return "";
+}
+const joined = (text, limit) => {
+  let out = "";
+  lines(text, (line) => {
+    if (out.length + line.length + 3 <= limit) out += (out && " · ") + line;
+  });
+  return out;
+};
 const layouts = {
   google: {
     hits: '#search h3,#main h3,#rso h3,#search [role="heading"][aria-level="3"]',
-    card: ".g,.MjjYud,.Gx5Zad,.tF2Cxc,.Ww4FFb,.ezO2md,[data-snhf]",
-    snippet: ".VwiC3b,.IsZvec,[data-sncf],.aCOpRe,.st",
+    // `data-snhf` marks only the head of a result. What the page says of it
+    // stands in the boxes beside that one.
+    card: ".g,.MjjYud,.Gx5Zad,.tF2Cxc,.Ww4FFb,.ezO2md,[data-snc]",
+    snippet: ".VwiC3b,.IsZvec,[data-sncf],.aCOpRe,.st,.ITZIwc",
     site: ".VuuXrf,.notranslate span",
     icon: '.XNo5Ab img,.eqA2re img,.notranslate img,a img[src^="data:image/"],a img',
   },
@@ -266,7 +328,7 @@ function results(engine, tileLimit) {
   // renderer's already decoded square pixels, never start an image load.
   let raster;
   function siteMark(img) {
-    if (!img || omit(img)) return "";
+    if (!img || within(img, unseen)) return "";
     try {
       if (!apply(complete, img, [])) return "";
       const w = apply(naturalWidth, img, []);
@@ -286,19 +348,173 @@ function results(engine, tileLimit) {
       return "";
     }
   }
+  // Pictures further down are told apart by a name in a list of the page.
+  let later;
+  function listed(id) {
+    if (later === undefined) {
+      later = null;
+      const scripts = apply(all, doc, ["script:not([src])"]);
+      let end = 0;
+      while (apply(item, scripts, [end]) && end < 2000) end++;
+      // The list stands near the end of the page.
+      for (let i = end - 1; !later && i >= 0; i--) {
+        const script = apply(item, scripts, [i]);
+        const text = apply(first, script, []);
+        const own = text && apply(test, /google\.ldi=(\{[^{}]*\})/, [apply(substring, text, [0, 400000])]);
+        try { if (own) later = apply(parseJson, null, [own[1]]); } catch {}
+      }
+    }
+    const url = later && id && apply(owns, later, [id]) ? later[id] : "";
+    return typeof url === "string" ? url : "";
+  }
+  const far = /^(?:https:)?\/\/(?!.*\/faviconV2\?)/, near = /^data:image\/(?:jpeg|png|webp);base64,/;
+  // The picture a row shows of its page, never the mark of the site.
+  function photo(card) {
+    const all = apply(many, card, ["img"]);
+    for (let i = 0; i < 12; i++) {
+      const img = apply(item, all, [i]);
+      if (!img) break;
+      if (within(img, ".XNo5Ab,.eqA2re,.notranslate," + unseen) ||
+          apply(test, /(?:^|[\s;])(?:width|height):\s*[1-4]?\dpx/, [attribute(img, "style")])) continue;
+      const shown = apply(currentSrc, img, []) || attribute(img, "src");
+      const told = [shown, attribute(img, "data-src"), listed(attribute(img, "id"))];
+      for (let j = 0; j < 3; j++)
+        if (told[j].length <= 2048 && apply(test, far, [told[j]])) return told[j];
+      for (let j = 0; j < 3; j++)
+        if (told[j].length <= 24576 && apply(test, near, [told[j]])) return told[j];
+      return "";
+    }
+    return "";
+  }
+  // What a page of results says of one row.
+  function about({ link, card, clock, kind }, title, href) {
+    // The cited path is display text, frequently shortened or translated.
+    // Only a separate, complete target may replace an opaque navigation.
+    const deferred = apply(test, /^(?:https:\/\/www\.google\.com)?\/goto\?url=CAES/, [href]);
+    const page = kind === "page";
+    const img = select(link, page ? "img" : ".XNo5Ab,.eqA2re img") || select(card, layout.icon);
+    const icon = deferred ? siteMark(img) : page &&
+      (attribute(img, "data-src") || (img && apply(currentSrc, img, [])) || attribute(img, "src")) || "";
+    const cite = deferred && page && select(link, "cite,[itemprop=url],[data-attrid=breadcrumb]");
+    const line = cite && !omit(cite) && words(cite, 241, null, hiddenText);
+    const direct = deferred && (attribute(link, "data-href") || attribute(link, "data-url"));
+    const siteNode = page && ((deferred &&
+      select(link, "[itemprop=publisher],[data-attrid=source],.VuuXrf,.notranslate span")) || select(card, layout.site));
+    const site = siteNode && !omit(siteNode) ? words(siteNode, 100, null, hiddenText) : "";
+    // Beside its title a video or a post names who made it, where and when.
+    let beside = "";
+    for (let i = 0; !page && !beside && i < 2; i++) {
+      let named = false;
+      lines(parts(i ? card : link, 2048), (text) => {
+        const own = !named && apply(cut, text, [0, 300]) === title;
+        if (own) named = true;
+        else if (text !== clock && beside.length + text.length < 300) beside += (beside && " · ") + text;
+      });
+    }
+    // Below the passage: how people rate it, what it costs, who answered.
+    const extra = page ? joined(parts(select(card, '[data-sncf="2"]'), 600, null, unseen), 300) : "";
+    // The link to read on belongs to the page, not to its words.
+    const more = hiddenText + ",a[aria-describedby]";
+    const said = select(card, ".VwiC3b,.IsZvec,.ITZIwc,.aCOpRe,.st") || select(card, '[data-sncf="1"]');
+    let passage = said && !omit(said) ? joined(parts(said, 1024, null, more), 1024) : "";
+    if (!passage && page) lines(parts(card, 4096, link, more), (text) => {
+      if (text.length >= 40 && text.length > passage.length && text.length <= 1024 &&
+          apply(test, /\S \S+ \S+ \S/, [text])) passage = text;
+    });
+    const picture = photo(card), inline = apply(test, near, [picture]);
+    const attr = (name, value, most) =>
+      value && value.length <= most ? '" data-result-' + name + '="' + escape(value) : "";
+    let out = '<article><h2><a href="' + escape(href) +
+      attr("address", line, 240) +
+      (direct && apply(test, /^https:\/\//, [direct]) ? attr("direct", direct, 2048) : "") +
+      (page ? "" : attr("kind", kind, 8)) +
+      attr("line", beside, 300) +
+      attr("note", extra, 300) +
+      attr("duration", clock && apply(test, /[\d:]+/, [clock])[0], 12) +
+      (inline ? attr("still", picture, 24576) : "") +
+      '" data-result-site="' + escape(site) +
+      '" data-result-icon="' + (icon.length <= 16384 ? escape(icon) : "invalid:") +
+      '">' + escape(title) + "</a></h2><p>" + escape(passage) + "</p>";
+    const whole = page && within(card, ".MjjYud,.g");
+    const sub = whole && apply(item, apply(many, whole, [layout.hits]), [0]);
+    const ways = sub && within(sub, "a[href]") === link && apply(many, whole, [
+      '.sitelinks a[href],table a[href],[data-testid*="sitelink"] a[href]',
+    ]);
+    for (let j = 0; ways && j < 8; j++) {
+      const a = apply(item, ways, [j]);
+      if (!a) break;
+      const url = attribute(a, "href");
+      if (url && url.length <= 2048 && !omit(a))
+        out += '<a href="' + escape(url) + '">' + escape(words(a, 200, null, null, true)) + "</a>";
+    }
+    out += "</article>";
+    if (picture && !inline)
+      out += '<a href="' + escape(href) + '"><img src="' + escape(picture) + '" alt=""></a>';
+    return out;
+  }
   const hits = images || videos ? null : apply(all, doc, [layout.hits]);
-  let html = "<main>",
-    kept = 0;
-  for (let i = 0; hits && i < 80 && kept < 20; i++) try {
-    const hit = apply(item, hits, [i]);
-    if (!hit) break;
-    if (omit(hit)) continue;
+  const mixed = engine === "google" && hits;
+  // What a row is, and the widest box that holds no other row.
+  function row(hit) {
+    // A part of the place in the row above is named one step lower.
+    if (omit(hit) || (mixed && attribute(hit, "aria-level") === "4")) return null;
     // Older pages put the link one level inside the heading. Never
     // attribute unrelated text or an adjacent link to its title.
     const outer = within(hit, "a[href]");
     const link = outer || (engine === "google" && select(hit, ":scope > a[href]:only-child"));
-    if (!link || (!outer && omit(link))) continue;
-    const card = within(hit, layout.card) || link;
+    if (!link || (!outer && omit(link))) return null;
+    if (!mixed) return { link, outer, card: within(hit, layout.card) || link, kind: "" };
+    let card = link;
+    for (let i = 0; i < 12 && within(card, '.MjjYud,[data-snc],[role="listitem"]') !== card; i++) {
+      const up = apply(parent, card, []);
+      if (!up || apply(kind, up, []) !== 1 || within(up, "#search,#rso,#main,main,body") === up ||
+          apply(item, apply(many, up, [layout.hits]), [1])) break;
+      card = up;
+    }
+    const clock = lines(parts(card, 2048, null, unseen), (line) =>
+      apply(test, /^\s*\d{1,3}(?::[0-5]\d){1,2}\s*$/, [line]) && line);
+    const page = within(link, ".yuRUbf");
+    const listed = apply(tag, hit, []) !== "h3" && within(link, '[role="listitem"]');
+    return { link, outer, card, clock,
+      kind: page ? "page" : select(card, "atx-attribution") ? "post" :
+        clock || select(card, "a.rIRoqf") ? "video" : listed ? "story" : "page" };
+  }
+  // A page of results can hold ten posts for every page. The pages are kept
+  // first, then what was published, the videos and a few posts of each kind.
+  const rows = new Cache(), taken = new Cache();
+  const room = { page: 0, story: 0, video: 0, post: 0 };
+  for (let i = 0; mixed && i < 160; i++) try {
+    const hit = apply(item, hits, [i]);
+    if (!hit) break;
+    const found = row(hit);
+    if (!found) continue;
+    const list = found.kind === "post" && within(found.link, '[role="list"]');
+    if (list) {
+      const before = apply(lookup, taken, [list]) || 0;
+      if (before >= 2) continue;
+      apply(remember, taken, [list, before + 1]);
+    }
+    apply(remember, rows, [hit, found]);
+    room[found.kind]++;
+  } catch { continue; }
+  let left = 20;
+  const share = (count, most) => {
+    const got = count < most ? count : most, fits = got < left ? got : left;
+    left -= fits;
+    return fits;
+  };
+  room.page = share(room.page, 20);
+  room.story = share(room.story, 8);
+  room.video = share(room.video, 6);
+  room.post = share(room.post, 8);
+  let html = "<main>",
+    kept = 0;
+  for (let i = 0; hits && i < (mixed ? 160 : 80) && kept < 20; i++) try {
+    const hit = apply(item, hits, [i]);
+    if (!hit) break;
+    const found = mixed ? apply(lookup, rows, [hit]) : row(hit);
+    if (!found || (mixed && !room[found.kind])) continue;
+    const { link, outer, card } = found;
     if (
       select(card, ".b_adSlug,.ad-label,[data-text-ad],[data-ad-client]")
     )
@@ -307,27 +523,26 @@ function results(engine, tileLimit) {
       engine === "brave"
         ? select(link, ".search-snippet-title,.title,h2,h3") || link
         : outer ? hit : link;
-    const title = words(heading, 300, null, null, heading === hit || heading === link),
+    const plain = !mixed || found.kind === "page";
+    const title = plain ? words(heading, 300, null, null, heading === hit || heading === link)
+        : apply(cut, lines(parts(heading, 1200), (line) => line), [0, 300]),
       href = attribute(link, "href");
     if (!title || !href || href.length > 2048) continue;
-    const img = engine === "google" ? select(link, "img") || select(card, layout.icon) : select(card, layout.icon);
-    // The cited path is display text, frequently shortened or translated.
-    // Only a separate, complete target may replace an opaque navigation.
-    const deferred = engine === "google" && apply(test, /^(?:https:\/\/www\.google\.com)?\/goto\?url=CAES/, [href]);
-    const icon = deferred ? siteMark(img) :
-      attribute(img, "data-src") || (img && apply(currentSrc, img, [])) || attribute(img, "src");
-    const cite = deferred && select(link, "cite,[itemprop=url],[data-attrid=breadcrumb]");
-    const line = cite && !omit(cite) && words(cite, 241, null, hiddenText);
-    const direct = deferred && (attribute(link, "data-href") || attribute(link, "data-url"));
-    const siteNode = deferred
-      ? select(link, "[itemprop=publisher],[data-attrid=source],.VuuXrf,.notranslate span") || select(card, layout.site)
-      : select(card, layout.site);
+    if (mixed) {
+      const row = about(found, title, href);
+      if (html.length + row.length > 650000) continue;
+      html += row;
+      room[found.kind]--;
+      kept++;
+      continue;
+    }
+    const img = select(card, layout.icon);
+    const icon = attribute(img, "data-src") || (img && apply(currentSrc, img, [])) || attribute(img, "src");
+    const siteNode = select(card, layout.site);
     const site = siteNode && !omit(siteNode) ? words(siteNode, 100, null, hiddenText) : "";
     let article =
       '<article><h2><a href="' +
       escape(href) +
-      (line && line.length <= 240 ? '" data-result-address="' + escape(line) : '') +
-      (direct && direct.length <= 2048 && apply(test, /^https:\/\//, [direct]) ? '" data-result-direct="' + escape(direct) : '') +
       '" data-result-site="' +
       escape(site) +
       '" data-result-icon="' +
@@ -363,6 +578,8 @@ function results(engine, tileLimit) {
     const img = apply(item, media, [i]);
     if (!img) break;
     if (omit(img) || within(img, skip + ",figcaption")) continue;
+    // A row's picture went with the row, and a face with its name.
+    if (mixed && (select(within(img, '[role="listitem"]'), 'h3,[role="heading"]') || within(img, ".yuRUbf,[data-snc],a.rIRoqf"))) continue;
     const figure = images && within(img, '[data-testid="zci-images"] li figure');
     if (images && within(img, "button") && !figure &&
         !attribute(img, "data-iurl") && !within(img, "[data-lpage],[data-docid],.tile--img")) continue;

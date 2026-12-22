@@ -5,6 +5,7 @@
 use super::*;
 use zephium_ui::parts::{Segment, Segmented, Slider, Swatch};
 use zephium_ui::recipe::*;
+use zephium_ui::tokens::{hue_of, shade};
 
 /// How many colours a strip stops at. Each stop is kept, so there are few.
 const HUES: usize = 37;
@@ -31,18 +32,14 @@ fn surprise(now: Recipe) -> Recipe {
 
 /// An accent of this hue, as strong as those that are ready.
 fn hue_accent(hue: f32) -> [u8; 3] {
-    let c = gpui::hsla(hue.min(0.999), 0.62, 0.5, 1.).to_rgb();
+    let c = shade(hue, 0.62, 0.5).to_rgb();
     [c.r, c.g, c.b].map(|part| (part * 255.).round() as u8)
-}
-
-fn hue_of([r, g, b]: [u8; 3]) -> f32 {
-    gpui::Hsla::from(gpui::rgb(u32::from_be_bytes([0, r, g, b]))).h
 }
 
 fn strip(saturation: f32, lightness: f32) -> Vec<gpui::Hsla> {
     let steps = 12;
     (0..=steps)
-        .map(|i| gpui::hsla(i as f32 / steps as f32 * 0.999, saturation, lightness, 1.))
+        .map(|i| shade(i as f32 / steps as f32, saturation, lightness))
         .collect()
 }
 
@@ -96,11 +93,7 @@ impl Shell {
             .through(strip(0.45, if dark { 0.4 } else { 0.72 }));
         let much = |depth: f32| {
             let hue = hue as f32 / 360.;
-            if dark {
-                gpui::hsla(hue, depth * 0.5, 0.35, 1.)
-            } else {
-                gpui::hsla(hue, depth * 0.5, 0.75, 1.)
-            }
+            shade(hue, depth * 0.5, if dark { 0.35 } else { 0.75 })
         };
         let strength = self
             .slider("Strength", depth as f32 / 100., DEPTHS, cx, |recipe, to| {

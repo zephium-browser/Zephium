@@ -1155,7 +1155,15 @@ impl DocBuilder {
                         .filter(|_| !n.clipped("data-result-direct"))
                         .and_then(|s| Url::parse(s).ok())
                         .filter(|u| u.scheme() == "https");
-                    let shown_address = fact("data-result-address", 240);
+                    // These hold addresses and "8/10" among other things.
+                    // Whoever reads them takes only what has a known form.
+                    let line = |key, limit| {
+                        n.attr(key)
+                            .filter(|_| !n.clipped(key))
+                            .map(|s| crate::line(s, limit))
+                            .filter(|s| !s.is_empty())
+                    };
+                    let shown_address = line("data-result-address", 240);
                     let duration = fact("data-result-duration", 12);
                     let age = fact("data-result-age", 64);
                     let views = fact("data-result-views", 48);
@@ -1173,7 +1181,24 @@ impl DocBuilder {
                         }
                         parts.next().is_none().then_some(rect)
                     });
-                    if views.is_some()
+                    use crate::results::Row;
+                    let row = match fact("data-result-kind", 8).as_deref() {
+                        Some("story") => Row::Story,
+                        Some("video") => Row::Video,
+                        Some("post") => Row::Post,
+                        _ => Row::Page,
+                    };
+                    let beside = line("data-result-line", 900);
+                    let note = line("data-result-note", 900);
+                    let still = n
+                        .attr("data-result-still")
+                        .filter(|_| !n.clipped("data-result-still"))
+                        .map(std::sync::Arc::from);
+                    if row != Row::Page
+                        || beside.is_some()
+                        || note.is_some()
+                        || still.is_some()
+                        || views.is_some()
                         || size.is_some()
                         || clip.is_some()
                         || direct.is_some()
@@ -1195,6 +1220,10 @@ impl DocBuilder {
                                 icon,
                                 duration,
                                 age,
+                                row,
+                                beside,
+                                note,
+                                still,
                             },
                         );
                     }

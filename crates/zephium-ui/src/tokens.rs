@@ -676,6 +676,7 @@ numbers! {
         grid: Pixels,
         drag: Pixels,
         kept: Pixels,
+        creature: Pixels,
     }
     line: Lines {
         edge: Pixels,
@@ -695,6 +696,7 @@ numbers! {
         close: Duration,
         menu_open: Duration,
         menu_seen: Duration,
+        to_rest: Duration,
         menu_close: Duration,
         menu_rise: Pixels,
         menu_light: f32,
@@ -708,7 +710,6 @@ numbers! {
         lift_by: f32,
         arrive: f32,
         beside_gone: f32,
-        together: Duration,
         width_ahead: f32,
         hint_gone: f32,
         words_come: f32,
@@ -804,6 +805,16 @@ impl File {
         NOW.set(Some(file));
         file
     }
+}
+
+/// A colour by its place on the wheel, from 0 to 1.
+pub fn shade(hue: f32, saturation: f32, lightness: f32) -> Hsla {
+    gpui::hsla(hue.min(0.999), saturation, lightness, 1.)
+}
+
+/// Where a colour is on the wheel.
+pub fn hue_of([r, g, b]: [u8; 3]) -> f32 {
+    Hsla::from(gpui::rgb(u32::from_be_bytes([0, r, g, b]))).h
 }
 
 pub(crate) fn accent_colour(

@@ -415,6 +415,7 @@ impl MainThread {
             ExtensionPageClosed { id, .. }
             | ExtensionPageChanged { id, .. }
             | ExtensionActionsSnapshotSettled { tab: id, .. }
+            | StoreButtonClicked { id, .. }
             | UrlChanged { id, .. }
             | TitleChanged { id, .. }
             | PresentationPending { id, .. }

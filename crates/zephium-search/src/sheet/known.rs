@@ -56,6 +56,7 @@ impl Sheet {
             self.jumps.push(Jump {
                 id: "home".to_owned(),
                 name: host.trim_start_matches("www.").to_owned(),
+                note: None,
                 url: home.clone(),
                 at: None,
             });
@@ -107,6 +108,7 @@ fn what_is_there_stays_and_only_gaps_are_filled() {
     let jump = |name: &str, at: Option<Url>| Jump {
         id: name.into(),
         name: name.into(),
+        note: None,
         url: url(&format!("https://{name}.example/")),
         at,
     };

@@ -7,11 +7,6 @@ use zephium_ui::parts::Word;
 /// A long name would push away what it does.
 pub(super) const NAME: usize = 24;
 
-/// One picture's own size, so that nothing of it is lost.
-fn large() -> gpui::Pixels {
-    gpui::px(196.)
-}
-
 impl Shell {
     pub(super) fn character_part(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Part {
         let now = Kin::named(&self.word(P::Character, "")).unwrap_or_else(chosen);
@@ -21,7 +16,7 @@ impl Shell {
             Some(it) => it.clone(),
             None => {
                 // It wakes when somebody comes to see it.
-                let it = cx.new(|_| Creature::new(now, State::Sleeps, large()));
+                let it = cx.new(|_| Creature::new(now, State::Sleeps, size::creature()));
                 if works {
                     it.update(cx, |it, cx| it.to(State::Rests, still, cx));
                 }

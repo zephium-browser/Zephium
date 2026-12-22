@@ -360,6 +360,10 @@ impl Tab {
 
     /// Stores the new snapshot and reports what an extension can observe
     /// changing.
+    pub(crate) fn is_pinned(&self) -> bool {
+        self.ivars().snapshot.borrow().pinned
+    }
+
     pub(crate) fn update(&self, snapshot: TabSnapshot) -> TabChanges {
         let mut current = self.ivars().snapshot.borrow_mut();
         let changes = TabChanges {
@@ -550,7 +554,10 @@ define_class!(
         /// The window an extension opened is a tab of the browser's window,
         /// so closing "its" window closes only the tabs it opened there
         /// (Bitwarden's unlock and passkey pop-outs). The browser's window
-        /// itself is never closed for an extension.
+        /// itself is never closed for an extension. A tab manager with its own
+        /// page open means the pages in the window, and those it may close one
+        /// by one anyway; an extension that opened windows means its own, so
+        /// from it the request is refused once they are gone.
         #[unsafe(method(closeForWebExtensionContext:completionHandler:))]
         fn close(
             &self,
@@ -562,16 +569,18 @@ define_class!(
                 return;
             };
             let extension = unsafe { context.uniqueIdentifier() }.to_string();
-            let closing: Vec<u64> = {
-                let mut popouts = shared.popouts.borrow_mut();
-                let owned = popouts.entry(extension).or_default();
-                let mine: Vec<u64> = owned
+            let own = shared.tabs_showing(&extension);
+            let closing: Vec<u64> = match shared.popouts.borrow_mut().get_mut(&extension) {
+                Some(owned) => owned
+                    .extract_if(.., |tab| self.tab(*tab).is_some())
+                    .collect(),
+                None if own.is_empty() => Vec::new(),
+                None => self
+                    .tabs()
                     .iter()
-                    .copied()
-                    .filter(|tab| self.tab(*tab).is_some())
-                    .collect();
-                owned.retain(|tab| !mine.contains(tab));
-                mine
+                    .filter(|tab| !tab.is_pinned() && !own.contains(&tab.id()))
+                    .map(|tab| tab.id())
+                    .collect(),
             };
             if closing.is_empty() {
                 let error = error("The browser's window can't be closed by an extension.");

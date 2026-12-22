@@ -431,6 +431,7 @@ impl AnswerLayer {
                 let source = on.doc.sources.iter().find(|s| s.site.as_ref() == site);
                 let way = Way {
                     name: item.name.clone().into(),
+                    note: SharedString::default(),
                     icon: source.and_then(|source| self.tuned(&source.icon, &look)),
                     main: i == 0,
                     shelf: Shelf {

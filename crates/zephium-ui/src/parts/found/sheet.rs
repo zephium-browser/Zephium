@@ -9,7 +9,7 @@ use gpui::{
     SharedString, Styled, StyledText, TextRun, Window,
 };
 
-use super::{high, lines, say, site_mark, Pane, Scale, Still};
+use super::{high, lines, say, site_mark, Pane, Scale, Still, Whose};
 use crate::material::focus_ring;
 use crate::parts::Typed as _;
 use crate::sign::{Glyph, Sign};
@@ -551,79 +551,57 @@ impl RenderOnce for Head {
 #[derive(Clone, IntoElement)]
 pub struct Told {
     pub words: SharedString,
+    /// Who says it, where that is a page of its own.
+    pub whose: Option<Whose>,
+    pub shelf: Shelf,
     pub scale: Scale,
 }
 
 impl Told {
+    const SIGN: f32 = 14.;
+    const ABOVE: f32 = 8.;
+
     pub fn height(&self, wide: f32, cx: &App) -> f32 {
         let step = text::reading();
-        high(step, lines(&self.words, step, wide, WORDS_OF_IT, cx))
+        let words = high(step, lines(&self.words, step, wide, WORDS_OF_IT, cx));
+        let whose = self.whose.as_ref();
+        words + whose.map_or(0., |_| Self::ABOVE + high(text::label(), 1))
     }
 }
 
 impl RenderOnce for Told {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let ink = cx.look().ink.secondary;
-        say(self.words, text::reading(), WORDS_OF_IT, ink, self.scale)
-    }
-}
-
-/// What is known of a thing: side by side with a label over each value, or
-/// as rows that keep step with the prose beside them.
-#[derive(Clone, IntoElement)]
-pub struct Facts {
-    pub facts: Vec<(SharedString, SharedString)>,
-    pub rows: bool,
-    pub scale: Scale,
-}
-
-impl Facts {
-    const HEIGHT: f32 = 36.;
-    const LABEL: f32 = 116.;
-
-    pub fn height(&self) -> f32 {
-        if self.rows {
-            high(text::reading(), self.facts.len())
-        } else {
-            Self::HEIGHT
-        }
-    }
-}
-
-impl RenderOnce for Facts {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let s = self.scale;
-        if self.rows {
-            let line = s.of(text::reading().line);
-            let row = |(name, value): (SharedString, SharedString)| {
-                div()
-                    .flex()
-                    .items_center()
-                    .h(line)
-                    .child(
-                        say(name, text::body(), 1, look.ink.tertiary, s)
-                            .flex_none()
-                            .w(s.at(Self::LABEL)),
-                    )
-                    .child(say(value, text::label(), 1, look.ink.primary, s).figures())
-            };
-            return div().size_full().children(self.facts.into_iter().map(row));
-        }
+        let near = self.shelf.over || self.shelf.open;
+        let ink = if near {
+            look.ink.primary
+        } else {
+            look.ink.secondary
+        };
+        let whose = self.whose.map(|whose| {
+            div()
+                .mt(s.at(Self::ABOVE))
+                .flex()
+                .items_center()
+                .gap(s.of(space::s6()))
+                .child(site_mark(whose.icon, &whose.name, Self::SIGN, &look, s))
+                .child(say(whose.name, text::label(), 1, ink, s))
+        });
         div()
             .size_full()
-            .flex()
-            .gap(s.at(28.))
-            .overflow_hidden()
-            .children(self.facts.into_iter().map(|(name, value)| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .max_w(s.at(240.))
-                    .child(say(name, text::small(), 1, look.ink.tertiary, s))
-                    .child(say(value, text::title(), 1, look.ink.primary, s).figures())
-            }))
+            .relative()
+            .child(say(
+                self.words,
+                text::reading(),
+                WORDS_OF_IT,
+                look.ink.secondary,
+                s,
+            ))
+            .children(whose)
+            .when(self.shelf.focused, |el| {
+                el.child(focus_ring(s.of(radius::row()), &look))
+            })
     }
 }
 

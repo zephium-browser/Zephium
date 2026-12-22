@@ -13,6 +13,7 @@ use gpui::{
     img, App, Context, ImageSource, IntoElement, ParentElement, Pixels, Render, RenderImage,
     Styled, Task, Window,
 };
+use zephium_ui::tokens::motion;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum State {
@@ -227,8 +228,9 @@ pub fn tile(kin: Kin, side: Pixels) -> gpui::Div {
     kept(kin, State::Rests, TILE, side)
 }
 
-/// How long going back to rest takes.
-const BACK: Duration = Duration::from_millis(340);
+fn moment(ms: u16) -> Duration {
+    Duration::from_micros(u64::from(ms) * 1000)
+}
 
 /// What is shown next: when, and what of which way that is.
 struct Step {
@@ -349,7 +351,7 @@ impl Creature {
             let mut shots = self.kin.shots(WAYS + to as u16 - 1);
             // The last is only the moment at which it stands still.
             let end = shots.pop().map_or(0, |last| last.at);
-            (shots, Duration::from_millis(end.into()))
+            (shots, moment(end))
         };
         let stills = self.kin.shots(STILL);
         let still = |state: State| stills.get(state as usize).map(|s| s.bytes);
@@ -364,7 +366,8 @@ impl Creature {
                 from = at;
             } else {
                 // Slow, quick, slow: as long as there is way to go.
-                let whole = BACK.mul_f32((at as f32 / shots.len().max(1) as f32).min(1.));
+                let whole =
+                    motion::to_rest().mul_f32((at as f32 / shots.len().max(1) as f32).min(1.));
                 for k in (0..at).rev() {
                     let part = (at - k) as f32 / at as f32;
                     let due = whole.mul_f32((1. - 2. * part).acos() / std::f32::consts::PI);
@@ -382,17 +385,17 @@ impl Creature {
         if self.state != State::Rests {
             let (shots, end) = way(self.state);
             let gone = from.checked_sub(1).and_then(|k| shots.get(k));
-            let gone = gone.map_or(0, |s| s.at);
-            let due = |at: u64| now + Duration::from_millis(at.saturating_sub(gone.into()));
+            let gone = gone.map_or(Duration::ZERO, |s| moment(s.at));
+            let due = |at: Duration| now + at.saturating_sub(gone);
             for (k, shot) in shots.iter().enumerate().skip(from) {
                 steps.push(Step {
-                    due: due(shot.at.into()),
+                    due: due(moment(shot.at)),
                     place: (self.state, k + 1),
                     bytes: shot.bytes,
                 });
             }
             steps.extend(still(self.state).map(|bytes| Step {
-                due: due(end.as_millis() as u64),
+                due: due(end),
                 place: (self.state, shots.len() + 1),
                 bytes,
             }));
@@ -505,7 +508,7 @@ mod tests {
 
     #[test]
     fn it_goes_back_over_rest_and_turns_round_where_it_is() {
-        let mut it = Creature::new(Kin(0), State::Reads, px(10.));
+        let mut it = Creature::new(Kin(0), State::Reads, px(0.));
         it.state = State::Asks;
         let steps = it.route();
         let rest = steps
@@ -520,12 +523,12 @@ mod tests {
         it.state = State::Rests;
         let steps = it.route();
         assert_eq!(steps.len(), 5);
-        assert!(steps.last().unwrap().due < BACK / 2);
+        assert!(steps.last().unwrap().due < motion::to_rest() / 2);
         // And on again, it goes on from there.
         it.state = State::Asks;
         let steps = it.route();
         assert_eq!(steps[0].place, (State::Asks, 6));
-        assert!(steps[0].due < Duration::from_millis(80));
+        assert!(steps[0].due < motion::to_rest() / 4);
     }
 
     #[test]

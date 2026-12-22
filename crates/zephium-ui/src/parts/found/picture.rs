@@ -46,8 +46,10 @@ pub fn ground_for(dark_mark: bool) -> Hsla {
 
 /// How much of what a tall picture loses is lost above: faces are up there.
 const ABOVE: f32 = 0.15;
+/// The most a picture loses to fill its place. A share card in a place that
+/// is much narrower or higher stays whole, for its text would be cut.
+const LOSS: f32 = 0.28;
 
-/// Keep a share card whole when filling its slot would cut into its text.
 /// Sample the opposing edges that meet the uncovered bands (BGRA pixels).
 fn edge(image: &RenderImage, w: usize, h: usize, wide: bool) -> Option<gpui::Rgba> {
     let bytes = image.as_bytes(0)?;
@@ -85,7 +87,7 @@ fn cover(image: Arc<RenderImage>, corner: Pixels) -> impl IntoElement {
             }
             let x = f32::from(place.size.width) / w;
             let y = f32::from(place.size.height) / h;
-            let fit = x.min(y) < x.max(y) * 0.93;
+            let fit = x.min(y) < x.max(y) * (1. - LOSS);
             if fit && let Some(color) = edge(&image, w as usize, h as usize, x < y) {
                 window.paint_quad(gpui::fill(place, color).corner_radii(corner));
             }

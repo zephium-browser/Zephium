@@ -153,7 +153,7 @@ impl ResultsSource for RecordedPage {
 }
 
 #[tokio::test]
-async fn page_hits_are_available_before_the_complete_map() {
+async fn a_page_of_results_is_handed_over_whole() {
     let mut sizes = Vec::new();
     let page = HiddenPage {
         reader: &RecordedPage,
@@ -167,7 +167,8 @@ async fn page_hits_are_available_before_the_complete_map() {
         )
         .await
         .unwrap();
-    assert_eq!(sizes[1], 1);
+    // Nothing is shown of it that could move when the rest follows.
+    assert_eq!(sizes, [0, 3]);
     let web = WebSuggestions::from_subject(1.into(), &result).unwrap();
     let hits = Field::new(1.into(), [])
         .suggest(1.into(), "lume", Some(&web))

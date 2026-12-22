@@ -101,6 +101,81 @@ pub(super) fn found(name: &str) -> anyhow::Result<Subject> {
 /// Searches for what a saved page was asked, as the field and the owner of
 /// searches do it together.
 pub(super) fn ask(bench: &mut Bench, name: &str, time: Option<&str>) -> anyhow::Result<CardId> {
+    asked_for(bench, name, time, false).map(|(card, _)| card)
+}
+
+type Looks = Vec<(url::Url, gpui::RenderImage)>;
+
+/// The pictures of a search: from their files, and those without one as the
+/// product reads them, kept in memory only.
+fn looks(name: &str, subject: &Subject) -> Looks {
+    let list = std::fs::read_to_string(captures().join("pictures.tsv")).unwrap_or_default();
+    let files: HashMap<&str, &str> = list.lines().filter_map(|l| l.split_once('\t')).collect();
+    let sheet = zephium_search::Sheet::new(subject);
+    let shots = sheet.shots.iter().map(|s| &s.picture).take(12);
+    let pages = sheet.pages.iter().filter_map(|p| p.picture.as_ref());
+    let clips = sheet.clips.iter().filter_map(|c| c.picture.as_ref());
+    let icons = sheet.pages.iter().filter_map(|p| p.icon.as_ref());
+    let urls: Vec<url::Url> = shots
+        .chain(pages)
+        .chain(clips)
+        .map(|p| &p.url)
+        .chain(icons)
+        .filter(|url| matches!(url.scheme(), "https") && url.fragment() != Some("still"))
+        .cloned()
+        .collect();
+    let decode = |bytes: &[u8]| crate::media::decode(bytes, 720);
+    let mut out = Looks::new();
+    let mut missing = Vec::new();
+    for url in urls {
+        match files
+            .get(url.as_str())
+            .and_then(|file| std::fs::read(file).ok())
+        {
+            Some(bytes) => out.extend(decode(&bytes).map(|image| (url, image))),
+            None => missing.push(url),
+        }
+    }
+    if std::env::var_os("ZEPHIUM_FETCH").is_none() || missing.is_empty() {
+        return out;
+    }
+    let fetched = tokio::runtime::Handle::current().block_on(async {
+        let reader = Arc::new(zephium_host::cards::public_pictures().await);
+        let began = std::time::Instant::now();
+        let mut reads = tokio::task::JoinSet::new();
+        for url in missing {
+            let reader = reader.clone();
+            reads.spawn(async move {
+                let picture = zephium_search::Picture {
+                    url: url.clone(),
+                    width: None,
+                    height: None,
+                    shape: None,
+                };
+                let read = tokio::time::timeout(Duration::from_secs(8), reader.fetch(&picture));
+                let bytes = read.await.ok()?.ok()?.image().bytes.to_vec();
+                Some((url, bytes, began.elapsed()))
+            });
+        }
+        let all = reads.len();
+        let there: Vec<_> = reads.join_all().await.into_iter().flatten().collect();
+        let mut times: Vec<u128> = there.iter().map(|(_, _, t)| t.as_millis()).collect();
+        times.sort();
+        println!("{name}: {} of {all} pictures, ms {times:?}", there.len());
+        there
+    });
+    let read = fetched.into_iter();
+    out.extend(read.filter_map(|(url, bytes, _)| Some((url, decode(&bytes)?))));
+    out
+}
+
+/// Asks, and hands back the pictures when they are to come later.
+fn asked_for(
+    bench: &mut Bench,
+    name: &str,
+    time: Option<&str>,
+    late: bool,
+) -> anyhow::Result<(CardId, Looks)> {
     let prepared = search::reads::Prepared::new(found(name)?);
     let subject = prepared.subject.clone();
     let asked = connect::maps::asked(&subject);
@@ -147,22 +222,49 @@ pub(super) fn ask(bench: &mut Bench, name: &str, time: Option<&str>) -> anyhow::
         .block_on(bench.product.edit(scope.0, opened.revision, finish))
         .map_err(refused)?;
     bench.settle(|_| true, |s| s.card(card).is_some())?;
-    let list = std::fs::read_to_string(captures().join("pictures.tsv")).unwrap_or_default();
+    let mut looks = looks(name, &subject);
     bench.update(|s, _, cx| {
-        s.fill_map(card, prepared, cx);
         s.search.update(cx, |layer, cx| {
-            for (url, file) in list.lines().filter_map(|line| line.split_once('\t')) {
-                if let Ok(url) = url::Url::parse(url)
-                    && let Ok(bytes) = std::fs::read(file)
-                    && let Some(image) = crate::media::decode(&bytes, 720)
-                {
+            if late {
+                looks.iter().for_each(|(url, _)| layer.expect(url.clone()));
+            } else {
+                for (url, image) in looks.drain(..) {
                     layer.prime(url, image, cx);
                 }
             }
-            layer.finish(None, cx);
         });
+        s.fill_map(card, prepared, cx);
+        s.search.update(cx, |layer, cx| layer.finish(None, cx));
     })?;
-    Ok(card)
+    Ok((card, looks))
+}
+
+/// A search from its words to its last picture, and with every third
+/// picture lost before and after somebody pressed something.
+pub(super) fn arrival(shots: &mut Shots) -> anyhow::Result<()> {
+    still(shots)?;
+    let only = std::env::var("ZEPHIUM_ASKED").unwrap_or_default();
+    for name in only.split(',').filter(|name| !name.is_empty()) {
+        let (_, looks) = asked_for(shots.bench, name, None, true)?;
+        shots.take(&format!("{name}-1-words"))?;
+        let mut lost = Vec::new();
+        for (n, (url, image)) in looks.into_iter().enumerate() {
+            shots.bench.update(|s, _, cx| {
+                s.search.update(cx, |layer, cx| match n % 3 {
+                    1 => lost.push((url, image)),
+                    _ => layer.prime(url, image, cx),
+                })
+            })?;
+        }
+        shots.take(&format!("{name}-2-some"))?;
+        shots.bench.update(|s, _, cx| {
+            s.search.update(cx, |layer, cx| {
+                lost.iter().for_each(|(url, _)| layer.lose(url, cx));
+            })
+        })?;
+        shots.take(&format!("{name}-3-lost"))?;
+    }
+    Ok(())
 }
 
 /// Nothing travels, and what the bench has no part for is not said.
@@ -198,6 +300,7 @@ fn told(name: &str) -> anyhow::Result<zephium_search::Known> {
     let url = |of: &serde_json::Value| url::Url::parse(of.as_str()?).ok();
     let jump = |j: &serde_json::Value| {
         Some(Jump {
+            note: None,
             id: text(&j["name"])?,
             name: text(&j["name"])?,
             url: url(&j["url"])?,
@@ -229,6 +332,7 @@ fn told(name: &str) -> anyhow::Result<zephium_search::Known> {
             site: text(&v["site"])?,
             by: text(&v["by"]),
             icon: None,
+            rating: None,
             text: None,
             when: text(&v["when"]),
             price: None,
