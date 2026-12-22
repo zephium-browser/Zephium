@@ -123,10 +123,18 @@ impl Index {
     }
 
     fn open_once(path: &Path) -> rusqlite::Result<Self> {
-        if let Ok(meta) = std::fs::symlink_metadata(path)
-            && !meta.file_type().is_file()
-        {
-            return Err(rusqlite::Error::InvalidPath(path.to_path_buf()));
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            if !meta.file_type().is_file() {
+                return Err(rusqlite::Error::InvalidPath(path.to_path_buf()));
+            }
+            // Even switching the journal to WAL changes a future index.
+            let check = Connection::open_with_flags(
+                path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                    | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            )?;
+            Self::version(&check)?;
         }
         let conn = Connection::open_with_flags(
             path,
@@ -143,7 +151,15 @@ impl Index {
         Self::configure(Connection::open_in_memory().unwrap()).unwrap()
     }
 
+    fn version(conn: &Connection) -> rusqlite::Result<i64> {
+        match conn.query_row("PRAGMA user_version", [], |r| r.get(0))? {
+            v @ (0 | SCHEMA) => Ok(v),
+            _ => Err(rusqlite::Error::InvalidQuery),
+        }
+    }
+
     fn configure(conn: Connection) -> rusqlite::Result<Self> {
+        let version = Self::version(&conn)?;
         // The files are the durable record, so an index write lost to a power
         // cut is recovered by the next scan; WAL with NORMAL sync avoids an
         // fsync per keystroke-driven save. Every save also rewrites a note's
@@ -157,9 +173,8 @@ impl Index {
              PRAGMA trusted_schema=OFF;
              PRAGMA cache_size=-512;",
         )?;
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        match version {
-            0 => conn.execute_batch(
+        if version == 0 {
+            conn.execute_batch(
                 "BEGIN;
                  CREATE TABLE notes(
                     id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=26),
@@ -204,9 +219,7 @@ impl Index {
                  CREATE TABLE settings(key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL) STRICT;
                  PRAGMA user_version=1;
                  COMMIT;",
-            )?,
-            SCHEMA => {}
-            _ => return Err(rusqlite::Error::InvalidQuery),
+            )?;
         }
         let check: String = conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
         if check != "ok" {
@@ -631,7 +644,9 @@ mod tests {
         let connection = Connection::open(&path).unwrap();
         connection.execute_batch("PRAGMA user_version=99;").unwrap();
         drop(connection);
+        let before = std::fs::read(&path).unwrap();
         assert!(Index::open(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
         let connection = Connection::open(&path).unwrap();
         assert_eq!(
             connection
