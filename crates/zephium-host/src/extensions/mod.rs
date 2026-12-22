@@ -5,6 +5,8 @@ use crate::owner::{Owner, Result, STALE};
 use std::sync::{Arc, OnceLock, Weak};
 use zephium_core::ports::engine::{Engine, NativeDispatch, Partition};
 use zephium_engine::WebviewEngine;
+#[cfg(target_os = "macos")]
+pub use zephium_engine::{extension_appearance, extension_window};
 use zephium_webext::{limits, package, permissions};
 
 #[derive(Clone)]

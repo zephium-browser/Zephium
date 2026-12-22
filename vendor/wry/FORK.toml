@@ -150,3 +150,7 @@ paths = ["src/lib.rs", "src/webview2/mod.rs"]
 [[patch_sets]]
 name = "focused macOS child views receive Command-layout Edit key equivalents before the menu"
 paths = ["src/wkwebview/class/wry_web_view.rs"]
+
+[[patch_sets]]
+name = "WebKit single-use main frame policy deferral"
+paths = ["src/lib.rs", "src/wkwebview/class/wry_navigation_delegate.rs", "src/wkwebview/mod.rs", "src/wkwebview/navigation.rs"]

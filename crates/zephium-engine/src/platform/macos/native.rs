@@ -373,6 +373,7 @@ pub fn reload_ignoring_cache(view: &wry::WebView) -> bool {
 }
 
 pub fn stop_loading(view: &wry::WebView) {
+    wry::WebViewExtMacOS::cancel_deferred_navigation(view);
     unsafe { webkit(view).stopLoading() };
 }
 
