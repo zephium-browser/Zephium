@@ -66,6 +66,8 @@ pub(super) struct Working {
     /// How each stands in the sidebar.
     pub(super) rows: HashMap<CardId, Told>,
     folder: Option<std::path::PathBuf>,
+    /// How the last one of each maker was set, for the next.
+    set: Vec<(protocol::Provider, Set)>,
     earlier: Vec<menu::Earlier>,
     /// One that comes back and is shown once it is there.
     pub(super) shows: Option<zephium_core::product::ResourceId>,
@@ -73,6 +75,15 @@ pub(super) struct Working {
     again: bool,
     finding: Option<Task<()>>,
     reading: Option<Task<()>>,
+}
+
+/// What a person chose for an agent. Full access is not kept: that is said
+/// anew each time.
+#[derive(Clone, Default)]
+struct Set {
+    model: Option<String>,
+    effort: Option<String>,
+    mode: Option<protocol::ModeId>,
 }
 
 /// One of them in the sidebar.
@@ -85,6 +96,28 @@ pub(super) struct Told {
 }
 
 impl Working {
+    fn set(&self, provider: &protocol::Provider) -> Set {
+        let known = self.set.iter().find(|(p, _)| p == provider);
+        known.map(|(_, set)| set.clone()).unwrap_or_default()
+    }
+
+    fn keep_set(&mut self, provider: &protocol::Provider, change: &protocol::ConfigChange) {
+        let mut set = self.set(provider);
+        match change {
+            protocol::ConfigChange::Model(id) => set.model = Some(id.clone()),
+            protocol::ConfigChange::Effort(effort) => set.effort = Some(effort.clone()),
+            protocol::ConfigChange::Mode(mode) => {
+                let open = matches!(
+                    mode.0.as_str(),
+                    "full_access" | "bypassPermissions" | "yolo"
+                );
+                set.mode = (!open).then(|| mode.clone());
+            }
+        }
+        self.set.retain(|(p, _)| p != provider);
+        self.set.push((provider.clone(), set));
+    }
+
     /// Whether this one waits for the person.
     pub(super) fn waits(&self, card: CardId) -> bool {
         let told = self.rows.get(&card);

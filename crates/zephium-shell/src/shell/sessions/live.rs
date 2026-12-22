@@ -471,6 +471,10 @@ impl Shell {
         change: agent::ConfigChange,
         cx: &mut Context<Self>,
     ) {
+        if let Some(live) = self.working.live.get(&card) {
+            let provider = live.provider.clone();
+            self.working.keep_set(&provider, &change);
+        }
         self.session_layer.update(cx, |l, cx| {
             l.change(card, |w| w.configured(&change), cx);
         });
@@ -750,6 +754,16 @@ impl Shell {
             ..
         } = start;
         self.working.starting = true;
+        let set = self.working.set(&provider);
+        let (model, effort) = (model.or(set.model), effort.or(set.effort));
+        // Every maker names asking first in its own way.
+        let mode = set.mode.unwrap_or_else(|| {
+            let asks = match provider {
+                agent::Provider::Acp { .. } => "default",
+                _ => "ask",
+            };
+            agent::ModeId(asks.into())
+        });
         // It is there with the words before the agent itself is.
         let shown = SharedString::from(words.clone());
         let old = instead.as_ref().map(|(key, _)| key.card);
@@ -785,11 +799,6 @@ impl Shell {
             // How everything was before, so that it can be taken back.
             let review = Review::repository(None, folder.clone()).await.ok();
             let (review, changes) = review.unzip();
-            // Every maker names asking first in its own way.
-            let asks = match provider {
-                agent::Provider::Acp { .. } => "default",
-                _ => "ask",
-            };
             let started = async {
                 let spec = agent::StartSpec {
                     id: agent::SessionId(
@@ -801,7 +810,7 @@ impl Shell {
                     launch,
                     model,
                     effort,
-                    mode: agent::ModeId(asks.into()),
+                    mode,
                     mcp: None,
                     attachments_dir: Default::default(),
                     #[cfg(target_os = "macos")]
