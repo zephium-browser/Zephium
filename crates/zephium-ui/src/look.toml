@@ -444,6 +444,8 @@ lift_by = 3
 arrive = 56
 # The part of a card's way to the front by which what lay beside it has gone.
 beside_gone = 0.4
+# How long a search waits for its pictures, so that everything comes at once.
+together = 450
 # The field's width runs ahead of its height by this much.
 width_ahead = 0.8
 # The part of the field's opening by which its hint has gone, and by which
