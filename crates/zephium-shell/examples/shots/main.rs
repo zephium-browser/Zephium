@@ -1252,7 +1252,7 @@ fn render(
                         l.set_reader(searches::reader());
                         let failed = match search.found {
                             Ok(found) => {
-                                l.fill(None, found, Default::default(), cx);
+                                l.fill(None, found, cx);
                                 None
                             }
                             Err(error) => Some(error),

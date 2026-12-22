@@ -1053,7 +1053,7 @@ impl<H: Capture> Check<'_, H> {
                     && !canvas.travelling()
                     && s.place == crate::shell::Place::Canvas
                     && layer
-                        .subject_bounds()
+                        .open_bounds()
                         .is_some_and(|r| crate::shell::camera::shows(canvas.camera(), r, s.area()))
             })
             .await

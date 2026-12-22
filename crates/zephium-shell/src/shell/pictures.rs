@@ -8,6 +8,7 @@
 //! judged in the running app.
 
 mod field;
+mod search;
 
 use std::path::PathBuf;
 
@@ -22,6 +23,9 @@ const SCENES: &[(&str, Play)] = &[
     ("start", |s| s.take("")),
     ("notes", notes),
     ("field", field::scenes),
+    ("search", search::ordinary),
+    ("day", search::day),
+    ("steps", search::steps),
 ];
 
 /// The time between two pictures of something that moves.

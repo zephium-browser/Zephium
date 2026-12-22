@@ -2,17 +2,16 @@ use super::*;
 use search::{reads::Prepared, Mode, Search};
 use std::sync::Arc;
 
-use zephium_host::cards::{SearchPlaces, SearchState, SearchTicket};
+use zephium_host::cards::{SearchState, SearchTicket};
 use zephium_search::{Kind, Mode as M, Request, Subject};
 
 #[derive(Default)]
 pub(in crate::shell) struct Map {
     task: Option<Task<()>>,
-    media: Option<(Task<()>, Subscription)>,
     keep: HashMap<u64, Task<()>>,
     current: Option<p::CardId>,
-    #[cfg(feature = "check-app")]
-    ready: HashMap<Kind, std::time::Instant>,
+    /// Pressed twice before its page was there, so it is meant whole.
+    whole: Option<u64>,
 }
 
 /// What was searched for to find `subject`.
@@ -40,21 +39,12 @@ impl Shell {
     #[cfg(feature = "check-app")]
     pub(in crate::shell) fn map_ended(&self) -> bool {
         let map = &self.connected.map;
-        map.task.is_none() && map.media.is_none() && map.current.is_some()
-    }
-    #[cfg(feature = "check-app")]
-    pub(in crate::shell) fn tab_ready(&self, kind: Kind) -> Option<std::time::Instant> {
-        self.connected.map.ready.get(&kind).copied()
+        map.task.is_none() && map.current.is_some()
     }
     pub(in crate::shell) fn current_search(&self, id: p::CardId) -> bool {
         self.connected.map.current == Some(id)
     }
-    pub(super) fn search_map(
-        &mut self,
-        asked: &SearchAsked,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn search_map(&mut self, asked: &SearchAsked, cx: &mut Context<Self>) {
         let shortcut = self
             .pages
             .borrow()
@@ -88,7 +78,7 @@ impl Shell {
             request.parts = vec![Kind::Image]
         }
         match host.start(request) {
-            Ok(ticket) => self.follow_map(ticket, host, true, w, cx),
+            Ok(ticket) => self.follow_map(ticket, true, cx),
             Err(error) => self.search.update(cx, |l, cx| l.finish(Some(error), cx)),
         }
     }
@@ -96,14 +86,12 @@ impl Shell {
     fn follow_map(
         &mut self,
         mut ticket: SearchTicket,
-        host: zephium_host::cards::WorkspaceSearch,
         requested_here: bool,
-        w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let reader = self.pages.borrow().search_pictures();
         self.search.update(cx, |l, _| l.set_reader(reader));
-        self.connected.map.task = Some(cx.spawn_in(w, async move |this, cx| {
+        self.connected.map.task = Some(cx.spawn(async move |this, cx| {
             let mut last = None;
             let result = loop {
                 let row = ticket.borrow_and_update().clone();
@@ -125,7 +113,7 @@ impl Shell {
                         .spawn(async move { Prepared::new(subject.as_ref().clone()) })
                         .await;
                     if this
-                        .update(cx, |s, cx| s.fill_map(id, prepared, row.places, cx))
+                        .update(cx, |s, cx| s.fill_map(id, prepared, cx))
                         .is_err()
                     {
                         return;
@@ -142,7 +130,7 @@ impl Shell {
                     }
                 }
             };
-            let _ = this.update_in(cx, |this, w, cx| {
+            let _ = this.update(cx, |this, cx| {
                 let problem = result.err();
                 use zephium_search::{Error, Wall};
                 let needs_page = matches!(
@@ -179,138 +167,29 @@ impl Shell {
                     this.search.update(cx, |l, cx| l.finish(problem, cx));
                 }
                 this.connected.map.task = None;
-                if let Ok(id) = result {
-                    this.read_map_media(id, host, w, cx);
-                }
             });
         }));
     }
-    pub(in crate::shell) fn leave_map(&mut self, cx: &mut Context<Self>) {
-        if self.connected.map.media.take().is_some() {
-            self.search.update(cx, |l, cx| l.media_done(cx));
-        }
-    }
-
-    fn read_map_media(
-        &mut self,
-        id: p::CardId,
-        host: zephium_host::cards::WorkspaceSearch,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(mut found) = self.search.read(cx).subject().cloned() else {
-            return;
-        };
-        if found.engine().is_none()
-            || !found.request().parts.is_empty()
-            || found.hits().is_empty()
-            || self.place != Place::Canvas
-            || self.places.open.is_some()
-        {
-            return;
-        }
-        let visible = cx.observe(&self.canvas, |s, canvas, cx| {
-            let canvas = canvas.read(cx);
-            if !canvas.travelling()
-                && s.search
-                    .read(cx)
-                    .bounds()
-                    .is_none_or(|b| !b.overlaps(canvas.camera().visible(canvas.viewport())))
-            {
-                s.leave_map(cx);
-            }
-        });
-        // Give the first page its own frame. Leaving the map drops the task
-        // and its JoinSet, releasing the hidden view even during a slow load.
-        self.search.update(cx, |l, _| l.media_started());
-        let (drawn, wait) = tokio::sync::oneshot::channel();
-        window.on_next_frame(move |_, _| {
-            let _ = drawn.send(());
-        });
-        cx.notify();
-        let task = cx.spawn(async move |this, cx| {
-            if wait.await.is_err() {
-                return;
-            }
-            let current = this.update(cx, |s, cx| {
-                let canvas = s.canvas.read(cx);
-                s.current_search(id)
-                    && s.place == Place::Canvas
-                    && s.places.open.is_none()
-                    && s.search
-                        .read(cx)
-                        .bounds()
-                        .is_some_and(|b| b.overlaps(canvas.camera().visible(canvas.viewport())))
-            });
-            if matches!(current, Ok(true)) {
-                let mut tabs = tokio::task::JoinSet::new();
-                for kind in [Kind::Image, Kind::Video] {
-                    let reader = host.clone();
-                    let original = found.clone();
-                    tabs.spawn(async move {
-                        let tab = reader.media(&original, kind).await.ok()?;
-                        Some((kind, tab))
-                    });
-                }
-                while let Some(result) = tabs.join_next().await {
-                    let Ok(Some((_kind, tab))) = result else {
-                        continue;
-                    };
-                    let previous = found.clone();
-                    let Ok(Ok(prepared)) = tokio::task::spawn_blocking(move || {
-                        tab.extend(&previous).map(Prepared::new)
-                    })
-                    .await
-                    else {
-                        continue;
-                    };
-                    found = prepared.subject.clone();
-                    let _ = this.update(cx, |s, cx| {
-                        if s.current_search(id) {
-                            #[cfg(feature = "check-app")]
-                            s.connected
-                                .map
-                                .ready
-                                .insert(_kind, std::time::Instant::now());
-                            s.search.update(cx, |l, cx| {
-                                let subject = l.receive_tiles(prepared, cx);
-                                l.add_media(subject, cx);
-                            });
-                        }
-                    });
-                }
-            }
-            let _ = this.update(cx, |s, cx| {
-                if s.current_search(id) {
-                    s.leave_map(cx);
-                }
-            });
-        });
-        self.connected.map.media = Some((task, visible));
-    }
-
-    fn fill_map(
+    pub(in crate::shell) fn fill_map(
         &mut self,
         id: p::CardId,
         prepared: Prepared,
-        places: SearchPlaces,
         cx: &mut Context<Self>,
     ) {
         self.search.update(cx, |l, cx| {
             let subject = l.receive_tiles(prepared, cx);
-            l.fill(Some(id), subject, places, cx)
+            l.fill(Some(id), subject, cx)
         });
         self.connected.map.current = Some(id);
         self.link_search(cx);
     }
-    /// An earlier search was opened on the map again.
+    /// An earlier search was opened again, or the open one was folded.
     pub(in crate::shell) fn map_reopened(
         &mut self,
         card: Option<p::CardId>,
         cx: &mut Context<Self>,
     ) {
         self.connected.map.task = None;
-        self.leave_map(cx);
         self.connected.map.current = card;
         // Each search reads within its own bounds, so an opened one does not
         // go on with what the last one left.
@@ -332,14 +211,11 @@ impl Shell {
         let Some(subject) = self.store.state.canvas.searches.get(&id).cloned() else {
             return;
         };
-        let Some(search) = self
-            .subject(id)
-            .filter(|_| self.run_cards().contains_key(&id))
-        else {
+        if !self.run_cards().contains_key(&id) {
             return;
-        };
-        let saved = search::Folded::stored(id, asked(&subject), subject, search.places);
-        let origin = self.map_origin(cx);
+        }
+        let saved = search::Row::stored(id, asked(&subject), subject);
+        let origin = self.column_origin(cx);
         let narrow = self.map_narrow();
         self.search
             .update(cx, |l, cx| l.open_run(saved, origin, narrow, cx));
@@ -348,7 +224,7 @@ impl Shell {
         self.frame_map(cx);
     }
 
-    pub(super) fn restore_map(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn restore_map(&mut self, cx: &mut Context<Self>) {
         if self.connected.map.task.is_some() {
             return;
         }
@@ -356,9 +232,9 @@ impl Shell {
             if self.store.state.canvas.bindings.cards.contains_key(&card) {
                 return;
             }
-            self.leave_map(cx);
+            // The open search was closed. The others stay where they are.
             self.connected.map.current = None;
-            self.search.update(cx, |l, cx| l.clear(cx));
+            self.link_search(cx);
         }
         let link = &self.store.link;
         let feed = link.feeds().searches.borrow().clone();
@@ -367,41 +243,32 @@ impl Shell {
             .rev()
             .filter(|r| r.scope == self.store.state.canvas.scope)
             .find_map(|r| link.follow_search(r.id));
-        if let Some(ticket) = running
-            && let Some(host) = self.search_source()
-        {
+        if let Some(ticket) = running {
             let search = requested(&ticket.borrow().request);
             self.begin_map(search, ticket.borrow().card, cx);
-            self.follow_map(ticket, host, false, window, cx);
+            self.follow_map(ticket, false, cx);
             return;
         }
         let searches: Vec<_> = self
             .cards()
             .iter()
+            .filter(|c| !self.search.read(cx).has(c.id))
             .filter_map(|c| {
                 // A run owns its searches, including in another window.
                 self.store.subject(c.id)?;
                 let subject = self.store.state.canvas.searches.get(&c.id)?.clone();
-                let places = self.subject(c.id)?.places;
                 let asked = asked(&subject);
-                Some(search::Folded::stored(c.id, asked, subject, places))
+                Some(search::Row::stored(c.id, asked, subject))
             })
             .collect();
-        let Some(card) = searches.last().and_then(|s| s.card) else {
+        if searches.is_empty() {
             return;
-        };
-        self.connected.map.current = Some(card);
-        let reader = self.pages.borrow().search_pictures();
-        let origin = self.map_origin(cx);
-        let narrow = self.map_narrow();
-        self.search.update(cx, |l, cx| {
-            l.set_reader(reader);
-            l.restore(searches, origin, narrow, cx);
-        });
-        self.link_search(cx);
-        if self.search.read(cx).unseen() {
-            self.frame_map(cx);
         }
+        let origin = self.column_origin(cx);
+        let narrow = self.map_narrow();
+        self.search
+            .update(cx, |l, cx| l.restore(searches, origin, narrow, cx));
+        self.link_search(cx);
     }
     pub(in crate::shell) fn choose_result(
         &mut self,
@@ -414,43 +281,29 @@ impl Shell {
         };
         let kept = self.kept().find(|(key, _)| *key == e.key);
         if let Some((_, page)) = kept {
-            if !e.keep {
-                self.open_card(page, w, cx)
-            }
-            return;
+            return self.show_result(page, e.wish, w, cx);
         }
         let layer = self.search.read(cx);
-        let (Some(slot), Some(area)) = (layer.slot_of(e.key), layer.bounds()) else {
-            return;
-        };
-        // Over the map and the row of earlier searches, out of its view.
-        let over = zephium_canvas::model::search::PAST_REACH + 540.;
-        let mut bounds = Rect::new(slot.origin.x, area.origin.y - over, 480., 394.);
-        if let Some(point) = e.drop_at {
-            // Where it was let go, or beside what stands there.
+        let subject = layer.subject().cloned();
+        // It lies with its search unless it was let go somewhere else.
+        let mut pos = None;
+        if let search::Wish::Lay(point) = e.wish {
             let wanted = Rect::new(point.x - 240., point.y - 197., 480., 394.);
             let mut taken = layer.taken();
             taken.extend(self.cards().iter().map(|c| c.bounds.rect()));
             taken.extend(self.answer_room(cx));
-            bounds = zephium_canvas::model::search::free_place(wanted, &taken, 16.);
-        }
-        while e.drop_at.is_none()
-            && self
-                .cards()
-                .iter()
-                .map(|c| c.bounds.rect())
-                .chain(self.answer_room(cx))
-                .any(|r| bounds.overlaps(r))
-        {
-            bounds = bounds.translated(Point::new(0., -430.))
-        }
-        let pos = Bounds::from_rect(bounds);
-        let subject = layer.subject().cloned();
-        if e.drop_at.is_some() {
+            let bounds = zephium_canvas::model::search::free_place(wanted, &taken, 16.);
+            pos = Some(Bounds::from_rect(bounds));
             let seen = bounds.expand(Point::new(24., 24.));
             let camera = self.canvas.read(cx).camera();
             let to = crate::shell::camera::reveal(camera, seen, self.area());
             self.canvas.update(cx, |c, cx| c.glide(to, cx));
+        }
+        if self.connected.map.keep.contains_key(&e.key) {
+            if e.wish == search::Wish::Whole {
+                self.connected.map.whole = Some(e.key);
+            }
+            return;
         }
         if let Ok(link) = url::Url::parse(&e.url)
             && zephium_search::is_result_redirect(&link)
@@ -459,10 +312,7 @@ impl Shell {
             if !self.store.state.canvas.bindings.cards.contains_key(&id) {
                 return;
             }
-            let (key, keep, title) = (e.key, e.keep, e.title.to_string());
-            if self.connected.map.keep.contains_key(&key) {
-                return;
-            }
+            let (key, wish, title) = (e.key, e.wish, e.title.to_string());
             let (Some(host), Some(subject)) = (self.search_source(), subject) else {
                 self.notice("Couldn’t open this result", cx);
                 return;
@@ -486,7 +336,7 @@ impl Shell {
                         s.save_result(
                             id,
                             key,
-                            keep,
+                            wish,
                             p::Open::Page {
                                 url: url.into(),
                                 title,
@@ -509,13 +359,10 @@ impl Shell {
             if hit.first.item.keep != zephium_search::Keep::Always {
                 // The source page outlives the captured thumbnail.
                 if let Ok(link) = subject.image_link(item_id) {
-                    self.save_result(id, e.key, e.keep, link, pos);
+                    self.save_result(id, e.key, e.wish, link, pos);
                 } else {
                     self.notice("Couldn’t keep the picture", cx);
                 }
-                return;
-            }
-            if self.connected.map.keep.contains_key(&e.key) {
                 return;
             }
             let Some(reader) = self.pages.borrow().search_pictures() else {
@@ -523,7 +370,7 @@ impl Shell {
                 return;
             };
             let item = hit.first.item.clone();
-            let key = e.key;
+            let (key, wish) = (e.key, e.wish);
             let task = cx.spawn(async move |this, cx| {
                 let picture = reader.fetch(&pic).await.and_then(|image| image.keep(&item));
                 let _ = this.update(cx, |s, cx| {
@@ -532,7 +379,7 @@ impl Shell {
                         return;
                     }
                     match picture {
-                        Ok(picture) => s.save_result(id, key, true, picture, pos),
+                        Ok(picture) => s.save_result(id, key, wish, picture, pos),
                         Err(_) => s.notice("Couldn’t keep the picture", cx),
                     }
                 });
@@ -544,25 +391,48 @@ impl Shell {
             url: e.url.clone(),
             title: e.title.to_string(),
         };
-        self.save_result(id, e.key, e.keep, page, pos);
+        self.save_result(id, e.key, e.wish, page, pos);
     }
 
-    /// Makes a card of something on the map, and opens it unless it is only
-    /// kept. It stays tied to what it came from, wherever its page goes.
+    /// Makes a card of something that was found. It stays tied to what it
+    /// came from, wherever its page goes.
     fn save_result(
         &mut self,
         search: p::CardId,
         key: u64,
-        keep: bool,
+        wish: search::Wish,
         what: p::Open,
-        at: p::Bounds,
+        at: Option<p::Bounds>,
     ) {
         let edit = p::Intent::Open {
-            content: p::Open::Batch(vec![(what, Some(at))]),
+            content: p::Open::Batch(vec![(what, at)]),
             origin: p::Origin::Result(search, key),
         };
         self.then(m::Ask::Edit(edit), move |this, done, w, cx| {
-            this.result_saved(search, keep, done, w, cx)
+            let whole = this.connected.map.whole.take_if(|k| *k == key).is_some();
+            let wish = if whole { search::Wish::Whole } else { wish };
+            this.result_saved(search, wish, done, w, cx)
         });
+    }
+
+    /// Shows a page that was opened from a search, the way it was asked for.
+    pub(in crate::shell) fn show_result(
+        &mut self,
+        page: CardId,
+        wish: search::Wish,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match wish {
+            search::Wish::Whole => self.open_card(page, w, cx),
+            // There is no room for a page beside the list.
+            search::Wish::Open if self.map_narrow() => self.open_card(page, w, cx),
+            search::Wish::Open => {
+                self.touch(page);
+                self.search.update(cx, |l, cx| l.put_beside(page, cx));
+                self.show_search(cx);
+            }
+            search::Wish::Keep | search::Wish::Lay(_) => {}
+        }
     }
 }

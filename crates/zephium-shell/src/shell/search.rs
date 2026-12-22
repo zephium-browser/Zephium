@@ -1,25 +1,24 @@
-//! A search drawn on the canvas. The thing that was searched for stands
-//! first and largest; what there is to see about it grows to its right along
-//! cables, and what was searched before lies to its left.
+//! The searches of a canvas. Each lies under the last in one column, in the
+//! order of time: one is open, and the others are folded to a line that says
+//! what came of them. A search about the same thing lies right under the
+//! first of its kind.
 //!
 //! [`SearchLayer`] holds what is known and what the person does with it.
 //! Where things stand comes from `zephium_canvas_model::search`, what is said
-//! from `zephium_search::Story`, and how it looks from
+//! from `zephium_search::Sheet`, and how it looks from
 //! `zephium_ui::parts::found`.
 
-mod compare;
 mod draw;
 mod hand;
 mod ink;
 mod keys;
-mod needs;
-mod panels;
 mod place;
 pub(super) mod reads;
-mod wires;
+mod rows;
 
 pub use ink::Picture;
 pub(super) use ink::{picture, spark, Ink, Z};
+pub(super) use rows::{Opened, Row};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -29,10 +28,8 @@ use gpui::{Context, Entity, EventEmitter, RenderImage, SharedString, Subscriptio
 use zephium_canvas::model::search::Spot;
 use zephium_canvas::model::{Camera, Point, Rect};
 use zephium_canvas::Canvas;
-use zephium_host::cards::SearchPlaces;
 use zephium_host::product::CardId;
-use zephium_search::{Details, Error, Story, Subject, Topic};
-use zephium_ui::movement::Opening;
+use zephium_search::{Error, Said, Sheet, Subject};
 
 /// How the results are chosen and drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -133,38 +130,41 @@ impl Search {
     }
 }
 
-/// Something on the map was opened or kept.
+/// What the person wants of something a search found.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Wish {
+    /// Beside the search, to read it there.
+    Open,
+    /// In the whole window.
+    Whole,
+    /// With the search, for later.
+    Keep,
+    /// Where it was let go.
+    Lay(Point),
+}
+
+/// Something a search found was opened or kept.
 pub struct Chosen {
-    /// Stands for the thing on the map while the search is open.
+    /// Stands for the thing while the search is open.
     pub key: u64,
     pub url: String,
     pub title: SharedString,
     /// The result it is, when what is kept is its picture.
     pub picture: Option<String>,
-    pub keep: bool,
-    pub drop_at: Option<Point>,
+    pub wish: Wish,
 }
 
 /// The person went to something that may be out of view.
 pub struct Reveal(pub Rect);
 
-/// A sheet `below` high lies over the lower edge, and this should stay in
-/// sight over it.
-pub struct Clear {
-    pub rect: Rect,
-    pub below: f32,
-}
-
-/// The sheet is gone, so the view goes back to where it was.
-pub struct Return(pub Camera);
-
-/// An earlier search was opened again and is the current one.
+/// An earlier search was opened again and is the current one, or none is.
 pub struct Reopened(pub Option<CardId>);
 
+/// Where things stand has changed.
 pub(super) struct LaidOut;
 impl EventEmitter<LaidOut> for SearchLayer {}
 
-/// Start another search from this map.
+/// Start another search from this one.
 pub struct Again(pub Search, pub zephium_search::Depth);
 
 pub struct OpenEngine(pub url::Url);
@@ -172,8 +172,6 @@ impl EventEmitter<OpenEngine> for SearchLayer {}
 
 impl EventEmitter<Chosen> for SearchLayer {}
 impl EventEmitter<Reveal> for SearchLayer {}
-impl EventEmitter<Clear> for SearchLayer {}
-impl EventEmitter<Return> for SearchLayer {}
 impl EventEmitter<Reopened> for SearchLayer {}
 impl EventEmitter<Again> for SearchLayer {}
 
@@ -187,78 +185,29 @@ enum State {
     Failed(Error),
 }
 
-/// The search in front.
+/// The search that is open.
 struct Now {
-    /// Folds back onto its run instead of joining the field search history.
-    run_search: bool,
-    search: Search,
+    row: Row,
     state: State,
-    /// Where its subject stands on the canvas.
-    origin: Point,
-    card: Option<CardId>,
-    subject: Option<Arc<Subject>>,
-    details: Details,
-    story: Arc<Story>,
-    places: SearchPlaces,
-    /// The topics shown in full.
-    unfolded: HashSet<Topic>,
-    /// Which column each topic was given when it was first there.
-    sides: HashMap<Topic, bool>,
-    centered: Option<bool>,
-    pinned: bool,
-    media_pending: bool,
-    remeasure: bool,
-    /// When each thing was first on the map.
-    born: HashMap<u64, Instant>,
+    /// It belongs to a run, and folds back into it instead of into the column.
+    run: bool,
+    /// Everything it shows is there. Until then only its name is.
+    shown: Option<Instant>,
+    /// All the pages, not only the first few.
+    more: bool,
 }
 
 impl Now {
     fn looking(&self) -> bool {
         matches!(self.state, State::Queued | State::Looking | State::Slow)
     }
-}
-
-/// An earlier search, folded to its name.
-pub(super) struct Folded {
-    search: Search,
-    pub(super) card: Option<CardId>,
-    subject: Arc<Subject>,
-    places: SearchPlaces,
-    details: Details,
-    name: SharedString,
-    count: usize,
-    /// Its picture among the kept faces.
-    face: Option<u64>,
-}
-
-impl Folded {
-    /// A search from before this window was opened.
-    pub(super) fn stored(
-        card: CardId,
-        search: Search,
-        subject: Arc<Subject>,
-        places: SearchPlaces,
-    ) -> Self {
-        Self {
-            name: search.query.clone(),
-            count: subject.hits().len(),
-            search,
-            card: Some(card),
-            subject,
-            places,
-            details: Details::default(),
-            face: None,
-        }
+    fn found(&self) -> bool {
+        !self.row.sheet.is_empty()
     }
 }
 
-/// The most earlier searches that stand beside the current one; the rest are
-/// one card that unfolds.
-const PAST_SHOWN: usize = 3;
-/// Kept at all, with what was read about them.
+/// Kept at all, with what was found.
 const PAST_KEPT: usize = 40;
-/// Most things that can be marked to be compared.
-const MARKED: usize = 4;
 /// After this a search says that it takes longer than usual.
 const SLOW: Duration = Duration::from_secs(4);
 
@@ -272,13 +221,15 @@ pub struct SearchLayer {
     canvas: Entity<Canvas>,
     _keys: Subscription,
     focus: gpui::FocusHandle,
+    /// The top left corner of the column.
+    origin: Point,
     now: Option<Now>,
+    /// The folded searches, the oldest first.
+    trail: Vec<Row>,
+    /// Those from before today are there too, not only counted.
+    earlier: bool,
     /// Retained across workspace changes, scoped to this window.
     presented: std::collections::VecDeque<CardId>,
-    /// Earlier searches, the oldest first.
-    trail: Vec<Folded>,
-    /// The earlier searches that do not stand beside the map are listed.
-    listed: bool,
     reads: reads::Reads,
     laid: place::Laid,
     /// The window has room for one column only.
@@ -286,30 +237,19 @@ pub struct SearchLayer {
     pub(super) room: Point,
     over: Option<Spot>,
     cursor: Option<Spot>,
-    /// What was pointed at last, whose path stays bright while the rest
-    /// steps back by as much as `back` says.
-    path: Option<Spot>,
-    back: Opening,
-    marked: Vec<u64>,
-    comparing: bool,
-    /// How high the sheet that compares is, and the view before it came and
-    /// the one it made.
-    sheet: f32,
-    aside: Option<(Camera, Camera)>,
-    /// What is looked at without being opened, and since when.
-    look: Option<Spot>,
-    looked: Instant,
-    /// What a thing may cost.
-    budget: Option<f32>,
-    /// What it should be: the values wanted of each thing to choose by.
-    wanted: HashMap<String, HashSet<String>>,
     slow: Option<Task<()>>,
+    /// Waits for the pictures, but not for long.
+    wait: Option<Task<()>>,
     icons: super::icons::Icons,
-    /// What was kept from this search as cards, and where those are.
-    pulled: HashMap<u64, Rect>,
+    /// The pages opened from each search.
+    opened: HashMap<CardId, Vec<Opened>>,
+    /// The one that was looked at last lies beside the list.
+    front: Option<CardId>,
+    /// What else lies on the canvas, for the column to go around.
+    taken: Vec<Rect>,
 }
 
-/// What stands for a result on the map, and for its card beside the map.
+/// What stands for a result here, and for its card on the canvas.
 pub(super) fn key(id: &str) -> u64 {
     // FNV-1a: the same in every run, unlike the standard hasher.
     id.bytes().fold(0xcbf29ce484222325, |hash, b| {
@@ -330,56 +270,42 @@ impl SearchLayer {
             offers_deeper: false,
             _keys: keys,
             focus: cx.focus_handle().tab_stop(true),
+            origin: Point::default(),
             now: None,
-            presented: Default::default(),
             trail: Vec::new(),
-            listed: false,
+            earlier: false,
+            presented: Default::default(),
             reads: Default::default(),
             laid: Default::default(),
             narrow: false,
             room: Point::default(),
             over: None,
             cursor: None,
-            path: None,
-            back: Opening::warmth(),
-            marked: Vec::new(),
-            comparing: false,
-            sheet: 0.,
-            aside: None,
-            look: None,
-            looked: Instant::now(),
-            budget: None,
-            wanted: HashMap::new(),
             slow: None,
+            wait: None,
             icons: Default::default(),
-            pulled: HashMap::new(),
+            opened: HashMap::new(),
+            front: None,
+            taken: Vec::new(),
         }
     }
 
-    /// Where the next search stands: in the place of the current one, which
-    /// folds to a small card over it.
-    pub fn next_origin(&self) -> Option<Point> {
-        Some(self.now.as_ref()?.origin)
+    /// Where the column stands, once there is one. The next search goes on
+    /// in it.
+    pub fn column(&self) -> Option<Point> {
+        self.is_shown().then_some(self.origin)
     }
 
-    /// How many earlier searches stand there by themselves.
-    pub(super) fn past_shown(&self) -> usize {
-        if self.narrow {
-            PAST_SHOWN - 1
-        } else {
-            PAST_SHOWN
-        }
-    }
-
-    /// Starts a search with its subject at `origin`. `narrow` gives it one
-    /// column instead of two.
+    /// Starts a search in the column at `origin`. `narrow` gives it one list
+    /// instead of two.
     pub fn begin(&mut self, search: Search, origin: Point, narrow: bool, cx: &mut Context<Self>) {
-        self.resume(search, None, origin, narrow, cx);
+        self.resume(search, None, None, origin, narrow, cx);
     }
 
     pub(super) fn resume(
         &mut self,
         search: Search,
+        said: Option<Said>,
         card: Option<CardId>,
         origin: Point,
         narrow: bool,
@@ -390,48 +316,33 @@ impl SearchLayer {
             self.first_results = None;
             self.finished_map = None;
         }
-        // What was open shrinks to the first card of the row.
-        let found = self.now.as_ref().and_then(|n| n.subject.as_ref());
-        let folds = found.is_some_and(|s| !s.hits().is_empty())
-            && self
-                .now
-                .as_ref()
-                .is_some_and(|n| !n.run_search && n.origin == origin);
-        let before: Vec<Rect> = if folds {
-            let past = self.laid.map.past.iter().map(|p| p.0);
-            // At its small size at once: shrinking, it would sweep over what
-            // takes its place.
-            let subject = Rect {
-                size: zephium_canvas::model::search::PAST,
-                ..self.laid.map.subject
-            };
-            std::iter::once(subject).chain(past).collect()
-        } else {
-            Vec::new()
-        };
+        let before = self.here();
         self.fold_now(cx);
-        self.reads.until = Some(Instant::now() + zephium_search::MAP_READ_BUDGET);
+        self.origin = origin;
         self.narrow = narrow;
-        if search.mode == Mode::Shopping {
-            self.budget = zephium_search::asked(&search.query, zephium_search::Mode::Shopping).1;
+        let mut row = Row::new(search, card, Sheet::default());
+        if said.is_some() {
+            row.sheet = Arc::new(Sheet::default().answered(said.clone()));
+            row.said = said;
+        }
+        // The same words again, with nothing left of the first time: this is
+        // that search, in its place.
+        if let Some(at) = self
+            .trail
+            .iter()
+            .position(|old| old.search == row.search && old.sheet.is_empty())
+        {
+            let old = self.trail.remove(at);
+            row.time = old.time;
+            row.cards.extend(old.cards);
         }
         self.now = Some(Now {
-            run_search: false,
-            search,
+            // What the app knows by itself waits for nothing.
+            shown: row.said.as_ref().map(|_| Instant::now()),
+            row,
+            run: false,
             state: State::Looking,
-            origin,
-            card,
-            subject: None,
-            details: Details::default(),
-            story: Arc::default(),
-            places: SearchPlaces::default(),
-            unfolded: HashSet::new(),
-            sides: HashMap::new(),
-            centered: None,
-            pinned: false,
-            media_pending: false,
-            remeasure: false,
-            born: HashMap::new(),
+            more: false,
         });
         self.slow = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SLOW).await;
@@ -440,200 +351,167 @@ impl SearchLayer {
                     && now.state == State::Looking
                 {
                     now.state = State::Slow;
+                    if now.found() {
+                        this.arrive(cx);
+                    }
                     this.lay(cx);
                 }
             });
         }));
-        self.tell(cx);
-        self.fold_from(before, cx);
+        self.lay_from(before, cx);
     }
 
-    /// Folds the current search to a card on the trail, if it found anything.
+    /// Folds the open search to its line in the column, if it found anything.
     fn fold_now(&mut self, cx: &mut Context<Self>) {
-        self.rest();
-        self.budget = None;
-        self.wanted.clear();
-        self.pulled.clear();
-        self.laid = Default::default();
-        let face = self
-            .now
-            .as_ref()
-            .and_then(|now| {
-                let about = &now.story.about;
-                let mark = about
-                    .icon
-                    .as_ref()
-                    .and_then(|icon| self.reads.ready(icon))
-                    .map(|r| r.0.clone());
-                mark.or_else(|| {
-                    self.icons
-                        .bundled(about.url.as_ref()?.host_str()?.trim_start_matches("www."))
-                })
-            })
-            .or_else(|| self.subject_picture());
+        self.over = None;
+        self.cursor = None;
+        self.slow = None;
+        self.wait = None;
+        let marks = self.marks_of_now();
         self.reads.leave(self.card(), cx);
-        self.reads.clear(face.as_ref(), cx);
-        let Some(now) = self.now.take() else { return };
-        let Some(subject) = now
-            .subject
-            .filter(|s| !now.run_search && !s.hits().is_empty())
-        else {
-            if let Some(face) = face {
-                cx.drop_image(face, None);
-            }
+        self.reads.clear(&marks, cx);
+        let Some(Now { mut row, run, .. }) = self.now.take() else {
             return;
         };
-        let face = face.map(|face| self.reads.keep_face(face, cx));
-        self.trail.push(Folded {
-            name: now.story.about.name.clone().into(),
-            count: subject.hits().len(),
-            search: now.search,
-            card: now.card,
-            details: now.details,
-            places: now.places,
-            subject,
-            face,
-        });
-        self.trim(cx);
-    }
-
-    /// Lets go of the oldest searches, and of pictures nobody sees.
-    fn trim(&mut self, cx: &mut Context<Self>) {
+        if run || row.sheet.is_empty() && !self.has_opened(&row) {
+            return;
+        }
+        row.marks = marks;
+        let at = self.trail.partition_point(|r| r.time <= row.time);
+        self.trail.insert(at, row);
         let over = self.trail.len().saturating_sub(PAST_KEPT);
         for old in self.trail.drain(..over) {
-            if let Some(face) = old.face {
-                self.reads.drop_face(face, cx);
-            }
-        }
-        let hidden = self.trail.len().saturating_sub(PAST_SHOWN);
-        for old in &mut self.trail[..hidden] {
-            if let Some(face) = old.face.take() {
-                self.reads.drop_face(face, cx);
+            for mark in old.marks {
+                cx.drop_image(mark, None);
             }
         }
     }
 
-    /// Puts the searches kept here back, the oldest first. The last one is
-    /// opened.
+    /// Folds what is open and leaves nothing open.
+    pub(super) fn fold(&mut self, cx: &mut Context<Self>) {
+        let before = self.here();
+        self.fold_now(cx);
+        self.lay_from(before, cx);
+        cx.emit(Reopened(None));
+    }
+
+    /// Puts the searches kept here back, all of them folded.
     pub(super) fn restore(
         &mut self,
-        searches: Vec<Folded>,
+        rows: Vec<Row>,
         origin: Point,
         narrow: bool,
         cx: &mut Context<Self>,
     ) {
-        self.clear(cx);
+        self.origin = origin;
         self.narrow = narrow;
-        self.trail = searches;
-        if let Some(last) = self.trail.pop() {
-            self.open(last, origin, cx);
-        }
+        self.trail.extend(rows);
+        self.trail.sort_by_key(|r| r.time);
+        let over = self.trail.len().saturating_sub(PAST_KEPT);
+        self.trail.drain(..over);
+        self.lay(cx);
     }
 
     pub(super) fn open_run(
         &mut self,
-        saved: Folded,
+        row: Row,
         origin: Point,
         narrow: bool,
         cx: &mut Context<Self>,
     ) {
         self.fold_now(cx);
-        self.listed = false;
+        self.origin = origin;
         self.narrow = narrow;
-        self.open(saved, origin, cx);
+        self.open(row, cx);
         if let Some(now) = &mut self.now {
-            now.run_search = true;
+            now.run = true;
         }
+        self.lay(cx);
     }
 
-    fn open(&mut self, past: Folded, origin: Point, cx: &mut Context<Self>) {
-        if let Some(face) = past.face {
-            self.reads.drop_face(face, cx);
+    fn open(&mut self, mut row: Row, cx: &mut Context<Self>) {
+        for mark in row.marks.drain(..) {
+            cx.drop_image(mark, None);
+        }
+        if let Some(card) = row.card() {
+            self.reads.restore(card);
         }
         self.now = Some(Now {
-            run_search: false,
-            search: past.search,
+            row,
+            run: false,
             state: State::Done,
-            origin,
-            card: past.card,
-            subject: Some(past.subject),
-            details: past.details,
-            story: Arc::default(),
-            places: past.places,
-            unfolded: HashSet::new(),
-            sides: HashMap::new(),
-            centered: None,
-            pinned: false,
-            media_pending: false,
-            remeasure: false,
-            born: HashMap::new(),
+            shown: None,
+            more: false,
         });
-        self.tell(cx);
+        self.arrive(cx);
     }
 
-    /// Opens the `i`th search before this one; what was open takes its place
-    /// on the trail.
+    /// Opens a folded search where it lies. What was open folds.
     fn reopen(&mut self, i: usize, cx: &mut Context<Self>) {
-        let Some(at) = self.trail.len().checked_sub(i + 1) else {
+        let Some(card) = self.trail.get(i).map(|r| r.card()) else {
             return;
         };
-        let Some(origin) = self.now.as_ref().map(|n| n.origin) else {
+        let before = self.here();
+        if self.trail[i].sheet.is_empty() {
+            // Its results did not outlive the last time the app was open.
+            let search = self.trail[i].search.clone();
+            cx.emit(Again(search, zephium_search::Depth::Engine));
             return;
-        };
-        let past = self.trail.remove(at);
-        let card = past.card;
+        }
+        let row = self.trail.remove(i);
         self.fold_now(cx);
-        self.listed = false;
-        self.open(past, origin, cx);
+        self.open(row, cx);
+        self.lay_from(before, cx);
         cx.emit(Reopened(card));
         if let Some(bounds) = self.first_view() {
             cx.emit(Reveal(bounds));
         }
     }
 
-    /// Whether the map still reads pages or pictures.
+    /// Whether pictures are still on their way.
     pub fn reading(&self) -> bool {
         self.reads.reading()
-            || self.now.as_ref().is_some_and(|n| n.remeasure && !n.pinned)
             || self.laid.moving()
+            || self
+                .now
+                .as_ref()
+                .is_some_and(|n| n.found() && n.shown.is_none())
     }
 
-    /// Whether one thing is looked at without being opened.
-    #[cfg(feature = "check-app")]
-    pub fn peeking(&self) -> bool {
-        self.look.is_some()
-    }
-
-    /// The keyboard's place on the map.
+    /// The keyboard's place here.
     pub fn focus(&self) -> gpui::FocusHandle {
         self.focus.clone()
     }
 
-    /// What reads the pages and pictures behind the results.
+    /// What reads the pictures.
     pub fn set_reader(&mut self, reader: Option<zephium_search::Pictures>) {
         self.reads.reader = reader.map(Arc::new);
     }
 
-    /// Takes what has been found so far. What was shown keeps its place.
-    pub fn fill(
-        &mut self,
-        card: Option<CardId>,
-        subject: Arc<Subject>,
-        places: SearchPlaces,
-        cx: &mut Context<Self>,
-    ) {
+    /// Takes what has been found so far. It is shown once the search is at
+    /// its end, all of it at once.
+    pub fn fill(&mut self, card: Option<CardId>, subject: Arc<Subject>, cx: &mut Context<Self>) {
         let Some(now) = &mut self.now else { return };
         if now
+            .row
             .subject
             .as_ref()
             .is_some_and(|old| Arc::ptr_eq(old, &subject))
         {
             return;
         }
-        now.card = card;
-        now.places = places;
-        now.subject = Some(subject);
-        self.tell(cx);
+        if let Some(card) = card.filter(|c| !now.row.cards.contains(c)) {
+            now.row.cards.insert(0, card);
+            self.trail.retain(|row| !row.cards.contains(&card));
+        }
+        now.row.sheet = Arc::new(Sheet::new(&subject).answered(now.row.said.clone()));
+        self.reads.only_captured(&subject);
+        now.row.subject = Some(subject);
+        // Late results of a slow search come under what is there already.
+        if now.shown.is_some() {
+            self.lay(cx);
+        }
+        cx.notify();
     }
 
     pub(super) fn queued(&mut self, waiting: bool, cx: &mut Context<Self>) {
@@ -645,38 +523,51 @@ impl SearchLayer {
             } else {
                 State::Looking
             };
-            self.tell(cx);
+            self.lay(cx);
         }
     }
+
     /// Hand an unreadable search to its page without leaving an empty
     /// completed search behind when the person goes back.
     pub(super) fn return_to_previous(&mut self, cx: &mut Context<Self>) {
-        self.slow = None;
-        let origin = self.now.as_ref().map(|n| n.origin);
         self.fold_now(cx);
-        if let Some(origin) = origin
-            && let Some(previous) = self.trail.pop()
-        {
-            self.open(previous, origin, cx);
-        }
-        cx.notify();
+        self.lay(cx);
     }
 
     pub fn finish(&mut self, problem: Option<Error>, cx: &mut Context<Self>) {
         self.slow = None;
-        if let Some(now) = &mut self.now {
-            now.state = problem.map_or(State::Done, State::Failed);
-            if problem.is_none()
-                && now
-                    .subject
-                    .as_ref()
-                    .is_some_and(|s| s.engine().is_some() && !s.hits().is_empty())
-            {
-                cx.notify();
-                return;
-            }
+        let Some(now) = &mut self.now else { return };
+        now.state = problem.map_or(State::Done, State::Failed);
+        self.arrive(cx);
+        self.lay(cx);
+    }
+
+    /// Starts the pictures and shows everything once they are there. What
+    /// takes longer than a moment stays out: nothing comes in later.
+    fn arrive(&mut self, cx: &mut Context<Self>) {
+        self.ask_for_pictures(cx);
+        if !self.reads.reading() {
+            self.show(cx);
+            return;
         }
-        self.tell(cx);
+        self.wait = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(zephium_ui::tokens::motion::together())
+                .await;
+            let _ = this.update(cx, |this, cx| this.show(cx));
+        }));
+    }
+
+    fn show(&mut self, cx: &mut Context<Self>) {
+        self.wait = None;
+        self.reads.stop();
+        if let Some(now) = &mut self.now
+            && now.shown.is_none()
+            && now.found()
+        {
+            now.shown = Some(Instant::now());
+            self.lay(cx);
+        }
     }
 
     pub(super) fn receive_tiles(
@@ -687,154 +578,29 @@ impl SearchLayer {
         self.reads.receive(prepared, cx)
     }
 
-    #[cfg(feature = "check-app")]
-    pub(super) fn media_counts(&self, kind: zephium_search::Kind) -> (usize, usize) {
-        let Some(subject) = self.subject() else {
-            return (0, 0);
-        };
-        let hits = subject.hits().iter().filter(|h| h.first.item.kind == kind);
-        let drawn = hits
-            .clone()
-            .filter(|h| {
-                h.records().any(|r| {
-                    r.item
-                        .picture
-                        .as_ref()
-                        .is_some_and(|p| self.reads.drawn(&p.url))
-                })
-            })
-            .count();
-        (hits.count(), drawn)
-    }
-
-    pub(super) fn media_started(&mut self) {
-        if let Some(now) = &mut self.now {
-            now.media_pending = true;
-        }
-    }
-
-    pub(super) fn add_media(&mut self, subject: Arc<Subject>, cx: &mut Context<Self>) {
-        let Some(now) = &mut self.now else { return };
-        now.subject = Some(subject);
-        if !now.pinned {
-            self.tell(cx);
-        }
-    }
-
-    pub(super) fn media_done(&mut self, cx: &mut Context<Self>) {
-        if let Some(now) = &mut self.now {
-            now.media_pending = false;
-            now.remeasure = true;
-            cx.notify();
-        }
-    }
-
-    pub(super) fn revisit(&mut self, cx: &mut Context<Self>) {
-        if let Some(now) = &mut self.now
-            && now.subject.as_ref().is_some_and(|s| s.engine().is_some())
-        {
-            now.pinned = false;
-            now.remeasure = false;
-            self.tell(cx);
-        }
-    }
-
-    fn pin(&mut self) {
-        if let Some(now) = &mut self.now
-            && !now.story.branches.is_empty()
-        {
-            now.pinned = true;
-        }
-    }
-
-    /// Tells the story of what is known now, and reads on where that helps.
-    fn tell(&mut self, cx: &mut Context<Self>) {
-        let Some(now) = &mut self.now else { return };
-        if let Some(subject) = &now.subject {
-            if let Some(card) = now.card {
-                self.reads.restore(card);
-            }
-            self.reads.page_pictures(subject);
-            let mut story = Story::with_pending(subject, &now.details, self.reads.pages.keys());
-            if subject.engine().is_none() {
-                story.follow(&now.story);
-            } else if now.media_pending {
-                // Append the second tab after the branches already on screen.
-                story.branches.sort_by_key(|branch| {
-                    self.laid
-                        .arms
-                        .iter()
-                        .position(|arm| arm.topic == branch.topic)
-                        .unwrap_or(usize::MAX)
-                });
-            }
-            if now.story.branches.is_empty()
-                && now.search.mode == Mode::Everything
-                && !story.about.model
-            {
-                story.branches.sort_by_key(|b| b.topic != Topic::Views);
-            }
-            if let Some(other) = story.branches.iter().position(|b| b.topic == Topic::Other)
-                && story.branch(Topic::Views).is_some()
-            {
-                let other = story.branches.remove(other);
-                if let Some(reading) = story.branches.iter().position(|b| b.topic == Topic::Views) {
-                    story.branches.insert(reading + 1, other);
-                }
-            }
-            story.select_pictures(subject, &now.details);
-            if !subject.hits().is_empty() {
-                now.centered
-                    .get_or_insert((story.about.official || story.about.model) && !story.compact());
-            }
-            now.story = Arc::new(story);
-        } else {
-            let waiting = now.looking();
-            let story = Arc::make_mut(&mut now.story);
-            story.about.name = now.search.query.to_string();
-            story.about.waiting = waiting;
-        }
-        self.reads.assign(&now.story);
-        self.lay(cx);
-    }
-
     pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
         self.reads.leave(self.card(), cx);
         self.clear(cx);
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
-        self.reads.clear(None, cx);
-        for past in self.trail.drain(..) {
-            if let Some(face) = past.face {
-                self.reads.drop_face(face, cx);
-            }
+        self.reads.clear(&[], cx);
+        for mark in self.trail.drain(..).flat_map(|row| row.marks) {
+            cx.drop_image(mark, None);
         }
-        self.rest();
+        self.over = None;
+        self.cursor = None;
         self.now = None;
-        self.budget = None;
-        self.wanted.clear();
         self.slow = None;
-        self.listed = false;
+        self.wait = None;
+        self.earlier = false;
         self.laid = Default::default();
-        self.pulled.clear();
+        self.opened.clear();
         cx.notify();
     }
 
-    /// Nothing is pointed at, marked or looked at.
-    fn rest(&mut self) {
-        self.over = None;
-        self.cursor = None;
-        self.path = None;
-        self.look = None;
-        self.marked.clear();
-        self.comparing = false;
-        self.sheet = 0.;
-        self.aside = None;
-    }
-
     pub fn is_shown(&self) -> bool {
-        self.now.is_some()
+        self.now.is_some() || !self.trail.is_empty()
     }
 
     pub(super) fn engine_page(&self) -> Option<url::Url> {
@@ -850,14 +616,6 @@ impl SearchLayer {
                 .is_some_and(|s| s.engine().is_some() && !s.hits().is_empty())
     }
 
-    fn deepen(&mut self, cx: &mut Context<Self>) {
-        if self.can_deepen()
-            && let Some(now) = &self.now
-        {
-            cx.emit(Again(now.search.clone(), zephium_search::Depth::Deeper));
-        }
-    }
-
     /// The current search could not reach anything.
     pub fn offline(&self) -> bool {
         self.now
@@ -867,50 +625,101 @@ impl SearchLayer {
 
     /// The card of the current search.
     pub fn card(&self) -> Option<CardId> {
-        self.now.as_ref()?.card
+        self.now.as_ref()?.row.card()
     }
 
     pub(super) fn subject(&self) -> Option<&Arc<Subject>> {
-        self.now.as_ref()?.subject.as_ref()
+        self.now.as_ref()?.row.subject.as_ref()
     }
 
     /// What was asked, for the sidebar.
     pub fn asked(&self) -> Option<&Search> {
-        self.now.as_ref().map(|n| &n.search)
+        self.now.as_ref().map(|n| &n.row.search)
     }
 
     /// Whether `card` is an earlier search.
     pub fn folded(&self, card: CardId) -> bool {
-        self.trail.iter().any(|f| f.card == Some(card))
+        self.trail.iter().any(|r| r.cards.contains(&card))
     }
 
     /// Opens an earlier search by its card. False if it is not one of them.
     pub fn reopen_card(&mut self, card: CardId, cx: &mut Context<Self>) -> bool {
-        let at = self.trail.iter().rev().position(|f| f.card == Some(card));
+        let at = self.trail.iter().position(|r| r.cards.contains(&card));
         if let Some(i) = at {
             self.reopen(i, cx);
         }
         at.is_some()
     }
 
-    /// The cards kept from this search, and where they are now.
-    pub fn set_pulled(&mut self, pulled: HashMap<u64, Rect>, cx: &mut Context<Self>) {
-        if pulled != self.pulled {
-            self.pulled = pulled;
-            cx.notify();
+    /// Whether `card` is one of the searches here.
+    pub(super) fn has(&self, card: CardId) -> bool {
+        let mut cards = self.cards();
+        cards.any(|c| c == card)
+    }
+
+    /// Lets go of the searches whose cards are gone.
+    pub(super) fn keep_only(&mut self, there: impl Fn(&CardId) -> bool, cx: &mut Context<Self>) {
+        let gone = |row: &Row| !row.cards.is_empty() && !row.cards.iter().any(&there);
+        let before = self.here();
+        let open = self.now.as_ref().is_some_and(|n| gone(&n.row));
+        if !open && !self.trail.iter().any(gone) {
+            return;
         }
+        if open {
+            self.reads.clear(&[], cx);
+            self.now = None;
+            self.slow = None;
+            self.wait = None;
+        }
+        for row in self.trail.extract_if(.., |row| gone(row)) {
+            for mark in row.marks {
+                cx.drop_image(mark, None);
+            }
+        }
+        self.lay_from(before, cx);
+    }
+
+    /// Puts a page of the open search beside its list, in front of others.
+    pub(super) fn put_beside(&mut self, page: CardId, cx: &mut Context<Self>) {
+        self.front = Some(page);
+        self.lay(cx);
+    }
+
+    /// The pages opened from each search, and what else lies on the canvas.
+    pub(super) fn set_cards(
+        &mut self,
+        opened: HashMap<CardId, Vec<Opened>>,
+        taken: Vec<Rect>,
+        cx: &mut Context<Self>,
+    ) {
+        if opened != self.opened || taken != self.taken {
+            let before = self.here();
+            self.opened = opened;
+            self.taken = taken;
+            self.lay_from(before, cx);
+        }
+    }
+
+    /// Every search in the column, by its card.
+    pub(super) fn cards(&self) -> impl Iterator<Item = CardId> + '_ {
+        let now = self.now.iter().flat_map(|n| &n.row.cards);
+        now.chain(self.trail.iter().flat_map(|r| &r.cards)).copied()
     }
 
     pub fn is_narrow(&self) -> bool {
         self.narrow
     }
 
-    /// A window that became narrower or wider gives the map its columns.
+    /// A window that became narrower or wider gives the sheet its lists.
     pub fn set_room(&mut self, narrow: bool, room: Point, cx: &mut Context<Self>) {
         if self.narrow != narrow || self.room != room {
             self.room = room;
+            // A page beside the list is as large as the window lets it be.
+            let changed = self.narrow != narrow || !self.opened.is_empty();
             self.narrow = narrow;
-            self.lay(cx);
+            if changed {
+                self.lay(cx);
+            }
         }
     }
 }

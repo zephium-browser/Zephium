@@ -24,7 +24,6 @@ pub struct SearchProgress {
     pub request: Arc<Request>,
     pub card: Option<CardId>,
     pub subject: Option<Arc<Subject>>,
-    pub places: SearchPlaces,
 }
 
 pub type SearchFeed = watch::Receiver<Arc<Vec<SearchProgress>>>;
@@ -103,7 +102,6 @@ impl Searches {
             ) {
                 // Finished maps live in the store, not in a second profile cache.
                 row.subject = None;
-                row.places = Default::default();
             }
             rows.push(row);
             if rows.len() > RECENT
@@ -153,7 +151,6 @@ impl Searches {
             request: Arc::new(request.clone()),
             card: None,
             subject: None,
-            places: Default::default(),
         };
         let (updates, ticket) = watch::channel(row.clone());
         self.publish(row);

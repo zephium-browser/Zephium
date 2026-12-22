@@ -99,9 +99,6 @@ impl Shell {
         let caption = (self.chrome == Chrome::Windows).then(|| captions(window, cx));
         let switcher = self.render_switcher(well.size.width, window, cx);
         let placed = self.places.open.is_some() && !self.panel_beside();
-        if placed {
-            self.leave_map(cx);
-        }
         let question = (self.top.value() > 0.99 && !placed)
             .then(|| self.render_question(cw, bar, cx))
             .flatten()

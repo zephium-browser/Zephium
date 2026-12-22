@@ -1,0 +1,310 @@
+//! Searches as they are really found. `ZEPHIUM_CAPTURES` names a directory
+//! of saved results pages, kept out of the repository: `<name>.json` with the
+//! page's `url` and the `snapshot` the reader made of it, and `pictures.tsv`
+//! with the address and the file of each small picture they show.
+
+use super::*;
+use crate::shell::search;
+use base64::Engine as _;
+use std::sync::Arc;
+use zephium_core::search::SearchEngine;
+use zephium_host::product::CanvasEdit;
+use zephium_search::{
+    Access, HiddenPage, PageFailure, Reading, Request, ResultsPage, ResultsSource, Source as _,
+    Subject,
+};
+
+struct Saved(String);
+
+impl ResultsSource for Saved {
+    fn load(&self, url: url::Url) -> Reading<Result<ResultsPage, PageFailure>> {
+        let html = self.0.clone();
+        Box::pin(async move {
+            Ok(ResultsPage {
+                url,
+                html,
+                truncated: false,
+            })
+        })
+    }
+}
+
+fn captures() -> PathBuf {
+    std::env::var("ZEPHIUM_CAPTURES").unwrap_or_default().into()
+}
+
+/// The page keeps its marks as files. The reader hands on their pixels.
+fn with_marks(snapshot: &str) -> String {
+    let base64 = &base64::engine::general_purpose::STANDARD;
+    let mut parts = snapshot.split("data:image/png;base64,");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let (file, rest) = part.split_once('"').unwrap_or((part, ""));
+        let side = zephium_core::icon::ICON_SIDE as u32;
+        let pixels = base64
+            .decode(file)
+            .ok()
+            .and_then(|bytes| image::load_from_memory(&bytes).ok())
+            .map(|mark| mark.resize_exact(side, side, image::imageops::FilterType::Lanczos3))
+            .and_then(|mark| zephium_core::icon::encode_rgba32(&mark.to_rgba8()));
+        if let Some(pixels) = pixels {
+            out.push_str(&format!(
+                "data:{};base64,{pixels}",
+                zephium_core::icon::RGBA32_MIME
+            ));
+        }
+        out.push('"');
+        out.push_str(rest);
+    }
+    out
+}
+
+pub(super) fn found(name: &str) -> anyhow::Result<Subject> {
+    let file = std::fs::read(captures().join(format!("{name}.json")))?;
+    let page: serde_json::Value = serde_json::from_slice(&file)?;
+    let text = |key: &str| page[key].as_str().unwrap_or_default();
+    let url = url::Url::parse(text("url"))?;
+    let engine = SearchEngine::of_results_url(&url).unwrap_or(SearchEngine::DuckDuckGo);
+    let query = url
+        .query_pairs()
+        .find(|(key, _)| key == "q")
+        .map(|(_, words)| words.into_owned())
+        .unwrap_or_default();
+    let html = text("snapshot").trim_start_matches(|c: char| c.is_ascii_digit());
+    let page = HiddenPage {
+        reader: &Saved(with_marks(html)),
+        engine,
+    };
+    let request = Request::new(&query, zephium_search::Mode::Everything);
+    let search = page.search(request, Access::Private, |_| {});
+    Ok(tokio::runtime::Handle::current().block_on(search)?)
+}
+
+/// Searches for what a saved page was asked, as the field and the owner of
+/// searches do it together.
+pub(super) fn ask(bench: &mut Bench, name: &str, time: Option<&str>) -> anyhow::Result<CardId> {
+    let prepared = search::reads::Prepared::new(found(name)?);
+    let subject = prepared.subject.clone();
+    let asked = connect::maps::asked(&subject);
+    let query = asked.query.to_string();
+    // The day's rates, which the field asks for while the words are typed.
+    let rates = include_bytes!("../../../../zephium-search/tests/fixtures/rates.json");
+    let rate = zephium_search::Rates::parse(rates).and_then(|rates| {
+        let noon = "2026-12-19T12:00:00+01:00[Europe/Warsaw]".parse().ok()?;
+        let answer = zephium_search::answer_at(&query, Some(&rates), &noon)?;
+        matches!(answer, zephium_search::InstantAnswer::Currency { .. })
+            .then(|| (query.clone(), answer))
+    });
+    let scope = bench.update(|s, _, cx| {
+        s.field.rate = rate;
+        s.begin_search(asked, cx);
+        if let Some(time) = time {
+            s.search.update(cx, |layer, cx| layer.set_time(time, cx));
+        }
+        s.store.scope()
+    })?;
+    let runtime = tokio::runtime::Handle::current();
+    let open = CanvasEdit::Intent(Intent::Open {
+        content: Open::Search(query),
+        origin: Origin::Field,
+    });
+    let refused = |e| anyhow::anyhow!("{e:?}");
+    let opened = runtime
+        .block_on(bench.product.edit(scope.0, scope.1, open))
+        .map_err(refused)?;
+    let card = opened.changes.iter().find_map(|change| match change {
+        zephium_core::product::Change::Card(_, id) => Some(*id),
+        _ => None,
+    });
+    let card = card.ok_or_else(|| anyhow::anyhow!("no card"))?;
+    let Intent::SearchFinished { results, .. } = subject.archive(card)? else {
+        anyhow::bail!("nothing to keep");
+    };
+    let finish = CanvasEdit::FinishSearch {
+        card,
+        opened: opened.revision,
+        results,
+    };
+    runtime
+        .block_on(bench.product.edit(scope.0, opened.revision, finish))
+        .map_err(refused)?;
+    bench.settle(|_| true, |s| s.card(card).is_some())?;
+    let list = std::fs::read_to_string(captures().join("pictures.tsv")).unwrap_or_default();
+    bench.update(|s, _, cx| {
+        s.fill_map(card, prepared, cx);
+        s.search.update(cx, |layer, cx| {
+            for (url, file) in list.lines().filter_map(|line| line.split_once('\t')) {
+                if let Ok(url) = url::Url::parse(url)
+                    && let Ok(bytes) = std::fs::read(file)
+                    && let Some(image) = crate::media::decode(&bytes, 720)
+                {
+                    layer.prime(url, image, cx);
+                }
+            }
+            layer.finish(None, cx);
+        });
+    })?;
+    Ok(card)
+}
+
+/// Nothing travels, and what the bench has no part for is not said.
+fn still(shots: &mut Shots) -> anyhow::Result<()> {
+    shots.bench.update(|s, _, cx| {
+        s.quiet(cx);
+        s.set_travel(Duration::ZERO, cx)
+    })
+}
+
+pub(super) fn ordinary(shots: &mut Shots) -> anyhow::Result<()> {
+    still(shots)?;
+    let only = std::env::var("ZEPHIUM_ASKED").unwrap_or_default();
+    let names = if only.is_empty() {
+        "e0502,en-question,en-place"
+    } else {
+        &only
+    };
+    for name in names.split(',') {
+        ask(shots.bench, name, None)?;
+        shots.take(name)?;
+    }
+    Ok(())
+}
+
+/// Lets a page be opened from the result whose title begins with `title`.
+fn open(
+    bench: &mut Bench,
+    search: CardId,
+    title: &str,
+    url: &str,
+    file: &str,
+) -> anyhow::Result<()> {
+    let key = bench.update(|s, _, cx| s.search.read(cx).key_of(title))?;
+    let key = key.ok_or_else(|| anyhow::anyhow!("no result {title}"))?;
+    let before = bench.read(|s| s.cards().len());
+    bench.update(|s, _, _| {
+        s.enqueue(m::Ask::Edit(Intent::Open {
+            content: Open::Batch(vec![(
+                Open::Page {
+                    url: url.into(),
+                    title: title.into(),
+                },
+                None,
+            )]),
+            origin: Origin::Result(search, key),
+        }));
+    })?;
+    bench.settle(|_| true, |s| s.cards().len() > before)?;
+    let card = bench.read(|s| {
+        let last = s.cards().iter().max_by_key(|c| c.id.bytes());
+        last.map(|c| c.id)
+    });
+    let bytes = std::fs::read(captures().join("pages").join(format!("{file}.png")))?;
+    let picture = |side| crate::media::decode(&bytes, side).map(Arc::new);
+    if let (Some(card), Some(large), Some(small)) = (card, picture(1600), picture(900)) {
+        bench.update(|s, _, cx| {
+            s.pages.borrow_mut().pictures.insert(card, large);
+            s.board.borrow_mut().media.set_picture(card, small, cx);
+        })?;
+    }
+    Ok(())
+}
+
+/// A long list grown in its place, and a page opened beside another.
+pub(super) fn steps(shots: &mut Shots) -> anyhow::Result<()> {
+    still(shots)?;
+    ask(shots.bench, "en-question", None)?;
+    let card = ask(shots.bench, "e0502", None)?;
+    shots.take("first")?;
+    shots.bench.update(|s, _, cx| {
+        s.search.update(cx, |layer, cx| layer.show_more(cx));
+    })?;
+    shots.take("more")?;
+    shots.bench.update(|s, _, cx| {
+        s.search.update(cx, |layer, cx| layer.show_more(cx));
+    })?;
+    let (title, url, file) = DAY[2].2[0];
+    open(shots.bench, card, title, url, file)?;
+    shots.bench.update(|s, _, cx| s.show_search(cx))?;
+    shots.take("beside")
+}
+
+/// What was opened from a search: its page's title, address and picture.
+type Page = (&'static str, &'static str, &'static str);
+
+/// Real searches in the order of a day. The hours are set, as they were all
+/// asked at once here.
+const DAY: &[(&str, &str, &[Page])] = &[
+    ("08:04", "en-weather", &[]),
+    ("08:31", "en-time", &[]),
+    (
+        "09:12",
+        "e0502",
+        &[
+            (
+                "E0502 - Error codes index",
+                "https://doc.rust-lang.org/error_codes/E0502.html",
+                "e0502",
+            ),
+            (
+                "The best practice to solve error [E0502]",
+                "https://users.rust-lang.org/t/the-best-practice-to-solve-error-e0502/9856",
+                "users",
+            ),
+        ],
+    ),
+    ("09:40", "en-sum", &[]),
+    ("10:02", "en-currency", &[]),
+    ("10:15", "en-product", &[]),
+    ("10:48", "en-definition", &[]),
+    ("11:30", "en-question", &[]),
+    (
+        "12:20",
+        "en-place",
+        &[(
+            "Eiffel Tower",
+            "https://en.wikipedia.org/wiki/Eiffel_Tower",
+            "eiffel",
+        )],
+    ),
+    ("13:05", "en-units", &[]),
+    (
+        "14:10",
+        "en-movie",
+        &[(
+            "Inception",
+            "https://en.wikipedia.org/wiki/Inception",
+            "inception",
+        )],
+    ),
+    ("14:26", "fr-movie", &[]),
+    ("15:32", "en-company", &[]),
+    ("16:48", "en-show", &[]),
+    (
+        "17:20",
+        "en-person",
+        &[(
+            "Marie Curie",
+            "https://en.wikipedia.org/wiki/Marie_Curie",
+            "curie",
+        )],
+    ),
+];
+
+pub(super) fn day(shots: &mut Shots) -> anyhow::Result<()> {
+    still(shots)?;
+    for (time, name, pages) in DAY {
+        let card = ask(shots.bench, name, Some(time))?;
+        if *name == "en-person" {
+            shots.take("before")?;
+        }
+        for (title, url, file) in *pages {
+            open(shots.bench, card, title, url, file)?;
+        }
+    }
+    shots.take("open")?;
+    shots.bench.update(|s, _, cx| {
+        s.search.update(cx, |layer, cx| layer.fold(cx));
+    })?;
+    shots.bench.update(|s, _, cx| s.show_all(cx))?;
+    shots.take("folded")
+}
