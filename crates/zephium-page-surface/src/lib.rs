@@ -22,6 +22,8 @@ mod reveal;
 pub use platform::configure_frame;
 #[cfg(all(target_os = "macos", debug_assertions, feature = "check-app"))]
 pub use platform::trace_press;
+#[cfg(target_os = "macos")]
+pub use platform::Veil;
 #[cfg(feature = "reveal")]
 pub use reveal::{Presented, Reveal};
 #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -49,6 +51,15 @@ pub struct Under {
     pub ground: gpui::Rgba,
 }
 
+/// The shape a page is seen in, with round corners of its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Within {
+    pub at: Rect,
+    pub radius: f64,
+    /// How deep its upper corners are cut out, left and right.
+    pub notches: [Option<f64>; 2],
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
     pub bounds: Rect,
@@ -57,6 +68,7 @@ pub struct Placement {
     /// as `bounds`. What is higher is cut off at its foot.
     pub laid: Option<(f64, f64)>,
     pub clip: Rect,
+    pub within: Option<Within>,
     pub radius: f64,
     pub round: Round,
     pub scale: f64,
@@ -143,13 +155,47 @@ impl Placement {
     }
 
     fn visible(self) -> Option<Rect> {
-        let a = self.bounds;
-        let b = self.clip;
-        let x = a.x.max(b.x);
-        let y = a.y.max(b.y);
-        let w = (a.x + a.width).min(b.x + b.width) - x;
-        let h = (a.y + a.height).min(b.y + b.height) - y;
-        (w > 0. && h > 0.).then(|| Rect::new(x, y, w, h))
+        let both = |a: Rect, b: Rect| {
+            let x = a.x.max(b.x);
+            let y = a.y.max(b.y);
+            let w = (a.x + a.width).min(b.x + b.width) - x;
+            let h = (a.y + a.height).min(b.y + b.height) - y;
+            (w > 0. && h > 0.).then(|| Rect::new(x, y, w, h))
+        };
+        let seen = both(self.bounds, self.clip)?;
+        match self.within {
+            Some(within) => both(seen, within.at),
+            None => Some(seen),
+        }
+    }
+
+    /// How round what is seen of it is cut where it reaches into a corner of
+    /// the shape it is seen in, clockwise from the upper left.
+    fn cut(self) -> [f64; 4] {
+        let (Some(within), Some(c)) = (self.within, self.visible()) else {
+            return [0.; 4];
+        };
+        let w = within.at;
+        let at = |a: f64, b: f64| (a - b).abs() < 0.01;
+        let (left, top) = (at(c.x, w.x), at(c.y, w.y));
+        let right = at(c.x + c.width, w.x + w.width);
+        let foot = at(c.y + c.height, w.y + w.height);
+        let round = |corner| if corner { within.radius } else { 0. };
+        let upper = |side: bool, notch: Option<f64>| match notch {
+            // It may begin a little below the turn, whose foot it then keeps.
+            Some(deep) if side => {
+                let left = (within.radius - (c.y - w.y - deep).abs()).max(0.);
+                left * left / within.radius
+            }
+            _ => round(side && top),
+        };
+        let [near, far] = within.notches;
+        [
+            upper(left, near),
+            upper(right, far),
+            round(right && foot),
+            round(left && foot),
+        ]
     }
 }
 
@@ -196,6 +242,17 @@ enum Turn {
 }
 
 impl Surface {
+    /// Whether the page is seen somewhere within `at`.
+    pub fn lies_under(&self, at: Rect) -> bool {
+        let seen = self.laid().and_then(Placement::visible);
+        seen.is_some_and(|c| {
+            c.x < at.x + at.width
+                && at.x < c.x + c.width
+                && c.y < at.y + at.height
+                && at.y < c.y + c.height
+        })
+    }
+
     /// The layout the page has now, if it is on screen.
     fn laid(&self) -> Option<Placement> {
         self.placement.filter(|_| self.active.is_some())
@@ -510,6 +567,7 @@ mod tests {
             bounds: Rect::new(-120., 20., 640., 360.),
             laid: None,
             clip: Rect::new(0., 0., 900., 300.),
+            within: None,
             radius: 12.,
             round: Round::All,
             scale: 0.5,
@@ -531,10 +589,47 @@ mod tests {
     }
 
     #[test]
+    fn a_page_is_cut_round_only_where_it_reaches_the_canvas_corners() {
+        let page = Placement {
+            bounds: Rect::new(56., 52., 900., 540.),
+            laid: None,
+            clip: Rect::new(56., 52., 900., 540.),
+            within: Some(Within {
+                at: Rect::new(326., 8., 630., 584.),
+                radius: 10.,
+                notches: [None; 2],
+            }),
+            radius: 10.,
+            round: Round::Foot,
+            scale: 1.,
+            order: 1,
+            under: None,
+        };
+        assert_eq!(page.visible(), Some(Rect::new(326., 52., 630., 540.)));
+        assert_eq!(page.native_frame(), Rect::new(0., 0., 900., 540.));
+        assert_eq!(page.cut(), [0., 0., 10., 10.]);
+        assert!(!page.contains(200., 300., &[]) && page.contains(400., 300., &[]));
+        let mut hidden = page;
+        hidden.within = Some(Within {
+            at: Rect::new(56., 8., 900., 584.),
+            radius: 10.,
+            notches: [Some(40.), None],
+        });
+        let [near, far, ..] = hidden.cut();
+        assert!((near - 3.6).abs() < 0.01 && far == 0.);
+        let card = Placement {
+            bounds: Rect::new(400., 100., 300., 200.),
+            ..page
+        };
+        assert_eq!(card.cut(), [0.; 4]);
+    }
+
+    #[test]
     fn reversing_a_divider_keeps_one_viewport_until_release() -> Result<()> {
         let original = Placement {
             bounds: Rect::new(0., 0., 800., 600.),
             clip: Rect::new(0., 0., 800., 600.),
+            within: None,
             laid: None,
             scale: 0.8,
             radius: 0.,
@@ -572,6 +667,7 @@ mod tests {
             bounds: Rect::new(0., 0., width, height),
             laid,
             clip: Rect::new(0., 0., 2000., 2000.),
+            within: None,
             radius: 0.,
             round: Round::All,
             scale: 0.5,
