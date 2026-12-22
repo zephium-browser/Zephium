@@ -21,6 +21,13 @@ const POSTS: [&str; 10] = [
     "YouTube",
 ];
 
+/// Places where people talk about something.
+const TALK: [&str; 3] = ["Hacker News", "Quora", "Reddit"];
+
+pub fn is_talk(site: &str) -> bool {
+    TALK.contains(&site) || is_posts(site)
+}
+
 pub fn is_posts(site: &str) -> bool {
     POSTS.contains(&site)
 }
@@ -35,12 +42,20 @@ fn of_host(raw: &str) -> Option<String> {
     if raw.contains(' ') || !raw.contains('.') {
         return None;
     }
-    let url = url::Url::parse(&format!("https://{}/", raw.to_lowercase())).ok()?;
+    let raw = raw.to_lowercase();
+    // "en.wikipedia.org" is Wikipedia, in one of its languages.
+    let raw = match raw.split_once('.') {
+        Some((language, rest)) if language.len() == 2 && rest.contains('.') => rest,
+        _ => &raw,
+    };
+    let url = url::Url::parse(&format!("https://{raw}/")).ok()?;
     let host = url.host_str()?.trim_start_matches("www.");
     // Written as more than one word, or known by another name.
     let known = match host {
+        "apps.apple.com" => Some("App Store"),
         "developer.mozilla.org" => Some("MDN"),
         "news.ycombinator.com" => Some("Hacker News"),
+        "play.google.com" => Some("Google Play"),
         "stackexchange.com" => Some("Stack Exchange"),
         "stackoverflow.com" => Some("Stack Overflow"),
         _ => {

@@ -12,6 +12,7 @@ mod draw;
 mod hand;
 mod ink;
 mod keys;
+mod parts;
 mod place;
 pub(super) mod reads;
 mod rows;

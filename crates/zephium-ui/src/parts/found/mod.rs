@@ -7,19 +7,25 @@
 mod cable;
 mod picture;
 mod sheet;
+mod things;
 
 pub use cable::{cables, paint_cable, Cable};
 pub use picture::{ground_for, Pane, Still};
 pub use sheet::{
-    heading, width, ClipRow, Facts, Foot, Head, Jump, PageRow, Shelf, Short, Shot, Strip, MARGIN,
+    heading, width, ClipRow, Facts, Foot, Head, PageRow, Shelf, Short, Shot, Strip, Told, MARGIN,
 };
+pub use things::{Mark, PageCard, Way, Whose};
+
+use std::sync::Arc;
 
 use gpui::{
-    div, px, App, Div, Hsla, ParentElement, Pixels, SharedString, Styled, TextRun, WindowTextSystem,
+    div, px, App, Div, Hsla, ParentElement, Pixels, RenderImage, SharedString, Styled, TextRun,
+    WindowTextSystem,
 };
 
 use super::Typed as _;
-use crate::tokens::Step;
+use crate::material::{Lit as _, Reach, Relief};
+use crate::tokens::{text, Depth, Look, Step};
 
 /// How large the canvas is drawn. 1 is its natural size.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -111,4 +117,51 @@ pub fn lines(words: &str, step: Step, width: f32, most: usize, cx: &App) -> usiz
 
 fn high(step: Step, lines: usize) -> f32 {
     f32::from(step.line) * lines as f32
+}
+
+/// A piece that lies on the canvas, lifted a little.
+pub(crate) fn lifted(corner: Pixels, look: &Look) -> Div {
+    div()
+        .size_full()
+        .bg(look.tone.raised)
+        .shadow(look.shadow(Depth::Control))
+        .lit(corner, look.edge(Relief::Raised, Reach::Control))
+}
+
+/// A site's own mark, or the first letter of its name.
+pub fn site_mark(
+    icon: Option<Arc<RenderImage>>,
+    site: &str,
+    side: f32,
+    look: &Look,
+    scale: Scale,
+) -> Div {
+    let at = scale.at(side);
+    let corner = at * 0.24;
+    let place = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(at)
+        .rounded(corner);
+    match icon {
+        Some(icon) => place.child(gpui::img(icon).size(at).rounded(corner)),
+        None => {
+            let letter: String = site
+                .chars()
+                .find(|c| c.is_alphanumeric())
+                .map(|c| c.to_uppercase().collect())
+                .unwrap_or_default();
+            place.bg(look.fill.quiet_on).child(
+                div()
+                    .font_family(text::family())
+                    .text_size((at * 0.64 * 2.).round() / 2.)
+                    .line_height(at)
+                    .font_weight(gpui::FontWeight(text::label().weight))
+                    .text_color(look.ink.secondary)
+                    .child(letter),
+            )
+        }
+    }
 }

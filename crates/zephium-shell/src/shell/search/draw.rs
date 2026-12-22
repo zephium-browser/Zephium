@@ -11,7 +11,7 @@ use gpui::{
 use url::Url;
 use zephium_search::Picture as Found;
 use zephium_ui::movement::arrival;
-use zephium_ui::parts::found::{heading, Jump, Scale, Shelf, Shot, Still};
+use zephium_ui::parts::found::{heading, Scale, Shelf, Shot, Still};
 use zephium_ui::tokens::{motion, ActiveLook, Look};
 
 /// How the canvas lies under the window in this frame.
@@ -104,7 +104,8 @@ impl SearchLayer {
             return Some((strip.into_any_element(), name));
         }
         if spot == Spot::Name {
-            let head = self.head(shelf, scale)?;
+            let mut head = self.head(shelf, scale)?;
+            head.icon = head.icon.map(tuned);
             let name = head.name.clone();
             return Some((head.into_any_element(), name));
         }
@@ -119,6 +120,16 @@ impl SearchLayer {
             Spot::Page(i) => {
                 let page = sheet.pages.get(i)?;
                 let icon = self.site_icon(&page.url, page.icon.as_ref()).map(tuned);
+                if self.in_cards() {
+                    let name: SharedString = page.title.clone().into();
+                    if i == 0
+                        && let Some(way) = self.own_way(sheet, shelf, scale)
+                    {
+                        return Some((way.into_any_element(), name));
+                    }
+                    let card = self.page_card(page, icon, shelf, scale);
+                    return Some((card.into_any_element(), name));
+                }
                 let picture = self.picture(page.picture.as_ref());
                 let row = self.page_row(i, page, icon, picture, shelf, scale);
                 let name = row.title.clone();
@@ -136,15 +147,17 @@ impl SearchLayer {
                 (el.into_any_element(), shot.name.clone().into())
             }
             Spot::Jump(i) => {
-                let name: SharedString = sheet.jumps.get(i)?.name.clone().into();
-                let jump = Jump {
-                    name: name.clone(),
-                    shelf,
-                    scale,
-                };
-                (jump.into_any_element(), name)
+                let mut way = self.way(sheet.jumps.get(i)?, shelf, scale);
+                way.icon = way.icon.map(tuned);
+                let name = way.name.clone();
+                (way.into_any_element(), name)
             }
             Spot::Side(g, i) => match self.laid.sides.get(g)?.0 {
+                Beside::Voices => {
+                    let row = Self::voice_row(sheet.voices.get(i)?, shelf, scale);
+                    let name = row.title.clone();
+                    (row.into_any_element(), name)
+                }
                 Beside::Clips => {
                     let clip = sheet.clips.get(i)?;
                     let picture = self.picture(clip.picture.as_ref());
@@ -176,7 +189,15 @@ impl SearchLayer {
                 let el = heading(kind.name(), &look, sight.scale);
                 (*at, el.into_any_element())
             });
-            for (at, el) in facts.into_iter().chain(names) {
+            let marks = self.marks(sight.scale).into_iter().zip(&place.marks);
+            let marks = marks.map(|(mut mark, at)| {
+                mark.whose.icon = mark.whose.icon.map(|i| self.icons.tune(i, look.is_dark()));
+                (*at, mark.into_any_element())
+            });
+            let told = self.told(sight.scale);
+            let told = told.map(|told| (place.words, told.into_any_element()));
+            let all = facts.into_iter().chain(told).chain(names).chain(marks);
+            for (at, el) in all {
                 let at = self.world(at.translated(*corner));
                 if sight.seen.overlaps(at) {
                     let el = placed(div(), sight.at(at)).opacity(come).child(el);
@@ -214,7 +235,7 @@ impl SearchLayer {
         let Some(sheet) = self.sheet().cloned() else {
             return;
         };
-        for page in &sheet.pages {
+        for page in sheet.pages.iter().chain(&sheet.voices) {
             self.reads.show(&page.url);
             for url in page.icon.iter().chain(page.picture.iter().map(|p| &p.url)) {
                 self.reads.show(url);

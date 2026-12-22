@@ -1,7 +1,8 @@
 //! Searches as they are really found. `ZEPHIUM_CAPTURES` names a directory
 //! of saved results pages, kept out of the repository: `<name>.json` with the
 //! page's `url` and the `snapshot` the reader made of it, and `pictures.tsv`
-//! with the address and the file of each small picture they show.
+//! with the address and the file of each small picture they show. In `known`
+//! lies what open sources say of the same things, in the parts a sheet takes.
 
 use super::*;
 use crate::shell::search;
@@ -59,7 +60,24 @@ fn with_marks(snapshot: &str) -> String {
     out
 }
 
+/// A page of results with these pages: address, title and passage.
+fn named(query: &str, rows: &[[String; 3]]) -> anyhow::Result<Subject> {
+    let rows = rows.iter().map(|[url, title, text]| {
+        format!("<article><h2><a href='{url}'>{title}</a></h2><p>{text}</p></article>")
+    });
+    let page = HiddenPage {
+        reader: &Saved(format!("<main>{}</main>", rows.collect::<String>())),
+        engine: SearchEngine::DuckDuckGo,
+    };
+    let request = Request::new(query, zephium_search::Mode::Everything);
+    let search = page.search(request, Access::Private, |_| {});
+    Ok(tokio::runtime::Handle::current().block_on(search)?)
+}
+
 pub(super) fn found(name: &str) -> anyhow::Result<Subject> {
+    if let Ok(rows) = std::fs::read(captures().join(format!("known/{name}.rows.json"))) {
+        return named(name, &serde_json::from_slice::<Vec<[String; 3]>>(&rows)?);
+    }
     let file = std::fs::read(captures().join(format!("{name}.json")))?;
     let page: serde_json::Value = serde_json::from_slice(&file)?;
     let text = |key: &str| page[key].as_str().unwrap_or_default();
@@ -165,6 +183,90 @@ pub(super) fn ordinary(shots: &mut Shots) -> anyhow::Result<()> {
     };
     for name in names.split(',') {
         ask(shots.bench, name, None)?;
+        shots.take(name)?;
+    }
+    Ok(())
+}
+
+/// What an open source says of a thing, from its saved answer.
+fn told(name: &str) -> anyhow::Result<zephium_search::Known> {
+    use zephium_search::{Clip, Figure, Jump, Known, Page, Picture};
+    let file = std::fs::read(captures().join("known").join(format!("{name}.json")))?;
+    let all: serde_json::Value = serde_json::from_slice(&file)?;
+    let list = |key: &str| all[key].as_array().cloned().unwrap_or_default();
+    let text = |of: &serde_json::Value| of.as_str().map(str::to_owned);
+    let url = |of: &serde_json::Value| url::Url::parse(of.as_str()?).ok();
+    let jump = |j: &serde_json::Value| {
+        Some(Jump {
+            id: text(&j["name"])?,
+            name: text(&j["name"])?,
+            url: url(&j["url"])?,
+            at: None,
+        })
+    };
+    let clip = |c: &serde_json::Value| {
+        Some(Clip {
+            id: text(&c["url"])?,
+            url: url(&c["url"])?,
+            title: text(&c["title"])?,
+            by: text(&c["by"])?,
+            when: text(&c["when"]),
+            length: None,
+            picture: url(&c["picture"]).map(|url| Picture {
+                url,
+                width: None,
+                height: None,
+                shape: None,
+            }),
+        })
+    };
+    let voice = |v: &serde_json::Value| {
+        Some(Page {
+            id: text(&v["url"])?,
+            url: url(&v["url"])?,
+            at: url(&v["url"]),
+            title: text(&v["title"])?,
+            site: text(&v["site"])?,
+            by: text(&v["by"]),
+            icon: None,
+            text: None,
+            when: text(&v["when"]),
+            price: None,
+            picture: None,
+        })
+    };
+    let figure = |f: &serde_json::Value| {
+        Some(Figure {
+            value: text(&f["value"])?,
+            note: text(&f["note"])?,
+            of: url(&f["of"]),
+        })
+    };
+    let fact = |f: &serde_json::Value| Some((text(&f[0])?, text(&f[1])?));
+    Ok(Known {
+        home: url(&all["home"]),
+        about: text(&all["about"]),
+        words: text(&all["words"]),
+        figures: list("figures").iter().filter_map(figure).collect(),
+        facts: list("facts").iter().filter_map(fact).collect(),
+        jumps: list("jumps").iter().filter_map(jump).collect(),
+        shots: Vec::new(),
+        clips: list("clips").iter().filter_map(clip).collect(),
+        voices: list("voices").iter().filter_map(voice).collect(),
+    })
+}
+
+/// The same searches with what open sources know of the thing. One without a
+/// saved results page has the pages those sources name.
+pub(super) fn known(shots: &mut Shots) -> anyhow::Result<()> {
+    still(shots)?;
+    let only = std::env::var("ZEPHIUM_ASKED").unwrap_or_default();
+    for name in only.split(',').filter(|name| !name.is_empty()) {
+        ask(shots.bench, name, None)?;
+        let known = told(name)?;
+        shots.bench.update(|s, _, cx| {
+            s.search.update(cx, |layer, cx| layer.tell(known, cx));
+        })?;
         shots.take(name)?;
     }
     Ok(())

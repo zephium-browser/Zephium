@@ -31,6 +31,7 @@ const SCENES: &[(&str, Play)] = &[
     ("search", search::ordinary),
     ("day", search::day),
     ("steps", search::steps),
+    ("known", search::known),
 ];
 
 /// The time between two pictures of something that moves.

@@ -4,14 +4,11 @@
 use super::*;
 use gpui::App;
 use zephium_canvas::model::search::{
-    self as model, Group, Line, SheetPlace, SheetPlan, LIST, WIDE,
+    self as model, Cards, Group, Line, SheetPlace, SheetPlan, LIST, WIDE,
 };
 use zephium_ui::movement::arrival;
-use zephium_ui::parts::found::{
-    ClipRow, Facts, Foot, Head, Jump, PageRow, Scale, Shelf, Short, Still,
-};
-use zephium_ui::sign::Sign;
-use zephium_ui::tokens::{motion, ActiveLook};
+use zephium_ui::parts::found::{width, Mark, Scale, Shelf};
+use zephium_ui::tokens::{motion, text, ActiveLook};
 
 /// How wide the page last opened from a search is beside its list, in a
 /// window with little room, and the least and most it is high.
@@ -33,6 +30,7 @@ const EARLIER: f32 = 32.;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Beside {
     Offers,
+    Voices,
     Clips,
     Asks,
 }
@@ -41,6 +39,7 @@ impl Beside {
     pub fn name(self) -> &'static str {
         match self {
             Self::Offers => "Prices",
+            Self::Voices => "People say",
             Self::Clips => "Videos",
             Self::Asks => "People ask",
         }
@@ -48,19 +47,16 @@ impl Beside {
     fn most(self) -> usize {
         match self {
             Self::Offers => 5,
-            Self::Clips => 3,
+            Self::Voices | Self::Clips => 3,
             Self::Asks => 4,
         }
     }
     fn all(sheet: &Sheet) -> Vec<(Self, usize)> {
         // What others ask of a thing says nothing about it.
-        let asks = if sheet.is_thing() {
-            0
-        } else {
-            sheet.asks.len()
-        };
+        let asks = if sheet.thing { 0 } else { sheet.asks.len() };
         [
             (Self::Offers, sheet.offers.len()),
+            (Self::Voices, sheet.voices.len()),
             (Self::Clips, sheet.clips.len()),
             (Self::Asks, asks),
         ]
@@ -139,96 +135,6 @@ fn within(corner: Point, r: Rect) -> Rect {
 }
 
 impl SearchLayer {
-    pub(super) fn wall(&self) -> Option<&'static str> {
-        use zephium_search::Wall;
-        let State::Failed(Error::Wall(wall)) = self.now.as_ref()?.state else {
-            return None;
-        };
-        Some(match wall {
-            Wall::Challenge => "Your search engine needs to check that you’re human.",
-            Wall::Consent => "Your search engine needs your consent before showing results.",
-            Wall::LoginRequired => "Your search engine asks you to sign in.",
-            Wall::Denied => "Your search engine blocked this search.",
-            Wall::Unreadable => "Zephium couldn’t read the results. You can open them directly.",
-            Wall::NoResults => return None,
-        })
-    }
-
-    /// What a search says of itself while there is nothing to see.
-    fn state(&self) -> &'static str {
-        let Some(now) = &self.now else { return "" };
-        if let Some(wall) = self.wall() {
-            return wall;
-        }
-        match now.state {
-            _ if now.shown.is_some() => "",
-            State::Queued => "Waiting for another search to finish…",
-            State::Slow => "This takes longer than usual…",
-            State::Looking => "Looking…",
-            _ if now.found() => "Looking…",
-            State::Failed(Error::Offline) => "You’re offline. Connect and search again.",
-            State::Failed(Error::Invalid) => "These words can’t be searched. Try fewer.",
-            State::Failed(_) => "The search didn’t go through.",
-            State::Done => "Nothing found for these words. Try fewer, or other ones.",
-        }
-    }
-
-    /// Everything it found is there to be seen.
-    pub(super) fn sheet(&self) -> Option<&Arc<Sheet>> {
-        let now = self.now.as_ref()?;
-        now.shown.map(|_| &now.row.sheet)
-    }
-
-    pub(super) fn head(&self, shelf: Shelf, scale: Scale) -> Option<Head> {
-        let now = self.now.as_ref()?;
-        let state = self.state().into();
-        let Some(sheet) = self.sheet() else {
-            return Some(Head {
-                name: now.row.name(),
-                grand: false,
-                about: SharedString::default(),
-                said: None,
-                meanings: Vec::new(),
-                state,
-                time: now.row.time(),
-                shelf,
-                scale,
-            });
-        };
-        let (said, meanings, note) = match &sheet.said {
-            Some(said) => (
-                (!said.said.is_empty())
-                    .then(|| (said.asked.clone().into(), said.said.clone().into())),
-                said.meanings.iter().map(|m| m.clone().into()).collect(),
-                said.note.clone(),
-            ),
-            None => (None, Vec::new(), String::new()),
-        };
-        let about = sheet.about.clone().filter(|a| !a.is_empty());
-        Some(Head {
-            name: now.row.name(),
-            grand: sheet.is_thing(),
-            about: about.unwrap_or(note).into(),
-            said,
-            meanings,
-            state,
-            time: now.row.time(),
-            shelf,
-            scale,
-        })
-    }
-
-    pub(super) fn facts(&self, scale: Scale) -> Option<Facts> {
-        let facts = &self.sheet()?.facts;
-        (!facts.is_empty()).then(|| Facts {
-            facts: facts
-                .iter()
-                .map(|(name, value)| (name.clone().into(), value.clone().into()))
-                .collect(),
-            scale,
-        })
-    }
-
     /// How many pages stand there now.
     fn pages_shown(&self, sheet: &Sheet) -> usize {
         if self.now.as_ref().is_some_and(|n| n.more) {
@@ -262,84 +168,13 @@ impl SearchLayer {
         out
     }
 
-    pub(super) fn foot(&self, below: Below, shelf: Shelf, scale: Scale) -> Foot {
-        let sheet = self.sheet();
-        let answered = sheet.is_some_and(|s| s.first_pages() == 0 && !s.pages.is_empty());
-        let mut mark = None;
-        let (words, sign) = match below {
-            Below::More(1) if answered => ("1 page".to_owned(), Some(Sign::Down)),
-            Below::More(n) if answered => (format!("{n} pages"), Some(Sign::Down)),
-            Below::More(n) => (format!("{n} more"), Some(Sign::Down)),
-            Below::Fewer => ("Fewer".to_owned(), Some(Sign::Up)),
-            Below::Again => ("Try again".to_owned(), Some(Sign::Reload)),
-            Below::Deeper => ("Look deeper".to_owned(), Some(Sign::Search)),
-            Below::Engine => {
-                let engine = self.subject().and_then(|s| s.engine());
-                mark = self
-                    .engine_page()
-                    .and_then(|page| self.site_icon(&page, None));
-                let name = engine.map_or("The search page", |e| e.name());
-                (
-                    if self.wall().is_some() {
-                        format!("Open {name}")
-                    } else {
-                        name.to_owned()
-                    },
-                    mark.is_none().then_some(Sign::Outside),
-                )
-            }
-        };
-        Foot {
-            words: words.into(),
-            sign,
-            mark,
-            shelf,
-            scale,
-        }
-    }
-
-    pub(super) fn page_row(
-        &self,
-        i: usize,
-        page: &zephium_search::Page,
-        icon: Option<Arc<RenderImage>>,
-        picture: Still,
-        shelf: Shelf,
-        scale: Scale,
-    ) -> PageRow {
-        let site = match &page.by {
-            Some(by) if !by.is_empty() => format!("{}, {by}", page.site),
-            _ => page.site.clone(),
-        };
-        // Under the name of a thing, what tells its pages apart is the site.
-        let of_name = |now: &Now| zephium_search::same(&page.title, &now.row.name());
-        let (title, site, words) = if !site.is_empty() && self.now.as_ref().is_some_and(of_name) {
-            let words = page.text.as_ref().unwrap_or(&page.title);
-            (site, String::new(), words.clone())
-        } else {
-            (
-                page.title.clone(),
-                site,
-                page.text.clone().unwrap_or_default(),
-            )
-        };
-        PageRow {
-            first: i == 0 && !(site.is_empty() && page.site.is_empty()),
-            title: title.into(),
-            site: site.into(),
-            aside: page.when.clone().unwrap_or_default().into(),
-            price: page.price.clone().unwrap_or_default().into(),
-            words: words.into(),
-            icon,
-            picture,
-            slim_from: self.is_beside().then_some(LIST),
-            shelf,
-            scale,
-        }
+    /// Its pages stand as cards around the thing.
+    pub(super) fn in_cards(&self) -> bool {
+        self.sheet().is_some_and(|sheet| sheet.thing) && !self.is_beside()
     }
 
     /// A page lies open beside the list.
-    fn is_beside(&self) -> bool {
+    pub(super) fn is_beside(&self) -> bool {
         let open = self.laid.open.as_ref();
         open.is_some_and(|(_, place)| place.beside.size.y > 0.)
     }
@@ -361,52 +196,6 @@ impl SearchLayer {
             (room.x / zoom - around).max(PAGE_HIGH.0),
             ((room.y - air) / zoom - OVER).clamp(PAGE_HIGH.0, PAGE_HIGH.1),
         )
-    }
-
-    pub(super) fn clip_row(
-        clip: &zephium_search::Clip,
-        picture: Still,
-        shelf: Shelf,
-        scale: Scale,
-    ) -> ClipRow {
-        ClipRow {
-            title: clip.title.clone().into(),
-            by: [Some(&clip.by), clip.when.as_ref()]
-                .into_iter()
-                .flatten()
-                .filter(|w| !w.is_empty())
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("  ·  ")
-                .into(),
-            length: clip.length.clone().unwrap_or_default().into(),
-            picture,
-            shelf,
-            scale,
-        }
-    }
-
-    pub(super) fn short(
-        sheet: &Sheet,
-        kind: Beside,
-        i: usize,
-        shelf: Shelf,
-        scale: Scale,
-    ) -> Option<Short> {
-        let (words, end) = match kind {
-            Beside::Asks => (sheet.asks.get(i)?.clone(), String::new()),
-            Beside::Offers => {
-                let offer = sheet.offers.get(i)?;
-                (offer.shop.clone(), offer.price.clone())
-            }
-            Beside::Clips => return None,
-        };
-        Some(Short {
-            words: words.into(),
-            end: end.into(),
-            shelf,
-            scale,
-        })
     }
 
     /// The pictures that are there to be shown, by their place in the sheet.
@@ -439,9 +228,8 @@ impl SearchLayer {
         let Some(sheet) = self.sheet() else {
             return plan;
         };
-        if !sheet.facts.is_empty() {
-            plan.facts = Facts::HEIGHT;
-        }
+        plan.facts = self.facts(one).map_or(0., |facts| facts.height());
+        plan.words = self.told(one).map_or(0., |told| told.height(LIST, cx));
         let icon = |url| self.reads.still(url);
         plan.shots = self
             .shots()
@@ -454,20 +242,32 @@ impl SearchLayer {
             .as_ref()
             .is_some_and(|n| n.row.search.mode == Mode::Pictures);
         plan.own = sheet.official;
-        plan.jumps = sheet
-            .jumps
-            .iter()
-            .map(|j| Jump::width(&j.name, cx))
-            .collect();
-        plan.pages = sheet.pages[..self.pages_shown(sheet)]
-            .iter()
-            .enumerate()
-            .map(|(i, page)| {
+        let way = |j| self.way(j, still, one).width(cx);
+        plan.jumps = sheet.jumps.iter().map(way).collect();
+        let shown = &sheet.pages[..self.pages_shown(sheet)];
+        // Beside an open page there is only room for a list.
+        if sheet.thing && !beside {
+            let own = self.own_way(sheet, still, one);
+            let first = sheet.first_pages() - usize::from(own.is_some());
+            let (_, card) = model::cards(first, self.narrow);
+            let card = |page| self.page_card(page, None, still, one).height(card, cx);
+            plan.pages = shown.iter().map(card).collect();
+            plan.cards = Some(Cards {
+                first,
+                own: own.map_or(0., |way| way.width(cx)),
+            });
+            let mark = |m: Mark| m.width(cx);
+            plan.marks = self.marks(one).into_iter().map(mark).collect();
+            let icon = 60.;
+            plan.named = icon + width(&sheet.name, text::display(), cx);
+        } else {
+            let row = |(i, page): (usize, &zephium_search::Page)| {
                 let picture = self.picture(page.picture.as_ref());
-                self.page_row(i, page, None, picture, still, one)
-                    .height(LIST, cx)
-            })
-            .collect();
+                let row = self.page_row(i, page, None, picture, still, one);
+                row.height(LIST, cx)
+            };
+            plan.pages = shown.iter().enumerate().map(row).collect();
+        }
         plan.side = self
             .laid
             .sides
@@ -479,6 +279,10 @@ impl SearchLayer {
                             let clip = sheet.clips.get(i)?;
                             let picture = self.picture(clip.picture.as_ref());
                             Some(Self::clip_row(clip, picture, still, one).height(model::SIDE, cx))
+                        }
+                        Beside::Voices => {
+                            let row = Self::voice_row(sheet.voices.get(i)?, still, one);
+                            Some(row.height(model::SIDE, cx))
                         }
                         _ => {
                             Some(Self::short(sheet, *kind, i, still, one)?.height(model::SIDE, cx))
@@ -798,6 +602,7 @@ impl SearchLayer {
                 for (i, r) in rows.iter().enumerate() {
                     let id = match kind {
                         Beside::Offers => &sheet.offers[i].id,
+                        Beside::Voices => &sheet.voices[i].id,
                         Beside::Clips => &sheet.clips[i].id,
                         Beside::Asks => &sheet.asks[i],
                     };

@@ -3,9 +3,11 @@
 //! Pure: the same results always make the same sheet.
 
 mod alike;
+mod known;
 mod names;
 
 pub use alike::{alike, beyond};
+pub use known::{Figure, Known};
 
 /// Whether two names say the same.
 pub fn same(a: &str, b: &str) -> bool {
@@ -133,6 +135,8 @@ pub struct Jump {
     pub id: String,
     pub name: String,
     pub url: Url,
+    /// The other site it leads to, where it is not a part of this one.
+    pub at: Option<Url>,
 }
 
 #[derive(Clone)]
@@ -167,8 +171,16 @@ pub struct Offer {
 pub struct Sheet {
     pub name: String,
     pub said: Option<Said>,
+    /// It is about one thing: a place of its own, or something with a face.
+    /// The thing is what is looked at, and pages are ways to more of it.
+    pub thing: bool,
     /// One line on what it is, such as "2010 film".
     pub about: Option<String>,
+    /// A few lines more, in the words of its own page.
+    pub words: Option<String>,
+    /// Where it is at home.
+    pub home: Option<Url>,
+    pub figures: Vec<Figure>,
     pub facts: Vec<(String, String)>,
     pub pages: Vec<Page>,
     /// The first page is the place that was searched for.
@@ -176,6 +188,8 @@ pub struct Sheet {
     pub jumps: Vec<Jump>,
     pub shots: Vec<Shot>,
     pub clips: Vec<Clip>,
+    /// What people say of the thing.
+    pub voices: Vec<Page>,
     pub offers: Vec<Offer>,
     pub asks: Vec<String>,
 }
@@ -275,7 +289,36 @@ impl Sheet {
             };
             sheet.name = crate::search_name(&name, "");
         }
+        // A price is looked for in a list of shops, not in the thing.
+        let faced = sheet.official || sheet.about.is_some() || !sheet.shots.is_empty();
+        sheet.thing = faced && sheet.said.is_none() && !alike::costs(query);
+        if sheet.thing {
+            sheet.tell_of_it();
+        }
         sheet
+    }
+
+    /// What its own page or an encyclopedia says stands under its name, and
+    /// what people say of it stands apart.
+    fn tell_of_it(&mut self) {
+        let own = usize::from(self.official);
+        let (voices, pages) = std::mem::take(&mut self.pages)
+            .into_iter()
+            .enumerate()
+            .partition::<Vec<_>, _>(|(i, p)| *i >= own && names::is_talk(&p.site));
+        let pages_of = |all: Vec<(usize, Page)>| all.into_iter().map(|(_, p)| p).collect();
+        self.pages = pages_of(pages);
+        let voices = pages_of(voices);
+        let told = match self.official {
+            true => self.pages.first(),
+            false => self.pages.iter().find(|p| p.site == "Wikipedia"),
+        };
+        let words = told.and_then(|p| p.text.clone());
+        self.know(Known {
+            words,
+            voices,
+            ..Known::default()
+        });
     }
 
     /// The same with what the app knew by itself, which stays as it was said
@@ -283,12 +326,6 @@ impl Sheet {
     pub fn answered(mut self, said: Option<Said>) -> Self {
         self.said = said.or(self.said);
         self
-    }
-
-    /// It is about a thing that has a face: its pictures, or what is known
-    /// of it.
-    pub fn is_thing(&self) -> bool {
-        self.about.is_some() || !self.shots.is_empty()
     }
 
     /// Whether anything can be shown at all.
@@ -305,6 +342,11 @@ impl Sheet {
     pub fn first_pages(&self) -> usize {
         let first = match &self.said {
             Some(said) if said.meanings.is_empty() => 0,
+            // Its own page is the way to it, and the others stand in a row.
+            _ if self.thing => {
+                let first = FIRST_PAGES + usize::from(self.official);
+                return first.min(self.pages.len());
+            }
             _ => FIRST_PAGES,
         };
         // One more takes no more room than the line that would hide it.
@@ -383,17 +425,26 @@ impl Sheet {
                 },
                 Answer::Panel(p) => {
                     self.name.clone_from(&p.name);
-                    self.about = p.subtitle.clone().or(Some(String::new()));
-                    let rating = p.rating.iter().map(|r| ("Rating".to_owned(), r.clone()));
+                    let jumps = p.watch.iter().enumerate().map(|(n, watch)| Jump {
+                        id: format!("{id}-{n}"),
+                        name: watch.service.clone(),
+                        url: watch.url.clone(),
+                        at: crate::catalog::home(&watch.service),
+                    });
+                    let rating = p.rating.iter().map(|value| Figure {
+                        value: value.clone(),
+                        note: "Rating".to_owned(),
+                        of: None,
+                    });
                     let facts = p.facts.iter().map(|f| (f.label.clone(), f.value.clone()));
-                    self.facts = rating.chain(facts).take(4).collect();
-                    for (n, watch) in p.watch.iter().enumerate() {
-                        self.jumps.push(Jump {
-                            id: format!("{id}-{n}"),
-                            name: watch.service.clone(),
-                            url: watch.url.clone(),
-                        });
-                    }
+                    self.know(Known {
+                        home: p.official_site.clone(),
+                        about: p.subtitle.clone().or(Some(String::new())),
+                        figures: rating.collect(),
+                        facts: facts.collect(),
+                        jumps: jumps.collect(),
+                        ..Known::default()
+                    });
                     continue;
                 }
                 Answer::Product(p) => {
@@ -523,6 +574,7 @@ impl Sheet {
                 id: item.id.clone(),
                 name: names::title(&item.title, &site),
                 url: item.url.clone(),
+                at: None,
             });
             return;
         }
@@ -537,6 +589,7 @@ impl Sheet {
             if !self.jumps.iter().any(|j| j.name == site) {
                 self.jumps.push(Jump {
                     id: item.id.clone(),
+                    at: crate::catalog::home(&site),
                     name: site,
                     url: item.url.clone(),
                 });
@@ -597,7 +650,7 @@ impl Sheet {
                 let page = self.pages.remove(at);
                 self.pages.insert(0, page);
                 self.jumps.truncate(MOST_JUMPS);
-                self.add_channels(query);
+                self.add_known(query);
             }
             // Without the place itself they are parts of something else.
             None if self.about.is_none() => self.jumps.clear(),
@@ -607,7 +660,7 @@ impl Sheet {
 
     /// Where else the place speaks for itself: its code, its videos, the
     /// people who talk about it.
-    fn add_channels(&mut self, query: &str) {
+    fn add_known(&mut self, query: &str) {
         let mut known = crate::catalog::exact(query);
         match self.pages.first().and_then(|p| p.at.as_ref()) {
             Some(at) => known.retain(|site| {
@@ -618,10 +671,14 @@ impl Sheet {
             None if known.len() > 1 => return,
             None => known.retain(|site| same(site.name, query)),
         }
-        for channel in known.first().into_iter().flat_map(|site| site.accounts()) {
-            if !self.jumps.iter().any(|j| j.name == channel.name) {
-                self.jumps.push(channel);
-            }
+        if let Some(site) = known.first() {
+            site.name.clone_into(&mut self.name);
+            self.know(Known {
+                home: site.url(),
+                about: Some(site.kind.to_owned()).filter(|kind| !kind.is_empty()),
+                jumps: site.accounts().collect(),
+                ..Known::default()
+            });
         }
     }
 

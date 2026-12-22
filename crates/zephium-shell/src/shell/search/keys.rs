@@ -187,6 +187,10 @@ impl SearchLayer {
                 (key(&shot.id), url, title.clone().into(), Some(&shot.id))
             }
             Spot::Side(g, i) => match self.laid.sides.get(g)?.0 {
+                Beside::Voices => {
+                    let voice = sheet.voices.get(i)?;
+                    (key(&voice.id), &voice.url, voice.title.clone().into(), None)
+                }
                 Beside::Clips => {
                     let clip = sheet.clips.get(i)?;
                     (key(&clip.id), &clip.url, clip.title.clone().into(), None)

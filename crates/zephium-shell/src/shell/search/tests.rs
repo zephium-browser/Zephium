@@ -210,6 +210,16 @@ impl SearchLayer {
         self.press(Spot::Foot(0), cx);
     }
 
+    /// Tells the open search what else is known of its thing.
+    pub(in crate::shell) fn tell(&mut self, known: zephium_search::Known, cx: &mut Context<Self>) {
+        if let Some(now) = &mut self.now {
+            let mut sheet = (*now.row.sheet).clone();
+            sheet.know(known);
+            now.row.sheet = Arc::new(sheet);
+            self.lay(cx);
+        }
+    }
+
     /// Lets the open search have been asked at another hour of today.
     pub(in crate::shell) fn set_time(&mut self, time: &str, cx: &mut Context<Self>) {
         let time = time.parse::<jiff::civil::Time>();

@@ -70,6 +70,7 @@ impl SiteMatch {
             crate::address(&url).then(|| Jump {
                 id: format!("own-{code}"),
                 name: name.into(),
+                at: Some(url.clone()),
                 url,
             })
         })
@@ -133,6 +134,14 @@ impl Locale {
             };
         }
         site
+    }
+}
+
+/// Where a site of this name is at home, if only one has it.
+pub(crate) fn home(name: &str) -> Option<Url> {
+    match exact(name)[..] {
+        [site] => site.url(),
+        _ => None,
     }
 }
 

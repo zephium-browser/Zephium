@@ -9,7 +9,7 @@ use gpui::{
     SharedString, Styled, StyledText, TextRun, Window,
 };
 
-use super::{high, lines, say, Pane, Scale, Still};
+use super::{high, lines, say, site_mark, Pane, Scale, Still};
 use crate::material::focus_ring;
 use crate::parts::Typed as _;
 use crate::sign::{Glyph, Sign};
@@ -58,33 +58,6 @@ pub fn width(words: &str, step: Step, cx: &App) -> f32 {
         None,
     );
     f32::from(shaped.width()).ceil()
-}
-
-/// The mark of a site, or its first letter where it has none.
-fn mark(icon: Option<Arc<RenderImage>>, name: &str, side: f32, look: &Look, scale: Scale) -> Div {
-    let place = div().flex_none().size(scale.at(side));
-    let corner = scale.of(radius::mark());
-    match icon {
-        Some(icon) => place.child(gpui::img(icon).size_full().rounded(corner)),
-        None if name.is_empty() => place,
-        None => place
-            .rounded(corner)
-            .bg(look.fill.quiet)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(say(
-                name.chars()
-                    .find(|c| c.is_alphanumeric())
-                    .unwrap_or('·')
-                    .to_uppercase()
-                    .to_string(),
-                text::caption(),
-                1,
-                look.ink.secondary,
-                scale,
-            )),
-    }
 }
 
 /// `front` in the stronger ink, and `rest` after it as one text.
@@ -217,7 +190,9 @@ impl RenderOnce for PageRow {
                     .flex_none()
                     .w(s.at(WORDS))
                     .pt(s.at(lift))
-                    .child(mark(self.icon, &self.site, MARK, &look, s)),
+                    .when(self.icon.is_some() || !self.site.is_empty(), |el| {
+                        el.child(site_mark(self.icon, &self.site, MARK, &look, s))
+                    }),
             )
             .child(
                 div()
@@ -371,42 +346,6 @@ impl RenderOnce for Short {
     }
 }
 
-/// A way straight into a part of a place.
-#[derive(Clone, IntoElement)]
-pub struct Jump {
-    pub name: SharedString,
-    pub shelf: Shelf,
-    pub scale: Scale,
-}
-
-impl Jump {
-    pub fn width(name: &str, cx: &App) -> f32 {
-        width(name, text::label(), cx) + 2. * PAD + 1.
-    }
-}
-
-impl RenderOnce for Jump {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
-        let s = self.scale;
-        let corner = s.at(100.);
-        div()
-            .relative()
-            .size_full()
-            .rounded(corner)
-            .bg(if self.shelf.over {
-                look.fill.slip
-            } else {
-                look.fill.quiet
-            })
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(say(self.name, text::label(), 1, look.ink.primary, s))
-            .when(self.shelf.focused, |el| el.child(focus_ring(corner, &look)))
-    }
-}
-
 /// What stands under the pages: more of them, or the engine's own page.
 #[derive(Clone, IntoElement)]
 pub struct Foot {
@@ -463,8 +402,12 @@ pub struct Head {
     pub name: SharedString,
     /// The name is of something worth its size: a film, a place, a person.
     pub grand: bool,
+    /// Its own mark, before its name.
+    pub icon: Option<Arc<RenderImage>>,
     /// One line on what it is.
     pub about: SharedString,
+    /// A few lines more, for who wants to know.
+    pub words: SharedString,
     /// What is answered, and the answer.
     pub said: Option<(SharedString, SharedString)>,
     /// Each meaning of a word.
@@ -518,6 +461,10 @@ impl Head {
         if !self.about.is_empty() {
             high_ += 4. + high(text::reading(), 1);
         }
+        if !self.words.is_empty() {
+            let said = lines(&self.words, text::reading(), LINE, WORDS_OF_IT, cx);
+            high_ += 10. + high(text::reading(), said);
+        }
         if !self.state.is_empty() {
             high_ += 6.
                 + high(
@@ -530,7 +477,10 @@ impl Head {
 }
 
 /// Prose is read in lines no longer than this.
-const LINE: f32 = 680.;
+const LINE: f32 = 660.;
+const WORDS_OF_IT: usize = 3;
+/// A thing's own mark beside its name.
+const ITS_MARK: f32 = 40.;
 
 impl RenderOnce for Head {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -556,6 +506,9 @@ impl RenderOnce for Head {
                     .flex()
                     .items_center()
                     .gap(s.of(space::s6()))
+                    .children(self.icon.map(|icon| {
+                        site_mark(Some(icon), "", ITS_MARK, &look, s).mr(s.of(space::s8()))
+                    }))
                     .child(say(self.name, step, 2, ink, s))
                     .when(self.shelf.over || self.shelf.focused, |el| {
                         el.child(
@@ -580,6 +533,9 @@ impl RenderOnce for Head {
             .when(!self.about.is_empty(), |el| {
                 el.child(line(self.about, 1).mt(s.at(4.)))
             })
+            .when(!self.words.is_empty(), |el| {
+                el.child(line(self.words, WORDS_OF_IT).mt(s.at(10.)))
+            })
             .children(self.meanings.into_iter().map(|m| {
                 say(m, text::reading(), 3, look.ink.primary, s)
                     .max_w(s.at(LINE))
@@ -591,21 +547,69 @@ impl RenderOnce for Head {
     }
 }
 
-/// What is known of a thing, side by side: a label over each value.
+/// What it is, in a few lines of prose.
+#[derive(Clone, IntoElement)]
+pub struct Told {
+    pub words: SharedString,
+    pub scale: Scale,
+}
+
+impl Told {
+    pub fn height(&self, wide: f32, cx: &App) -> f32 {
+        let step = text::reading();
+        high(step, lines(&self.words, step, wide, WORDS_OF_IT, cx))
+    }
+}
+
+impl RenderOnce for Told {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let ink = cx.look().ink.secondary;
+        say(self.words, text::reading(), WORDS_OF_IT, ink, self.scale)
+    }
+}
+
+/// What is known of a thing: side by side with a label over each value, or
+/// as rows that keep step with the prose beside them.
 #[derive(Clone, IntoElement)]
 pub struct Facts {
     pub facts: Vec<(SharedString, SharedString)>,
+    pub rows: bool,
     pub scale: Scale,
 }
 
 impl Facts {
-    pub const HEIGHT: f32 = 36.;
+    const HEIGHT: f32 = 36.;
+    const LABEL: f32 = 116.;
+
+    pub fn height(&self) -> f32 {
+        if self.rows {
+            high(text::reading(), self.facts.len())
+        } else {
+            Self::HEIGHT
+        }
+    }
 }
 
 impl RenderOnce for Facts {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let s = self.scale;
+        if self.rows {
+            let line = s.of(text::reading().line);
+            let row = |(name, value): (SharedString, SharedString)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .h(line)
+                    .child(
+                        say(name, text::body(), 1, look.ink.tertiary, s)
+                            .flex_none()
+                            .w(s.at(Self::LABEL)),
+                    )
+                    .child(say(value, text::label(), 1, look.ink.primary, s).figures())
+            };
+            return div().size_full().children(self.facts.into_iter().map(row));
+        }
         div()
             .size_full()
             .flex()

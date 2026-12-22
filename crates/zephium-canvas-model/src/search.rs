@@ -5,12 +5,16 @@
 
 use crate::{Point, Rect};
 
-/// How wide a search is, so each lies exactly under the last.
-pub const WIDE: f32 = 1108.;
+/// How wide a search is, so each lies exactly under the last. It stands whole
+/// and at its natural size on a canvas between two sides.
+pub const WIDE: f32 = 1028.;
 /// The pages, in one column with one edge for the eye to follow.
-pub const LIST: f32 = 680.;
-/// What stands beside them.
-pub const SIDE: f32 = 364.;
+pub const LIST: f32 = 664.;
+/// What stands beside them, or under the cards in columns.
+pub const SIDE: f32 = 320.;
+/// The most cards in a row, and the most a card is wide.
+pub const ACROSS: usize = 5;
+const CARD: f32 = 334.;
 /// How far the ground of a row reaches past its words.
 pub const PAD: f32 = 12.;
 /// The mark of a site, and the words after it.
@@ -24,6 +28,8 @@ const NEAR: f32 = 12.;
 const APART: f32 = 28.;
 const HEAD: f32 = 18.;
 const JUMP: f32 = 28.;
+const FIGURE: f32 = 36.;
+const FIGURES: f32 = 32.;
 const FOOT: f32 = 32.;
 /// Between the list and a page open beside it.
 pub const BESIDE: f32 = 40.;
@@ -44,6 +50,9 @@ pub struct SheetPlan {
     pub name: f32,
     /// What is known of it, in a line of figures under its name.
     pub facts: f32,
+    /// What it is in a few lines. It stands under the pictures, and what is
+    /// known at its side.
+    pub words: f32,
     /// The width of each picture over its height.
     pub shots: Vec<f32>,
     /// Pictures are what was searched for, so they fill the sheet.
@@ -53,6 +62,12 @@ pub struct SheetPlan {
     /// They belong to the first page.
     pub own: bool,
     pub pages: Vec<f32>,
+    /// The pages are cards in rows, for the thing itself is what is looked
+    /// at. What else there is stands in columns under them.
+    pub cards: Option<Cards>,
+    /// How wide the name is, and each figure at the end of its line.
+    pub named: f32,
+    pub marks: Vec<f32>,
     /// The widths of what stands under the pages.
     pub foot: Vec<f32>,
     pub side: Vec<Group>,
@@ -62,10 +77,21 @@ pub struct SheetPlan {
     pub narrow: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Cards {
+    /// How many there are before more are asked for, which says how wide
+    /// each is.
+    pub first: usize,
+    /// How wide the way to its own page is, which is the first of the pages.
+    pub own: f32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SheetPlace {
     pub name: Rect,
+    pub marks: Vec<Rect>,
     pub facts: Rect,
+    pub words: Rect,
     pub shots: Vec<Rect>,
     pub jumps: Vec<Rect>,
     pub pages: Vec<Rect>,
@@ -126,22 +152,130 @@ fn line(widths: &[f32], x: f32, y: f32, end: f32, gap: f32, high: f32) -> Vec<Re
         .collect()
 }
 
+/// How many cards stand in a row, and how wide each is, when there are
+/// `first` of them.
+pub fn cards(first: usize, narrow: bool) -> (usize, f32) {
+    let (width, most) = if narrow { (LIST, 3) } else { (WIDE, ACROSS) };
+    let across = first.clamp(1, most);
+    let wide = (width - NEAR * (across as f32 - 1.)) / across as f32;
+    (across, wide.min(CARD))
+}
+
+/// Figures stand at the end of the name's line, or under it where that has no
+/// room for them.
+fn marks(plan: &SheetPlan, width: f32) -> (Vec<Rect>, f32) {
+    let all = plan.marks.iter().sum::<f32>() + FIGURES * (plan.marks.len() as f32 - 1.);
+    if plan.marks.is_empty() {
+        (Vec::new(), 0.)
+    } else if plan.named + 2. * FIGURES + all <= width {
+        let y = 4.;
+        (
+            line(&plan.marks, width - all, y, width + 1., FIGURES, FIGURE),
+            0.,
+        )
+    } else {
+        let y = plan.name + 16.;
+        let rects = line(&plan.marks, 0., y, width, FIGURES, FIGURE);
+        let end = rects.last().map_or(y, |r| r.end().y);
+        (rects, end - plan.name)
+    }
+}
+
+/// The pages as cards, what stands under them, and what else there is in
+/// columns.
+fn spread(plan: &SheetPlan, of: Cards, mut y: f32, place: &mut SheetPlace) {
+    let width = place.name.size.x;
+    let own = usize::from(of.own > 0.);
+    let (across, wide) = cards(of.first, plan.narrow);
+    if plan.pages.len() > own {
+        y += APART;
+        for row in plan.pages[own..].chunks(across) {
+            let high = row.iter().copied().fold(0., f32::max);
+            let at = |i| Rect::new((wide + NEAR) * i as f32, y, wide, high);
+            place.pages.extend((0..row.len()).map(at));
+            y += high + NEAR;
+        }
+        y -= NEAR;
+    }
+    if !plan.foot.is_empty() {
+        y += 8.;
+        place.foot = line(&plan.foot, -PAD, y, width, 4., FOOT);
+        y += FOOT;
+    }
+    let columns = if plan.narrow { 2 } else { 3 };
+    let gap = (width - SIDE * columns as f32) / (columns as f32 - 1.);
+    let mut ends = vec![y + APART - PAD; columns];
+    if let [group] = &plan.side[..] {
+        // One alone uses the width.
+        let head = Rect::new(0., ends[0] + PAD, SIDE, HEAD);
+        let mut y = head.end().y + 6.;
+        let mut rows = Vec::new();
+        for line in group.rows.chunks(columns) {
+            let high = line.iter().copied().fold(0., f32::max);
+            let x = |i| (SIDE + gap) * i as f32;
+            rows.extend(line.iter().enumerate().map(|(i, h)| row(x(i), y, SIDE, *h)));
+            y += high;
+        }
+        place.side.push((head, rows));
+        place.size = Point::new(width, y);
+        return;
+    }
+    for group in &plan.side {
+        // Where there is the most room, the first of them if it is the same.
+        let (column, top) = ends
+            .iter()
+            .copied()
+            .enumerate()
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap_or_default();
+        let x = (SIDE + gap) * column as f32;
+        let end = stand(group, x, top, SIDE, place);
+        ends[column] = end + APART - PAD;
+        y = y.max(end);
+    }
+    place.size = Point::new(width, y);
+}
+
+/// A name over its rows. Returns where they end.
+fn stand(group: &Group, x: f32, top: f32, wide: f32, place: &mut SheetPlace) -> f32 {
+    // Its name lines up with the first page's own words.
+    let head = Rect::new(x, top + PAD, wide, HEAD);
+    let mut y = head.end().y + 6.;
+    let rows = group.rows.iter().map(|high| {
+        let rect = row(x, y, wide, *high);
+        y += high;
+        rect
+    });
+    let rows = rows.collect();
+    place.side.push((head, rows));
+    y
+}
+
 pub fn sheet(plan: &SheetPlan) -> SheetPlace {
     let width = if plan.narrow { LIST } else { WIDE };
     let mut place = SheetPlace {
         name: Rect::new(0., 0., width, plan.name),
         ..SheetPlace::default()
     };
-    let mut y = plan.name;
-    if plan.facts > 0. {
+    let (figures, more) = marks(plan, width);
+    place.marks = figures;
+    let mut y = plan.name + more;
+    if plan.facts > 0. && plan.words == 0. {
         y += 14.;
         place.facts = Rect::new(0., y, width, plan.facts);
         y += plan.facts;
     }
-    if !plan.own && !plan.jumps.is_empty() {
+    let lead = plan.cards.map_or(0., |cards| cards.own);
+    if (plan.cards.is_some() || !plan.own) && (lead > 0. || !plan.jumps.is_empty()) {
         y += 16.;
-        place.jumps = line(&plan.jumps, 0., y, width, 8., JUMP);
-        y = place.jumps.last().map_or(y, |r| r.end().y);
+        let own = (lead > 0.).then_some(lead);
+        let all: Vec<f32> = own.into_iter().chain(plan.jumps.iter().copied()).collect();
+        let mut ways = line(&all, 0., y, width, 8., JUMP);
+        y = ways.last().map_or(y, |r| r.end().y);
+        if own.is_some() {
+            place.pages.push(ways.remove(0));
+        }
+        place.jumps = ways;
     }
     if !plan.shots.is_empty() {
         y += if plan.name > 0. { 20. } else { 0. };
@@ -151,6 +285,25 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
             .map(|r| r.translated(Point::new(0., y)))
             .collect();
         y = place.shots.last().map_or(y, |r| r.end().y);
+    }
+    if plan.words > 0. {
+        y += 20.;
+        place.words = Rect::new(0., y, LIST, plan.words);
+        let end = y + plan.words;
+        let (x, top, wide) = if plan.narrow {
+            (0., end + 14., LIST)
+        } else {
+            (WIDE - SIDE, y, SIDE)
+        };
+        y = end;
+        if plan.facts > 0. {
+            place.facts = Rect::new(x, top, wide, plan.facts);
+            y = y.max(top + plan.facts);
+        }
+    }
+    if let Some(cards) = plan.cards {
+        spread(plan, cards, y, &mut place);
+        return place;
     }
     let mut left = y + if plan.pages.is_empty() {
         0.
@@ -189,20 +342,7 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
         (WIDE - SIDE, SIDE)
     };
     for group in &plan.side {
-        // Its name lines up with the first page's own words.
-        let head = Rect::new(x, right + PAD, wide, HEAD);
-        right = head.end().y + 6.;
-        let rows: Vec<Rect> = group
-            .rows
-            .iter()
-            .map(|high| {
-                let rect = row(x, right, wide, *high);
-                right += high;
-                rect
-            })
-            .collect();
-        place.side.push((head, rows));
-        right += APART - PAD;
+        right = stand(group, x, right, wide, &mut place) + APART - PAD;
     }
     place.size = Point::new(
         width,
@@ -407,6 +547,39 @@ mod tests {
                     assert!(!ar.overlaps(*br), "{a:?} covers {b:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_thing_stands_over_its_pages_in_a_row() {
+        for (narrow, first) in [(false, 5), (false, 3), (true, 5), (true, 1)] {
+            let of = |pages: usize| {
+                sheet(&SheetPlan {
+                    narrow,
+                    own: true,
+                    jumps: vec![90.; 6],
+                    shots: vec![0.7, 1.5, 1.5, 1.8],
+                    named: 200.,
+                    marks: vec![80.; 3],
+                    cards: Some(Cards { first, own: 110. }),
+                    pages: [vec![0.], (0..pages).map(|i| 64. + i as f32).collect()].concat(),
+                    side: vec![Group { rows: vec![40.; 3] }, Group { rows: vec![40.] }],
+                    ..plan()
+                })
+            };
+            let (few, many) = (of(first), of(first + 4));
+            let all: Vec<Rect> = all(&few).into_iter().map(|(_, r)| r).collect();
+            for (i, a) in all.iter().chain(&few.marks).enumerate() {
+                assert!(a.end().x <= few.size.x + PAD && a.end().y <= few.size.y);
+                assert!(all[(i + 1).min(all.len())..]
+                    .iter()
+                    .all(|b| !a.overlaps(*b)));
+            }
+            // More of them keep the first ones as wide as they were.
+            let (across, wide) = cards(first, narrow);
+            assert!(few.pages[1..].iter().all(|r| r.size.x == wide));
+            let kept = 1 + first - first % across;
+            assert_eq!(few.pages[..kept], many.pages[..kept]);
         }
     }
 
