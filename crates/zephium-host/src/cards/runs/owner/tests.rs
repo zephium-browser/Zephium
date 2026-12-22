@@ -63,6 +63,7 @@ async fn streaming_across_workspaces_and_recovery() {
             scope,
             Request {
                 words: "Compare my notes".into(),
+                typed: false,
                 selected: vec![],
                 beside: false,
                 workspace: false,

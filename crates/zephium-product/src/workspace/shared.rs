@@ -94,6 +94,7 @@ fn both_sides_have_each_ability_or_a_reason() {
         words: "Buy it".into(),
         selected: vec![],
         beside: false,
+        typed: true,
         workspace: true,
         workflows: vec![zephium_core::ids::ResourceId::generate()],
     };

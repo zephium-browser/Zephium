@@ -19,7 +19,7 @@ mod text;
 mod world;
 
 pub(super) use control::named;
-pub(super) use image::still;
+pub(super) use image::{ground, still};
 pub(super) use table::empty;
 
 /// A part, ready to be placed.
@@ -71,7 +71,7 @@ impl AnswerLayer {
             Part::Plan { .. } => self.plan(doc, block, sight, cx),
             Part::Diagram { .. } => self.diagram(block, width, sight, cx),
             Part::Image { .. } => self.image(block, width, sight),
-            Part::Excerpt { quote, source } => Some(self.excerpt(quote, *source, sight)),
+            Part::Excerpt { quote, source } => Some(self.excerpt(quote, *source, sight, cx)),
             Part::Figures { items } => {
                 let figures = self.figures(id, items, width, sight, cx);
                 Some(Drawn::new("", figures))

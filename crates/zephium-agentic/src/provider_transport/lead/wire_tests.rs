@@ -219,7 +219,7 @@ fn anthropic_streams_thinking_search_and_parallel_tool_use() {
 
     // The next request replays thinking (with its signature) and the search
     // blocks verbatim, then answers both tool calls in one user turn.
-    let mut next = request(WorkModelWire::AnthropicMessages, "claude-opus-5-5");
+    let mut next = request(WorkModelWire::AnthropicMessages, "claude-opus-5-6");
     next.messages
         .push(WorkModelMessage::Assistant(decoded.assistant));
     next.messages.push(WorkModelMessage::ToolResults(vec![
@@ -265,7 +265,7 @@ fn anthropic_streams_thinking_search_and_parallel_tool_use() {
     );
     assert!(body["system"][1].get("cache_control").is_none());
     assert_eq!(body["messages"][0]["content"][1]["source"]["data"], "AQID");
-    assert_eq!(body["thinking"], json!({"type": "adaptive"}));
+    assert_eq!(body["thinking"]["type"], "adaptive");
     assert_eq!(body["output_config"]["effort"], "medium");
     assert_eq!(body["tools"][1]["type"], "web_search_20250305");
     assert_eq!(body["tool_choice"]["disable_parallel_tool_use"], false);
@@ -284,12 +284,31 @@ fn anthropic_streams_thinking_search_and_parallel_tool_use() {
     );
     assert_eq!(haiku["tools"][1]["type"], "web_search_20250305");
 
+    // Thinking of the current models belongs to its exact conversation, and a
+    // run changes its tools: what no longer fits is dropped, not an error.
+    for (model, bound) in [
+        ("claude-opus-5-6", true),
+        ("claude-haiku-5-5", true),
+        ("claude-fable-5-1", true),
+        ("claude-opus-5", false),
+        ("claude-opus-5-20260301", false),
+        ("claude-haiku-4-5-20251001", false),
+    ] {
+        let body =
+            anthropic::body(&request(WorkModelWire::AnthropicMessages, model), &target).unwrap();
+        assert_eq!(
+            body["thinking"]["block_binding"]["prefix_mismatch_behavior"] == "drop_block",
+            bound,
+            "{model}"
+        );
+    }
+
     // Listed 4.5 models refuse adaptive thinking; 4.6 and later refuse a budget.
     for (model, budget) in [
         ("claude-sonnet-4-5-20250929", true),
         ("claude-opus-4-5-20251101", true),
         ("claude-opus-4-6", false),
-        ("claude-sonnet-5-5", false),
+        ("claude-sonnet-5-6", false),
     ] {
         let body =
             anthropic::body(&request(WorkModelWire::AnthropicMessages, model), &target).unwrap();
@@ -580,7 +599,7 @@ fn openrouter_reports_its_own_cost_and_keeps_reasoning_details() {
 
 #[test]
 fn replay_from_another_wire_is_dropped() {
-    let mut next = request(WorkModelWire::AnthropicMessages, "claude-sonnet-5-5");
+    let mut next = request(WorkModelWire::AnthropicMessages, "claude-sonnet-5-6");
     next.messages.push(WorkModelMessage::Assistant(vec![
         replay(
             "openai",
@@ -611,7 +630,7 @@ fn mistral_streams_thinking_chunks_and_gets_them_back_as_a_chunk() {
     assert_eq!(decoded.usage.input_tokens, 100);
 
     let target = LeadTarget::direct(WorkModelProvider::Mistral).unwrap();
-    let mut next = request(WorkModelWire::ChatCompletions, "mistral-medium-3-5");
+    let mut next = request(WorkModelWire::ChatCompletions, "mistral-large-4-0");
     next.native_search = false;
     next.messages
         .push(WorkModelMessage::Assistant(decoded.assistant));
@@ -728,11 +747,21 @@ fn every_wire_forces_the_tool_it_is_told_to() {
     assert_eq!(body["thinking"], json!({"type": "disabled"}));
     assert!(body.get("reasoning_effort").is_none());
 
-    let mut required = request(WorkModelWire::AnthropicMessages, "claude-sonnet-5-5");
+    let mut required = request(WorkModelWire::AnthropicMessages, "claude-opus-5");
     required.tool_choice = WorkModelToolChoice::Required;
     let body = anthropic::body(&required, &anthropic).unwrap();
     assert_eq!(body["tool_choice"]["type"], "any");
     assert!(body.get("thinking").is_none());
+    // The current models refuse a forced tool, so it is asked for in words.
+    required.model.model = "claude-sonnet-5-6".into();
+    let body = anthropic::body(&required, &anthropic).unwrap();
+    assert_eq!(body["tool_choice"]["type"], "auto");
+    let last = body["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["role"], "user");
+    assert_eq!(
+        last["content"].as_array().unwrap().last().unwrap()["text"],
+        "Answer by calling one of the tools."
+    );
     required.model.wire = WorkModelWire::OpenAiResponses;
     assert_eq!(
         openai::body(&required, &openai).unwrap()["tool_choice"],
@@ -892,16 +921,16 @@ fn every_offered_effort_reaches_its_wire_request() {
             );
         }
     }
-    let opus = models::efforts(WorkModelProvider::Anthropic, "claude-opus-5-5");
+    let opus = models::efforts(WorkModelProvider::Anthropic, "claude-opus-5-6");
     assert_eq!(opus, all);
     for effort in opus {
         let body = at(
             WorkModelProvider::Anthropic,
             WorkModelWire::AnthropicMessages,
-            "claude-opus-5-5",
+            "claude-opus-5-6",
             effort,
         );
-        assert_eq!(body["thinking"], json!({"type": "adaptive"}));
+        assert_eq!(body["thinking"]["type"], "adaptive");
         assert_eq!(body["output_config"]["effort"], words[effort as usize]);
     }
     let budgets: Vec<_> =
@@ -918,7 +947,7 @@ fn every_offered_effort_reaches_its_wire_request() {
             })
             .collect();
     assert_eq!(budgets, [json!(2_048), json!(6_000), json!(16_000)]);
-    for model in ["gemini-3.1-pro-preview", "gemini-3.8-flash"] {
+    for model in ["gemini-4-carbon", "gemini-4-neon", "gemini-3.8-flash"] {
         for effort in models::efforts(WorkModelProvider::Google, model) {
             let body = at(
                 WorkModelProvider::Google,

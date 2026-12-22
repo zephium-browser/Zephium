@@ -281,7 +281,12 @@ impl AnswerLayer {
             Some((_, name)) => format!("{name}: {words}"),
             None => words,
         };
-        cx.emit(AnswerIntent::Further(card, words));
+        cx.emit(AnswerIntent::Further {
+            card,
+            words,
+            // A name in front of them came from a page.
+            typed: self.about.is_none(),
+        });
     }
 
     /// What was set differently since the page was written, and a way to ask
@@ -320,7 +325,7 @@ impl AnswerLayer {
         let (was, now): (Vec<_>, Vec<_>) = moved.into_iter().unzip();
         let ask = format!("The same for {}", now.join(", "));
         let again = self.act(cx, move |_, cx| {
-            cx.emit(AnswerIntent::Further(card, ask.clone()))
+            cx.emit(AnswerIntent::further(card, ask.clone()))
         });
         let button = Act::new("Write them again", again).draw("answer-again", &look, s);
         #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -488,7 +493,7 @@ fn recorded_asks(
 ) -> Entity<Vec<(CardId, String)>> {
     app.new(|cx| {
         cx.subscribe(layer, |sent: &mut Vec<_>, _, intent, _| {
-            if let AnswerIntent::Further(card, words) = intent {
+            if let AnswerIntent::Further { card, words, .. } = intent {
                 sent.push((*card, words.clone()));
             }
         })

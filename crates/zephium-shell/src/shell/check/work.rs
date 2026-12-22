@@ -353,6 +353,7 @@ impl<H: Capture> Check<'_, H> {
             })
             .await?
         );
+        self.answer_shown("finished answer in sight").await?;
         self.picture("13-agent", None).await?;
         self.check_answer()?;
         let (runs, key, id) = self
@@ -403,6 +404,18 @@ impl<H: Capture> Check<'_, H> {
         );
         self.asked_again(id, &script).await
     }
+
+    /// Someone who asked and touched nothing sees the whole width of the
+    /// answer at a size that can be read, without asking for it.
+    async fn answer_shown(&mut self, name: &str) -> Result<()> {
+        self.pause(1200).await;
+        let shown = self.update(|s, _, cx| {
+            s.answer_in_sight(cx) && s.canvas.read(cx).camera().zoom() >= 0.99
+        })?;
+        ensure!(record(name, shown), "{name}");
+        Ok(())
+    }
+
     /// Presses "Write them again" on the page a changed budget has outdated:
     /// it asks anew for that budget, and the new page joins the first.
     async fn asked_again(&mut self, first: CardId, script: &Scripted) -> Result<()> {
@@ -436,6 +449,7 @@ impl<H: Capture> Check<'_, H> {
             let before = s.answer_layer.read(cx).history.last()?;
             Some(before.read(cx).doc.as_ref()?.0.card)
         })?;
+        self.answer_shown("new answer in sight").await?;
         self.picture("15-again", None).await?;
         ensure!(record(
             "asked again for the new budget",

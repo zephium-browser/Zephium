@@ -265,9 +265,11 @@ pub(super) fn recover_staging(
     {
         Ok(directory) => directory,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => return Err(DownloadError::ChangedFile),
+        Err(error) => return Err(stage_error("open directory", error)),
     };
-    let metadata = directory.metadata().map_err(map_io)?;
+    let metadata = directory
+        .metadata()
+        .map_err(|e| stage_error("read identity", e))?;
     if expected.file_high != 0
         || metadata.dev() != expected.volume
         || metadata.ino() != expected.file
@@ -280,22 +282,41 @@ pub(super) fn recover_staging(
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(parent_path)
-        .map_err(map_io)?;
-    let observed = fs::symlink_metadata(path).map_err(map_io)?;
+        .map_err(|e| stage_error("open parent", e))?;
+    let observed = fs::symlink_metadata(path).map_err(|e| stage_error("recheck directory", e))?;
     if observed.dev() != metadata.dev() || observed.ino() != metadata.ino() || !observed.is_dir() {
         return Err(DownloadError::ChangedFile);
     }
     let name = CString::new(format!(".zephium-download-{}", record.id))
         .map_err(|_| DownloadError::Invalid)?;
     let removed = unsafe { libc::unlinkat(directory.as_raw_fd(), c"payload".as_ptr(), 0) };
-    if removed != 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::NotFound {
-        return Err(DownloadError::Destination);
+    if removed != 0 {
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Err(stage_error("unlink payload", error));
+        }
     }
     let removed = unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) };
     if removed != 0 {
-        return Err(DownloadError::Destination);
+        return Err(stage_error(
+            "remove directory",
+            std::io::Error::last_os_error(),
+        ));
     }
-    parent.sync_all().map_err(map_io)
+    parent.sync_all().map_err(|e| stage_error("sync parent", e))
+}
+
+fn stage_error(operation: &'static str, error: std::io::Error) -> DownloadError {
+    // No paths or native descriptions. Distinguish a missing stage during
+    // removal from an unexpected entry that must be left alone.
+    let code = error.raw_os_error().unwrap_or_default();
+    eprintln!("Download staging {operation} failed (errno {code})");
+    match code {
+        libc::ENOENT => DownloadError::MissingFile,
+        libc::ENOTEMPTY => DownloadError::FileBusy,
+        libc::ENOTDIR | libc::ELOOP => DownloadError::ChangedFile,
+        _ => map_io(error),
+    }
 }
 
 fn identity(metadata: &fs::Metadata) -> FileIdentity {

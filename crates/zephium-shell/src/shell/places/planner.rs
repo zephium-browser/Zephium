@@ -113,8 +113,6 @@ pub(super) struct Planner {
     spots: draw::Spots,
     lanes: [Option<ListState>; 4],
     columns: [Vec<usize>; 4],
-    // The calendar and the list have different Return actions.
-    other_line: Option<super::Line>,
     before_command: Option<super::Line>,
     pub(super) runs: bool,
     card: Option<p::CardId>,
@@ -226,14 +224,15 @@ impl Planner {
         self.calendar.is_some()
     }
 
+    /// An open task lies over what it is of, rather than among it.
+    fn lies_over(&self) -> bool {
+        self.on_board || self.calendar.as_ref().is_some_and(|c| c.whole)
+    }
+
     pub(super) fn has_draft(&self, cx: &Context<Shell>) -> bool {
         !self.paste.is_empty()
             || self
                 .before_command
-                .as_ref()
-                .is_some_and(|(l, _)| !l.read(cx).value().is_empty())
-            || self
-                .other_line
                 .as_ref()
                 .is_some_and(|(l, _)| !l.read(cx).value().is_empty())
     }

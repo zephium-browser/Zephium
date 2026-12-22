@@ -138,6 +138,7 @@ impl AnswerLayer {
             act: act
                 .draw(("letter-copy", id as usize), &sight.look, sight.scale)
                 .into_any_element(),
+            trace: self.trace(cx),
             scale: sight.scale,
         };
         Drawn::new("", letter)

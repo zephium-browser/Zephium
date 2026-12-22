@@ -35,6 +35,7 @@ const SCENES: &[(&str, Play)] = &[
                     site: "example.org".into(),
                     target: None,
                     kind: flow::Consequence::Irreversible,
+                    always: None,
                 }),
                 cx,
             );
@@ -49,6 +50,8 @@ const SCENES: &[(&str, Play)] = &[
     ("field", field::scenes),
     ("tasks", tools::tasks),
     ("empty-tasks", tools::empty),
+    ("time", tools::time),
+    ("empty-time", tools::empty_time),
     ("notebook", tools::notebook),
     ("writing", tools::writing),
     ("empty-notes", tools::empty_notes),
