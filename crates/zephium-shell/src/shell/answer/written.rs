@@ -120,9 +120,10 @@ pub(super) fn cites(section: &Section) -> Vec<Cite> {
         Section::Text { words } => of(words),
         Section::List { items, .. } => items.iter().flat_map(of).collect(),
         Section::Facts { items } => items.iter().flat_map(|i| of(&i.value)).collect(),
-        Section::Grid { rows, .. } => rows
+        Section::Grid { rows, heads, .. } => rows
             .iter()
             .flat_map(|r| std::iter::once(r.source).chain(r.cells.iter().flat_map(of)))
+            .chain(heads.iter().copied())
             .collect(),
         Section::Items { items } => items.iter().flat_map(|i| of(&i.detail)).collect(),
         Section::Pictures { items } => items.iter().map(|f| f.source).collect(),
@@ -236,14 +237,14 @@ impl AnswerLayer {
         }
     }
 
-    fn follows(&self, cx: &mut Context<Self>) -> Hears<SharedString> {
+    pub(super) fn follows(&self, cx: &mut Context<Self>) -> Hears<SharedString> {
         let layer = cx.weak_entity();
         std::rc::Rc::new(move |url, _, cx| {
             let _ = layer.update(cx, |this, cx| this.open_link(&url, cx));
         })
     }
 
-    fn runs(&self, doc: &AnswerView, words: &[Span], sight: &Sight) -> Vec<Run> {
+    pub(super) fn runs(&self, doc: &AnswerView, words: &[Span], sight: &Sight) -> Vec<Run> {
         words
             .iter()
             .enumerate()
@@ -330,6 +331,36 @@ impl AnswerLayer {
         page.into_any_element()
     }
 
+    /// Facts as they are drawn, each with the page it is from.
+    pub(super) fn facts(
+        &mut self,
+        doc: &AnswerView,
+        items: &[(&String, &[Span])],
+        sight: &Sight,
+    ) -> Vec<(SharedString, Vec<Run>)> {
+        let line = |(label, value): &(&String, &[Span])| {
+            let mut runs = self.runs(doc, value, sight);
+            if let Some(Run::Plain(first)) = runs.first_mut() {
+                *first = capital(first).into();
+            }
+            ((*label).clone().into(), runs)
+        };
+        items.iter().map(line).collect()
+    }
+
+    /// One part of the page where it stands by itself.
+    pub(super) fn said(
+        &mut self,
+        doc: &AnswerView,
+        block: &Block,
+        width: f32,
+        from: (&Sight, &Trace),
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.piece(doc, block, width, Voice::Goes, from, live, cx)
+    }
+
     /// One part of the page.
     #[allow(clippy::too_many_arguments)]
     fn piece(
@@ -394,22 +425,13 @@ impl AnswerLayer {
             .into_any_element(),
             Section::Facts { items } => Facts {
                 id,
-                items: items
-                    .iter()
-                    .enumerate()
-                    .map(|(at, i)| {
-                        let mut runs = self.runs(doc, &i.value, sight);
-                        // Facts of one page in a row name it once.
-                        let next = items.get(at + 1).and_then(|n| n.value.last());
-                        if i.value.last().is_some() && i.value.last() == next {
-                            runs.retain(|r| !matches!(r, Run::Mark(_)));
-                        }
-                        if let Some(Run::Plain(first)) = runs.first_mut() {
-                            *first = capital(first).into();
-                        }
-                        (i.label.clone().into(), runs)
-                    })
-                    .collect(),
+                items: {
+                    let items: Vec<_> = items
+                        .iter()
+                        .map(|i| (&i.label, i.value.as_slice()))
+                        .collect();
+                    self.facts(doc, &items, sight)
+                },
                 width,
                 trace: trace.clone(),
                 open: self.follows(cx),
@@ -420,6 +442,7 @@ impl AnswerLayer {
                 columns,
                 rows,
                 pick,
+                ..
             } => self.grid(doc, id, (columns, rows, *pick), width, (sight, trace), cx),
             Section::Items { items } => look::Opens {
                 id,

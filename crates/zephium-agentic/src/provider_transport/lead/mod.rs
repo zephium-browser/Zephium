@@ -1072,6 +1072,7 @@ pub(crate) fn stream_error(code: &str) -> WorkModelError {
         | "credit_balance_exhausted"
         | "billing_hard_limit_reached"
         | "billing_not_active"
+        | "provider_out_of_credit"
         | "402" => WorkModelError::OverBudget,
         "invalid_request_error" | "invalid_prompt" | "INVALID_ARGUMENT" | "400" => {
             WorkModelError::BadRequest

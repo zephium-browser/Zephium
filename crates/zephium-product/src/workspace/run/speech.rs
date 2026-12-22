@@ -5,10 +5,7 @@ use crate::workspace::answer::written::{self, Pages};
 
 impl<H: Host + Checkpoints + 'static> Run<H> {
     fn paper(&self) -> Pages<'_> {
-        Pages {
-            sources: &self.state.sources,
-            request: &self.state.request.words,
-        }
+        Pages::new(&self.state.sources, &self.state.request.words)
     }
 
     /// Puts the page as written so far in place of what stood there.
@@ -64,11 +61,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if self.pages() == 0 || self.state.acted() {
             return None;
         }
-        let doubtful = written::doubtful(&self.state.chat.page, &self.paper());
+        let pages = self.paper();
+        let mut doubtful = written::doubtful(&self.state.chat.page, &pages);
+        written::read(&self.state.chat.page, &pages);
+        let missing = pages.missing();
+        doubtful.retain(|line| !missing.iter().any(|m| m.contains(line.as_str())));
         let choice = self.answer().blocks().iter().any(|b| {
             matches!(&b.part, Part::Written { section: Section::Grid { rows, .. } } if rows.len() > 1)
         });
-        (choice || !doubtful.is_empty()).then(|| model::review::ask(&doubtful))
+        (choice || !doubtful.is_empty() || !missing.is_empty())
+            .then(|| model::review::ask(&doubtful, &missing))
     }
 
     pub(super) async fn amend(&mut self, fixes: &[model::review::Fix]) -> Result<()> {

@@ -116,6 +116,8 @@ pub(super) fn evidence(i: usize, s: &Source) -> Value {
     value
 }
 
+const ENOUGH: &str = "If this leaves their question open, look on. If it settles it, write the answer now in its three parts, no longer than the two examples. Only a plan, a text or an explanation they asked for runs on.";
+
 impl<H: Host + Checkpoints + 'static> Run<H> {
     pub(super) async fn conversation(&mut self, canvas: &Canvas) -> Result<()> {
         use WorkModelMessage::*;
@@ -324,9 +326,19 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 is_error: r.error,
             });
         }
+        let read = self
+            .state
+            .sources
+            .iter()
+            .skip(first)
+            .any(|s| s.page.is_some());
         let chat = &mut self.state.chat;
         if !results.is_empty() {
             chat.messages.push(ToolResults(results));
+            // Pages are long. What an answer looks like is far behind them.
+            if read && !self.state.request.beside {
+                chat.messages.push(User(vec![Text(ENOUGH.into())]));
+            }
         }
         for words in self.state.corrections.iter().skip(chat.corrections) {
             chat.messages.push(User(vec![Text(words.clone())]));
