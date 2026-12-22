@@ -194,11 +194,15 @@ impl Sheet {
             let again = !page.site.is_empty() && sites.contains(&page.site);
             sites.push(page.site.clone());
             // A word has its meaning, and a list of dictionaries says no more.
-            let is_book = self.is_word && page.good.words.is_none();
+            let is_book = self.is_word && (self.words.is_some() || page.good.words.is_none());
+            // The day it was written says nothing of the thing.
+            let says = page.when.as_ref() != Some(&page.good.note);
             !again
                 && !is_book
                 && !has_way(page)
-                && (page.good.words.is_some() || !page.good.note.is_empty() || !named(page))
+                && (page.good.words.is_some()
+                    || (says && !page.good.note.is_empty())
+                    || !named(page))
         });
         // Two make a row where both have something to read, and one alone only
         // where nothing else tells the story.
@@ -231,9 +235,10 @@ impl Sheet {
         if long > 0 && long * 2 < row {
             all[..end].sort_by_key(|page| named(page));
             let others = all[..end].iter().filter(|page| !named(page)).count();
-            // Unless one of them is the only one to tell the story.
-            if others > 2 && self.words.is_some() {
-                self.behind = all.len() - others;
+            // Unless one of them is the only one to tell the story. One or
+            // two short ones are no row.
+            if self.words.is_some() {
+                self.behind = all.len() - if others > 2 { others } else { 0 };
             }
             for page in all[..row].iter_mut().filter(|page| !named(page)) {
                 page.good.words = None;
@@ -244,7 +249,7 @@ impl Sheet {
 }
 
 #[cfg(test)]
-fn found(site: &str, title: &str, text: &str) -> Page {
+pub(super) fn found(site: &str, title: &str, text: &str) -> Page {
     let url = url::Url::parse(&format!("https://{}.example/", site.len())).unwrap();
     Page {
         id: site.into(),

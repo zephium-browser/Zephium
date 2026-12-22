@@ -467,6 +467,29 @@ fn pictures_of_the_thing_come_with_their_size_and_films_stay_out() {
 }
 
 #[test]
+fn a_picture_among_results_leads_to_the_page_it_is_from() {
+    let read = answers(&fixtures(ROWS)["place"]);
+    let [Answer::Pictures(all)] = &read[..] else {
+        panic!("missing pictures in {read:?}")
+    };
+    let [own, pier] = &all[..] else {
+        panic!("{} pictures", all.len())
+    };
+    assert_eq!(pier.name.as_deref(), Some("The \"old\" pier in winter"));
+    assert_eq!(pier.size, Some((271, 204)));
+    let page = pier.page.as_ref().map(url::Url::as_str);
+    assert_eq!(page, Some("https://piers.example.org/winter"));
+    assert!(own.size.is_none() && own.page.is_none());
+}
+
+#[test]
+fn hours_that_are_still_to_come_are_waited_for() {
+    let waits = |case: &str| fixtures(ROWS)[case].starts_with("<!--filling-->");
+    assert!(waits("waits"));
+    assert!(!waits("spot") && !waits("shop"));
+}
+
+#[test]
 fn a_shop_says_where_it_is_and_when_it_is_open() {
     let read = answers(&fixtures(ROWS)["spot"]);
     let [Answer::Panel(shop)] = &read[..] else {

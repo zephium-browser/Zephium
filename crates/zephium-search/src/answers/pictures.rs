@@ -57,7 +57,10 @@ pub(super) fn read(row: &Value) -> Option<Vec<Seen>> {
         })
     };
     for seen in items(row, "all", 24, one) {
-        if !out.iter().any(|s| s.picture == seen.picture) {
+        // One page shows the same one large and small.
+        let same =
+            |s: &Seen| s.picture == seen.picture || (s.page.is_some() && s.page == seen.page);
+        if !out.iter().any(same) {
             out.push(seen);
         }
     }

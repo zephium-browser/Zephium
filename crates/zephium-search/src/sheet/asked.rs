@@ -72,7 +72,11 @@ impl Sheet {
             let street = street.and_then(|address| address.split(',').next());
             let (again, new): (Vec<_>, Vec<_>) = pages.into_iter().partition(|page| {
                 let text = page.text.as_deref().unwrap_or_default();
-                page.hours.is_some() || street.is_some_and(|street| text.contains(street))
+                // Nor does a name alone tell who asks for the hours anything.
+                let is_bare = page.good.words.is_none() && page.good.note.is_empty();
+                is_bare
+                    || page.hours.is_some()
+                    || street.is_some_and(|street| text.contains(street))
             });
             self.pages.extend(new);
             self.behind += again.len();
@@ -243,6 +247,33 @@ fn door(title: &str) -> Option<String> {
         LazyLock::new(|| Regex::new(r"(\p{L}{3,}) (\d{1,4})(?:$|[^\d-])").expect("a pattern"));
     let found = DOOR.captures(title)?;
     Some(format!("{} {}", found[1].to_lowercase(), &found[2]))
+}
+
+#[test]
+fn whoever_asks_for_the_hours_sees_no_card_with_only_a_name() {
+    let spot = Spot {
+        address: Some("Pier 9, Harbour City".into()),
+        phone: None,
+        hours: Hours::told("Mon-Fri 9:00 AM - 8:00 PM, Sat 10:00 AM - 6:00 PM"),
+    };
+    assert!(spot.hours.is_some());
+    let guide = "The café on its roof has the best view of the harbour.";
+    let mut sheet = Sheet {
+        name: "Shore Shop".into(),
+        about: Some("Boat shop in Harbour City".into()),
+        pages: vec![
+            good::found("Maps", "Shore Shop in Harbour City", ""),
+            good::found("Harbour Guide", "The roof of the Shore Shop", guide),
+        ],
+        ..Sheet::default()
+    };
+    sheet.weigh();
+    sheet.pages[1].good.words = Some(guide.into());
+    sheet.behind = 0;
+    sheet.tell_way(&spot, true, crate::Person::of("en-GB"));
+    assert_eq!((&*sheet.pages[0].site, sheet.behind), ("Harbour Guide", 1));
+    let short = sheet.in_short();
+    assert_eq!(short.as_deref(), Some("Boat shop in Harbour City"));
 }
 
 #[test]

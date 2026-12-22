@@ -7,7 +7,17 @@ const LEAST: usize = 3;
 /// How high the first one is at least, for it is looked at large.
 const LARGE: u32 = 380;
 /// Anything smaller would only be blown up.
-const SIDES: (u32, u32) = (240, 120);
+const SIDES: (u32, u32) = (200, 120);
+/// One that is smaller than this is not looked at large.
+const SMALL: u32 = 260;
+
+impl Shot {
+    /// It is sharp only as one of a few over each other.
+    pub fn is_small(&self) -> bool {
+        let sides = self.picture.width.zip(self.picture.height);
+        sides.is_some_and(|(w, h)| w.min(h) < SMALL)
+    }
+}
 
 impl Sheet {
     pub(super) fn look_at(&mut self, subject: &Subject) {
@@ -32,7 +42,9 @@ impl Sheet {
         }
         // Wide ones stand over each other, so they come together.
         let is_wide = |seen: &&crate::answers::Seen| seen.size.is_none_or(|(w, h)| w >= h);
-        seen[1..].sort_by_key(|seen| !is_wide(seen));
+        let is_small =
+            |seen: &&crate::answers::Seen| seen.size.is_some_and(|(w, h)| w.min(h) < SMALL);
+        seen[1..].sort_by_key(|seen| (is_small(seen), !is_wide(seen)));
         let shots = seen.into_iter().enumerate().map(|(i, seen)| {
             let site = seen
                 .page

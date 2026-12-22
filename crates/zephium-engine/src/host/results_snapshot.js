@@ -386,22 +386,32 @@ function results(engine, tileLimit) {
     return "";
   }
   // How large the pictures of the thing itself are, by their own names.
-  let large;
+  let large, whence;
   function sized(name) {
     if (large === undefined) {
       large = [];
+      whence = [];
       const all = lately();
       for (let i = 0; i < all.length; i++) {
-        const one = /"([\w-]{8,24}:?)",\["https:\/\/encrypted-tbn(\d)\.gstatic\.com\/images\?q\\{1,2}u003dtbn:([\w-]{20,400})(?:\\{1,2}u0026s\\{1,2}u003d(\d{1,2}))?",(\d{2,4}),(\d{2,4})\]/g;
+        const one = /"([\w-]{8,24}:?)",\["https:\/\/encrypted-tbn(\d)\.gstatic\.com\/images\?q\\{1,2}u003dtbn:([\w-]{20,400})(?:\\{1,2}u0026s(?:\\{1,2}u003d(\d{1,2}))?)?",(\d{2,4}),(\d{2,4})\]/g;
         for (let found; large.length < 200 && (found = apply(test, one, [all[i]]));)
           large[large.length] = found;
+        const from = /"((?:[^"\\]|\\.){1,300})",\["([\w-]{8,24}:?)","(https:\/\/[^"\\]{8,1000})","[\w-]{8,24}:?",\d/g;
+        for (let found; whence.length < 200 && (found = apply(test, from, [all[i]]));)
+          whence[whence.length] = found;
       }
     }
+    let page, title;
+    for (let i = 0; name && !page && i < whence.length; i++)
+      if (whence[i][2] === name) {
+        page = whence[i][3];
+        try { title = apply(parseJson, null, ['"' + whence[i][1] + '"']); } catch {}
+      }
     for (let i = 0; name && i < large.length; i++) {
       const [, of, host, key, step, high, wide] = large[i];
       if (of === name) return {
         url: "https://encrypted-tbn" + host + ".gstatic.com/images?q=tbn:" + key + (step ? "&s=" + step : ""),
-        width: +wide, height: +high,
+        width: +wide, height: +high, page, title,
       };
     }
   }
@@ -760,10 +770,10 @@ function results(engine, tileLimit) {
   if (engine === "google" && !images && !videos) {
     const state = apply(ready, doc, []);
     // Pictures and prices come after their rows, and so do the hours of the
-    // weather. A first visit gets a page with nothing on it,
+    // weather and of a shop. A first visit gets a page with nothing on it,
     // which then loads the real one.
     if (kept || answers) {
-      if (state === "loading" || undrawn || apply(test, /"hourly":\[\]/, [answers])) return "0<!--filling-->" + html + "</main>" + answers;
+      if (state === "loading" || undrawn || apply(test, /"(?:hourly|week)":\[\]/, [answers])) return "0<!--filling-->" + html + "</main>" + answers;
     } else if (state === "loading" || !told) pending = 1;
     else if (!pending && state === "complete") return "0<!--settled-->" + html + "</main>";
   }

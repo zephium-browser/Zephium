@@ -320,13 +320,15 @@ function answerSnapshot(find, listed, sized) {
       });
       // Where a shop is and when it is open stands there without names for
       // the parts, so each is known by what it is made of.
+      const times = select(panel, ".zloOqf:has([aria-expanded])");
       const week = select(panel, "table.WgFkxc");
       const spot = noPrototype({
         address: (list(panel, '[data-local-attribute="d3adr"] .LrzXr,[data-local-attribute="d3adr"] [data-url]', 4,
           (el) => field(el, 256) && { text: field(el, 256) })[0] || {}).text,
         phone: read(panel, '[data-dtype="d3ph"]', 48),
         now: week ? read(within(week, ".zloOqf"), ".TLou0b", 96) : undefined,
-        week: !week ? [] : list(week, "tr", 7, (day) => {
+        // Its rows come after the place for them.
+        week: !week ? times ? [] : undefined : list(week, "tr", 7, (day) => {
           const first = select(day, "td"), rest = select(day, "td ~ td");
           let name = "", note = "", hours = "";
           lines(parts(first, 96), (line) => { if (name) note = line; else name = line; });
@@ -337,7 +339,7 @@ function answerSnapshot(find, listed, sized) {
         }),
       }, null);
       add({
-        kind: "panel", name, spot: spot.address || spot.week.length ? spot : undefined,
+        kind: "panel", name, spot: spot.address || spot.week ? spot : undefined,
         subtitle: about && about.length <= 160 ? about : undefined,
         raters: (rated && field(select(under, "a"), 64)) || undefined,
         text: told.length >= 40 ? told : undefined,
@@ -391,7 +393,7 @@ function answerSnapshot(find, listed, sized) {
   // The pictures of the thing itself, at the head of the page. One with a
   // clock on it is a film, and its first frame says nothing.
   const seen = list(find("#rcnt,#main,main"),
-    '[data-attrid^="VisualDigest"][data-docid][data-lpage],button[data-clid="local-photo-browser"]:has(img)', 24, (tile) => {
+    '[data-attrid^="VisualDigest"][data-docid][data-lpage],button[data-clid="local-photo-browser"]:has(img),[data-attrid=image][data-docid]:has(img)', 24, (tile) => {
       if (apply(test, /\d:\d\d/, [parts(tile, 160)])) return;
       const image = select(tile, "img");
       const known = sized(prop(tile, "data-docid", 32)) || {};
@@ -401,6 +403,18 @@ function answerSnapshot(find, listed, sized) {
         url: prop(tile, "data-lpage"),
       };
     });
+  // A row of small ones from other pages. The way to more of them names each.
+  // It is often kept from a voice, so only what it says is read.
+  const way = find('#rcnt a[href*="&fir="]'), said = way && attribute(way, "href");
+  const more = said && said.length <= 4096 ? said : "";
+  const names = /(?:=|%253B)([\w-]{8,24})%252C[\w-]{8,24}%252C_/g;
+  for (let one; more && seen.length < 24 && (one = apply(test, names, [more]));) {
+    const known = sized(one[1]);
+    if (known) seen[seen.length] = noPrototype({
+      name: known.title, picture: known.url, width: known.width, height: known.height,
+      url: known.page,
+    }, null);
+  }
   if (seen.length) add({ kind: "pictures", all: seen });
   list(search, ".related-question-pair[data-q]", 8, (el) => {
     add({ kind: "question", question: prop(el, "data-q", 512) });

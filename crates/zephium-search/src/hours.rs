@@ -235,6 +235,12 @@ fn spans(raw: &str, is_sure: bool) -> Vec<Span> {
                 return None;
             }
             let end = minute(&c[4], part(5), last)?;
+            // "10:30–06:30" is a day that lost its halves, and no night.
+            let bare = |i: usize| minute(&c[i], part(i + 1), None);
+            let is_lost = !is_sure && first.is_none() && last.is_none();
+            if is_lost && bare(1)? < 13 * 60 && (5 * 60..=bare(1)?).contains(&end) {
+                return None;
+            }
             // "9–11 am" begins in the morning, and "10–6 pm" as well.
             let from = match (first, last) {
                 (None, Some(last)) => {
@@ -670,6 +676,12 @@ mod tests {
             ),
             ("Monday 9-10 players meet, Tuesday 3-1 win, Friday off", None),
             ("Open on Sunday 10:00-18:00", None),
+            // Half of the day is lost here, and a bar is open at night.
+            ("Mon - Tue: 10:30 - 06:30, Wed - Fri: 10:30 - 07:30", None),
+            (
+                "Mon - Wed: 18:00 - 02:00, Thu 12:00 - 02:00",
+                Some("Mon–Wed 18:00–02:00, Thu 12:00–02:00"),
+            ),
         ] {
             let hours = Hours::told(text);
             assert_eq!(hours.map(|hours| hours.week(de)).as_deref(), want, "{text}");

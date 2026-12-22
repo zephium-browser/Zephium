@@ -617,8 +617,10 @@ impl Sheet {
                     .join(", "),
             );
         }
-        if self.hours.is_some() {
-            return self.figures.first().map(|figure| figure.value.clone());
+        if let Some(hours) = &self.hours {
+            // It is read later, when what is open now has changed.
+            let person = crate::Person::here().unwrap_or_else(|| crate::Person::of(""));
+            return self.about.clone().or_else(|| Some(hours.week(person)));
         }
         let said = self.said.as_ref()?;
         Some(match said.meanings.first() {
