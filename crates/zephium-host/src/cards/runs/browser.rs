@@ -116,6 +116,35 @@ impl Runs {
     }
 }
 impl Host {
+    /// Resolve a guest's value against the original field before asking.
+    pub(super) fn bind_value(&self, action: &mut Action, value: Option<String>) -> Result<()> {
+        let mut offers = self.offers.lock().map_err(|_| Error::Unavailable)?;
+        let offer = offers
+            .iter_mut()
+            .find(|o| o.token == action.token)
+            .ok_or(Error::Stale)?;
+        if offer.step.verb != Verb::Fill {
+            return if value.is_none() {
+                Ok(())
+            } else {
+                Err(Error::Invalid)
+            };
+        }
+        let value = value
+            .filter(|v| safe(v) && v.len() <= 1024)
+            .ok_or(Error::Invalid)?;
+        if !offer.page.anonymous || offer.step.value.is_some() {
+            return Err(Error::Invalid);
+        }
+        offer.step.value = Some(value);
+        let (resolved, effect) = plan(true, offer.page.item, offer.page.epoch, &offer.step)?;
+        offer.effect = effect;
+        offer.preview = resolved.resolved.label;
+        action.effect = effect;
+        action.preview.clone_from(&offer.preview);
+        Ok(())
+    }
+
     async fn page(&self, key: Key, mode: ReadMode, s: Selection, url: String) -> Result<Reading> {
         if !self.runs.allowed_site(&url) || super::super::sensitive_page(&url) {
             return Err(Error::Invalid);
@@ -292,10 +321,17 @@ impl Host {
                 direction: None,
                 value,
             };
-            let Ok((plan, effect)) = plan(page.item, page.epoch, &step) else {
-                return;
+            let (preview, effect) = if verb == Verb::Fill && step.value.is_none() {
+                let Some(p) = read.passages.iter().find(|p| Some(p.id) == target) else {
+                    return;
+                };
+                (format!("Fill “{}” with value", p.text), Effect::Local)
+            } else {
+                let Ok((plan, effect)) = plan(page.anonymous, page.item, page.epoch, &step) else {
+                    return;
+                };
+                (plan.resolved.label, effect)
             };
-            let preview = plan.resolved.label;
             if !safe(&preview) || preview.len() > 512 {
                 return;
             }
@@ -320,6 +356,15 @@ impl Host {
                 issued: Instant::now(),
             });
         };
+        if self.runs.outside && mode == ReadMode::Public {
+            for p in &read.passages {
+                if matches!(p.role, PageRole::Field(kind) if kind != page_reader::PageFieldKind::Password)
+                    && safe(&p.text)
+                {
+                    offer(Verb::Fill, Some(p.id), None);
+                }
+            }
+        }
         if let Some(question) = question {
             for p in &read.passages {
                 if !safe(&p.text) {
@@ -433,7 +478,7 @@ impl Host {
             read: fresh.read,
             ..o.step.clone()
         };
-        let (plan, effect) = plan(page.item, page.epoch, &step)?;
+        let (plan, effect) = plan(page.anonymous, page.item, page.epoch, &step)?;
         if effect != o.effect || plan.resolved.label != o.preview {
             return Err(Error::Stale);
         }

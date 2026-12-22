@@ -115,7 +115,16 @@ const COMMUNICATION_WORDS: [&str; 22] = [
     "odpowiedz",
     "udostępnij",
 ];
-const SAVE_WORDS: [&str; 16] = [
+const SAVE_WORDS: [&str; 25] = [
+    "download",
+    "register",
+    "signup",
+    "create account",
+    "agree",
+    "accept terms",
+    "consent",
+    "enroll",
+    "sign me up",
     "submit",
     "save",
     "update",
@@ -559,8 +568,29 @@ pub(crate) fn classify(
     node: &SemanticNode,
     snapshot: &SemanticSnapshot,
 ) -> SiteEffect {
+    classify_for(kind, key, node, snapshot, false)
+}
+
+pub(crate) fn classify_for(
+    kind: SemanticActionKind,
+    key: Option<SemanticPressKey>,
+    node: &SemanticNode,
+    snapshot: &SemanticSnapshot,
+    anonymous: bool,
+) -> SiteEffect {
     let text = label(node);
-    let commits = commit_words(&text);
+    let commits = commit_words(&text).or_else(|| {
+        let target = node.link_destination()?;
+        let path = target.as_url().path();
+        commit_words(path).or_else(|| {
+            let suffix = path.split(['?', '#']).next()?.rsplit('.').next()?;
+            matches!(
+                suffix.to_ascii_lowercase().as_str(),
+                "zip" | "dmg" | "exe" | "msi" | "pkg" | "gz" | "tar" | "7z" | "apk"
+            )
+            .then_some(Consequence::Save)
+        })
+    });
     match kind {
         SemanticActionKind::Scroll => SiteEffect::Read,
         SemanticActionKind::Click if super::consent::banner_choice(node, snapshot).is_some() => {
@@ -568,9 +598,33 @@ pub(crate) fn classify(
         }
         SemanticActionKind::Click => {
             let dismiss = names_any(&text, &DISMISS_WORDS) && commits.is_none();
+            let navigation = anonymous
+                && node.activation() != Some(SemanticActivation::Submit)
+                && node.form().is_none()
+                && matches!(node.role(), SemanticRole::Button | SemanticRole::Checkbox)
+                && matches!(
+                    words(&text).trim(),
+                    "menu"
+                        | "open menu"
+                        | "show menu"
+                        | "filters"
+                        | "filter"
+                        | "apply filters"
+                        | "clear filters"
+                        | "sort by"
+                        | "next page"
+                        | "previous page"
+                        | "show more results"
+                        | "load more"
+                        | "in stock"
+                        | "in stock only"
+                )
+                && !pays(node, snapshot)
+                && dialog_commits(node, snapshot).is_none();
             if commits.is_none()
-                && ((node.role() == SemanticRole::Tab
-                    && node.activation() != Some(SemanticActivation::Submit))
+                && (navigation
+                    || (node.role() == SemanticRole::Tab
+                        && node.activation() != Some(SemanticActivation::Submit))
                     || node.activation() == Some(SemanticActivation::Disclosure)
                     || node.role() == SemanticRole::Link
                     || node.activation() == Some(SemanticActivation::Navigation)
