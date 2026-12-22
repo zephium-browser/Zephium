@@ -16,7 +16,8 @@ pub fn inspect_results(
     if inspection.pending
         && engine == SearchEngine::Google
         && !page.html.starts_with("<!--loading-->")
-        && answers::read_answers(page, query).is_ok_and(|answers| !answers.is_empty())
+        && answers::read_answers(page, query)
+            .is_ok_and(|found| found.iter().any(answers::Answer::stands_alone))
     {
         inspection.pending = false;
     }
@@ -121,7 +122,11 @@ impl HiddenPage<'_> {
                 Vec::new()
             };
             let mut layer = match extract(page, engine, query) {
-                Err(Error::Wall(Wall::Unreadable)) if !answers.is_empty() => FirstLayer::default(),
+                Err(Error::Wall(Wall::Unreadable))
+                    if answers.iter().any(answers::Answer::stands_alone) =>
+                {
+                    FirstLayer::default()
+                }
                 result => result?,
             };
             super::languages::prefer(&mut layer, &language);

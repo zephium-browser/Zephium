@@ -38,6 +38,23 @@ pub enum Answer {
     RelatedQuestion(String),
 }
 
+impl Answer {
+    /// Whether this answers the words by itself, so a page on which no results
+    /// could be read is still worth showing. Related questions, pictures of
+    /// other things and offers are not.
+    pub(crate) fn stands_alone(&self) -> bool {
+        matches!(
+            self,
+            Self::Weather(_)
+                | Self::Time(_)
+                | Self::Conversion(_)
+                | Self::Calculation(_)
+                | Self::Definition(_)
+                | Self::Panel(_)
+        )
+    }
+}
+
 pub fn read_answers(page: &ResultsPage, query: &str) -> crate::Result<Vec<Answer>> {
     if query.len() > 2048
         || page.url.as_str().len() > 8192

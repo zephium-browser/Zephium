@@ -256,3 +256,30 @@ async fn answer_only_pages_finish_and_consent_never_becomes_an_answer() {
         Err(Error::Wall(Wall::Consent))
     );
 }
+
+#[tokio::test]
+async fn related_questions_alone_never_hide_a_page_that_could_not_be_read() {
+    let html = "<main></main><!--answers:[{\"kind\":\"question\",\"question\":\"Why?\"}]-->";
+    assert_eq!(answers(html).len(), 1);
+    assert!(inspect_results(&page(html), Google, "example").pending);
+    let read = HiddenPage {
+        engine: Google,
+        reader: &Snapshot(html.into()),
+    }
+    .search(
+        Request::new("example", Mode::Everything),
+        Access::Private,
+        |_| {},
+    )
+    .await;
+    assert!(matches!(read, Err(Error::Wall(Wall::Unreadable))));
+}
+
+#[test]
+fn a_weather_box_named_only_for_itself_is_not_a_place() {
+    let weather = &fixtures(EN)["weather"];
+    assert!(!answers(weather).is_empty());
+    let unnamed = weather.replace("\"place\":\"London\"", "\"place\":\"Weather\"");
+    assert_ne!(*weather, unnamed);
+    assert!(answers(&unnamed).is_empty());
+}
