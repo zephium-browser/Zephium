@@ -680,6 +680,7 @@ impl AnswerLayer {
                         })
                         .collect(),
                     unit: told.to_owned().into(),
+                    dense: false,
                     trace: trace.clone(),
                     scale: s,
                 }
@@ -931,7 +932,10 @@ impl AnswerLayer {
             trace: trace.clone(),
             scale: sight.scale,
         };
-        look::Living::grid(grid).into_any_element()
+        match look::Tight::fits(columns.len(), width) {
+            true => look::Tight(grid).into_any_element(),
+            false => look::Living::grid(grid).into_any_element(),
+        }
     }
 
     /// Pictures and films that follow each other stand side by side.

@@ -33,6 +33,7 @@ pub use seen::{Seen, Sheet, INSET};
 mod stop;
 mod strip;
 mod table;
+mod tight;
 mod waits;
 mod work;
 
@@ -60,6 +61,7 @@ pub use shelf::{Shelf, Thing};
 pub use stop::{Led, Stop};
 pub use strip::{Shot, Strip};
 pub use table::{Grid, GridCell};
+pub use tight::Tight;
 pub use waits::{Passed, Then, There, Waiting};
 pub use work::{Folded, State, WorkLine};
 
