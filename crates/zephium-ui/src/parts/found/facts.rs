@@ -58,7 +58,8 @@ impl Facts {
             for fact in &mut self.facts {
                 let mark = fact.page.as_ref().map_or(0., |_| Self::SIGN + Self::NEAR);
                 let wide = wide - Self::LABEL - mark;
-                fact.value = fit(&fact.value, text::label(), wide, Self::LINES, cx);
+                let short = fit(&fact.value, text::label(), wide, Self::LINES, cx);
+                fact.value = whole_names(&fact.value, &short).map_or(short, Into::into);
             }
         }
         self
@@ -78,6 +79,27 @@ impl Facts {
         };
         self.facts.iter().map(high).sum()
     }
+}
+
+/// Of a few names one that was cut in its middle is left out, so long as two
+/// are left.
+fn whole_names(all: &str, short: &str) -> Option<String> {
+    let kept = short.strip_suffix('…')?;
+    let rest = all.strip_prefix(kept)?;
+    let last = kept.rfind(", ")?;
+    let names = kept[..last].matches(", ").count() + 1;
+    (names > 1 && !rest.starts_with(',')).then(|| format!("{}…", &kept[..last]))
+}
+
+#[test]
+fn a_name_is_not_cut_in_its_middle() {
+    let all = "Ana Example, Bo Example, Cleo Maria Example, Dan Example";
+    let short = |short: &str| whole_names(all, short);
+    let two = Some("Ana Example, Bo Example…".to_owned());
+    assert_eq!(short("Ana Example, Bo Example, Cleo…"), two);
+    assert_eq!(short("Ana Example, Bo Example…"), None);
+    assert_eq!(short("Ana Example, Bo…"), None);
+    assert_eq!(short(all), None);
 }
 
 /// A value with the mark of its page after it. In rows the marks stand under
