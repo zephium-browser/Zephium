@@ -415,18 +415,6 @@ impl Desktop {
             }
             other => other,
         };
-        // An immediate reopen must not race the previous writer's slot or
-        // the named profile's registration and product lock.
-        let retiring = self
-            .0
-            .borrow()
-            .session
-            .as_ref()
-            .map(|s| s.retiring.clone())
-            .unwrap_or_default();
-        for closing in retiring {
-            closing.wait().await;
-        }
         let source = match request {
             Request::NewWindowFrom(id) => Some(id),
             Request::Private(id)
@@ -583,6 +571,64 @@ impl Desktop {
             id = chosen;
         }
         anyhow::ensure!(count < 32);
+        let beside = origin.map(|o| o.handle);
+        let (beside, open) = {
+            let state = self.0.borrow();
+            let windows = state.session.as_ref().map(|s| s.windows.as_slice());
+            let windows = windows.unwrap_or_default();
+            let beside = windows
+                .iter()
+                .find(|w| Some(w.handle) == beside)
+                .or(windows.last());
+            let open = windows.iter().map(|w| w.frame.clone());
+            (beside.map(|w| w.frame.clone()), open.collect::<Vec<_>>())
+        };
+        let options = cx.update(|cx| options(saved.as_ref(), beside.as_ref(), &open, false, cx));
+        // Show the same quiet first frame as launch, before any store or policy work.
+        let handle = cx.open_window(options, |_, cx| cx.new(|_| Opening)).await?;
+        handle.update(cx, |_, window, cx| {
+            cx.activate(true);
+            window.activate_window();
+        })?;
+        let result = self.open_profile(id, private, saved, handle, cx).await;
+        if result.is_err()
+            && handle
+                .update(cx, |_, window, _| window.remove_window())
+                .is_err()
+        {
+            // The person closed it during restore.
+            return Ok(());
+        }
+        result
+    }
+
+    async fn open_profile(
+        &self,
+        id: ProfileId,
+        private: bool,
+        saved: Option<SavedWindow>,
+        handle: gpui::WindowHandle<Opening>,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        // An immediate reopen must not race the previous writer's slot or
+        // the named profile's registration and product lock.
+        let retiring = self
+            .0
+            .borrow()
+            .session
+            .as_ref()
+            .map(|s| s.retiring.clone())
+            .unwrap_or_default();
+        for closing in retiring {
+            closing.wait().await;
+        }
+        let primary = {
+            let state = self.0.borrow();
+            let Some(session) = &state.session else {
+                return Ok(());
+            };
+            session.profiles[0].core.clone()
+        };
         let existing = self
             .0
             .borrow()
@@ -640,9 +686,8 @@ impl Desktop {
             });
             (core, interrupted)
         };
-        let beside = origin.map(|o| o.handle);
         let result = self
-            .open_window(&core, saved, beside, interrupted, fresh, cx)
+            .mount_window(&core, saved, handle, interrupted, cx)
             .await;
         if result.is_err() && fresh {
             let unused = self.0.borrow_mut().session.as_mut().and_then(|s| {
@@ -714,30 +759,14 @@ impl Desktop {
         }
     }
 
-    async fn open_window(
+    async fn mount_window(
         &self,
         core: &CardHost,
         saved: Option<SavedWindow>,
-        beside: Option<AnyWindowHandle>,
+        handle: gpui::WindowHandle<Opening>,
         interrupted: bool,
-        fresh: bool,
         cx: &mut AsyncApp,
     ) -> Result<()> {
-        if fresh {
-            core.wait_for_policy().await?;
-        }
-        let (beside, open) = {
-            let state = self.0.borrow();
-            let windows = state.session.as_ref().map(|s| s.windows.as_slice());
-            let windows = windows.unwrap_or_default();
-            let beside = windows
-                .iter()
-                .find(|w| Some(w.handle) == beside)
-                .or(windows.last());
-            let open = windows.iter().map(|w| w.frame.clone());
-            (beside.map(|w| w.frame.clone()), open.collect::<Vec<_>>())
-        };
-        let options = cx.update(|cx| options(saved.as_ref(), beside.as_ref(), &open, false, cx));
         let (mut product, writer) = Product::restore(
             core.profile(),
             saved.as_ref().map(|s| s.slot),
@@ -748,33 +777,23 @@ impl Desktop {
         .map_err(|_| anyhow::anyhow!("workspace unavailable"))?;
         product.restore = Some(saved.as_ref().and_then(|s| s.front));
         let mut writer = Some(writer);
-        let result = async {
-            let handle = cx.open_window(options, |_, cx| cx.new(|_| Opening)).await?;
-            handle.update(cx, |_, window, cx| {
-                if let Err(error) = self.mount(core, product, &mut writer, interrupted, window, cx)
-                {
-                    window.remove_window();
-                    return Err(error);
-                }
-                if let Some(row) = &saved
-                    && let Some(s) = self.0.borrow_mut().session.as_mut()
-                {
-                    s.restoring
-                        .retain(|v| v.scope.profile != row.scope.profile || v.slot != row.slot);
-                }
-                cx.activate(true);
-                window.activate_window();
-                if !core.private() {
-                    self.deliver_pending(cx);
-                }
-                Ok(())
-            })?
-        }
-        .await;
+        let result = handle.update(cx, |_, window, cx| {
+            self.mount(core, product, &mut writer, interrupted, window, cx)?;
+            if let Some(row) = &saved
+                && let Some(s) = self.0.borrow_mut().session.as_mut()
+            {
+                s.restoring
+                    .retain(|v| v.scope.profile != row.scope.profile || v.slot != row.slot);
+            }
+            if !core.private() {
+                self.deliver_pending(cx);
+            }
+            Ok(())
+        });
         if let Some(writer) = writer {
             writer.finish().await;
         }
-        result
+        result?
     }
     fn deliver_pending(&self, cx: &mut gpui::App) {
         let mut state = self.0.borrow_mut();
@@ -956,13 +975,16 @@ impl Desktop {
         let Some(s) = state.session.as_mut() else {
             return;
         };
+        let Some(i) = s.windows.iter().position(|w| w.handle == id) else {
+            if let Some(opening) = id.downcast::<Opening>() {
+                let _ = opening.update(cx, |_, window, _| window.remove_window());
+            }
+            return;
+        };
         if (s.check || cfg!(windows)) && s.windows.len() == 1 {
             zephium_shell::request_quit(cx);
             return;
         }
-        let Some(i) = s.windows.iter().position(|v| v.handle == id) else {
-            return;
-        };
         let link = s.windows.remove(i);
         if let Some(next) = s.windows.last() {
             let _ = next

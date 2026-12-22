@@ -10325,7 +10325,6 @@ dependencies = [
  "zephium-public-fetch",
  "zephium-search",
  "zephium-store",
- "zephium-update-transport",
  "zephium-updater",
  "zephium-voice",
  "zephium-webext",
@@ -10532,6 +10531,7 @@ dependencies = [
  "async-channel",
  "base64 0.22.1",
  "embed-resource",
+ "flate2",
  "futures-util",
  "global-hotkey",
  "gpui-base",
@@ -10556,9 +10556,12 @@ dependencies = [
  "url",
  "windows-version",
  "wry",
+ "zephium-blocker",
+ "zephium-blocker-service",
  "zephium-canvas",
  "zephium-canvas-model",
  "zephium-core",
+ "zephium-engine",
  "zephium-host",
  "zephium-page-surface",
  "zephium-search",
@@ -10627,6 +10630,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "zephium-update-transport",
 ]
 
 [[package]]
