@@ -116,6 +116,14 @@ impl SearchLayer {
             }
             Spot::Past(i) => self.reopen(i, cx),
             Spot::Foot(i) => self.press_foot(i, cx),
+            Spot::Day(day) => {
+                if self.has_course(day)
+                    && let Some(now) = &mut self.now
+                {
+                    now.day = day;
+                    self.lay(cx);
+                }
+            }
             Spot::Side(g, i) if self.laid.sides.get(g).is_some_and(|s| s.0 == Beside::Asks) => {
                 let asked = self.sheet().and_then(|s| s.asks.get(i)).cloned();
                 if let Some(query) = asked {
@@ -201,7 +209,7 @@ impl SearchLayer {
                 }
                 Beside::Asks => return None,
             },
-            Spot::Name | Spot::Foot(_) | Spot::Past(_) => return None,
+            Spot::Name | Spot::Foot(_) | Spot::Past(_) | Spot::Day(_) => return None,
         })
     }
 

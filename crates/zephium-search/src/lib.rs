@@ -9,6 +9,7 @@ pub mod formula;
 mod instant;
 pub use instant::{answer_at, currency_query, instant, InstantAnswer, Quick, Rates};
 mod catalog;
+mod person;
 mod pictures;
 mod price;
 mod sites;
@@ -25,6 +26,7 @@ pub use zephium_map::Wall;
 
 pub use contract::*;
 pub use field::*;
+pub use person::Person;
 pub use pictures::*;
 pub use price::price;
 pub use sheet::*;

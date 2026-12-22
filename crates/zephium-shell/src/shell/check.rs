@@ -5,6 +5,7 @@ mod a11y;
 mod everyday_places;
 mod front;
 mod home;
+mod live;
 mod look;
 #[cfg(feature = "measure")]
 mod memory;
@@ -438,7 +439,10 @@ impl<H: Capture> Check<'_, H> {
                     px[3] = 255;
                 }
             }
-            let frame = resize::resize(image, 1500, height * 1500 / width);
+            // A live search is looked at as sharp as it was.
+            let sharp = std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("live");
+            let wide = if sharp { width } else { 1500 };
+            let frame = resize::resize(image, wide, height * wide / width);
             // Kept even when a condition below fails, so it can be looked at.
             frame.save(path)?;
             ensure!(frame.pixels().any(|p| p != frame.get_pixel(0, 0)));
@@ -1189,6 +1193,11 @@ pub async fn run<H: Capture>(
     scene!(start, check.picture("01-start", None))?;
     // Only these searches, read from the selected engine.
     if let Ok(asked) = std::env::var("ZEPHIUM_CHECK_SEARCHES") {
+        if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("live") {
+            check.live(&asked).await?;
+            println!("PASS journey complete");
+            return Ok(());
+        }
         check.searches(&asked).await?;
         println!("PASS journey complete");
         return Ok(());
@@ -1264,12 +1273,13 @@ pub async fn run<H: Capture>(
         return Ok(());
     }
     // One part alone, for work on it.
-    if let Ok(only @ ("browse" | "workflow" | "agent" | "morning" | "places" | "outside")) =
+    if let Ok(only @ ("browse" | "workflow" | "agent" | "morning" | "places" | "map" | "outside")) =
         std::env::var("ZEPHIUM_CHECK_ONLY").as_deref()
     {
         let part = match only {
             "places" => check.everyday_places().await,
             "morning" => check.morning().await,
+            "map" => check.map().await,
             "browse" => check.browse(false).await,
             "agent" => check.agent(port, today).await,
             "outside" => check.outside(port).await,
@@ -1326,7 +1336,8 @@ pub async fn run<H: Capture>(
     if scene!(home, check.home()).is_err() {
         record("home interrupted", false);
     }
-    if scene!(map, check.map()).is_err() {
+    if let Err(why) = scene!(map, check.map()) {
+        println!("SEEN map interrupted ({why:#})");
         record("map interrupted", false);
     }
     if std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_some() {

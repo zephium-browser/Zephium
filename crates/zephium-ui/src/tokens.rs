@@ -235,6 +235,8 @@ pub struct Look {
     pub main_edge: EdgeStrength,
     /// Links, and nothing else.
     pub accent: Tint,
+    /// What falls from the sky, and nothing else.
+    pub water: Tint,
     /// The ring around what the keyboard is on.
     #[serde(deserialize_with = "colour")]
     pub focus: Hsla,

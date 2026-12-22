@@ -1,4 +1,5 @@
 mod date;
+mod health;
 mod languages;
 mod page;
 mod row;
@@ -7,6 +8,7 @@ mod shown;
 mod stream;
 
 use crate::*;
+pub use health::Broken;
 pub use page::*;
 pub use server::*;
 pub use shown::{Shown, Still};
