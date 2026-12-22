@@ -92,6 +92,8 @@ pub enum TaskChange {
     Time(Option<String>),
     Repeat(Option<Repeat>),
     Duration(Option<u32>),
+    /// A day, the time it starts and how many minutes, all at once.
+    Span(Date, String, u32),
     Deadline(Option<Date>),
     Someday,
     Priority(TaskPriority),
@@ -133,6 +135,7 @@ pub struct Planned {
     pub date: Option<Date>,
     pub time: Option<String>,
     pub minutes: Option<u32>,
+    pub done: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

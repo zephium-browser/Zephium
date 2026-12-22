@@ -35,6 +35,8 @@ pub struct Month {
     days: Vec<MonthDay>,
     turn: Changed<i32>,
     pick: Changed<i32>,
+    /// Only the one week, as wide as there is room.
+    week_only: bool,
 }
 
 impl Month {
@@ -53,7 +55,14 @@ impl Month {
             days,
             turn: std::rc::Rc::new(turn),
             pick: std::rc::Rc::new(pick),
+            week_only: false,
         }
+    }
+
+    /// The days are those of one week, and stand alone.
+    pub fn week(mut self) -> Self {
+        self.week_only = true;
+        self
     }
 
     fn cell() -> Pixels {
@@ -73,6 +82,15 @@ impl RenderOnce for Month {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let cell = Self::cell();
+        let alone = self.week_only;
+        let place = move || {
+            let place = div().flex().items_center().justify_center();
+            if alone {
+                place.flex_1()
+            } else {
+                place.w(cell).flex_none()
+            }
+        };
         let turn = |by: i32, sign, name| {
             let turn = self.turn.clone();
             Button::icon((self.id.clone(), name), sign, name)
@@ -95,10 +113,7 @@ impl RenderOnce for Month {
             .child(turn(-1, Sign::Previous, "Earlier"))
             .child(turn(1, Sign::Next, "Later"));
         let names = div().flex().children(self.week.map(|name| {
-            div()
-                .w(cell)
-                .flex()
-                .justify_center()
+            place()
                 .step(text::caption())
                 .text_color(look.ink.tertiary)
                 .child(name)
@@ -161,28 +176,22 @@ impl RenderOnce for Month {
                                 }),
                         )
                     });
-                week = week.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(cell)
-                        .child(touch.wire(
-                            el,
-                            Some(std::rc::Rc::new(
-                                move |window: &mut Window, cx: &mut App| pick(key, window, cx),
-                            )),
-                        )),
-                );
+                week = week.child(place().h(cell).child(touch.wire(
+                    el,
+                    Some(std::rc::Rc::new(
+                        move |window: &mut Window, cx: &mut App| pick(key, window, cx),
+                    )),
+                )));
             }
             weeks = weeks.child(week);
         }
         div()
             .flex()
             .flex_col()
-            .w(Self::width())
-            .h(Self::height())
-            .child(head)
+            .when(alone, |el| el.w_full())
+            .when(!alone, |el| {
+                el.w(Self::width()).h(Self::height()).child(head)
+            })
             .child(names)
             .child(weeks)
     }

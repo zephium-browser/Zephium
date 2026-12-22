@@ -206,7 +206,10 @@ impl<H: Capture> Check<'_, H> {
                 .await?
         );
         self.pause(450).await;
-        self.update(|s, _, cx| s.show_panel(Some(Panel::Time), cx))?;
+        self.update(|s, _, cx| {
+            s.show_panel(Some(Panel::Time), cx);
+            s.show_time_spent(true, cx);
+        })?;
         ensure!(
             self.wait("time recorded today", Shell::recorded_today)
                 .await?

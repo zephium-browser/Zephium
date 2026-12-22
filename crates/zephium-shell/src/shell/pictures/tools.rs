@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::model::ResourceId;
+use crate::shell::places::hands::At;
 use crate::shell::places::planner::TaskMenu;
 use crate::shell::places::Panel;
 use zephium_core::product::{
@@ -313,6 +314,162 @@ pub(super) fn empty(shots: &mut Shots) -> anyhow::Result<()> {
     shots
         .bench
         .update(|s, _, cx| s.split_panel(Panel::Tasks, cx))?;
+    shots.take("whole")
+}
+
+/// The day beside the page, the week in the middle, and the focus.
+pub(super) fn time(shots: &mut Shots) -> anyhow::Result<()> {
+    use zephium_core::product::TaskChange as Change;
+    field::pages(shots)?;
+    seed(shots)?;
+    shots.bench.update(|s, _, cx| {
+        let today = s.today();
+        let at = |title: &str, day: i32, time: &str, long: u32| Task {
+            due_time: Some(time.into()),
+            plan: Box::new(TaskPlan {
+                duration: Some(long),
+                ..Default::default()
+            }),
+            ..task(title, today.add_days(day))
+        };
+        let mut tasks = vec![
+            at("Write the opening text", 0, "09:00", 90),
+            at("Coffee with Mara", 0, "13:00", 45),
+            at("Review the proofs", 0, "15:15", 30),
+            at("Swim", 0, "18:30", 60),
+            at("Hang the first room", 1, "10:00", 180),
+            at("Lunch with Leon", 1, "13:30", 60),
+            at("Print the captions", 2, "09:30", 60),
+            at("Choose the paper with the printer", 2, "10:00", 90),
+            at("Train to Warsaw", 3, "07:40", 170),
+            at("Pick up the frames", -1, "16:00", 45),
+        ];
+        let done = at("Send the invoice", 0, "10:45", 30);
+        let id = done.id;
+        tasks.push(done);
+        s.commit_plan(Edit::Add(tasks, None), cx);
+        s.commit_plan(Edit::Change(vec![id], Change::Complete), cx);
+    })?;
+    shots.bench.settle(|_| true, |s| s.settled_tasks())?;
+    page(shots)?;
+    shots
+        .bench
+        .update(|s, _, cx| s.show_panel(Some(Panel::Time), cx))?;
+    shots.rest()?;
+    shots.take("01-beside")?;
+    shots.bench.update(|s, _, cx| s.loose_tasks(cx))?;
+    shots.take("02-without-a-day")?;
+    shots
+        .bench
+        .update(|s, w, cx| s.draw_slot([19 * 60 + 30, 21 * 60], false, w, cx))?;
+    shots.take("03-draws")?;
+    shots
+        .bench
+        .update(|s, w, cx| s.draw_slot([19 * 60 + 30, 21 * 60], true, w, cx))?;
+    shots.rest()?;
+    types(shots, "Dinner with Ada")?;
+    shots.take("04-names")?;
+    press(shots, keys("enter", 1))?;
+    shots.rest()?;
+    shots
+        .bench
+        .update(|s, _, cx| s.hold_slot("Swim", 17 * 60, cx))?;
+    shots.take("05-moves")?;
+    shots.bench.update(|s, w, cx| {
+        s.escape(w, cx);
+        if let Some(id) = s.planned("Swim") {
+            s.unfold_at(At::Time, id, w, cx);
+        }
+    })?;
+    shots.take("06-open")?;
+    shots.bench.update(|s, _, cx| {
+        s.fold_task(cx);
+        s.calendar_month(cx);
+    })?;
+    shots.take("07-month")?;
+    shots.bench.update(|s, w, cx| {
+        let today = s.today();
+        s.open_calendar_on(today, false, w, cx);
+        s.calendar_week(cx);
+        s.unfold_focus(false, cx);
+    })?;
+    shots.film("08-focus-unfolds", 5)?;
+    shots.take("09-focus")?;
+    shots.bench.update(|s, _, cx| s.unfold_focus(true, cx))?;
+    shots.take("10-sites")?;
+    shots.bench.update(|s, _, cx| {
+        s.start_focus(80, None, cx);
+        s.unfold_focus(false, cx);
+    })?;
+    shots.take("11-running")?;
+    shots.bench.update(|s, w, cx| {
+        s.end_rounds(cx);
+        let today = s.today();
+        s.open_calendar_on(today, true, w, cx);
+    })?;
+    shots.film("12-grows", 5)?;
+    shots.take("13-week")?;
+    shots.bench.update(|s, w, cx| {
+        if let Some(id) = s.planned("Print the captions") {
+            s.unfold_at(At::Time, id, w, cx);
+        }
+    })?;
+    shots.take("14-week-open")?;
+    shots.bench.update(|s, w, cx| {
+        s.escape(w, cx);
+        let today = s.today();
+        s.open_calendar_on(today, false, w, cx);
+    })?;
+    shots.take("15-day-whole")?;
+    shots.bench.update(|s, _, cx| s.show_time_spent(true, cx))?;
+    shots.take("16-spent-none")?;
+    shots.bench.update(|s, _, cx| {
+        use zephium_core::time::{BucketTime, Overview, SiteTime, TimeReport};
+        let minutes = [
+            0, 0, 0, 0, 0, 0, 0, 0, 24, 51, 38, 44, 12, 27, 55, 40, 31, 18, 6,
+        ];
+        let bucket = |i: usize| BucketTime {
+            browse_ms: minutes.get(i).copied().unwrap_or(0) * 60_000,
+            work_ms: 0,
+        };
+        let site = |name: &str, minutes: i64| SiteTime {
+            site: name.into(),
+            spent_ms: minutes * 60_000,
+            opens: 4,
+            series: vec![],
+        };
+        let data = Overview {
+            report: TimeReport {
+                buckets: (0..24).map(bucket).collect(),
+                sites: vec![
+                    site("youtube.com", 84),
+                    site("github.com", 71),
+                    site("wikipedia.org", 26),
+                ],
+                ..Default::default()
+            },
+            workspaces: vec![("Winter exhibition".into(), 212 * 60_000)],
+            focused_today: 75 * 60_000,
+            ..Default::default()
+        };
+        s.present_time(data, cx);
+    })?;
+    shots.take("17-spent")?;
+    shots
+        .bench
+        .update(|s, _, cx| s.split_panel(Panel::Time, cx))?;
+    shots.take("18-spent-beside")
+}
+
+/// Before anything is planned.
+pub(super) fn empty_time(shots: &mut Shots) -> anyhow::Result<()> {
+    field::pages(shots)?;
+    page(shots)?;
+    shots.bench.update(|s, _, cx| s.bring(Panel::Time, cx))?;
+    shots.take("beside")?;
+    shots
+        .bench
+        .update(|s, _, cx| s.split_panel(Panel::Time, cx))?;
     shots.take("whole")
 }
 

@@ -223,6 +223,21 @@ pub fn small(state: State, side: Pixels) -> gpui::Div {
     kept(chosen(), state, SMALL, side)
 }
 
+/// Who does a piece of work, as it stands in a row. What failed keeps the
+/// mark that says so.
+pub fn at_work(state: zephium_ui::parts::RunState) -> gpui::AnyElement {
+    use zephium_ui::parts::{RunMark, RunState as At};
+    let does = match state {
+        At::Failed => return RunMark::new(state).into_any_element(),
+        At::Starting => State::Rests,
+        At::Working(_) => State::Reads,
+        At::Waiting => State::Asks,
+        At::Stopped => State::Sleeps,
+        At::Done => State::Found,
+    };
+    small(does, zephium_ui::tokens::size::icon_l()).into_any_element()
+}
+
 /// One to choose from.
 pub fn tile(kin: Kin, side: Pixels) -> gpui::Div {
     kept(kin, State::Rests, TILE, side)

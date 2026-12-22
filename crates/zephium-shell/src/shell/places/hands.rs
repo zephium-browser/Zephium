@@ -11,8 +11,9 @@ use crate::shell::tools::Tool;
 use crate::shell::Shell;
 
 /// Whose hand it is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::shell) enum At {
+    #[default]
     Tasks,
     Notes,
     Time,
@@ -32,7 +33,7 @@ impl At {
         }
     }
 
-    fn panel(self) -> Option<Panel> {
+    pub(super) fn panel(self) -> Option<Panel> {
         match self {
             Self::Tasks => Some(Panel::Tasks),
             Self::Notes => Some(Panel::Notes),
@@ -130,6 +131,7 @@ impl Shell {
                 At::Tasks if !seen => self.places.planner.pause(),
                 At::Notes => self.places.books.turn(seen),
                 At::Time if seen => self.places.hours.refresh(),
+                At::Time => self.places.planner.pause_calendar(),
                 _ => {}
             }
         }
@@ -176,7 +178,8 @@ impl Shell {
         };
         let at = At::of(panel);
         let left = match at {
-            At::Tasks => self.cancel_command(cx) || self.fold_task(cx) || self.leave_task_view(cx),
+            At::Tasks => self.step_back(at, cx),
+            At::Time => self.cancel_slot(window, cx) || self.step_back(at, cx),
             At::Notes => {
                 let line = self.places.hands.notes.line.as_ref();
                 let some = line.is_some_and(|(line, _)| !line.read(cx).value().is_empty());

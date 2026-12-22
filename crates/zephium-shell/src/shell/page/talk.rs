@@ -25,6 +25,8 @@ pub(in crate::shell) struct Talk {
     pub(in crate::shell) input: Entity<TextareaState>,
     _subscription: gpui::Subscription,
     scroll: ScrollHandle,
+    /// The words of its answers that are marked.
+    pub(in crate::shell) marks: zephium_ui::parts::answer::Marks,
     epoch: u64,
     pub(in crate::shell) changed: bool,
     last: String,
@@ -159,6 +161,7 @@ impl Shell {
             input,
             _subscription: sub,
             scroll: ScrollHandle::new(),
+            marks: Default::default(),
             epoch: 0,
             changed: false,
             last: String::new(),
@@ -346,7 +349,7 @@ impl Shell {
                 });
             }
         }
-        self.begin_agent(words, None, selected, w, cx);
+        self.begin_agent(words, None, (selected, typed), w, cx);
     }
 
     fn talk_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -577,7 +580,14 @@ impl Shell {
         let places = Rc::new(places);
         let (shell, hovers) = (cx.weak_entity(), cx.weak_entity());
         let known = places.clone();
+        let marking = cx.weak_entity();
         let trace = Trace {
+            marks: (self.front.talk.as_ref())
+                .map(|talk| talk.marks.clone())
+                .unwrap_or_default(),
+            marking: Rc::new(move |cx| {
+                let _ = marking.update(cx, |_, cx| cx.notify());
+            }),
             lit: None,
             open: Rc::new(move |n, w, cx| {
                 let Some(place) = places.get(&n) else { return };
@@ -603,7 +613,7 @@ impl Shell {
                     }
                 });
             }),
-            over: Rc::new(move |n, _, cx| {
+            over: Rc::new(move |n, _w, cx| {
                 let Some(place) = n.and_then(|n| known.get(&n)) else {
                     return;
                 };
@@ -611,6 +621,10 @@ impl Shell {
                     return;
                 }
                 let _ = hovers.update(cx, |s, cx| {
+                    #[cfg(all(debug_assertions, feature = "check-app"))]
+                    if let Some(t) = &s.front.talk {
+                        t.citation.set(Some(_w.mouse_position()));
+                    }
                     let quote = place.quote.clone();
                     let scroll = false;
                     s.ask_page(
@@ -789,6 +803,9 @@ impl Shell {
                     .child(title),
             );
         let mut body = div().flex().flex_col().gap(space::s16()).py(space::s16());
+        if let Some(talk) = &self.front.talk {
+            talk.marks.anew(false);
+        }
         let turns = self.turns(page);
         let empty = turns.is_empty();
         #[cfg(debug_assertions)]

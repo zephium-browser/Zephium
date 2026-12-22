@@ -16,7 +16,7 @@ pub(super) struct Recovery {
     retiring: HashSet<ProfileId>,
     private_profiles: HashSet<ProfileId>,
     shutdown_started: Option<Instant>,
-    // Private stages, plus only the durable transfers settling at Windows
+    // Private stages, plus only the durable transfers settling at
     // quit. Never scan an entire download history in the shutdown budget.
     receipts: HashMap<DownloadId, (ProfileId, DownloadRecord)>,
     pub errors: HashMap<ProfileId, DownloadError>,
@@ -33,7 +33,6 @@ impl Recovery {
         !self.receipts.is_empty()
     }
 
-    #[cfg(windows)]
     fn shutdown_profiles(&mut self, work: usize, active: bool) -> HashSet<ProfileId> {
         if self.shutdown_started.is_some() || work != 0 || active {
             return HashSet::new();
@@ -43,12 +42,10 @@ impl Recovery {
     }
 
     fn retiring_at_shutdown(&self, profile: ProfileId) -> bool {
-        self.shutdown_started.is_some()
-            && self.retiring.contains(&profile)
-            && (cfg!(windows) || self.private_profiles.contains(&profile))
+        self.shutdown_started.is_some() && self.retiring.contains(&profile)
     }
 
-    pub(super) fn failure_reason(&self) -> &'static str {
+    pub(super) fn failure_reason(&self) -> String {
         let cause = self
             .receipts
             .values()
@@ -59,9 +56,13 @@ impl Recovery {
             Some(DownloadError::ChangedFile | DownloadError::Invalid) => "staging identity",
             Some(DownloadError::Storage) => "staging acknowledgement",
             Some(DownloadError::Unavailable) => "staging worker unavailable",
-            Some(_) => "staging removal",
+            Some(DownloadError::MissingFile) => "staging disappeared during removal",
+            Some(DownloadError::DiskFull) => "staging disk full",
+            Some(DownloadError::FileTooLarge) => "staging file too large",
+            Some(error) => return format!("staging {error:?}").to_ascii_lowercase(),
             None => "staging receipt outstanding",
         }
+        .to_owned()
     }
 
     pub(super) fn remember_stage(&mut self, profile: ProfileId, record: &DownloadRecord) {
@@ -81,7 +82,7 @@ impl Recovery {
             .filter(|(owner, record)| {
                 *owner == profile
                     && record.state.terminal()
-                    && (!cfg!(windows) || self.shutdown_started.is_none() || record.writer_released)
+                    && (self.shutdown_started.is_none() || record.writer_released)
                     && self.after.is_none_or(|after| record.id > after)
             })
             .map(|(_, record)| record.clone())
@@ -139,17 +140,10 @@ impl Downloads {
     }
 
     pub(super) fn begin_shutdown_recovery(self: &Rc<Self>) {
-        #[cfg(windows)]
         let profiles = self
             .recovery
             .borrow_mut()
             .shutdown_profiles(self.work.get(), !self.active.borrow().is_empty());
-        #[cfg(target_os = "macos")]
-        let profiles = {
-            let mut state = self.recovery.borrow_mut();
-            state.shutdown_started = Some(Instant::now());
-            state.private_profiles.clone()
-        };
         for profile in profiles {
             self.begin_retirement_recovery(profile);
         }
@@ -295,7 +289,6 @@ impl Downloads {
     }
 
     fn read_recovery_page(self: &Rc<Self>, profile: ProfileId) {
-        #[cfg(windows)]
         if self.stopping.get() {
             let records = self.recovery.borrow().receipt_page(profile);
             self.recovery_page(profile, DownloadStoreReply::Page(records));
@@ -560,7 +553,6 @@ fn recover_windows_stage(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(windows)]
     #[test]
     fn quit_waits_for_both_the_writer_and_the_directory_lease_before_recovery() {
         let root = tempfile::tempdir().unwrap();
@@ -591,6 +583,7 @@ mod tests {
                 drop(destination);
             } else {
                 drop(destination);
+                #[cfg(windows)]
                 assert!(stage.exists());
                 assert!(recovery.shutdown_profiles(1, false).is_empty());
                 drop(writer);
@@ -602,14 +595,16 @@ mod tests {
             );
             let page = recovery.receipt_page(profile);
             assert_eq!(page.len(), 1);
+            #[cfg(windows)]
             recover_windows_stage(&page[0], None).unwrap();
+            #[cfg(target_os = "macos")]
+            super::super::super::download_files::recover_staging(&page[0]).unwrap();
             assert!(!stage.exists() && !output.exists());
             assert!(recovery.release_receipt(profile, record.id, &identity));
             assert!(!recovery.has_receipts());
         }
     }
 
-    #[cfg(windows)]
     #[test]
     fn quit_never_clears_an_unconfirmed_writer_or_another_profiles_receipt() {
         let profile = ProfileId::from(1);
@@ -633,6 +628,53 @@ mod tests {
         assert!(recovery.release_receipt(profile, cancelled.id, identity));
         assert!(recovery.has_receipts());
         assert!(recovery.receipt_page(profile).is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn quit_checks_a_durable_stage_and_preserves_a_finished_download_on_retry() {
+        use super::super::super::download_files::recover_staging;
+        let root = tempfile::tempdir().unwrap();
+        let profile = ProfileId::from(1);
+        let mut recovery = Recovery::default();
+        let mut record = receiving_record();
+        let output = root.path().join("journal.txt");
+        std::fs::write(&output, "finished").unwrap();
+        let destination = Destination::prepare(record.id, output.clone(), None).unwrap();
+        let stage = destination.staging_path.clone();
+        let identity = destination.staging_identity.clone();
+        std::fs::write(destination.payload(), "partial").unwrap();
+        let extra = stage.join("unrelated");
+        std::fs::write(&extra, "keep").unwrap();
+        record.staging = Some(stage.clone());
+        record.staging_identity = Some(identity.clone());
+        record.destination = Some(output.clone());
+        record.state = DownloadState::Cancelled;
+        record.writer_released = true;
+        recovery.remember_stage(profile, &record);
+        assert!(recovery.shutdown_profiles(1, false).is_empty());
+        drop(destination);
+        assert_eq!(
+            recovery.shutdown_profiles(0, false),
+            HashSet::from([profile])
+        );
+        recovery.retiring.insert(profile);
+        assert!(recovery.retiring_at_shutdown(profile));
+        let page = recovery.receipt_page(profile);
+        assert_eq!(page.len(), 1);
+        assert_eq!(recover_staging(&page[0]), Err(DownloadError::FileBusy));
+        assert!(recovery.has_receipts());
+        assert_eq!(std::fs::read_to_string(&extra).unwrap(), "keep");
+        std::fs::remove_file(extra).unwrap();
+
+        // On restart the store returns the interrupted receipt. A second
+        // crash between removal and acknowledgement must also be harmless.
+        record.state = DownloadState::Interrupted;
+        recover_staging(&record).unwrap();
+        recover_staging(&record).unwrap();
+        assert!(!stage.exists());
+        assert!(recovery.release_receipt(profile, record.id, &identity));
+        assert_eq!(std::fs::read_to_string(output).unwrap(), "finished");
     }
 
     fn receiving_record() -> DownloadRecord {

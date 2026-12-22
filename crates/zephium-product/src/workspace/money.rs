@@ -22,6 +22,25 @@ const AFTER: [(&str, &str); 9] = [
     ("gbp", "£"),
 ];
 
+const SIGNS: [char; 14] = [
+    '$', '€', '£', '¥', '₴', '₽', '₹', '₺', '₩', '₪', '฿', '₫', '₸', '₾',
+];
+const CODES: [&str; 38] = [
+    "EUR", "USD", "GBP", "PLN", "CHF", "SEK", "NOK", "DKK", "ISK", "CZK", "HUF", "RON", "BGN",
+    "RSD", "UAH", "RUB", "TRY", "GEL", "KZT", "JPY", "CNY", "KRW", "TWD", "HKD", "SGD", "INR",
+    "THB", "IDR", "MYR", "PHP", "VND", "AUD", "NZD", "CAD", "MXN", "BRL", "ZAR", "Ft",
+];
+const NAMES: [&str; 19] = [
+    "zł", "kr", "kč", "lei", "лв", "грн", "руб", "тг", "euro", "euros", "eur", "usd", "gbp", "pln",
+    "dollars", "pounds", "yuan", "円", "元",
+];
+
+/// Whether a word says which money a number is.
+pub fn currency(word: &str) -> bool {
+    let word = word.trim_matches(|c: char| c.is_ascii_punctuation() && c != '$');
+    word.contains(SIGNS) || CODES.contains(&word) || NAMES.contains(&word.to_lowercase().as_str())
+}
+
 fn word(c: Option<char>) -> bool {
     c.is_some_and(char::is_alphanumeric)
 }

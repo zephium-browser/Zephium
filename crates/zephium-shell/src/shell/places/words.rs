@@ -532,6 +532,12 @@ pub(in crate::shell) fn say_whole_day(date: Date) -> String {
     format!("{weekday}, {} {month}", date.day())
 }
 
+/// "19 Dec".
+pub(super) fn say_date(date: Date) -> String {
+    let month = short(&MONTHS, usize::from(date.month()).saturating_sub(1));
+    format!("{} {month}", date.day())
+}
+
 /// "Fri".
 pub(super) fn say_weekday(date: Date) -> String {
     short(&DAYS, date.weekday().into())

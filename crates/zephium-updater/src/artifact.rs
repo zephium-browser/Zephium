@@ -94,6 +94,13 @@ impl Artifact {
         Ok(&mut self.file)
     }
 
+    #[cfg(any(windows, test))]
+    pub(super) fn verify_installer(&self, file: &mut File) -> Result<(), String> {
+        let size = self.file_size()?;
+        file.rewind().map_err(|_| "cannot read installer")?;
+        verify_staged(file, size, &self.key, &self.signature)
+    }
+
     fn file_size(&self) -> Result<u64, String> {
         let size = self
             .file
@@ -116,11 +123,11 @@ fn read_payload(reader: &mut impl Read, size: u64) -> Result<Vec<u8>, String> {
         .try_reserve_exact(size as usize)
         .map_err(|_| "not enough memory to install update")?;
     reader
-        .take(MAX_BYTES + 1)
+        .take(size + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "update file cannot be read")?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err("update file exceeds the size limit".into());
+    if bytes.len() as u64 != size {
+        return Err("update file size changed during verification".into());
     }
     Ok(bytes)
 }
@@ -145,7 +152,7 @@ fn verify_staged(
         }
         Err(_) => return Err("update signature verification failed".into()),
     };
-    let mut bounded = reader.take(MAX_BYTES + 1);
+    let mut bounded = reader.take(size + 1);
     let mut chunk = [0_u8; 64 * 1024];
     let mut consumed = 0_u64;
     loop {
@@ -326,6 +333,21 @@ mod tests {
         ));
         assert!(verify_staged(&mut &b"test"[..], 4, &key, &signature).is_ok());
         assert!(verify_staged(&mut &b"evil"[..], 4, &key, &signature).is_err());
+        assert!(verify_staged(&mut &b"test"[..], 5, &key, &signature).is_err());
+        assert!(verify_staged(&mut &b"test"[..], 3, &key, &signature).is_err());
+    }
+
+    #[test]
+    fn installer_copy_is_checked_independently_of_the_download() {
+        let artifact = fixture();
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"test").unwrap();
+        artifact.verify_installer(&mut file).unwrap();
+        file.rewind().unwrap();
+        file.write_all(b"evil").unwrap();
+        assert!(artifact.verify_installer(&mut file).is_err());
+        file.set_len(2).unwrap();
+        assert!(artifact.verify_installer(&mut file).is_err());
     }
 
     #[test]

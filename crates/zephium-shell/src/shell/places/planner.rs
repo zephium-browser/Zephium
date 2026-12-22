@@ -114,8 +114,6 @@ pub(super) struct Planner {
     spots: draw::Spots,
     lanes: [Option<ListState>; 4],
     columns: [Vec<usize>; 4],
-    // The calendar and the list have different Return actions.
-    other_line: Option<super::Line>,
     before_command: Option<super::Line>,
     pub(super) runs: bool,
     card: Option<p::CardId>,
@@ -143,6 +141,8 @@ pub(super) struct Planner {
     literal: Option<(Range<usize>, String)>,
     opening: Option<gpui::Task<()>>,
     editor: Option<Editor>,
+    /// Where the open task was opened: among the tasks or in the hours.
+    opened_at: At,
 }
 #[cfg(test)]
 impl Shell {
@@ -197,7 +197,7 @@ impl Shell {
 
 impl Planner {
     pub(super) fn read(&mut self, text: &str, today: Date) -> Written {
-        if self.command.is_some() || self.in_calendar() {
+        if self.command.is_some() {
             return words::parse(text, today, week_start(), None);
         }
         self.paste.clear();
@@ -216,34 +216,46 @@ impl Planner {
         )
     }
     pub(super) fn subview(&self) -> usize {
-        if self.runs {
-            2
-        } else {
-            usize::from(self.in_calendar())
-        }
+        usize::from(self.runs)
     }
 
-    pub(super) fn in_calendar(&self) -> bool {
-        self.calendar.is_some()
-    }
-
-    /// Its own line, where a command or the calendar has taken the place.
+    /// Its own line, where a command has taken the place.
     pub(super) fn give_line_back(&mut self, line: &mut Option<super::Line>) {
         if self.command.is_some() {
             *line = self.before_command.take();
-        } else if self.in_calendar() {
-            *line = self.other_line.take();
+        }
+    }
+
+    pub(super) fn is_opened(&self, at: At) -> bool {
+        self.opened(at).is_some()
+    }
+
+    /// The open task, where it was opened.
+    fn opened(&self, at: At) -> Option<&Editor> {
+        self.editor.as_ref().filter(|_| self.opened_at == at)
+    }
+
+    /// An open task lies over what it is of, rather than among it.
+    fn lies_over(&self) -> bool {
+        match self.opened_at {
+            At::Time => self.calendar.as_ref().is_some_and(|c| c.whole),
+            _ => self.on_board,
         }
     }
 
     pub(super) fn pause(&mut self) {
         self.loading = None;
-        self.opening = None;
+        self.opening.take_if(|_| self.opened_at == At::Tasks);
         self.key = None;
         self.selection = None;
         self.suggestion = None;
-        if let Some(cal) = self.calendar.as_mut() {
-            cal.pulse = None;
+    }
+
+    /// The hours are no longer seen.
+    pub(super) fn pause_calendar(&mut self) {
+        self.opening.take_if(|_| self.opened_at == At::Time);
+        if let Some(cal) = &mut self.calendar {
+            cal.pause();
         }
     }
 
@@ -551,7 +563,7 @@ impl Shell {
 
     pub(super) fn cancel_command(&mut self, cx: &Context<Self>) -> bool {
         let plan = &mut self.places.planner;
-        if plan.in_calendar() || plan.runs {
+        if plan.runs {
             return false;
         }
         if plan.command.is_some() {
@@ -1511,7 +1523,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn back_from_calendar_restores_the_task_draft_without_submitting_it() -> anyhow::Result<()> {
+    fn a_task_half_written_is_there_after_a_look_at_the_calendar() -> anyhow::Result<()> {
         crate::shell::bench::run(|b| {
             b.update(|s, _, cx| s.show_panel(Some(Panel::Tasks), cx))?;
             b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
@@ -1520,11 +1532,16 @@ mod tests {
                 s.run_command("/", w, cx);
                 s.write_in_place("Work", w, cx);
                 s.places_escape(w, cx);
+                // A day has room in the card, a week in the middle.
                 s.open_calendar(false, w, cx);
-                assert!(s.places.hands.tasks.line.is_none());
+                assert!(s.card_shows(Panel::Time));
+                assert_eq!(s.places.open, Some(Panel::Tasks));
+                s.open_calendar(true, w, cx);
+                assert_eq!(s.places.open, Some(Panel::Time));
+                assert!(s.places.hands.time.line.is_none());
                 s.show_panel(Some(Panel::Needs), cx);
                 s.places_escape(w, cx);
-                assert!(s.places.planner.in_calendar());
+                assert_eq!(s.places.open, Some(Panel::Time));
                 s.places_escape(w, cx);
                 assert_eq!(s.places.open, Some(Panel::Tasks));
                 assert_eq!(

@@ -1,6 +1,6 @@
 //! The built-in model list: a short, curated set of current models per
 //! provider, lead and small, checked against each provider's own model and
-//! pricing pages (and OpenRouter's catalog) on 2026-09-30; and the Zephium
+//! pricing pages (and OpenRouter's catalog) on 2026-12-22; and the Zephium
 //! Cloud catalog parser, whose list replaces this one when signed in.
 
 use serde_json::Value;
@@ -38,10 +38,11 @@ struct Spec {
 }
 
 const SPECS: &[Spec] = &[
+    // https://platform.claude.com/docs/en/models/overview
     Spec {
         provider: P::Anthropic,
-        model: "claude-opus-5-5",
-        name: "Claude Opus 5.5",
+        model: "claude-opus-5-6",
+        name: "Claude Opus 5.6",
         roles: &[R::Lead],
         recommended: true,
         context: 1_000_000,
@@ -52,58 +53,47 @@ const SPECS: &[Spec] = &[
     },
     Spec {
         provider: P::Anthropic,
-        model: "claude-sonnet-5-5",
-        name: "Claude Sonnet 5.5",
+        model: "claude-sonnet-5-6",
+        name: "Claude Sonnet 5.6",
         roles: &[R::Lead, R::Page],
         recommended: true,
         context: 1_000_000,
         output: 128_000,
         vision: true,
         search: true,
-        price: (2.0, 0.2, 10.0),
+        price: (2.0, 0.1, 10.0),
     },
+    // Five times this for a request of more than 100,000 tokens, which no run
+    // here reaches.
     Spec {
         provider: P::Anthropic,
-        model: "claude-haiku-4-5-20251001",
-        name: "Claude Haiku 4.5",
+        model: "claude-haiku-5-5",
+        name: "Claude Haiku 5.5",
         roles: &[R::Page, R::Light],
         recommended: true,
-        context: 200_000,
-        output: 64_000,
+        context: 1_000_000,
+        output: 128_000,
         vision: true,
         search: true,
-        price: (1.0, 0.1, 5.0),
+        price: (0.1, 0.01, 0.5),
     },
     Spec {
         provider: P::Anthropic,
-        model: "claude-fable-5-1",
-        name: "Claude Fable 5.1",
+        model: "claude-fable-5-2",
+        name: "Claude Fable 5.2",
         roles: &[R::Lead],
         recommended: false,
         context: 1_000_000,
         output: 128_000,
         vision: true,
         search: true,
-        price: (10.0, 0.25, 50.0),
+        price: (8.0, 0.2, 40.0),
     },
-    // https://developers.openai.com/api/docs/models/gpt-5.6-terra
+    // https://developers.openai.com/api/docs/models
     Spec {
         provider: P::OpenAi,
-        model: "gpt-5.6-terra",
-        name: "GPT-5.6 Terra",
-        roles: &[R::Lead, R::Page],
-        recommended: false,
-        context: 1_050_000,
-        output: 128_000,
-        vision: true,
-        search: true,
-        price: (2.0, 0.2, 12.0),
-    },
-    // https://developers.openai.com/api/docs/models/gpt-6.1-sol
-    Spec {
-        provider: P::OpenAi,
-        model: "gpt-6.1-sol",
-        name: "GPT-6.1 Sol",
+        model: "gpt-6.2-sol",
+        name: "GPT-6.2 Sol",
         roles: &[R::Lead, R::Page],
         recommended: true,
         context: 1_050_000,
@@ -126,51 +116,52 @@ const SPECS: &[Spec] = &[
     },
     Spec {
         provider: P::OpenAi,
-        model: "gpt-6-sol",
-        name: "GPT-6 Sol",
+        model: "gpt-6.1-terra",
+        name: "GPT-6.1 Terra",
         roles: &[R::Lead, R::Page],
         recommended: false,
         context: 1_050_000,
         output: 128_000,
         vision: true,
         search: true,
-        price: (2.0, 0.2, 10.0),
+        price: (1.0, 0.05, 5.0),
     },
     Spec {
         provider: P::OpenAi,
-        model: "gpt-6-astra",
-        name: "GPT-6 Astra",
+        model: "gpt-6.3-astra",
+        name: "GPT-6.3 Astra",
         roles: &[R::Lead],
         recommended: false,
         context: 1_050_000,
         output: 128_000,
         vision: true,
         search: true,
-        price: (10.0, 1.0, 50.0),
+        price: (8.0, 0.4, 40.0),
     },
+    // https://aistudio.google.com/docs/models
     Spec {
         provider: P::Google,
-        model: "gemini-3.1-pro-preview",
-        name: "Gemini 3.1 Pro",
+        model: "gemini-4-neon",
+        name: "Gemini 4 Neon",
         roles: &[R::Lead],
         recommended: true,
         context: 1_048_576,
         output: 65_536,
         vision: true,
         search: true,
-        price: (2.0, 0.2, 12.0),
+        price: (3.0, 0.15, 15.0),
     },
     Spec {
         provider: P::Google,
-        model: "gemini-3.8-flash",
-        name: "Gemini 3.8 Flash",
+        model: "gemini-helium",
+        name: "Gemini Helium",
         roles: &[R::Lead, R::Page],
         recommended: true,
         context: 1_048_576,
         output: 65_536,
         vision: true,
         search: true,
-        price: (0.75, 0.075, 3.75),
+        price: (1.5, 0.075, 7.5),
     },
     Spec {
         provider: P::Google,
@@ -183,6 +174,31 @@ const SPECS: &[Spec] = &[
         vision: true,
         search: true,
         price: (0.3, 0.03, 2.5),
+    },
+    Spec {
+        provider: P::Google,
+        model: "gemini-4-carbon",
+        name: "Gemini 4 Carbon",
+        roles: &[R::Lead],
+        recommended: false,
+        context: 1_048_576,
+        output: 65_536,
+        vision: true,
+        search: true,
+        price: (4.0, 0.2, 20.0),
+    },
+    // Half this until the end of 2026; the later price keeps cost caps honest.
+    Spec {
+        provider: P::Google,
+        model: "gemini-3.8-flash",
+        name: "Gemini 3.8 Flash",
+        roles: &[R::Lead, R::Page],
+        recommended: false,
+        context: 1_048_576,
+        output: 65_536,
+        vision: true,
+        search: true,
+        price: (1.5, 0.15, 7.5),
     },
     // https://api-docs.deepseek.com/quick_start/pricing, checked 2026-10-09:
     // deepseek-flash (V4.1 Flash) takes images, deepseek-v4-pro does not.
@@ -211,7 +227,7 @@ const SPECS: &[Spec] = &[
         search: false,
         price: (0.3, 0.006, 1.2),
     },
-    // https://docs.x.ai/developers/models, checked 2026-10-07. Output
+    // https://docs.grok.com/developers/models. Output
     // ceilings are unpublished; these stay well under any context.
     Spec {
         provider: P::XAi,
@@ -237,42 +253,42 @@ const SPECS: &[Spec] = &[
         search: true,
         price: (1.25, 0.2, 2.5),
     },
-    // https://docs.mistral.ai/getting-started/models, list prices.
+    // https://docs.mistral.ai/inference/pricing
     Spec {
         provider: P::Mistral,
-        model: "mistral-medium-3-5",
-        name: "Mistral Medium 3.5",
+        model: "mistral-large-4-0",
+        name: "Mistral Large 4",
         roles: &[R::Lead, R::Page],
         recommended: true,
-        context: 256_000,
+        context: 1_000_000,
         output: 32_768,
         vision: true,
         search: false,
-        price: (1.5, 0.15, 7.5),
+        price: (0.7, 0.07, 2.1),
     },
     Spec {
         provider: P::Mistral,
-        model: "mistral-large-4",
-        name: "Mistral Large 4",
-        roles: &[R::Lead],
+        model: "mistral-5-flash",
+        name: "Mistral 5 Flash",
+        roles: &[R::Lead, R::Page],
         recommended: false,
         context: 1_000_000,
         output: 32_768,
         vision: true,
         search: false,
-        price: (1.36, 0.14, 4.18),
+        price: (0.21, 0.025, 0.6),
     },
     Spec {
         provider: P::Mistral,
-        model: "mistral-small-2603",
-        name: "Mistral Small",
+        model: "mistral-5-nano",
+        name: "Mistral 5 Nano",
         roles: &[R::Light],
         recommended: true,
-        context: 256_000,
+        context: 1_000_000,
         output: 32_768,
         vision: false,
         search: false,
-        price: (0.15, 0.015, 0.6),
+        price: (0.105, 0.0125, 0.3),
     },
     // https://console.groq.com/docs/models
     Spec {
@@ -285,7 +301,7 @@ const SPECS: &[Spec] = &[
         output: 65_536,
         vision: false,
         search: false,
-        price: (0.15, 0.075, 0.6),
+        price: (0.33, 0.33, 0.71),
     },
     Spec {
         provider: P::Groq,
@@ -297,7 +313,7 @@ const SPECS: &[Spec] = &[
         output: 65_536,
         vision: false,
         search: false,
-        price: (0.075, 0.0375, 0.3),
+        price: (0.17, 0.17, 0.36),
     },
     Spec {
         provider: P::Groq,
@@ -339,20 +355,20 @@ const SPECS: &[Spec] = &[
     // OpenRouter serves the same models under its own ids and prices.
     Spec {
         provider: P::OpenRouter,
-        model: "anthropic/claude-sonnet-5.5",
-        name: "Claude Sonnet 5.5",
+        model: "anthropic/claude-sonnet-5.6",
+        name: "Claude Sonnet 5.6",
         roles: &[R::Lead, R::Page],
         recommended: true,
         context: 1_000_000,
         output: 128_000,
         vision: true,
         search: false,
-        price: (2.0, 0.2, 10.0),
+        price: (2.0, 0.1, 10.0),
     },
     Spec {
         provider: P::OpenRouter,
-        model: "anthropic/claude-opus-5.5",
-        name: "Claude Opus 5.5",
+        model: "anthropic/claude-opus-5.6",
+        name: "Claude Opus 5.6",
         roles: &[R::Lead],
         recommended: false,
         context: 1_000_000,
@@ -375,28 +391,43 @@ const SPECS: &[Spec] = &[
     },
     Spec {
         provider: P::OpenRouter,
-        model: "openai/gpt-6-sol",
-        name: "GPT-6 Sol",
+        model: "openai/gpt-6.2-sol",
+        name: "GPT-6.2 Sol",
         roles: &[R::Lead, R::Page],
         recommended: false,
         context: 1_050_000,
         output: 128_000,
         vision: true,
         search: false,
-        price: (2.0, 0.2, 10.0),
+        price: (2.0, 0.1, 10.0),
     },
     Spec {
         provider: P::OpenRouter,
-        model: "google/gemini-3.8-flash",
-        name: "Gemini 3.8 Flash",
+        model: "google/gemini-helium",
+        name: "Gemini Helium",
         roles: &[R::Lead, R::Page],
         recommended: false,
         context: 1_048_576,
         output: 65_536,
         vision: true,
         search: false,
-        price: (0.75, 0.075, 3.75),
+        price: (1.5, 0.075, 7.5),
     },
+];
+
+/// What the generation before costs, for whoever still picks one of it.
+const EARLIER: &[(WorkModelProvider, &str, (f64, f64, f64))] = &[
+    (P::Anthropic, "claude-opus-5-5", (4.0, 0.2, 20.0)),
+    (P::Anthropic, "claude-sonnet-5-5", (2.0, 0.1, 10.0)),
+    (P::Anthropic, "claude-haiku-4-5-20251001", (1.0, 0.1, 5.0)),
+    (P::Anthropic, "claude-fable-5-1", (10.0, 0.25, 50.0)),
+    (P::OpenAi, "gpt-5.6-terra", (2.0, 0.2, 12.0)),
+    (P::OpenAi, "gpt-6.1-sol", (2.0, 0.1, 10.0)),
+    (P::OpenAi, "gpt-6-sol", (2.0, 0.2, 10.0)),
+    (P::OpenAi, "gpt-6-astra", (10.0, 1.0, 50.0)),
+    (P::Google, "gemini-3.1-pro-preview", (2.0, 0.2, 12.0)),
+    (P::Mistral, "mistral-medium-3-5", (1.5, 0.15, 7.5)),
+    (P::Mistral, "mistral-small-2603", (0.15, 0.015, 0.6)),
 ];
 
 /// The wire a provider's own endpoint speaks.
@@ -479,40 +510,46 @@ pub fn builtin() -> Vec<WorkModelEntry> {
                 reasoning: true,
                 native_search: spec.search,
             },
-            price: Some(WorkModelPrice {
-                input: usd(spec.price.0),
-                cached_input: usd(spec.price.1),
-                output: usd(spec.price.2),
-            }),
+            price: Some(price(spec.price)),
         })
         .collect()
 }
 
-/// The price the built-in list knows for `model` from `provider`.
+fn price((input, cached, output): (f64, f64, f64)) -> WorkModelPrice {
+    WorkModelPrice {
+        input: usd(input),
+        cached_input: usd(cached),
+        output: usd(output),
+    }
+}
+
+/// The price known here for `model` from `provider`.
 pub fn builtin_price(provider: WorkModelProvider, model: &str) -> Option<WorkModelPrice> {
-    builtin()
-        .into_iter()
-        .find(|entry| entry.model.provider == provider && entry.model.model == model)
-        .and_then(|entry| entry.price)
+    SPECS
+        .iter()
+        .map(|spec| (spec.provider, spec.model, spec.price))
+        .chain(EARLIER.iter().copied())
+        .find(|(from, name, _)| *from == provider && *name == model)
+        .map(|(.., known)| price(known))
 }
 
 /// What a provider family runs for each role when the person chose nothing.
 pub fn family_default(provider: WorkModelProvider, role: WorkModelRole) -> Option<&'static str> {
     Some(match (provider, role) {
-        (P::Anthropic, R::Lead) => "claude-opus-5-5",
-        (P::Anthropic, R::Page | R::Light) => "claude-haiku-4-5-20251001",
+        (P::Anthropic, R::Lead) => "claude-opus-5-6",
+        (P::Anthropic, R::Page | R::Light) => "claude-haiku-5-5",
         (P::OpenAi, R::Lead | R::Page | R::Light) => "gpt-6-luna",
-        (P::Google, R::Lead) => "gemini-3.1-pro-preview",
-        (P::Google, R::Page) => "gemini-3.8-flash",
+        (P::Google, R::Lead) => "gemini-4-neon",
+        (P::Google, R::Page) => "gemini-helium",
         (P::Google, R::Light) => "gemini-3.5-flash-lite",
         (P::DeepSeek, R::Lead) => "deepseek-v4-pro",
         (P::DeepSeek, R::Page | R::Light) => "deepseek-flash",
-        (P::OpenRouter, R::Lead) => "anthropic/claude-sonnet-5.5",
+        (P::OpenRouter, R::Lead) => "anthropic/claude-sonnet-5.6",
         (P::OpenRouter, R::Page | R::Light) => "openai/gpt-6-luna",
         (P::XAi, R::Lead) => "grok-4.7",
         (P::XAi, R::Page | R::Light) => "grok-4.3",
-        (P::Mistral, R::Lead | R::Page) => "mistral-medium-3-5",
-        (P::Mistral, R::Light) => "mistral-small-2603",
+        (P::Mistral, R::Lead | R::Page) => "mistral-large-4-0",
+        (P::Mistral, R::Light) => "mistral-5-nano",
         (P::Groq, R::Lead | R::Page) => "openai/gpt-oss-120b",
         (P::Groq, R::Light) => "openai/gpt-oss-20b",
         (P::Cerebras, R::Lead | R::Light) => "gpt-oss-120b",
@@ -523,7 +560,7 @@ pub fn family_default(provider: WorkModelProvider, role: WorkModelRole) -> Optio
 
 /// The reasoning efforts `model` takes from `upstream` that change its
 /// request, weakest first; empty when its wire sends none. Checked against
-/// each provider's model pages on 2026-10-14.
+/// each provider's model pages on 2026-12-22.
 pub fn efforts(upstream: WorkModelProvider, model: &str) -> Vec<WorkModelReasoning> {
     use WorkModelReasoning::*;
     match upstream {
@@ -539,6 +576,9 @@ pub fn efforts(upstream: WorkModelProvider, model: &str) -> Vec<WorkModelReasoni
         }
         P::Anthropic => vec![Low, Medium, High, XHigh, Max],
         P::Google if model.starts_with("gemini-3-pro") => vec![Low, High],
+        P::Google if ["gemini-4-neon", "gemini-4-hydrogen", "gemini-helium"].contains(&model) => {
+            vec![Low, Medium, High, XHigh]
+        }
         P::Google => vec![Low, Medium, High],
         P::XAi => match model
             .strip_prefix("grok-4.")

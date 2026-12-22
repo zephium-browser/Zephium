@@ -49,6 +49,11 @@ pub(in crate::shell) struct Agent {
     pub(in crate::shell) edit: Option<Ticket>,
     pub(in crate::shell) load: Option<Ticket>,
     pub(in crate::shell) projected: Option<Arc<runs::RunView>>,
+    /// They asked here and have not been shown yet what came of it. A quick
+    /// run may be done before anything else is heard of it.
+    waits: bool,
+    /// The view is to go to the answer as soon as it is drawn.
+    faces: bool,
     /// The page of the run the view last went to.
     shown: Option<CardId>,
     requested: std::collections::HashSet<p::ResourceId>,
@@ -74,14 +79,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.begin_agent(words, resume, vec![], window, cx);
+        self.begin_agent(words, resume, (vec![], false), window, cx);
     }
 
     pub(in crate::shell) fn begin_agent(
         &mut self,
         words: String,
         resume: Option<runs::Key>,
-        selected: Vec<runs::Selection>,
+        (selected, typed): (Vec<runs::Selection>, bool),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -146,6 +151,7 @@ impl Shell {
         }
         let request = runs::Request {
             words: words.clone(),
+            typed,
             selected,
             beside: page.is_some(),
             workspace: false,
@@ -158,6 +164,7 @@ impl Shell {
                 RunAsk::Start(r) => r,
                 _ => runs::Request {
                     words: words.clone(),
+                    typed: false,
                     selected: vec![],
                     beside: false,
                     workspace: false,
@@ -178,6 +185,7 @@ impl Shell {
         a.key = resume;
         a.stop_after_start = None;
         a.projected = None;
+        (a.waits, a.faces) = (true, false);
         a.shown = None;
         a.requested.clear();
         self.set_run(
@@ -442,6 +450,7 @@ impl Shell {
         agent.page = page;
         agent.key = Some(key);
         agent.projected = None;
+        (agent.waits, agent.faces) = (false, false);
         agent.shown = None;
         agent.requested.clear();
         agent.document = None;
@@ -570,10 +579,12 @@ impl Shell {
             .as_ref()
             .is_none_or(|old| !Arc::ptr_eq(old, row));
         // One that was there before is left as the person last saw it.
-        let frame_answer = changed
-            && (row.live || agent.live)
-            && row.document.is_some()
-            && (agent.document.is_none() || (!agent.done && row.state == p::TaskState::Done));
+        if changed && row.document.is_some() {
+            let live = row.live || agent.live;
+            let ends = !agent.done && row.state == p::TaskState::Done;
+            agent.faces |= live && agent.document.is_none() || ends && (live || agent.waits);
+            agent.waits &= !ends;
+        }
         if changed {
             agent.projected.replace(row.clone());
             agent.words = row.words.clone();
@@ -608,6 +619,7 @@ impl Shell {
                             step: format!("Let {by} read {site} as you?").into(),
                             site: "".into(),
                             target: None,
+                            always: None,
                             kind: C::LetRead,
                         };
                     }
@@ -619,6 +631,11 @@ impl Shell {
                             step: format!("Open {site} signed in as you?").into(),
                             site: "".into(),
                             target: Some(pages.collect::<Vec<_>>().join("\n").into()),
+                            always: q
+                                .target
+                                .strip_prefix("https://")
+                                .filter(|_| self.store.link.persistent())
+                                .map(|s| s.to_owned().into()),
                             kind,
                         };
                     }
@@ -626,6 +643,7 @@ impl Shell {
                         command: "".into(),
                         site: site.into(),
                         target: None,
+                        always: None,
                         kind,
                         step: match &row.by {
                             Some(by) => format!("{by}: {}", q.preview).into(),
@@ -645,8 +663,8 @@ impl Shell {
                 Now::NeedsPage(id)
             } else if row.live {
                 Now::Working(match &row.by {
-                    Some(by) => format!("{by} · {}", doing(row)).into(),
-                    None => doing(row),
+                    Some(by) => format!("{by} · {}", doing(row, &self.store)).into(),
+                    None => doing(row, &self.store),
                 })
             } else if let Some(by) = row.by.as_ref().filter(|_| row.state == p::TaskState::Done) {
                 Now::Done(format!("{by} · {}", row.status).into())
@@ -872,8 +890,16 @@ impl Shell {
             self.canvas.update(cx, |_, cx| cx.notify());
         }
         if answer.is_some() && answer == row.answer {
+            let wide = |this: &Self, cx: &gpui::App| Some(this.answer_bounds(cx)?.size.x);
+            let was = wide(self, cx);
             self.draw_answer(cx);
-            if frame_answer && !self.canvas.read(cx).touched() && self.place == Place::Canvas {
+            // One that turned out wider than it began needs more of the view.
+            let grew = was.is_some() && was < wide(self, cx);
+            let agent = &mut self.connected.agent;
+            if (std::mem::take(&mut agent.faces) || agent.live && grew)
+                && !self.canvas.read(cx).touched()
+                && self.place == Place::Canvas
+            {
                 self.face_answer(cx);
                 if self.connected.place.review == Some(key.run) && self.connected.agent.done {
                     self.connected.place.review = None;
@@ -924,7 +950,7 @@ impl Shell {
             .filter_map(|s| s.url.as_ref().map(|u| u.to_string()))
             .collect();
         let next = match &agent.projected {
-            Some(row) => doing(row),
+            Some(row) => doing(row, &self.store),
             None => "Working on it".into(),
         };
         view.next = agent.live.then_some(next);
@@ -1028,6 +1054,12 @@ impl Shell {
             AnswerIntent::OpenLink(card, url) => {
                 return self.open_page(url.clone(), Origin::Card(*card))
             }
+            // Their words are theirs to send, so they go along to be pasted.
+            AnswerIntent::Reply { card, url, words } => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(words.clone()));
+                self.open_page(url.clone(), Origin::Card(*card));
+                return self.notice("Your answer is copied. Paste it there.", cx);
+            }
             AnswerIntent::Tasks(card, block) => return self.make_tasks(*card, *block),
             AnswerIntent::Task(card, name) => {
                 let title = name.chars().take(200).collect();
@@ -1044,7 +1076,7 @@ impl Shell {
                 });
             }
             AnswerIntent::Keep(words) => return self.new_note(words.clone()),
-            AnswerIntent::Further(card, words) => {
+            AnswerIntent::Further { card, words, typed } => {
                 let Some(&changed) =
                     self.store
                         .state
@@ -1063,7 +1095,7 @@ impl Shell {
                     changed,
                     quote: None,
                 };
-                return self.begin_agent(words.clone(), None, vec![selected], w, cx);
+                return self.begin_agent(words.clone(), None, (vec![selected], *typed), w, cx);
             }
             AnswerIntent::Look(_) | AnswerIntent::Run(_) => return,
             AnswerIntent::OpenSource(id) => return self.open_card(*id, w, cx),
@@ -1244,7 +1276,7 @@ pub(in crate::shell) fn asks(row: &runs::RunView) -> Option<gpui::SharedString> 
 }
 
 /// What a run is at, in a few words: what goes on, not what was logged last.
-pub(in crate::shell) fn doing(row: &runs::RunView) -> gpui::SharedString {
+pub(in crate::shell) fn doing(row: &runs::RunView, store: &Product) -> gpui::SharedString {
     let results = row.results.values().flatten();
     match results.filter(|r| r.1 == answer::Fate::Reading).count() {
         0 => {}
@@ -1252,6 +1284,18 @@ pub(in crate::shell) fn doing(row: &runs::RunView) -> gpui::SharedString {
         n => return format!("Reading {n} pages").into(),
     }
     let written = row.answer.is_some();
+    // Whose eyes it reads with is said as long as it reads.
+    let site = row.activity.iter().rev().find_map(|a| match a {
+        Activity::Visited(card) => store.address(*card).and_then(media::site_name),
+        _ => None,
+    });
+    let reads = matches!(
+        row.activity.last(),
+        Some(Activity::Visited(_) | Activity::Read(..) | Activity::Reading)
+    );
+    if let Some(site) = site.filter(|_| reads) {
+        return format!("Reading {site} as you").into();
+    }
     match row.activity.last() {
         None | Some(Activity::Started(_)) => "Making a plan".into(),
         Some(Activity::Search(_)) => "Looking for pages".into(),

@@ -304,6 +304,7 @@ impl PlacesState {
             self.planner.give_line_back(&mut tasks.line);
             self.planner = Default::default();
             tasks.cursor = None;
+            self.hands.time.line = None;
         }
     }
 }
@@ -348,12 +349,16 @@ impl Shell {
     /// Goes to a place, or back to what was there before.
     pub fn show_panel(&mut self, panel: Option<Panel>, cx: &mut Context<Self>) {
         if panel == self.places.open {
-            if panel == Some(Panel::Tasks) {
-                self.leave_task_view(cx);
+            if let Some(panel) = panel {
+                self.leave_view(At::of(panel), cx);
             }
             return;
         }
-        if self.places.open == Some(Panel::Tasks) && !self.card_shows(Panel::Tasks) {
+        // An open task goes with the place it was opened in.
+        if let Some(old) = self.places.open
+            && self.places.planner.is_opened(At::of(old))
+            && !self.card_shows(old)
+        {
             self.fold_task(cx);
             if self.places.planner.editing() {
                 return;
@@ -361,10 +366,6 @@ impl Shell {
         }
         match self.places.open {
             Some(Panel::Settings) => self.leave_account(),
-            // The calendar has no room in the card.
-            Some(Panel::Tasks) if panel.is_none() => {
-                self.leave_calendar(cx);
-            }
             // In the card its list stands first.
             Some(Panel::Notes) => self.places.books.list_first(true),
             _ => {}
@@ -389,9 +390,7 @@ impl Shell {
         let Some(at) = self.places.open.map(At::of) else {
             return;
         };
-        let tasks = at == At::Tasks
-            && (self.cancel_command(cx) || self.fold_task(cx) || self.leave_task_view(cx));
-        if tasks || self.places.editing.take().is_some() {
+        if self.step_back(at, cx) || self.places.editing.take().is_some() {
             self.focus_at(at, window, cx);
         } else if let Some((line, _)) = &self.places.hands.at(at).line
             && !line.read(cx).value().is_empty()
@@ -415,12 +414,24 @@ impl Shell {
         cx.notify();
     }
 
-    fn leave_task_view(&mut self, cx: &mut Context<Self>) -> bool {
-        if std::mem::take(&mut self.places.planner.runs) {
+    /// Leaves what a tool shows over what it is, one thing at a time.
+    fn step_back(&mut self, at: At, cx: &mut Context<Self>) -> bool {
+        at == At::Tasks && self.cancel_command(cx)
+            || self.places.planner.is_opened(at) && self.fold_task(cx)
+            || self.leave_view(at, cx)
+    }
+
+    /// Agent's work among the tasks, the report among the hours.
+    fn leave_view(&mut self, at: At, cx: &mut Context<Self>) -> bool {
+        let left = match at {
+            At::Tasks => std::mem::take(&mut self.places.planner.runs),
+            At::Time => self.places.hours.leave_report(),
+            _ => false,
+        };
+        if left {
             cx.notify();
-            return true;
         }
-        self.leave_calendar(cx)
+        left
     }
 
     fn previous_panel(&mut self, cx: &mut Context<Self>) {
@@ -757,7 +768,7 @@ impl Shell {
                     this.focus_find(window, cx);
                 }
                 let writes = match panel {
-                    Panel::Tasks => !this.places.planner.in_calendar(),
+                    Panel::Tasks => true,
                     // Its list, where a note is found or begun.
                     Panel::Notes => this.places.open != Some(panel) && this.places.books.lists(),
                     Panel::History | Panel::Bookmarks | Panel::Downloads => true,

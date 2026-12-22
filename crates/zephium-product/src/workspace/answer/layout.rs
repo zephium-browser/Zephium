@@ -41,17 +41,24 @@ pub enum Stands {
         facts: Vec<(String, Known)>,
         further: Vec<Item>,
     },
-    /// Days, hour by hour, and what they cost.
+    /// Days, stop by stop, and what they come to.
     Days {
-        days: Vec<(String, Vec<Appointment>)>,
-        costs: Vec<(String, Known)>,
+        days: Vec<Day>,
+        costs: Option<Costs>,
     },
-    /// What waits for them, the most urgent first.
-    Waits(Vec<Item>),
-    /// An idea, drawn, and where to read on.
-    Idea { drawn: u16, further: Vec<Item> },
+    /// What waits for them, the most urgent first, and those of it that have
+    /// to go one after the other.
+    Waits { items: Vec<Wait>, chain: Vec<usize> },
+    /// An idea, drawn, how it goes step by step, and where to read on.
+    Idea {
+        drawn: u16,
+        steps: Vec<Words>,
+        further: Vec<Item>,
+    },
     /// One fact that was worked out here.
     Fact(u16),
+    /// A sentence or two that are the whole answer.
+    Said,
     /// Its things are still being written, and stand there once all are.
     Coming,
     /// Words that are themselves what was asked for.
@@ -89,6 +96,11 @@ impl Thing {
         })
     }
 }
+
+/// No longer than this, words are said at once instead of read.
+const SHORT: usize = 280;
+/// So many figures are one fact and what belongs to it.
+const FIGURES: usize = 4;
 
 impl Layout {
     /// The same while it is being written. What compares or describes things
@@ -159,13 +171,15 @@ impl Layout {
                 part => {
                     out.plain.push(block.id);
                     match part {
-                        Part::DayPlan { date, events } => {
-                            found.days.push((date.clone(), events.clone()));
-                        }
                         Part::Diagram { .. } if found.drawn.is_none() => {
                             found.drawn = Some(block.id);
                         }
                         Part::Time { .. } | Part::Conversion { .. } if found.fact.is_none() => {
+                            found.fact = Some(block.id);
+                        }
+                        Part::Figures { items }
+                            if found.fact.is_none() && (1..=FIGURES).contains(&items.len()) =>
+                        {
                             found.fact = Some(block.id);
                         }
                         _ => out.rest.push(block.id),
@@ -175,6 +189,15 @@ impl Layout {
         }
         let head = out.head.as_deref().unwrap_or_default();
         out.stands = found.stands(head, &pages, &mut out.rest);
+        let long = out.words.iter().map(|w| spoken(w).chars().count());
+        if matches!(out.stands, Stands::Page)
+            && out.head.is_none()
+            && !out.words.is_empty()
+            && out.plain.is_empty()
+            && long.sum::<usize>() <= SHORT
+        {
+            out.stands = Stands::Said;
+        }
         out
     }
 }
@@ -189,11 +212,16 @@ struct Found {
     shows: Vec<Shows>,
     facts: Vec<(String, Known)>,
     further: Vec<Item>,
-    days: Vec<(String, Vec<Appointment>)>,
+    waits: Vec<Wait>,
+    days: Vec<Day>,
+    costs: Option<(u16, Costs)>,
     drawn: Option<u16>,
+    steps: Option<(u16, Vec<Words>)>,
     fact: Option<u16>,
     /// What the one thing is called that the facts are about.
     called: Option<String>,
+    /// Whether that name is said for certain, by the only row of a table.
+    alone: bool,
     /// Which block each of them is from, for what is left over.
     of: [Vec<u16>; 3],
 }
@@ -201,12 +229,15 @@ struct Found {
 const SHOWS: usize = 0;
 const FACTS: usize = 1;
 const FURTHER: usize = 2;
+/// More steps than this are read as a list.
+const STEPS: usize = 6;
 
 impl Found {
     fn any(&self) -> bool {
         !self.things.is_empty()
             || self.of.iter().any(|ids| !ids.is_empty())
             || !self.days.is_empty()
+            || !self.waits.is_empty()
             || self.drawn.is_some()
     }
 
@@ -223,6 +254,21 @@ impl Found {
                 });
                 self.further.extend(opens);
                 self.of[FURTHER].push(id);
+            }
+            Section::Grid { columns, rows, .. }
+                if self.facts.is_empty()
+                    && columns.len() > 2
+                    && matches!(&rows[..], [row] if !row.cells[0].is_empty()) =>
+            {
+                let row = &rows[0];
+                (self.called, self.alone) = (Some(spoken(&row.cells[0])), true);
+                for (label, value) in columns.iter().zip(&row.cells).skip(1) {
+                    self.told(&[Span::Plain(label.clone())], value, row.source, pages);
+                }
+                if self.facts.is_empty() && self.further.is_empty() {
+                    return false;
+                }
+                self.of[FACTS].push(id);
             }
             Section::Grid { columns, heads, .. }
                 if self.facts.is_empty() && of_one(section, pages) =>
@@ -274,6 +320,19 @@ impl Found {
                 self.further.extend(items.iter().cloned());
                 self.of[FURTHER].push(id);
             }
+            Section::Waits { items } if self.waits.is_empty() => {
+                self.waits.clone_from(items);
+            }
+            Section::Days { days } if self.days.is_empty() => self.days.clone_from(days),
+            Section::Costs { costs } if self.costs.is_none() => {
+                self.costs = Some((id, costs.clone()));
+            }
+            Section::List {
+                style: Style::Steps,
+                items,
+            } if self.drawn.is_some() && self.steps.is_none() && items.len() <= STEPS => {
+                self.steps = Some((id, items.clone()));
+            }
             Section::Chart { .. } if self.drawn.is_none() => self.drawn = Some(id),
             _ => return false,
         }
@@ -318,6 +377,7 @@ impl Found {
                     .first()
                     .and_then(|(_, known)| repeats(known, head))
             })
+            .or_else(|| self.called.clone().filter(|_| self.alone))
     }
 
     /// The way that suits, and what it has no place for goes to `rest`.
@@ -341,20 +401,33 @@ impl Found {
         let mut left = |ids: &[&[u16]]| rest.extend(ids.iter().flat_map(|ids| ids.iter()));
         let drawn: Vec<u16> = self.drawn.into_iter().collect();
         let fact: Vec<u16> = self.fact.into_iter().collect();
-        let stands = if !self.things.is_empty() {
+        let (costs, steps) = (
+            self.costs.as_ref().map(|c| c.0),
+            self.steps.as_ref().map(|s| s.0),
+        );
+        let stands = if !self.waits.is_empty() {
+            left(&[&shows, &facts, &further, &drawn, &fact]);
+            if !self.things.is_empty() {
+                rest.push(self.table);
+            }
+            Stands::Waits {
+                chain: waits::chain(&self.waits),
+                items: self.waits,
+            }
+        } else if !self.things.is_empty() {
             // The pictures of a choice are those of the things themselves.
             left(&[&facts, &further, &fact]);
             Stands::Choice {
-                things: self.things,
-                pick: self.pick,
+                pick: self.pick.filter(|i| agrees(head, &self.things, *i)),
+                things: telling(self.things),
                 drawn: self.drawn,
                 table: self.table,
             }
         } else if !self.days.is_empty() {
-            left(&[&shows, &further, &drawn, &fact]);
+            left(&[&shows, &facts, &further, &drawn, &fact]);
             Stands::Days {
                 days: self.days,
-                costs: self.facts,
+                costs: self.costs.map(|c| c.1),
             }
         } else if !self.shows.is_empty() || name.is_some() && !self.facts.is_empty() {
             left(&[&drawn, &fact]);
@@ -379,11 +452,15 @@ impl Found {
             left(&[&facts, &fact]);
             Stands::Idea {
                 drawn: id,
+                steps: self.steps.map(|s| s.1).unwrap_or_default(),
                 further: self.further,
             }
         } else if !self.further.is_empty() {
             left(&[&facts, &fact]);
-            Stands::Waits(self.further)
+            Stands::Waits {
+                items: self.further.into_iter().map(Wait::from).collect(),
+                chain: vec![],
+            }
         } else if let Some(id) = self.fact {
             left(&[&facts]);
             Stands::Fact(id)
@@ -391,6 +468,8 @@ impl Found {
             left(&[&facts]);
             Stands::Page
         };
+        rest.extend(costs.filter(|_| !matches!(stands, Stands::Days { .. })));
+        rest.extend(steps.filter(|_| !matches!(stands, Stands::Idea { .. })));
         rest.sort_unstable();
         stands
     }
@@ -448,7 +527,7 @@ fn theirs(section: &Section, pages: &Pages) -> bool {
         return false;
     };
     let entered = |n: Citation| pages.get(n).is_some_and(|s| s.entered && s.page.is_some());
-    columns.len() == 2 && rows.iter().all(|r| !r.picked && entered(r.source))
+    columns.len() == 2 && rows.iter().all(|r| entered(r.source))
 }
 
 /// Whether a table says several things of one, and not one of several.
@@ -478,6 +557,54 @@ fn letters(text: &str) -> HashSet<String> {
         .filter(|w| !w.is_empty())
         .map(str::to_lowercase)
         .collect()
+}
+
+/// Whether the head does not speak for another of these things than the one
+/// in bold. Where the two differ, none of them is held out as the one.
+fn agrees(head: &str, things: &[Thing], pick: usize) -> bool {
+    let head = letters(head);
+    let names = things.iter().map(|t| letters(&t.name));
+    let named: Vec<(usize, HashSet<String>)> = names
+        .enumerate()
+        .filter(|(_, name)| !name.is_empty() && name.is_subset(&head))
+        .collect();
+    // "iPhone 17 Pro" is not also "iPhone 17".
+    let mut whole = named
+        .iter()
+        .filter(|(_, name)| {
+            let mut all = named.iter();
+            !all.any(|(_, other)| name.is_subset(other) && name != other)
+        })
+        .peekable();
+    whole.peek().is_none() || whole.any(|(i, _)| *i == pick)
+}
+
+/// The things without what is the same of all of them, which helps nobody to
+/// choose. What they cost stays, and so do the last two things said of each.
+fn telling(mut things: Vec<Thing>) -> Vec<Thing> {
+    let said = |place: &Place| match place {
+        Place::Known(known) => Some(spoken(known.words()).to_lowercase()),
+        Place::Said(words) => Some(spoken(words).to_lowercase()),
+        Place::Empty => None,
+    };
+    let labels: Vec<String> = match things.as_slice() {
+        [first, _, ..] => first.places.iter().map(|p| p.0.clone()).collect(),
+        _ => return things,
+    };
+    for label in labels {
+        let of = |t: &Thing| {
+            let place = t.places.iter().find(|p| p.0 == label)?;
+            said(&place.1).filter(|said| amounts(said).is_empty())
+        };
+        let first = of(&things[0]);
+        let same = first.is_some() && things.iter().all(|t| of(t) == first);
+        if same && things.iter().all(|t| t.places.len() > 2) {
+            for thing in &mut things {
+                thing.places.retain(|p| p.0 != label);
+            }
+        }
+    }
+    things
 }
 
 /// The things a table compares, whether they stand below each other or side
@@ -532,20 +659,34 @@ fn things(section: &Section, pages: &Pages) -> (Vec<Thing>, Option<usize>) {
         return Default::default();
     }
     for i in 0..things.len() {
-        let page = things[i].page;
-        let alone = things.iter().filter(|t| t.page == page).count() == 1;
-        things[i].own = alone && page.is_some_and(|n| about(pages, n, &things[i].name));
+        let alone = |n: &Citation| {
+            about(pages, *n, &things[i].name)
+                && (0..things.len()).all(|o| o == i || !about(pages, *n, &things[o].name))
+        };
+        // The page it names, the one that sells it, or any that is about it.
+        let read = (1..=pages.sources.len()).filter_map(|n| Citation::try_from(n).ok());
+        let own = things[i]
+            .page
+            .into_iter()
+            .chain(things[i].price().and_then(Known::page))
+            .chain(read)
+            .find(alone);
+        things[i].own = own.is_some();
+        things[i].page = own.or(things[i].page);
     }
     (things, picked)
 }
 
-/// Whether a page is about this thing: most of its name stands in the title.
+/// Whether a page is about this thing: most of its name stands in the title,
+/// and what tells it from the one before it, such as 1000XM6.
 fn about(pages: &Pages, n: Citation, name: &str) -> bool {
     let Some((_, title)) = pages.get(n).and_then(|s| s.page.as_ref()) else {
         return false;
     };
     let (name, title) = (letters(name), letters(title));
-    !name.is_empty() && name.intersection(&title).count() * 2 > name.len()
+    let model = |w: &&String| w.len() > 2 && w.contains(|c: char| c.is_ascii_digit());
+    name.intersection(&title).count() * 2 > name.len()
+        && name.iter().filter(model).all(|w| title.contains(w))
 }
 
 impl Known {
@@ -560,7 +701,7 @@ impl Known {
 
 #[cfg(test)]
 mod tests {
-    use super::super::written::{read, tests::page};
+    use super::super::written::{cited, read, tests::page};
     use super::*;
 
     fn laid(words: &str, sources: &[Source], request: &str) -> Layout {
@@ -670,6 +811,16 @@ mod tests {
     }
 
     #[test]
+    fn a_table_with_one_row_is_about_one_thing() {
+        let words = "# Take the 5060\n\nIt is quiet.\n\n| Card | Price | Memory | Noise |\n|---|---|---|---|\n| **RTX 5060 Ti** [2] | €499 | 16 GB | not checked |";
+        let Stands::Work { facts, shows, .. } = laid(words, &cards(), "").stands else {
+            panic!("no work")
+        };
+        let facts: Vec<_> = facts.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!((facts, shows.len()), (vec!["Price", "Memory"], 1));
+    }
+
+    #[test]
     fn a_name_is_from_the_page_that_speaks_of_it() {
         let sources = [
             page("https://a.example/one", "A film about a drummer.", false),
@@ -688,6 +839,58 @@ mod tests {
     }
 
     #[test]
+    fn words_without_a_figure_are_held_against_the_page() {
+        let sources = [
+            page(
+                "https://a.example/one",
+                "Im Flugzeug ist sie „praktisch unhörbar“, bis  40 dB.\nDie Bügel [aus Titan] drücken nicht.",
+                false,
+            ),
+            page("https://b.example/two", "Costs €300 today.", false),
+        ];
+        let told = |cell: &str| {
+            let words = format!(
+                "# Take it\n\n| | On a plane | Price |\n|---|---|---|\n| **One** [1] | {cell} | €300 [2] |\n| Two [2] | | €300 |"
+            );
+            let Stands::Choice { things, .. } = laid(&words, &sources, "which one?").stands else {
+                panic!("no choice")
+            };
+            things.into_iter().next().unwrap().places.remove(0).1
+        };
+        let from = |cell: &str| match told(cell) {
+            Place::Known(known) => {
+                let said = known.words().iter().find_map(|s| match s {
+                    Span::Says { words, .. } => Some(words.clone()),
+                    _ => None,
+                });
+                Some((known.basis(), said))
+            }
+            _ => None,
+        };
+        // Spaces, case and quotes make no difference, and a wrong number does
+        // not either: the page that says it is found.
+        let says = Some("PRAKTISCH unhörbar bis 40 dB".to_owned());
+        assert_eq!(
+            from("nearly silent [2 \"PRAKTISCH unhörbar bis 40 dB\"]"),
+            Some((Basis::Page(1), says))
+        );
+        assert!(from("titanium [1 \"Die Bügel [aus Titan] drücken nicht\"]").is_some());
+        assert!(from("silent [1 \"im Flugzeug … drücken nicht\"]").is_some());
+        // What no page says has no page, whatever it claims.
+        for made_up in [
+            "silent [1 \"angenehm leise im Flugzeug\"]",
+            "silent [1 \"unhör\"]",
+            "silent [1 \"drücken nicht … im Flugzeug\"]",
+            "silent [1]",
+        ] {
+            assert!(matches!(told(made_up), Place::Said(words) if cited(&words).count() == 0));
+        }
+        // Words that are there prove no figure that is not.
+        assert!(matches!(told("55 dB [1 \"praktisch unhörbar\"]"),
+            Place::Known(known) if spoken(known.words()) == "€300"));
+    }
+
+    #[test]
     fn each_kind_of_answer_stands_its_own_way() {
         let sources = [page(
             "https://film.example/w",
@@ -703,21 +906,22 @@ mod tests {
         assert_eq!((shows.len(), facts.len()), (1, 2));
         assert!(matches!(
             stands("# Two wait\n\n- [The trailer](https://film.example/w/trailer): new"),
-            Stands::Waits(items) if items.len() == 1
+            Stands::Waits { items, .. } if items.len() == 1
         ));
         assert!(matches!(
-            stands("```day 2026-12-22\n09:00-10:00 Write\n10:00-12:00 Learn\n```"),
-            Stands::Days { days, .. } if days[0].1.len() == 2
+            stands("```days\nFriday\n09:00 Write\n10:00 Learn\n```"),
+            Stands::Days { days, .. } if days[0].stops.len() == 2
         ));
         assert!(matches!(
-            stands("# How\n\n```diagram Way\nA -> B: asks\n```"),
-            Stands::Idea { drawn: 101, .. }
+            stands("# How\n\n```diagram Way\nA -> B: asks\n```\n\n1. A asks.\n2. B answers."),
+            Stands::Idea { drawn: 101, steps, .. } if steps.len() == 2
         ));
         assert!(matches!(
             stands("```chart MB\nBefore: 214\nAfter: 306\n```"),
             Stands::Idea { .. }
         ));
-        assert!(matches!(stands("Just a line."), Stands::Page));
+        assert!(matches!(stands("Just a line."), Stands::Said));
+        assert!(matches!(stands("# A\n\nJust a line."), Stands::Page));
     }
 
     #[test]
@@ -754,7 +958,7 @@ mod tests {
     fn what_is_said_of_one_thing_is_no_choice() {
         let mut sources = [page(
             "https://film.example/w",
-            "Whiplash runs 106 minutes. https://film.example/w/trailer",
+            "Whiplash runs 106 minutes, with Miles Teller. https://film.example/w/trailer",
             true,
         )];
         sources[0].page.as_mut().unwrap().1 = "Whiplash (2014)".into();
@@ -778,5 +982,30 @@ mod tests {
         // Its own page lends it the picture nobody asked for.
         assert!(matches!(&shows[..], [Shows::Any(n)] if n == &[1]));
         assert_eq!((facts.len(), further.len()), (1, 1));
+    }
+
+    #[test]
+    fn what_is_the_same_of_all_things_is_left_out() {
+        let words = "# Take the Pro\n\n| | Price | Zoom | Front |\n|---|---|---|---|\n| **Pro** | €9 | 4x | 18MP |\n| Air | €9 | 2x | 18MP |";
+        let Stands::Choice { things, .. } = laid(words, &[], "€9, 4x, 2x or 18MP?").stands else {
+            panic!("no choice")
+        };
+        let labels: Vec<&str> = things[1].places.iter().map(|p| p.0.as_str()).collect();
+        assert_eq!(labels, ["Price", "Zoom"]);
+    }
+
+    #[test]
+    fn what_the_head_speaks_against_is_not_held_out() {
+        let thing = |name: &str| Thing {
+            name: name.into(),
+            page: None,
+            own: false,
+            places: vec![],
+        };
+        let phones = [thing("iPhone 17"), thing("iPhone 17 Pro")];
+        assert!(!agrees("Choose the iPhone 17 Pro for the kids", &phones, 0));
+        assert!(agrees("Choose the iPhone 17 Pro for the kids", &phones, 1));
+        assert!(agrees("The iPhone 17 is plenty", &phones, 0));
+        assert!(agrees("The cheaper one is plenty", &phones, 0));
     }
 }

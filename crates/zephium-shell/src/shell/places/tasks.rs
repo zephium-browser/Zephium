@@ -9,9 +9,7 @@ use gpui::{
 };
 use zephium_core::tasks::Date;
 use zephium_ui::parts::place::{self, Compose, Empty, GroupHead, PlaceRow};
-use zephium_ui::parts::{
-    Button, ButtonKind, ButtonSize, RunMark, RunState, Tone, Turning, Typed as _,
-};
+use zephium_ui::parts::{Button, ButtonKind, ButtonSize, RunState, Tone, Turning, Typed as _};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _};
 
@@ -19,6 +17,7 @@ use super::hands::At;
 use super::words::say_day;
 use super::{act, PlaceIntent, TaskRow, TaskState};
 use crate::model::ResourceId;
+use crate::shell::creature::at_work;
 use crate::shell::Shell;
 
 /// What a task asks of the person, in the order it is shown.
@@ -191,7 +190,7 @@ impl Shell {
                 place::toolbar()
                     .children((!apart).then(|| {
                         place::task_back("back-to-tasks").on_press(act(cx, |s, w, cx| {
-                            s.leave_task_view(cx);
+                            s.leave_view(At::Tasks, cx);
                             s.focus_at(At::Tasks, w, cx);
                         }))
                     }))
@@ -407,7 +406,7 @@ impl Shell {
             .cursor_pointer()
             .when(cursor, |el| el.bg(look.fill.quiet))
             .hover(|el| el.bg(look.fill.quiet_hover))
-            .child(RunMark::new(run_state(task.state)))
+            .child(at_work(run_state(task.state)))
             .child(
                 div()
                     .flex_1()
@@ -474,7 +473,7 @@ impl Shell {
                 .as_ref()
                 .is_some_and(|focus| focus.contains_focused(window, cx));
         let closed = matches!(task.state, TaskState::Done | TaskState::Stopped);
-        let lead = RunMark::new(run_state(task.state)).into_any_element();
+        let lead = at_work(run_state(task.state));
         let detail = self.say_row(task);
         let home = match (&task.by, &task.workspace) {
             (Some(by), _) => Some(by.clone()),

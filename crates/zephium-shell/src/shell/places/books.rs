@@ -2,6 +2,7 @@
 use super::hands::At;
 use super::{Panel, Shell};
 use crate::model::{Ask, ResourceId};
+use futures_util::future::{BoxFuture, FutureExt as _, Shared};
 use gpui::{AppContext as _, Context, Entity, ListAlignment, ListState, Window};
 use zephium_core::{
     notes::{
@@ -39,6 +40,7 @@ pub(super) struct Books {
     listing: Option<gpui::Task<()>>,
     opening: Option<gpui::Task<()>>,
     saving: Option<gpui::Task<()>>,
+    receipt: Option<Shared<BoxFuture<'static, Result<Reply, p::Error>>>>,
     clip: Option<gpui::Task<()>>,
     action: Option<gpui::Task<()>>,
     error: Option<&'static str>,
@@ -634,6 +636,35 @@ impl Shell {
         }
     }
 
+    pub fn finish_note(&mut self) -> Option<BoxFuture<'static, bool>> {
+        let b = &mut self.places.books;
+        let d = b.doc.as_mut()?;
+        if !d.dirty && b.receipt.is_none() {
+            return None;
+        }
+        // The quit drain takes over from the frame callback, including on
+        // system quit when GPUI no longer runs the normal foreground tasks.
+        b.saving.take();
+        let receipt = b.receipt.take();
+        let dirty = std::mem::take(&mut d.dirty);
+        let body = d.body.clone();
+        let base = (!b.copy && b.conflict.is_none() && !d.summary.id.is_empty())
+            .then(|| d.summary.clone());
+        let previous = async move {
+            let Some(receipt) = receipt else { return base };
+            match receipt.await {
+                Ok(Reply::Applied { summary, .. }) => Some(summary),
+                _ => None,
+            }
+        };
+        Some(
+            self.store
+                .link
+                .finish_note(previous, dirty, move || body.to_string())
+                .boxed(),
+        )
+    }
+
     fn save_note(&mut self, cx: &mut Context<Self>) {
         let b = &mut self.places.books;
         if b.saving.is_some() || b.conflict.is_some() {
@@ -660,12 +691,15 @@ impl Shell {
                 }
             }
         })));
+        let write = write.boxed().shared();
+        b.receipt = Some(write.clone());
         d.dirty = false;
         b.saving = Some(cx.spawn(async move |weak, cx| {
             let answer = write.await;
             let _ = weak.update(cx, |s, cx| {
                 let b = &mut s.places.books;
                 b.saving = None;
+                b.receipt = None;
                 let Some(d) = &mut b.doc else { return };
                 match answer {
                     Ok(Reply::Applied { summary, .. }) => {

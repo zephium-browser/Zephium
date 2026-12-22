@@ -2341,6 +2341,23 @@ fn calendar_edits_keep_the_deadline_and_the_week_is_half_open() {
     assert_eq!(agenda.tasks[0].minutes, Some(45));
     assert_eq!(agenda.tasks[0].time.as_deref(), Some("09:30"));
     assert_eq!(agenda.tasks[0].date, scheduled);
+    let at = scheduled.unwrap();
+    edit(
+        &mut store,
+        PlannerEdit::Change(vec![id], TaskChange::Span(at, "07:15".into(), 90)),
+    )
+    .unwrap();
+    edit(
+        &mut store,
+        PlannerEdit::Change(vec![id], TaskChange::Complete),
+    )
+    .unwrap();
+    // What was done stays on its day.
+    let done = &planner::calendar(&store.db, s, day()).unwrap().tasks[0];
+    assert_eq!(
+        (done.time.as_deref(), done.minutes, done.done),
+        (Some("07:15"), Some(90), true)
+    );
     assert_eq!(
         planner::detail(&store.db, s.space, id).unwrap().deadline,
         Some(day())
@@ -2349,4 +2366,73 @@ fn calendar_edits_keep_the_deadline_and_the_week_is_half_open() {
         .unwrap()
         .tasks
         .is_empty());
+}
+
+#[test]
+fn expired_undo_releases_open_history_but_keeps_the_cards() {
+    let (_dir, mut store, s) = setup();
+    let first = search(&mut store, s, "first");
+    for _ in 0..65 {
+        search(&mut store, s, "another");
+    }
+    assert_eq!(
+        store
+            .db
+            .query_row("SELECT count(*) FROM opened_cards", [], |r| r
+                .get::<_, usize>(0))
+            .unwrap(),
+        64
+    );
+    edit(&mut store, s, CanvasEdit::Undo);
+    let canvas = snapshot(&store, s, day()).canvas.unwrap();
+    assert_eq!(canvas.cards.len(), 65);
+    assert!(canvas.cards.iter().any(|c| c.id == first));
+}
+
+#[test]
+fn a_newer_product_is_refused_byte_for_byte() {
+    let (dir, store, s) = setup();
+    let path = dir.path().join(format!("product-{}.sqlite", s.profile));
+    store
+        .db
+        .execute_batch("PRAGMA journal_mode=DELETE; PRAGMA user_version=999;")
+        .unwrap();
+    drop(store);
+    let before = std::fs::read(&path).unwrap();
+    assert!(ProductStore::open(dir.path(), s.profile, None).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn full_database_rolls_back_the_note_and_can_retry_at_the_same_revision() {
+    let (_dir, mut store, s) = setup();
+    let base = revision(&store.db, s.profile).unwrap();
+    let limit = |db: &Connection, value: &str| {
+        db.query_row(&format!("PRAGMA max_page_count={value}"), [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    let pages: i64 = store
+        .db
+        .query_row("PRAGMA page_count", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(limit(&store.db, &pages.to_string()), pages);
+    let save = |store: &mut ProductStore| {
+        store.edit(
+            s,
+            base,
+            day(),
+            123,
+            CanvasEdit::Note {
+                note: None,
+                text: "a".repeat(60_000),
+            },
+        )
+    };
+    assert!(matches!(save(&mut store), Err(Error::Capacity)));
+    assert_eq!(revision(&store.db, s.profile).unwrap(), base);
+    limit(&store.db, "100000");
+    save(&mut store).unwrap();
+    assert_eq!(snapshot(&store, s, day()).canvas.unwrap().cards.len(), 1);
 }

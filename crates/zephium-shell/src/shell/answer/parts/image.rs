@@ -29,8 +29,34 @@ impl AnswerLayer {
 /// A picture that is already there.
 pub(in crate::shell::answer) fn still(picture: Arc<RenderImage>) -> Still {
     Still::Ready {
-        ground: crate::shell::search::reads::ground(&picture),
+        ground: ground(&picture),
         image: picture,
         seen: 1.,
     }
+}
+
+/// The tone a thing was photographed on, also where the picture ends so close
+/// that the thing touches its rim.
+pub(in crate::shell::answer) fn ground(image: &RenderImage) -> Option<gpui::Hsla> {
+    crate::shell::search::reads::ground(image).or_else(|| {
+        let size = image.size(0);
+        let (w, h) = (size.width.0.max(0) as usize, size.height.0.max(0) as usize);
+        let bytes = image.as_bytes(0)?;
+        if w < 32 || h < 32 || bytes.len() < w * h * 4 {
+            return None;
+        }
+        let light = |x: usize, y: usize| {
+            let at = (y * w + x) * 4;
+            bytes[at..at + 3].iter().all(|b| *b > 246)
+        };
+        let (right, bottom) = (w - 1, h - 1);
+        let corners = [(0, 0), (right, 0), (0, bottom), (right, bottom)];
+        let corners = corners.iter().filter(|(x, y)| light(*x, *y)).count();
+        let rim = (0..32).flat_map(|i| {
+            let (x, y) = (right * i / 31, bottom * i / 31);
+            [(x, 0), (x, bottom), (0, y), (right, y)]
+        });
+        let rim = rim.filter(|(x, y)| light(*x, *y)).count();
+        (corners >= 3 && rim >= 72).then(gpui::white)
+    })
 }

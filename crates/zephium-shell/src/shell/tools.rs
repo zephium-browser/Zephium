@@ -72,7 +72,7 @@ impl Tool {
     /// Whether its list goes on standing in the card while the rest of it is
     /// whole in the middle.
     fn lists(self) -> bool {
-        matches!(self, Self::Tasks | Self::Notes)
+        matches!(self, Self::Tasks | Self::Notes | Self::Time)
     }
 
     /// The tool of the card that a place belongs to.

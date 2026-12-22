@@ -1917,3 +1917,122 @@ async fn a_removed_space_restores_its_order_and_workspaces_once() {
     assert!(link.current().canvas.card(card).is_some());
     assert!(writer.finish().await);
 }
+
+#[tokio::test]
+async fn a_stale_canvas_cannot_replace_a_second_windows_note() {
+    let (temp, profile, mut first, writer) = open().await;
+    let (card, id) = note(&mut first, "original").await;
+    let scope = first.current().canvas.scope;
+    let (mut second, other) = Window::restore(&profile, None, Some(scope), None)
+        .await
+        .unwrap();
+    let saved = done(&mut second, change(id, "second")).await;
+    first
+        .feeds()
+        .canvas
+        .clone()
+        .wait_for(|v| v.revision >= saved.revision)
+        .await
+        .unwrap();
+    let stale = first.ask(change(id, "first"));
+    assert!(matches!(
+        stale.settled.await,
+        Ok(Outcome::Refused(Refusal::Stale))
+    ));
+    assert!(!writer.save_before_close().await);
+    let notes = temp
+        .path()
+        .join("notes")
+        .join(profile.id().to_string())
+        .join("Notes");
+    assert!(std::fs::read_dir(notes)
+        .unwrap()
+        .flatten()
+        .any(|entry| { std::fs::read_to_string(entry.path()).is_ok_and(|s| s == "first") }));
+    assert!(!writer.finish().await);
+    assert!(other.finish().await && profile.close().await);
+    let (profile, link, writer) = reopen(&temp).await;
+    assert_eq!(text(&link, card).await.as_ref(), "second");
+    assert!(writer.finish().await && profile.close().await);
+}
+
+#[tokio::test]
+async fn acknowledged_edits_survive_process_exit_without_a_drain() {
+    use zephium_core::preferences::{Preference, PreferenceValue};
+    const CHILD: &str = "ZEPHIUM_TEST_ABRUPT_EXIT";
+    if std::env::var_os(CHILD).is_some() {
+        let (dir, _keep) =
+            ProfileDirectory::throwaway_in(&std::env::current_dir().unwrap()).unwrap();
+        let profile = Profile::prepare(dir).await.unwrap();
+        let (_marker, _) = profile.begin_session().await.unwrap();
+        let (mut link, _writer) = Window::connect(&profile).await.unwrap();
+        let (card, id) = note(&mut link, "before").await;
+        let task = written(Owner::Person);
+        let task_id = task.id;
+        done(&mut link, Ask::Edit(Intent::SaveTask(Box::new(task)))).await;
+        let tab = done(&mut link, page()).await.card.unwrap();
+        done(
+            &mut link,
+            Ask::Set(SettingChange::Set(
+                Preference::Zoom,
+                PreferenceValue::Number(150),
+            )),
+        )
+        .await;
+        std::fs::write(
+            _keep.path().join("ids"),
+            serde_json::to_vec(&(card, task_id, tab)).unwrap(),
+        )
+        .unwrap();
+        done(&mut link, change(id, "after")).await;
+        // No destructors, checkpoints, session cleanup or writer shutdown.
+        std::process::exit(73);
+    }
+    let base = tempfile::tempdir().unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "contract::tests::acknowledged_edits_survive_process_exit_without_a_drain",
+        ])
+        .env(CHILD, "1")
+        .current_dir(base.path())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert_eq!(status.code(), Some(73));
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(30) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("fixture did not exit");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let root = std::fs::read_dir(base.path())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let (card, task, tab): (CardId, ResourceId, CardId) =
+        serde_json::from_slice(&std::fs::read(root.join("ids")).unwrap()).unwrap();
+    let mut dir = ProfileDirectory::open(root).unwrap();
+    dir.temporary = true;
+    let profile = Profile::prepare(dir).await.unwrap();
+    let (marker, interrupted) = profile.begin_session().await.unwrap();
+    assert!(interrupted);
+    let (link, writer) = Window::connect(&profile).await.unwrap();
+    assert_eq!(&*text(&link, card).await, "after");
+    assert_eq!(link.current().settings.value.zoom(), 150);
+    assert_eq!(
+        link.current().canvas.addresses[&tab],
+        "https://example.org/"
+    );
+    assert!(
+        matches!(link.read(Query::TaskDetail(task)).await.unwrap(),View::Task(row) if row.title == "Water the plants")
+    );
+    assert!(writer.finish().await && profile.close().await && marker.finish().await);
+}

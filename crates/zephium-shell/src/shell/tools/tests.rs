@@ -152,7 +152,7 @@ fn keys_bring_a_tool_write_in_it_and_leave_it() -> anyhow::Result<()> {
 #[test]
 fn a_kept_card_holds_the_list_of_what_stands_whole() -> anyhow::Result<()> {
     run(|b| {
-        for panel in [Panel::Tasks, Panel::Notes] {
+        for panel in [Panel::Tasks, Panel::Notes, Panel::Time] {
             b.update(|s, _, cx| s.bring(panel, cx))?;
             pass(b, 400)?;
             assert!(b.read(|s| s.card_shows(panel) && s.places.open.is_none()));
@@ -168,12 +168,6 @@ fn a_kept_card_holds_the_list_of_what_stands_whole() -> anyhow::Result<()> {
             b.update(|s, _, cx| s.keep_card(true, cx))?;
             pass(b, 800)?;
         }
-        // Time has no list, so the card shows Home beside it.
-        b.update(|s, _, cx| s.bring(Panel::Time, cx))?;
-        b.update(|s, _, cx| s.split_panel(Panel::Time, cx))?;
-        pass(b, 400)?;
-        assert!(b.read(|s| s.shows_home() && s.places.open == Some(Panel::Time)));
-        assert_eq!(b.read(Shell::chosen_tool), Tool::Time);
         // Another place in the middle leaves the card as it is.
         b.update(|s, _, cx| s.bring(Panel::Tasks, cx))?;
         b.update(|s, _, cx| s.show_panel(Some(Panel::Settings), cx))?;
