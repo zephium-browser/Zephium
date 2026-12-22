@@ -889,9 +889,8 @@ impl Downloads {
         }
         #[cfg(target_os = "windows")]
         self.release_retained_views();
-        // The last sweep must follow both the runtime notice and the drop
-        // of every Destination. Its directory lease denies recovery's DELETE.
-        #[cfg(windows)]
+        // Wait for native cancellation, the terminal save and every Destination
+        // drop. Otherwise two workers can unlink the same directory at quit.
         if self.stopping.get() {
             self.begin_shutdown_recovery();
         }
@@ -928,6 +927,7 @@ impl Downloads {
                     let reason = self
                         .failure
                         .get()
+                        .map(str::to_owned)
                         .unwrap_or_else(|| self.recovery.borrow().failure_reason());
                     eprintln!("Browser shutdown downloads failed ({reason})");
                 }
@@ -1056,7 +1056,6 @@ impl Downloads {
                             transfer.record.error = Some(DownloadError::Storage);
                         }
                         let profile = transfer.partition.profile();
-                        #[cfg(windows)]
                         if self.stopping.get() {
                             // A late save must not refill the retry list cleared by quiesce.
                             transfer.retry = None;
