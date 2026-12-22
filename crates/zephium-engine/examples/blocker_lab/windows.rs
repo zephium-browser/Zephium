@@ -11,7 +11,7 @@ use windows_core::HSTRING;
 
 #[path = "common.rs"]
 mod common;
-use common::{admit, Page, Run, LITE, OBSERVE, REJECT, STYLE};
+use common::{admit, Page, Run, LITE, REJECT};
 
 struct Browser(WebView);
 impl Page for Browser {
@@ -141,10 +141,11 @@ fn blocker_comparison() {
             if event.phase == wry::NavigationEventPhase::Committed {
                 committed.committed(&event.url);
             }
-        })
-        .with_initialization_script_for_main_only(STYLE, true)
-        .with_initialization_script_for_main_only(OBSERVE, true)
-        .with_initialization_script_for_main_only(REJECT, false);
+        });
+    for source in run.observers() {
+        builder = builder.with_initialization_script_for_main_only(source, true);
+    }
+    builder = builder.with_initialization_script_for_main_only(REJECT, false);
     if let Some(policy) = &run.rules {
         builder = builder.with_initialization_script(
             policy

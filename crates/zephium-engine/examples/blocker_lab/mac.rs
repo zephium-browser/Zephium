@@ -393,7 +393,7 @@ pub fn run() {
                 if let Some(list) = &list {
                     content.addContentRuleList(list);
                 }
-                for source in [STYLE, OBSERVE] {
+                for source in run.observers() {
                     let init = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
                         WKUserScript::alloc(mtm),
                         &NSString::from_str(source),

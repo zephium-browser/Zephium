@@ -9,7 +9,10 @@ use zephium_blocker::{
 use zephium_core::blocker::*;
 use zephium_core::ports::blocker::{BlockerCompileOutcome, BlockerCompiler, BlockerDispatch};
 
-pub const OBSERVE: &str = include_str!("../../../../scripts/blocker-lab/observe.js");
+#[path = "trace.rs"]
+mod trace;
+
+const OBSERVE: &str = include_str!("../../../../scripts/blocker-lab/observe.js");
 pub const REJECT: &str = include_str!("../../../../scripts/blocker-lab/reject.js");
 pub const STYLE: &str = include_str!("../../src/host/content_style.js");
 pub const LITE: &str = "ddkjiahejlhfcafbddmgiahcphecmpfh";
@@ -23,6 +26,7 @@ const CONTROL_RULES: &str = "zlab.localhost##.zlab-specific\n\
 pub struct Run {
     pub mode: String,
     pub output: PathBuf,
+    pub trace: Option<String>,
     /// Where the lists were compiled ahead, by a process of their own.
     #[cfg(target_os = "macos")]
     pub prepared: PathBuf,
@@ -72,6 +76,7 @@ impl Run {
             println!("{key} {}", start.elapsed().as_millis());
         }
         Self {
+            trace: trace::script(),
             mode,
             output,
             #[cfg(target_os = "macos")]
@@ -79,6 +84,10 @@ impl Run {
             rules,
             _worker: worker,
         }
+    }
+
+    pub fn observers(&self) -> impl Iterator<Item = &str> {
+        [STYLE, OBSERVE].into_iter().chain(self.trace.as_deref())
     }
 
     pub fn extension(&self, root: &Path) -> PathBuf {
@@ -163,9 +172,24 @@ fn identity() -> [u8; 32] {
     hash.finalize().into()
 }
 
-fn sources() -> StaticPolicyCatalog {
+fn source_text(dir: &Path, id: &SourceId, source: &Value) -> String {
     use sha2::{Digest, Sha256};
     use std::io::Read;
+    let file = std::fs::File::open(dir.join(format!("{}.txt.gz", id.as_str()))).unwrap();
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(file)
+        .take(4 * 1024 * 1024 + 1)
+        .read_to_string(&mut text)
+        .unwrap();
+    assert_eq!(source["length"], text.len());
+    assert_eq!(
+        source["sha256"],
+        format!("{:x}", Sha256::digest(text.as_bytes()))
+    );
+    text
+}
+
+fn sources() -> StaticPolicyCatalog {
     let (dir, catalog) = seed();
     let mut extra = CONTROL_RULES.to_owned();
     let mut sources: Vec<_> = catalog["sources"]
@@ -174,17 +198,7 @@ fn sources() -> StaticPolicyCatalog {
         .iter()
         .map(|source| {
             let id = SourceId::new(source["id"].as_str().unwrap()).unwrap();
-            let file = std::fs::File::open(dir.join(format!("{}.txt.gz", id.as_str()))).unwrap();
-            let mut text = String::new();
-            flate2::read::GzDecoder::new(file)
-                .take(4 * 1024 * 1024 + 1)
-                .read_to_string(&mut text)
-                .unwrap();
-            assert_eq!(source["length"], text.len());
-            assert_eq!(
-                source["sha256"],
-                format!("{:x}", Sha256::digest(text.as_bytes()))
-            );
+            let text = source_text(&dir, &id, source);
             if fox_control() {
                 for line in text.lines() {
                     if let Some(call) = line.strip_prefix("foxnews.com##+js(")
@@ -644,6 +658,9 @@ pub fn measure(run: &Run, page: &impl Page, id: &str) {
     } else {
         visit.settle(4_000, 8_000, 900);
         pictures += visit.picture(id, 1);
+        if run.trace.is_some() {
+            page.eval("window.__labTrace?.(false)");
+        }
         for n in 2..=3 {
             for _ in 0..6 {
                 page.eval("(scrollBy(0,innerHeight*.15),1)");
@@ -669,6 +686,9 @@ pub fn measure(run: &Run, page: &impl Page, id: &str) {
     }
     if !watch || row["content"].is_null() || row["seconds"].as_u64().unwrap_or(0) < 5 {
         row["mid"] = Value::Null;
+    }
+    if run.trace.is_some() {
+        row["trace"] = trace::sanitize(&page.eval("window.__labTrace?.(true)"));
     }
     checkpoint(&format!("RESULT {id} {row}"));
 }

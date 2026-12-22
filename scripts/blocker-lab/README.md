@@ -93,3 +93,44 @@ target/debug/xtask check-page-reader-boundary
 
 The example's prepare mode is macOS specific. The Windows target
 check requires the Windows cross-build environment on a Mac.
+
+## Diagnosing a difference
+
+Set `LAB_TRACE=1` for a **separate diagnostic run**. Use the same signed
+package, order and visits in each mode. The extra observation can affect
+timing. Leave it unset for performance comparisons. There are no extra
+requests or clicks. The native host accepts up to 192 rows of a fixed
+event name, milliseconds from navigation and up to four unsigned 16-bit
+numbers. A missing trace is unknown. A final `cut` means the trace filled.
+Never infer an ad or a wall from one signal. Check the pictures too.
+
+Read `trace` in the mode's JSON lines. Bit numbers start at zero, in the
+order of the flag or selector arrays in `trace.js`. For numbered choices
+zero means unknown and one means the first choice.
+
+- On watch pages, `player` gives the client marker, player state (unstarted,
+  ended, playing, paused, buffering, cued), flags and media ready state.
+  Bits 5, 6 and 7 indicate an edited response tag, zero buffer and zero
+  resolution. Compare `snackbar`, calls to `reload`, player requests,
+  media events and the existing `motion` and `content` measurements.
+  The listener can miss events before the first successful sample.
+- `request` gives the resource kind, start, end and initiator type. Kinds
+  are player, video data, player code, next, shortcut config, other config
+  and feed. These are completed Resource Timing entries only.
+- On Fox, `script` and `failed` give the resource family, element kind
+  (script, image, other), registered and direct callback flags. Load uses
+  the low five bits and error the next five. A family above 1000 is the
+  line number in the bundled EasyPrivacy Admiral section. `listener` and
+  `timeout` report registration attempts. An inline initiator is 100 plus
+  the script signature bits. `globals` tracks presence, without reading
+  values. `error` gives source family, error kind, referenced globals and
+  message categories. `location` gives line and column. `wall` samples the
+  centre element for a frame, the frame count and a warning text match.
+- On MSN and Le Monde, `match` gives selector bits, shadow and pseudo-element
+  bits, width and height. `label` follows a sponsor label up six levels,
+  giving distance, selectors, structural flags and height. `layout` gives
+  scroll, open shadow count and whether traversal or output limits were hit.
+  `config` reports a shortcut response the page itself parsed, with shape
+  (missing, tiles, rejected), sample size, true ad flags and present ad keys.
+
+Run `node scripts/blocker-lab/trace.test.cjs` to check attribution offline.
