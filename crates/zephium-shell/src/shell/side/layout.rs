@@ -2,7 +2,9 @@ use super::*;
 use gpui::{Render, StatefulInteractiveElement as _};
 use zephium_core::preferences::{Preference as P, PreferenceValue as V};
 use zephium_host::contract::SettingChange;
-use zephium_ui::tokens::{space, ActiveLook as _, Depth};
+use zephium_ui::tokens::space;
+#[cfg(not(windows))]
+use zephium_ui::tokens::{ActiveLook as _, Depth};
 
 pub(in crate::shell) struct SideLayer(pub(super) gpui::WeakEntity<Shell>);
 
@@ -23,6 +25,10 @@ impl Shell {
     }
 
     pub(super) fn side_icons_only(&self) -> bool {
+        #[cfg(windows)]
+        if self.side.slide.value() > 0. && self.sidebar.target() == 0. {
+            return false;
+        }
         self.narrow_side()
             && self.side.renaming.is_none()
             && !(self.side.floating && self.sidebar.target() == 0.)
@@ -50,11 +56,53 @@ impl Shell {
             .top_0()
             .h_full()
             .w(space::s4())
-            .on_mouse_move(cx.listener(|s, _, _, cx| {
+            .on_mouse_move(cx.listener(|s, _, _window, cx| {
+                #[cfg(windows)]
+                if let Some(id) = s.open_page_id()
+                    && s.pages.borrow().has_keyboard(id, _window, cx)
+                    && _window.is_window_active()
+                {
+                    s.side.return_page = Some(id);
+                    s.pages.borrow_mut().blur(id, &s.side.focus, _window, cx);
+                }
                 s.side.floating = true;
                 cx.notify();
             }))
             .into_any_element()
+    }
+
+    #[cfg(windows)]
+    pub(super) fn side_slide(
+        &mut self,
+        open: bool,
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<zephium_page_surface::EdgeSlide> {
+        if self.sidebar.target() != 0. {
+            self.side.slide.jump(0.);
+            self.side.return_page = None;
+            return None;
+        }
+        let reduce = self.reduce();
+        let spring = &mut self.side.slide;
+        let slide = zephium_page_surface::EdgeSlide::from_left(window, width, open, |target| {
+            spring.set(target, reduce);
+            let moving = spring.step(cx.background_executor().now());
+            (spring.value(), moving)
+        });
+        // A click, a new page or another control taking focus supersedes
+        // the loan. Never queue a focus request for a page that has gone.
+        if slide.is_none()
+            && let Some(id) = self.side.return_page.take()
+            && self.side.focus.is_focused(window)
+            && window.is_window_active()
+            && self.open_page_id() == Some(id)
+            && self.pages.borrow().presented(id)
+        {
+            self.pages.borrow_mut().focus(id, window, cx);
+        }
+        slide
     }
 
     pub(super) fn side_surface(
@@ -66,11 +114,21 @@ impl Shell {
         if !floating {
             return slot;
         }
-        let look = cx.look();
+        #[cfg(not(windows))]
+        let slot = {
+            let look = cx.look();
+            slot.bg(look.tone.overlay)
+                .shadow(look.shadow(Depth::Overlay))
+        };
         slot.occlude()
-            .bg(look.tone.overlay)
-            .shadow(look.shadow(Depth::Overlay))
-            .on_mouse_move(cx.listener(|_, _, _, cx| cx.stop_propagation()))
+            .on_mouse_move(cx.listener(|_s, _, _, cx| {
+                #[cfg(windows)]
+                if !_s.side.floating && _s.side.slide.moving() {
+                    _s.side.floating = true;
+                    cx.notify();
+                }
+                cx.stop_propagation();
+            }))
             .on_hover(cx.listener(|s, over, _, cx| {
                 if !over && s.side.floating && s.side.renaming.is_none() && s.side.drag.is_none() {
                     s.side.floating = false;

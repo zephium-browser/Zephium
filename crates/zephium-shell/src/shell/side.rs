@@ -33,6 +33,8 @@ use zephium_ui::parts::sidebar::{
 use zephium_ui::parts::{AppIcon, Lead, RunState, Turning};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::size;
+#[cfg(windows)]
+use zephium_ui::tokens::ActiveLook as _;
 
 use super::board::run_state as card_run;
 use super::field::card_sign;
@@ -63,6 +65,10 @@ pub struct SideState {
     laid_out: bool,
     resize: Option<Pixels>,
     pub(super) floating: bool,
+    #[cfg(windows)]
+    pub(super) slide: crate::motion::Spring,
+    #[cfg(windows)]
+    return_page: Option<CardId>,
     drag: Option<drag::Drag>,
     targets: zephium_ui::parts::sidebar::DropAreas,
     outline: Outline,
@@ -113,6 +119,10 @@ impl SideState {
             was_narrow: false,
             resize: None,
             floating: false,
+            #[cfg(windows)]
+            slide: crate::motion::Spring::new(0.),
+            #[cfg(windows)]
+            return_page: None,
             drag: None,
             targets: Default::default(),
             outline: Outline::load(choices),
@@ -449,6 +459,10 @@ impl Shell {
         }
         let width = self.side_width();
         let floating = self.side.floating && self.sidebar.target() == 0.;
+        #[cfg(windows)]
+        let slide = self.side_slide(floating, width, window, cx);
+        #[cfg(windows)]
+        let floating = slide.is_some();
         let edge = if floating { width } else { well.left() };
         let slot = div()
             .id("sidebar-slot")
@@ -466,6 +480,18 @@ impl Shell {
         }
         let slot = if floating {
             slot.child(zephium_ui::parts::covers("floating-sidebar", window, cx))
+        } else {
+            slot
+        };
+        #[cfg(windows)]
+        let slot = if let Some(slide) = slide {
+            let look = cx.look();
+            slide.surface(
+                slot,
+                zephium_ui::tokens::radius::card(),
+                look.tone.overlay,
+                look.shadow(zephium_ui::tokens::Depth::Overlay),
+            )
         } else {
             slot
         };

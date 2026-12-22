@@ -66,7 +66,8 @@ fn move_pointer(
             cx,
         );
         Ok(match (before, moves(cx)?) {
-            (Some((a, _)), Some((b, _))) if a != b => "page",
+            (Some((a, _)), Some((b, _))) if b == a.wrapping_add(1) => "page",
+            (Some((a, _)), Some((b, _))) if a != b => "duplicate",
             (Some((_, was)), Some((_, now))) if was != now || !result.propagate => "gpui",
             (Some(_), Some(_)) => "unconsumed",
             _ => "missing",
@@ -77,7 +78,7 @@ fn move_pointer(
 fn hit_edge(w: &Window) -> f32 {
     zephium_ui::parts::flyouts()
         .into_iter()
-        .filter(|b| b.left() == px(0.) && b.size.height == w.viewport_size().height)
+        .filter(|b| b.left() <= px(0.) && b.size.height == w.viewport_size().height)
         .map(|b| f32::from(b.right()))
         .fold(0., f32::max)
 }
@@ -146,6 +147,8 @@ fn sample(
     };
     json!({
         "floating": s.side.floating, "edge_dip": hit_edge(w), "scale": w.scale_factor(),
+        "progress": s.side.slide.value(), "moving": s.side.slide.moving(),
+        "card_focus": s.side.focus.is_focused(w),
         "presented": pages.presented(id), "live": p.as_ref().is_some_and(|p| p.live),
         "replaced": surface.is_none_or(|(current, _)| current != stage) || s.open_page_id() != Some(id),
         "generation": p.as_ref().map(|p| p.generation), "initial_generation": initial,
@@ -275,23 +278,30 @@ pub(super) async fn run(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
         };
         let begin = Instant::now();
         let mut rows = Vec::new();
-        let mut shots = [0, 60, 130].into_iter().peekable();
+        let mut shots = [0.12, 0.45, 0.76].into_iter().peekable();
+        let mut edge = sensor;
+        let mut waiting_for_leave = false;
         loop {
             let elapsed = begin.elapsed();
             let progress = (elapsed.as_secs_f32() / 0.2).min(1.);
             let (target, x, y) = if entering && rows.is_empty() {
                 ("edge", sensor * 0.5, y)
             } else if entering {
-                ("card", sensor + 70. * progress, y)
+                ("card", (sensor + 70. * progress).min(edge * 0.75), y)
             } else if step != 0 && rows.is_empty() {
-                // Native cutouts skip GPUI's bubble phase, including on_hover.
-                // Leave through the shell above the page, then re-enter the page.
-                ("leave", away, bounds.y as f32 * 0.5)
+                ("leave", away, y)
+            } else if waiting_for_leave {
+                ("hold", away, y)
             } else {
                 ("page", away + 10. * progress, y)
             };
             let dispatched = at(cx.background_executor().now());
-            let pointer = move_pointer(shell, id, x, y, cx)?;
+            // A single native move must suffice. Do not prod a stuck hover.
+            let pointer = if waiting_for_leave {
+                "held"
+            } else {
+                move_pointer(shell, id, x, y, cx)?
+            };
             tick(cx).await?;
             let mut frames = Vec::new();
             for event in collector.collect_unseen() {
@@ -323,10 +333,14 @@ pub(super) async fn run(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
             let state = cx.update(|w, cx| {
                 shell.read_with(cx, |s, cx| sample(s, id, stage, initial.generation, w, cx))
             })??;
+            edge = state["edge_dip"].as_f64().unwrap_or_default() as f32;
+            waiting_for_leave = phase == "out" && state["floating"] == true;
+            let position = state["progress"].as_f64().unwrap_or_default();
+            let travel = if entering { position } else { 1. - position };
             if (1..=2).contains(&step)
-                && shots
-                    .next_if(|&t| begin.elapsed().as_millis() >= t)
-                    .is_some()
+                && !frames.is_empty()
+                && travel < 0.95
+                && shots.next_if(|&t| travel >= t).is_some()
             {
                 println!("MEASURE shot {phase} {} {}", rows.len(), at(now));
             }
@@ -334,7 +348,7 @@ pub(super) async fn run(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
                 "cycle": step.div_ceil(2), "phase": phase, "input_ms": dispatched, "sample_ms": at(now),
                 "target": target, "x": x, "y": y, "pointer": pointer, "state": state, "frames": frames,
             }));
-            if begin.elapsed() >= Duration::from_millis(360) {
+            if begin.elapsed() >= Duration::from_millis(if step == 0 { 360 } else { 650 }) {
                 break;
             }
             ensure!(rows.len() < 512, "unexpected frame rate");

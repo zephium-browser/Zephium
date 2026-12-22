@@ -70,21 +70,35 @@ class Report(unittest.TestCase):
     def setUp(self):
         self.ticks = []
         self.shots = []
-        route = [("baseline", 762, 432, "page"), ("in", 2, 432, "gpui"),
-                 ("in", 71, 432, "gpui"), ("out", 762, 26, "gpui"), ("out", 762, 432, "page")]
-        for i, (phase, x, y, pointer) in enumerate(route):
-            state = dict(floating=phase == "in", live=True, presented=True, replaced=False,
-                         generation=3, initial_generation=3, cover="none", bounds=[8, 52, 1264, 760],
-                         scale=1, page_dpi=1, keyboard="page", gpui_page_focus=True,
-                         edge_dip=270 if phase == "in" else 4)
-            self.ticks.append(dict(phase=phase, cycle=int(i != 0), input_ms=i * 20,
-                                   sample_ms=i * 20 + 20, state=state,
-                                   x=x, y=y, pointer=pointer,
-                                   frames=[dict(late=None)] if i in (1, 3) else []))
-            if i in (1, 3):
-                self.shots.extend([dict(phase=phase, file="frame.bmp")] * 2)
-        self.page = [dict(at_ms=i * 10, delta_ms=10, sequence=i, hidden=False,
-                          moves=i, focus=True) for i in range(11)]
+        self.page = []
+        for phase, positions in (("baseline", [0] * 5), ("in", [.2, .6, .9] + [1] * 6),
+                                 ("out", [1, .8, .4, .1] + [0] * 6)):
+            for step, progress in enumerate(positions):
+                i = len(self.ticks)
+                moving = 0 < progress < 1
+                card = progress > 0
+                state = dict(floating=phase == "in" or (phase == "out" and step == 0),
+                             live=True, presented=True, replaced=False, progress=progress,
+                             generation=3, initial_generation=3, cover="none", bounds=[8, 52, 1264, 760],
+                             scale=1, page_dpi=1, keyboard="gpui" if card else "page",
+                             card_focus=card, gpui_page_focus=not card, moving=moving,
+                             edge_dip=270 * progress if card else 4)
+                frames = []
+                if moving or (phase == "in" and step == 3) or (phase == "out" and step == 4):
+                    frames.append(dict(late=None, draw_ms=step + 1, start_ms=i * 20,
+                                       end_ms=i * 20 + 10, refresh_ms=20))
+                self.ticks.append(dict(phase=phase, cycle=int(phase != "baseline"), input_ms=i * 20,
+                                       sample_ms=i * 20 + 20, state=state,
+                                       x=(2 if step == 0 else 31) if phase == "in" else 762,
+                                       y=432, pointer="gpui" if phase == "in" else "page",
+                                       frames=frames))
+                if moving and step in (1, 2):
+                    self.shots.append(dict(phase=phase, file="frame.bmp", tick=step,
+                                           start_ms=i * 20 + 11, end_ms=i * 20 + 13))
+                self.page.append(dict(at_ms=i * 20 + 5, delta_ms=20, sequence=i, hidden=False,
+                                      moves=i, focus=not card))
+        self.entering = [t for t in self.ticks if t["phase"] == "in"]
+        self.leaving = [t for t in self.ticks if t["phase"] == "out"]
 
     def report(self):
         return measure.summarize(self.ticks, self.page, self.shots, 1, 1)
@@ -92,7 +106,9 @@ class Report(unittest.TestCase):
     def test_idle_ticks_and_unknown_lateness_are_not_successful_frames(self):
         result = self.report()
         self.assertEqual(result["issues"], [])
-        self.assertEqual((result["ticks"], result["draws"], result["unknown_lateness"]), (5, 2, 2))
+        self.assertEqual((result["ticks"], result["draws"], result["unknown_lateness"]), (24, 8, 8))
+        self.assertEqual([(r["draws"], r["page_frames"], r["worst_draw_ms"])
+                          for r in result["slides"]], [(4, 4, 4), (4, 4, 5)])
 
     def test_direct_page_exit_leaves_card_open_and_window_backgrounded(self):
         for t in self.ticks:
@@ -102,12 +118,12 @@ class Report(unittest.TestCase):
                 t["state"].update(floating=True, edge_dip=270)
         self.shots = [dict(error="Measured window was in the background")] * 6
         self.assertEqual(self.report()["issues"], [
-            "1 exit went directly to the page and skipped GPUI hover leave",
+            "1 direct page move did not close the card",
             "Measured window was in the background",
         ])
 
     def test_each_trip_must_restore_the_edge_and_reach_the_page(self):
-        second = [dict(t, cycle=2, state=t["state"].copy()) for t in self.ticks[1:]]
+        second = [dict(t, cycle=2, state=t["state"].copy()) for t in self.entering + self.leaving]
         ticks = self.ticks + second
         self.assertIsNone(measure.trip_failure(ticks, 2))
         second[-1]["pointer"] = "unconsumed"
@@ -116,28 +132,69 @@ class Report(unittest.TestCase):
         self.assertIn("2 hidden sidebar edge", measure.trip_failure(ticks, 2))
 
     def test_a_draw_alone_cannot_prove_a_card_over_the_page(self):
-        self.ticks[2]["x"] = 6
+        for t in self.entering[1:]:
+            t["x"] = 6
         self.assertIn("card over the page", self.report()["issues"][0])
-        self.ticks[1]["x"] = 4
+        self.entering[0]["x"] = 4
         self.assertIn("missed the hidden sidebar edge", self.report()["issues"][0])
 
     def test_idle_open_or_close_cannot_pass(self):
-        for index in (1, 3):
-            frames = self.ticks[index]["frames"]
-            self.ticks[index]["frames"] = []
+        for trip in (self.entering, self.leaving):
+            frames = [t["frames"] for t in trip]
+            for t in trip:
+                t["frames"] = []
             self.assertIn("without a presentation", self.report()["issues"][0])
-            self.ticks[index]["frames"] = frames
+            for t, saved in zip(trip, frames):
+                t["frames"] = saved
+
+    def test_page_crossing_must_be_direct_and_delivered_once(self):
+        leave = self.leaving[0]
+        for y, pointer, issue in [(26, "gpui", "missed the live page"),
+                                  (432, "gpui", "exactly once"), (432, "duplicate", "exactly once")]:
+            leave.update(y=y, pointer=pointer)
+            self.assertIn(issue, self.report()["issues"][0])
+
+    def test_snap_with_later_draws_is_not_a_slide(self):
+        for t in self.entering:
+            t["state"].update(moving=False, edge_dip=270, progress=1)
+        self.assertIn("missing intermediate", self.report()["issues"][0])
+
+    def test_stalled_frame_and_late_work_are_reported_separately(self):
+        self.entering[1]["frames"][0].update(late=True, end_ms=150)
+        slide = self.report()["slides"][0]
+        self.assertEqual((slide["late"], slide["long_intervals"]), (1, 1))
+        self.assertIn("1 in missed slide budget", self.report()["issues"])
+
+    def test_page_samples_only_at_rest_and_delayed_captures_do_not_pass(self):
+        self.page = [s for s in self.page if not 100 <= s["at_ms"] <= 170]
+        for shot in self.shots:
+            shot["end_ms"] += 500
+        issues = self.report()["issues"]
+        self.assertIn("1 in missing page frames during motion", issues)
+        self.assertIn("No mid-slide capture for in", issues)
+
+    def test_keyboard_must_return_to_the_same_page(self):
+        self.leaving[-1]["state"]["keyboard"] = "gpui"
+        self.assertIn("Unexpected settled Windows keyboard owner", self.report()["issues"])
+
+    def test_slow_page_while_gpui_meets_budget(self):
+        self.page[6]["at_ms"] += 12
+        self.assertIn("1 in page missed a refresh during motion", self.report()["issues"])
+
+    def test_document_cannot_take_focus_mid_slide(self):
+        self.page[8]["focus"] = True
+        self.assertIn("Unexpected document focus", self.report()["issues"])
 
     def test_hidden_then_restored_and_stolen_focus_survive_summary(self):
         self.ticks[1]["state"].update(generation=4, keyboard="gpui")
-        self.ticks[1]["pointer"] = "page"
+        self.entering[0]["pointer"] = "page"
         self.page[3].update(hidden=True, delta_ms=None)
         issues = self.report()["issues"]
         for reason in ("Document hidden", "Page hidden", "Page keyboard", "Edge or sidebar"):
             self.assertTrue(any(message.startswith(reason) for message in issues), issues)
 
     def test_missing_motion_or_page_samples_cannot_pass(self):
-        for t in self.ticks[1:3]:
+        for t in self.entering:
             t["state"]["floating"] = False
         self.page.clear()
         self.shots.clear()

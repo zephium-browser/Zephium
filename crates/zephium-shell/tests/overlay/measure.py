@@ -1,7 +1,7 @@
 """Run with a zephium-shell built with --features measure-overlay.
 
 Keep its window in front and unobstructed. Trips go from the page to the
-edge, into the card, above the page and back onto it. Only the first trip
+edge, into the card and straight back onto the page. Only the first trip
 requests captures. Compare later trips for timings free of screen readback. A scale
 override exercises GPUI layout/rasterization and the page controller only.
 """
@@ -138,7 +138,7 @@ def trip_failure(ticks, cycles):
         leaving = [t for t in ticks if t["cycle"] == cycle and t["phase"] == "out"]
         if not entering or not 0 <= entering[0]["x"] < sensor:
             return f"{cycle} missed the hidden sidebar edge"
-        if any(t["pointer"] == "page" for t in entering):
+        if any(t["pointer"] in ("page", "duplicate") for t in entering):
             return "Edge or sidebar move forwarded to page"
         if entering[0]["pointer"] != "gpui":
             return f"{cycle} edge move did not reach GPUI"
@@ -150,27 +150,99 @@ def trip_failure(ticks, cycles):
         if not opened["bounds"]:
             return f"{cycle} page bounds missing under the card"
         left, top, width, height = opened["bounds"]
-        if not any(max(sensor, left) <= t["x"] < min(opened["edge_dip"], left + width)
+        if not any(max(sensor, left) <= t["x"] < min(t["state"]["edge_dip"], left + width)
                    and top <= t["y"] < top + height and t["pointer"] == "gpui"
                    and t["state"]["floating"] for t in entering[1:]):
             return f"{cycle} pointer did not enter the card over the page"
         if not leaving:
             return f"{cycle} missing card exit"
         leave = leaving[0]
-        if leave["pointer"] == "page":
-            return f"{cycle} exit went directly to the page and skipped GPUI hover leave"
         if leave["x"] < opened["edge_dip"]:
             return f"{cycle} exit stayed inside the card"
-        if not 0 <= leave["y"] < top:
-            return f"{cycle} exit missed the strip above the page"
-        if leave["pointer"] != "gpui" or leaving[-1]["state"]["floating"]:
-            return f"{cycle} GPUI hover leave did not close the card"
+        if not (left <= leave["x"] < left + width and top <= leave["y"] < top + height):
+            return f"{cycle} exit missed the live page"
+        if leave["pointer"] != "page":
+            return f"{cycle} exit did not reach the page exactly once"
+        if leaving[-1]["state"]["floating"]:
+            return f"{cycle} direct page move did not close the card"
         if not any(t["frames"] for t in leaving):
             return f"{cycle} card closed without a presentation"
         if leaving[-1]["state"]["edge_dip"] != sensor:
             return f"{cycle} hidden sidebar edge was not restored"
-        if len(leaving) < 2 or any(t["pointer"] != "page" for t in leaving[1:]):
+        if not any(t["pointer"] == "page" for t in leaving[1:]) or any(
+                t["pointer"] not in ("page", "held") for t in leaving[1:]):
             return f"{cycle} return move did not reach the page"
+        for trip, target in ((entering, 1), (leaving, 0)):
+            last = trip[-1]["state"]
+            if last["moving"] or last["progress"] != target:
+                return f"{cycle} slide did not settle"
+            edges = {t["state"]["edge_dip"] for t in trip if t["frames"]
+                     and t["state"]["moving"] and sensor < t["state"]["edge_dip"] < opened["edge_dip"]}
+            if len(edges) < 2:
+                return f"{cycle} {trip[0]['phase']} missing intermediate presentations"
+
+
+def slide_report(trip, page):
+    # Bound both streams by the same presentations. Exclude the idle interval
+    # before the first draw and the dwell after the spring has settled.
+    active = [i for i, t in enumerate(trip) if t["state"]["moving"]]
+    if not active:
+        return None
+    motion = trip[active[0]:active[-1] + 2]
+    frames = [f for t in motion for f in t["frames"] if f["start_ms"] >= trip[0]["input_ms"]]
+    if not frames:
+        return None
+    start, end = frames[0]["start_ms"], frames[-1]["end_ms"]
+    samples = [s for s in page if start <= s["at_ms"] <= end]
+    intervals = [b["end_ms"] - a["end_ms"] for a, b in zip(frames, frames[1:])]
+    refresh = next((f["refresh_ms"] for f in frames if f["refresh_ms"]), None)
+    page_times = [start, *(s["at_ms"] for s in samples), end]
+    page_gaps = [b - a for a, b in zip(page_times, page_times[1:])]
+    return dict(cycle=trip[0]["cycle"], phase=trip[0]["phase"], duration_ms=end - start,
+                refresh_ms=refresh, first_present_ms=frames[0]["end_ms"] - trip[0]["input_ms"],
+                draws=len(frames), late=sum(f["late"] is True for f in frames),
+                unknown_lateness=sum(f["late"] is None for f in frames),
+                worst_draw_ms=max(f["draw_ms"] for f in frames),
+                worst_interval_ms=max(intervals, default=None),
+                long_intervals=sum(dt > 1.5 * f["refresh_ms"] for dt, f in zip(intervals, frames[1:])
+                                   if f["refresh_ms"]),
+                long_page_intervals=sum(dt > 1.5 * refresh for dt in page_gaps) if refresh else None,
+                page_frames=len(samples), max_page_ms=max((s["delta_ms"] for s in samples), default=None))
+
+
+def focus_issue(ticks, page):
+    if any(t["state"]["keyboard"] == "background" for t in ticks):
+        return "Measured window was in the background"
+    # The first out tick may have delivered the leave but not yet drawn
+    # the first closing frame. The card still has the keyboard then.
+    owner = False
+    since = ticks[0]["input_ms"]
+    index = 0
+    for i, t in enumerate(ticks):
+        s = t["state"]
+        card = t["phase"] == "in" or s["progress"] > 0 or s["floating"]
+        if card != owner:
+            since = t["input_ms"]
+            owner = card
+        if s["card_focus"] != card or s["gpui_page_focus"] == card:
+            return "Unexpected keyboard owner in GPUI"
+        if card and s["keyboard"] != "gpui":
+            return "Card did not take the Windows keyboard"
+        if t["phase"] == "baseline" and s["keyboard"] != "page":
+            return "Page keyboard focus lost during baseline"
+        # MoveFocus and document.hasFocus() follow native focus asynchronously.
+        # Allow a short handoff, then check every sample through the next change.
+        settled = i + 1 == len(ticks) or ticks[i + 1]["phase"] != t["phase"]
+        check_after = since if t["phase"] == "baseline" else since + 50
+        if (settled or t["sample_ms"] > check_after) and s["keyboard"] != ("gpui" if card else "page"):
+            return "Unexpected settled Windows keyboard owner"
+        while index < len(page) and page[index]["at_ms"] <= t["sample_ms"]:
+            sample = page[index]
+            if sample["at_ms"] >= check_after and sample["focus"] == card:
+                return "Unexpected document focus"
+            index += 1
+        if settled and (not index or page[index - 1]["at_ms"] < t["sample_ms"] - 80):
+            return "Missing settled document focus"
 
 
 def summarize(ticks, samples, shots, cycles, scale):
@@ -196,14 +268,23 @@ def summarize(ticks, samples, shots, cycles, scale):
         issues.append("Scale changed or override lost")
     if any(s["bounds"] != states[0]["bounds"] for s in states):
         issues.append("Page bounds changed")
-    if any(s["keyboard"] == "background" for s in states):
-        issues.append("Measured window was in the background")
-    elif any(s["keyboard"] != "page" for s in states):
-        issues.append("Page keyboard focus lost in Windows")
-    elif any(not s["gpui_page_focus"] for s in states):
-        issues.append("Page keyboard focus lost in GPUI")
-    elif any(not s["focus"] for s in page):
-        issues.append("Document lost focus")
+    if issue := focus_issue(ticks, page):
+        issues.append(issue)
+    slides = []
+    for cycle in range(1, cycles + 1):
+        for phase in ("in", "out"):
+            trip = [t for t in ticks if t["cycle"] == cycle and t["phase"] == phase]
+            report = slide_report(trip, page)
+            if not report and not failure:
+                issues.append(f"{cycle} {phase} missing slide timings")
+            if report:
+                slides.append(report)
+                if not report["page_frames"]:
+                    issues.append(f"{cycle} {phase} missing page frames during motion")
+                elif report["long_page_intervals"]:
+                    issues.append(f"{cycle} {phase} page missed a refresh during motion")
+                if report["late"] or report["long_intervals"]:
+                    issues.append(f"{cycle} {phase} missed slide budget")
     if not any(t["pointer"] == "page" for t in ticks) or not page or page[-1]["moves"] == page[0]["moves"]:
         issues.append("No confirmed page pointer movement")
     errors = sorted({s["error"] for s in shots if "error" in s})
@@ -211,10 +292,20 @@ def summarize(ticks, samples, shots, cycles, scale):
         issues.extend(error for error in errors if error not in issues)
     elif any(sum(s["phase"] == phase and "file" in s for s in shots) < 2 for phase in ("in", "out")):
         issues.append("Too few capture requests")
+    else:
+        for phase in ("in", "out"):
+            trip = [t for t in ticks if t["cycle"] == 1 and t["phase"] == phase]
+            if not any(shot["phase"] == phase and 0 <= shot["tick"] < len(trip)
+                       and trip[shot["tick"]]["state"]["moving"]
+                       and shot["start_ms"] >= trip[0]["input_ms"]
+                       and any(.02 < t["state"]["progress"] < .98 and t["sample_ms"] >= shot["end_ms"]
+                               for t in trip)
+                       for shot in shots):
+                issues.append(f"No mid-slide capture for {phase}")
     edges = sorted({s["edge_dip"] for s in states})
     if len(edges) < 2:
         issues.append("No change in sidebar hit region")
-    return dict(cycles=cycles, ticks=len(ticks), draws=len(frames), observed_edges_dip=edges,
+    return dict(cycles=cycles, slides=slides, ticks=len(ticks), draws=len(frames), observed_edges_dip=edges,
                 late=sum(f["late"] is True for f in frames),
                 unknown_lateness=sum(f["late"] is None for f in frames),
                 page_frames=len(page), max_page_ms=max((s["delta_ms"] for s in page), default=None),
