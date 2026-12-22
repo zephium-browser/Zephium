@@ -59,36 +59,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     }
 
     /// Figures on the page that nothing read supports, or a choice someone
-    /// will act on: both are worth a second reading.
-    pub(super) fn second_reading(&self) -> Option<model::review::Review> {
-        if self.pages() < 2
-            || self.state.acts()
-            || self.state.earlier.private
-            || self.state.private_outline
-            || self.state.visited()
-            || !self.state.recalled.is_empty()
-        {
+    /// will act on: both are worth a second look. Asks for it.
+    pub(super) fn second_reading(&self) -> Option<String> {
+        if self.pages() == 0 || self.state.acted() {
             return None;
         }
-        let words = &self.state.chat.page;
-        let doubtful = written::doubtful(words, &self.paper());
+        let doubtful = written::doubtful(&self.state.chat.page, &self.paper());
         let choice = self.answer().blocks().iter().any(|b| {
             matches!(&b.part, Part::Written { section: Section::Grid { rows, .. } } if rows.len() > 1)
         });
-        (choice || !doubtful.is_empty()).then(|| model::review::Review {
-            question: self.state.words(),
-            written: words.clone(),
-            doubtful,
-            pages: self
-                .state
-                .sources
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.page.is_some() && !matches!(s.kind, CardKind::Image(_)))
-                .map(|(i, s)| conversation::evidence(i, s))
-                .collect(),
-            boundary: zephium_agentic::PageDataBoundary::for_run(self.key().run.bytes()),
-        })
+        (choice || !doubtful.is_empty()).then(|| model::review::ask(&doubtful))
     }
 
     pub(super) async fn amend(&mut self, fixes: &[model::review::Fix]) -> Result<()> {

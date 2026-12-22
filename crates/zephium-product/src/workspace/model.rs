@@ -99,6 +99,7 @@ pub(super) struct Offered {
     /// A page that was read offers something to press or fill in.
     pub acts: bool,
     pub last: bool,
+    pub stronger: bool,
 }
 
 fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
@@ -251,7 +252,7 @@ pub(super) fn turn(
         reasoning: model.entry.supports.reasoning.then_some(
             // Weighing several pages against each other takes thought; the
             // first look at a question should not.
-            if offered.pages > 1 {
+            if offered.pages > 1 && !offered.stronger {
                 WorkModelReasoning::Medium
             } else {
                 WorkModelReasoning::Low
@@ -390,7 +391,15 @@ pub(super) fn parse(call: WorkModelToolCall) -> std::result::Result<Tool, String
             let unit = arguments["unit"].as_str().unwrap_or("");
             arguments = json!({"kind":"table","columns":["",unit],"rows":[[label,{"calculated":arguments["formula"],"unit":unit}]]});
         } else {
+            let named = arguments
+                .as_object_mut()
+                .filter(|_| kind == "time")
+                .and_then(|o| o.remove("asked"))
+                .is_some_and(|s| s.as_str().is_some_and(|s| !s.trim().is_empty()));
             if kind == "time" && arguments["at"] == "now" {
+                if named {
+                    return Err("They named a time: give at as that time.".into());
+                }
                 arguments["at"] = json!(jiff::Timestamp::now()
                     .to_zoned(jiff::tz::TimeZone::UTC)
                     .strftime("%Y-%m-%dT%H:%M")

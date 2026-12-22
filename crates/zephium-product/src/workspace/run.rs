@@ -89,8 +89,11 @@ pub(super) const MAX_FETCHES: usize = 12;
 const RESEARCH_TIME: Duration = Duration::from_secs(100);
 const RESEARCH_COST: u32 = 200_000;
 pub(super) const MAX_EVIDENCE: usize = 96 * 1024;
-/// What one page may keep, so the run can read several.
-const MAX_PAGE_EVIDENCE: usize = 20 * 1024;
+/// What one page the person attached may keep. They chose it, so it gets
+/// more room than a page the run found.
+pub const ATTACHED_PAGE: usize = 10 * 1024;
+/// Room for all they attached; the rest stays for what the run finds.
+const ATTACHED: usize = 64 * 1024;
 
 impl State {
     pub(super) fn searches(&self) -> usize {
@@ -163,10 +166,13 @@ impl State {
         self.request.workspace
             || self.chosen().next().is_some()
             || !self.request.workflows.is_empty()
-            || self
-                .record
-                .iter()
-                .any(|a| matches!(a, Activity::Asked(..) | Activity::Used(..)))
+            || self.acted()
+    }
+    /// Whether it did something in a page, or asked to.
+    pub(super) fn acted(&self) -> bool {
+        self.record
+            .iter()
+            .any(|a| matches!(a, Activity::Asked(..) | Activity::Used(..)))
     }
     pub fn words(&self) -> String {
         let mut words = self.request.words.clone();
@@ -239,7 +245,7 @@ impl State {
         self.request.validate()?;
         for s in &self.sources {
             require(
-                safe(&s.text, MAX_CONTEXT_ITEM_BYTES)
+                safe(&s.text, ATTACHED_PAGE)
                     && s.changed > 0
                     && s.detail
                         .as_ref()
@@ -548,12 +554,11 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
                 key,
                 generation: 0,
                 issued: Some(issued.min(snapshot.revision)),
+                // What they attached is read before anything is asked.
                 queue: request
                     .selected
                     .iter()
-                    .filter(|s| {
-                        (request.beside || s.quote.is_some()) && !earlier.cards.contains(&s.card)
-                    })
+                    .filter(|s| !earlier.cards.contains(&s.card))
                     .cloned()
                     .collect(),
                 fetches: vec![],
@@ -616,6 +621,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             recv,
             actions: vec![],
             pending: None,
+            broken: 0,
             events: vec![],
             failed: false,
             dropped: None,
@@ -883,6 +889,8 @@ pub struct Run<H> {
     send: mpsc::Sender<Command>,
     recv: mpsc::Receiver<Command>,
     failed: bool,
+    /// How often the line to the model broke while it wrote.
+    broken: u8,
     /// What the last publish left out, told to the lead next turn.
     dropped: Option<String>,
     /// Blocks already told what was left out of them; telling twice only
@@ -1231,6 +1239,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
                 if selection.is_some() {
                     item["selected"] = json!(true);
+                    if read.is_none() {
+                        item["could_not_be_read"] = json!(true);
+                    }
                 }
                 if open {
                     item["open"] = json!(true);

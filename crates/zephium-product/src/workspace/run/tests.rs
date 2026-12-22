@@ -694,8 +694,9 @@ async fn a_page_the_run_opened_reads_after_it_moves_but_a_chosen_card_does_not()
         }
     };
     let mut chosen = service.start(scope, request.clone()).await.unwrap();
-    assert!(chosen.state.queue.is_empty());
+    // What they attached is read at once, and only as they chose it.
     let selection = chosen.state.request.selected[0].clone();
+    assert_eq!(chosen.state.queue.len(), 1);
     moved(selection.card).await;
     assert_eq!(chosen.read(selection).await, Err(Error::Invalid));
     assert!(chosen.state.sources.is_empty());

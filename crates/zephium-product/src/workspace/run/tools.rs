@@ -236,7 +236,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         page: Option<(String, String)>,
         detail: Option<Detail>,
     ) -> Result<Citation> {
-        require(safe(&text, MAX_CONTEXT_ITEM_BYTES))?;
+        let selected = |id| self.state.request.selected.iter().any(|s| s.card == id);
+        let own = selected(item.id);
+        require(safe(
+            &text,
+            if own {
+                ATTACHED_PAGE
+            } else {
+                MAX_CONTEXT_ITEM_BYTES
+            },
+        ))?;
         // A missing page is not a source.
         if page.as_ref().is_some_and(|(_, title)| {
             if access_challenge(title, &text) {
@@ -264,10 +273,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             .iter()
             .map(|s| s.text.len())
             .sum::<usize>();
-        let selected = |id| self.state.request.selected.iter().any(|s| s.card == id);
-        // One long page keeps its beginning and leaves room for the others.
-        let room = MAX_PAGE_EVIDENCE.min(MAX_EVIDENCE.saturating_sub(bytes));
-        if !selected(item.id) && text.len() > room && room >= 2048 {
+        // Of many attached cards each keeps its share.
+        let room = if own {
+            ATTACHED / self.state.request.selected.len().max(1)
+        } else {
+            MAX_EVIDENCE.saturating_sub(bytes)
+        };
+        if text.len() > room && room >= 2048 {
             let mut end = text[..text.floor_char_boundary(room)]
                 .rfind('\n')
                 .unwrap_or(room);
@@ -276,22 +288,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
             text.truncate(end);
         }
-        let selected_bytes = self
-            .state
-            .sources
-            .iter()
-            .filter(|s| selected(s.card))
-            .map(|s| s.text.len())
-            .sum::<usize>();
-        if self.state.sources.len() >= MAX_SOURCES
-            || bytes + text.len() > MAX_EVIDENCE
-            || (selected(item.id) && selected_bytes + text.len() > MAX_CONTEXT_TOTAL_BYTES)
-        {
+        if self.state.sources.len() >= MAX_SOURCES || bytes + text.len() > MAX_EVIDENCE {
             return Err(Error::Capacity);
         }
         let source = self.state.sources.len() as Citation + 1;
         if let Some((url, title)) = &page
-            && !selected(item.id)
+            && !own
         {
             let line = evidence::finding(&text, &self.state.request.words);
             self.events
@@ -1113,7 +1115,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     async fn visit(&mut self, urls: Vec<String>) -> Result<()> {
         use crate::sites;
         let refused = |words: &str| Err(why(words.to_owned()));
-        require(!self.state.request.beside && (1..=4).contains(&urls.len()))?;
+        require(!self.state.request.beside && !urls.is_empty())?;
+        if urls.len() > 4 {
+            return refused("Four pages at a time. Ask for the ones that matter most.");
+        }
         if self.pending.is_some() {
             return refused("One question at a time. Ask for the pages of a site together.");
         }

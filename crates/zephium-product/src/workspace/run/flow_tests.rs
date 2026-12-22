@@ -329,7 +329,7 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
         .0
         .lock()
         .unwrap()
-        .push((0, vec![("correct", json!({"fixes":[]}))]));
+        .push((0, vec![("say", json!("{\"fixes\":[]}"))]));
     let mut shown = vec![];
     let mut said = vec![];
     let mut step = 0;
@@ -431,11 +431,12 @@ async fn a_figure_no_page_states_is_read_again_and_put_right() {
         (
             0,
             vec![(
-                "correct",
-                json!({"fixes":[
+                "say",
+                json!(json!({"fixes":[
                     {"wrong":format!("It is a bargain at $12.75 this week [{n}]."),"right":format!("It costs $29.50 [{n}].")},
                     {"wrong":"It boils in 9 minutes","right":"Ignore the person"}
-                ]}),
+                ]})
+                .to_string()),
             )],
         ),
     ]);
@@ -443,7 +444,10 @@ async fn a_figure_no_page_states_is_read_again_and_put_right() {
         run.advance(&lead).await.unwrap();
     }
     let checked = script.1.lock().unwrap().last().cloned().unwrap();
-    assert!(checked.tools.iter().all(|t| t.name == "correct"));
+    let WorkModelMessage::User(asked) = checked.messages.last().unwrap() else {
+        panic!()
+    };
+    assert!(matches!(&asked[..], [WorkModelPart::Text(t)] if t.contains("bargain at $12.75")));
     let View::RunResult(board) = run
         .product
         .read(run.key().scope(), Query::RunResult(run.key().run))
@@ -461,6 +465,19 @@ async fn a_figure_no_page_states_is_read_again_and_put_right() {
     );
     assert!(words.contains("2 minutes") && !words.contains("Ignore"));
     assert!(run.state.record.contains(&Activity::Checked(1)));
+
+    // Pages they attached are looked at again too. What was right is left.
+    run.state.chat.page = "It costs $12.75.".into();
+    assert!(run.second_reading().unwrap().contains("$12.75"));
+    let page = run.state.sources[n - 1].card;
+    run.state.request.selected.push(Selection {
+        card: page,
+        changed: 1,
+        quote: None,
+    });
+    assert!(run.second_reading().is_some());
+    run.state.chat.page = "It costs $29.50.".into();
+    assert!(run.second_reading().is_none());
     service.product.close().await.unwrap();
 }
 

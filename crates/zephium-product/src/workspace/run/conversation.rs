@@ -15,6 +15,9 @@ pub(super) struct Conversation {
     pub unnamed: bool,
     #[serde(default)]
     pub conclude: bool,
+    /// The stronger model has taken over.
+    #[serde(default)]
+    pub stronger: bool,
     /// The answer as it was written.
     #[serde(default)]
     pub page: String,
@@ -174,7 +177,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     parts.push(Text(boundary.evidence(entry.to_string())));
                 }
             }
-            if self.state.request.beside && !self.actions.is_empty() {
+            if !self.actions.is_empty() {
                 let offers = self.actions.iter().enumerate().map(|(index,a)|json!({"index":index,"source":a.source,"effect":a.action.effect,"preview":a.action.preview})).collect::<Vec<_>>();
                 parts.push(Text(
                     boundary.evidence(json!({"actions":offers}).to_string()),

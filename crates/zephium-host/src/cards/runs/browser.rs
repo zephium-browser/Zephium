@@ -42,12 +42,15 @@ fn safe(text: &str) -> bool {
         && !zephium_agentic::contains_recognized_secret(text)
 }
 fn reading(text: String) -> Result<Reading> {
+    reading_within(text, MAX_CONTEXT_ITEM_BYTES)
+}
+fn reading_within(text: String, room: usize) -> Result<Reading> {
     if !safe(&text) {
         return Err(Error::Invalid);
     }
     Ok(Reading {
         detail: None,
-        text: truncate(&text, MAX_CONTEXT_ITEM_BYTES).0,
+        text: truncate(&text, room).0,
         actions: vec![],
     })
 }
@@ -336,7 +339,13 @@ impl Host {
                 });
             }
         }
-        let keep = chosen(&read.passages);
+        // A page the person attached gets more room than one the run found.
+        let room = if mode == ReadMode::Workspace {
+            w::ATTACHED_PAGE
+        } else {
+            MAX_CONTEXT_ITEM_BYTES
+        };
+        let keep = chosen(&read.passages, room);
         for (passage, _) in read.passages.iter().zip(keep).filter(|(_, k)| *k) {
             if question.is_none() {
                 if !text.is_empty() {
@@ -384,15 +393,11 @@ impl Host {
             if !selected.is_empty() {
                 selected.push('\n');
             }
-            let body = w::page_passages(
-                &passages,
-                question,
-                MAX_CONTEXT_ITEM_BYTES.saturating_sub(selected.len()),
-            );
+            let body = w::page_passages(&passages, question, room.saturating_sub(selected.len()));
             selected.push_str(&body);
             text = selected;
         }
-        let mut result = reading(text)?;
+        let mut result = reading_within(text, room)?;
         result.actions = actions;
         *self.offers.lock().map_err(|_| Error::Unavailable)? = offers;
         Ok(result)
@@ -541,7 +546,7 @@ impl Host {
 /// Which passages fit the evidence: the page's own content and anything
 /// with a price or figure first, then what is beside it, then links and
 /// controls, and the site's chrome last. They keep their reading order.
-fn chosen(passages: &[page_reader::PagePassage]) -> Vec<bool> {
+fn chosen(passages: &[page_reader::PagePassage], mut left: usize) -> Vec<bool> {
     let rank = |p: &page_reader::PagePassage| {
         let figure = p.text.contains(['$', '€', '£', '¥', '%'])
             || p.text.split_whitespace().count() <= 12 && p.text.contains(char::is_numeric);
@@ -558,7 +563,6 @@ fn chosen(passages: &[page_reader::PagePassage]) -> Vec<bool> {
         }
     };
     let mut keep = vec![false; passages.len()];
-    let mut left = MAX_CONTEXT_ITEM_BYTES;
     for level in 0..4 {
         for (i, p) in passages.iter().enumerate() {
             if keep[i]

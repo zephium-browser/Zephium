@@ -37,9 +37,9 @@ pub(super) fn tools() -> Vec<WorkModelTool> {
     );
     add(
         "time",
-        "The time somewhere: at \"now\" from \"UTC\" to an IANA zone, or a local YYYY-MM-DDTHH:MM from one zone to another. shift_minutes moves it on.",
-        json!({"at":string,"from":string,"to":string,"source":source,"shift_minutes":{"type":"integer"}}),
-        "at from to",
+        "Tell a time in another place. asked is the time of day they name, in their words, such as 4pm or noon, and at is that time as YYYY-MM-DDTHH:MM on the clock of from: 4pm in San Francisco is 2027-03-04T16:00 from America/Los_Angeles. Only when they name no time and want to know what time it is now, asked is empty and at is \"now\". shift_minutes moves it on.",
+        json!({"asked":string,"at":string,"from":string,"to":string,"source":source,"shift_minutes":{"type":"integer"}}),
+        "asked at from to",
     );
     add(
         "conversion",

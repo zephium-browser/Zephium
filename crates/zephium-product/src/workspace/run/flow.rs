@@ -8,7 +8,8 @@ use futures_util::future::BoxFuture;
 use std::time::Instant;
 use tokio::task::JoinSet;
 use zephium_core::work::model::{
-    WorkModelError, WorkModelMessage, WorkModelPart, WorkModelToolCall,
+    WorkModelError, WorkModelMessage, WorkModelPart, WorkModelReasoning, WorkModelRequest,
+    WorkModelToolCall,
 };
 
 /// Pages opened where the person watches; the rest are read without it.
@@ -69,6 +70,26 @@ pub(super) struct Turn {
     complete: bool,
     next_text: Option<Instant>,
     last: bool,
+}
+
+/// The writer's second look at its own page.
+async fn reread(
+    writer: LeadModel,
+    request: WorkModelRequest,
+) -> Option<(WorkUsage, Vec<model::review::Fix>)> {
+    let call = writer.client.call(request, &|_| {});
+    let reply = tokio::time::timeout(Duration::from_secs(40), call);
+    let reply = reply.await.ok()?.ok()?;
+    let text: String = reply
+        .assistant
+        .iter()
+        .filter_map(|p| match p {
+            WorkModelPart::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    let usage = call::usage(&writer.entry, reply.usage);
+    Some((usage, model::review::fixes(&text)))
 }
 
 /// How long the slowest pages are worth waiting for.
@@ -307,7 +328,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     self.work.jobs.spawn(job);
                 }
                 // A card of the run's own that went away is not missed.
-                Err(Error::Missing | Error::Invalid) if !self.chosen(s.card) => {
+                // One they attached that changed since is named as unread.
+                Err(Error::Missing | Error::Invalid)
+                    if !self.chosen(s.card) || !self.state.request.beside =>
+                {
                     self.state.queue.retain(|q| q.card != s.card);
                 }
                 Err(e) => return Err(e),
@@ -483,7 +507,15 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 });
                 let origin = item.origin;
                 let failed = read.is_err();
-                self.land_card(s.clone(), *item, mode, read).await?;
+                match self.land_card(s.clone(), *item, mode, read).await {
+                    // It changed while it was read.
+                    Err(Error::Missing | Error::Invalid | Error::Stale)
+                        if self.chosen(s.card) && !self.state.request.beside =>
+                    {
+                        self.log(Activity::Refused)
+                    }
+                    other => other?,
+                }
                 if failed
                     && !search
                     && mode == ReadMode::Public
@@ -714,6 +746,46 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(())
     }
 
+    /// The next request, with everything said so far.
+    pub(super) fn request(&self, model: &LeadModel, last: bool) -> (LeadModel, WorkModelRequest) {
+        model::turn(
+            model,
+            self.state.chat.messages.clone(),
+            &model::Offered {
+                pages: self.pages(),
+                results: self.host.reads_results(),
+                unnamed: self.state.chat.unnamed,
+                memories: !self.state.chat.memories.is_empty(),
+                acts: !self.actions.is_empty(),
+                last,
+                stronger: self.state.chat.stronger,
+            },
+            &self.state.request,
+        )
+    }
+
+    /// Who goes on. The small model finds the way and answers what is quick.
+    /// A question that took more than one search is one to weigh, so the
+    /// stronger model reads what was found and writes. What is the person's
+    /// own stays with the model they talk to.
+    fn writer<'a>(&mut self, lead: &'a LeadModel) -> &'a LeadModel {
+        let stronger = lead
+            .page
+            .as_deref()
+            .filter(|_| !self.private() && self.state.searches() > 1 && self.pages() > 1);
+        if std::mem::replace(&mut self.state.chat.stronger, stronger.is_some())
+            != stronger.is_some()
+        {
+            // What one model thought is no use to the other.
+            for m in &mut self.state.chat.messages {
+                if let WorkModelMessage::Assistant(parts) = m {
+                    parts.retain(|p| !matches!(p, WorkModelPart::Replay(_)));
+                }
+            }
+        }
+        stronger.unwrap_or(lead)
+    }
+
     async fn start_turn(&mut self, model: &LeadModel, canvas: &Canvas) -> Result<()> {
         self.conversation(canvas).await?;
         let pages = self.pages();
@@ -736,19 +808,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     instruction.into(),
                 )]));
         }
-        let (model, request) = model::turn(
-            model,
-            self.state.chat.messages.clone(),
-            &model::Offered {
-                pages,
-                results: self.host.reads_results(),
-                unnamed: self.state.chat.unnamed,
-                memories: !self.state.chat.memories.is_empty(),
-                acts: !self.actions.is_empty(),
-                last,
-            },
-            &self.state.request,
-        );
+        let model = self.writer(model).clone();
+        let (model, request) = self.request(&model, last);
         let host = self.host.clone();
         if pages > 0
             && matches!(
@@ -829,7 +890,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 .arguments
                 .as_object_mut()
                 .and_then(|a| a.remove("complete"))
-                == Some(Value::Bool(true));
+                == Some(Value::Bool(true))
+            // Once pages were read, a figure still wants the answer in words.
+            && self.pages() == 0;
         match model::parse(call) {
             Err(reason) => reply.refuse(&reason),
             Ok(t @ (Tool::Use { .. } | Tool::Workflow { .. })) => {
@@ -1008,7 +1071,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             partial,
                         )]));
                 }
-                if !turn.last
+                // A line that breaks off is no reason to leave half an answer.
+                let again = interrupted && self.broken < 2;
+                self.broken += u8::from(interrupted);
+                if (!turn.last || again)
                     && (interrupted || self.pages() > 0)
                     && matches!(
                         e,
@@ -1119,14 +1185,20 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.append_results()?;
             if answers
                 && !turn.last
-                && let Some(review) = self.second_reading()
-                && let Some(lead) = turn.lead.take()
+                && let Some(ask) = self.second_reading()
+                && let Some(writer) = turn.lead.take()
             {
+                let (writer, mut request) = self.request(&writer, false);
+                let ask = vec![WorkModelPart::Text(ask)];
+                request.messages.push(WorkModelMessage::User(ask));
+                request.max_output_tokens = 2048.min(writer.entry.max_output);
+                request.reasoning = request.reasoning.map(|_| WorkModelReasoning::Low);
+
                 self.log(Activity::Checking);
                 self.work.since = Some(Instant::now());
                 self.work
                     .jobs
-                    .spawn(async move { Landed::Checked(review.read(lead).await) });
+                    .spawn(async move { Landed::Checked(reread(writer, request).await) });
             }
             if !self.work.jobs.is_empty() {
                 self.closing = true;
