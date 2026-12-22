@@ -41,6 +41,7 @@ fn main() {
     let mut prefix = String::new();
     let mut output = io::stdout().lock();
     let mut last = Value::Null;
+    let mut _server = None;
     for line in script.lines() {
         let op: Value = serde_json::from_str(line).unwrap();
         if let Some(expected) = op["expect_args"].as_array() {
@@ -169,6 +170,15 @@ fn main() {
                         && !k.to_ascii_uppercase().starts_with("TAURI_")
                         && k != "CLAUDECODE"));
             assert!(env::var_os("ZEPHIUM_GRANT").is_some());
+        }
+        if op["listen"] == true {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            fs::write(
+                path.with_extension("address"),
+                listener.local_addr().unwrap().to_string(),
+            )
+            .unwrap();
+            _server = Some(listener);
         }
         if op["grandchild"] == true {
             let child = Command::new(&path)

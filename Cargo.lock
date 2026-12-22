@@ -10123,6 +10123,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "similar",
  "specta",
  "tempfile",
  "tokio",

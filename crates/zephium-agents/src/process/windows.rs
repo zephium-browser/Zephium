@@ -192,10 +192,15 @@ impl Drop for Input {
     }
 }
 pub(super) struct Tree {
-    job: OwnedHandle,
+    job: std::sync::Arc<OwnedHandle>,
     exit: tokio::sync::oneshot::Receiver<Result<ExitStatus, Failure>>,
 }
 impl Tree {
+    pub(super) fn listeners(&self) -> super::Listeners {
+        super::Listeners {
+            job: std::sync::Arc::downgrade(&self.job),
+        }
+    }
     pub(super) async fn exited(&mut self) -> Result<ExitStatus, Failure> {
         (&mut self.exit).await.map_err(|_| Failure::Spawn)?
     }
@@ -322,7 +327,10 @@ pub(super) fn spawn(spec: &super::Command) -> Result<super::Pipes, Failure> {
         .map_err(|_| Failure::Spawn)?;
     let pipe = |h| tokio::fs::File::from_std(File::from(h));
     Ok(super::Pipes {
-        tree: Tree { job, exit },
+        tree: Tree {
+            job: std::sync::Arc::new(job),
+            exit,
+        },
         input: Box::new(input),
         output: Box::new(pipe(out)),
         error: Box::new(pipe(err)),

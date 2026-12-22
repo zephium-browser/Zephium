@@ -127,12 +127,19 @@ fn wait_exit(queue: OwnedFd) -> io::Result<ExitStatus> {
 
 pub(super) struct Tree {
     pid: i32,
+    life: std::sync::Arc<()>,
     record: Option<std::path::PathBuf>,
     release: Option<std::sync::mpsc::Sender<()>>,
     reaped: tokio::sync::oneshot::Receiver<()>,
     exited: tokio::sync::oneshot::Receiver<io::Result<ExitStatus>>,
 }
 impl Tree {
+    pub(super) fn listeners(&self) -> super::Listeners {
+        super::Listeners {
+            group: self.pid,
+            life: std::sync::Arc::downgrade(&self.life),
+        }
+    }
     fn new(pid: i32, log: Option<crate::diagnostics::SessionLog>) -> Result<Self, Failure> {
         let (tx, exited) = tokio::sync::oneshot::channel();
         let (release, released) = std::sync::mpsc::channel();
@@ -160,6 +167,7 @@ impl Tree {
         }
         Ok(Self {
             pid,
+            life: Default::default(),
             record: None,
             exited,
             release: Some(release),

@@ -397,6 +397,7 @@ impl Pairing for Local {
         let (reply, rx) = oneshot::channel();
         self.events
             .try_send(Event::Outside(Permission {
+                request: None,
                 scope,
                 run: ResourceId::generate(),
                 detail,

@@ -122,6 +122,59 @@ impl Product {
     pub(crate) fn control(&self) -> (WorkspaceControl, mpsc::Receiver<WorkflowRequest>) {
         WorkspaceControl::new(self.id, self.writer.clone(), Profile::admit)
     }
+    pub(crate) async fn conversations(
+        &self,
+        scope: Scope,
+    ) -> Result<
+        Vec<(
+            outside::Session,
+            zephium_agents::Provider,
+            outside::Conversation,
+        )>,
+        Error,
+    > {
+        self.check(scope.profile)?;
+        self.writer.conversations(scope).await
+    }
+    pub(crate) async fn entry(
+        &self,
+        key: outside::Session,
+        seq: u64,
+    ) -> Result<outside::Entry, Error> {
+        self.check(key.scope.profile)?;
+        self.writer.entry(key, seq).await
+    }
+    pub(crate) async fn transcript(
+        &self,
+        key: outside::Session,
+        before: Option<u64>,
+    ) -> Result<Vec<zephium_agents::Item>, Error> {
+        self.check(key.scope.profile)?;
+        self.writer.session_log(key, before).await
+    }
+    pub(crate) async fn session_results(
+        &self,
+        key: outside::Session,
+    ) -> Result<(Vec<outside::ResultItem>, Vec<String>), Error> {
+        self.check(key.scope.profile)?;
+        self.writer.session_results(key).await
+    }
+    pub(crate) async fn name_session(
+        &self,
+        key: outside::Session,
+        title: String,
+    ) -> Result<(), Error> {
+        self.check(key.scope.profile)?;
+        self.writer.name_session(key, title).await
+    }
+    pub(crate) async fn archive_session(
+        &self,
+        key: outside::Session,
+        archived: bool,
+    ) -> Result<(), Error> {
+        self.check(key.scope.profile)?;
+        self.writer.archive_session(key, archived).await
+    }
     pub(crate) fn sessions(&self) -> outside::Sessions {
         outside::Sessions::new(
             self.writer.clone(),

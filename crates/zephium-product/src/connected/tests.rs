@@ -558,6 +558,20 @@ async fn a_session_the_person_started_stays_in_its_workspace() {
     grant.workflows = vec![workflow];
     let client = f.program("Session", grant.clone(), Some(session.run)).await;
     call(&client, Name::Put, json!({"text":"Inside"})).await;
+    let other = f.program("Outside", f.grant(true), None).await;
+    call(
+        &other,
+        Name::Put,
+        json!({"workspace":"Other","text":"Hidden note"}),
+    )
+    .await;
+    let other_cards = call(&other, Name::Look, json!({"workspace":"Other"})).await;
+    let note = named(&other_cards, "note");
+    assert!(client.call(Name::Read, json!({"id":note})).await.is_err());
+    assert_eq!(
+        client.call(Name::Look, json!({"at":"workspaces"})).await,
+        Err(Refusal::Bound)
+    );
     for (name, params) in [
         (Name::Put, json!({"text":"Outside","workspace":"Other"})),
         (Name::Arrange, json!({"do":"new","name":"Third"})),
