@@ -87,6 +87,10 @@ impl AuthOrigin {
             format!("{host}:{}", self.port)
         }
     }
+
+    pub fn url(&self) -> String {
+        format!("{}://{}/", self.scheme, self.display_host())
+    }
 }
 
 fn default_port(scheme: &str) -> Option<u16> {
@@ -109,6 +113,22 @@ pub struct AuthChallenge {
     /// it keeps one (WebKit does). Without one (WebView2), a repeat from the
     /// same place in the same navigation counts as a failure.
     pub previous_failures: Option<u32>,
+}
+
+impl AuthChallenge {
+    pub fn extension_url(&self, main_frame_url: Option<&str>) -> String {
+        match main_frame_url.filter(|url| !url.is_empty()) {
+            Some(url) if self.proxy || names_origin(url, &self.origin) => url.to_owned(),
+            _ => self.origin.url(),
+        }
+    }
+}
+
+fn names_origin(url: &str, origin: &AuthOrigin) -> bool {
+    Url::parse(url)
+        .ok()
+        .and_then(|url| AuthOrigin::of_url(&url))
+        .is_some_and(|named| named == *origin)
 }
 
 /// A prompt shown on a tab, without anything the server wrote.
@@ -389,6 +409,44 @@ mod tests {
         assert_eq!(AuthOrigin::new("https", "", None), None);
         assert_eq!(AuthOrigin::new("https", "a b", None), None);
         assert_eq!(AuthOrigin::of_url(&Url::parse("file:///x").unwrap()), None);
+    }
+
+    #[test]
+    fn an_origin_address_keeps_ipv6_brackets_and_hides_the_default_port() {
+        assert_eq!(origin("https://[::1]:8443/").url(), "https://[::1]:8443/");
+        assert_eq!(origin("http://nas.local:80/").url(), "http://nas.local/");
+        assert_eq!(
+            origin("http://router.lan:8080/").url(),
+            "http://router.lan:8080/"
+        );
+    }
+
+    #[test]
+    fn the_extension_sees_the_origin_the_credentials_are_for() {
+        let page = challenge("https://shop.example/");
+        assert_eq!(
+            page.extension_url(Some("https://shop.example/login?next=/cart")),
+            "https://shop.example/login?next=/cart"
+        );
+        assert_eq!(
+            page.extension_url(Some("https://other.example/")),
+            "https://shop.example/"
+        );
+        assert_eq!(page.extension_url(None), "https://shop.example/");
+        assert_eq!(page.extension_url(Some("")), "https://shop.example/");
+        assert_eq!(
+            page.extension_url(Some("not a url")),
+            "https://shop.example/"
+        );
+        let proxy = AuthChallenge {
+            proxy: true,
+            ..challenge("http://proxy.corp:3128/")
+        };
+        assert_eq!(
+            proxy.extension_url(Some("https://shop.example/")),
+            "https://shop.example/"
+        );
+        assert_eq!(proxy.extension_url(None), "http://proxy.corp:3128/");
     }
 
     #[test]
