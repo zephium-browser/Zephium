@@ -84,6 +84,30 @@ enum Action {
     Remove,
 }
 
+// Only the presentation plan can request shadow delivery. No new list
+// syntax or deserializable policy action grants access to component trees.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum DocumentAction<'a> {
+    Shadow,
+    #[serde(untagged)]
+    Apply(&'a Action),
+}
+
+// The shortcut row, banner and feed ads are in nested open roots. Share
+// only the applicable list hides, after exceptions, with those components.
+const COMPONENT_HIDES: &[&str] = &[
+    r#".me-stripe-tile-content:has(a[href*="?"] .me-stripe-title-subtitle)"#,
+    ".ad-banner-wrapper",
+    ".bannerAdContainer-DS-EntryPoint1-1",
+    ".drrTopAdWrapper",
+    ".ad-container",
+    ".display-ad-container",
+    ".display-ads-container",
+    ".DisplayAdsWC",
+    "display-ads",
+];
+
 // Only flat declarations. CSS escapes, resource functions, comments and
 // nested rules cannot cross this boundary, including on a cache hit.
 fn valid_style(style: &str) -> bool {
@@ -821,12 +845,19 @@ impl zephium_core::blocker::DocumentStyleProvider for CosmeticPolicy {
         }
         selectors.retain(|sel| !exceptions.contains(sel.as_str()));
 
+        let mut dom = Vec::new();
+        if host == "www.msn.com" {
+            for &selector in COMPONENT_HIDES {
+                if selectors.contains(selector) {
+                    dom.push((selector, DocumentAction::Shadow));
+                }
+            }
+        }
         let mut css = String::new();
         for selector in selectors {
             css.push_str(&selector);
             css.push_str("{display:none!important}\n");
         }
-        let mut dom = Vec::new();
         for &(selector, action) in actions.difference(&cancelled) {
             match action {
                 Action::Style(style) => {
@@ -835,7 +866,9 @@ impl zephium_core::blocker::DocumentStyleProvider for CosmeticPolicy {
                     css.push_str(style);
                     css.push_str("}\n");
                 }
-                Action::Remove | Action::Filter(_) => dom.push((selector, action)),
+                Action::Remove | Action::Filter(_) => {
+                    dom.push((selector, DocumentAction::Apply(action)))
+                }
             }
         }
         let actions = serde_json::to_string(&dom).map_err(|_| DocumentStyleFailure::Unavailable)?;
@@ -1207,6 +1240,26 @@ mod tests {
     use super::*;
 
     use zephium_core::blocker::DocumentStyleProvider;
+    #[test]
+    fn shadow_hides_follow_the_site_rules_and_their_exceptions() {
+        let policy = CosmeticPolicy::compile([
+            r#"msn.com##.me-stripe-tile-content:has(a[href*="?"] .me-stripe-title-subtitle)
+msn.com##.ad-banner-wrapper
+msn.com##.display-ads-container
+##display-ads
+msn.com##.ad-container
+msn.com#@#.ad-container
+msn.com##.ordinary"#,
+        ])
+        .unwrap();
+        let for_site = |site| policy.document_plan(site).unwrap().actions;
+        let actions = for_site("https://www.msn.com/");
+        assert_eq!(actions.matches(r#""shadow""#).count(), 4, "{actions}");
+        assert!(!actions.contains(".ad-container") && !actions.contains(".ordinary"));
+        assert_eq!(&*for_site("https://www.msn.com.example/"), "[]");
+        assert_eq!(&*for_site("https://zone.msn.com/"), "[]");
+    }
+
     impl CosmeticPolicy {
         fn stylesheet(
             &self,

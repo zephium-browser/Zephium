@@ -61,6 +61,7 @@ function fixture() {
     remove() {
       this.connected = false;
     }
+    getRootNode() { return document; }
     get isConnected() {
       return this.connected;
     }
@@ -228,5 +229,36 @@ test('late text, recycled boxes, visibility and mutation floods share one idle w
   document.hidden = true;
   document.listeners.get('visibilitychange')();
   edit();
+  assert.equal(idle.size, 0);
+});
+
+test('open roots share only scoped hides and pause clears even detached roots', () => {
+  const { api, document, victim, flush, idle, mutate } = fixture();
+  const { token, url } = api.inspect();
+  const root = () => Object.assign(document.createElement('root'), {
+    nodeType: 11, adoptedStyleSheets: ['page'], firstElementChild: true,
+  });
+  const first = victim.shadowRoot = root();
+  document.documentElement.append(victim);
+  document.documentElement.firstElementChild = victim;
+  const inner = document.createElement('card');
+  inner.shadowRoot = root();
+  first.append(inner);
+  const actions = JSON.stringify([['.sponsored', 'shadow']]);
+  assert.ok(api.subscription(token, url, '0000000000000001', 'a'.repeat(64), '.ordinary{}', false, '', actions));
+  for (let i = 0; i < 10 && idle.size; i++) flush();
+  const sheet = first.adoptedStyleSheets[1];
+  assert.ok(sheet?.text.includes('.sponsored{display:none!important}'));
+  assert.ok(!sheet.text.includes('.ordinary'));
+  assert.deepEqual([...inner.shadowRoot.adoptedStyleSheets], ['page', sheet]);
+  const late = document.createElement('card');
+  late.nodeType = 1;
+  late.shadowRoot = root();
+  mutate({ type: 'childList', target: first, addedNodes: [late] });
+  flush();
+  assert.equal(late.shadowRoot.adoptedStyleSheets[1], sheet);
+  victim.connected = false;
+  assert.ok(api.subscription(token, url, '0000000000000002', 'b'.repeat(64), '', false, ''));
+  assert.equal(sheet.text, '');
   assert.equal(idle.size, 0);
 });

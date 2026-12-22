@@ -32,10 +32,34 @@
   // sheet (or its absence after a failed save) takes over.
   const picked = [];
   let generic = null;
+  // One sheet per document, emptied on pause even for detached components.
+  // Never copy the document's other rules into a component.
+  let componentSheet = null;
+  function visitComponent(state, node) {
+    const root = node.shadowRoot;
+    if (!root || state.roots.size >= 512) return;
+    if (!state.components.has(root)) {
+      if (state.componentCount >= 1024) return;
+      state.components.add(root);
+      state.componentCount++;
+      state.observer.observe(root, { subtree: true, childList: true });
+    }
+    const sheets = root.adoptedStyleSheets;
+    if (sheets && sheets.length < 256 && !sheets.includes(componentSheet)) {
+      root.adoptedStyleSheets = [...sheets, componentSheet];
+    }
+    // A shadow root is not in the host's TreeWalker. Descend separately
+    // under the same idle budget to find any nested component hosts.
+    state.roots.set(root, true);
+  }
+  function full(state) {
+    return state.seen.size >= 2048 && !state.actions.length && !state.components;
+  }
 
   function stopGeneric() {
     if (!generic) return;
     generic.observer.disconnect();
+    if (generic.components) { generic.components = new WeakSet(); generic.componentCount = 0; }
     if (generic.idle !== null) {
       if (globalThis.cancelIdleCallback) cancelIdleCallback(generic.idle);
       else clearTimeout(generic.idle);
@@ -67,7 +91,7 @@
         // No further rule can be admitted in this document/policy. Stop
         // observing rather than scanning every later mutation forever,
         // and release the now-unused per-document lookup payload.
-        if (!state.actions.length) stopGeneric(); state.index.clear(); state.exceptions.clear();
+        if (full(state)) stopGeneric(); state.index.clear(); state.exceptions.clear();
         return true;
       }
     }
@@ -125,7 +149,7 @@
       state.tokens.add(key); state.tokenBytes += key.length;
     }
     state.batch = null; state.blocked = false;
-    if (state.seen.size >= 2048 && !state.actions.length) stopGeneric();
+    if (full(state)) stopGeneric();
     else scheduleGeneric();
     return true;
   }
@@ -232,7 +256,7 @@
   }
   function scheduleGeneric() {
     const state = generic;
-    if (!state || (state.seen.size >= 2048 && !state.actions.length) || document.hidden || state.blocked || state.idle !== null || (!state.walker && !state.roots.size)) return;
+    if (!state || full(state) || document.hidden || state.blocked || state.idle !== null || (!state.walker && !state.roots.size)) return;
     const callback = deadline => {
       state.idle = null;
       if (generic !== state || document.hidden) return;
@@ -270,6 +294,12 @@
           if (document.documentElement) state.roots.set(document.documentElement, true);
           continue;
         }
+        if (state.components && !cursor.id) {
+          try { visitComponent(state, node); } catch (_) {}
+          if (node.nodeType === 11 || node.getRootNode() !== document) {
+            state.cursor = null; visited++; continue;
+          }
+        }
         if (!cursor.id) {
           if (node.id && node.id.length <= 4096 && !addGenericToken(state, `#${node.id}`)) break;
           cursor.id = true;
@@ -303,7 +333,7 @@
       : setTimeout(() => callback(null), 32);
   }
   function observeGeneric() {
-    if (!generic || (generic.seen.size >= 2048 && !generic.actions.length) || document.hidden) return;
+    if (!generic || full(generic) || document.hidden) return;
     generic.observer.observe(document, { subtree: true, childList: true, characterData: generic.watchText, attributes: true, attributeFilter: ["id", "class"] });
     if (document.documentElement) generic.roots.set(document.documentElement, true);
     scheduleGeneric();
@@ -334,17 +364,24 @@
       old.generation = generation; return true;
     }
     try {
-      const actions = JSON.parse(actionJson);
-      if (!Array.isArray(actions) || actions.length > 64) return false;
+      const plan = JSON.parse(actionJson);
+      if (!Array.isArray(plan) || plan.length > 64) return false;
+      const actions = plan.filter(([, action]) => action !== "shadow");
+      const components = plan.filter(([, action]) => action === "shadow");
       const entries = remote ? [] : JSON.parse(indexJson), exceptions = remote ? [] : JSON.parse(exceptionJson);
       if (!Array.isArray(entries) || entries.length > 50000 || !Array.isArray(exceptions) || exceptions.length > 50000) return false;
       stopGeneric(); generic = null;
       if (!setStyle("subscription", expectedToken, expectedUrl, generation, fingerprint, css)) return false;
       const lookup = remote ? indexJson : entries.length > 0;
-      if (!lookup && !actions.length) return true;
+      if (components.length) componentSheet ??= new CSSStyleSheet();
+      if (componentSheet) apply(replace, componentSheet, [
+        components.map(([selector]) => selector + "{display:none!important}").join("\n")
+      ]);
+      if (!lookup && !actions.length && !components.length) return true;
       const sheet = slots.get("subscription").sheet;
       if (!getSheets().includes(sheet)) setSheets([...getSheets(), sheet]);
       const state = { fingerprint, sheet, remote, lookup,
+        components: components.length ? new WeakSet() : null, componentCount: 0,
         actions: actions.map(action => prepareAction(sheet, action)),
         watchText: actions.some(([, action]) => action.filter?.steps.some(step => step.text || step.descendant)),
         index: remote ? null : new Map(entries), exceptions: new Set(exceptions), seen: new Set(), roots: new Map(), walker: null, cursor: null, first: false, idle: null, observer: null,

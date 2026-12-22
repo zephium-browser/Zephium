@@ -40,6 +40,16 @@ HTTP stack. Supported syntax and losses are reported, not advertised as complete
 uBlock/Safari parity. The pinned adblock-rust fork is documented in
 [`vendor/adblock/UPSTREAM.md`](../vendor/adblock/UPSTREAM.md).
 
+### Component hiding
+
+On 2026-12-22 the MSN comparison found three 100 × 70 sponsored shortcuts,
+a 112 px banner wrapper and a 300 × 304 ad component inside open shadow
+trees. The document sheet cannot reach them. On www.msn.com only, the
+matching shortcut, banner and display ad selectors left after exceptions
+also go into one shared sheet. The idle walker discovers nested roots,
+observing at most 1024 per pass. Pausing empties the sheet even for detached
+roots. Closed trees, personal hides and unrelated selectors stay out.
+
 ### Scriptlet provenance and limits
 
 The node-text, listener, timer prevention, fetch prevention, popup and
