@@ -2,12 +2,12 @@
 //! words, so that the eye never leaves its edge.
 
 use gpui::prelude::FluentBuilder as _;
-use zephium_host::cards::runs::{spoken, Section, Span, Style, Words};
+use zephium_host::cards::runs::{spoken, Item, Section, Span, Style, Wait, Words};
 use zephium_ui::parts::answer::{
-    self as look, Act, Cited, Course, Facts, Hears, Lines, Mark, Onward, Prose, Quote, Run, Shelf,
-    Shot, Snippet, Strip, Thing, Trace, Way,
+    self as look, Act, Cited, Course, Hears, Lines, Mark, Onward, Prose, Quote, Run, Shelf, Shot,
+    Snippet, Strip, Thing, Trace, Way,
 };
-use zephium_ui::parts::found::Still;
+use zephium_ui::parts::found::{self, Still, Whose};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{space, text, Step};
 
@@ -66,6 +66,8 @@ enum Voice {
     Glance,
     Opens,
     Goes,
+    /// What is said after the things, as quiet as the words before them.
+    After,
 }
 
 impl AnswerView {
@@ -102,15 +104,7 @@ impl AnswerView {
 
 /// The pages a section rests on.
 pub(super) fn cites(section: &Section) -> Vec<Cite> {
-    let of = |words: &Words| {
-        words
-            .iter()
-            .filter_map(|s| match s {
-                Span::Cite(n) => Some(*n),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
+    let of = |words: &Words| words.iter().filter_map(Span::page).collect::<Vec<_>>();
     let mut out: Vec<Cite> = match section {
         Section::Title { .. }
         | Section::Heading { .. }
@@ -126,12 +120,39 @@ pub(super) fn cites(section: &Section) -> Vec<Cite> {
             .chain(heads.iter().copied())
             .collect(),
         Section::Items { items } => items.iter().flat_map(|i| of(&i.detail)).collect(),
+        Section::Waits { items } => {
+            let each = |i: &Wait| {
+                let steps = i.steps.iter().flat_map(|s| of(&s.note));
+                let own = of(&i.when).into_iter().chain(of(&i.why)).chain([i.from]);
+                own.chain(steps).collect::<Vec<_>>()
+            };
+            items.iter().flat_map(each).collect()
+        }
+        Section::Days { days } => {
+            let stops = days.iter().flat_map(|d| &d.stops);
+            let stops = stops.flat_map(|s| of(&s.why).into_iter().chain([s.page]));
+            let notes = days.iter().flat_map(|d| of(&d.note));
+            stops.chain(notes).collect()
+        }
+        Section::Costs { costs } => costs.items.iter().map(|i| i.page).collect(),
         Section::Pictures { items } => items.iter().map(|f| f.source).collect(),
         Section::Chart { points, .. } => points.iter().map(|p| p.source).collect(),
         Section::Quote { source, .. } => vec![*source],
     };
     out.retain(|n| *n > 0);
     out
+}
+
+/// What a section has to open.
+fn opening(section: &Section) -> Vec<Item> {
+    match section {
+        Section::Items { items } => items.clone(),
+        Section::Waits { items } => {
+            let there = |i: &&Wait| !i.url.is_empty();
+            items.iter().filter(there).map(Wait::item).collect()
+        }
+        _ => vec![],
+    }
 }
 
 /// How many letters a section has to read.
@@ -158,6 +179,9 @@ pub(super) fn high(section: &Section) -> f32 {
         Section::Facts { items } => items.len() as f32 * 20.,
         Section::Grid { rows, .. } => 40. + rows.len() as f32 * 82.,
         Section::Items { items } => items.len() as f32 * 60.,
+        Section::Waits { items } => items.len() as f32 * 60.,
+        Section::Days { days } => days.iter().map(|d| 40. + d.stops.len() as f32 * 44.).sum(),
+        Section::Costs { .. } => 52.,
         Section::Pictures { .. } | Section::Video { .. } => 250.,
         Section::Chart { points, course, .. } => match course {
             true => 180.,
@@ -211,6 +235,32 @@ pub(super) fn kept(section: &Section) -> Option<String> {
             .iter()
             .map(|i| format!("{}: {}\n{}", i.name, spoken(&i.detail), i.url))
             .collect(),
+        Section::Waits { items } => items
+            .iter()
+            .map(|i| {
+                let from = [i.who.clone(), spoken(&i.when), i.name.clone()];
+                let from: Vec<_> = from.into_iter().filter(|s| !s.is_empty()).collect();
+                format!("{}: {}\n{}", from.join(", "), spoken(&i.why), i.url)
+            })
+            .collect(),
+        Section::Days { days } => {
+            let mut lines = Vec::new();
+            for day in days {
+                lines.push(format!("{} {}", day.name, spoken(&day.note)));
+                lines.extend(day.stops.iter().map(|stop| {
+                    let said = [stop.at.clone(), stop.name.clone(), spoken(&stop.why)];
+                    let said: Vec<_> = said.into_iter().filter(|s| !s.is_empty()).collect();
+                    said.join("  ")
+                }));
+            }
+            lines
+        }
+        Section::Costs { costs } => {
+            let each = costs.items.iter();
+            let each = each.map(|i| format!("{}: {}", i.name, costs.say(i.value)));
+            each.chain([format!("Together: {}", costs.say(costs.sum()))])
+                .collect()
+        }
         Section::Video { url, title } => vec![format!("{title}\n{url}")],
         Section::Chart { unit, points, .. } => points
             .iter()
@@ -257,14 +307,11 @@ impl AnswerLayer {
                     Span::Link { words, url } => {
                         Run::Link(words.clone().into(), url.clone().into())
                     }
-                    Span::Cite(n) => {
+                    Span::Cite(n) | Span::Says { page: n, .. } => {
                         // One page that carries several sentences in a row
                         // is named after the last of them.
-                        let next = words[i + 1..].iter().find_map(|s| match s {
-                            Span::Cite(n) => Some(n),
-                            _ => None,
-                        });
-                        if next == Some(n) {
+                        let next = words[i + 1..].iter().find_map(Span::page);
+                        if next == Some(*n) {
                             return None;
                         }
                         let source = doc.source(*n)?;
@@ -273,6 +320,10 @@ impl AnswerLayer {
                             site: source.site.clone(),
                             title: source.title.clone(),
                             icon: self.tuned(&source.icon, &sight.look),
+                            says: match span {
+                                Span::Says { words, .. } => Some(words.clone().into()),
+                                _ => None,
+                            },
                         })
                     }
                 })
@@ -331,21 +382,84 @@ impl AnswerLayer {
         page.into_any_element()
     }
 
-    /// Facts as they are drawn, each with the page it is from.
+    /// What is known of one thing, each with the page it is from. Short ones
+    /// stand in two columns where there is room.
     pub(super) fn facts(
         &mut self,
         doc: &AnswerView,
         items: &[(&String, &[Span])],
-        sight: &Sight,
-    ) -> Vec<(SharedString, Vec<Run>)> {
-        let line = |(label, value): &(&String, &[Span])| {
-            let mut runs = self.runs(doc, value, sight);
-            if let Some(Run::Plain(first)) = runs.first_mut() {
-                *first = capital(first).into();
-            }
-            ((*label).clone().into(), runs)
+        width: f32,
+        (sight, trace): (&Sight, &Trace),
+        cx: &mut Context<Self>,
+    ) -> Div {
+        const TWO: f32 = 600.;
+        const SHORT: usize = 40;
+        let facts: Vec<found::Fact> = items
+            .iter()
+            .map(|(label, value)| found::Fact {
+                name: (*label).clone().into(),
+                value: capital(&spoken(value)).into(),
+                page: value
+                    .iter()
+                    .find_map(|span| self.source_of(doc, span, sight)),
+            })
+            .collect();
+        let short = |f: &found::Fact| f.value.chars().count() <= SHORT;
+        let half = match width >= TWO && facts.len() > 3 && facts.iter().all(short) {
+            true => facts.len().div_ceil(2),
+            false => facts.len().max(1),
         };
-        items.iter().map(line).collect()
+        let pages: HashMap<SharedString, Cite> = (1..)
+            .zip(&doc.sources)
+            .filter_map(|(n, s)| Some((s.url.clone()?, n)))
+            .collect();
+        let (follow, turn) = (self.follows(cx), trace.open.clone());
+        let open: Hears<SharedString> =
+            std::rc::Rc::new(move |url, window, cx| match pages.get(&url) {
+                Some(n) => turn(*n, window, cx),
+                None => follow(url, window, cx),
+            });
+        let columns = facts.chunks(half).map(|facts| {
+            div().flex_1().min_w_0().child(found::Facts {
+                facts: facts.to_vec(),
+                rows: true,
+                lines: 6,
+                open: Some(open.clone()),
+                trace: Some(trace.clone()),
+                scale: sight.scale,
+            })
+        });
+        div()
+            .flex()
+            .gap(sight.scale.of(space::s32()))
+            .children(columns)
+    }
+
+    /// The page a value is from, or the one it leads to.
+    fn source_of(&self, doc: &AnswerView, span: &Span, sight: &Sight) -> Option<found::Source> {
+        let says = match span {
+            Span::Says { words, .. } => words.clone().into(),
+            Span::Link { url, .. } => {
+                return Some(found::Source {
+                    whose: Whose {
+                        name: crate::media::site_name(url).unwrap_or_default().into(),
+                        icon: None,
+                    },
+                    url: url.clone().into(),
+                    says: SharedString::default(),
+                })
+            }
+            _ => SharedString::default(),
+        };
+        let source = doc.source(span.page()?)?;
+        Some(found::Source {
+            whose: Whose {
+                name: source.site.clone(),
+                icon: self.tuned(&source.icon, &sight.look),
+            },
+            url: source.url.clone()?,
+            says,
+        })
     }
 
     /// One part of the page where it stands by itself.
@@ -359,6 +473,18 @@ impl AnswerLayer {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.piece(doc, block, width, Voice::Goes, from, live, cx)
+    }
+
+    /// The same after the things it is about.
+    pub(super) fn said_after(
+        &mut self,
+        doc: &AnswerView,
+        block: &Block,
+        width: f32,
+        from: (&Sight, &Trace),
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.piece(doc, block, width, Voice::After, from, true, cx)
     }
 
     /// One part of the page.
@@ -398,9 +524,12 @@ impl AnswerLayer {
                         ..text::heading()
                     },
                     Voice::Opens => text::lead(),
-                    Voice::Goes => text::reading(),
+                    Voice::Goes | Voice::After => text::reading(),
                 },
-                ink: look.ink.primary,
+                ink: match voice {
+                    Voice::After => look.ink.secondary,
+                    _ => look.ink.primary,
+                },
                 lines: None,
                 trace: trace.clone(),
                 open: self.follows(cx),
@@ -423,30 +552,23 @@ impl AnswerLayer {
                 scale: s,
             }
             .into_any_element(),
-            Section::Facts { items } => Facts {
-                id,
-                items: {
-                    let items: Vec<_> = items
-                        .iter()
-                        .map(|i| (&i.label, i.value.as_slice()))
-                        .collect();
-                    self.facts(doc, &items, sight)
-                },
-                width,
-                trace: trace.clone(),
-                open: self.follows(cx),
-                scale: s,
+            Section::Facts { items } => {
+                let items: Vec<_> = items
+                    .iter()
+                    .map(|i| (&i.label, i.value.as_slice()))
+                    .collect();
+                self.facts(doc, &items, width, (sight, trace), cx)
+                    .into_any_element()
             }
-            .into_any_element(),
             Section::Grid {
                 columns,
                 rows,
                 pick,
                 ..
             } => self.grid(doc, id, (columns, rows, *pick), width, (sight, trace), cx),
-            Section::Items { items } => look::Opens {
+            Section::Items { .. } | Section::Waits { .. } => look::Opens {
                 id,
-                items: items
+                items: opening(section)
                     .iter()
                     .map(|item| {
                         let site = crate::media::site_name(&item.url).unwrap_or_default();
@@ -475,6 +597,10 @@ impl AnswerLayer {
                 scale: s,
             }
             .into_any_element(),
+            Section::Days { days } => self.days_in((days, None), doc, width, (sight, trace), cx),
+            Section::Costs { costs } => {
+                self.days_in((&[], Some(costs)), doc, width, (sight, trace), cx)
+            }
             Section::Pictures { .. } | Section::Video { .. } => {
                 self.strip(doc, id, std::iter::once(block), width, sight, cx)?
             }
@@ -531,6 +657,7 @@ impl AnswerLayer {
                     .gap(s.of(space::s4()))
                     .child(Quote {
                         words: said.clone().into(),
+                        trace: trace.clone(),
                         scale: s,
                     })
                     .children(site.filter(|_| !who.is_empty()).map(|_| {
@@ -724,10 +851,7 @@ impl AnswerLayer {
                         look::GridCell {
                             figure: None,
                             words: said.into(),
-                            source: words.iter().find_map(|w| match w {
-                                Span::Cite(n) => Some(*n),
-                                _ => None,
-                            }),
+                            source: words.iter().find_map(Span::page),
                             new: 0.,
                         }
                     });
@@ -822,7 +946,7 @@ impl AnswerLayer {
             let (layer, ask) = (cx.weak_entity(), words.to_string());
             let press: zephium_ui::parts::Handler = std::rc::Rc::new(move |_, cx| {
                 let _ = layer.update(cx, |_, cx| {
-                    cx.emit(AnswerIntent::Further(card, ask.clone()));
+                    cx.emit(AnswerIntent::further(card, ask.clone()));
                 });
             });
             (words, press)

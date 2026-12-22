@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use zephium_canvas::model::Rect;
-use zephium_host::cards::runs::{Block, Fate, Layout, Output, Source};
+use zephium_host::cards::runs::{Block, Fate, Layout, Output, Part, Section, Source};
 
 use super::super::answer::{self, AnswerView, Hit, Now, QuestionCard, RunView};
 use super::super::*;
@@ -85,8 +85,8 @@ fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
     }
     // A film is seen by a picture of it, which the recording has not.
     for block in &blocks {
-        if let zephium_host::cards::runs::Part::Written {
-            section: zephium_host::cards::runs::Section::Video { url, .. },
+        if let Part::Written {
+            section: Section::Video { url, .. },
         } = &block.part
             && let Some((_, picture)) = looks.first()
         {
@@ -106,7 +106,28 @@ fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
             asked: asked.clone().into(),
             blocks: blocks
                 .iter()
-                .filter_map(|b| answer::read::shown(b, &Output::Static))
+                .filter_map(|b| {
+                    let out = match &b.part {
+                        Part::Control { value, .. } => Output::Control(*value, Default::default()),
+                        Part::Time { at, from, to, .. } => {
+                            let (origin, destination, day_change) =
+                                zephium_search::calculation::time(at, from, to).ok()?;
+                            Output::Time {
+                                origin,
+                                destination,
+                                day_change,
+                            }
+                        }
+                        Part::Conversion {
+                            value, from, to, ..
+                        } => Output::Conversion(zephium_search::calculation::convert(
+                            value, from, to,
+                        )?),
+                        Part::Figures { items } => Output::Figures(vec![None; items.len()]),
+                        _ => Output::Static,
+                    };
+                    answer::read::shown(b, &out)
+                })
                 .collect(),
             sources,
             next: None,
@@ -183,6 +204,7 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
     s.set_run(Some(run), w, cx);
     s.stop_before(
         (at == At::Asking).then(|| flow::StopView {
+            always: Some("github.com".into()),
             command: "".into(),
             step: "Open GitHub signed in as you?".into(),
             site: "".into(),
@@ -291,7 +313,7 @@ pub(super) fn answers(shots: &mut Shots) -> anyhow::Result<()> {
         .filter(|p| p.join("answer.json").exists())
         .filter(|p| {
             p.file_name()
-                .is_some_and(|n| n.to_string_lossy().contains(only))
+                .is_some_and(|n| only.split(',').any(|o| n.to_string_lossy().contains(o)))
         })
         .collect();
     dirs.sort();
@@ -328,6 +350,23 @@ pub(super) fn answers(shots: &mut Shots) -> anyhow::Result<()> {
             let dir = dir.with_file_name(next);
             let mut next = shots.bench.read(|s| self::kept(&dir, s))?;
             goes_on(shots, &mut kept, &mut next)?;
+        }
+        // What they set is another value now than the one it was written for.
+        if state == "moved" {
+            shots.bench.update(|s, w, cx| {
+                put(s, &mut kept, At::Done, w, cx);
+                let control = kept.view.blocks.iter().find_map(|b| match b.part {
+                    answer::Part::Control { value, .. } => Some((b.id, value)),
+                    _ => None,
+                });
+                let (id, value) = control.ok_or_else(|| anyhow::anyhow!("nothing to set"))?;
+                s.answer_layer
+                    .update(cx, |l, cx| l.set_control(id, value * 2 / 3, cx));
+                s.face_answer(cx);
+                anyhow::Ok(())
+            })??;
+            shots.rest()?;
+            shots.take(&format!("{}-moved", kept.name))?;
         }
         if state == "beside" {
             beside(shots, kept.view.clone(), &kept.name)?;

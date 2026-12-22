@@ -328,6 +328,12 @@ impl LeadTarget {
                 "anthropic-version",
                 HeaderValue::from_static(ANTHROPIC_VERSION),
             );
+            if !self.cloud {
+                headers.insert(
+                    "anthropic-beta",
+                    HeaderValue::from_static(anthropic::BINDING),
+                );
+            }
         }
         if self.cloud {
             headers.insert("authorization", secret.header("Bearer ")?);

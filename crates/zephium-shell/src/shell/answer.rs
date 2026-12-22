@@ -330,17 +330,39 @@ pub enum AnswerIntent {
     OpenRead(CardId, String),
     /// Open an address the answer leads to.
     OpenLink(CardId, String),
+    /// Open where they are asked, with these words ready for them to send.
+    Reply {
+        card: CardId,
+        url: String,
+        words: String,
+    },
     /// Turn a plan's steps into tasks: the answer, the plan block.
     Tasks(CardId, u16),
     /// Make the whole answer something to do, by its name.
     Task(CardId, String),
     /// Ask on from this answer.
-    Further(CardId, String),
+    Further {
+        card: CardId,
+        words: String,
+        /// In words the person typed, not in some that were offered.
+        typed: bool,
+    },
     /// Keep these words as a card of their own.
     Keep(String),
     /// Show this much of the canvas.
     Look(Rect),
     Run(RunIntent),
+}
+
+impl AnswerIntent {
+    /// Ask on in words the answer offers.
+    fn further(card: CardId, words: String) -> Self {
+        Self::Further {
+            card,
+            words,
+            typed: false,
+        }
+    }
 }
 
 pub use zephium_host::cards::runs::Fate;

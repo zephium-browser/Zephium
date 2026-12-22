@@ -145,7 +145,7 @@ fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
     if !request.beside {
         add(
             "visit_site",
-            "Open up to four pages of one site the person named or attached, in their own session and where they can watch: what is new for them, their orders, their lists. Give its front page or pages you know it has, all in one call: the person is asked once for them. Read only.",
+            "Open up to six pages of one site the person named or attached, in their own session and where they can watch: what is new for them, their orders, their lists. First, together in one call, the lists the site itself keeps for them: what is new, what others ask of them, what they were given to do, what of their own is not finished. Then once more, if a list leaves open what it is about, the few pages whose insides decide. Read only.",
             json!({"urls":{"type":"array","items":string}}),
         );
     }

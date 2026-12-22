@@ -6,7 +6,7 @@ use gpui::{
     div, AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
 };
 
-use super::{rule, words, Scale};
+use super::{rule, words, Scale, Trace};
 use crate::tokens::{line, radius, space, text, ActiveLook, Look};
 
 #[derive(IntoElement)]
@@ -16,12 +16,19 @@ pub struct Letter {
     pub body: SharedString,
     /// What can be done with it.
     pub act: AnyElement,
+    pub trace: Trace,
     pub scale: Scale,
 }
 
 const NAMES: f32 = 64.;
 
-fn head(name: &'static str, value: SharedString, look: &Look, s: Scale) -> gpui::Div {
+fn head(
+    name: &'static str,
+    value: SharedString,
+    trace: &Trace,
+    look: &Look,
+    s: Scale,
+) -> gpui::Div {
     div()
         .flex()
         .items_baseline()
@@ -33,7 +40,7 @@ fn head(name: &'static str, value: SharedString, look: &Look, s: Scale) -> gpui:
                 .flex_none()
                 .w(s.at(NAMES)),
         )
-        .child(words(value, text::label(), 2, look.ink.primary, s).flex_1())
+        .child((trace.words(value, text::label(), 2, look.ink.primary, s)).flex_1())
 }
 
 impl RenderOnce for Letter {
@@ -54,10 +61,10 @@ impl RenderOnce for Letter {
             .rounded(s.of(radius::groove()))
             .bg(look.fill.quiet)
             .when(!self.to.is_empty(), |el| {
-                el.child(head("To", self.to, &look, s))
+                el.child(head("To", self.to, &self.trace, &look, s))
             })
             .when(!self.subject.is_empty(), |el| {
-                el.child(head("Subject", self.subject, &look, s))
+                el.child(head("Subject", self.subject, &self.trace, &look, s))
             })
             .child(
                 div()
@@ -68,7 +75,7 @@ impl RenderOnce for Letter {
                         if line.is_empty() {
                             div().h(s.of(space::s12()))
                         } else {
-                            words(line, text::reading(), 40, look.ink.primary, s)
+                            (self.trace).words(line, text::reading(), 40, look.ink.primary, s)
                         }
                     })),
             )

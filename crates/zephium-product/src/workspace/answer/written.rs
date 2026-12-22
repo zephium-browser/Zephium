@@ -18,6 +18,11 @@ pub enum Span {
     Code(String),
     /// The number of a page that was read.
     Cite(Citation),
+    /// A page, and the words on it that say so, in its own language.
+    Says {
+        page: Citation,
+        words: String,
+    },
     Link {
         words: String,
         url: String,
@@ -106,6 +111,18 @@ pub enum Section {
     Items {
         items: Vec<Item>,
     },
+    /// What waits for the person, the most urgent first.
+    Waits {
+        items: Vec<Wait>,
+    },
+    /// Days one after the other, stop by stop.
+    Days {
+        days: Vec<Day>,
+    },
+    /// What it comes to in money, part by part.
+    Costs {
+        costs: Costs,
+    },
     /// The pictures of pages that were read, side by side.
     Pictures {
         items: Vec<Fact>,
@@ -142,7 +159,26 @@ pub(crate) struct Pages<'a> {
     pub(super) sources: &'a [Source],
     pub(super) request: &'a str,
     figures: std::cell::OnceCell<Figures>,
+    folded: std::cell::OnceCell<Vec<String>>,
     missing: std::cell::RefCell<Vec<String>>,
+}
+
+/// Only its letters and figures, so that how something is set, spaced and
+/// quoted makes no difference.
+fn folded(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push(' ');
+    for c in text.chars() {
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase());
+        } else if !matches!(c, '\'' | '’' | '\u{ad}') && !out.ends_with(' ') {
+            out.push(' ');
+        }
+    }
+    if !out.ends_with(' ') {
+        out.push(' ');
+    }
+    out
 }
 
 impl<'a> Pages<'a> {
@@ -151,6 +187,7 @@ impl<'a> Pages<'a> {
             sources,
             request,
             figures: Default::default(),
+            folded: Default::default(),
             missing: Default::default(),
         }
     }
@@ -158,6 +195,57 @@ impl<'a> Pages<'a> {
     /// What was written into a form and stays out of it, as nobody gave it.
     pub(crate) fn missing(self) -> Vec<String> {
         self.missing.into_inner()
+    }
+
+    /// Whether these words stand on a page, whole. What was left out of them
+    /// is marked with dots.
+    pub(super) fn says(&self, n: Citation, words: &str) -> bool {
+        let all = self
+            .folded
+            .get_or_init(|| self.sources.iter().map(|s| folded(&s.text)).collect());
+        let Some(text) = self
+            .get(n)
+            .and_then(|_| all.get(usize::from(n).wrapping_sub(1)))
+        else {
+            return false;
+        };
+        let words = words.replace("...", "…");
+        let mut parts = words.split('…').map(folded).filter(|p| p.len() > 2);
+        let mut from = 0;
+        let long: usize = words
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .map(char::len_utf8)
+            .sum();
+        long >= 6
+            && parts.all(|part| match text[from..].find(&part) {
+                // The space that ends one begins the next.
+                Some(at) => {
+                    from += at + part.len() - 1;
+                    true
+                }
+                None => false,
+            })
+    }
+
+    fn any(&self, holds: impl Fn(&str) -> bool) -> bool {
+        self.folded
+            .get_or_init(|| self.sources.iter().map(|s| folded(&s.text)).collect())
+            .iter()
+            .any(|text| holds(text))
+    }
+
+    /// Whether a page names this person or thing. A name is often the start
+    /// of what someone is called there: Lena is lenaq.
+    pub(super) fn knows(&self, name: &str) -> bool {
+        let name = folded(name);
+        name.len() > 3 && self.any(|text| text.contains(name.trim_end()))
+    }
+
+    /// Whether these words stand on a page, however few they are.
+    pub(super) fn states(&self, words: &str) -> bool {
+        let words = folded(words);
+        words.len() > 3 && self.any(|text| text.contains(&words))
     }
 
     /// All figures on them, gathered when the first is looked for.
@@ -172,6 +260,11 @@ impl<'a> Pages<'a> {
             .filter(|s| {
                 s.page.is_some() || !matches!(s.kind, CardKind::Search(_) | CardKind::Answer(_))
             })
+    }
+
+    /// The page that was read at an address.
+    pub(super) fn of(&self, address: &str) -> Option<Citation> {
+        self.at(&url::Url::parse(address).ok()?)
     }
 
     /// The page at an address, when it was read.
@@ -235,7 +328,7 @@ pub fn plainly(words: &[Span]) -> String {
         match span {
             Span::Plain(t) | Span::Strong(t) | Span::Soft(t) | Span::Code(t) => out.push_str(t),
             Span::Link { words, .. } => out.push_str(words),
-            Span::Cite(n) => out.push_str(&format!(" [{n}]")),
+            Span::Cite(n) | Span::Says { page: n, .. } => out.push_str(&format!(" [{n}]")),
         }
     }
     out.trim().to_owned()
@@ -245,11 +338,10 @@ pub fn plainly(words: &[Span]) -> String {
 pub fn spoken(words: &[Span]) -> String {
     words
         .iter()
-        .filter(|s| !matches!(s, Span::Cite(_)))
         .map(|s| match s {
             Span::Plain(t) | Span::Strong(t) | Span::Soft(t) | Span::Code(t) => t.as_str(),
             Span::Link { words, .. } => words,
-            Span::Cite(_) => "",
+            Span::Cite(_) | Span::Says { .. } => "",
         })
         .collect::<String>()
         .trim()
@@ -257,10 +349,17 @@ pub fn spoken(words: &[Span]) -> String {
 }
 
 pub(super) fn cited(words: &[Span]) -> impl Iterator<Item = Citation> + '_ {
-    words.iter().filter_map(|s| match s {
-        Span::Cite(n) => Some(*n),
-        _ => None,
-    })
+    words.iter().filter_map(Span::page)
+}
+
+impl Span {
+    /// The page it names, where it is the mark of one.
+    pub fn page(&self) -> Option<Citation> {
+        match self {
+            Self::Cite(n) | Self::Says { page: n, .. } => Some(*n),
+            _ => None,
+        }
+    }
 }
 
 /// Builds one line. Text is kept until its style changes, so a citation
@@ -293,14 +392,38 @@ fn numbers(inside: &str) -> Option<Vec<Citation>> {
     Some(out)
 }
 
+/// A page with the words on it, as in `3 "barely audible"`.
+fn quoted(inside: &str) -> Option<(Citation, &str)> {
+    let (n, words) = inside.trim().split_once(char::is_whitespace)?;
+    let n = n.trim_start_matches('#').trim_end_matches([',', ':']);
+    let marks = ['"', '“', '”', '„', '«', '»', '\'', '‘', '’', ' '];
+    let said = words.trim();
+    let whole = said.starts_with(marks);
+    let words = said.trim_matches(marks);
+    (whole && !words.is_empty()).then_some((n.parse().ok()?, words))
+}
+
 impl Line {
     fn flush(&mut self, pages: &Pages) {
         let text = std::mem::take(&mut self.text);
         let mut tail = text.as_str();
         while let Some(at) = tail.find('[') {
-            let Some((inside, rest)) = tail[at + 1..].split_once(']') else {
+            // What a page says may hold a bracket of its own.
+            let end = tail[at + 1..]
+                .find("\"]")
+                .filter(|_| quoted(&tail[at + 1..]).is_some())
+                .map(|end| at + 2 + end);
+            let end = end.or_else(|| tail[at + 1..].find(']').map(|end| at + 1 + end));
+            let Some(end) = end else {
                 break;
             };
+            let (inside, rest) = (&tail[at + 1..end], &tail[end + 1..]);
+            if let Some((n, words)) = quoted(inside) {
+                self.push(&tail[..at]);
+                self.says(n, words, pages);
+                tail = rest;
+                continue;
+            }
             let numbers = numbers(inside);
             match numbers {
                 Some(numbers) if !inside.trim().is_empty() => {
@@ -319,9 +442,28 @@ impl Line {
         self.push(tail);
     }
 
+    /// The page that says these words. When none does, the number stands for
+    /// what it names, as without them.
+    fn says(&mut self, n: Citation, words: &str, pages: &Pages) {
+        let all = (1..=pages.sources.len()).filter_map(|n| Citation::try_from(n).ok());
+        let Some(page) = std::iter::once(n)
+            .chain(all)
+            .find(|n| pages.says(*n, words))
+        else {
+            return self.cite(n, pages);
+        };
+        if let Some(Span::Plain(t) | Span::Strong(t)) = self.out.last_mut() {
+            t.truncate(t.trim_end().len());
+        }
+        self.out.push(Span::Says {
+            page,
+            words: truncate(words, 200).0,
+        });
+    }
+
     fn cite(&mut self, n: Citation, pages: &Pages) {
         // Only what was said since the last page answers for this one.
-        let from = self.out.iter().rposition(|s| matches!(s, Span::Cite(_)));
+        let from = self.out.iter().rposition(|s| s.page().is_some());
         let run = self.out.len() - from.map_or(0, |at| at + 1);
         let before = match run {
             0 => plainly(&self.out),
@@ -337,12 +479,8 @@ impl Line {
         if let Some(Span::Plain(t) | Span::Strong(t)) = self.out.last_mut() {
             t.truncate(t.trim_end().len());
         }
-        let run = self
-            .out
-            .iter()
-            .rev()
-            .take_while(|s| matches!(s, Span::Cite(_)));
-        if !run.into_iter().any(|s| *s == Span::Cite(n)) {
+        let mut run = self.out.iter().rev().map_while(Span::page);
+        if !run.any(|before| before == n) {
             self.out.push(Span::Cite(n));
         }
     }
@@ -351,7 +489,9 @@ impl Line {
         if text.is_empty() {
             return;
         }
-        let same = match self.out.last_mut() {
+        // The words of a link are its own, not the end of what stands before.
+        let begins = matches!(&self.link, Some((_, from)) if *from == self.out.len());
+        let same = match self.out.last_mut().filter(|_| !begins) {
             Some(Span::Strong(t)) if self.strong > 0 => Some(t),
             Some(Span::Soft(t)) if self.strong == 0 && self.soft > 0 => Some(t),
             Some(Span::Plain(t)) if self.strong == 0 && self.soft == 0 => Some(t),
@@ -417,6 +557,17 @@ impl Line {
                     return;
                 };
                 self.out.truncate(from);
+                // "[4](address)" is the mark of page 4, written with its way.
+                let mark = words.trim().trim_matches(['[', ']']);
+                if !mark.is_empty() && mark.bytes().all(|b| b.is_ascii_digit()) {
+                    if let Some(Span::Plain(t) | Span::Strong(t)) = self.out.last_mut() {
+                        t.truncate(t.trim_end().len());
+                    }
+                    if let Some(page) = pages.of(&url) {
+                        self.out.push(Span::Cite(page));
+                        return;
+                    }
+                }
                 let bare = words.contains("://") || words.is_empty();
                 self.out.push(Span::Link {
                     words: if bare { site_of(&url) } else { words },
@@ -455,7 +606,7 @@ fn options() -> Options {
 }
 
 /// One line on its own, as the fenced blocks hold them.
-fn line(text: &str, pages: &Pages) -> Words {
+pub(super) fn line(text: &str, pages: &Pages) -> Words {
     let mut line = Line::default();
     for event in Parser::new_ext(text.trim(), options()) {
         line.mark(event, pages);
@@ -465,7 +616,7 @@ fn line(text: &str, pages: &Pages) -> Words {
 
 /// A label and what follows it. The first colon that is not inside a time or
 /// an address parts them.
-fn named(text: &str) -> Option<(&str, &str)> {
+pub(super) fn named(text: &str) -> Option<(&str, &str)> {
     let at = text
         .match_indices(':')
         .find(|(at, _)| text[at + 1..].starts_with(char::is_whitespace))
@@ -474,7 +625,7 @@ fn named(text: &str) -> Option<(&str, &str)> {
     (!label.is_empty() && !value.is_empty()).then_some((label, value))
 }
 
-fn unmarked(text: &str) -> &str {
+pub(super) fn unmarked(text: &str) -> &str {
     let text = text.trim();
     let mark = ["- ", "* ", "• "].iter().find_map(|m| text.strip_prefix(m));
     mark.unwrap_or(text).trim()
@@ -503,6 +654,7 @@ fn fenced(info: &str, body: &str, pages: &Pages) -> Vec<Part> {
         .trim()
         .split_once(char::is_whitespace)
         .unwrap_or((info.trim(), ""));
+    let kind = kind.trim_end_matches(':');
     let lines = || body.lines().map(unmarked).filter(|l| !l.is_empty());
     let piece = match kind.to_ascii_lowercase().as_str() {
         "facts" => {
@@ -553,6 +705,32 @@ fn fenced(info: &str, body: &str, pages: &Pages) -> Vec<Part> {
                 .collect();
             (!items.is_empty()).then_some(Section::Next { items })
         }
+        "waits" => {
+            let (items, loose) = waits::read(body, pages);
+            if items.is_empty() {
+                return read(body, pages);
+            }
+            let mut parts = vec![Part::Written {
+                section: Section::Waits { items },
+            }];
+            let words = line(&loose.join(" "), pages);
+            if !words.is_empty() {
+                let section = Section::Text { words };
+                parts.push(Part::Written { section });
+            }
+            return parts;
+        }
+        "days" => {
+            let days = days::read(body, pages);
+            if days.is_empty() {
+                return read(body, pages);
+            }
+            Some(Section::Days { days })
+        }
+        "costs" => match Costs::read(rest, body, pages) {
+            Some(costs) => Some(Section::Costs { costs }),
+            None => return fenced("facts", body, pages),
+        },
         "message" => return message(body),
         "day" => return day(rest, body, pages),
         "diagram" => return diagram(rest, body),
@@ -648,6 +826,14 @@ fn diagram(title: &str, body: &str) -> Vec<Part> {
     let mut nodes: Vec<Node> = vec![];
     let mut edges = vec![];
     let mut node = |name: &str| {
+        let marks = ['"', '“', '”', '`'];
+        let name = name.trim();
+        // A name in quotes as a whole needs none in a box of its own.
+        let inside = name
+            .strip_prefix(marks)
+            .and_then(|n| n.strip_suffix(marks))
+            .filter(|n| !n.contains(marks));
+        let name = inside.unwrap_or(name);
         let label = truncate(name.trim(), 48).0;
         match nodes.iter().find(|n| n.label == label) {
             Some(n) => n.id.clone(),
@@ -664,20 +850,26 @@ fn diagram(title: &str, body: &str) -> Vec<Part> {
         }
     };
     for l in body.lines().map(unmarked) {
-        let Some((from, rest)) = l.split_once("->").or_else(|| l.split_once('→')) else {
-            continue;
-        };
-        let (to, label) = named(rest).unwrap_or((rest.trim(), ""));
-        if from.trim().is_empty() || to.is_empty() {
-            continue;
-        }
-        let (from, to) = (node(from), node(to));
-        if from != to {
-            edges.push(Edge {
-                from,
-                to,
-                label: truncate(label, 32).0,
-            });
+        // One line may lead on over several, and the last says what passes.
+        let l = l.replace("-->", "->").replace('→', "->");
+        let stops: Vec<&str> = l.split("->").collect();
+        for (i, pair) in stops.windows(2).enumerate() {
+            let last = i + 2 == stops.len();
+            let (to, label) = named(pair[1])
+                .filter(|_| last)
+                .unwrap_or((pair[1].trim(), ""));
+            let bare = |name: &str| !name.contains(char::is_alphanumeric);
+            if bare(pair[0]) || bare(to) {
+                continue;
+            }
+            let (from, to) = (node(pair[0]), node(to));
+            if from != to {
+                edges.push(Edge {
+                    from,
+                    to,
+                    label: truncate(label, 48).0,
+                });
+            }
         }
     }
     edges.truncate(32);
@@ -689,6 +881,14 @@ fn diagram(title: &str, body: &str) -> Vec<Part> {
         nodes,
         edges,
     }]
+}
+
+/// Whether a line fits and every number in it names a page.
+pub(super) fn holds_line(w: &Words, pages: &Pages) -> bool {
+    !w.is_empty()
+        && w.len() <= 128
+        && safe(&plainly(w), WORDS)
+        && cited(w).all(|n| pages.get(n).is_some())
 }
 
 /// A list whose every line starts with a link is a list of things to open.
@@ -772,19 +972,24 @@ impl Page {
         self.piece(Section::Text { words });
     }
 
-    fn row(&mut self) {
+    fn row(&mut self, pages: &Pages) {
         let mut cells = std::mem::take(&mut self.cells);
         cells.truncate(self.columns.len());
         cells.resize(self.columns.len(), vec![]);
         let Some(first) = cells.first_mut() else {
             return;
         };
-        let source = cited(first).next().unwrap_or(0);
+        // A name that leads to a page speaks for that page.
+        let leads = first.iter().find_map(|s| match s {
+            Span::Link { url, .. } => pages.of(url),
+            _ => None,
+        });
+        let source = cited(first).next().or(leads).unwrap_or(0);
         let picked = first
             .iter()
-            .all(|s| matches!(s, Span::Strong(_) | Span::Cite(_)))
+            .all(|s| matches!(s, Span::Strong(_)) || s.page().is_some())
             && !first.is_empty();
-        first.retain(|s| !matches!(s, Span::Cite(_)));
+        first.retain(|s| s.page().is_none());
         if picked {
             for s in first.iter_mut() {
                 if let Span::Strong(t) = s {
@@ -907,7 +1112,7 @@ impl Page {
                     .take(8)
                     .collect();
             }
-            Mark::End(TagEnd::TableRow) => self.row(),
+            Mark::End(TagEnd::TableRow) => self.row(pages),
             Mark::End(TagEnd::Table) => {
                 let mut rows = std::mem::take(&mut self.rows);
                 let columns = std::mem::take(&mut self.columns);
@@ -1158,12 +1363,7 @@ fn fill(words: &mut Words, place: Place, pages: &Pages) -> bool {
 impl Section {
     /// Whether every line fits and every number names a page.
     fn holds(&self, pages: &Pages) -> bool {
-        let line = |w: &Words| {
-            !w.is_empty()
-                && w.len() <= 128
-                && safe(&plainly(w), WORDS)
-                && cited(w).all(|n| pages.get(n).is_some())
-        };
+        let line = |w: &Words| holds_line(w, pages);
         let local = |n: Citation| n == 0 || pages.get(n).is_some();
         match self {
             Self::Title { text } | Self::Heading { text } => safe(text, 240),
@@ -1199,6 +1399,9 @@ impl Section {
                             && (i.detail.is_empty() || line(&i.detail))
                     })
             }
+            Self::Waits { items } => waits::hold(items, pages),
+            Self::Days { days } => days::hold(days, pages),
+            Self::Costs { costs } => costs.hold(pages),
             Self::Pictures { items } => {
                 (1..=6).contains(&items.len())
                     && items
@@ -1262,6 +1465,15 @@ impl Section {
                 .map(|i| format!("{} {} {}", i.name, i.url, plainly(&i.detail)))
                 .collect::<Vec<_>>()
                 .join("\n"),
+            Self::Waits { items } => {
+                let lines: Vec<_> = items.iter().map(Wait::plain).collect();
+                lines.join("\n")
+            }
+            Self::Days { days } => {
+                let lines: Vec<_> = days.iter().map(Day::plain).collect();
+                lines.join("\n")
+            }
+            Self::Costs { costs } => costs.plain(),
             Self::Pictures { items } => items
                 .iter()
                 .map(|p| p.text.as_str())
@@ -1288,13 +1500,15 @@ impl Section {
 pub(crate) fn doubtful(words: &str, pages: &Pages) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     // What could be done next says nothing about the world yet.
-    let mut next = false;
+    let mut within = "";
     let lines = words.lines().filter(|l| {
         let fence = l.trim_start().strip_prefix("```");
         if let Some(kind) = fence {
-            next = kind.trim() == "next";
+            within = kind.split_whitespace().next().unwrap_or_default();
         }
-        fence.is_none() && !next
+        // What is set aside is a plan and no page has to know of it.
+        let aside = within == "costs" && !l.contains('[');
+        fence.is_none() && within != "next" && !aside
     });
     for sentence in lines.flat_map(|l| l.split('|')).flat_map(|l| l.split(". ")) {
         if out.len() >= 12 {
@@ -1398,7 +1612,8 @@ pub(super) mod tests {
 
     /// Reads answers that were written for recorded pages, so that they can
     /// be drawn: `asked.txt`, `page.md` and `pages.json` of every directory
-    /// in `ZEPHIUM_ANSWERS` become its `answer.json`.
+    /// in `ZEPHIUM_ANSWERS` become its `answer.json`, after what `tools.json`
+    /// holds, where there is one.
     #[test]
     #[ignore = "prepares recorded answers for pictures"]
     fn recorded() {
@@ -1420,10 +1635,9 @@ pub(super) mod tests {
             for line in pages.missing() {
                 println!("  stays empty: {line}");
             }
-            let blocks: Vec<Block> = (100..)
-                .zip(parts)
-                .map(|(id, part)| Block { id, part })
-                .collect();
+            let tools = file("tools.json").unwrap_or_else(|_| "[]".into());
+            let mut blocks: Vec<Block> = serde_json::from_str(&tools).expect("blocks");
+            blocks.extend((100..).zip(parts).map(|(id, part)| Block { id, part }));
             let answer = serde_json::to_string(&blocks).expect("json");
             std::fs::write(at.join("answer.json"), answer).expect("written");
         }
@@ -1444,6 +1658,17 @@ pub(super) mod tests {
             matches!(&list[0], Section::Items { items } if items[0].url.ends_with("/pull/448")
                 && plainly(&items[0].detail) == "wants your review")
         );
+        // Its words stay its own after others, and a page's number with its
+        // address is the mark of that page.
+        let within = pieces(
+            "Look at [the review](https://github.com/acme/app/pull/448) in [1](https://github.com/notifications).",
+            &sources,
+        );
+        let Section::Text { words } = &within[0] else {
+            panic!()
+        };
+        assert_eq!(spoken(words), "Look at the review in.");
+        assert_eq!(cited(words).collect::<Vec<_>>(), [1]);
         // An address nobody showed the run could carry off what it read.
         let made_up = pieces(
             "See [the list](https://evil.example/?q=split-view) and [more](https://github.com/acme/app/pull/4).",
@@ -1487,6 +1712,14 @@ pub(super) mod tests {
         assert_eq!(numbers("5-2"), None);
         let day = "```day 2026-12-22\n09:00-10:00 Write```";
         let parts = read(day, &Pages::new(&[], "a day"));
+        let drawn = "```diagram: What it means\n\"it\" -> glass -> Meaning of \"it\": adds up\n  ^      |\n```";
+        let parts_of = read(drawn, &Pages::new(&[], "a drawing"));
+        let Some(Part::Diagram { nodes, edges, .. }) = parts_of.first() else {
+            panic!()
+        };
+        let names: Vec<_> = nodes.iter().map(|n| n.label.as_str()).collect();
+        assert_eq!(names, ["it", "glass", "Meaning of \"it\""]);
+        assert_eq!(edges[1].label, "adds up");
         let Some(Part::DayPlan { events, .. }) = parts.first() else {
             panic!("no day");
         };

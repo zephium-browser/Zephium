@@ -212,7 +212,10 @@ impl Shell {
             T::Cancelled => (RunState::Stopped, "The agent stopped".into()),
             T::Waiting => (RunState::Stopped, "The agent is paused".into()),
             _ => match row.filter(|row| row.live) {
-                Some(row) => (RunState::Working(Turning::Going), agent::doing(row)),
+                Some(row) => (
+                    RunState::Working(Turning::Going),
+                    agent::doing(row, &self.store),
+                ),
                 None if state == T::Running => (
                     RunState::Working(Turning::Going),
                     "The agent is on it".into(),

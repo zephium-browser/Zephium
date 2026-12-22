@@ -663,6 +663,9 @@ impl w::Host for Host {
     fn uses_skill(&self, name: &str) -> bool {
         self.runs.rules().skill(name)
     }
+    fn enters(&self, site: &str) -> bool {
+        matches!(self.runs.partition, Partition::Persistent(_)) && self.runs.rules().enters(site)
+    }
     fn allows_page(&self, url: &str) -> bool {
         self.runs.allowed_site(url)
     }

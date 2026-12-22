@@ -35,6 +35,7 @@ const SCENES: &[(&str, Play)] = &[
                     site: "example.org".into(),
                     target: None,
                     kind: flow::Consequence::Irreversible,
+                    always: None,
                 }),
                 cx,
             );

@@ -34,6 +34,8 @@ pub struct Cited {
     pub site: SharedString,
     pub title: SharedString,
     pub icon: Option<Arc<RenderImage>>,
+    /// Its own words for it, where they are known.
+    pub says: Option<SharedString>,
 }
 
 #[derive(IntoElement)]
@@ -50,7 +52,7 @@ pub struct Prose {
 }
 
 /// The room a mark takes in the line, and how large it is, for words of 15.
-const ROOM: &str = "\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}";
+pub(super) const ROOM: &str = "\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}";
 const MARK: f32 = 0.88;
 
 /// Runs as they are set: words that stand right before a mark hold on to
@@ -116,7 +118,23 @@ impl Prose {
             .collect()
     }
 
+    /// The ink all of it is set in, and how much of it the words lose that
+    /// do not stand out. An ink that lets the ground through can only be
+    /// taken back from a stronger one, a stronger one cannot be laid over it.
+    fn inks(&self, look: &crate::tokens::Look) -> (Hsla, Option<f32>) {
+        let (own, full) = (self.ink, look.ink.primary);
+        let alike = Hsla { a: full.a, ..own } == full && own.a < full.a;
+        match alike {
+            true => (full, Some(1. - own.a / full.a)),
+            false => (own, None),
+        }
+    }
+
     fn laid(&mut self, look: &crate::tokens::Look) -> Laid {
+        let faded = HighlightStyle {
+            fade_out: self.inks(look).1,
+            ..Default::default()
+        };
         let mut laid = Laid {
             words: String::new(),
             styles: Vec::new(),
@@ -124,15 +142,29 @@ impl Prose {
             marks: Vec::new(),
             codes: Vec::new(),
         };
+        let mut strong = false;
         for run in set(std::mem::take(&mut self.runs)) {
             let from = laid.words.len();
+            let stood = std::mem::replace(&mut strong, matches!(run, Run::Strong(_)));
             let mut put = |words: &str| {
                 laid.words.push_str(words);
                 from..from + words.len()
             };
             match run {
                 Run::Plain(s) => {
-                    put(&s);
+                    let at = put(&s);
+                    // What ends strong words is as dark as they are.
+                    let ends = |c: char| matches!(c, '.' | ',' | ':' | ';' | '!' | '?');
+                    let end = match s.chars().next() {
+                        Some(c) if stood && ends(c) => at.start + c.len_utf8(),
+                        _ => at.start,
+                    };
+                    if end > at.start {
+                        laid.styles.push((at.start..end, HighlightStyle::default()));
+                    }
+                    if end < at.end {
+                        laid.styles.push((end..at.end, faded));
+                    }
                 }
                 Run::Strong(s) => {
                     let at = put(&s);
@@ -151,7 +183,7 @@ impl Prose {
                         at,
                         HighlightStyle {
                             font_style: Some(FontStyle::Italic),
-                            ..Default::default()
+                            ..faded
                         },
                     ));
                 }
@@ -200,12 +232,15 @@ impl RenderOnce for Prose {
             let lines = self.lines.unwrap_or(24);
             return words(Self::spoken(&self.runs), step, lines, self.ink, s);
         }
+        let ink = self.inks(&look).0;
         let laid = self.laid(&look);
         let set = s.step(step);
         let styled = StyledText::new(laid.words)
             .with_highlights(laid.styles)
             .with_font_family_overrides(laid.codes);
         let layout = styled.layout().clone();
+        let (under, mine) = self.trace.marks.under(layout.clone());
+        let follows = (self.trace.marks).over(layout.clone(), mine, self.trace.marking.clone());
         let (ranges, addresses): (Vec<_>, Vec<_>) = laid.links.into_iter().unzip();
         let open = self.open.clone();
         let linked = addresses.clone();
@@ -222,9 +257,10 @@ impl RenderOnce for Prose {
         let mut over = Vec::with_capacity(laid.marks.len());
         for (i, (at, cited)) in laid.marks.into_iter().enumerate() {
             let lit = self.trace.is(Some(cited.source));
-            let tip = match cited.title.is_empty() {
-                true => cited.site.clone(),
-                false => format!("{} · {}", cited.site, cited.title).into(),
+            let tip = match &cited.says {
+                Some(says) => format!("“{says}” · {}", cited.site).into(),
+                None if cited.title.is_empty() => cited.site.clone(),
+                None => format!("{} · {}", cited.site, cited.title).into(),
             };
             let el = div()
                 .id((self.id.clone(), i))
@@ -286,12 +322,12 @@ impl RenderOnce for Prose {
                 line: set.line,
                 weight: step.weight,
             })
-            .text_color(self.ink);
+            .text_color(ink);
         let el = match self.lines {
             Some(lines) => el.lines(lines),
             None => el,
         };
-        el.child(body).child(marks)
+        el.child(under).child(body).child(follows).child(marks)
     }
 }
 
@@ -307,6 +343,7 @@ mod tests {
                 site: "a".into(),
                 title: "".into(),
                 icon: None,
+                says: None,
             })
         };
         let runs = vec![

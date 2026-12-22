@@ -5,13 +5,14 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, Div, IntoElement, ParentElement, RenderImage, RenderOnce, SharedString, Styled,
-    Window,
+    div, img, AnyElement, App, Div, IntoElement, ObjectFit, ParentElement, Pixels, RenderImage,
+    RenderOnce, SharedString, Styled, StyledImage as _, Window,
 };
 
-use super::{lifted, rule, site_mark, words, Hears, Prose, Run, Scale, Trace};
+use super::{lifted, rule, site_mark, under, words, Hears, Prose, Run, Scale, Trace};
+use crate::material::edge_layer;
+use crate::parts::card::pane_edge;
 use crate::parts::found::{Pane, Still};
-use crate::parts::Typed as _;
 use crate::tokens::{line, radius, space, text, ActiveLook, Look, Step};
 
 /// What is known of a thing, before the words about it.
@@ -58,8 +59,10 @@ impl RenderOnce for Offer {
         let look = cx.look();
         let s = self.scale;
         let is = self.is;
+        let mut trace = self.trace;
+        trace.marks = trace.marks.pressed();
         let corner = s.of(radius::card());
-        let pictured = !is.picture.is_none();
+        let (pictured, sold) = (!is.picture.is_none(), !is.figure.is_empty());
         let head = div()
             .flex()
             .gap(s.of(space::s12()))
@@ -69,12 +72,12 @@ impl RenderOnce for Offer {
                     .min_w_0()
                     .flex()
                     .flex_col()
+                    .child(trace.words(is.name, text::title(), 2, look.ink.primary, s))
                     .when(!is.figure.is_empty(), |el| {
-                        el.child(words(is.figure, figure(), 1, look.ink.primary, s).figures())
+                        el.child(trace.words(is.figure, figure(), 1, look.ink.primary, s))
                     })
-                    .child(words(is.name, text::title(), 2, look.ink.primary, s))
-                    .when(!is.note.is_empty(), |el| {
-                        el.child(words(is.note, text::small(), 1, look.ink.tertiary, s))
+                    .when(sold && !is.site.is_empty(), |el| {
+                        el.child(from(is.icon, is.site, is.note, &look, s))
                     }),
             )
             .when(pictured, |el| {
@@ -83,9 +86,10 @@ impl RenderOnce for Offer {
                         .flex_none()
                         .w(s.at(PICTURE.0))
                         .h(s.at(PICTURE.1))
-                        .child(Pane {
+                        .child(Plate {
                             still: is.picture,
                             corner: radius::groove(),
+                            air: space::s4(),
                             scale: s,
                         }),
                 )
@@ -100,7 +104,6 @@ impl RenderOnce for Offer {
             .bg(ground)
             .flex()
             .flex_col()
-            .justify_between()
             .gap(s.of(space::s12()))
             .p(s.at(IN))
             .child(head)
@@ -118,7 +121,7 @@ impl RenderOnce for Offer {
                             step: text::body(),
                             ink: look.ink.secondary,
                             lines: Some(4),
-                            trace: self.trace.clone(),
+                            trace: trace.clone(),
                             open: self.open.clone(),
                             scale: s,
                         })
@@ -127,70 +130,125 @@ impl RenderOnce for Offer {
     }
 }
 
-/// Several held against each other: each in a column, and what decides in
-/// rows, so that one reads across.
+/// Several held against each other: each in a column, the one to take
+/// first and wider, and what decides in rows, so that one reads across.
 #[derive(IntoElement)]
 pub struct Against {
     pub id: u16,
-    pub things: Vec<Offered>,
+    /// What each is, drawn with `head`.
+    pub heads: Vec<AnyElement>,
     pub rows: Vec<(SharedString, Vec<Vec<Run>>)>,
-    pub pick: Option<usize>,
+    pub pick: bool,
     pub width: f32,
     pub trace: Trace,
     pub open: Hears<SharedString>,
     pub scale: Scale,
 }
 
-const LABEL: f32 = 152.;
-/// A column is never wider than its words need.
-const COLUMN: f32 = 480.;
-/// A picture's width over its height.
-const SHAPE: f32 = 2.;
+/// How high their pictures stand, and how much of the width the one to take
+/// has more than another.
+const PLATE: f32 = 216.;
+const MORE: f32 = 1.36;
 
 impl Against {
-    /// How wide each column is, and from where they begin.
-    pub fn columns(things: usize, width: f32) -> (f32, f32) {
-        let label = if width < 620. { 0. } else { LABEL };
-        let each = (width - label) / things.max(1) as f32;
-        (each.min(COLUMN), label)
+    /// How wide each column is.
+    pub fn columns(things: usize, pick: bool, width: f32) -> Vec<f32> {
+        let shares = things.max(1) as f32 + if pick { MORE - 1. } else { 0. };
+        let one = width / shares;
+        (0..things)
+            .map(|i| if pick && i == 0 { one * MORE } else { one })
+            .collect()
     }
 
-    fn head(is: Offered, tall: bool, wide: f32, look: &Look, s: Scale) -> Div {
+    /// What one of them is, in a column this `wide`: its picture, its name
+    /// and what one looks for first. All of them give the name as much room.
+    pub fn head(
+        is: Offered,
+        pick: bool,
+        (wide, names): (f32, usize),
+        pictured: bool,
+        look: &Look,
+        s: Scale,
+    ) -> Div {
+        let price = if pick {
+            text::display()
+        } else {
+            text::heading()
+        };
+        let price = Step {
+            weight: text::title().weight,
+            ..price
+        };
+        let high = f32::from(name().line) * names as f32;
         div()
             .flex()
             .flex_col()
-            .flex_none()
             .w(s.at(wide))
-            .px(s.at(IN))
-            .pb(s.of(space::s16()))
-            .when(tall, |el| {
+            .p(s.at(IN))
+            .pb(s.of(space::s12()))
+            .when(pictured, |el| {
+                let plate = Plate {
+                    still: is.picture,
+                    corner: radius::groove(),
+                    air: space::s12(),
+                    scale: s,
+                };
                 el.child(
                     div()
+                        .flex_none()
                         .w_full()
-                        .aspect_ratio(SHAPE)
-                        .mb(s.of(space::s12()))
-                        .child(Pane {
-                            still: is.picture,
-                            corner: radius::groove(),
-                            scale: s,
-                        }),
+                        .h(s.at(PLATE))
+                        .mb(s.of(space::s16()))
+                        .child(plate),
                 )
             })
-            .child(words(is.name, figure(), 2, look.ink.primary, s))
+            .child(
+                div()
+                    .h(s.at(high))
+                    .child(words(is.name, name(), 2, look.ink.primary, s)),
+            )
             .when(!is.figure.is_empty(), |el| {
-                el.child(words(is.figure, text::lead(), 1, look.ink.secondary, s).figures())
-            })
-            .when(!is.site.is_empty(), |el| {
                 el.child(
                     div()
                         .flex()
-                        .items_center()
-                        .gap(s.of(space::s6()))
-                        .mt(s.of(space::s4()))
-                        .child(site_mark(is.icon, &is.site, 14., look, s))
-                        .child(words(is.site, text::small(), 1, look.ink.tertiary, s)),
+                        .items_end()
+                        .h(s.at(f32::from(text::display().line)))
+                        .pb(s.at(under(text::display()) - under(price)))
+                        .child(words(is.figure, price, 1, look.ink.primary, s)),
                 )
             })
+            .when(!is.site.is_empty(), |el| {
+                el.child(from(is.icon, is.site, is.note, look, s))
+            })
+    }
+}
+
+/// Where it is to be had, and what is said with its price.
+fn from(
+    icon: Option<Arc<RenderImage>>,
+    site: SharedString,
+    note: SharedString,
+    look: &Look,
+    s: Scale,
+) -> Div {
+    let said = match note.is_empty() {
+        true => site.clone(),
+        false => format!("{site} · {note}").into(),
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(s.of(space::s6()))
+        .mt(s.of(space::s4()))
+        .child(site_mark(icon, &site, 14., look, s))
+        .child(words(said, text::small(), 1, look.ink.tertiary, s).min_w_0())
+}
+
+/// How the name of one of several is set.
+pub fn name() -> Step {
+    Step {
+        weight: text::title().weight,
+        ..text::lead()
     }
 }
 
@@ -199,82 +257,108 @@ impl RenderOnce for Against {
         let look = cx.look();
         let s = self.scale;
         let hair = rule(&look);
-        let (wide, label) = Self::columns(self.things.len(), self.width);
-        let beside = label > 0.;
-        let whole = label + wide * self.things.len() as f32;
-        let pictured = self.things.iter().any(|t| !t.picture.is_none());
+        let columns = Self::columns(self.heads.len(), self.pick, self.width);
         let corner = s.of(radius::card());
-        let ground = self.pick.map(|i| {
+        let ground = self.pick.then(|| {
             div()
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .left(s.at(label + wide * i as f32))
-                .w(s.at(wide))
+                .left_0()
+                .w(s.at(columns[0]))
                 .child(lifted(corner, &look).rounded(corner))
         });
+        let last = self.rows.len().saturating_sub(1);
         let rows = self.rows.into_iter().enumerate().map(|(r, (name, cells))| {
-            let name = words(name, text::small(), 2, look.ink.tertiary, s);
-            let cells = cells.into_iter().enumerate().map(|(i, runs)| {
-                let picked = self.pick == Some(i);
-                div()
-                    .flex_none()
-                    .w(s.at(wide))
-                    .px(s.at(IN))
-                    .py(s.of(space::s12()))
-                    .child(Prose {
-                        id: format!("against-{}-{r}-{i}", self.id).into(),
-                        runs,
-                        step: text::reading(),
-                        ink: if picked || self.pick.is_none() {
-                            look.ink.primary
-                        } else {
-                            look.ink.secondary
-                        },
-                        lines: Some(4),
-                        trace: self.trace.clone(),
-                        open: self.open.clone(),
-                        scale: s,
-                    })
+            let cells = cells.into_iter().zip(&columns).enumerate();
+            let cells = cells.map(|(i, (runs, wide))| {
+                let ink = if self.pick && i > 0 {
+                    look.ink.secondary
+                } else {
+                    look.ink.primary
+                };
+                div().flex_none().w(s.at(*wide)).px(s.at(IN)).child(
+                    div()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .gap(s.of(space::s2()))
+                        .py(s.of(space::s12()))
+                        .border_t(line::edge())
+                        .border_color(hair)
+                        .when(r == last, |el| el.pb(s.of(space::s16())))
+                        .when(!runs.is_empty(), |el| {
+                            let name = name.clone();
+                            el.child(words(name, text::small(), 1, look.ink.tertiary, s))
+                                .child(Prose {
+                                    id: format!("against-{}-{r}-{i}", self.id).into(),
+                                    runs,
+                                    step: text::reading(),
+                                    ink,
+                                    lines: Some(4),
+                                    trace: self.trace.clone(),
+                                    open: self.open.clone(),
+                                    scale: s,
+                                })
+                        }),
+                )
             });
-            let line_ = div()
-                .flex()
-                .items_start()
-                .border_t(line::edge())
-                .border_color(hair);
-            if beside {
-                line_
-                    .child(
-                        name.flex_none()
-                            .w(s.at(label))
-                            .pr(s.of(space::s12()))
-                            .pt(s.of(space::s16())),
-                    )
-                    .children(cells)
-            } else {
-                line_
-                    .flex_col()
-                    .pt(s.of(space::s8()))
-                    .child(name.px(s.at(IN)))
-                    .child(div().flex().children(cells))
-            }
+            div().flex().items_stretch().children(cells)
         });
-        let heads = self.things.into_iter();
-        div().relative().w(s.at(whole)).children(ground).child(
+        let heads = self.heads.into_iter().zip(&columns);
+        let heads = heads.map(|(head, wide)| div().flex_none().w(s.at(*wide)).child(head));
+        div().relative().w(s.at(self.width)).children(ground).child(
             div()
                 .relative()
                 .flex()
                 .flex_col()
-                .pt(s.at(IN))
-                .pb(s.of(space::s4()))
-                .child(
-                    div()
-                        .flex()
-                        .items_end()
-                        .when(beside, |el| el.child(div().flex_none().w(s.at(label))))
-                        .children(heads.map(|t| Self::head(t, pictured, wide, &look, s))),
-                )
+                .child(div().flex().items_stretch().children(heads))
                 .children(rows),
         )
+    }
+}
+
+/// A picture of a thing with air around it, on the ground it was taken on.
+/// Any other fills its place.
+#[derive(IntoElement)]
+pub struct Plate {
+    pub still: Still,
+    pub corner: Pixels,
+    pub air: Pixels,
+    pub scale: Scale,
+}
+
+impl RenderOnce for Plate {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let (s, corner) = (self.scale, self.scale.of(self.corner));
+        match self.still {
+            Still::Ready {
+                image,
+                ground: Some(ground),
+                seen,
+            } => div()
+                .relative()
+                .size_full()
+                .rounded(corner)
+                .opacity(seen)
+                .bg(ground)
+                .child(
+                    div().absolute().inset(s.of(self.air)).child(
+                        img(image)
+                            .absolute()
+                            .size_full()
+                            .object_fit(ObjectFit::Contain),
+                    ),
+                )
+                .child(edge_layer(corner, pane_edge(&look)))
+                .into_any_element(),
+            still => Pane {
+                still,
+                corner: self.corner,
+                scale: s,
+            }
+            .into_any_element(),
+        }
     }
 }
