@@ -17,7 +17,7 @@ path = "src/main.rs"
 # Headless canvas costs and real-window memory and presentation measurements.
 measure = ["zephium-page-surface/measure", "zephium-ui/measure", "dep:mach2", "dep:rusqlite", "gpui/profiler", "gpui/test-support", "gpui_platform/text-system"]
 check-app = [
-    "dep:serde", "dep:serde_json",
+    "dep:serde", "dep:serde_json", "dep:block2",
     "zephium-page-surface/check-app",
     "zephium-host/watch-check", "zephium-host/migration-check",
     "zephium-search/check-pages",
@@ -57,6 +57,7 @@ anyhow = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = { version = "0.6", optional = true }
 mach2 = { version = "0.8.1", optional = true }
 objc2 = "0.6"
 objc2-app-kit = "0.3"

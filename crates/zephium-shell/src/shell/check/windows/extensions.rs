@@ -2,7 +2,9 @@
 //! each alone, then several at once with more pages, windows and a profile.
 use super::*;
 use zephium_core::{
-    extensions::ExtensionRuntimeInstance, ids::ItemId, navigation::extension_page,
+    extensions::{ExtensionActionSnapshot, ExtensionActionState, ExtensionRuntimeInstance},
+    ids::ItemId,
+    navigation::extension_page,
     product::PagePosition,
 };
 use zephium_host::{
@@ -229,6 +231,37 @@ impl Walk<'_> {
         shown
     }
 
+    /// On the canvas, by its shortcut: its popup needs no page.
+    async fn without_a_page(&mut self, id: &str) -> Result<Option<(u32, u32)>> {
+        self.at(0).update(|s, w, cx| s.go_back(w, cx))?;
+        let install = self.at(0).update(|s, _, _| installed(s, id))?;
+        let install = install.context("not installed")?.0;
+        let ready = |s: &Shell| {
+            s.open_page_id().is_none()
+                && s.extension_action(install)
+                    .is_some_and(|a| a.presents_popup())
+        };
+        let ready = self
+            .at(0)
+            .within_seconds("a button without a page", 8, ready)
+            .await?;
+        ensure!(ready, "nothing to press");
+        self.pause(600).await;
+        let shown = self.at(0).update(|s, w, cx| {
+            let snapshot = s.services.actions.clone();
+            s.extension_shortcut(install, w, cx);
+            let of =
+                |(s, a): (_, ExtensionActionState)| (a.runtime(), ExtensionActionSnapshot::tab(s));
+            snapshot.as_deref().zip(s.extension_action(install)).map(of)
+        })?;
+        let (key, tab) = shown.context("no snapshot")?;
+        let shown = self.shown(0, key, tab, "no-page").await;
+        let engine = self.main(0)?.borrow().engine.clone();
+        engine.check_popup_escape(key, tab, true, |_| ());
+        self.pause(400).await;
+        shown
+    }
+
     fn main(&mut self, window: usize) -> Result<Rc<RefCell<zephium_host::contract::MainThread>>> {
         self.at(window)
             .update(|s, _, _| s.pages.borrow().main.clone())?
@@ -282,26 +315,6 @@ impl Walk<'_> {
         last.context("the popup stayed empty").map(Some)
     }
 
-    /// From the store itself. Its page asks about cookies first, which only a
-    /// person may answer, so the package is asked for by its address.
-    async fn store(&mut self) -> Result<()> {
-        const VIEWER: &str = "chklaanhfefbnpoihckbnefhakgolnmc";
-        self.front(0).await?;
-        let url = format!("https://chromewebstore.google.com/detail/jsonvue/{VIEWER}");
-        self.at(0)
-            .update(|s, _, cx| s.extend(ExtensionAsk::ReviewListing(url), cx))?;
-        let asked = |s: &Shell| {
-            let view = &s.store.link.latest().extensions.value;
-            view.review.as_ref().is_some_and(|r| r.id == VIEWER)
-        };
-        ensure!(
-            self.at(0)
-                .within_seconds("store question", 30, asked)
-                .await?
-        );
-        Ok(())
-    }
-
     async fn several(&mut self, from: &std::path::Path, page: CardId) -> Result<()> {
         for id in [DARK_READER, ONE_TAB, VAULT] {
             self.add(0, &from.join(format!("{id}.crx")), id).await?;
@@ -325,12 +338,34 @@ impl Walk<'_> {
             &popup,
         );
         self.front(0).await?;
+        let popup = self.without_a_page(VAULT).await;
+        observed("popup without a page", matches!(popup, Ok(Some(_))), &popup);
+        self.at(0).open(page).await?;
         let popup = self.popup(0, DARK_READER, "first-window-again").await;
         observed(
             "popup in the first window again",
             matches!(popup, Ok(Some(_))),
             &popup,
         );
+
+        // What each costs, on the place of all of them.
+        self.at(0).update(|s, _, cx| s.show_extension(None, cx))?;
+        let weighed = |s: &Shell| s.everyday.added.weights.values().any(|mb| *mb > 0);
+        let weighed = self.at(0).within_seconds("weights", 15, weighed).await?;
+        let weights = self.at(0).update(|s, _, _| {
+            let added = s.added();
+            let of = |e: &Extension| {
+                (
+                    e.name.clone(),
+                    s.everyday.added.weights.get(&e.install).copied(),
+                )
+            };
+            added.installed.iter().map(of).collect::<Vec<_>>()
+        })?;
+        observed("each is weighed", weighed || cfg!(windows), weights);
+        self.pause(400).await;
+        self.at(0).picture("all-extensions", None).await?;
+        self.at(0).update(|s, _, cx| s.show_panel(None, cx))?;
 
         // Another profile has none of it.
         self.at(0).update(|s, _, _| {
@@ -400,9 +435,7 @@ impl Walk<'_> {
         let before = self.at(0).update(|s, _, _| tree(s))?;
         let pressed = self.popup(0, ONE_TAB, "one-tab").await;
         self.pause(2500).await;
-        let (left, front) = self
-            .at(0)
-            .update(|s, _, _| (tree(s).len(), s.own_page()))?;
+        let (left, front) = self.at(0).update(|s, _, _| (tree(s).len(), s.own_page()))?;
         observed(
             "gathered every page into its own",
             before.len() >= 3 && left == 0 && front.as_deref() == Some(ONE_TAB),
