@@ -10,7 +10,7 @@ use gpui::{FrameEvent, FrameTimingCollector, MouseMoveEvent, PlatformInput};
 use serde_json::json;
 use std::cell::Cell;
 use std::time::{SystemTime, UNIX_EPOCH};
-use zephium_page_surface::MaterialCard;
+use zephium_page_surface::{MaterialCard, MaterialLayer};
 use zephium_ui::tokens::{radius, space, Depth};
 
 struct Fixture {
@@ -19,6 +19,9 @@ struct Fixture {
     expanded: bool,
     failed: Cell<bool>,
     moves: Cell<u64>,
+    recipient: Cell<&'static str>,
+    agent: Option<gpui::Bounds<Pixels>>,
+    tooltip: bool,
 }
 
 impl gpui::Global for Fixture {}
@@ -54,6 +57,33 @@ fn dimensions(expanded: bool) -> (gpui::Bounds<Pixels>, Pixels) {
     )
 }
 
+const LEFT: usize = 0;
+const AGENT: usize = 1;
+const TIP: usize = 2;
+const POINTER_ROW: usize = 2;
+
+fn tip_bounds(card: gpui::Bounds<Pixels>) -> gpui::Bounds<Pixels> {
+    gpui::Bounds::new(
+        point(
+            card.right() - size::row(),
+            card.top() + space::s16() + size::row() * POINTER_ROW as f32,
+        ),
+        gpui::size(size::menu_choices(), size::row() + space::s8() * 2.),
+    )
+}
+
+fn receive(z: usize) -> impl Fn(&MouseMoveEvent, &mut Window, &mut gpui::App) {
+    move |event, w, cx| {
+        if let Some(probe) = cx.try_global::<Fixture>()
+            && probe.card.hit_test(w, event.position) == Some(z)
+        {
+            probe.moves.set(probe.moves.get().wrapping_add(1));
+            probe.recipient.set(["card", "agent", "tip"][z]);
+            cx.stop_propagation();
+        }
+    }
+}
+
 pub(in crate::shell) fn fixture(
     s: &mut Shell,
     w: &mut Window,
@@ -63,50 +93,149 @@ pub(in crate::shell) fn fixture(
     if probe.window != w.window_handle().window_id() {
         return None;
     }
-    let expanded = probe.expanded;
-    let (mut bounds, radius) = dimensions(expanded);
-    let Some(slide) = s.side_slide(s.side.floating, bounds.right(), w, cx) else {
+    let (expanded, agent, tooltip) = (probe.expanded, probe.agent, probe.tooltip);
+    let (mut bounds, corner) = dimensions(expanded);
+    let slide = s.side_slide(s.side.floating, bounds.right(), w, cx);
+    if agent.is_none() && slide.is_none() {
         let probe = cx.global::<Fixture>();
         if probe.card.hide().is_err() {
             probe.failed.set(true);
         }
         return Some(s.edge_sensor(w, cx));
-    };
-    bounds.origin.x = slide.left(bounds.left());
+    }
     let look = zephium_ui::tokens::ActiveLook::look(&**cx);
-    let mut shadows = look.shadow(Depth::Overlay);
-    for shadow in &mut shadows {
-        shadow.color.a *= s.side.slide.value().clamp(0., 1.);
+    let mut layers = Vec::new();
+    let mut root = div().absolute().inset_0();
+    if let Some(slide) = slide {
+        bounds.origin.x = slide.left(bounds.left());
+        let mut shadows = look.shadow(Depth::Overlay);
+        for shadow in &mut shadows {
+            shadow.color.a *= s.side.slide.value().clamp(0., 1.);
+        }
+        let rows = ROWS.into_iter().take(row_count(expanded)).enumerate();
+        let content = div()
+            .id("material-card-content")
+            .size_full()
+            .flex()
+            .flex_col()
+            .p(space::s16())
+            .text_color(look.ink.primary)
+            .text_size(text::body().size)
+            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+            .on_mouse_move(receive(LEFT))
+            .on_hover(cx.listener(|s, over, _, cx| {
+                if !over
+                    && s.side.floating
+                    && cx.try_global::<Fixture>().is_some_and(|p| !p.tooltip)
+                {
+                    s.side.floating = false;
+                    cx.notify();
+                }
+            }))
+            .children(rows.map(|(i, label)| {
+                let row = div().h(size::row()).flex().items_center().child(label);
+                if i == POINTER_ROW && agent.is_some() {
+                    row.on_mouse_move(cx.listener(|s, _, _, cx| {
+                        if !cx.global::<Fixture>().tooltip {
+                            cx.global_mut::<Fixture>().tooltip = true;
+                            gpui::App::notify(cx, s.side.layer.entity_id());
+                        }
+                    }))
+                } else {
+                    row
+                }
+            }));
+        if agent.is_none() {
+            // Keep the accepted timed path independent of stack setup and readback.
+            let probe = cx.global::<Fixture>();
+            let Ok(card) = probe.card.show(w, bounds, corner, shadows) else {
+                probe.failed.set(true);
+                return Some(div().into_any_element());
+            };
+            return Some(card.child(content).into_any_element());
+        }
+        layers.push(MaterialLayer {
+            z: LEFT,
+            bounds,
+            radius: corner,
+            shadows,
+            content: content.into_any_element(),
+        });
+        if tooltip {
+            // Keep the row and its tip open as one hover region, even over
+            // the part beyond the card. Observe exits before native dispatch.
+            let shell = cx.weak_entity();
+            root = root.child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |_, _, w, _| {
+                        w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
+                            if phase != gpui::DispatchPhase::Capture {
+                                return;
+                            }
+                            let Some(probe) = cx.try_global::<Fixture>() else {
+                                return;
+                            };
+                            if !matches!(probe.card.hit_test(w, e.position), Some(LEFT | TIP)) {
+                                cx.global_mut::<Fixture>().tooltip = false;
+                                let _ = shell.update(cx, |s, cx| {
+                                    s.side.floating = false;
+                                    cx.notify();
+                                });
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            );
+            layers.push(MaterialLayer {
+                z: TIP,
+                bounds: tip_bounds(bounds),
+                radius: radius::row(),
+                shadows: look.shadow(Depth::Overlay),
+                content: div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .px(space::s8())
+                    .text_color(look.ink.primary)
+                    .text_size(text::body().size)
+                    .on_mouse_move(receive(TIP))
+                    .child("Pointer movement")
+                    .into_any_element(),
+            });
+        }
+    } else {
+        root = root.child(s.edge_sensor(w, cx));
+    }
+    if let Some(bounds) = agent {
+        layers.push(MaterialLayer {
+            z: AGENT,
+            bounds,
+            radius: radius::card(),
+            shadows: look.shadow(Depth::Card),
+            content: div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .p(space::s16())
+                .text_color(look.ink.primary)
+                .text_size(text::body().size)
+                .on_mouse_move(receive(AGENT))
+                .children(
+                    ["Agent", "Page frames", "Presentation"]
+                        .map(|label| div().h(size::row()).flex().items_center().child(label)),
+                )
+                .into_any_element(),
+        });
     }
     let probe = cx.global::<Fixture>();
-    let Ok(card) = probe.card.show(w, bounds, radius, shadows) else {
-        probe.failed.set(true);
-        return Some(div().into_any_element());
-    };
-    let rows = ROWS.into_iter().take(row_count(expanded));
-    let content = div()
-        .id("material-card-content")
-        .size_full()
-        .flex()
-        .flex_col()
-        .p(space::s16())
-        .text_color(look.ink.primary)
-        .text_size(text::body().size)
-        .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
-        .on_mouse_move(|_, _, cx| {
-            if let Some(probe) = cx.try_global::<Fixture>() {
-                probe.moves.set(probe.moves.get().wrapping_add(1));
-                cx.stop_propagation();
-            }
-        })
-        .on_hover(cx.listener(|s, over, _, cx| {
-            if !over && s.side.floating {
-                s.side.floating = false;
-                cx.notify();
-            }
-        }))
-        .children(rows.map(|label| div().h(size::row()).flex().items_center().child(label)));
-    Some(card.child(content).into_any_element())
+    match probe.card.show_layers(w, layers) {
+        Ok(group) => root = root.child(group),
+        Err(_) => probe.failed.set(true),
+    }
+    Some(root.into_any_element())
 }
 
 // Only fixed protocol words cross stdout, never the underlying error or URL.
@@ -171,7 +300,9 @@ fn move_pointer(
         );
         Ok(match (before, moves(cx)?) {
             (Some((a, _, m)), Some((b, _, n))) if b == a.wrapping_add(1) && m == n => "page",
-            (Some((a, _, m)), Some((b, _, n))) if a == b && n == m.wrapping_add(1) => "card",
+            (Some((a, _, m)), Some((b, _, n))) if a == b && n == m.wrapping_add(1) => {
+                cx.global::<Fixture>().recipient.get()
+            }
             (Some((a, _, m)), Some((b, _, n))) if a != b || m != n => "duplicate",
             (Some((_, was, _)), Some((_, now, _))) if was != now || !result.propagate => "gpui",
             (Some(_), Some(_)) => "unconsumed",
@@ -253,7 +384,9 @@ fn sample(
     let probe = cx.global::<Fixture>();
     let card = probe.card.geometry(w);
     json!({
+        "agent": probe.card.layer_geometry(w, AGENT), "tip": probe.card.layer_geometry(w, TIP),
         "card": card, "failed": probe.failed.get(), "card_moves": probe.moves.get(),
+        "mask_activity": p.as_ref().map(|p| p.mask_activity),
         "masked": p.as_ref().is_some_and(|p| p.masked),
         "floating": s.side.floating, "edge_dip": card.map_or_else(|| hit_edge(w), |b| b[0] + b[2]), "scale": w.scale_factor(),
         "progress": s.side.slide.value(), "moving": s.side.slide.moving(),
@@ -276,6 +409,10 @@ pub(super) async fn run(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
     let port: u16 = std::env::var("ZEPHIUM_OVERLAY_PORT")?.parse()?;
     let cycles: u32 = std::env::var("ZEPHIUM_OVERLAY_CYCLES")?.parse()?;
     ensure!((1..=20).contains(&cycles) && port > 0);
+    let baseline_ms: u64 = std::env::var("ZEPHIUM_OVERLAY_BASELINE_MS")
+        .unwrap_or_else(|_| "360".into())
+        .parse()?;
+    ensure!((360..=1500).contains(&baseline_ms));
     let scale = match std::env::var("ZEPHIUM_OVERLAY_SCALE")?.as_str() {
         "native" => None,
         "100" => Some(1.),
@@ -382,6 +519,9 @@ pub(super) async fn run(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
             expanded: false,
             failed: Cell::default(),
             moves: Cell::default(),
+            recipient: Cell::new("card"),
+            agent: None,
+            tooltip: false,
         });
         Ok(())
     })??;
@@ -537,7 +677,7 @@ pub(super) async fn run(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
             }));
             if begin.elapsed()
                 >= Duration::from_millis(if step == 0 {
-                    360
+                    baseline_ms
                 } else if capture && entering {
                     1050
                 } else if entering {
@@ -555,6 +695,96 @@ pub(super) async fn run(shell: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) 
         for row in rows {
             println!("MEASURE tick {row}");
         }
+    }
+    // Keep multi-surface input and readback out of the timed sequence.
+    let tip = tip_bounds(small);
+    let agent = gpui::Bounds::new(
+        point(
+            px(right) - space::s8() - size::sidebar(),
+            px(bounds.y as f32) + space::s8(),
+        ),
+        gpui::size(size::sidebar(), space::s16() * 2. + size::row() * 3.),
+    );
+    if agent.left() <= tip.right() + space::s16()
+        || agent.bottom() >= px(bottom)
+        || tip.top() <= px(bounds.y as f32)
+    {
+        return Err(rejected("geometry"));
+    }
+    shell.update(cx, |s, cx| {
+        let probe = cx.global_mut::<Fixture>();
+        probe.expanded = false;
+        probe.agent = Some(agent);
+        gpui::App::notify(cx, s.side.layer.entity_id());
+    })?;
+    tick(cx).await?;
+    let row_y = tip.top() + size::row() * 0.5;
+    let agent_point = agent.center();
+    for (name, pos) in [
+        ("edge", point(px(sensor * 0.5), row_y + size::row())),
+        ("row", point(small.center().x, row_y)),
+        ("overlap", point(tip.left() + size::row() * 0.5, row_y)),
+        (
+            "corner",
+            tip.origin + point(space::s2() * 0.5, space::s2() * 0.5),
+        ),
+        ("extension", tip.center()),
+        ("agent", agent_point),
+        ("retained", agent_point),
+        (
+            "outside",
+            agent.origin + point(space::s2() * 0.5, space::s2() * 0.5),
+        ),
+        ("released", agent_point),
+    ] {
+        if name == "released" {
+            shell.update(cx, |s, cx| {
+                cx.global_mut::<Fixture>().agent = None;
+                gpui::App::notify(cx, s.side.layer.entity_id());
+            })?;
+            tick(cx).await?;
+            tick(cx).await?;
+        }
+        let (x, y) = (f32::from(pos.x), f32::from(pos.y));
+        let input = at(cx.background_executor().now());
+        let pointer = move_pointer(shell, id, x, y, cx)?;
+        if name == "edge" {
+            // Follow the moving body off the sensor before its inset clears
+            // the pointer. Stay one row below the tooltip trigger.
+            pause(cx, 80).await;
+            let follow = move_pointer(shell, id, f32::from(space::s16()), y, cx)?;
+            if follow != "card" {
+                return Err(rejected("entry"));
+            }
+        }
+        // Let the real spring and the native focus handoff settle. The
+        // report rejects a snapshot if either is still in flight.
+        pause(
+            cx,
+            if matches!(name, "edge" | "agent") {
+                650
+            } else {
+                160
+            },
+        )
+        .await;
+        let state = cx.update(|w, cx| {
+            shell.read_with(cx, |s, cx| sample(s, id, stage, initial.generation, w, cx))
+        })??;
+        let now = at(cx.background_executor().now());
+        let row = json!({"target": name, "x": x, "y": y, "pointer": pointer,
+            "input_ms": input, "sample_ms": now, "state": state});
+        println!("MEASURE stack {row}");
+        match name {
+            "extension" => {
+                println!("MEASURE shot stack 0 {now}");
+                println!("MEASURE shot right 0 {now}");
+            }
+            "retained" => println!("MEASURE shot retained 0 {now}"),
+            "released" => println!("MEASURE shot released 0 {now}"),
+            _ => continue,
+        }
+        pause(cx, 250).await;
     }
     // Leave the fixture alive through its final bounded telemetry batch.
     pause(cx, 650).await;

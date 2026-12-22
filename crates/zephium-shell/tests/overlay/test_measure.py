@@ -21,10 +21,12 @@ class Page(unittest.TestCase):
             reply = conn.getresponse()
             self.assertIn("connect-src 'self'", reply.headers["Content-Security-Policy"])
             endpoint = re.search(rb"/samples/[a-f0-9]+", reply.read())[0].decode()
-            row = [9, 1000, 16.7, False, True, 2, 20, 9, 0, 1.25]
+            row = [9, 1000, 16.7, False, True, 2, 20, 9, 0, 1.25, 0, None, False]
             for path, body, status in [
                 ("/samples/not-a-token", [row], 404),
                 (endpoint, [row] * 129, 400),
+                (endpoint, [row[:9] + [float("nan")] + row[10:]], 400),
+                (endpoint, [row[:10] + [-1] + row[11:]], 400),
                 (endpoint, [row[:-1] + [float("nan")]], 400),
                 (endpoint, [row[:3] + ["false"] + row[4:]], 400),
                 (endpoint, [row], 204),
@@ -36,20 +38,142 @@ class Page(unittest.TestCase):
             self.assertEqual([s["sequence"] for s in samples], [9])
 
 
+    def test_only_the_generated_movie_is_served_and_ranges_are_bounded(self):
+        with tempfile.TemporaryDirectory() as folder:
+            movie = Path(folder) / "motion.mp4"
+            measure.write_movie(movie)
+            data = movie.read_bytes()
+            self.assertLess(len(data), 4 * 1024 * 1024)
+            self.assertEqual(data[4:8], b"ftyp")
+            self.assertIn(b"avc1", data)
+            with measure.fixture(movie) as (port, _):
+                conn = HTTPConnection("127.0.0.1", port, timeout=3)
+                self.addCleanup(conn.close)
+                conn.request("GET", "/overlay")
+                reply = conn.getresponse()
+                self.assertIn("media-src 'self'", reply.headers["Content-Security-Policy"])
+                html = reply.read()
+                self.assertIn(b'<video src="/motion.mp4"', html)
+                self.assertNotIn(b"<canvas", html)
+                for path, region, status in [
+                    ("/../motion.mp4", "bytes=0-5", 404),
+                    ("/motion.mp4", "bytes=0-1,4-5", 416),
+                    ("/motion.mp4", "bytes=5-3", 416),
+                    ("/motion.mp4", f"bytes={len(data)}-", 416),
+                    ("/motion.mp4", "bytes=5-18", 206),
+                    ("/motion.mp4", f"bytes={len(data)-14}-", 206),
+                ]:
+                    conn.request("GET", path, headers={"Range": region})
+                    reply = conn.getresponse()
+                    self.assertEqual(reply.status, status)
+                    contents = reply.read()
+                    if status == 206:
+                        self.assertEqual(reply.headers["Content-Type"], "video/mp4")
+                        self.assertEqual(contents, data[5:19] if region == "bytes=5-18" else data[-14:])
+
+    def test_video_needs_both_presented_frames_and_advancing_media_time(self):
+        page = [dict(at_ms=i * 40, video_frames=31 + i, media_time=(i % 5) / 30,
+                     video_error=False) for i in range(12)]
+        self.assertIsNone(measure.video_issue(page))
+        for change in (dict(video_frames=31), dict(media_time=0), dict(video_error=True),
+                       dict(video_frames=0), dict(media_time=None)):
+            self.assertTrue(measure.video_issue([dict(s, **change) for s in page]))
+        self.assertIn("stalled", measure.video_issue(page[:2] + page[-2:]))
+
+
+class Stack(unittest.TestCase):
+    def setUp(self):
+        self.rows = []
+        self.samples = []
+        for i, (name, pointer, x, y) in enumerate([
+            ("edge", "gpui", 2, 129), ("row", "card", 134, 99),
+            ("overlap", "tip", 245, 99), ("corner", "card", 231, 85),
+            ("extension", "tip", 330, 107), ("agent", "agent", 1120, 121),
+            ("retained", "agent", 1120, 121), ("outside", "page", 1001, 61),
+            ("released", "page", 1120, 121)
+        ]):
+            left = i < 5
+            state = dict(card=[8, 8, 252, 182, 20] if left else None,
+                         tip=[230, 84, 200, 46, 8] if 1 <= i < 5 else None,
+                         agent=[1000, 60, 252, 122, 14] if i < 8 else None,
+                         masked=i < 8, failed=False, moving=False, floating=left, presented=True,
+                         live=True, replaced=False, generation=3, initial_generation=3, cover="none",
+                         keyboard="gpui" if left else "page", card_focus=left, gpui_page_focus=not left,
+                         bounds=[8, 52, 1264, 760], scale=1, page_dpi=1)
+            self.rows.append(dict(target=name, pointer=pointer, x=x, y=y, state=state,
+                                  input_ms=i * 200, sample_ms=i * 200 + 160))
+            self.samples.append(dict(at_ms=i * 200 + 150, sequence=i, hidden=False, moves=max(0, i - 6), focus=not left))
+
+    def issue(self):
+        return measure.stack_issue(self.rows, self.samples, self.rows[0]["state"], False)
+
+    def test_topmost_hit_and_release_are_required(self):
+        self.assertIsNone(self.issue())
+        for i, wrong in [(2, "card"), (3, "tip"), (4, "page"), (5, "duplicate"),
+                         (6, "page"), (7, "agent"), (8, "agent")]:
+            row = self.rows[i]
+            correct, row["pointer"] = row["pointer"], wrong
+            self.assertIn(row["target"], self.issue())
+            row["pointer"] = correct
+        self.rows[4]["x"] = 250
+        self.assertIn("extension", self.issue())
+
+    def test_independent_lifetime_and_focus(self):
+        for sample in self.samples:
+            sample["moves"] = 0
+        self.assertIn("document pointer", self.issue())
+        self.rows[6]["state"]["agent"] = None
+        self.assertIn("retained", self.issue())
+        self.rows[6]["state"]["agent"] = self.rows[5]["state"]["agent"]
+        self.rows[5]["state"]["keyboard"] = "gpui"
+        self.assertIn("keyboard", self.issue())
+
+    def test_both_crops_must_hide_and_then_restore_real_page_pixels(self):
+        width, height = 512, 360
+        header = b"BM" + bytes(8) + struct.pack("<IIiiHHI", 54, 40, width, -height, 1, 32, 0)
+        dark, page = bytes.fromhex("27201dff"), bytes.fromhex("443619ff")
+        shots = []
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            for phase, target in measure.STACK_SHOTS.items():
+                sample = next(r["sample_ms"] for r in self.rows if r["target"] == target)
+                left = 900 if phase in ("right", "released") else 2
+                shots.append(dict(phase=phase, file=phase + ".bmp", client_left=left,
+                                  width=width, height=height, start_ms=sample+10, end_ms=sample+30))
+                with (folder / (phase + ".bmp")).open("wb") as file:
+                    file.write(header.ljust(54, b"\0"))
+                    for row in range(height):
+                        if phase == "stack" and row < 188:
+                            end = 428 if 82 <= row < 128 else 258
+                            file.write(dark * end + page * (width - end))
+                        elif phase == "right" and 58 <= row < 180:
+                            file.write(page * 100 + dark * 252 + page * (width - 352))
+                        else:
+                            file.write(page * width)
+            def check():
+                return measure.check_stack_captures(folder, self.rows, shots)
+
+            self.assertIsNone(check())
+            (folder / "released.bmp").write_bytes((folder / "right.bmp").read_bytes())
+            self.assertIn("agent", check())
+            (folder / "stack.bmp").write_bytes((folder / "retained.bmp").read_bytes())
+            self.assertIn("stack", check())
+
+
 class Output(unittest.TestCase):
     def test_setup_failure_names_the_cause_without_echoing_shell_text(self):
-        args = SimpleNamespace(exe=Path("unused"), cycles=1, scale="native")
+        args = SimpleNamespace(exe=Path("unused"), cycles=1, scale="native", baseline_ms=360)
         with patch.object(measure.subprocess, "Popen") as launch, \
                 patch.object(measure.ctypes, "windll", create=True) as win:
             app = launch.return_value.__enter__.return_value
             app.pid = 123
             app.stdout = [b"MEASURE rejected foreground\n", b"MEASURE failed\n"]
             with self.assertRaisesRegex(RuntimeError, "foreground"):
-                measure.run(args, Path("."), 1, [], [])
+                measure.run(args, Path("."), 1, [], [], [])
             win.user32.AllowSetForegroundWindow.assert_called_once_with(123)
             app.stdout = [b"MEASURE rejected unexpected data\n", b"MEASURE failed\n"]
             with self.assertRaisesRegex(RuntimeError, "^Overlay measurement rejected$"):
-                measure.run(args, Path("."), 1, [], [])
+                measure.run(args, Path("."), 1, [], [], [])
 
     def test_existing_results_are_preserved_across_reruns(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -296,6 +420,21 @@ class Report(unittest.TestCase):
         for shot in self.shots:
             shot.update(start_ms=500, end_ms=510)
         self.assertEqual(self.report()["slides"][0]["long_intervals_during_readback"], 0)
+
+    def test_gap_records_where_the_mask_was_reused(self):
+        self.entering[0]["state"]["mask_activity"] = [1, 2]
+        self.entering[1]["state"]["mask_activity"] = [1, 3]
+        self.entering[1]["frames"][0]["end_ms"] += 75
+        gap = self.report()["slides"][0]["gaps"][0]
+        self.assertEqual((gap["presentation"], gap["mask_before"], gap["mask_after"]),
+                         (2, [1, 2], [1, 3]))
+
+    def test_live_document_alone_does_not_prove_playback_during_motion(self):
+        for i, sample in enumerate(self.page):
+            index = 5 if 5 <= i <= 8 else i
+            sample.update(video_frames=index + 1, media_time=index / 30, video_error=False)
+        issues = measure.summarize(self.ticks, self.page, self.shots, 1, 1, video=True)["issues"]
+        self.assertIn("1 in Video did not advance", issues)
 
     def test_keyboard_must_return_to_the_same_page(self):
         self.leaving[-1]["state"]["keyboard"] = "gpui"

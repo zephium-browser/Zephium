@@ -7,12 +7,9 @@ import time
 
 def page_pixels(bitmap, width, height, trip, index, *, released=None):
     """Sample our top-down BGRA capture against the three fills in page.html."""
-    header = bitmap.read(54)
-    if (len(header) != 54 or header[:2] != b"BM" or not 0 < width <= 1152
-            or not 0 < height <= 2160 or struct.unpack_from("<IIiiHHI", header, 10)
-            != (54, 40, width, -height, 1, 32, 0)):
-        raise ValueError("Invalid capture bitmap")
+    fraction = sampler(bitmap, width, height)
     state = trip[index]["state"]
+
     scale = state["scale"]
 
     def pixel(dip):
@@ -28,6 +25,19 @@ def page_pixels(bitmap, width, height, trip, index, *, released=None):
              [t["state"]["edge_dip"] for t in trip[max(0, index - 1):index + 2]])
     foot = pixel(cy + ch)
     straight = min(bottom, pixel(cy + ch - radius))
+    beside = fraction(max(left, pixel(max(edges) + radius)), top + 4, right - 4, straight)
+    below = fraction(left + 4, foot + 4, min(right, left + round(cw * scale)), bottom - 4)
+    inside = fraction(max(left, pixel(cx)) + 4, max(top, pixel(cy + radius)) + 4,
+                      min(right, pixel(min(edges))) - 4, straight)
+    return dict(beside=beside, below=below, inside=inside)
+
+
+def sampler(bitmap, width, height):
+    header = bitmap.read(54)
+    if (len(header) != 54 or header[:2] != b"BM" or not 0 < width <= 1152
+            or not 0 < height <= 2160 or struct.unpack_from("<IIiiHHI", header, 10)
+            != (54, 40, width, -height, 1, 32, 0)):
+        raise ValueError("Invalid capture bitmap")
     colors = ((68, 54, 25), (102, 178, 211), (171, 183, 119))
 
     def fraction(x0, y0, x1, y1):
@@ -44,14 +54,32 @@ def page_pixels(bitmap, width, height, trip, index, *, released=None):
                                and abs(r - red) <= 14 for blue, green, red in colors)
         return matches / total if total else None
 
-    beside = fraction(max(left, pixel(max(edges) + radius)), top + 4, right - 4, straight)
-    below = fraction(left + 4, foot + 4, min(right, left + round(cw * scale)), bottom - 4)
-    inside = fraction(max(left, pixel(cx)) + 4, max(top, pixel(cy + radius)) + 4,
-                      min(right, pixel(min(edges))) - 4, straight)
-    return dict(beside=beside, below=below, inside=inside)
+    return fraction
 
 
-def capture(hwnd, pid, path):
+def stack_pixels(bitmap, shot, state):
+    width, height = shot["width"], shot["height"]
+    fraction = sampler(bitmap, width, height)
+    scale = state["scale"]
+
+    def sample(x0, y0, x1, y1):
+        left = shot["client_left"]
+        return fraction(max(0, round(x0 * scale) - left), max(0, round(y0 * scale) - 2),
+                        min(width, round(x1 * scale) - left), min(height, round(y1 * scale) - 2))
+
+    # Use the same areas when the agent is alone and after it is gone.
+    x, y, w, h, r = state["agent"]
+    if shot["phase"] in ("right", "released"):
+        return dict(agent=sample(x + r, y + r, x + w - r, y + h - r))
+    x, y, w, h, r = state["card"]
+    tx, ty, tw, th, tr = state["tip"]
+    top = max(y + r, state["bounds"][1] + r)
+    return dict(card=sample(x + r, top, tx - r, y + h - r),
+                extension=sample(x + w + r, ty + tr, tx + tw - tr, ty + th - tr),
+                page=sample(tx + tr, y + h + r, tx + tw - tr, y + h + 3 * r))
+
+
+def capture(hwnd, pid, path, *, client_left=2):
     user, gdi = c.windll.user32, c.windll.gdi32
 
     def api(lib, name, result, *args):
@@ -86,8 +114,9 @@ def capture(hwnd, pid, path):
             raise RuntimeError("Measured window was in the background")
         if not client(hwnd, c.byref(box)) or not screen(hwnd, c.byref(origin)):
             raise RuntimeError("Cannot locate the measured client")
-        x, y = origin.x + 2, origin.y + 2
-        width, height = min(1152, box.right - 4), min(2160, box.bottom - 4)
+        inset = max(2, min(client_left, box.right - 1154))
+        x, y = origin.x + inset, origin.y + 2
+        width, height = min(1152, box.right - inset - 2), min(2160, box.bottom - 4)
         if min(width, height) < 64:
             raise RuntimeError("Measured window is too small")
         # Reject even partial occlusion by another top-level window. Check
@@ -96,7 +125,7 @@ def capture(hwnd, pid, path):
         for _ in range(512):
             other = above(other, 3)  # GW_HWNDPREV
             if not other:
-                return x, y, width, height
+                return x, y, width, height, inset
             if visible(other):
                 if not rect(other, c.byref(box)) or (
                         box.left < x + width and box.right > x and
@@ -104,7 +133,7 @@ def capture(hwnd, pid, path):
                     raise RuntimeError("Another window overlaps the measured client")
         raise RuntimeError("Cannot verify client visibility")
 
-    x, y, width, height = crop()
+    x, y, width, height, inset = crop()
     size = 4 * width * height
     info = struct.pack("<IiiHHIIiiII", 40, width, -height, 1, 32, 0, size, 0, 0, 0, 0)
     bits = c.c_void_p()
@@ -122,13 +151,13 @@ def capture(hwnd, pid, path):
             raise RuntimeError("BitBlt failed")
         gdi.GdiFlush()
         end = time.time_ns() / 1e6
-        if crop() != (x, y, width, height):
+        if crop() != (x, y, width, height, inset):
             raise RuntimeError("Measured window moved during capture")
         with path.open("xb") as file:
             file.write(struct.pack("<2sIHHI", b"BM", 54 + size, 0, 0, 54))
             file.write(info)
             file.write(c.string_at(bits, size))
-        return dict(file=path.name, start_ms=start, end_ms=end, x=x, y=y, width=width, height=height)
+        return dict(file=path.name, client_left=inset, start_ms=start, end_ms=end, x=x, y=y, width=width, height=height)
     finally:
         if old:
             select(memory, old)

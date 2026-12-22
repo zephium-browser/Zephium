@@ -2,8 +2,11 @@
 
 Keep its window in front and unobstructed. Trips go from the page to the
 edge, into the card and straight back onto the page. An additional final trip takes
-mid-slide and settled captures. The timed trips never request readback. A scale
-override exercises GPUI layout/rasterization and the page controller only.
+mid-slide and settled captures. The stack probes follow in a separate sequence.
+The timed trips never request readback. A scale override exercises GPUI and
+the page controller only. Video uses a generated file in the output folder.
+Use --media canvas for comparison with older traces. Gap mask snapshots
+contain cumulative [graph builds, translation commits] for the current mask.
 """
 import argparse
 import ctypes
@@ -12,6 +15,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import subprocess
 import sys
@@ -19,10 +23,12 @@ import tempfile
 import threading
 import time
 
-from capture import capture, page_pixels
+from capture import capture, page_pixels, stack_pixels
+from movie import write_movie
 
 HERE = Path(__file__).resolve().parent
-FIELDS = ("sequence", "at_ms", "delta_ms", "hidden", "focus", "moves", "x", "y", "keys", "dpr")
+FIELDS = ("sequence", "at_ms", "delta_ms", "hidden", "focus", "moves", "x", "y", "keys", "dpr",
+          "video_frames", "media_time", "video_error")
 FAILURES = {
     "fixture": "Fixture page was not presented",
     "sidebar": "Sidebar did not hide",
@@ -36,6 +42,7 @@ FAILURES = {
     "scale": "Controller scale did not match requested scale",
     "geometry": "No room for the card, exit and page targets",
     "display": "Display frame timed out",
+    "entry": "Pointer did not reach the sliding card",
     "draw": "Presentation without a matching draw",
 }
 
@@ -58,22 +65,25 @@ def decode_samples(data):
         if not isinstance(row, list) or len(row) != len(FIELDS):
             raise ValueError("invalid page sample")
         for i, value in enumerate(row):
-            if i in (3, 4):
+            if i in (3, 4, 12):
                 if type(value) is not bool:
                     raise ValueError("invalid flag")
-            elif value is None and i in (2, 6, 7):
+            elif value is None and i in (2, 6, 7, 11):
                 continue
             elif type(value) not in (int, float) or not -1e14 <= value <= 1e14:
                 raise ValueError("invalid number")
-        if any(type(row[i]) is not int or row[i] < 0 for i in (0, 5, 8)):
+        if any(type(row[i]) is not int or row[i] < 0 for i in (0, 5, 8, 10)):
             raise ValueError("invalid counter")
     return [dict(zip(FIELDS, row)) for row in rows]
 
 
 @contextmanager
-def fixture():
+def fixture(movie=None):
     token = secrets.token_hex(16)
     page = (HERE / "page.html").read_bytes().replace(b"TOKEN", token.encode())
+    media = (b'<video src="/motion.mp4" muted autoplay loop playsinline></video>' if movie
+             else b'<canvas width="1280" height="720"></canvas>')
+    page = page.replace(b"MEDIA", media)
     samples = []
 
     class Local(http.server.BaseHTTPRequestHandler):
@@ -82,7 +92,42 @@ def fixture():
         def log_message(self, *args):
             pass
 
+        def video(self):
+            size = movie.stat().st_size
+            if not 0 < size <= 4 * 1024 * 1024:
+                return self.send_error(500)
+            request = self.headers.get("Range")
+            start, end = 0, size - 1
+            if request is not None:
+                match = re.fullmatch(r"bytes=([0-9]{1,8})-([0-9]{0,8})", request)
+                if match:
+                    start = int(match[1])
+                    end = min(end, int(match[2] or end))
+                if not match or start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.end_headers()
+                    return
+            self.send_response(206 if request else 200)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(end - start + 1))
+            self.send_header("Cache-Control", "no-store")
+            if request:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.end_headers()
+            with movie.open("rb") as file:
+                file.seek(start)
+                while start <= end:
+                    chunk = file.read(min(65536, end - start + 1))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    start += len(chunk)
+
         def do_GET(self):
+            if self.path == "/motion.mp4" and movie:
+                return self.video()
             if self.path != "/overlay":
                 return self.send_error(404)
             self.send_response(200)
@@ -90,7 +135,7 @@ def fixture():
             self.send_header("Content-Length", str(len(page)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; "
-                             "style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'")
+                             "style-src 'unsafe-inline'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'")
             self.end_headers()
             self.wfile.write(page)
 
@@ -218,17 +263,25 @@ def slide_report(trip, page, shots):
     if not active:
         return None
     motion = trip[active[0]:active[-1] + 2]
-    frames = [f for t in motion for f in t["frames"] if f["start_ms"] >= trip[0]["input_ms"]]
+    presented = [(f, t["state"]) for t in motion for f in t["frames"]
+                 if f["start_ms"] >= trip[0]["input_ms"]]
+    frames = [f for f, _ in presented]
     if not frames:
         return None
     start, end = frames[0]["start_ms"], frames[-1]["end_ms"]
     samples = [s for s in page if start <= s["at_ms"] <= end]
     intervals, missed = [], []
-    for a, b in zip(frames, frames[1:]):
+    for index, ((a, before), (b, after)) in enumerate(zip(presented, presented[1:]), 2):
         gap = b["end_ms"] - a["end_ms"]
         intervals.append(gap)
         if b["refresh_ms"] and gap > 1.5 * b["refresh_ms"]:
+            # State belongs to the sample after the presentation. Keep both
+            # snapshots so a renderer stall cannot be mistaken for mask setup.
             missed.append(dict(start_ms=a["end_ms"], end_ms=b["end_ms"],
+                               presentation=index, slide_ms=b["start_ms"] - trip[0]["input_ms"],
+                               card=after["card"], masked=after["masked"],
+                               mask_before=before.get("mask_activity"),
+                               mask_after=after.get("mask_activity"),
                                interval_budget_ms=1.5 * b["refresh_ms"],
                                signal_ms=b.get("signal_ms"), dirty_ms=b.get("dirty_ms"),
                                before_draw_ms=b["start_ms"] - a["end_ms"],
@@ -244,6 +297,7 @@ def slide_report(trip, page, shots):
                 draws=len(frames), late=sum(f["late"] is True for f in frames),
                 unknown_lateness=sum(f["late"] is None for f in frames),
                 worst_draw_ms=max(f["draw_ms"] for f in frames),
+                worst_present_ms=max(f["present_ms"] for f in frames),
                 worst_interval_ms=max(intervals, default=None),
                 long_intervals=len(missed), long_intervals_during_readback=overlap, gaps=missed,
                 capture_trip=trip[0]["capture_trip"],
@@ -309,7 +363,23 @@ def focus_issue(ticks, page):
             return "Missing settled document focus"
 
 
-def summarize(ticks, samples, shots, cycles, scale):
+def video_issue(samples):
+    if not samples or any(s["video_error"] or not s["video_frames"]
+                          or s["media_time"] is None or s["media_time"] < 0 for s in samples):
+        return "Video playback missing or failed"
+    last = samples[0]
+    for sample in samples[1:]:
+        if sample["video_frames"] < last["video_frames"]:
+            return "Video playback restarted"
+        if sample["at_ms"] - last["at_ms"] > 250:
+            return "Video playback stalled"
+        if sample["video_frames"] > last["video_frames"] and sample["media_time"] != last["media_time"]:
+            last = sample
+    if last is samples[0]:
+        return "Video did not advance"
+
+
+def summarize(ticks, samples, shots, cycles, scale, *, video=False):
     if not ticks:
         raise RuntimeError("No GPUI ticks recorded")
     frames = [f for t in ticks for f in t["frames"]]
@@ -332,6 +402,8 @@ def summarize(ticks, samples, shots, cycles, scale):
         issues.append("Scale changed or override lost")
     if any(s["bounds"] != states[0]["bounds"] for s in states):
         issues.append("Page bounds changed")
+    if video and (issue := video_issue(page)):
+        issues.append(issue)
     if issue := focus_issue(ticks, page):
         issues.append(issue)
     slides, resizes = [], []
@@ -350,6 +422,16 @@ def summarize(ticks, samples, shots, cycles, scale):
             if not report and not failure:
                 issues.append(f"{cycle} {phase} missing slide timings")
             if report:
+                if video:
+                    moving = [i for i, t in enumerate(trip) if t["state"]["moving"]]
+                    start_motion = trip[moving[0]]["input_ms"]
+                    end_motion = trip[min(moving[-1] + 1, len(trip) - 1)]["sample_ms"]
+                    playback = [s for s in page if start_motion <= s["at_ms"] <= end_motion]
+                    report["video_frames"] = len({s["video_frames"] for s in playback})
+                    if issue := video_issue(playback):
+                        issues.append(f"{cycle} {phase} {issue}")
+                for gap in report["gaps"]:
+                    gap["since_baseline_ms"] = gap["start_ms"] + gap["before_draw_ms"] - start
                 slides.append(report)
                 if not report["page_frames"]:
                     issues.append(f"{cycle} {phase} missing page frames during motion")
@@ -456,10 +538,87 @@ def check_captures(folder, ticks, shots):
             shot["error"] = f'{shot["file"]} page visible through card'
 
 
-def run(args, folder, port, ticks, shots):
+STACK_SHOTS = {"stack": "extension", "right": "extension",
+               "retained": "retained", "released": "released"}
+
+
+def stack_issue(rows, samples, initial, video):
+    expected = [("edge", "gpui"), ("row", "card"), ("overlap", "tip"),
+                ("corner", "card"), ("extension", "tip"), ("agent", "agent"),
+                ("retained", "agent"), ("outside", "page"), ("released", "page")]
+    if [r["target"] for r in rows] != [name for name, _ in expected]:
+        return "Incomplete material stack sequence"
+    full = rows[4]["state"]
+    for i, (row, (name, pointer)) in enumerate(zip(rows, expected)):
+        state = row["state"]
+        if row["pointer"] != pointer:
+            return f"{name} expected {pointer}, received {row['pointer']}"
+        if (state["failed"] or not state["live"] or not state["presented"] or state["replaced"]
+                or state["generation"] != initial["initial_generation"] or state["cover"] != "none"
+                or any(state[key] != initial[key] for key in ("bounds", "scale", "page_dpi"))):
+            return f"{name} lost the live page or changed geometry"
+        left, agent, tip = i < 5, i < 8, 1 <= i < 5
+        if (bool(state["card"]) != left or bool(state["tip"]) != tip
+                or bool(state["agent"]) != agent or state["masked"] != agent
+                or state["moving"] or state["floating"] != left):
+            return f"{name} wrong material stack"
+        if (left and state["card"] != full["card"]) or (tip and state["tip"] != full["tip"]):
+            return f"{name} unexpected card or tooltip geometry change"
+        if agent and state["agent"] != full["agent"]:
+            return f"{name} agent moved"
+        if (state["keyboard"] != ("gpui" if left else "page")
+                or state["card_focus"] != left or state["gpui_page_focus"] == left):
+            return f"{name} unexpected keyboard owner"
+        settled = [s for s in samples if row["sample_ms"] - 80 <= s["at_ms"] <= row["sample_ms"]]
+        if not settled or any(s["focus"] == left for s in settled):
+            return f"{name} missing settled page focus"
+    x, y, w, h, r = full["card"]
+    tx, ty, tw, th, tr = full["tip"]
+    ax, ay, aw, ah, ar = full["agent"]
+    if not (x < tx < x + w < tx + tw < ax and y < ty < y + h
+            and min(tr, ar, r) > 0 and min(aw, ah) > 2 * ar and min(tw, th) > 2 * tr):
+        return "Tooltip must cross the card edge with room for the agent"
+    if not (tx < rows[2]["x"] < x + w < rows[4]["x"] < tx + tw
+            and ty <= rows[2]["y"] < ty + th and ty <= rows[4]["y"] < ty + th
+            and tx <= rows[3]["x"] < tx + tr and ty <= rows[3]["y"] < ty + tr
+            and ax <= rows[7]["x"] < ax + ar and ay <= rows[7]["y"] < ay + ar):
+        return "Missing overlap, extension or corner probe"
+    page = [s for s in samples if rows[0]["input_ms"] <= s["at_ms"] <= rows[-1]["sample_ms"]]
+    if any(s["hidden"] for s in page) or any(b["sequence"] != a["sequence"] + 1
+                                             for a, b in zip(page, page[1:])):
+        return "Interrupted stack page samples"
+    if not page or page[-1]["moves"] <= page[0]["moves"]:
+        return "No document pointer movement after stack release"
+    if video:
+        return video_issue(page)
+
+
+def check_stack_captures(folder, rows, shots):
+    full = rows[4]["state"]
+    for phase, target in STACK_SHOTS.items():
+        row = next(r for r in rows if r["target"] == target)
+        shot = next((s for s in shots if s["phase"] == phase), None)
+        if not shot or "file" not in shot:
+            return f"Missing {phase} capture"
+        if not row["sample_ms"] <= shot["start_ms"] <= shot["end_ms"] <= row["sample_ms"] + 250:
+            return f"Late {phase} capture"
+        try:
+            with (folder / shot["file"]).open("rb") as bitmap:
+                pixels = stack_pixels(bitmap, shot, full)
+        except (OSError, ValueError):
+            return f"Cannot read {phase} capture"
+        shot["pixels"] = pixels
+        for area, fraction in pixels.items():
+            visible = area == "page" or phase in ("retained", "released")
+            if fraction is None or (fraction < .65 if visible else fraction > .05):
+                return f"{phase} wrong page coverage in {area}"
+
+
+def run(args, folder, port, ticks, shots, stack):
     env = dict(os.environ, TMPDIR=str(folder), TMP=str(folder), TEMP=str(folder),
                ZEPHIUM_OVERLAY_PORT=str(port), ZEPHIUM_OVERLAY_CYCLES=str(args.cycles),
-               ZEPHIUM_OVERLAY_SCALE=args.scale)
+               ZEPHIUM_OVERLAY_SCALE=args.scale,
+               ZEPHIUM_OVERLAY_BASELINE_MS=str(args.baseline_ms))
     for name in ("ZEPHIUM_PAGE_HOST", "ZEPHIUM_MEASURE_PAIR", "ZEPHIUM_MODEL_ORIGIN"):
         env.pop(name, None)
     with subprocess.Popen([str(args.exe.resolve()), "--temporary", "--measure"], env=env,
@@ -484,13 +643,23 @@ def run(args, folder, port, ticks, shots):
                     if len(ticks) >= 43 * 512:
                         raise RuntimeError("Too many frame samples")
                     ticks.append(json.loads(line.removeprefix("MEASURE tick ")))
-                elif line.startswith("MEASURE shot ") and hwnd and len(shots) < 9:
+                elif line.startswith("MEASURE stack "):
+                    if len(stack) >= 9:
+                        raise RuntimeError("Too many stack samples")
+                    stack.append(json.loads(line.removeprefix("MEASURE stack ")))
+                elif line.startswith("MEASURE shot ") and hwnd and len(shots) < 9 + len(STACK_SHOTS):
                     _, _, phase, tick, at = line.split()
-                    if phase not in ("in", "out", "open", "rest", "closed"):
+                    if phase not in ("in", "out", "open", "rest", "closed", *STACK_SHOTS):
                         raise RuntimeError("Invalid capture phase")
                     shot = dict(phase=phase, tick=int(tick), requested_ms=float(at))
                     try:
-                        shot.update(capture(hwnd, app.pid, args.out / f"{phase}-{int(tick):03}.bmp"))
+                        left = 2
+                        if phase in ("right", "released") and len(stack) >= 5:
+                            state = stack[4]["state"]
+                            if state["agent"]:
+                                left = round(state["agent"][0] * state["scale"])
+                        shot.update(capture(hwnd, app.pid, args.out / f"{phase}-{int(tick):03}.bmp",
+                                            client_left=left))
                     except RuntimeError as exc:
                         shot["error"] = str(exc)
                     except OSError:
@@ -519,6 +688,9 @@ def main():
     parser.add_argument("exe", type=Path)
     parser.add_argument("--cycles", type=int, choices=range(1, 21), default=5)
     parser.add_argument("--scale", choices=("native", "100", "125", "150"), default="native")
+    parser.add_argument("--media", choices=("video", "canvas"), default="video")
+    parser.add_argument("--baseline-ms", type=int, choices=(360, 960), default=360,
+                        help="Shift the first slide by 600 ms to separate startup from motion")
     parser.add_argument("--out", type=Path, default=Path("target") / f"overlay-{time.time_ns()}")
     args = parser.parse_args()
     if sys.platform != "win32" or not args.exe.is_file():
@@ -529,19 +701,28 @@ def main():
     from measure_support import temporary_profile
     args.out = output_folder(args.out)
     print(args.out, flush=True)
-    ticks, shots = [], []
+    ticks, shots, stack = [], [], []
     samples = []
     try:
-        with temporary_profile("zephium-overlay-") as folder, fixture() as (port, samples):
-            native, effective = run(args, folder, port, ticks, shots)
-        check_captures(args.out, ticks, shots)
+        movie = args.out / "motion.mp4" if args.media == "video" else None
+        if movie:
+            write_movie(movie)
+        with temporary_profile("zephium-overlay-") as folder, fixture(movie) as (port, samples):
+            native, effective = run(args, folder, port, ticks, shots, stack)
+        check_captures(args.out, ticks, [s for s in shots if s["phase"] not in STACK_SHOTS])
         samples.sort(key=lambda s: s["at_ms"])
-        summary = summarize(ticks, samples, shots, args.cycles + 1, effective)
-        summary.update(native_scale=native, effective_scale=effective)
+        summary = summarize(ticks, samples, shots, args.cycles + 1, effective, video=movie is not None)
+        issue = stack_issue(stack, samples, ticks[0]["state"], movie is not None)
+        if not issue:
+            issue = check_stack_captures(args.out, stack, shots)
+        if issue:
+            summary["issues"].append(issue)
+        summary["stack"] = {r["target"]: r["pointer"] for r in stack}
+        summary.update(media=args.media, native_scale=native, effective_scale=effective, baseline_ms=args.baseline_ms)
     except RuntimeError as exc:
         summary = dict(issues=[str(exc)])
     finally:
-        for name, rows in (("gpui", ticks), ("page", samples), ("captures", shots)):
+        for name, rows in (("gpui", ticks), ("page", samples), ("captures", shots), ("stack", stack)):
             with (args.out / (name + ".jsonl")).open("x", encoding="utf-8") as file:
                 for row in rows:
                     print(json.dumps(row), file=file)
