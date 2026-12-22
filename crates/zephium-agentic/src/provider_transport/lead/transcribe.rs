@@ -8,11 +8,14 @@ use std::time::Duration;
 use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
 use reqwest::Url;
 use serde_json::Value;
-use zephium_core::work::model::{WorkModelError, WorkModelProvider};
+use zephium_core::{
+    navigation::is_loopback,
+    work::model::{WorkModelError, WorkModelProvider},
+};
 
 use super::{
-    bounded_body, cloud, http, idempotency_key, is_loopback, join, LeadCloudAccounting,
-    LeadCloudObserver, LeadCloudRecord, LeadCredential, GROQ_BASE, OPENAI_BASE,
+    bounded_body, cloud, http, idempotency_key, join, LeadCloudAccounting, LeadCloudObserver,
+    LeadCloudRecord, LeadCredential, GROQ_BASE, OPENAI_BASE,
 };
 
 /// OpenAI's and Groq's upload ceiling.

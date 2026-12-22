@@ -350,18 +350,20 @@ impl Shell {
         vec![
             (
                 "import bring bookmarks history from another browser data".into(),
-                SettingRow::new("import-browser", "Bring from another browser")
+                SettingRow::new("import-browser", "Import from another browser")
                     .about("Bookmarks, history and pinned sites. The other browser keeps its own.")
                     .control(
-                        Button::new("bring-settings", "Bring over…")
+                        Button::new("bring-settings", "Import…")
                             .on_press(act(cx, |this, _, cx| this.show_bringing(cx))),
                     )
                     .into_any_element(),
             ),
             (
                 "export bookmarks history html csv backup".into(),
-                SettingRow::new("export-data", "Take a copy with you")
-                    .about("A file any browser can read, and anybody who has it.")
+                SettingRow::new("export-data", "Export")
+                    .about(
+                        "A file other browsers can read. Keep it safe: so can anybody who has it.",
+                    )
                     .control(export)
                     .into_any_element(),
             ),
@@ -395,7 +397,7 @@ impl Shell {
             Passkeys::Pending => ("Waiting for your approval.", None),
             Passkeys::SystemManaged => ("Windows manages passkeys on this computer.", None),
             Passkeys::MissingEntitlement | Passkeys::Unavailable => (
-                "Passkeys are unavailable on this installation.",
+                "This copy of Zephium can’t use passkeys.",
                 Some("Check again"),
             ),
         };
@@ -440,7 +442,7 @@ impl Shell {
             return;
         };
         let Ok(origin) = PageOrigin::parse_exact(&format!("https://{site}")) else {
-            self.notice("Enter a site name.", cx);
+            self.notice("Enter a site like example.com.", cx);
             return;
         };
         self.confirm_setting(
@@ -529,11 +531,7 @@ impl Erase {
             .enumerate()
             .map(|(i, (label, span))| {
                 MenuItem::new(("forget-span", i), label).on_press(act(cx, move |this, w, cx| {
-                    let prompt = format!(
-                        "Remove {} for {}? {detail}",
-                        title.to_lowercase(),
-                        label.to_lowercase()
-                    );
+                    let prompt = format!("Remove this? {title} · {label}. {detail}");
                     this.confirm_setting(
                         w,
                         prompt,
@@ -561,7 +559,7 @@ impl Erase {
         Opens::new(
             ("clear-kind", id),
             move |open, press| {
-                MenuButton::new(("clear-range", id), "Clear…")
+                MenuButton::new(("clear-range", id), "Clear")
                     .open(open)
                     .on_press(move |w, cx| press(w, cx))
             },

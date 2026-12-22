@@ -30,6 +30,11 @@ pub(crate) fn essentials(profile: &Path) -> Result<Vec<Essential>, ImportError> 
     Ok(parse_essentials(&session(profile)?))
 }
 
+/// Everything in the sidebar that is a page.
+pub(crate) fn open(profile: &Path) -> Result<Vec<crate::OpenTab>, ImportError> {
+    Ok(crate::tabs::parse_zen(&session(profile)?))
+}
+
 pub(crate) fn pinned(profile: &Path) -> Result<Vec<ImportNode>, ImportError> {
     Ok(parse_pinned(&session(profile)?))
 }

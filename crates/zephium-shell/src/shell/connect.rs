@@ -286,6 +286,8 @@ impl Shell {
                 let _ = this.update(cx, |s, cx| {
                     s.connected.replies.remove(&id);
                     match result {
+                        // The list is read by itself, and nobody waits for it.
+                        Ok(DownloadResponse::Error { .. }) if id.is_empty() => {}
                         Ok(DownloadResponse::Error { error }) => {
                             s.notice(zephium_host::downloads::message(error), cx)
                         }
