@@ -169,7 +169,7 @@ impl Shell {
             .iter()
             .rev()
             .filter(|c| matches!(c.kind, CardKind::Search(_)))
-            .take(12)
+            .take(40)
             .map(|c| c.id);
         let boards = v
             .run_cards

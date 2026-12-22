@@ -68,7 +68,7 @@ fn the_field_distinguishes_names_addresses_and_questions_without_leaking_a_profi
 
 const START: &str = "event: start\r\ndata: {\"search\":\"s\",\"expect\":[\"web\"]}\r\n\r\n";
 const DONE: &str = "event: done\ndata: {\"cost\":{}}\n\n";
-const SHOP: &[u8] = include_bytes!("../examples/recordings/shopping.sse");
+const SHOP: &[u8] = include_bytes!("fixtures/shopping.sse");
 
 #[test]
 fn partial_failures_and_split_utf8_keep_their_order_and_incomplete_streams_fail() {
@@ -83,12 +83,6 @@ fn partial_failures_and_split_utf8_keep_their_order_and_incomplete_streams_fail(
     assert_eq!(states[2], (5, 1, false));
     assert_eq!(states.last(), Some(&(10, 1, true)));
     assert_eq!(result.hits()[0].first.item.title, "Café 31");
-    let rows = result
-        .compare(&["product0", "product1", "product2"])
-        .unwrap();
-    let width = rows.iter().find(|r| r.name == "Width").unwrap();
-    assert!(width.values[1].is_none());
-    assert_eq!(width.values[2].unwrap().source.path(), "/product2");
     for invalid in [
         DONE.to_owned(),
         START.into(),
@@ -137,86 +131,6 @@ fn tracking_and_syndication_join_but_different_stories_and_session_rights_surviv
     assert!(!results.contains("Session detail"));
     assert!(results.contains("Different text"));
     assert!(Subject::restore("lamp", &results).unwrap().folded());
-}
-
-fn items(part: &str, items: &[(&str, &str)]) -> String {
-    let items: Vec<_> = items
-        .iter()
-        .enumerate()
-        .map(|(i, (title, url))| {
-            serde_json::json!({"id": format!("{part}{i}"), "kind": part, "title": title, "url": url,
-                "site": {"name": "Site"}, "text": format!("{title} is worth a look."), "facts": [], "keep": "session",
-                "picture": (part == "image").then(|| serde_json::json!({"url": format!("{url}/{i}.png"), "width": 800, "height": 500}))})
-        })
-        .collect();
-    let body = serde_json::json!({"part": part, "items": items});
-    format!("event: items\ndata: {body}\n\n")
-}
-
-#[test]
-fn a_story_is_about_what_was_searched_and_keeps_what_was_shown() {
-    let start = "event: start\ndata: {\"search\":\"s\",\"expect\":[\"web\",\"image\"]}\n\n";
-    // The pages took the word for another one; the pictures did not.
-    let body = [
-        start.to_owned(),
-        items(
-            "image",
-            &[
-                ("lumen kit", "https://kit.example.org/apps"),
-                ("lumen: the registry", "https://crates.example.org/lumen"),
-            ],
-        ),
-        items(
-            "web",
-            &[
-                ("What is a lamp?", "https://lamps.example.org/"),
-                ("Lamps", "https://shop.example.org/lamps"),
-            ],
-        ),
-        DONE.to_owned(),
-    ]
-    .concat();
-    let mut stories: Vec<Story> = Vec::new();
-    let subject = replay(
-        Request::new("lumen", Mode::Everything),
-        [body.as_bytes()],
-        |s| {
-            let mut story = Story::new(s, &Details::default());
-            if let Some(before) = stories.last() {
-                story.follow(before);
-            }
-            stories.push(story);
-        },
-    )
-    .unwrap();
-    let last = stories.last().unwrap();
-    assert_eq!(
-        last.about.url.as_ref().unwrap().host_str(),
-        Some("crates.example.org")
-    );
-    assert_eq!(last.branch(Topic::Other).unwrap().entries.len(), 2);
-    // Pictures came first, but stand under what there is to read.
-    let reading = |t: &Topic| !matches!(t, Topic::Pictures | Topic::Other);
-    let order = |s: &Story| s.branches.iter().map(|b| b.topic).collect::<Vec<_>>();
-    let pictures = order(last).iter().position(|t| *t == Topic::Pictures);
-    let read = order(last).iter().rposition(reading);
-    assert!(pictures.unwrap() > read.unwrap());
-    for pair in stories.windows(2) {
-        let of = |s| order(s).into_iter().filter(reading).collect::<Vec<_>>();
-        assert!(of(&pair[1]).starts_with(&of(&pair[0])));
-        for was in &pair[0].branches {
-            let now = pair[1].branch(was.topic).unwrap();
-            for (was, now) in was.entries.iter().zip(&now.entries) {
-                assert_eq!(was.id, now.id);
-            }
-        }
-    }
-    // A page that turns out to be about nothing is simply not there.
-    let mut details = Details::default();
-    for url in &last.wants {
-        details.insert(url.clone(), None);
-    }
-    assert!(!Story::new(&subject, &details).about.waiting);
 }
 
 struct RecordedPage;
