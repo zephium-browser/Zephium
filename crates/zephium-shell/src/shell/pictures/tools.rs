@@ -338,6 +338,12 @@ pub(super) fn time(shots: &mut Shots) -> anyhow::Result<()> {
             at("Coffee with Mara", 0, "13:00", 45),
             at("Review the proofs", 0, "15:15", 30),
             at("Swim", 0, "18:30", 60),
+            at("Call the insurer", 1, "15:00", 60),
+            at("Pack the crates", 1, "15:00", 60),
+            at("Look through the lights", 1, "17:00", 90),
+            at("Write to the printer", 1, "17:00", 60),
+            at("Collect the keys", 1, "17:15", 30),
+            at("Buy tape", 1, "17:30", 30),
             at("Hang the first room", 1, "10:00", 180),
             at("Lunch with Leon", 1, "13:30", 60),
             at("Print the captions", 2, "09:30", 60),
@@ -358,7 +364,17 @@ pub(super) fn time(shots: &mut Shots) -> anyhow::Result<()> {
         .update(|s, _, cx| s.show_panel(Some(Panel::Time), cx))?;
     shots.rest()?;
     shots.take("01-beside")?;
-    shots.bench.update(|s, _, cx| s.loose_tasks(cx))?;
+    shots.bench.update(|s, w, cx| {
+        if let Some(day) = s.today().add_days(1) {
+            s.open_calendar_on(day, false, w, cx);
+        }
+    })?;
+    shots.take("01-same-hour")?;
+    shots.bench.update(|s, w, cx| {
+        let today = s.today();
+        s.open_calendar_on(today, false, w, cx);
+        s.loose_tasks(cx)
+    })?;
     shots.take("02-without-a-day")?;
     shots
         .bench
@@ -399,10 +415,13 @@ pub(super) fn time(shots: &mut Shots) -> anyhow::Result<()> {
     shots.bench.update(|s, _, cx| s.unfold_focus(true, cx))?;
     shots.take("10-sites")?;
     shots.bench.update(|s, _, cx| {
-        s.start_focus(80, None, cx);
+        let on = s.planned("Choose the headphones");
+        s.start_focus(80, on, cx);
         s.unfold_focus(false, cx);
     })?;
     shots.take("11-running")?;
+    shots.bench.update(|s, _, cx| s.fold_focus(cx))?;
+    shots.take("11-running-line")?;
     shots.bench.update(|s, w, cx| {
         s.end_rounds(cx);
         let today = s.today();

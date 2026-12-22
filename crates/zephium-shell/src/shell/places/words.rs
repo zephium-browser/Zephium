@@ -532,6 +532,22 @@ pub(in crate::shell) fn say_whole_day(date: Date) -> String {
     format!("{weekday}, {} {month}", date.day())
 }
 
+/// "21 – 27 December", with the year where it is not this one.
+pub(super) fn say_week(first: Date, last: Date, today: Date) -> String {
+    let month = |d: Date| long(&MONTHS, usize::from(d.month()).saturating_sub(1));
+    let from = if first.month() == last.month() {
+        first.day().to_string()
+    } else {
+        format!("{} {}", first.day(), month(first))
+    };
+    let year = if last.year() == today.year() || first.year() == today.year() {
+        String::new()
+    } else {
+        format!(" {}", last.year())
+    };
+    format!("{from} – {} {}{year}", last.day(), month(last))
+}
+
 /// "19 Dec".
 pub(super) fn say_date(date: Date) -> String {
     let month = short(&MONTHS, usize::from(date.month()).saturating_sub(1));
