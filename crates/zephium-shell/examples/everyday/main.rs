@@ -689,7 +689,7 @@ fn said<T>(value: T) -> Arc<zephium_host::owner::State<T>> {
 
 fn extensions() -> zephium_host::extensions::Extensions {
     use zephium_host::extensions::{Extension, Extensions, SiteAccess};
-    let one = |name: &str, version: &str, enabled, hosts: &[&str], update| Extension {
+    let one = |name: &str, version: &str, enabled, hosts: &[&str], update: bool| Extension {
         id: name.to_owned(),
         has_options: true,
         install: zephium_core::ids::ExtensionInstallId::generate(),
@@ -700,7 +700,14 @@ fn extensions() -> zephium_host::extensions::Extensions {
         access: SiteAccess::All,
         hosts: hosts.iter().map(|h| (*h).to_owned()).collect(),
         permissions: Vec::new(),
-        update_available: update,
+        held: update.then(|| "1.1.0".into()),
+        warnings: Vec::new(),
+        limitations: Vec::new(),
+        icon: None,
+        description: String::new(),
+        sideloaded: false,
+        running: enabled,
+        failure: None,
     };
     Extensions {
         installed: vec![
@@ -729,6 +736,9 @@ fn review() -> zephium_host::extensions::Review {
         limitations: Vec::new(),
         hosts: vec!["*://*.video.example/*".into()],
         permissions: Vec::new(),
+        added: Vec::new(),
+        id: "quiet".into(),
+        icon: None,
     }
 }
 

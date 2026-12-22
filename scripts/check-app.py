@@ -17,6 +17,10 @@ import check_windows
 import check_quit
 
 ROOT = Path(__file__).resolve().parents[1]
+KEYCHAIN_REFUSED = """(version 1) (allow default) (deny mach-lookup
+    (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd")
+    (global-name "com.apple.securityd.xpc") (global-name "com.apple.securityd.general")
+    (global-name "com.apple.secd") (global-name "com.apple.authd"))"""
 SITE = b"""<!doctype html><meta charset=utf-8><title>Field notes</title>
 <style>
 body{background:#e5efeb;color:#153a34;font:20px system-ui;margin:0}
@@ -297,6 +301,8 @@ def report(out, log, status, samples, windows, *, camera=True):
         elif re.fullmatch(r"STEP \d{1,3} [a-z]{1,12} \d{1,7}", line):
             _, run, what, ms = line.split()
             steps.setdefault(run, []).append(f"{what} {int(ms) / 1000:.1f} s")
+        elif re.match(r"extension [a-p]{32} ", line):
+            continue  # What an extension writes about itself.
         elif any(s in line.lower() for s in ("error", "failed", "refused", "panic", "unavailable", "incomplete", "cannot", "could not", "no longer waits")):
             # Keep diagnostics categorical. Never persist URLs, paths or arbitrary site text.
             errors.append(next((term for term in ("panic", "shutdown", "cleanup", "workspace", "policy", "page", "window", "profile") if term in line.lower()), "other"))
@@ -345,6 +351,10 @@ def report(out, log, status, samples, windows, *, camera=True):
                           "switcher opened", "switcher arrow", "switcher return", "switcher close",
                           "second reopen", "notes key", "tasks key", "time key", "ask key",
                           "blank note key", "three page previews", "four live pages")
+    if only == "extensions":
+        required_steps = ("clean quit", "journey complete", "each extension alone", "popup in the second window",
+                          "popup in the first window again", "the other profile has none", "popup after off and on",
+                          "gathered every page into its own", "one undo brings them back")
     if only == "browse":
         required_steps = ("clean quit", "journey complete", "loopback address", "address card",
                           "typed address went straight to the page", "document ready", "page kept the canvas",
@@ -399,7 +409,7 @@ def report(out, log, status, samples, windows, *, camera=True):
         passes += walked
         failures += broken
     full = not (talk or voice or watch or morning or press or quitting
-                or only in ("browse", "workflow", "agent", "pages", "places", "services", "migration"))
+                or only in ("browse", "workflow", "agent", "pages", "places", "services", "extensions", "migration"))
     if (full and not {5, 60} <= set(samples)) or ((full or only == "browse") and elapsed == "missing"):
         failures.append("missing measurements")
     if errors:
@@ -527,6 +537,9 @@ def environment(out, *, camera=True, quit_kind=None):
         local = ("http://127.0.0.1:8787", "http://127.0.0.1:8787/")
         if "ZEPHIUM_MODEL_ORIGIN" in env and env["ZEPHIUM_MODEL_ORIGIN"] not in local:
             raise SystemExit("The agent check requires the local development service")
+        if env.get("ZEPHIUM_CHECK_ONLY") == "extensions":
+            env["ZEPHIUM_CHECK_PART"] = "extensions"
+            env.setdefault("ZEPHIUM_CHECK_EXTENSIONS", str(ROOT / "target" / "webext-suite"))
         # A live run searches through the local service; otherwise a recording answers.
         if not ("ZEPHIUM_MODEL_ORIGIN" in env and env.get("ZEPHIUM_SEARCH_ORIGIN") in local):
             env["ZEPHIUM_SEARCH_ORIGIN"] = f"http://127.0.0.1:{site.server_port}"
@@ -557,7 +570,12 @@ def run(binary, out, sample=None, windows=False, *, camera=True):
         started = time.monotonic()
         # A busy machine is slow but keeps reporting; only silence means a hang.
         heard = [started]
-        with subprocess.Popen([binary, "--temporary", "--check-app"], env=env,
+        command = [binary, "--temporary", "--check-app"]
+        only_extensions = os.getenv("ZEPHIUM_CHECK_ONLY") == "extensions"
+        if sys.platform == "darwin" and only_extensions:
+            # An extension that encrypts makes WebKit ask for a login key.
+            command = ["/usr/bin/sandbox-exec", "-p", KEYCHAIN_REFUSED, *command]
+        with subprocess.Popen(command, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as app:
             log = []
             def drain():
@@ -574,6 +592,9 @@ def run(binary, out, sample=None, windows=False, *, camera=True):
                             print(timing, flush=True)
                         if check_quit.TIMING.fullmatch(line.rstrip()):
                             print(line.rstrip(), flush=True)
+                        # Only the check's own pages and the extensions' are open.
+                        if only_extensions and line.startswith("extension"):
+                            print(line.rstrip()[:400], flush=True)
                         if line.startswith("SEEN "):
                             print(line.rstrip()[:600], flush=True)
                         if sample and scenes.is_set() and line.startswith(("MEASURE ", "PASS ", "FAIL ")):
