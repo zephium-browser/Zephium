@@ -165,7 +165,24 @@ pub enum SettingChange {
 }
 pub type SettingsOwner = Owner<SettingChange, Settings>;
 const WRITE: &str = "Couldn’t save settings. Try again.";
-fn read_values(store: &SqliteStore, prefix: &str) -> Result<BTreeMap<Preference, PreferenceValue>> {
+fn imported_display(
+    store: &SqliteStore,
+    profile: zephium_core::ids::ProfileId,
+) -> Result<BTreeMap<Preference, PreferenceValue>> {
+    match store.app_setting_readback(zephium_store::IMPORT_REPORT) {
+        AppSettingReadback::Value(raw) => {
+            Ok(crate::migration::display(&raw, profile).unwrap_or_default())
+        }
+        AppSettingReadback::Missing => Ok(BTreeMap::new()),
+        AppSettingReadback::Unavailable => Err("Couldn’t read settings."),
+    }
+}
+
+fn read_values(
+    store: &SqliteStore,
+    prefix: &str,
+    imported: &BTreeMap<Preference, PreferenceValue>,
+) -> Result<BTreeMap<Preference, PreferenceValue>> {
     let mut values = BTreeMap::new();
     for spec in SETTINGS {
         if !spec.available {
@@ -182,7 +199,11 @@ fn read_values(store: &SqliteStore, prefix: &str) -> Result<BTreeMap<Preference,
                 }
             }
             AppSettingReadback::Unavailable => return Err("Couldn’t read settings."),
-            AppSettingReadback::Missing => {}
+            AppSettingReadback::Missing => {
+                if let Some(value) = imported.get(&spec.key) {
+                    values.insert(spec.key, value.clone());
+                }
+            }
         }
     }
     Ok(values)
@@ -217,7 +238,12 @@ pub(crate) fn load_scoped(
         return Err(WRITE);
     }
     let keys = Arc::new(Keymap::scoped(&store, prefix.clone()));
-    let values = read_values(&store, &prefix)?;
+    let imported = if prefix.is_empty() {
+        BTreeMap::new()
+    } else {
+        imported_display(&store, profile)?
+    };
+    let values = read_values(&store, &prefix, &imported)?;
     let initial = Settings {
         rules: rules::read(&values)?,
         values,
@@ -232,7 +258,7 @@ pub(crate) fn load_scoped(
             let mut keys_changed = true;
             match change {
                 SettingChange::Refresh => {
-                    values = read_values(&store, &prefix)?;
+                    values = read_values(&store, &prefix, &imported)?;
                     map.reload(&store);
                     proxy = true;
                 }
@@ -361,6 +387,20 @@ pub(crate) fn load_scoped(
         }),
         keys,
     ))
+}
+
+#[test]
+fn unavailable_import_report_is_not_a_missing_default() {
+    use std::time::{Duration, Instant};
+    use zephium_core::ports::store::StoreShutdownOutcome;
+    let store = SqliteStore::in_memory().unwrap();
+    let id = zephium_core::ids::ProfileId::generate();
+    assert!(imported_display(&store, id).unwrap().is_empty());
+    assert_eq!(
+        store.shutdown_until(Instant::now() + Duration::from_secs(30)),
+        StoreShutdownOutcome::Clean
+    );
+    assert!(imported_display(&store, id).is_err());
 }
 
 #[tokio::test]

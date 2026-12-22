@@ -11,6 +11,7 @@ use crate::{
     ProfileDirectory,
 };
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -20,8 +21,12 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, oneshot, watch};
-use zephium_core::ports::store::{AppSettingReadback, Store};
-use zephium_store::{SqliteStore, IMPORT_REPORT};
+use zephium_core::{
+    ids::ProfileId,
+    ports::store::{AppSettingReadback, Store},
+    preferences::{Preference, PreferenceValue},
+};
+use zephium_store::{BrowserImport, SqliteStore, IMPORT_REPORT};
 
 #[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Migration {
@@ -33,9 +38,44 @@ pub struct Migration {
     pub notes: usize,
     pub skipped_notes: usize,
     pub skipped_pages: usize,
+    #[serde(default)]
+    pub extensions_to_reinstall: usize,
     /// The commit succeeded but a live feed couldn't be refreshed.
     #[serde(skip)]
     pub reopen_for_changes: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedMigration {
+    #[serde(flatten)]
+    report: Migration,
+    imported: Vec<ProfileId>,
+    display: BTreeMap<String, String>,
+}
+
+pub(crate) fn display(
+    raw: &str,
+    profile: ProfileId,
+) -> Option<BTreeMap<Preference, PreferenceValue>> {
+    if raw.len() > 4096 {
+        return None;
+    }
+    let saved: SavedMigration = serde_json::from_str(raw).ok()?;
+    if saved.imported.len() != saved.report.profiles
+        || saved.imported.len() > zephium_core::session::MAX_SESSION_PROFILES
+        || !saved.imported.contains(&profile)
+    {
+        return None;
+    }
+    Some(
+        BrowserImport::DISPLAY
+            .into_iter()
+            .filter_map(|key| {
+                let value = saved.display.get(key.spec().name)?;
+                Some((key, key.decode(value)?))
+            })
+            .collect(),
+    )
 }
 
 pub const INCLUDED: &[&str] = &[
@@ -61,6 +101,7 @@ pub(crate) const DUPLICATE: &str = "One of these profiles is already here.";
 const BUSY: &str = "Close Zephium 1.0 to bring over your profiles.";
 const CANCELLED: &str = "Cancelled.";
 const DEFERRED: &str = "later";
+const INTERRUPTED: &str = "interrupted";
 
 /// Browser and workspace counts are completed profiles. Files and notes
 /// are counted individually, and the copy reports bytes for large databases.
@@ -92,6 +133,7 @@ impl MigrationPart {
 pub enum MigrationState {
     Absent,
     Available,
+    Interrupted,
     NotNow,
     Open {
         message: &'static str,
@@ -227,6 +269,16 @@ pub(crate) fn installed(
             .map(|p| p.join("app.zephium"));
         path
     };
+    #[cfg(all(debug_assertions, feature = "migration-check"))]
+    let source = if dir.temporary
+        && std::env::args_os().any(|a| a == "--temporary")
+        && std::env::args_os().any(|a| a == "--check-app")
+        && std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("migration")
+    {
+        Some(dir.path.join("legacy-check"))
+    } else {
+        source
+    };
     new(dir.path.clone(), source, store, profiles, settings)
 }
 
@@ -258,9 +310,10 @@ fn new(
     });
     let worker = tokio::spawn(async move {
         let mut revision = 0;
+        let mut reopen_for_changes = false;
         while let Some((ask, done)) = queue.recv().await {
             revision += 1;
-            let old = context.publish.borrow().clone();
+            let mut old = context.publish.borrow().clone();
             let cx = context.clone();
             let outcome = tokio::task::spawn_blocking(move || cx.run(ask))
                 .await
@@ -276,10 +329,27 @@ fn new(
                     cancel.take(),
                 )
             };
-            let outcome = if cancelled { Err(CANCELLED) } else { outcome };
+            let mut outcome = if cancelled { Err(CANCELLED) } else { outcome };
+            if matches!(outcome, Err(DUPLICATE)) && !matches!(&*old, MigrationState::Done(_)) {
+                let cx = context.clone();
+                if let Ok(Ok(MigrationState::Done(mut saved))) =
+                    tokio::task::spawn_blocking(move || cx.saved_state()).await
+                {
+                    saved.reopen_for_changes = reopen_for_changes;
+                    old = Arc::new(MigrationState::Done(saved));
+                }
+            }
+            if let Ok(MigrationState::Done(report)) = &mut outcome {
+                if ask == MigrationAsk::Bring {
+                    reopen_for_changes = report.reopen_for_changes;
+                } else {
+                    report.reopen_for_changes = reopen_for_changes;
+                }
+            }
             context.publish.send_replace(match &outcome {
                 Ok(value) => Arc::new(value.clone()),
                 Err(CANCELLED) => old,
+                Err(DUPLICATE) if matches!(&*old, MigrationState::Done(_)) => old,
                 Err(BUSY) => Arc::new(MigrationState::Open {
                     message: BUSY,
                     action: "Try again",
@@ -314,6 +384,18 @@ struct Context {
 }
 
 impl Context {
+    fn saved_state(&self) -> Result<MigrationState> {
+        Ok(match self.store.app_setting_readback(IMPORT_REPORT) {
+            AppSettingReadback::Value(s) if s == DEFERRED => MigrationState::NotNow,
+            AppSettingReadback::Value(s) if s == INTERRUPTED => MigrationState::Interrupted,
+            AppSettingReadback::Value(s) => {
+                MigrationState::Done(serde_json::from_str(&s).map_err(|_| FAILED)?)
+            }
+            AppSettingReadback::Missing => MigrationState::Available,
+            AppSettingReadback::Unavailable => return Err(FAILED),
+        })
+    }
+
     fn run(&self, ask: MigrationAsk) -> Result<MigrationState> {
         let Some(source) = self.source.as_deref() else {
             return if ask == MigrationAsk::Check {
@@ -322,19 +404,44 @@ impl Context {
                 Err("No Zephium 1.0 profiles are available.")
             };
         };
+        #[cfg(all(debug_assertions, feature = "migration-check"))]
+        if source == self.root.join("legacy-check") && !source.try_exists().map_err(|_| FAILED)? {
+            zephium_store::legacy_fixture::create(source).map_err(|_| FAILED)?;
+            fs::create_dir(self.root.join(".carry-stage")).map_err(|_| FAILED)?;
+        }
         if ask == MigrationAsk::Bring {
             return self.bring(source);
         }
-        let deferred = match self.store.app_setting_readback(IMPORT_REPORT) {
-            AppSettingReadback::Value(s) if s != DEFERRED => {
-                return serde_json::from_str(&s)
-                    .map(MigrationState::Done)
-                    .map_err(|_| FAILED)
+        let stage = self.root.join(".carry-stage");
+        let destination =
+            if ask == MigrationAsk::NotNow || stage.try_exists().map_err(|_| FAILED)? {
+                Some(
+                    zephium_store::lock_import_destination(&self.root)
+                        .map_err(|_| "Another window is bringing over profiles.")?,
+                )
+            } else {
+                None
+            };
+        let mut state = self.saved_state()?;
+        if destination.is_some() && stage.try_exists().map_err(|_| FAILED)? {
+            if !self.store.undo_interrupted_import() {
+                return Err(FAILED);
             }
-            AppSettingReadback::Value(_) => true,
-            AppSettingReadback::Missing => false,
-            AppSettingReadback::Unavailable => return Err(FAILED),
-        };
+            if !matches!(state, MigrationState::Done(_)) {
+                if !self
+                    .store
+                    .set_app_setting(IMPORT_REPORT.into(), INTERRUPTED.into())
+                    || !self.store.flush()
+                {
+                    return Err(FAILED);
+                }
+                state = MigrationState::Interrupted;
+            }
+            copy::clear(&stage)?;
+        }
+        if matches!(state, MigrationState::Done(_)) {
+            return Ok(state);
+        }
         if !source.try_exists().map_err(|_| FAILED)? {
             return Ok(MigrationState::Absent);
         }
@@ -354,10 +461,10 @@ impl Context {
         {
             return Err("Couldn’t save your choice.");
         }
-        Ok(if deferred || ask == MigrationAsk::NotNow {
+        Ok(if ask == MigrationAsk::NotNow {
             MigrationState::NotNow
         } else {
-            MigrationState::Available
+            state
         })
     }
 
@@ -371,9 +478,13 @@ impl Context {
             return Err(FAILED);
         }
         copy::clear(&stage)?;
+        if matches!(self.saved_state()?, MigrationState::Done(_)) {
+            return Err(DUPLICATE);
+        }
         let result = (|| {
-            let (mut report, staged) = copy::build(source, &stage, &progress)?;
-            let json = serde_json::to_string(&report).map_err(|_| FAILED)?;
+            let (saved, staged) = copy::build(source, &stage, &progress)?;
+            let json = serde_json::to_string(&saved).map_err(|_| FAILED)?;
+            let mut report = saved.report;
             progress.tick()?;
             self.admission
                 .phase

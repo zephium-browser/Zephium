@@ -1039,6 +1039,36 @@ pub async fn run<H: Capture>(
         .context("no workspace")?;
     #[cfg(feature = "measure")]
     println!("MEASURE scenes");
+    if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("migration") {
+        use zephium_host::migration::{MigrationAsk, MigrationState};
+        ensure!(
+            check
+                .within_seconds("previous profile found", 45, |s| {
+                    s.everyday
+                        .view
+                        .as_ref()
+                        .is_some_and(|v| matches!(v.bringing.as_ref(), MigrationState::Interrupted))
+                })
+                .await?
+        );
+        check.update(|s, w, cx| {
+            s.show_start(places::StartStep::Bring, w, cx);
+        })?;
+        check.picture("migration-retry", None).await?;
+        check.update(|s, _, cx| {
+            s.browse(zephium_host::contract::Ask::Bring(MigrationAsk::Bring), cx);
+        })?;
+        ensure!(check.within_seconds("previous profile imported", 90, |s| {
+            s.starting() && s.everyday.view.as_ref().is_some_and(|v| {
+                matches!(v.bringing.as_ref(), MigrationState::Done(n)
+                    if (n.profiles, n.pages, n.bookmarks, n.visits, n.extensions_to_reinstall) == (1, 2, 2, 1, 1))
+                    && v.profiles.value.profiles.iter().any(|p| p.name == "Field notes")
+            })
+        }).await?);
+        check.picture("migration-imported", None).await?;
+        println!("PASS journey complete");
+        return Ok(());
+    }
     if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("quit") {
         let profile = check.update(|s, _, _| s.store.scope().0.profile)?;
         ensure!(zephium_page_surface::check_fixture(profile, port));
