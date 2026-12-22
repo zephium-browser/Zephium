@@ -79,12 +79,31 @@ pub(super) struct Told {
     pub end: Option<SharedString>,
 }
 
+impl Working {
+    /// Whether this one waits for the person.
+    pub(super) fn waits(&self, card: CardId) -> bool {
+        let told = self.rows.get(&card);
+        told.is_some_and(|t| t.run == Some(zephium_ui::parts::RunState::Waiting))
+    }
+}
+
 impl Shell {
     /// Follows the work with what the sidebar says of it. True where that
     /// changed.
     pub(super) fn tell_sessions(&mut self, cx: &mut Context<Self>) -> bool {
         let layer = self.session_layer.read(cx);
         let rows = layer.works.iter().map(|w| (w.card, w.told())).collect();
+        // What it put on the canvas says whose it is.
+        let mut makers: HashMap<_, _> = layer
+            .works
+            .iter()
+            .filter_map(|w| Some((w.page?, w.maker)))
+            .collect();
+        makers.extend(self.cards().iter().filter_map(|c| match c.origin {
+            crate::model::Origin::Agent(by) => Some((c.id, layer.work(by)?.maker)),
+            _ => None,
+        }));
+        self.board.borrow_mut().makers = makers;
         if self.working.rows == rows {
             return false;
         }

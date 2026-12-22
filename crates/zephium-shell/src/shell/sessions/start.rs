@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use zephium_host::cards::outside::protocol as agent;
 
+use zephium_ui::sign::Sign;
+
 use super::live::Key;
 use super::model::known;
 use super::*;
@@ -11,7 +13,11 @@ use super::*;
 /// Something that goes along with what is said.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::shell) enum Given {
-    Card { card: CardId, title: SharedString },
+    Card {
+        card: CardId,
+        title: SharedString,
+        sign: Sign,
+    },
     File(PathBuf),
 }
 

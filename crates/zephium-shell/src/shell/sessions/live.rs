@@ -763,6 +763,11 @@ impl Shell {
             // How everything was before, so that it can be taken back.
             let review = Review::repository(None, folder.clone()).await.ok();
             let (review, changes) = review.unzip();
+            // Every maker names asking first in its own way.
+            let asks = match provider {
+                agent::Provider::Acp { .. } => "default",
+                _ => "ask",
+            };
             let started = async {
                 let spec = agent::StartSpec {
                     id: agent::SessionId(
@@ -774,7 +779,7 @@ impl Shell {
                     launch,
                     model,
                     effort,
-                    mode: agent::ModeId("ask".into()),
+                    mode: agent::ModeId(asks.into()),
                     mcp: None,
                     attachments_dir: Default::default(),
                     #[cfg(target_os = "macos")]

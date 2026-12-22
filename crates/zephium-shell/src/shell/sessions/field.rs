@@ -327,14 +327,14 @@ impl Shell {
     }
 
     fn thing(&self, card: CardId) -> Option<Given> {
-        self.card(card)?;
+        let sign = crate::shell::field::card_sign(&self.card(card)?.kind);
         let board = self.board.borrow();
         let title = board.faces.get(&card).map(|f| f.title.clone())?;
         let title = match title.trim().is_empty() {
             true => "A note".into(),
             false => title,
         };
-        Some(Given::Card { card, title })
+        Some(Given::Card { card, title, sign })
     }
 
     /// Something was put on a piece of work, or on its field.
@@ -505,7 +505,6 @@ impl Shell {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .pt(space::s4())
                     .child(composer(&input, spoken)),
             );
         let foot = div()
@@ -539,7 +538,7 @@ impl Shell {
                     .size(ButtonSize::Medium)
                     .on_press(stop)
             } else {
-                Button::icon("session-send", Sign::Up, "Send")
+                Button::icon("session-send", Sign::Send, "Send")
                     .kind(if typed {
                         ButtonKind::Main
                     } else {
@@ -797,7 +796,7 @@ pub(super) fn clip(title: &str) -> String {
 
 fn chip(i: usize, given: &Given, look: &zephium_ui::tokens::Look) -> gpui::Stateful<gpui::Div> {
     let sign = match given {
-        Given::Card { .. } => Sign::Page,
+        Given::Card { sign, .. } => *sign,
         Given::File(_) => Sign::File,
     };
     div()

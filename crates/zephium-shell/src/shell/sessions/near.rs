@@ -229,7 +229,6 @@ impl SessionLayer {
         Changes {
             id: format!("changes-{card}").into(),
             title,
-            maker: work.maker,
             files: rows.collect(),
             most,
             open: Some(self.tells(move || SessionIntent::Open(card), cx)),
@@ -410,7 +409,7 @@ impl SessionLayer {
             maker: work.maker,
             state: work.mark(self.turning),
             title: work.title.clone(),
-            about: work.about(),
+            about: work.about(self.chosen == Some(work.card)),
             end: None,
             scale: s,
         };
@@ -505,7 +504,7 @@ impl SessionLayer {
             maker: work.maker,
             state: work.mark(self.turning),
             title: work.title.clone(),
-            about: work.about(),
+            about: work.about(self.chosen == Some(work.card)),
             end: None,
             scale: s,
         };

@@ -15,6 +15,7 @@ use zephium_ui::parts::ground::paint_link;
 use zephium_ui::parts::{
     card, Button, ButtonKind, ButtonSize, RunMark, RunState, Turning, Typed as _,
 };
+use zephium_ui::maker::MakerMark;
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{line, motion, radius, size, space, text, ActiveLook as _, Look, Step};
 
@@ -518,7 +519,8 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
         && plan.head >= size::badge()
         && (used || frame.over && run.is_none());
     let watching = board.watches.get(&id).filter(|_| run.is_none() && !tools);
-    if watching.is_none() && !loads && run.is_none() && !tools {
+    let maker = board.makers.get(&id).filter(|_| run.is_none() && !tools);
+    if watching.is_none() && maker.is_none() && !loads && run.is_none() && !tools {
         return None;
     }
     let rise = px(motion::lift_by() * frame.lift);
@@ -555,6 +557,11 @@ pub(super) fn over(frame: &CardFrame, face: &Face, board: &Board, cx: &App) -> O
                         .text_color(look.ink.secondary)
                         .child(value.clone()),
                 )
+        }))
+        .children(maker.map(|maker| {
+            // The card's name goes on under it.
+            let ground = div().flex_none().bg(look.tone.raised).pl(space::s8());
+            ground.child(MakerMark::new(*maker).size(plan.mark()))
         }))
         .children(tools.then(|| tools_for(id, used, plan.head, board, &look)))
         .children(run.map(|(state, words)| {

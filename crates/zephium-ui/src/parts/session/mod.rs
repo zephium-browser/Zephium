@@ -11,7 +11,7 @@ mod steps;
 pub use asked::{Answered, Asked};
 pub use changes::{Changed, ChangedFile, Changes, Counts, DiffKind, DiffLine, DiffLines};
 pub use code::{inks, Told};
-pub use head::{Badge, Head, Mark, Plate};
+pub use head::{Head, Mark, Plate};
 pub use steps::{Step, Steps};
 
 pub use super::answer::Scale;

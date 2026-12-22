@@ -365,8 +365,14 @@ impl Shell {
                 self.fill_outline(&mut row, workspace.id, active);
                 for child in &mut row.inside {
                     if let RowKey::Item(OutlineKey::Record(id)) = child.key {
-                        child.selected = self.place == Place::Canvas && selection.ids.contains(&id);
-                        child.chosen = self.front_card() == Some(id.into());
+                        // Whoever is spoken to stands out, not what was
+                        // chosen for it to be given.
+                        let spoken = self.working.chosen;
+                        child.selected = self.place == Place::Canvas
+                            && spoken.is_none()
+                            && selection.ids.contains(&id);
+                        child.chosen = self.front_card() == Some(id.into())
+                            || spoken == Some(id.into());
                     }
                 }
             }

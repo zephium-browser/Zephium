@@ -9,9 +9,8 @@ use gpui::{
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled, StyledText, Window,
 };
 
-use super::{Badge, Scale};
+use super::Scale;
 use crate::look::text::mono;
-use crate::maker::Maker;
 use crate::material::{Lit as _, Reach, Relief};
 use crate::parts::answer::words;
 use crate::parts::{Handler, Typed as _};
@@ -100,7 +99,6 @@ pub struct ChangedFile {
 pub struct Changes {
     pub id: SharedString,
     pub title: SharedString,
-    pub maker: Maker,
     pub files: Vec<ChangedFile>,
     /// As many as this are named.
     pub most: usize,
@@ -160,10 +158,6 @@ impl RenderOnce for Changes {
                 )))
             })
             .lit(corner, look.edge(Relief::Raised, Reach::Panel))
-            .child(Badge {
-                maker: self.maker,
-                scale: s,
-            })
             .when_some(open, |el, open| {
                 el.role(Role::Button)
                     .aria_label(self.title)
@@ -286,7 +280,9 @@ impl DiffLines {
                 super::Told::Word => look.code.word,
                 super::Told::Quoted => look.code.string,
                 super::Told::Value => look.code.value,
-                super::Told::Aside => look.ink.tertiary,
+                // It is laid over the ink of the line, so it is told as it
+                // looks there.
+                super::Told::Aside => look.tone.raised.blend(look.ink.tertiary),
                 super::Told::Plain => continue,
             };
             styles.push((range, HighlightStyle::color(ink)));

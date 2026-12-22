@@ -564,6 +564,12 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     })?;
     look(shots, Camera::new(Point::new(1130., 760.), 0.42))?;
     shots.take("a-five")?;
+    // Without an engine behind them, pages show the picture they left.
+    shots.bench.update(|s, _, _| {
+        let mut board = s.board.borrow_mut();
+        board.loading.extend([served, poster]);
+        board.reveals.clear();
+    })?;
     look(shots, Camera::new(Point::new(560., 330.), 1.))?;
     shots
         .bench
@@ -573,6 +579,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         s.choose_session(None, w, cx);
         s.session_layer.update(cx, |l, cx| {
             l.column = true;
+            l.place(&[(b, Point::new(0., 2000.))], cx);
             cx.notify();
         });
     })?;
@@ -581,6 +588,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     shots.bench.update(|s, w, cx| {
         s.session_layer.update(cx, |l, cx| {
             l.column = false;
+            l.place(&[(b, Point::new(0., 560.))], cx);
             cx.notify();
         });
         s.choose_session(Some(d), w, cx);

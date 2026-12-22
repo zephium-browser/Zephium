@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{list, ListAlignment, ListState, Pixels, RenderImage, StyledImage as _};
+use gpui::{list, ListAlignment, ListState, Pixels, RenderImage};
 use zephium_ui::material::{Lit as _, Reach, Relief};
 use zephium_ui::parts::answer::{self as look, Scale};
 use zephium_ui::parts::session::{Counts, DiffLine, DiffLines, Head};
@@ -175,7 +175,7 @@ impl SessionLayer {
             maker: work.maker,
             state: work.mark(self.turning),
             title: work.title.clone(),
-            about: work.about(),
+            about: work.about(true),
             end: Some(
                 Button::icon("session-close", Sign::Close, "Back to the canvas")
                     .size(ButtonSize::Small)
@@ -362,10 +362,14 @@ impl SessionLayer {
                 .relative()
                 .size_full()
                 .bg(gpui::white())
+                .overflow_hidden()
                 .children(self.picture.clone().map(|picture: Arc<RenderImage>| {
-                    gpui::img(picture)
-                        .size_full()
-                        .object_fit(gpui::ObjectFit::Cover)
+                    // From its top, as wide as it is here, like the page
+                    // that comes in its place.
+                    let size = picture.size(0);
+                    let wide = place.get().map_or(px(0.), |at| at.size.width);
+                    let high = wide * (size.height.0 as f32 / size.width.0.max(1) as f32);
+                    gpui::img(picture).w(wide).h(high)
                 }))
                 .child(
                     gpui::canvas(
@@ -477,11 +481,12 @@ impl SessionLayer {
                         scale: Scale(1.),
                     };
                     let Some(number) = number else {
-                        return shown.into_any_element();
+                        return div().w_full().child(shown).into_any_element();
                     };
                     // A press on a line speaks of it in the field.
                     div()
                         .id(("session-line", n))
+                        .w_full()
                         .hover(|el| el.bg(look.fill.quiet))
                         .child(shown)
                         .on_click(move |_, _, cx| {

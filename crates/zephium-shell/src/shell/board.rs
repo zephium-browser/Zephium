@@ -120,6 +120,8 @@ pub struct Face {
 pub struct Board {
     pub faces: HashMap<CardId, Face>,
     pub watches: HashMap<CardId, gpui::SharedString>,
+    /// What a coding agent put here, by the mark of its maker.
+    pub makers: HashMap<CardId, zephium_ui::maker::Maker>,
     pub media: Media,
     pub look: Look,
     /// Width a page is laid out at: the open card's width.
@@ -221,6 +223,7 @@ impl Board {
             icons: Default::default(),
             runs: HashMap::new(),
             watches: HashMap::new(),
+            makers: HashMap::new(),
             needed: None,
             in_use: None,
             shell,

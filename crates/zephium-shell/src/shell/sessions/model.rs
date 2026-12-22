@@ -496,11 +496,14 @@ impl Work {
         }
     }
 
-    pub fn about(&self) -> SharedString {
-        let parts = [&self.folder, &self.model, &self.effort, &self.mode];
-        let parts: Vec<_> = parts.iter().filter(|p| !p.is_empty()).collect();
-        let parts: Vec<&str> = parts.iter().map(|p| p.as_ref()).collect();
-        parts.join("  ·  ").into()
+    /// Where it works and as what. The field says the second for the one that
+    /// is spoken to.
+    pub fn about(&self, spoken: bool) -> SharedString {
+        match (self.model.is_empty() || spoken, self.folder.is_empty()) {
+            (true, _) => self.folder.clone(),
+            (_, true) => self.model.clone(),
+            _ => format!("{}  ·  {}", self.folder, self.model).into(),
+        }
     }
 
     pub fn turn(&self) -> Option<&TurnId> {

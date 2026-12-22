@@ -156,10 +156,14 @@ impl Shell {
         if choice.all {
             row.inside = self.outline_rows(outline);
         } else {
-            // Choose by recency, then keep the person's manual order.
+            // Whoever waits for an answer is never folded away. Then choose by
+            // recency, and keep the person's manual order.
             let mut ids = Vec::with_capacity(SHORT);
-            for &key in active
-                .iter()
+            let waits = outline.iter().filter(|id| self.working.waits(**id));
+            let works = outline.iter().filter(|id| self.working.chosen == Some(**id));
+            for &key in waits
+                .chain(works)
+                .chain(active.iter())
                 .chain(self.recent.iter())
                 .chain(outline.iter())
             {

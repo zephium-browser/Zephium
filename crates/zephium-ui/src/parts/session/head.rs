@@ -89,31 +89,6 @@ impl RenderOnce for Mark {
     }
 }
 
-/// The mark of whoever made a thing, on the corner of that thing.
-#[derive(IntoElement)]
-pub struct Badge {
-    pub maker: Maker,
-    pub scale: Scale,
-}
-
-impl Badge {
-    pub const SIDE: f32 = 24.;
-}
-
-impl RenderOnce for Badge {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        div()
-            .absolute()
-            .top(self.scale.at(-Self::SIDE * 0.42))
-            .right(self.scale.at(-Self::SIDE * 0.42))
-            .child(Mark {
-                maker: self.maker,
-                state: RunState::Done,
-                side: self.scale.at(Self::SIDE),
-            })
-    }
-}
-
 /// Its name, over everything it did.
 #[derive(IntoElement)]
 pub struct Head {
