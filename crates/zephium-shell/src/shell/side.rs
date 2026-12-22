@@ -388,7 +388,7 @@ impl Shell {
             rows,
             current: current.map(|w| u128::from_be_bytes(w.bytes())),
             foot: Foot {
-                needs_you: self.waiting(),
+                needs_you: self.bell(cx).0,
                 tasks: self.task_count(),
                 open: self.places.open.and_then(|panel| match panel {
                     Panel::Needs => Some(FootPlace::NeedsYou),

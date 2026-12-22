@@ -74,6 +74,50 @@ impl<H: Capture> Check<'_, H> {
                 .await?
         );
         self.key("escape")?;
+        self.bell_by_hand().await
+    }
+
+    /// A task whose hour comes stands under the bell until it is answered.
+    async fn bell_by_hand(&mut self) -> Result<()> {
+        use zephium_core::product::{PlannerEdit, TaskChange, TaskState};
+        let find = |s: &Shell| {
+            let mut tasks = s.store.state.attention.tasks.values();
+            tasks
+                .find(|(t, _)| t.title == "Proof the cover")
+                .map(|(t, _)| (t.id, t.due_time.clone(), t.state))
+        };
+        let now = jiff::Zoned::now();
+        let time = format!("{:02}:{:02}", now.hour(), now.minute());
+        let to = time.clone();
+        let id = self.update(|s, _, cx| {
+            let (id, ..) = find(s)?;
+            let soon = TaskChange::Time(Some(to));
+            s.commit_plan(PlannerEdit::Change(vec![id], soon), cx);
+            Some(id)
+        })?;
+        let id = id.context("the task is gone")?;
+        ensure!(
+            self.wait("its hour is now", |s| find(s)
+                .is_some_and(|t| t.1.as_ref() == Some(&time)))
+                .await?
+        );
+        self.update(|s, _, cx| s.ring(None, cx))?;
+        ensure!(
+            self.wait("the bell has it", |s| s.first_due() == Some(id))
+                .await?
+        );
+        self.update(|s, _, cx| s.show_panel(Some(Panel::Needs), cx))?;
+        self.pause(400).await;
+        self.picture("bell", None).await?;
+        self.locate_again().await?;
+        let done = self.located()?;
+        self.click(done).await?;
+        ensure!(
+            self.wait("answered from the bell", |s| s.first_due() != Some(id)
+                && find(s).is_none_or(|t| t.2 == TaskState::Done))
+                .await?
+        );
+        self.key("escape")?;
         Ok(())
     }
 

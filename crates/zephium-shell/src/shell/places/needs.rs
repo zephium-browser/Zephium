@@ -1,17 +1,15 @@
-//! What needs the person: every open question in one list, each with enough
-//! to decide and its answers beside it.
+//! What needs the person: every open question, each with enough to decide and
+//! its answers. The bell shows them, and the day says them in short.
 
-use gpui::{
-    div, AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
-    StatefulInteractiveElement as _, Styled,
-};
-use zephium_ui::parts::place::{Empty, PlaceHead};
-use zephium_ui::parts::{Ask, Button, ButtonKind, RunState, Tone, Turning};
+use gpui::{Context, SharedString};
+use zephium_core::product::{Due, PlannerEdit, TaskChange};
+use zephium_host::contract::Ask;
+use zephium_host::watching::{Key as WatchKey, WatchAsk};
+use zephium_ui::parts::{ButtonKind, RunState, Tone, Turning};
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::space;
 
-use super::{act, Panel, PlaceIntent, TaskState};
-use crate::model::{CardId, ResourceId};
+use super::{Panel, PlaceIntent, TaskState};
+use crate::model::{CardId, ResourceId, SpaceId};
 use crate::shell::ask::{self, Question};
 use crate::shell::connect::agent;
 use crate::shell::downloads::{DownloadIntent, Got};
@@ -32,9 +30,9 @@ pub struct Suggestion {
     pub watches: bool,
 }
 
-/// What a button on a question does.
+/// What a button on a line of the bell does.
 #[derive(Clone)]
-enum Act {
+pub(super) enum Act {
     Flow(FlowIntent),
     Open(ResourceId),
     Page(CardId),
@@ -42,26 +40,66 @@ enum Act {
     Refuse(CardId, u64),
     Download(DownloadIntent),
     Decide(ResourceId, bool),
+    /// The person's own task, in the list of all.
+    Task(ResourceId),
+    Tick(ResourceId),
+    Later(Due),
+    /// The hour of a task was heard, and nothing else.
+    Heard(ResourceId),
+    Space(SpaceId),
+    /// Finished work was looked at.
+    Looked(ResourceId),
+    /// Something a watched page showed: goes there, or only takes note.
+    Finding(WatchKey, String, bool),
+    Watch(WatchAsk),
+    Got(SharedString),
 }
 
+/// One line of the bell.
 pub(super) struct Need {
-    key: SharedString,
-    sign: Sign,
-    tone: Tone,
-    over: Option<SharedString>,
-    asks: SharedString,
-    means: SharedString,
-    facts: Vec<(&'static str, SharedString)>,
-    aside: Option<(&'static str, Act)>,
+    pub key: SharedString,
+    pub sign: Sign,
+    pub tone: Tone,
+    /// The agent that says it, in place of the sign.
+    pub by: Option<RunState>,
+    pub asks: SharedString,
+    pub means: SharedString,
+    pub facts: Vec<(&'static str, SharedString)>,
+    /// When it was and what it belongs to.
+    pub about: SharedString,
     /// In reading order; the last is the safe one or the plain next step.
-    answers: Vec<(SharedString, ButtonKind, Act)>,
-    waits: bool,
+    pub answers: Vec<(SharedString, ButtonKind, Act)>,
+    pub waits: bool,
+    pub opens: Option<Act>,
+    pub more: Vec<(Sign, &'static str, Act)>,
+    /// Takes it off the list without doing anything else.
+    pub leaves: Option<Act>,
+}
+
+impl Need {
+    pub fn new(key: impl Into<SharedString>, sign: Sign, asks: impl Into<SharedString>) -> Self {
+        Self {
+            key: key.into(),
+            sign,
+            tone: Tone::Plain,
+            by: None,
+            asks: asks.into(),
+            means: "".into(),
+            facts: vec![],
+            about: "".into(),
+            answers: vec![],
+            waits: false,
+            opens: None,
+            more: vec![],
+            leaves: None,
+        }
+    }
 }
 
 /// What it belongs to, after the space it is in where that is another one.
-fn named(name: Option<SharedString>, space: Option<SharedString>) -> Option<SharedString> {
+fn named(name: Option<SharedString>, space: Option<SharedString>) -> SharedString {
     let parts: Vec<_> = [space, name].into_iter().flatten().collect();
-    (!parts.is_empty()).then(|| parts.join(" · ").into())
+    parts.join(" · ").into()
 }
 
 /// The same in one line, for the day.
@@ -77,11 +115,15 @@ impl Shell {
     pub(in crate::shell) fn day_needs(&self) -> Vec<DayNeed> {
         // What an answer would mean is said where it is given.
         let short = |need: Need| DayNeed {
-            key: need.key,
             sign: need.sign,
             tone: need.tone,
             asks: need.asks,
-            about: need.over.unwrap_or(need.means),
+            about: if need.about.is_empty() || need.key.starts_with("remember-") {
+                need.means
+            } else {
+                need.about
+            },
+            key: need.key,
         };
         self.needs().into_iter().map(short).collect()
     }
@@ -235,23 +277,29 @@ impl Shell {
             if let Some(target) = &stop.target {
                 facts.push((stop.kind.to(), target.clone()));
             }
+            answers.insert(
+                0,
+                (
+                    "Stop the run".into(),
+                    ButtonKind::Bare,
+                    Act::Flow(FlowIntent::Stop),
+                ),
+            );
+            let about = Some(stop.command.clone()).filter(|c| !c.is_empty());
             needs.push(Need {
-                key: "stop".into(),
-                sign: stop.kind.sign(),
                 tone: stop.kind.tone(),
-                over: (!stop.command.is_empty())
-                    .then(|| stop.command.clone())
-                    .or_else(|| self.running.as_ref().map(|run| run.view.asked.clone())),
-                asks: stop.step.clone(),
+                about: about
+                    .or_else(|| self.running.as_ref().map(|run| run.view.asked.clone()))
+                    .unwrap_or_default(),
                 means: if manual {
                     "Complete this step yourself, then continue.".into()
                 } else {
                     stop.kind.means().into()
                 },
                 facts,
-                aside: Some(("Stop the run", Act::Flow(FlowIntent::Stop))),
                 answers,
                 waits: self.connected.workflow.waiting,
+                ..Need::new("stop", stop.kind.sign(), stop.step.clone())
             });
         }
         for asking in &self.asking {
@@ -278,16 +326,11 @@ impl Shell {
                 Act::Page(asking.card),
             ));
             needs.push(Need {
-                key: format!("page-{}", asking.id).into(),
-                sign,
                 tone,
-                over: None,
-                asks,
                 means,
-                facts: vec![],
-                aside: None,
                 answers,
-                waits: false,
+                opens: Some(Act::Page(asking.card)),
+                ..Need::new(format!("page-{}", asking.id), sign, asks)
             });
         }
         for (key, card) in &self.store.state.runs.waiting {
@@ -297,28 +340,23 @@ impl Shell {
             let title = here
                 .then(|| self.board.borrow().faces.get(card)?.title.clone().into())
                 .flatten();
+            let asks = title.map_or_else(
+                || "The agent needs a page that is not open".into(),
+                |t: SharedString| format!("Show the agent “{t}”"),
+            );
+            let shows = if here {
+                Act::Page(*card)
+            } else {
+                Act::Open(key.run)
+            };
             needs.push(Need {
-                key: format!("run-{}", key.run).into(),
-                sign: Sign::Show,
                 tone: Tone::Wait,
-                over: named(task.map(|t| t.title.clone()), space),
-                asks: title.map_or_else(
-                    || "The agent needs a page that is not open".into(),
-                    |t: SharedString| format!("Show the agent “{t}”").into(),
-                ),
+                by: Some(RunState::Waiting),
+                about: named(task.map(|t| t.title.clone()), space),
                 means: "It goes on as soon as you can see the page.".into(),
-                facts: vec![],
-                aside: None,
-                answers: vec![(
-                    "Show the page".into(),
-                    ButtonKind::Usual,
-                    if here {
-                        Act::Page(*card)
-                    } else {
-                        Act::Open(key.run)
-                    },
-                )],
-                waits: false,
+                opens: Some(shows.clone()),
+                answers: vec![("Show the page".into(), ButtonKind::Usual, shows)],
+                ..Need::new(format!("run-{}", key.run), Sign::Show, asks)
             });
         }
         for task in &self.places.tasks.tasks {
@@ -331,14 +369,16 @@ impl Shell {
                 continue;
             }
             needs.push(Need {
-                key: format!("task-{}", task.id).into(),
-                sign: if failed { Sign::Wrong } else { Sign::Agent },
                 tone: if failed { Tone::Bad } else { Tone::Wait },
-                over: named(
+                by: Some(if failed {
+                    RunState::Failed
+                } else {
+                    RunState::Waiting
+                }),
+                about: named(
                     task.workspace.as_ref().map(|(_, name)| name.clone()),
                     task.space.clone(),
                 ),
-                asks: task.title.clone(),
                 means: if task.detail.is_empty() {
                     let run = self.store.state.runs.entries.get(&task.id);
                     run.and_then(|run| agent::asks(run)).unwrap_or_else(|| {
@@ -347,24 +387,21 @@ impl Shell {
                 } else {
                     task.detail.clone()
                 },
-                facts: vec![],
-                aside: None,
+                opens: Some(Act::Open(task.id)),
                 answers: vec![("Open".into(), ButtonKind::Usual, Act::Open(task.id))],
-                waits: false,
+                ..Need::new(
+                    format!("task-{}", task.id),
+                    if failed { Sign::Wrong } else { Sign::Agent },
+                    task.title.clone(),
+                )
             });
         }
         for d in self.downloads.iter().filter(|d| d.got == Got::Held) {
             needs.push(Need {
-                key: format!("download-{}", d.id).into(),
-                sign: Sign::Download,
                 tone: Tone::Wait,
-                over: None,
-                asks: format!("{} sent “{}”. Keep it?", d.site, d.name).into(),
                 means: "Files of this kind can harm your computer. Keep it only if you trust \
                         where it came from."
                     .into(),
-                facts: vec![],
-                aside: None,
                 answers: vec![
                     (
                         "Keep".into(),
@@ -377,46 +414,46 @@ impl Shell {
                         Act::Download(DownloadIntent::Delete(d.id.clone())),
                     ),
                 ],
-                waits: false,
+                ..Need::new(
+                    format!("download-{}", d.id),
+                    Sign::Download,
+                    format!("{} sent “{}”. Keep it?", d.site, d.name),
+                )
             });
         }
-        needs.extend(self.places.suggestions.iter().map(|s| {
-            Need {
-                key: format!("remember-{}", s.id).into(),
-                sign: if s.watches { Sign::Show } else { Sign::Note },
-                tone: Tone::Plain,
-                over: Some(
-                    if s.watches {
-                        "Zephium would watch a page for you"
-                    } else {
-                        "Zephium would like to remember"
-                    }
-                    .into(),
+        needs.extend(self.places.suggestions.iter().map(|s| Need {
+            means: {
+                match (s.watches, s.holds.is_empty()) {
+                    (true, true) => "May Zephium watch this?".into(),
+                    (true, false) => format!("May Zephium watch this? {}.", s.holds).into(),
+                    (false, true) => "Remember this?".into(),
+                    (false, false) => format!("Remember this {}?", s.holds).into(),
+                }
+            },
+            about: s.from.clone(),
+            answers: vec![
+                ("No".into(), ButtonKind::Bare, Act::Decide(s.id, false)),
+                (
+                    if s.watches { "Watch it" } else { "Remember" }.into(),
+                    ButtonKind::Usual,
+                    Act::Decide(s.id, true),
                 ),
-                asks: s.text.clone(),
-                means: match (s.from.is_empty(), s.holds.is_empty()) {
-                    (true, true) => "".into(),
-                    (true, false) => format!("Kept {}.", s.holds).into(),
-                    (false, true) => s.from.clone(),
-                    (false, false) => format!("{}. Kept {}.", s.from, s.holds).into(),
-                },
-                facts: vec![],
-                aside: None,
-                answers: vec![
-                    ("No".into(), ButtonKind::Bare, Act::Decide(s.id, false)),
-                    (
-                        if s.watches { "Watch it" } else { "Remember" }.into(),
-                        ButtonKind::Usual,
-                        Act::Decide(s.id, true),
-                    ),
-                ],
-                waits: false,
-            }
+            ],
+            ..Need::new(
+                format!("remember-{}", s.id),
+                if s.watches { Sign::Show } else { Sign::Note },
+                s.text.clone(),
+            )
         }));
         needs
     }
 
-    fn need_act(&mut self, act: &Act, window: &mut gpui::Window, cx: &mut Context<Self>) {
+    pub(super) fn need_act(
+        &mut self,
+        act: &Act,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
         match act {
             Act::Flow(intent) => {
                 if self.flow.stop.is_some() {
@@ -438,97 +475,25 @@ impl Shell {
                 window,
                 cx,
             ),
+            Act::Task(id) => {
+                self.ring(Some(*id), cx);
+                self.open_pin(*id, window, cx);
+            }
+            Act::Tick(id) => {
+                let done = PlannerEdit::Change(vec![*id], TaskChange::Complete);
+                self.commit_plan(done, cx);
+                self.ring(Some(*id), cx);
+            }
+            Act::Later(due) => self.put_off(due, cx),
+            Act::Heard(id) => self.ring(Some(*id), cx),
+            Act::Space(id) => self.select_space(*id, window, cx),
+            Act::Looked(id) => {
+                let looked = zephium_core::product::Intent::Reviewed(*id);
+                self.enqueue(Ask::Edit(looked));
+            }
+            Act::Finding(key, id, open) => self.read_finding(*key, id, *open, window, cx),
+            Act::Watch(ask) => self.change_watch(ask.clone()),
+            Act::Got(id) => self.got_seen(id, cx),
         }
-    }
-
-    pub(super) fn render_needs(
-        &mut self,
-        wide: Pixels,
-        window: &gpui::Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let needs = self.needs();
-        let running = self
-            .places
-            .tasks
-            .tasks
-            .iter()
-            .filter(|t| t.state == TaskState::Running)
-            .count();
-        let mut list = div()
-            .flex()
-            .flex_col()
-            .gap(space::s8())
-            .w(wide)
-            .mx_auto()
-            .pb(space::s32());
-        list = list.children(self.watch_list(
-            wide,
-            window.last_input_was_keyboard() || window.last_input_was_touch(),
-            cx,
-        ));
-        if needs.is_empty() && self.connected.watch.rows.is_empty() {
-            let about = match running {
-                0 => "Requests from pages, agents and downloads will appear here.".to_owned(),
-                1 => "One task is running. You’ll see any requests here.".to_owned(),
-                n => format!("{n} tasks are running. You’ll see any requests here."),
-            };
-            let mut empty = Empty::new("Nothing needs you", about);
-            if running > 0 {
-                empty = empty.action(
-                    Button::new("see-tasks", "View tasks").on_press(act(cx, |this, _, cx| {
-                        this.show_panel(Some(Panel::Tasks), cx)
-                    })),
-                );
-            }
-            list = list.child(empty);
-        }
-        for need in needs {
-            let key = need.key.clone();
-            let button = |n: usize, name: SharedString, kind: ButtonKind, what: Act| {
-                Button::new(SharedString::from(format!("{key}-{n}")), name)
-                    .kind(kind)
-                    .disabled(need.waits)
-                    .on_press(act(cx, move |this, window, cx| {
-                        this.need_act(&what, window, cx)
-                    }))
-            };
-            let mut card = Ask::new(need.key.clone(), need.sign, need.asks)
-                .flat()
-                .tone(need.tone)
-                .means(need.means);
-            if let Some(over) = need.over {
-                card = card.over(over);
-            }
-            for (name, value) in need.facts {
-                card = card.fact(name, value);
-            }
-            if let Some((name, what)) = need.aside {
-                card = card.aside(button(9, name.into(), ButtonKind::Bare, what));
-            }
-            for (n, (name, kind, what)) in need.answers.into_iter().enumerate() {
-                card = card.answer(button(n, name, kind, what));
-            }
-            list = list.child(card);
-        }
-        self.place_frame("needs-place", cx)
-            .gap(space::s16())
-            .child(
-                div()
-                    .flex_none()
-                    .w(wide)
-                    .mx_auto()
-                    .child(PlaceHead::new("Needs you")),
-            )
-            .child(
-                div()
-                    .id("needs-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.places.scroll)
-                    .child(list),
-            )
-            .into_any_element()
     }
 }

@@ -148,8 +148,9 @@ impl Product {
         &self,
         day: Date,
         minute: u16,
-    ) -> Result<Option<String>, Error> {
-        self.writer.take_reminders(day, minute).await
+        heard: Option<ResourceId>,
+    ) -> Result<Reminders, Error> {
+        self.writer.take_reminders(day, minute, heard).await
     }
 
     pub(crate) async fn read(&self, scope: Scope, q: Query) -> Result<View, Error> {

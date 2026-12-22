@@ -54,6 +54,7 @@ const SCENES: &[(&str, Play)] = &[
     ("notebook", tools::notebook),
     ("writing", tools::writing),
     ("empty-notes", tools::empty_notes),
+    ("bell", tools::bell),
     ("search", search::ordinary),
     ("day", search::day),
     ("steps", search::steps),
