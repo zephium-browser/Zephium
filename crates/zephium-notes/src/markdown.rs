@@ -82,6 +82,11 @@ pub fn outline(markdown: &str) -> Outline {
                     link_type,
                     dest_url,
                     ..
+                }
+                | Tag::Image {
+                    link_type: link_type @ LinkType::WikiLink { .. },
+                    dest_url,
+                    ..
                 } = tag
                 {
                     let key = if matches!(link_type, LinkType::WikiLink { .. }) {
@@ -273,5 +278,11 @@ mod tests {
         assert_eq!(link_key("Plan.mD"), "plan");
         assert_eq!(link_key("ΟΣ.Md"), link_key("ΟΣ"));
         assert_eq!(link_key("Plan.md.md"), "plan.md");
+    }
+
+    #[test]
+    fn an_embedded_wiki_link_is_still_a_link() {
+        let outline = outline("![[Other Note]] and [[Plain|alias]]");
+        assert_eq!(outline.links, vec!["other note", "plain"]);
     }
 }
