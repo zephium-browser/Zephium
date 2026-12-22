@@ -1705,8 +1705,27 @@ pub enum MediaAction {
     PictureInPicture,
 }
 
+#[derive(Clone, PartialEq)]
+pub struct PageNotice {
+    pub origin: crate::permissions::PageOrigin,
+    pub title: String,
+    pub body: String,
+}
+
+impl std::fmt::Debug for PageNotice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PageNotice")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum EngineEvent {
+    PageNotification {
+        id: ItemId,
+        navigation: NavigationPresentationId,
+        serial: u64,
+        notice: Option<PageNotice>,
+    },
     CaptureSelection {
         id: ItemId,
         profile: ProfileId,
