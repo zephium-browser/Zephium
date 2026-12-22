@@ -19,6 +19,7 @@ mod field;
 mod first;
 mod search;
 mod settings;
+mod tools;
 
 type Play = fn(&mut Shots) -> anyhow::Result<()>;
 
@@ -31,6 +32,11 @@ const SCENES: &[(&str, Play)] = &[
         None => Ok(()),
     }),
     ("field", field::scenes),
+    ("tasks", tools::tasks),
+    ("empty-tasks", tools::empty),
+    ("notebook", tools::notebook),
+    ("writing", tools::writing),
+    ("empty-notes", tools::empty_notes),
     ("search", search::ordinary),
     ("day", search::day),
     ("steps", search::steps),

@@ -4,7 +4,7 @@ pub(super) fn duration(word: &str) -> Option<u32> {
     let (n, unit) = word.split_at(at);
     let minutes = n.parse::<u32>().ok()?.checked_mul(match unit {
         "min" | "mins" | "minutes" | "minuten" | "minut" => 1,
-        "h" | "hr" | "hrs" | "hours" | "std" | "godz" => 60,
+        "h" | "hour" | "hr" | "hrs" | "hours" | "std" | "godz" => 60,
         _ => return None,
     })?;
     (1..=zephium_core::tasks::MAX_TASK_DURATION)

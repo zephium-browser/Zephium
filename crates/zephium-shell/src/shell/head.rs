@@ -34,7 +34,11 @@ impl Shell {
                 (size::window_buttons() - self.side_width() * self.sidebar.value()).max(px(0.)),
                 px(0.),
             ),
-            Chrome::Windows => (px(0.), size::caption_button() * 3. - size::rim()),
+            // A tool beside the canvas stands under them instead.
+            Chrome::Windows => (
+                px(0.),
+                (size::caption_button() * 3. - size::rim()) * (1. - self.aside.value()),
+            ),
         }
     }
 

@@ -2035,7 +2035,7 @@ fn planner_upgrades_65_and_rolls_back_whole_selections() {
     change(&mut store, PlannerEdit::Undo).unwrap();
     assert_eq!(list(&store, TaskList::Someday), order);
     let id = order[0];
-    assert!(list(&store, TaskList::Board).contains(&id));
+    assert!(list(&store, TaskList::All).contains(&id));
     change(
         &mut store,
         PlannerEdit::Change(vec![id], TaskChange::MoveTo(TaskState::Running)),
@@ -2055,14 +2055,34 @@ fn planner_upgrades_65_and_rolls_back_whole_selections() {
     let trash = list(&store, TaskList::Trash);
     assert_eq!(trash.len(), 2);
     assert!(trash.contains(&id) && trash.contains(&inserted.id));
-    assert!(!list(&store, TaskList::Board).contains(&id));
+    assert!(!list(&store, TaskList::All).contains(&id));
     change(
         &mut store,
         PlannerEdit::Change(vec![id], TaskChange::Restore),
     )
     .unwrap();
     assert_eq!(list(&store, TaskList::Trash), vec![inserted.id]);
+    // It comes back as it was, and giving up on it is not removing it.
+    assert_eq!(
+        planner::detail(&store.db, s.space, id).unwrap().state,
+        TaskState::Running
+    );
+    change(
+        &mut store,
+        PlannerEdit::Change(vec![id], TaskChange::MoveTo(TaskState::Cancelled)),
+    )
+    .unwrap();
+    assert_eq!(list(&store, TaskList::Done), vec![id]);
+    assert!(list(&store, TaskList::All).contains(&id));
+    change(&mut store, PlannerEdit::Undo).unwrap();
     assert_eq!(list(&store, TaskList::Someday), order);
+    // It is the end of what has no day.
+    let free = personal(ResourceId::generate());
+    change(&mut store, PlannerEdit::Add(vec![free.clone()], None)).unwrap();
+    assert_eq!(
+        list(&store, TaskList::Anytime),
+        [&[free.id], &order[..]].concat()
+    );
 }
 
 #[test]
@@ -2278,12 +2298,12 @@ fn calendar_edits_keep_the_deadline_and_the_week_is_half_open() {
     .unwrap();
     edit(
         &mut store,
-        PlannerEdit::Change(vec![id], TaskChange::Duration(45)),
+        PlannerEdit::Change(vec![id], TaskChange::Duration(Some(45))),
     )
     .unwrap();
     assert!(edit(
         &mut store,
-        PlannerEdit::Change(vec![id], TaskChange::Duration(0))
+        PlannerEdit::Change(vec![id], TaskChange::Duration(Some(0)))
     )
     .is_err());
     let midnight = i64::from(day().epoch_days()) * 86_400_000;
