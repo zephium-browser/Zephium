@@ -24,6 +24,7 @@ pub struct Run {
     pub mode: String,
     pub output: PathBuf,
     /// Where the lists were compiled ahead, by a process of their own.
+    #[cfg(target_os = "macos")]
     pub prepared: PathBuf,
     pub rules: Option<Arc<ContentRules>>,
     _worker: Option<Arc<WorkerBlocker>>,
@@ -41,6 +42,17 @@ impl Run {
             root.join(&mode)
         };
         create(&output);
+        if mode == "on" && fox_control() {
+            assert!(std::env::var("LAB_CASES")
+                .unwrap()
+                .split(',')
+                .all(|id| site(id) == "foxnews"));
+            std::fs::write(
+                output.join("fox-control.txt"),
+                "New Fox scriptlets excepted\n",
+            )
+            .unwrap();
+        }
         let start = Instant::now();
         let (worker, rules) = match mode.as_str() {
             "prepare" => (None, Some(compile(&prepared))),
@@ -62,6 +74,7 @@ impl Run {
         Self {
             mode,
             output,
+            #[cfg(target_os = "macos")]
             prepared,
             rules,
             _worker: worker,
@@ -132,12 +145,21 @@ fn seed() -> (PathBuf, Value) {
     (dir, catalog)
 }
 
+// Diagnostic trials keep network filtering, cosmetics and the existing
+// property settings identical. Only the four new Fox calls are excepted.
+fn fox_control() -> bool {
+    std::env::var("LAB_FOX_CONTROL").as_deref() == Ok("1")
+}
+
 fn identity() -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     let (_, catalog) = seed();
     hash.update(catalog.to_string());
     hash.update(CONTROL_RULES);
+    if fox_control() {
+        hash.update(b"fox-control-v1");
+    }
     hash.finalize().into()
 }
 
@@ -145,6 +167,7 @@ fn sources() -> StaticPolicyCatalog {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     let (dir, catalog) = seed();
+    let mut extra = CONTROL_RULES.to_owned();
     let mut sources: Vec<_> = catalog["sources"]
         .as_array()
         .unwrap()
@@ -162,6 +185,17 @@ fn sources() -> StaticPolicyCatalog {
                 source["sha256"],
                 format!("{:x}", Sha256::digest(text.as_bytes()))
             );
+            if fox_control() {
+                for line in text.lines() {
+                    if let Some(call) = line.strip_prefix("foxnews.com##+js(")
+                        && matches!(call.split(',').next(), Some("aeld" | "nostif" | "rmnt"))
+                    {
+                        extra.push_str("foxnews.com#@#+js(");
+                        extra.push_str(call);
+                        extra.push('\n');
+                    }
+                }
+            }
             let trusted = zephium_blocker::official_source_trusts_scriptlets(&id);
             let source = PolicySource::new(id, SourceFormat::Standard, Arc::from(text));
             if trusted {
@@ -171,10 +205,13 @@ fn sources() -> StaticPolicyCatalog {
             }
         })
         .collect();
+    if fox_control() {
+        assert_eq!(extra.lines().count(), CONTROL_RULES.lines().count() + 4);
+    }
     sources.push(PolicySource::new(
         SourceId::new("lab-control").unwrap(),
         SourceFormat::Standard,
-        Arc::from(CONTROL_RULES),
+        Arc::from(extra),
     ));
     StaticPolicyCatalog::new(sources).unwrap()
 }
