@@ -104,6 +104,9 @@ impl WorkModelClient for Script {
                 if name == "disconnect" {
                     return Err(WorkModelError::Protocol);
                 }
+                if name == "too_long" {
+                    return Err(WorkModelError::ContextTooLong);
+                }
                 if name == "say" {
                     let text = arguments.as_str().unwrap().to_string();
                     events(WorkModelEvent::Text(text.clone()));
@@ -965,6 +968,50 @@ async fn an_answer_cut_off_is_written_once_more_whole_and_without_tools() {
         );
     }
     service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn what_was_too_long_is_tried_once_more_shorter() {
+    let (_dir, service, mut run, lead, script) = run(vec![
+        (0, vec![("too_long", Value::Null)]),
+        (0, vec![("say", json!("The whole answer."))]),
+    ])
+    .await;
+    run.state.sources.push(page("A kettle costs $25."));
+    let canvas = service.product.snapshot(run.key().scope()).await.unwrap();
+    run.conversation(&canvas.canvas.unwrap()).await.unwrap();
+    let long = || WorkModelMessage::User(vec![WorkModelPart::Text("word ".repeat(4096))]);
+    run.state
+        .chat
+        .messages
+        .extend([long(), long(), long(), long()]);
+    let before = run.state.chat.messages.len();
+    while !run.state.status.closed() {
+        tokio::time::timeout(Duration::from_secs(3), run.advance(&lead))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert!(!run.answer().blocks().is_empty());
+    {
+        let turns = script.1.lock().unwrap();
+        assert_eq!(turns.len(), 2);
+        assert!(turns[1].messages.len() < before);
+    }
+    service.product.close().await.unwrap();
+}
+
+#[test]
+fn a_long_letter_may_be_pasted_and_no_more_than_can_be_read() {
+    let asked = |words: String| Request {
+        words,
+        selected: vec![],
+        beside: false,
+        workspace: false,
+        workflows: vec![],
+    };
+    asked("word ".repeat(6000)).validate().unwrap();
+    assert!(asked("w".repeat(MOST_WORDS + 1)).validate().is_err());
 }
 
 #[test]

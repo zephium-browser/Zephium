@@ -225,8 +225,17 @@ impl AnswerLayer {
         if words.is_empty() {
             return;
         }
-        state.update(cx, |state, cx| state.set_value("", window, cx));
-        cx.emit(AnswerIntent::Further(doc.card, words));
+        // What is refused for its length stays, so that they can shorten it.
+        if words.len() <= zephium_host::cards::runs::MOST_WORDS {
+            state.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+        let card = doc.card;
+        // What it is about is a name; the question stays in their words.
+        let words = match &self.about {
+            Some((_, name)) => format!("{name}: {words}"),
+            None => words,
+        };
+        cx.emit(AnswerIntent::Further(card, words));
     }
 
     /// What was set differently since the page was written, and a way to ask

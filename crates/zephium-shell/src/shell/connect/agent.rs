@@ -93,6 +93,10 @@ impl Shell {
         {
             return self.watch_card(id, condition, None, window, cx);
         }
+        if words.len() > runs::MOST_WORDS {
+            self.field_accepted(false, window, cx);
+            return self.notice(TOO_LONG, cx);
+        }
         if self.connected.agent.start.is_some() || self.connected.workflow.busy() {
             self.field_accepted(false, window, cx);
             return self.notice("Finish the current run first", cx);
@@ -1094,6 +1098,49 @@ fn failure(error: runs::Error) -> Now {
     use zephium_core::work::model::WorkModelError as M;
     let what = match error {
         Model(M::Network) => "Can’t reach the answer service. Check your connection.",
+#[test]
+fn a_late_reply_never_lands_in_another_conversation() -> anyhow::Result<()> {
+    super::super::bench::run(|b| {
+        b.update(|s, w, cx| {
+            let scope = s.store.state.canvas.scope;
+            let key = || runs::Key {
+                profile: scope.profile,
+                space: scope.space,
+                workspace: scope.workspace.expect("a workspace"),
+                run: p::ResourceId::generate(),
+            };
+            let (first, second) = (key(), key());
+            s.start_agent("The first question".into(), None, w, cx);
+            let late = s.connected.agent.start.expect("a question on its way");
+            // The person is with something else before the first one starts.
+            s.connected.agent = Agent {
+                key: Some(second),
+                words: "The second question".into(),
+                ..Agent::default()
+            };
+            let done = zephium_host::contract::Done {
+                run: Some(first),
+                revision: 1,
+                card: None,
+                workspace: None,
+                preview: None,
+            };
+            s.run_settled(late, &Outcome::Done(done), w, cx);
+            let agent = &s.connected.agent;
+            assert!(agent.key == Some(second) && agent.words == "The second question");
+
+            // What is too long is not asked at all, and takes nothing away.
+            s.start_agent("w".repeat(runs::MOST_WORDS + 1), None, w, cx);
+            let agent = &s.connected.agent;
+            assert!(agent.start.is_none() && agent.words == "The second question");
+        })
+    })
+}
+
+/// What they pasted or the pages they gave are more than can be read.
+pub(in crate::shell) const TOO_LONG: &str =
+    "This is too long to read at once. Shorten it, or ask about a part of it.";
+
         Model(M::Unauthorized | M::MissingKey) => "The answer service needs a new session.",
         Model(M::RateLimited { .. } | M::Overloaded) => {
             "The answer service is busy. Try again shortly."
@@ -1102,7 +1149,13 @@ fn failure(error: runs::Error) -> Now {
             "The service declined this request. Check your account limits."
         }
         Model(M::Protocol | M::BadRequest) => "The service couldn’t return a usable response.",
-        Capacity | Model(M::ContextTooLong) => "This run reached its limit.",
+        Capacity => "This run reached its limit.",
+        Model(M::ContextTooLong) => {
+            return Now::Failed {
+                what: TOO_LONG.into(),
+                remedies: vec![],
+            }
+        }
         Stale | Missing => "The workspace changed. Check the source cards.",
         Unknown => {
             return Now::Failed {
