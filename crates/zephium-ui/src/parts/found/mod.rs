@@ -5,19 +5,23 @@
 //! out before anything on it is drawn, and fills whatever place it is given.
 
 mod cable;
+mod course;
 mod facts;
 mod fit;
 mod picture;
 mod sheet;
+mod spans;
 mod things;
 
 pub use cable::{cables, paint_cable, Cable};
+pub use course::{Course, Moment};
 pub use facts::{Fact, Facts, Source};
 pub use fit::{fit, fit_told};
 pub use picture::{ground_for, Pane, Still};
 pub use sheet::{
     heading, width, ClipRow, Foot, Head, PageRow, Shelf, Short, Shot, Strip, Told, MARGIN,
 };
+pub use spans::Span;
 pub use things::{Mark, PageCard, Way, Whose};
 
 use std::sync::Arc;

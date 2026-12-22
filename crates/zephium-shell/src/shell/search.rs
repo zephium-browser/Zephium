@@ -16,6 +16,7 @@ mod parts;
 mod place;
 pub(super) mod reads;
 mod rows;
+mod weather;
 
 pub use ink::Picture;
 pub(super) use ink::{picture, spark, Ink, Z};
@@ -196,6 +197,8 @@ struct Now {
     shown: Option<Instant>,
     /// All the pages, not only the first few.
     more: bool,
+    /// Which of the days is looked at, where there are some.
+    day: usize,
     /// The person has begun to use it. From then on nothing moves by itself.
     touched: bool,
     /// How the canvas lay when it was shown.
@@ -363,6 +366,7 @@ impl SearchLayer {
             run: false,
             state: State::Looking,
             more: false,
+            day: 0,
             touched: false,
             sight: None,
         });
@@ -483,6 +487,7 @@ impl SearchLayer {
             state: State::Done,
             shown: None,
             more: false,
+            day: 0,
             touched: false,
             sight: None,
         });

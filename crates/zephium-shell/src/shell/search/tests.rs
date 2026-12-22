@@ -189,6 +189,73 @@ fn a_page_beside_the_list_leaves_every_row_where_it_was() -> anyhow::Result<()> 
 }
 
 #[test]
+fn a_day_shows_its_own_hours() -> anyhow::Result<()> {
+    use zephium_search::answers::{Day, Hour, TemperatureUnit, Weather};
+    use zephium_ui::parts::found::Scale;
+    let hour = |i: usize| Hour {
+        at: format!("{:02}:00", i % 24),
+        day: i / 24,
+        temperature: (i / 24) as i16 * 10,
+        rain: Some(if i / 24 == 1 { 60 } else { 0 }),
+        wind: None,
+    };
+    let day = |i: i16| Day {
+        name: format!("day {i}"),
+        condition: Some("Rain".into()),
+        low: i * 10,
+        high: i * 10 + 5,
+    };
+    let weather = Weather {
+        place: "Lyon".into(),
+        at: "Tuesday 00:00".into(),
+        condition: "Clear".into(),
+        temperature: 0,
+        unit: TemperatureUnit::Celsius,
+        rain: Some(0),
+        humidity: None,
+        wind: None,
+        hourly: (0..48).map(hour).collect(),
+        days: (0..3).map(day).collect(),
+    };
+    with_map(|layer, cx| {
+        look(layer, "weather in lyon", KETTLES, cx)?;
+        if let Some(now) = &mut layer.now {
+            let mut sheet = (*now.row.sheet).clone();
+            sheet.weather = Some(weather);
+            now.row.sheet = Arc::new(sheet);
+        }
+        layer.lay(cx);
+        let one = Scale(1.);
+        let shown = |layer: &SearchLayer| {
+            let course = layer.course(one).unwrap();
+            let first = course.moments[0].clone();
+            (course.name, course.moments.len(), first.at, first.shown)
+        };
+        assert_eq!(
+            shown(layer),
+            ("Next 24 hours".into(), 24, "Now".into(), "0°".into())
+        );
+        let before = pages(layer);
+        layer.press(Spot::Day(1), cx);
+        let day = ("Day 1".into(), 24, "00:00".into(), "10°".into());
+        assert_eq!(shown(layer), day);
+        // Nothing else moves, and only the day is chosen.
+        assert_eq!(pages(layer), before);
+        assert!(layer.shelf(Spot::Day(1)).open && !layer.shelf(Spot::Day(0)).open);
+        // The third has no hours, so it is not there to be pressed.
+        let days = layer.laid.spots.iter();
+        assert_eq!(days.filter(|s| matches!(s.0, Spot::Day(_))).count(), 2);
+        layer.press(Spot::Day(2), cx);
+        assert_eq!(shown(layer), day);
+        assert_eq!(
+            layer.span_name(1).unwrap(),
+            "Day 1, Rain, 10° to 15°, rain 60%"
+        );
+        Ok(())
+    })
+}
+
+#[test]
 fn a_press_never_lands_on_what_came_under_it() -> anyhow::Result<()> {
     with_map(|layer, cx| {
         look(layer, "descale a kettle", KETTLES, cx)?;
@@ -322,6 +389,23 @@ impl SearchLayer {
     /// Presses the first thing under its pages, which shows the rest of them.
     pub(in crate::shell) fn show_more(&mut self, cx: &mut Context<Self>) {
         self.press(Spot::Foot(0), cx);
+    }
+
+    /// Shows the hours of another day.
+    pub(in crate::shell) fn choose_day(&mut self, day: usize, cx: &mut Context<Self>) {
+        self.press(Spot::Day(day), cx);
+    }
+
+    /// Where on the canvas the ninth of the hours stands.
+    pub(in crate::shell) fn an_hour(&self) -> Option<Point> {
+        let (corner, place) = self.laid.open.as_ref()?;
+        let at = self.world(place.course.translated(*corner));
+        (at.size.x > 0.).then(|| Point::new(at.origin.x + at.size.x * 0.38, at.center().y))
+    }
+
+    pub(in crate::shell) fn first_page(&self) -> Option<(String, String)> {
+        let page = self.sheet()?.pages.first()?;
+        Some((page.title.clone(), page.url.to_string()))
     }
 
     /// Tells the open search what else is known of its thing.

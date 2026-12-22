@@ -68,17 +68,37 @@ function answerSnapshot(find) {
     const location = field(find("#wob_loc"));
     const place = !location || apply(test, /^(weather|météo)$/i, [location])
       ? read(weather, '[data-attrid=location],[itemprop=addressLocality]') : location;
-    // Each hour is named in both units, inside a drawing.
+    // Each hour is named in both units, inside a drawing. Rain is told for the
+    // same hours in the same order, and wind for every third of them.
     const hours = noPrototype([], null);
     const named = apply(many, weather, ['#wob_gs text[aria-label]']);
-    for (let i = 0; unit && i < 96 && hours.length < 24; i++) {
+    const wet = apply(many, weather, ['#wob_pg .wob_hw [aria-label]']);
+    const blown = apply(many, weather, ['#wob_wg .wob_hw']);
+    const label = (el) => {
+      const said = el && attribute(el, "aria-label");
+      return said && said.length <= 96 ? said : "";
+    };
+    let blows = 0;
+    for (let i = 0; unit && i < 480 && hours.length < 192; i++) {
       const el = apply(item, named, [i]);
       if (!el) break;
-      const label = attribute(el, "aria-label");
-      const said = label.length <= 96 &&
-        apply(test, /^([−-]?\d{1,3})\s*°\s*(C|F)[a-zé]*\s.*?(\d{1,2}(?::\d\d)?(?:\s*[ap]m)?)$/i, [label]);
-      if (said && "°" + said[2] === unit)
-        hours[hours.length] = noPrototype({ at: said[3], temperature: said[1] }, null);
+      const said =
+        apply(test, /^([−-]?\d{1,3})\s*°\s*(C|F)[a-zé]*\s+(.*?(\d{1,2}(?::\d\d)?(?:\s*[ap]m)?))$/i, [label(el)]);
+      if (!said || "°" + said[2] !== unit) continue;
+      const hour = noPrototype({ at: said[4], temperature: said[1] }, null);
+      const rain = apply(test, /^(\d{1,3})\s*%\s+(.*)$/, [label(apply(item, wet, [hours.length]))]);
+      if (rain && rain[2] === said[3]) hour.rain = rain[1];
+      const blow = apply(item, blown, [blows]);
+      const wind = apply(test, /^(\d{1,3}\s*(?:mph|km\/h|m\/s))\s.*?(\S+\s+\d{1,2}(?::\d\d)?(?:\s*[ap]m)?)$/i,
+        [label(select(blow, ".wob_t"))]);
+      if (wind && wind[2] === said[3]) {
+        blows++;
+        hour.wind = wind[1];
+        // Unturned its arrow points to the east.
+        const turned = apply(test, /rotate\((-?\d{1,4})deg\)/, [attribute(select(blow, "img"), "style") || ""]);
+        if (turned) hour.turned = turned[1];
+      }
+      hours[hours.length] = hour;
     }
     if (visible(active) && !(visible(primary) && visible(alternate)) && (unit === "°C" || unit === "°F")) {
       add({

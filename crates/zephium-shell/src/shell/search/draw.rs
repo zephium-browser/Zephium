@@ -70,11 +70,15 @@ impl SearchLayer {
         }
     }
 
-    fn shelf(&self, spot: Spot) -> Shelf {
+    pub(super) fn shelf(&self, spot: Spot) -> Shelf {
         let main = self.laid.main.map(|(_, id)| id);
         let page = |i: usize| Some(key(&self.sheet()?.pages.get(i)?.id));
         Shelf {
-            open: main.is_some() && matches!(spot, Spot::Page(i) if page(i) == main),
+            open: match spot {
+                Spot::Page(i) => main.is_some() && page(i) == main,
+                Spot::Day(day) => self.now.as_ref().is_some_and(|now| now.day == day),
+                _ => false,
+            },
             over: self.over == Some(spot),
             focused: self.cursor == Some(spot),
         }
@@ -190,6 +194,11 @@ impl SearchLayer {
                     (row.into_any_element(), name)
                 }
             },
+            Spot::Day(i) => {
+                let span = self.span(i, shelf, scale)?;
+                let name = self.span_name(i)?;
+                (span.into_any_element(), name)
+            }
             Spot::Name | Spot::Foot(_) | Spot::Past(_) => return None,
         })
     }
@@ -215,7 +224,24 @@ impl SearchLayer {
             });
             let told = self.told(sight.scale);
             let told = told.map(|told| (place.words, told.into_any_element()));
-            let all = facts.into_iter().chain(told).chain(names).chain(marks);
+            let course = self.course(sight.scale).map(|mut course| {
+                course.wide = place.course.size.x;
+                (place.course, course.into_any_element())
+            });
+            let days = (!place.days.1.is_empty()).then(|| {
+                let days = format!("Next {} days", place.days.1.len());
+                let el = heading(days, &look, sight.scale);
+                (place.days.0, el.into_any_element())
+            });
+            let known = place.days.1.iter().enumerate();
+            let known = known.filter(|(i, _)| !self.has_course(*i));
+            let known = known.filter_map(|(i, at)| {
+                let row = self.span(i, Shelf::default(), sight.scale)?;
+                Some((*at, row.into_any_element()))
+            });
+            let days = days.into_iter().chain(known);
+            let more = told.into_iter().chain(course).chain(days);
+            let all = facts.into_iter().chain(more).chain(names).chain(marks);
             for (at, el) in all {
                 let at = self.world(at.translated(*corner));
                 if sight.seen.overlaps(at) {

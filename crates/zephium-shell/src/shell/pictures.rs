@@ -34,6 +34,7 @@ const SCENES: &[(&str, Play)] = &[
     ("day", search::day),
     ("steps", search::steps),
     ("known", search::known),
+    ("weather", search::weather),
     ("arrival", search::arrival),
     ("first", first::scenes),
     ("settings", settings::scenes),
@@ -67,6 +68,18 @@ impl Shots<'_> {
             std::thread::sleep(frame() / 8);
         }
         Ok(())
+    }
+
+    /// Moves the pointer.
+    fn point(&mut self, position: gpui::Point<gpui::Pixels>) -> anyhow::Result<()> {
+        let b = &mut *self.bench;
+        b.cx.update_window(b.window, |_, w, cx| {
+            let moved = gpui::MouseMoveEvent {
+                position,
+                ..Default::default()
+            };
+            w.dispatch_event(gpui::PlatformInput::MouseMove(moved), cx);
+        })
     }
 
     /// Saves the window as it is at rest.

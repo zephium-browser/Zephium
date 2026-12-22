@@ -8,7 +8,7 @@ use zephium_canvas::model::search::{
     self as model, Breadth, Cards, Group, Line, SheetPlace, SheetPlan,
 };
 use zephium_ui::movement::arrival;
-use zephium_ui::parts::found::{width, Mark, Scale, Shelf};
+use zephium_ui::parts::found::{width, Course, Mark, Scale, Shelf, Span};
 use zephium_ui::tokens::{motion, text, ActiveLook};
 
 /// How wide the page last opened from a search is beside its list, in a
@@ -341,6 +341,18 @@ impl SearchLayer {
         } else {
             side
         };
+        if let Some(weather) = &sheet.weather {
+            plan.course = self.course(one).map_or(0., |_| Course::HEIGHT);
+            plan.days = Group {
+                rows: vec![Span::HEIGHT; weather.days.len()],
+            };
+            if let Some(head) = self.head(still, one).filter(|_| !beside) {
+                let marks = self.marks(one).into_iter();
+                plan.marks = marks.map(|mark| mark.width(cx)).collect();
+                plan.level = head.level() - Mark::HEIGHT / 2. - 4.;
+                plan.named = head.answered(cx).max(width(&sheet.name, text::title(), cx));
+            }
+        }
         plan.facts = self.facts(one).map_or(0., |f| f.height(known, cx));
         plan.words = self.told(one).map_or(0., |words| words.height(told, cx));
         plan.shots = self.laid.order.iter().map(|(_, shape)| *shape).collect();
@@ -711,6 +723,11 @@ impl SearchLayer {
             }
             for (i, (jump, r)) in sheet.jumps.iter().zip(&place.jumps).enumerate() {
                 out.push((Spot::Jump(i), salted("jump", &jump.id), here(r)));
+            }
+            // One whose hours are not known has nothing more to show.
+            let days = place.days.1.iter().enumerate();
+            for (i, r) in days.filter(|(i, _)| self.has_course(*i)) {
+                out.push((Spot::Day(i), salted("day", &i.to_string()), here(r)));
             }
             for (g, ((kind, _), (_, rows))) in self.laid.sides.iter().zip(&place.side).enumerate() {
                 for (i, r) in rows.iter().enumerate() {

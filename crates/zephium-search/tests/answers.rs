@@ -315,8 +315,18 @@ fn a_weather_box_named_only_for_itself_is_about_the_place_that_was_asked() {
     assert_eq!(w.wind.as_deref(), Some("7 mph"));
     // What is said in the other unit, and a day with half its numbers, are
     // left out.
-    let hours: Vec<_> = w.hourly.iter().map(|h| h.temperature).collect();
-    assert_eq!(hours, [40, 43]);
+    let hours: Vec<_> = w.hourly.iter().map(|h| (h.day, h.temperature)).collect();
+    assert_eq!(hours, [(0, 40), (0, 43), (1, 39)]);
+    // Rain belongs to the hour it names, or to none. Wind is told for some
+    // hours only and holds for those beside them.
+    let rain: Vec<_> = w.hourly.iter().map(|h| h.rain).collect();
+    assert_eq!(rain, [Some(15), Some(60), None]);
+    let wind = w.hourly.iter().map(|h| h.wind.as_ref());
+    let wind: Vec<_> = wind
+        .map(|w| w.map(|w| (w.speed.as_str(), w.turned)))
+        .collect();
+    let south = Some(("7 mph", Some(270)));
+    assert_eq!(wind, [south, south, Some(("9 mph", None))]);
     assert_eq!(w.days.len(), 1);
     assert_eq!((w.days[0].low, w.days[0].high), (38, 46));
 }

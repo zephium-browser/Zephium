@@ -16,7 +16,7 @@ pub fn same(a: &str, b: &str) -> bool {
     joined(a) == joined(b)
 }
 
-use crate::answers::{Answer, ConversionKind, PanelKind, TemperatureUnit};
+use crate::answers::{Answer, ConversionKind, PanelKind, TemperatureUnit, Weather};
 use crate::calculation::Clock;
 use crate::words::{self, joined};
 use crate::{Evidence, Hit, InstantAnswer, Kind, Picture, Subject};
@@ -77,6 +77,39 @@ impl Said {
             meanings: Vec::new(),
         }
     }
+}
+
+/// The weather now, and what comes of it.
+fn weather_of(w: &Weather) -> Said {
+    let sign = match w.unit {
+        TemperatureUnit::Celsius => "°C",
+        TemperatureUnit::Fahrenheit => "°F",
+    };
+    let sky = Some(w.condition.trim_end_matches('.')).filter(|sky| !sky.is_empty());
+    let sky = sky.map(|sky| format!("{sky}."));
+    let note = [sky, w.outlook()].into_iter().flatten();
+    Said {
+        said: format!("{}{sign}", w.temperature),
+        note: note.collect::<Vec<_>>().join(" "),
+        ..Said::default()
+    }
+}
+
+fn measured(w: &Weather) -> Vec<Figure> {
+    let part = |part: Option<u8>| part.map(|part| format!("{part}%"));
+    let all = [
+        (part(w.rain), "Rain"),
+        (w.wind.clone(), "Wind"),
+        (part(w.humidity), "Humidity"),
+    ];
+    let figure = |(value, note): (Option<String>, &str)| {
+        Some(Figure {
+            value: value?,
+            note: note.into(),
+            of: None,
+        })
+    };
+    all.into_iter().filter_map(figure).collect()
 }
 
 fn is_here(answer: &InstantAnswer) -> bool {
@@ -192,6 +225,8 @@ pub struct Sheet {
     pub home: Option<Url>,
     pub figures: Vec<Figure>,
     pub facts: Vec<(String, String)>,
+    /// How the weather is, and how it goes on.
+    pub weather: Option<Weather>,
     /// Everyone who is named with it.
     pub people: Vec<String>,
     pub pages: Vec<Page>,
@@ -350,6 +385,11 @@ impl Sheet {
         for (_, value) in &mut self.facts {
             *value = person.value(value);
         }
+        if let Some(weather) = &mut self.weather {
+            *weather = weather.told_to(person);
+            self.figures = measured(weather);
+            self.said = Some(weather_of(weather));
+        }
         let pages = self.pages.iter_mut().chain(&mut self.voices);
         let dates = pages.flat_map(|p| [p.when.as_mut(), Some(&mut p.good.note)]);
         let dates = dates.chain(self.clips.iter_mut().map(|c| c.when.as_mut()));
@@ -496,6 +536,9 @@ impl Sheet {
         let said = self.said.as_ref()?;
         Some(match said.meanings.first() {
             Some(meaning) => meaning.clone(),
+            None if let Some(w) = self.weather.as_ref().filter(|w| !w.condition.is_empty()) => {
+                format!("{}, {}", said.said, w.condition.to_lowercase())
+            }
             None if said.note.is_empty() => said.said.clone(),
             None => format!("{}, {}", said.said, said.note),
         })
@@ -536,26 +579,9 @@ impl Sheet {
                     ..Said::default()
                 },
                 Answer::Weather(w) => {
-                    let sign = match w.unit {
-                        TemperatureUnit::Celsius => "°C",
-                        TemperatureUnit::Fahrenheit => "°F",
-                    };
-                    self.facts = w
-                        .days
-                        .iter()
-                        .take(6)
-                        .map(|d| (d.name.clone(), format!("{}°  {}°", d.high, d.low)))
-                        .collect();
-                    Said {
-                        said: format!("{}{sign}", w.temperature),
-                        note: [&w.condition, &w.place]
-                            .into_iter()
-                            .filter(|part| !part.is_empty())
-                            .cloned()
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                        ..Said::default()
-                    }
+                    self.weather = Some(w.clone());
+                    self.figures = measured(w);
+                    weather_of(w)
                 }
                 Answer::Definition(d) => Said {
                     note: d.part_of_speech.clone().unwrap_or_default(),

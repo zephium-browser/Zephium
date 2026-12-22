@@ -22,7 +22,7 @@ pub use product::{Offer, Product};
 pub use story::TopStory;
 pub use time::LocalTime;
 pub use video::Video;
-pub use weather::{Day, Hour, TemperatureUnit, Weather};
+pub use weather::{Blow, Day, Hour, Sky, TemperatureUnit, Weather};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {

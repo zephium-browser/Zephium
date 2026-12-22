@@ -25,13 +25,13 @@ pub struct Shelf {
 }
 
 /// How far a ground reaches past its words, as the layout has it.
-const PAD: f32 = 12.;
+pub(super) const PAD: f32 = 12.;
 /// From the mark of a site to the words.
 const WORDS: f32 = 36.;
 const MARK: f32 = 20.;
 
 /// The ground under a row: nothing, until it is pointed at.
-fn ground(shelf: Shelf, look: &Look, scale: Scale) -> Div {
+pub(super) fn ground(shelf: Shelf, look: &Look, scale: Scale) -> Div {
     let corner = scale.of(radius::groove());
     div()
         .relative()
@@ -460,6 +460,8 @@ pub struct Head {
     pub words: SharedString,
     /// What is answered, and the answer.
     pub said: Option<(SharedString, SharedString)>,
+    /// What the answer looks like, before it.
+    pub sign: Option<Sign>,
     /// Each meaning of a word.
     pub meanings: Vec<SharedString>,
     /// What it is waiting for, or what went wrong.
@@ -489,6 +491,19 @@ fn margin(time: SharedString, over: f32, line: f32, look: &Look, scale: Scale) -
 pub const MARGIN: f32 = 44.;
 
 impl Head {
+    /// How far under its name the middle of a big answer is.
+    pub fn level(&self) -> f32 {
+        let step = self.name_step();
+        f32::from(step.line) + 6. + high(text::display(), 1) / 2.
+    }
+
+    /// How wide the answer is.
+    pub fn answered(&self, cx: &App) -> f32 {
+        let sign = self.sign.map_or(0., |_| ITS_SIGN + 12.);
+        let said = self.said.as_ref();
+        said.map_or(0., |(_, said)| sign + width(said, text::display(), cx))
+    }
+
     fn name_step(&self) -> Step {
         if self.grand {
             text::display()
@@ -540,6 +555,7 @@ const LINE: f32 = 660.;
 const WORDS_OF_IT: usize = 3;
 /// A thing's own mark beside its name.
 const ITS_MARK: f32 = 40.;
+const ITS_SIGN: f32 = 34.;
 
 impl RenderOnce for Head {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -583,8 +599,14 @@ impl RenderOnce for Head {
                 div()
                     .mt(s.at(6.))
                     .flex()
+                    .items_center()
                     .gap(s.at(12.))
                     .figures()
+                    .children(self.sign.map(|sign| {
+                        Glyph::new(sign)
+                            .size(s.at(ITS_SIGN))
+                            .color(look.ink.primary)
+                    }))
                     .when(!asked.is_empty(), |el| {
                         el.child(big(asked, look.ink.tertiary))
                     })
@@ -799,7 +821,7 @@ impl Strip {
 }
 
 /// The name of what stands beside the pages.
-pub fn heading(name: &'static str, look: &Look, scale: Scale) -> Div {
+pub fn heading(name: impl Into<SharedString>, look: &Look, scale: Scale) -> Div {
     say(name, text::label(), 1, look.ink.tertiary, scale)
 }
 

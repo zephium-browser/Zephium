@@ -144,6 +144,12 @@ pub struct SheetPlan {
     /// How wide the name is, and each figure at the end of its line.
     pub named: f32,
     pub marks: Vec<f32>,
+    /// How far under the first line that end is.
+    pub level: f32,
+    /// How something goes over a time, and beside it the rows of the days it
+    /// can be seen for.
+    pub course: f32,
+    pub days: Group,
     /// The widths of what stands under the pages.
     pub foot: Vec<f32>,
     pub side: Vec<Group>,
@@ -170,6 +176,9 @@ pub struct SheetPlace {
     pub marks: Vec<Rect>,
     pub facts: Rect,
     pub words: Rect,
+    pub course: Rect,
+    /// The name of the days and their rows.
+    pub days: (Rect, Vec<Rect>),
     pub shots: Vec<Rect>,
     pub jumps: Vec<Rect>,
     pub pages: Vec<Rect>,
@@ -240,7 +249,7 @@ fn marks(plan: &SheetPlan, width: f32) -> (Vec<Rect>, f32) {
     if plan.marks.is_empty() {
         (Vec::new(), 0.)
     } else if plan.named + 2. * FIGURES + all <= width {
-        let y = 4.;
+        let y = 4. + plan.level;
         (
             line(&plan.marks, width - all, y, width + 1., FIGURES, FIGURE),
             0.,
@@ -313,15 +322,50 @@ fn spread(plan: &SheetPlan, of: Cards, mut y: f32, place: &mut SheetPlace) {
 fn stand(group: &Group, x: f32, top: f32, wide: f32, place: &mut SheetPlace) -> f32 {
     // Its name lines up with the first page's own words.
     let head = Rect::new(x, top + PAD, wide, HEAD);
+    let (rows, end) = under(group, head, wide);
+    place.side.push((head, rows));
+    end
+}
+
+/// The rows of a group under its name, and where they end.
+fn under(group: &Group, head: Rect, wide: f32) -> (Vec<Rect>, f32) {
     let mut y = head.end().y + 6.;
     let rows = group.rows.iter().map(|high| {
-        let rect = row(x, y, wide, *high);
+        let rect = row(head.origin.x, y, wide, *high);
         y += high;
         rect
     });
-    let rows = rows.collect();
-    place.side.push((head, rows));
-    y
+    (rows.collect(), y)
+}
+
+/// The course of something and its days, side by side where there is room.
+fn course(plan: &SheetPlan, y: f32, open: bool, place: &mut SheetPlace) -> f32 {
+    if plan.course <= 0. && plan.days.rows.is_empty() {
+        return y;
+    }
+    let breadth = plan.breadth;
+    let one = breadth.is_one() || open || plan.course <= 0.;
+    let list = if open { SLIM } else { breadth.list };
+    let top = y + APART;
+    let mut end = top;
+    if plan.course > 0. {
+        place.course = Rect::new(0., top, list, plan.course);
+        end = top + plan.course;
+    }
+    if !plan.days.rows.is_empty() {
+        let (x, wide) = if one {
+            (0., list)
+        } else {
+            (breadth.whole - breadth.side, breadth.side)
+        };
+        let gap = if plan.course > 0. { APART } else { 0. };
+        let from = if one { end + gap } else { top };
+        let head = Rect::new(x, from, wide, HEAD);
+        let (rows, last) = under(&plan.days, head, wide);
+        place.days = (head, rows);
+        end = end.max(last);
+    }
+    end
 }
 
 /// The ways into a thing, its pictures and what it is, between its name and
@@ -413,6 +457,7 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
     let mut y = plan.name + more;
     if !open {
         y = thing(plan, y, &mut place);
+        y = course(plan, y, false, &mut place);
     }
     if let Some(cards) = plan.cards {
         spread(plan, cards, y, &mut place);
@@ -446,6 +491,7 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
         let at = Point::new(SLIM + BESIDE, top);
         place.beside = Rect::new(at.x, at.y, plan.beside.x, plan.beside.y);
         left = thing_under(plan, left, &mut place);
+        left = course(plan, left, true, &mut place);
     }
     let under = breadth.is_one() || open;
     let mut right = if under { left + APART } else { top };
@@ -550,6 +596,8 @@ pub enum Spot {
     Shot(usize),
     Page(usize),
     Jump(usize),
+    /// One of the days something can be seen for.
+    Day(usize),
     /// A row of a group beside the pages.
     Side(usize, usize),
     Foot(usize),
@@ -635,6 +683,7 @@ mod tests {
         out.extend(each(&place.pages, Spot::Page));
         out.extend(each(&place.jumps, Spot::Jump));
         out.extend(each(&place.foot, Spot::Foot));
+        out.extend(each(&place.days.1, Spot::Day));
         for (g, (_, rows)) in place.side.iter().enumerate() {
             out.extend(rows.iter().enumerate().map(|(i, r)| (Spot::Side(g, i), *r)));
         }
@@ -659,6 +708,38 @@ mod tests {
                 for (b, br) in &all[i + 1..] {
                     assert!(!ar.overlaps(*br), "{a:?} covers {b:?}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_course_stands_beside_its_days_or_over_them() {
+        for (room, beside) in [(1200., false), (560., false), (1200., true)] {
+            let plan = SheetPlan {
+                breadth: Breadth::of(room),
+                course: 264.,
+                days: Group { rows: vec![30.; 8] },
+                beside: if beside {
+                    Point::new(800., 600.)
+                } else {
+                    Point::default()
+                },
+                pages: Vec::new(),
+                side: Vec::new(),
+                ..plan()
+            };
+            let place = sheet(&plan);
+            let (course, (head, days)) = (place.course, &place.days);
+            assert_eq!(days.len(), 8);
+            let level = head.origin.y == course.origin.y;
+            assert_eq!(level, room > BOTH && !beside, "{room}");
+            // Both end together when they stand side by side.
+            assert!(!level || days[7].end().y == course.end().y);
+            let all = [course].into_iter().chain(days.iter().copied());
+            let all: Vec<Rect> = all.chain(place.foot.iter().copied()).collect();
+            for (i, a) in all.iter().enumerate() {
+                assert!(a.end().y <= place.size.y + 0.01);
+                assert!(all[i + 1..].iter().all(|b| !a.overlaps(*b)));
             }
         }
     }
