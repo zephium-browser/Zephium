@@ -13,7 +13,7 @@ const PAGES: [(&str, &str, &str); 5] = [
         "The Rust Programming Language",
         "rust",
     ),
-    ("https://www.bbc.com/news", "Home - BBC News", "bbc"),
+    ("https://www.apple.com/iphone/", "iPhone", "apple"),
     (
         "https://en.wikipedia.org/wiki/Whiplash_(2014_film)",
         "Whiplash (2014 film)",
@@ -24,7 +24,7 @@ const PAGES: [(&str, &str, &str); 5] = [
         "rust-lang/rustlings",
         "rustlings",
     ),
-    ("https://www.theguardian.com/", "The Guardian", "guardian"),
+    ("https://en.wikipedia.org/wiki/Warsaw", "Warsaw", "warsaw"),
 ];
 
 fn models() -> Vec<Model> {
@@ -196,10 +196,14 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     use crate::shell::Preference as P;
     use zephium_core::preferences::PreferenceValue as V;
     pages(shots)?;
-    shots.bench.update(|s, w, cx| s.go_back(w, cx))?;
+    shots.bench.update(|s, w, cx| {
+        s.go_back(w, cx);
+        s.quiet(cx);
+        s.show_all(cx);
+    })?;
     shots.take("01-closed")?;
     shots.bench.update(|s, w, cx| s.new_field(w, cx))?;
-    shots.film("02-opening", 7, Duration::from_millis(33))?;
+    shots.film("02-opening", 7)?;
     shots.take("03-search")?;
     for (step, words) in [
         ("04-typing", "whip"),
@@ -224,7 +228,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         s.type_in_field("", w, cx);
         s.turn_agent(true, w, cx);
     })?;
-    shots.film("11-turning", 5, Duration::from_millis(33))?;
+    shots.film("11-turning", 5)?;
     shots.take("12-agent")?;
     shots.bench.update(|s, w, cx| {
         s.set(P::AnswerModel, V::Text("zephium/sonnet".into()), cx);
@@ -236,7 +240,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     })?;
     shots.take("13-asked-about")?;
     shots.bench.update(|s, w, cx| s.open_models(w, cx))?;
-    shots.film("14-models", 6, Duration::from_millis(33))?;
+    shots.film("14-models", 6)?;
     shots.take("15-models")?;
     shots.bench.update(|s, w, cx| {
         s.close_models(w, cx);
@@ -257,6 +261,6 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         s.return_focus(w, cx);
         cx.notify();
     })?;
-    shots.film("18-closing", 5, Duration::from_millis(33))?;
+    shots.film("18-closing", 5)?;
     Ok(())
 }

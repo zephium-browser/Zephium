@@ -24,6 +24,11 @@ const SCENES: &[(&str, Play)] = &[
     ("field", field::scenes),
 ];
 
+/// The time between two pictures of something that moves.
+fn frame() -> Duration {
+    Duration::from_secs(1) / 30
+}
+
 struct Shots<'a> {
     bench: &'a mut Bench,
     dir: PathBuf,
@@ -42,24 +47,26 @@ impl Shots<'_> {
                 w.draw(cx).clear(cx);
             })?;
             // The window's own clock stands still until it is told.
-            b.cx.advance_clock(Duration::from_millis(33));
-            std::thread::sleep(Duration::from_millis(4));
+            b.cx.advance_clock(frame());
+            // What reads a file or asks the store gets a moment to answer.
+            std::thread::sleep(frame() / 8);
         }
         self.save(step)
     }
 
-    /// Saves frames `apart` from each other while something moves.
-    fn film(&mut self, step: &str, frames: usize, apart: Duration) -> anyhow::Result<()> {
+    /// Saves the frames of something that moves.
+    fn film(&mut self, step: &str, frames: usize) -> anyhow::Result<()> {
         for n in 0..frames {
             let b = &mut *self.bench;
             b.cx.run_until_parked();
             b.cx.update_window(b.window, |_, w, cx| {
                 w.simulate_next_frame(cx);
-                w.refresh();
+                let began = std::time::Instant::now();
                 w.draw(cx).clear(cx);
+                println!("{step} {n}: {:?}", began.elapsed());
             })?;
             self.save(&format!("{step}-{n:02}"))?;
-            self.bench.cx.advance_clock(apart);
+            self.bench.cx.advance_clock(frame());
         }
         Ok(())
     }
