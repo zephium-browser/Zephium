@@ -69,7 +69,7 @@ fn inflected_refusals_win_over_acceptance_in_european_languages() {
         };
         let look = consent_page(&[acceptance, refusal], heading, notice);
         assert_eq!(
-            refusal(&look),
+            super::refusal(&look),
             Some(node(&look, 6).reference()),
             "{refusal}"
         );
@@ -91,7 +91,11 @@ fn nothing_is_clicked_unless_it_refuses() {
         &["Accept", "Settings"],
         &["Accept all"],
     ] {
-        assert_eq!(refusal(&choices(labels, "Cookies")), None, "{labels:?}");
+        assert_eq!(
+            super::refusal(&choices(labels, "Cookies")),
+            None,
+            "{labels:?}"
+        );
     }
     let unrelated = choices(&["Reject invitation", "Settings"], "Cookies");
     assert_eq!(
@@ -99,9 +103,12 @@ fn nothing_is_clicked_unless_it_refuses() {
         None
     );
     let settings = choices(&["Accept", "Reject all"], "Cookies");
-    assert_eq!(refusal(&settings), Some(node(&settings, 6).reference()));
+    assert_eq!(
+        super::refusal(&settings),
+        Some(node(&settings, 6).reference())
+    );
     let notice = choices(&["Continue"], "We are placing cookies on your device.");
-    assert_eq!(refusal(&notice), None);
+    assert_eq!(super::refusal(&notice), None);
     for notice in [
         "By continuing you agree to cookies.",
         "En continuant vous acceptez les cookies.",
@@ -109,7 +116,11 @@ fn nothing_is_clicked_unless_it_refuses() {
         "Cookie preferences",
         "We use cookies. Your next click opts you in.",
     ] {
-        assert_eq!(refusal(&choices(&["Continue"], notice)), None, "{notice}");
+        assert_eq!(
+            super::refusal(&choices(&["Continue"], notice)),
+            None,
+            "{notice}"
+        );
     }
 }
 
@@ -156,13 +167,13 @@ fn banners_in_more_languages_are_refused_and_never_accepted() {
     ] {
         let look = choices(&[acceptance, refusal], notice);
         assert_eq!(
-            refusal(&look),
+            super::refusal(&look),
             Some(node(&look, 6).reference()),
             "{refusal}"
         );
         // With nothing but the acceptance, the banner stays.
         let only = choices(&[acceptance], notice);
-        assert_eq!(refusal(&only), None, "{acceptance}");
+        assert_eq!(super::refusal(&only), None, "{acceptance}");
         assert!(walled(&only));
     }
 }
@@ -177,7 +188,7 @@ fn a_results_banner_needs_a_visible_refusal() {
             json!({"k":4,"r":"button","p":2,"n":"Odrzuć wszystko","o":1,"ak":1,"b":{"x":4,"y":y,"w":120,"h":32}}),
             json!({"k":5,"r":"paragraph","p":0,"t":"Dublin to Lisbon"}),
         ]);
-        assert_eq!(refusal(&look).is_some(), y == 20);
+        assert_eq!(super::refusal(&look).is_some(), y == 20);
     }
 }
 
@@ -202,7 +213,7 @@ fn airbnb() -> SemanticObservation {
 fn a_cookie_banner_is_refused_by_rust_never_accepted() {
     let banner = airbnb();
     let snapshot = &banner.frames()[0];
-    assert_eq!(refusal(&banner), Some(node(&banner, 7).reference()));
+    assert_eq!(super::refusal(&banner), Some(node(&banner, 7).reference()));
     assert_eq!(
         banner_choice(node(&banner, 6), snapshot),
         Some(Choice::Accept)
@@ -221,7 +232,7 @@ fn a_cookie_banner_is_refused_by_rust_never_accepted() {
         json!({"k":3,"p":1,"r":"paragraph","t":"This site uses cookies."}),
         json!({"k":4,"p":1,"r":"button","n":"Accept all cookies","o":1,"ak":1,"b":at(10)}),
     ]);
-    assert_eq!(refusal(&accept_only), None);
+    assert_eq!(super::refusal(&accept_only), None);
     // A notice is left as it is: closing it refuses nothing.
     let notice = page(vec![
         json!({"k":1,"r":"document","o":16}),
@@ -229,7 +240,7 @@ fn a_cookie_banner_is_refused_by_rust_never_accepted() {
         json!({"k":3,"p":1,"r":"paragraph","t":"We are placing cookies on your device."}),
         json!({"k":4,"p":1,"r":"button","n":"Continue","o":1,"ak":1,"b":at(10)}),
     ]);
-    assert_eq!(refusal(&notice), None);
+    assert_eq!(super::refusal(&notice), None);
 }
 
 #[test]
@@ -244,7 +255,7 @@ fn continuing_is_not_an_acknowledgement_when_the_notice_makes_it_agreement() {
         banner_choice(node(&look, 4), &look.frames()[0]),
         Some(Choice::Accept)
     );
-    assert_eq!(refusal(&look), None);
+    assert_eq!(super::refusal(&look), None);
 }
 
 #[test]
@@ -257,7 +268,7 @@ fn a_consent_heading_beside_results_is_a_banner() {
         json!({"k":5,"p":2,"r":"button","n":"Reject all","o":1,"ak":1,"b":at(10)}),
     ]);
     assert!(!walled(&look));
-    assert_eq!(refusal(&look), Some(node(&look, 5).reference()));
+    assert_eq!(super::refusal(&look), Some(node(&look, 5).reference()));
 }
 
 #[test]
@@ -272,7 +283,7 @@ fn a_long_privacy_dialog_is_a_banner() {
     nodes.extend((6..95).map(|k| json!({"k":k,"p":1,"r":"paragraph","t":"Purpose"})));
     nodes.extend((95..100).map(|k| json!({"k":k,"p":0,"r":"paragraph","t":"Flight"})));
     let kayak = page(nodes);
-    assert_eq!(refusal(&kayak), Some(node(&kayak, 5).reference()));
+    assert_eq!(super::refusal(&kayak), Some(node(&kayak, 5).reference()));
 }
 
 #[test]
@@ -288,7 +299,7 @@ fn a_flattened_banner_is_read_from_its_neighbours() {
     nodes.push(json!({"k":72,"p":0,"r":"button","n":"Reject all","o":1,"ak":1,"b":at(140)}));
     nodes.push(json!({"k":73,"p":0,"r":"textbox","n":"","o":2}));
     let kayak = page(nodes);
-    assert_eq!(refusal(&kayak), Some(node(&kayak, 72).reference()));
+    assert_eq!(super::refusal(&kayak), Some(node(&kayak, 72).reference()));
     // A control far from any cookie text is no banner's.
     assert_eq!(banner_choice(node(&kayak, 40), &kayak.frames()[0]), None);
 }
@@ -303,14 +314,14 @@ fn a_consent_page_is_a_banner_and_a_form_with_fields_is_not() {
         json!({"k":5,"p":0,"r":"button","n":"Accept all","o":1,"ak":1,"b":at(140)}),
         json!({"k":6,"p":0,"r":"button","n":"More options","o":1,"ak":1,"b":at(270)}),
     ]);
-    assert_eq!(refusal(&google), Some(node(&google, 4).reference()));
+    assert_eq!(super::refusal(&google), Some(node(&google, 4).reference()));
     let google = page(vec![
         json!({"k":1,"r":"document","o":16}),
         json!({"k":2,"p":0,"r":"heading","n":"We use cookies","l":1}),
         json!({"k":3,"p":0,"r":"button","n":"Reject all","o":1,"ak":1,"b":at(10)}),
         json!({"k":4,"p":0,"r":"button","n":"Accept all","o":1,"ak":1,"b":at(140)}),
     ]);
-    assert_eq!(refusal(&google), Some(node(&google, 3).reference()));
+    assert_eq!(super::refusal(&google), Some(node(&google, 3).reference()));
     let newsletter = page(vec![
         json!({"k":1,"r":"document","o":16}),
         json!({"k":2,"p":0,"r":"group"}),
@@ -318,7 +329,7 @@ fn a_consent_page_is_a_banner_and_a_form_with_fields_is_not() {
         json!({"k":4,"p":1,"r":"textbox","n":"Email","o":2}),
         json!({"k":5,"p":1,"r":"button","n":"Continue","o":1,"ak":1,"b":at(10)}),
     ]);
-    assert_eq!(refusal(&newsletter), None);
+    assert_eq!(super::refusal(&newsletter), None);
 }
 
 #[test]
@@ -335,12 +346,12 @@ fn a_wall_without_a_refusal_is_told_and_its_settings_only_refuse() {
         page(nodes)
     };
     let first = wall(&["Consent", "Manage options"]);
-    assert_eq!(refusal(&first), None);
+    assert_eq!(super::refusal(&first), None);
     assert!(covered(&first));
     let inside = wall(&["Accept all", "Confirm choices", "Close"]);
-    assert_eq!(refusal(&inside), None);
+    assert_eq!(super::refusal(&inside), None);
     let inside = wall(&["Accept all", "Reject all"]);
-    assert_eq!(refusal(&inside), Some(node(&inside, 5).reference()));
+    assert_eq!(super::refusal(&inside), Some(node(&inside, 5).reference()));
     for (without, accept) in [
         ("Ohne Akzeptieren fortfahren", "Akzeptieren"),
         ("Continuer sans accepter", "Tout accepter"),
@@ -348,13 +359,13 @@ fn a_wall_without_a_refusal_is_told_and_its_settings_only_refuse() {
     ] {
         let look = wall(&[accept, without]);
         assert_eq!(
-            refusal(&look),
+            super::refusal(&look),
             Some(node(&look, 5).reference()),
             "{without}"
         );
     }
     let both = wall(&["Accept and continue without ads"]);
-    assert_eq!(refusal(&both), None);
+    assert_eq!(super::refusal(&both), None);
     // A frame is told by its name; a small notice covers nothing.
     let framed = |name: &str, h: u32| {
         page(vec![
