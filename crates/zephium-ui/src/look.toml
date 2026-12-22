@@ -79,7 +79,7 @@ groove = "white 0.1"
 slab = "grey 62"
 slab_hover = "grey 72"
 # The same in a switch, whose groove turns from empty to ink.
-slab_off = "grey 176"
+slab_off = "grey 196"
 slab_on = "grey 26"
 
 [dark.main]
@@ -332,6 +332,8 @@ key_sign = 12
 switch_w = 50
 switch_slab = 28
 switch_h = 24
+# The ring in its piece, which closes to a line as it turns on.
+switch_mark = 8
 # How much wider its piece grows under the finger.
 switch_stretch = 4
 # How far a slab stands in from its groove.
