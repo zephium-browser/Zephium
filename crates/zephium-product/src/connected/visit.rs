@@ -324,12 +324,25 @@ impl WorkspaceControl {
     /// One question at a time, in the place where runs ask theirs.
     pub(super) async fn ask(
         &self,
+        name: catalog::Name,
         visit: &Visit,
         card: CardId,
         effect: workspace::Effect,
         target: String,
         preview: String,
     ) -> Told<bool> {
+        use workspace::Effect as E;
+        let reach = match effect {
+            E::Local => catalog::Reach::Changes,
+            E::Enter => catalog::Reach::AsThem,
+            E::Send | E::Publish | E::Pay | E::Delete | E::Irreversible => catalog::Reach::Leaves,
+        };
+        if !name.goes(reach) {
+            return Err(Refusal::Scope);
+        }
+        if reach.asks() == catalog::Asks::Once {
+            return Ok(true);
+        }
         let web = self.web()?;
         let _one = visit.asking.lock().await;
         let id = ResourceId::generate();

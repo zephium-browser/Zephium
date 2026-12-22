@@ -1,7 +1,7 @@
 //! The tool server: the same table of commands over standard input and output,
 //! for an agent that starts it as one of its tools.
 use crate::{
-    catalog::{Name, Needs},
+    catalog::{Name, Reach},
     client::{Client, ConnectError, ConnectOptions},
     ports::ClientKind,
     reply::Reply,
@@ -168,13 +168,13 @@ fn tools(work: bool) -> Vec<Tool> {
     Name::ALL
         .iter()
         .copied()
-        .filter(|n| work || n.needs() == Needs::Look)
+        .filter(|n| work || n.only_reads())
         .map(|n| {
             let mut tool = Tool::new(n.wire(), n.words(), Arc::new(n.schema()));
             tool.annotations = Some(ToolAnnotations::from_raw(
                 None,
-                Some(n.needs() == Needs::Look),
-                Some(n == Name::Use),
+                Some(n.only_reads()),
+                Some(n.goes(Reach::Leaves)),
                 None,
                 Some(n.reaches_out()),
             ));

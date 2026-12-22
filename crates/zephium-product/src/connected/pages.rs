@@ -395,6 +395,7 @@ impl WorkspaceControl {
         if !grant.pages && !grant.sites.contains(&site) {
             let yes = self
                 .ask(
+                    at.execution.name(),
                     visit,
                     card.id,
                     Effect::Enter,
@@ -416,34 +417,32 @@ impl WorkspaceControl {
             web.site_allowed(&at.caller.client, &site);
             self.notify_access();
         }
-        // The person may have gone elsewhere in it while they were asked. The
-        // yes was for this site: read this revision of the card or nothing.
-        let (scope, id) = (at.scope, card.id);
-        let (card, now) = at
-            .step(Right::Change, move |w| {
-                let card = w.card(scope, id).map_err(refusal)?;
-                let CardKind::Page(page) = card.kind else {
-                    return Err(Refusal::NotFound);
-                };
-                match w.read(scope, Query::Page(page)).map_err(refusal)? {
-                    View::Page { url, .. } => Ok((card, url)),
-                    _ => Err(Refusal::NotFound),
+        let read = async {
+            let mut tries = 0;
+            loop {
+                // The person may have gone elsewhere in it since. The yes was
+                // for this site: this revision of the card is read or nothing.
+                let (scope, id) = (at.scope, card.id);
+                let (now, url) = at
+                    .step(Right::Change, move |w| shown_at(w, scope, id))
+                    .await?;
+                kept_private(web.as_ref(), &url)?;
+                if sites::site_of(&url).as_ref() != Some(&site) {
+                    return Err(Refusal::say(
+                        "The page is on another site now. Read it again if you still need it.",
+                    ));
                 }
-            })
-            .await?;
-        kept_private(web.as_ref(), &now)?;
-        if sites::site_of(&now).as_ref() != Some(&site) {
-            return Err(Refusal::say(
-                "The page is on another site now. Read it again if you still need it.",
-            ));
-        }
-        let read = web.read(visit.key(), &card, ReadMode::Workspace);
-        let read = tokio::time::timeout(ON_SCREEN, read)
-            .await
-            .map_err(|_| {
-                Refusal::say("The page is not on the person's screen, and it is read only from there. Ask them to open it.")
-            })?
-            .map_err(unread)?;
+                tries += 1;
+                match web.read(visit.key(), &now, ReadMode::Workspace).await {
+                    // Coming on screen changes the card too.
+                    Err(workspace::Error::Stale) if tries < 4 => {}
+                    read => return read.map_err(unread),
+                }
+            }
+        };
+        let read = tokio::time::timeout(ON_SCREEN, read).await.map_err(|_| {
+            Refusal::say("The page is not on the person's screen, and it is read only from there. Ask them to open it.")
+        })??;
         at.still(Right::Change)?;
         web.tell(visit.session.run, Event::Step(Activity::Read(card.id, 0)));
         Ok(read.text.into())
@@ -486,7 +485,17 @@ impl WorkspaceControl {
                         authority::Decision::NeedsYou(effect) => {
                             let target = action.target.clone();
                             let preview = action.preview.clone();
-                            if !self.ask(&visit, card.id, effect, target, preview).await? {
+                            if !self
+                                .ask(
+                                    at.execution.name(),
+                                    &visit,
+                                    card.id,
+                                    effect,
+                                    target,
+                                    preview,
+                                )
+                                .await?
+                            {
                                 return Err(Refusal::Declined);
                             }
                             true
@@ -544,6 +553,18 @@ impl WorkspaceControl {
         };
         let result = visit.unless_stopped(work).await;
         self.last_words(&at, &visit, result)
+    }
+}
+
+/// A page as it is now, and where it is.
+fn shown_at(w: &mut Worker, scope: Scope, id: CardId) -> Told<(Card, String)> {
+    let card = w.card(scope, id).map_err(refusal)?;
+    let CardKind::Page(page) = card.kind else {
+        return Err(Refusal::NotFound);
+    };
+    match w.read(scope, Query::Page(page)).map_err(refusal)? {
+        View::Page { url, .. } => Ok((card, url)),
+        _ => Err(Refusal::NotFound),
     }
 }
 

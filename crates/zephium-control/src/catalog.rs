@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 macro_rules! commands {
-    ($( $name:ident, $wire:literal, $needs:ident, $words:literal; )*) => {
+    ($( $name:ident, $wire:literal, [$($reach:ident)+], $words:literal, $back:literal; )*) => {
         #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
         #[serde(rename_all = "snake_case")]
         pub enum Name { $($name),* }
@@ -15,8 +15,10 @@ macro_rules! commands {
         impl Name {
             pub const ALL: &'static [Self] = &[$(Self::$name),*];
             pub const fn wire(self) -> &'static str { match self { $(Self::$name => $wire),* } }
-            pub const fn needs(self) -> Needs { match self { $(Self::$name => Needs::$needs),* } }
-            pub const fn words(self) -> &'static str { match self { $(Self::$name => $words),* } }
+            /// The steps it may go, the least first.
+            pub const fn reach(self) -> &'static [Reach] { match self { $(Self::$name => &[$(Reach::$reach),+]),* } }
+            /// What it does, what comes back.
+            pub const fn words(self) -> &'static str { match self { $(Self::$name => concat!($words, " ", $back)),* } }
             pub fn schema(self) -> Map<String, Value> {
                 plain(match self { $(Self::$name => schema_for!($name)),* }.to_value())
             }
@@ -33,25 +35,48 @@ macro_rules! commands {
     }
 }
 
-/// What the person has to have said yes to.
+/// How far an ability goes. What the person is asked follows from this, never
+/// from the name of a command.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Needs {
-    /// See what is in the space: names, notes, tasks, answers.
-    Look,
-    /// Search, open pages of its own and add to the space.
-    Work,
+pub enum Reach {
+    /// Reads what is public, or what is in the space it was let into.
+    Reads,
+    /// Reads a site as the person.
+    AsThem,
+    /// Adds to the space or tidies it, and can be undone.
+    Changes,
+    /// Leaves the person's hands.
+    Leaves,
+}
+/// When the person is asked.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Asks {
+    /// When the program connects.
+    Once,
+    /// Once for each site.
+    EachSite,
+    Always,
+}
+impl Reach {
+    pub const fn asks(self) -> Asks {
+        match self {
+            Self::Reads | Self::Changes => Asks::Once,
+            Self::AsThem => Asks::EachSite,
+            Self::Leaves => Asks::Always,
+        }
+    }
 }
 
 commands! {
-    Search, "search", Work, "Search the web in the person's Zephium. Leaves a search card on their canvas and returns results as short lines: the thing's own pages first, with price, rating and date when known. Open one with open and its id, like 7k2q.3.";
-    Open, "open", Work, "Open a page of your own next to your work and return its words. Takes an address or the id of a result, like 7k2q.3. Signed out: it never sees the person's accounts.";
-    Read, "read", Look, "Read a page, search, note, answer or task by id. find returns only the passages about something; from continues where the last part ended. A page the person is signed in to is read only when they allow that site.";
-    Use, "use", Work, "Press something on a page you opened. Without press it lists what can be pressed. The person is asked before anything that sends, pays, publishes, deletes or can't be undone.";
-    Look, "look", Look, "See what is here: the cards on the workspace, or at: workspaces, tasks, knowledge, skills, workflows. Every line starts with the id the other commands take.";
-    Put, "put", Work, "Leave a note on the canvas for the person, beside what it is about. With keep, suggest something Zephium should remember from now on; the person decides.";
-    Arrange, "arrange", Work, "Tidy the canvas: new makes a workspace and works there from now on, name renames the workspace, connect draws lines from the first id to the others, move takes cards to another workspace, remove takes away cards you added.";
-    Task, "task", Work, "Add a task to the person's list, with a date, steps and the cards it is about.";
-    Run, "run", Work, "Start a workflow the person offers you. It runs in Zephium and shows them its steps.";
+    Search, "search", [Changes], "Search the web in the person's Zephium and leave a search card on their canvas.", "Returns results as short lines: the thing's own pages first, with price, rating and date when known. Open one with open and its id, like 7k2q.3.";
+    Open, "open", [Changes], "Open a page of your own next to your work. Takes an address or the id of a result, like 7k2q.3. Signed out: it never sees the person's accounts.", "Returns its words.";
+    Read, "read", [Reads AsThem], "Read a page, search, note, answer, task or skill by id. find gives only the passages about something; from continues where the last part ended. A page the person is signed in to is read only when they allow that site.", "Returns a part of the words, and how to get the next.";
+    Use, "use", [Changes Leaves], "Press something on a page you opened. The person is asked before anything that sends, pays, publishes, deletes or can't be undone.", "Without press it returns what can be pressed, afterwards the page as it is then.";
+    Look, "look", [Reads], "See what is here: the cards on the workspace, or at: workspaces, tasks, knowledge, skills, workflows.", "Every line starts with the id the other commands take.";
+    Put, "put", [Changes], "Leave a note on the canvas for the person, beside what it is about. With keep, suggest something Zephium should remember from now on; the person decides.", "Returns its id.";
+    Arrange, "arrange", [Changes], "Tidy the canvas: new makes a workspace and works there from now on, name renames the workspace, connect draws lines from the first id to the others, move takes cards to another workspace, remove takes away cards you added.", "Returns what changed.";
+    Task, "task", [Changes], "Add a task to the person's list, with a date, steps and the cards it is about.", "Returns its id.";
+    Run, "run", [Changes Leaves], "Start a workflow the person offers you. It runs in Zephium and shows them its steps.", "Returns once it has started.";
 }
 
 macro_rules! fields {
@@ -358,8 +383,15 @@ impl Name {
     pub fn from_wire(name: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|n| n.wire() == name)
     }
+    /// Enough for a program the person only lets look.
+    pub const fn only_reads(self) -> bool {
+        matches!(self.reach()[0], Reach::Reads)
+    }
+    pub fn goes(self, reach: Reach) -> bool {
+        self.reach().contains(&reach)
+    }
     pub fn admit(self, caller: &Caller) -> Result<(), Error> {
-        if self.needs() == Needs::Work && !caller.work {
+        if !self.only_reads() && !caller.work {
             Err(Error::Scope)
         } else {
             Ok(())

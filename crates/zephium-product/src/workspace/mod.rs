@@ -8,6 +8,8 @@ mod formula;
 mod model;
 mod money;
 mod run;
+#[cfg(test)]
+mod shared;
 mod skills;
 use crate::*;
 pub use answer::*;

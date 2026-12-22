@@ -184,6 +184,14 @@ mod tests {
     use super::*;
     use clap::Parser;
 
+    #[test]
+    fn every_ability_has_its_command() {
+        let command = Cli::command();
+        for name in zephium_control::catalog::Name::ALL {
+            assert!(command.find_subcommand(name.wire()).is_some(), "{name:?}");
+        }
+    }
+
     fn parsed(line: &str) -> (zephium_control::catalog::Name, serde_json::Value) {
         // Enough of a shell for the guide's own examples.
         let line = line.split("  #").next().unwrap_or_default();

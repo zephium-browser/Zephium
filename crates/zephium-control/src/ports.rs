@@ -92,6 +92,9 @@ impl Execution {
     pub fn access(&self) -> Access {
         self.access.clone()
     }
+    pub fn name(&self) -> Name {
+        self.name
+    }
     /// Nobody waits for it any more, or its rights are gone.
     pub(crate) fn withdraw(&self) {
         *self

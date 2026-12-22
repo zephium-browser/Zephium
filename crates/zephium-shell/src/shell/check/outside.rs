@@ -25,6 +25,16 @@ impl<H: Capture> Check<'_, H> {
             self.pause(50).await;
         }
         ensure!(record("outside listening", host.listening()));
+        if live.is_some() {
+            // Nobody is here to answer an engine that asks for consent.
+            self.update(|s, _, cx| {
+                s.set(
+                    zephium_core::preferences::Preference::Engine,
+                    zephium_core::preferences::PreferenceValue::Text("duckduckgo".into()),
+                    cx,
+                )
+            })?;
+        }
         let own = live
             .as_deref()
             .unwrap_or("https://cameras.example.org/a7-iii");
@@ -85,7 +95,7 @@ impl<H: Capture> Check<'_, H> {
             }
             // It works in a workspace of its own. The person goes and looks.
             self.update(|s, w, cx| {
-                if let Some(key) = s.store.state.runs.active.iter().next().copied()
+                if let Some(key) = s.store.state.runs.active.first().copied()
                     && s.workspace() != Some(key.workspace)
                 {
                     s.switch_workspace(key.workspace, w, cx);

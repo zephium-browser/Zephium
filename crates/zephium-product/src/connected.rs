@@ -521,7 +521,7 @@ fn open_words(text: &str) -> String {
 impl ActionHost for WorkspaceControl {
     async fn execute(&self, execution: Execution, action: Action) -> Told<Reply> {
         let place = {
-            let make = action.name().needs() == catalog::Needs::Work;
+            let make = !action.name().only_reads();
             self.place(&execution, action.workspace(), make).await?
         };
         match action {

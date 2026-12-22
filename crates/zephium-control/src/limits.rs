@@ -1,7 +1,4 @@
-use crate::{
-    catalog::{Name, Needs},
-    wire::Error,
-};
+use crate::{catalog::Name, wire::Error};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
@@ -103,7 +100,7 @@ impl Capacity {
         let mut s = self.lock();
         let c = s.clients.get_mut(id).ok_or(Error::Unauthorized)?;
         let now = Instant::now();
-        let write = name.is_some_and(|n| n.needs() == Needs::Work);
+        let write = name.is_some_and(|n| !n.only_reads());
         let mut retry_ms = c.calls.retry_ms(now);
         if write {
             retry_ms = retry_ms.max(c.writes.retry_ms(now));
