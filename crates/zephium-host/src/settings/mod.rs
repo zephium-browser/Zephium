@@ -67,7 +67,20 @@ impl Settings {
         }
     }
 
+    fn startup_pages(&self) -> &str {
+        match self.values.get(&Preference::StartupPages) {
+            Some(PreferenceValue::Text(pages)) => pages,
+            _ => "",
+        }
+    }
+
     pub fn value(&self, key: Preference) -> PreferenceValue {
+        if key == Preference::Startup
+            && self.startup_pages().is_empty()
+            && matches!(self.values.get(&key), Some(PreferenceValue::Text(mode)) if mode == "pages")
+        {
+            return key.spec().default_value();
+        }
         self.values
             .get(&key)
             .cloned()
@@ -161,6 +174,11 @@ pub enum SettingChange {
     },
     ResetKey(String),
     ResetKeys,
+    StartupPages {
+        before: String,
+        after: String,
+    },
+    ReloadStartup,
 }
 pub type SettingsOwner = Owner<SettingChange, Settings>;
 const WRITE: &str = "Couldn’t save settings. Try again.";
@@ -283,9 +301,45 @@ pub(crate) fn load_scoped(
                     keys_changed = false;
                     values.insert(Preference::AgentRules, PreferenceValue::Text(raw));
                 }
+                SettingChange::ReloadStartup => {
+                    for key in [Preference::Startup, Preference::StartupPages] {
+                        let name = format!("{prefix}{}", key.spec().name);
+                        values.remove(&key);
+                        match store.app_setting_readback(&name) {
+                            AppSettingReadback::Missing => {}
+                            AppSettingReadback::Value(text) => {
+                                values.insert(
+                                    key,
+                                    key.decode(&text).ok_or(
+                                        "The saved startup settings are invalid. Nothing changed.",
+                                    )?,
+                                );
+                            }
+                            AppSettingReadback::Unavailable => {
+                                return Err("Couldn’t read startup settings.")
+                            }
+                        }
+                    }
+                    keys_changed = false;
+                }
+                SettingChange::StartupPages { before, after } => {
+                    if before != old.startup_pages() {
+                        return Err(crate::owner::STALE);
+                    }
+                    let key = Preference::StartupPages;
+                    let value = key
+                        .decode(&after)
+                        .ok_or("Check the value for this setting.")?;
+                    pending = Some((key.spec().name, after));
+                    keys_changed = false;
+                    values.insert(key, value);
+                }
                 SettingChange::Set(key, value) => {
                     if key == Preference::AgentRules {
                         return Err("Change one rule at a time.");
+                    }
+                    if key == Preference::StartupPages {
+                        return Err("Change startup pages from the list.");
                     }
                     if !key.spec().available {
                         return Err("This setting isn’t available on this system.");
@@ -293,6 +347,12 @@ pub(crate) fn load_scoped(
                     let text = key
                         .encode(&value)
                         .ok_or("Check the value for this setting.")?;
+                    if key == Preference::Startup
+                        && text == "pages"
+                        && old.startup_pages().is_empty()
+                    {
+                        return Err("Add a startup page first.");
+                    }
                     let name = key.spec().name;
                     pending = Some((name, text));
                     keys_changed = false;
@@ -354,6 +414,41 @@ pub(crate) fn load_scoped(
             }
             if let Some((name, text)) = pending {
                 let key = format!("{prefix}{name}");
+                use Preference::{Startup, StartupPages};
+                if name == StartupPages.spec().name || name == Startup.spec().name {
+                    if name == StartupPages.spec().name
+                        && (text.is_empty() || old.startup_pages().is_empty())
+                        && matches!(old.values.get(&Startup), Some(PreferenceValue::Text(mode)) if mode == "pages")
+                    {
+                        next.values.insert(Startup, Startup.spec().default_value());
+                    }
+                    let mut pair = [Startup, StartupPages].map(|p| {
+                        let raw =
+                            |settings: &Settings| settings.values.get(&p).and_then(|v| p.encode(v));
+                        (format!("{prefix}{}", p.spec().name), raw(old), raw(&next))
+                    });
+                    if name == Startup.spec().name {
+                        for (p, (key, before, after)) in
+                            [Startup, StartupPages].into_iter().zip(&mut pair)
+                        {
+                            if before.is_none()
+                                && let AppSettingReadback::Value(raw) =
+                                    store.app_setting_readback(key)
+                                && p.decode(&raw).is_none()
+                            {
+                                if after.is_none() {
+                                    *after = Some(raw.clone());
+                                }
+                                *before = Some(raw);
+                            }
+                        }
+                    }
+                    return match store.replace_setting_pair(pair) {
+                        Some(true) => Ok(next),
+                        Some(false) => Err(crate::owner::STALE),
+                        None => Err(WRITE),
+                    };
+                }
                 if !store.set_app_setting(key.clone(), text.clone())
                     || !store.flush()
                     || store.app_setting_readback(&key) != AppSettingReadback::Value(text.clone())
@@ -625,4 +720,148 @@ async fn fixed_pane_shortcut_cannot_be_taken() {
     assert_eq!(keys(&view.value, "tab.new"), usual);
     assert_eq!(keys(&view.value, fixed), chord);
     assert!(reopened.drain().await);
+}
+
+#[tokio::test]
+async fn removing_the_last_startup_page_commits_both_choices_or_neither() {
+    use Preference::{Startup, StartupPages};
+    let store = Arc::new(SqliteStore::in_memory().unwrap());
+    let id = zephium_core::ids::ProfileId::generate();
+    let prefix = format!("{id}.");
+    let mode = format!("{prefix}{}", Startup.spec().name);
+    let list = format!("{prefix}{}", StartupPages.spec().name);
+    let first = "https://first.example/";
+    let other = "https://other.example/";
+    for (name, value) in [
+        (Startup.spec().name, "new-tab"),
+        (StartupPages.spec().name, first),
+        (mode.as_str(), "pages"),
+        (list.as_str(), first),
+    ] {
+        assert!(store.set_app_setting(name.into(), value.into()));
+    }
+    let open = || {
+        load_scoped(
+            store.clone(),
+            Arc::default(),
+            prefix.clone(),
+            id,
+            Arc::default(),
+        )
+        .unwrap()
+        .0
+    };
+    let edit = |before: &str, after: &str| SettingChange::StartupPages {
+        before: before.into(),
+        after: after.into(),
+    };
+    let owner = open();
+    let ask = async |change| owner.ask(change).unwrap().await.unwrap();
+    let select = |name: &str| SettingChange::Set(Startup, PreferenceValue::Text(name.into()));
+    assert_eq!(ask(edit(other, "")).await, Err(crate::owner::STALE));
+    assert_eq!(
+        ask(edit(first, "\n")).await,
+        Err("Check the value for this setting.")
+    );
+    assert_eq!(store.app_setting(&mode).as_deref(), Some("pages"));
+    assert_eq!(store.app_setting(&list).as_deref(), Some(first));
+    assert!(store.set_app_setting(list.clone(), other.into()));
+    assert!(store.flush());
+    assert_eq!(ask(edit(first, "")).await, Err(crate::owner::STALE));
+    assert_eq!(ask(select("new-tab")).await, Err(crate::owner::STALE));
+    assert_eq!(store.app_setting(&mode).as_deref(), Some("pages"));
+    assert_eq!(store.app_setting(&list).as_deref(), Some(other));
+    ask(SettingChange::ReloadStartup).await.unwrap();
+    assert_eq!(owner.latest().value.startup_pages(), other);
+    ask(edit(other, "")).await.unwrap();
+    assert_eq!(ask(select("pages")).await, Err("Add a startup page first."));
+    assert_eq!(store.app_setting(&mode).as_deref(), Some("continue"));
+    assert_eq!(store.app_setting(&list).as_deref(), Some(""));
+    ask(select("new-tab")).await.unwrap();
+    ask(edit("", first)).await.unwrap();
+    ask(edit(first, "")).await.unwrap();
+    assert!(owner.drain().await);
+    let reopened = open();
+    assert!(reopened.latest().value.value(Startup) == PreferenceValue::Text("new-tab".into()));
+    assert_eq!(reopened.latest().value.startup_pages(), "");
+    assert!(reopened.drain().await);
+    assert_eq!(
+        store.app_setting(Startup.spec().name).as_deref(),
+        Some("new-tab")
+    );
+    assert_eq!(
+        store.app_setting(StartupPages.spec().name).as_deref(),
+        Some(first)
+    );
+}
+
+#[tokio::test]
+async fn adding_a_startup_page_never_reactivates_saved_pages_or_replaces_invalid_data() {
+    use Preference::{Startup, StartupPages};
+    let mode = Startup.spec().name;
+    let list = StartupPages.spec().name;
+    for (prior, prior_mode) in [
+        (None, None),
+        (None, Some("pages")),
+        (Some(""), Some("pages")),
+        (Some("not a page"), Some("pages")),
+    ] {
+        let store = Arc::new(SqliteStore::in_memory().unwrap());
+        if let Some(text) = prior_mode {
+            assert!(store.set_app_setting(mode.into(), text.into()));
+        }
+        if let Some(text) = prior {
+            assert!(store.set_app_setting(list.into(), text.into()));
+        }
+        let owner = load(store.clone(), Arc::default()).unwrap().0;
+        assert!(owner.latest().value.value(Startup) == Startup.spec().default_value());
+        let ask = async |change| owner.ask(change).unwrap().await.unwrap();
+        let page = "https://first.example/";
+        let change = SettingChange::StartupPages {
+            before: String::new(),
+            after: page.into(),
+        };
+        if prior == Some("not a page") {
+            assert_eq!(ask(change).await, Err(crate::owner::STALE));
+            assert_eq!(
+                ask(SettingChange::ReloadStartup).await,
+                Err("The saved startup settings are invalid. Nothing changed.")
+            );
+            assert_eq!(store.app_setting(mode).as_deref(), Some("pages"));
+            assert_eq!(store.app_setting(list).as_deref(), prior);
+            ask(SettingChange::Set(
+                Startup,
+                PreferenceValue::Text("new-tab".into()),
+            ))
+            .await
+            .unwrap();
+            assert_eq!(store.app_setting(mode).as_deref(), Some("new-tab"));
+            assert_eq!(store.app_setting(list).as_deref(), prior);
+        } else {
+            ask(change).await.unwrap();
+            assert_eq!(
+                store.app_setting(mode).as_deref(),
+                prior_mode.map(|_| "continue")
+            );
+            assert_eq!(store.app_setting(list).as_deref(), Some(page));
+            if prior_mode.is_none() {
+                ask(SettingChange::Set(
+                    Startup,
+                    PreferenceValue::Text("pages".into()),
+                ))
+                .await
+                .unwrap();
+                assert_eq!(store.app_setting(mode).as_deref(), Some("pages"));
+                ask(SettingChange::StartupPages {
+                    before: page.into(),
+                    after: String::new(),
+                })
+                .await
+                .unwrap();
+                assert_eq!(store.app_setting(mode).as_deref(), Some("continue"));
+                assert_eq!(store.app_setting(list).as_deref(), Some(""));
+            }
+        }
+        assert!(owner.drain().await);
+    }
 }

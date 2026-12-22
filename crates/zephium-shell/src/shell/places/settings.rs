@@ -127,6 +127,7 @@ pub(in crate::shell) struct Place {
     custom: bool,
     preview: Option<zephium_ui::recipe::Library>,
     edit_generation: u64,
+    saving_startup: Option<gpui::EntityId>,
     inspected: Option<zephium_core::permissions::PageOrigin>,
     editing: Option<String>,
     transfer: Option<gpui::Task<()>>,
@@ -165,6 +166,7 @@ impl Place {
         self.clash = None;
         self.key_save = None;
         self.refused = None;
+        self.saving_startup = None;
         self.typed.clear();
         self.editing = None;
     }
@@ -510,7 +512,7 @@ impl Shell {
         what: &'static str,
         placeholder: &'static str,
         start: String,
-        keep: fn(&mut Self, String, &mut Context<Self>) -> bool,
+        keep: impl Fn(&mut Self, String, &mut Context<Self>) -> bool + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
@@ -523,7 +525,14 @@ impl Shell {
                 .default_value(start)
         });
         let sub = cx.subscribe_in(&input, window, move |this, input, e: &InputEvent, w, cx| {
-            if !matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+            if !matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur)
+                || this
+                    .everyday
+                    .settings
+                    .typed
+                    .get(what)
+                    .is_none_or(|(current, _)| current.entity_id() != input.entity_id())
+            {
                 return;
             }
             let words = input.read(cx).value().trim().to_owned();
