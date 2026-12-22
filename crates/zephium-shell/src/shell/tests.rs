@@ -197,13 +197,13 @@ fn arriving_frames_an_unseen_map_only_once() -> anyhow::Result<()> {
                 cx,
             );
             s.search.update(cx, |l, cx| {
-                l.fill(Some(id), Arc::new(subject), Default::default(), cx);
+                l.fill(Some(id), Arc::new(subject), cx);
                 l.finish(None, cx);
             });
             // The workspace transition replaces the pending map glide before a frame.
             assert!(s.search.read(cx).unseen());
             arrive(s, cx);
-            let r = s.search.read(cx).subject_bounds().unwrap();
+            let r = s.search.read(cx).open_bounds().unwrap();
             let camera = s.canvas.read(cx).camera();
             assert!(
                 camera::shows(camera, r, s.area()),
@@ -452,77 +452,6 @@ fn each_of_two_pages_answers_its_own_question() -> anyhow::Result<()> {
             assert_eq!(s.asked_page(), Some(first));
             s.place = Place::Canvas;
         })
-    })
-}
-
-#[test]
-fn late_search_details_leave_the_same_targets_under_the_pointer() -> anyhow::Result<()> {
-    use zephium_search::{
-        Detail, HiddenPage, PageFailure, Reading, ResultsPage, ResultsSource, Source,
-    };
-    struct Page;
-    impl ResultsSource for Page {
-        fn load(&self, url: url::Url) -> Reading<Result<ResultsPage, PageFailure>> {
-            Box::pin(async move {
-                Ok(ResultsPage {
-                    url,
-                    html: include_str!("../../../zephium-map/tests/fixtures/results/google.html")
-                        .into(),
-                    truncated: false,
-                })
-            })
-        }
-    }
-    run(|b| {
-        let page = HiddenPage {
-            reader: &Page,
-            engine: zephium_core::search::SearchEngine::Google,
-        };
-        let request =
-            zephium_search::Request::new("rust async runtime", zephium_search::Mode::Everything);
-        let subject =
-            std::sync::Arc::new(tokio::runtime::Handle::current().block_on(page.search(
-                request,
-                zephium_search::Access::Ordinary,
-                |_| {},
-            ))?);
-        for narrow in [false, true] {
-            b.update(|s, _, cx| {
-                s.search.update(cx, |layer, cx| {
-                    layer.begin(connect::maps::asked(&subject), Point::default(), narrow, cx);
-                    layer.fill(None, subject.clone(), Default::default(), cx);
-                    layer.finish(None, cx);
-                    let places = |layer: &search::SearchLayer| {
-                        subject
-                            .hits()
-                            .iter()
-                            .filter_map(|h| layer.slot_of(search::key(&h.first.item.id)))
-                            .collect::<Vec<_>>()
-                    };
-                    let before = places(layer);
-                    assert!(before.len() >= 2);
-                    for hit in subject.hits().iter().rev() {
-                        let detail = Detail {
-                            site: Some("A very long site name".into()),
-                            price: Some(zephium_search::Money {
-                                amount: "12".into(),
-                                currency: "USD".into(),
-                            }),
-                            picture: Some(zephium_search::Picture {
-                                url: hit.first.item.url.clone(),
-                                width: Some(640),
-                                height: Some(480),
-                                shape: None,
-                            }),
-                            ..Default::default()
-                        };
-                        layer.receive_detail(hit.first.item.url.clone(), Some(detail), cx);
-                        assert_eq!(places(layer), before);
-                    }
-                })
-            })?;
-        }
-        Ok(())
     })
 }
 

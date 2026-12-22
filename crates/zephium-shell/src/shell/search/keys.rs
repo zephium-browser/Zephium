@@ -1,12 +1,18 @@
-//! What the person does on the map, with the keyboard or the pointer: open,
-//! look, keep, mark, unfold and step back.
+//! What the person does with the searches, with the keyboard or the pointer:
+//! open, keep, unfold, and step back.
 
+use super::place::{Below, Beside};
 use super::*;
 use gpui::{KeyDownEvent, Window};
-use zephium_canvas::model::search::Way;
+use url::Url;
+use zephium_canvas::model::search::{next, Way};
+
+/// What one thing leads to: what stands for it on its card, its page, the
+/// title of that, and the result whose picture it is.
+type Thing<'a> = (u64, &'a Url, SharedString, Option<&'a str>);
 
 impl SearchLayer {
-    /// F6 goes from the canvas to the map.
+    /// F6 goes from the canvas to the searches.
     pub(super) fn listen(cx: &mut Context<Self>) -> Subscription {
         let weak = cx.weak_entity();
         cx.intercept_keystrokes(move |event, window, cx| {
@@ -19,8 +25,12 @@ impl SearchLayer {
                 use gpui::Focusable as _;
                 let canvas = this.canvas.read(cx);
                 let free = canvas.entered().is_none();
-                if this.is_shown() && free && canvas.focus_handle(cx).is_focused(window) {
-                    this.go(this.first_page(), cx);
+                if this.is_shown()
+                    && free
+                    && canvas.focus_handle(cx).is_focused(window)
+                    && let Some(first) = this.first()
+                {
+                    this.go(first, cx);
                     this.focus.focus(window, cx);
                     cx.stop_propagation();
                 }
@@ -28,18 +38,19 @@ impl SearchLayer {
         })
     }
 
+    /// Where the keyboard begins: the first page, or whatever is there.
+    fn first(&self) -> Option<Spot> {
+        let spots = || self.laid.spots.iter().map(|(spot, ..)| *spot);
+        spots()
+            .find(|s| matches!(s, Spot::Page(0) | Spot::Shot(0)))
+            .or_else(|| spots().find(|s| matches!(s, Spot::Foot(0))))
+            .or_else(|| spots().next_back())
+    }
+
     pub(super) fn go(&mut self, spot: Spot, cx: &mut Context<Self>) {
-        if spot == Spot::Subject && self.query_only() {
-            return;
-        }
-        self.pin();
         self.cursor = Some(spot);
         self.over = None;
-        if self.look.is_some() {
-            self.look = Some(spot);
-            self.looked = Instant::now();
-        }
-        if let Some(rect) = self.laid.map.rect(spot) {
+        if let Some(rect) = self.rect(spot) {
             cx.emit(Reveal(self.world(rect.expand(Point::new(16., 16.)))));
         }
         cx.notify();
@@ -55,8 +66,9 @@ impl SearchLayer {
         if key.modifiers.platform || key.modifiers.control || key.modifiers.alt {
             return;
         }
-        self.pin();
-        let at = self.cursor.unwrap_or_else(|| self.first_page());
+        let Some(at) = self.cursor.or_else(|| self.first()) else {
+            return;
+        };
         let way = match key.key.as_str() {
             "left" => Some(Way::Left),
             "right" => Some(Way::Right),
@@ -66,13 +78,13 @@ impl SearchLayer {
         };
         match (way, key.key.as_str()) {
             (Some(_), _) if self.cursor.is_none() => self.go(at, cx),
-            (Some(way), _) => self.go(self.laid.map.next(at, way), cx),
-            // With several marked, what is asked for is to compare them.
-            (_, "enter") if self.marked.len() > 1 && !self.comparing => self.compare(true, cx),
+            (Some(way), _) => {
+                let spots: Vec<_> = self.laid.spots.iter().map(|(s, _, r)| (*s, *r)).collect();
+                self.go(next(&spots, at, way), cx);
+            }
+            (_, "enter") if key.modifiers.shift => self.choose(at, Wish::Whole, cx),
             (_, "enter") => self.press(at, cx),
-            (_, "space") => self.peek(at, cx),
-            (_, "k") => self.choose(at, true, None, cx),
-            (_, "c") => self.mark(at, cx),
+            (_, "k") => self.choose(at, Wish::Keep, cx),
             (_, "escape") => {
                 self.step_back(window, cx);
             }
@@ -81,245 +93,131 @@ impl SearchLayer {
         cx.stop_propagation();
     }
 
-    /// Leaves one thing at a time: the look, the comparison, the marks, and
-    /// last the map.
+    /// Leaves the searches for the canvas they lie on.
     /// False if there is nothing to leave.
     pub fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         use gpui::Focusable as _;
-        if self.look.take().is_some() {
-        } else if self.comparing {
-            self.compare(false, cx);
-        } else if !self.marked.is_empty() {
-            self.marked.clear();
-        } else if self.focus.is_focused(window) {
-            self.cursor = None;
-            self.canvas.read(cx).focus_handle(cx).focus(window, cx);
-        } else {
+        if !self.focus.is_focused(window) {
             return false;
         }
+        self.cursor = None;
+        self.canvas.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
         true
     }
 
-    /// A question has no site. Enter and Space start at its first live result.
-    pub(super) fn first_page(&self) -> Spot {
-        if self.query_only() {
-            for (arm, laid) in self.laid.arms.iter().enumerate() {
-                for i in 0..laid.slots.len() {
-                    let spot = Spot::Cell(arm, i);
-                    if self.has_page(spot) {
-                        return spot;
-                    }
-                }
-            }
-        }
-        Spot::Subject
-    }
-
     /// What one press does.
     pub(super) fn press(&mut self, spot: Spot, cx: &mut Context<Self>) {
-        let spot = if spot == Spot::Subject {
-            self.first_page()
-        } else {
-            spot
-        };
         match spot {
-            Spot::Subject if self.wall().is_some() => {
+            Spot::Name => self.fold(cx),
+            Spot::Past(i) if i == self.trail.len() => {
+                self.earlier = !self.earlier;
+                self.lay(cx);
+            }
+            Spot::Past(i) => self.reopen(i, cx),
+            Spot::Foot(i) => self.press_foot(i, cx),
+            Spot::Side(g, i) if self.laid.sides.get(g).is_some_and(|s| s.0 == Beside::Asks) => {
+                let asked = self.sheet().and_then(|s| s.asks.get(i)).cloned();
+                if let Some(query) = asked {
+                    let next = Search {
+                        query: query.into(),
+                        mode: Mode::Everything,
+                    };
+                    cx.emit(Again(next, zephium_search::Depth::Engine));
+                }
+            }
+            // A picture whose page is not known leads to the engine's own.
+            Spot::Shot(_) if !self.has_page(spot) => {
+                if let Some(page) = self.engine_pictures() {
+                    cx.emit(OpenEngine(page));
+                }
+            }
+            _ => self.choose(spot, Wish::Open, cx),
+        }
+    }
+
+    fn engine_pictures(&self) -> Option<Url> {
+        let subject = self.subject()?;
+        let mut request = subject.request().clone();
+        request.parts = vec![zephium_search::Kind::Image];
+        request.engine_page(subject.engine()?)
+    }
+
+    fn press_foot(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(now) = &mut self.now else { return };
+        match self.laid.below.get(i) {
+            Some(Below::More(_)) => {
+                now.more = true;
+                self.lay(cx);
+            }
+            Some(Below::Fewer) => {
+                now.more = false;
+                self.lay(cx);
+            }
+            Some(Below::Again) => {
+                cx.emit(Again(now.row.search.clone(), zephium_search::Depth::Engine));
+            }
+            Some(Below::Deeper) => {
+                cx.emit(Again(now.row.search.clone(), zephium_search::Depth::Deeper));
+            }
+            Some(Below::Engine) => {
                 if let Some(page) = self.engine_page() {
                     cx.emit(OpenEngine(page));
                 }
             }
-            Spot::Subject
-                if self.now.as_ref().is_some_and(|n| {
-                    matches!(n.state, State::Failed(_)) && n.story.about.url.is_none()
-                }) =>
-            {
-                if let Some(now) = &self.now {
-                    cx.emit(Again(now.search.clone(), zephium_search::Depth::Engine));
+            None => {}
+        }
+    }
+
+    /// The page behind something, if it has one.
+    pub(super) fn thing(&self, spot: Spot) -> Option<Thing<'_>> {
+        let sheet = self.sheet()?;
+        Some(match spot {
+            Spot::Page(i) => {
+                let page = sheet.pages.get(i)?;
+                (key(&page.id), &page.url, page.title.clone().into(), None)
+            }
+            Spot::Jump(i) => {
+                let jump = sheet.jumps.get(i)?;
+                (key(&jump.id), &jump.url, jump.name.clone().into(), None)
+            }
+            Spot::Shot(i) => {
+                let shot = sheet.shots.get(*self.shots().get(i)?)?;
+                let (url, title) = shot.page.as_ref()?;
+                (key(&shot.id), url, title.clone().into(), Some(&shot.id))
+            }
+            Spot::Side(g, i) => match self.laid.sides.get(g)?.0 {
+                Beside::Voices => {
+                    let voice = sheet.voices.get(i)?;
+                    (key(&voice.id), &voice.url, voice.title.clone().into(), None)
                 }
-            }
-            Spot::More(arm) => self.unfold(arm, cx),
-            Spot::Past(i) => self.past(i, cx),
-            _ => self.choose(spot, false, None, cx),
-        }
+                Beside::Clips => {
+                    let clip = sheet.clips.get(i)?;
+                    (key(&clip.id), &clip.url, clip.title.clone().into(), None)
+                }
+                Beside::Offers => {
+                    let offer = sheet.offers.get(i)?;
+                    (key(&offer.id), &offer.url, offer.shop.clone().into(), None)
+                }
+                Beside::Asks => return None,
+            },
+            Spot::Name | Spot::Foot(_) | Spot::Past(_) => return None,
+        })
     }
 
-    fn past(&mut self, i: usize, cx: &mut Context<Self>) {
-        let shown = self.past_shown();
-        let more = self.trail.len() > shown + 1;
-        if more && i == shown {
-            self.listed = !self.listed;
-            self.lay(cx);
-            let past = self.laid.map.past.iter().map(|p| p.0);
-            if let Some(all) = past.reduce(|a, b| a.union(b)) {
-                cx.emit(Reveal(self.world(all.expand(Point::new(16., 16.)))));
-            }
-        } else {
-            // The card that lists the others is not a search itself.
-            self.reopen(if more && i > shown { i - 1 } else { i }, cx);
-        }
-    }
-
-    fn unfold(&mut self, arm: usize, cx: &mut Context<Self>) {
-        let Some(topic) = self.laid.arms.get(arm).map(|a| a.topic) else {
+    pub(super) fn choose(&mut self, spot: Spot, wish: Wish, cx: &mut Context<Self>) {
+        let Some((key, url, title, picture)) = self.thing(spot) else {
             return;
         };
-        let folded = self.laid.arms[arm].slots.is_empty()
-            && matches!(topic, Topic::Pictures | Topic::Videos);
-        if let Some(now) = &mut self.now
-            && !now.unfolded.remove(&topic)
-        {
-            now.unfolded.insert(topic);
-        }
-        self.lay(cx);
-        if folded
-            && let Some(place) = self.laid.map.arms.get(arm)
-            && let Some(first) = place.cells.first()
-        {
-            // The opened group may begin below the island.
-            let area = place.head.union(*first);
-            cx.emit(Reveal(self.world(area.expand(Point::new(16., 16.)))));
-        }
-        if self.cursor == Some(Spot::More(arm))
-            && (folded || self.laid.map.rect(Spot::More(arm)).is_none())
-        {
-            self.cursor = Some(Spot::Cell(arm, 0));
-        }
-    }
-
-    /// Shows more of a thing without opening it.
-    pub(super) fn peek(&mut self, spot: Spot, cx: &mut Context<Self>) {
-        self.look = match spot {
-            Spot::Subject | Spot::Cell(..) if self.look != Some(spot) => Some(spot),
-            _ => None,
+        // Only a picture that is kept becomes a picture.
+        let kept = matches!(wish, Wish::Keep | Wish::Lay(_));
+        let chosen = Chosen {
+            key,
+            url: url.to_string(),
+            title,
+            picture: picture.filter(|_| kept).map(str::to_owned),
+            wish,
         };
-        if self.look.is_some() {
-            // The arrow keys go on from here.
-            self.cursor = Some(spot);
-            self.looked = Instant::now();
-        }
-        cx.notify();
-    }
-
-    /// Marks a thing to be compared, or lets it go.
-    pub(super) fn mark(&mut self, spot: Spot, cx: &mut Context<Self>) {
-        if !self.can_compare(spot) {
-            return;
-        }
-        let Some(key) = self.spot_key(spot) else {
-            return;
-        };
-        if let Some(i) = self.marked.iter().position(|k| *k == key) {
-            self.marked.remove(i);
-        } else if self.marked.len() < MARKED {
-            self.marked.push(key);
-        }
-        if self.comparing && self.marked.len() < 2 {
-            self.compare(false, cx);
-        }
-        cx.notify();
-    }
-
-    /// Lays what is marked side by side, or folds that away.
-    pub(super) fn compare(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.comparing = on;
-        self.sheet = 0.;
-        // Unless the person moved the view themselves meanwhile.
-        if !on
-            && let Some((was, went)) = self.aside.take()
-            && self.canvas.read(cx).camera() == went
-        {
-            cx.emit(Return(was));
-        }
-        cx.notify();
-    }
-
-    /// The sheet is this high now, so what it compares moves over it.
-    pub(super) fn sheet_is(&mut self, high: f32, cx: &mut Context<Self>) {
-        if !self.comparing || (high - self.sheet).abs() < 1. {
-            return;
-        }
-        self.sheet = high;
-        let spots = self.spots();
-        let marked = spots.filter(|s| self.spot_key(*s).is_some_and(|k| self.marked.contains(&k)));
-        if let Some(rect) = marked
-            .filter_map(|s| self.laid.map.rect(s))
-            .reduce(|a, b| a.union(b))
-        {
-            cx.emit(Clear {
-                rect: self.world(rect.expand(Point::new(12., 12.))),
-                below: high,
-            });
-        }
-    }
-
-    /// The view was moved from `was` to `to` for the sheet.
-    pub fn moved_aside(&mut self, was: Camera, to: Camera) {
-        let first = self.aside.map_or(was, |(first, _)| first);
-        self.aside = Some((first, to));
-    }
-
-    pub(super) fn choose(
-        &mut self,
-        spot: Spot,
-        keep: bool,
-        drop_at: Option<Point>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(now) = &self.now else { return };
-        if let Spot::Cell(arm, i) = spot
-            && let Some(asks) = self.entry(arm, i).and_then(|e| e.asks.clone())
-        {
-            // A name without a page of its own is searched for next.
-            if !keep {
-                let mode = match now.search.mode {
-                    Mode::Companies => Mode::People,
-                    mode => mode,
-                };
-                let query = asks.into();
-                cx.emit(Again(Search { query, mode }, zephium_search::Depth::Engine));
-            }
-            return;
-        }
-        let about = &now.story.about;
-        let chosen = match spot {
-            Spot::Subject => about
-                .url
-                .as_ref()
-                .map(|u| (self.subject_key(), u, about.name.clone(), None)),
-            Spot::Part(i) => self
-                .parts()
-                .nth(i)
-                .map(|p| (key(p.url.as_str()), &p.url, p.name.clone(), None)),
-            Spot::Cell(arm, i) => self.entry(arm, i).and_then(|e| {
-                let plate = self.laid.arms[arm].topic == Topic::Pictures;
-                let picture = (keep && plate).then(|| e.id.clone());
-                Some((key(&e.id), e.url.as_ref()?, e.title.clone(), picture))
-            }),
-            Spot::More(_) | Spot::Past(_) => None,
-        };
-        if let Some((key, url, title, picture)) = chosen {
-            let chosen = Chosen {
-                key,
-                url: url.to_string(),
-                title: title.into(),
-                picture,
-                keep,
-                drop_at,
-            };
-            self.look = None;
-            cx.emit(chosen);
-        }
-    }
-
-    /// Keeps everything that is marked.
-    pub(super) fn keep_marked(&mut self, cx: &mut Context<Self>) {
-        for key in std::mem::take(&mut self.marked) {
-            let spot = self.spots().find(|s| self.spot_key(*s) == Some(key));
-            if let Some(spot) = spot {
-                self.choose(spot, true, None, cx);
-            }
-        }
-        self.compare(false, cx);
+        cx.emit(chosen);
     }
 }

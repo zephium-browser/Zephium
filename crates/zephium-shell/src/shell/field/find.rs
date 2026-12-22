@@ -390,6 +390,7 @@ impl Shell {
             && matches!(answer, zephium_search::InstantAnswer::Currency { .. })
         {
             self.field.rows = vec![Row::answer(answer.quick(words))];
+            self.field.rate = Some((words.to_owned(), answer));
             self.field.other = None;
             cx.notify();
         }

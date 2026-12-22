@@ -1,0 +1,250 @@
+//! Names, sentences and dates as they are shown.
+
+use crate::Mode;
+use std::collections::HashMap;
+use url::Url;
+
+/// The words of a search, or of anything it is compared with.
+pub fn tokens(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Letters and figures only, so "WH-1000XM6" and "WH 1000XM6" are the same.
+pub fn joined(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Borrow the subject's spelling only when it names the same thing.
+/// A question or a filtered search keeps all the words the person typed.
+pub fn search_name(query: &str, subject: &str) -> String {
+    let query = query.trim();
+    let title = if !subject.is_empty()
+        && !query.contains(['?', '¿', '？'])
+        && joined(query) == joined(subject)
+    {
+        subject.trim()
+    } else {
+        query
+    };
+    // "100 usd to eur" begins with a figure, and stays as it is.
+    let mut letters = title.char_indices();
+    let Some((at, first)) = letters
+        .find(|(_, c)| c.is_alphanumeric())
+        .filter(|(_, c)| c.is_alphabetic())
+    else {
+        return title.to_owned();
+    };
+    let end = at + first.len_utf8();
+    if title[end..]
+        .chars()
+        .take_while(|c| c.is_alphanumeric())
+        .any(char::is_uppercase)
+    {
+        return title.to_owned();
+    }
+    let mut name = title[..at].to_owned();
+    name.extend(first.to_uppercase());
+    name.push_str(&title[end..]);
+    name
+}
+
+/// Stock messages inserted when a search index cannot quote the page.
+pub(crate) fn withheld(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    [
+        "would like to show you a description",
+        "site won’t allow us",
+        "site won't allow us",
+        "no description is available for this page",
+        "a description for this result is not available",
+        "chcielibyśmy pokazać",
+        "witryna nam na to nie pozwala",
+        "opis tej strony jest niedostępny",
+        "hier sollte eine beschreibung",
+        "wir würden ihnen hier gerne eine beschreibung",
+        "nous voudrions effectuer une description",
+        "nous aimerions vous montrer une description",
+        "nos gustaría mostrarte una descripción",
+        "nos gustaría mostrarle una descripción",
+        "gostaríamos de exibir a descrição",
+        "gostaríamos de mostrar uma descrição",
+        "vorremmo mostrarti una descrizione",
+        "hier zou een beschrijving",
+        "мы хотели бы показать здесь описание",
+        "ここでは、サイトのオーナーによって",
+        "我们想在这里显示说明",
+        "저희가 설명을 보여드리려",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase))
+}
+
+/// Whether `text` speaks of every word searched for.
+pub fn names(text: &str, query: &[String]) -> bool {
+    if query.is_empty() {
+        return false;
+    }
+    // Camera model prefixes occur in Latin, Greek and spelled-out form.
+    let normalized;
+    let text = if query
+        .iter()
+        .any(|q| q.starts_with('a') && q.as_bytes().get(1).is_some_and(u8::is_ascii_digit))
+    {
+        normalized = text
+            .to_lowercase()
+            .replace(['α', 'ɑ'], "a")
+            .replace("alpha ", "a");
+        &normalized
+    } else {
+        text
+    };
+    let words = tokens(text);
+    let whole = joined(text);
+    let long = |q: &String| q.chars().count() >= 4;
+    query.iter().all(|q| {
+        words.iter().any(|w| w == q || long(q) && w.contains(q.as_str()))
+            // "1000XM6" is also written "1000 XM 6".
+            || long(q) && q.contains(|c: char| c.is_numeric()) && whole.contains(q.as_str())
+    })
+}
+
+/// The thing that is meant by the words of a search, without what the mode
+/// already says, and the most it may cost.
+pub fn asked(query: &str, mode: Mode) -> (String, Option<f32>) {
+    let drop: &[&str] = match mode {
+        Mode::Shopping => &[
+            "price", "prices", "buy", "cheap", "cheapest", "deal", "deals", "sale", "cost", "best",
+            "shop",
+        ],
+        Mode::Companies => &[
+            "company",
+            "funding",
+            "headcount",
+            "hiring",
+            "careers",
+            "jobs",
+        ],
+        Mode::People => &["who", "is", "was"],
+        _ => &[],
+    };
+    let mut kept: Vec<&str> = Vec::new();
+    let mut most = None;
+    let mut words = query.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        let low = word.to_lowercase();
+        let number = |w: &str| {
+            let digits = w.trim_matches(['$', '€', '£']).replace(',', "");
+            digits.parse::<f32>().ok().filter(|n| *n > 0.)
+        };
+        if mode == Mode::Shopping
+            && matches!(low.as_str(), "under" | "below" | "max")
+            && let Some(n) = words.peek().and_then(|w| number(w))
+        {
+            most = Some(n);
+            words.next();
+        } else if !drop.contains(&low.as_str()) {
+            kept.push(word);
+        }
+    }
+    if kept.is_empty() {
+        (query.trim().to_owned(), most)
+    } else {
+        (kept.join(" "), most)
+    }
+}
+
+/// `words` the way titles write them: "macbook air m5" is "MacBook Air M5".
+pub fn spelled<'a>(words: &str, titles: impl Iterator<Item = &'a str>) -> String {
+    let mut seen: HashMap<String, HashMap<&str, usize>> = HashMap::new();
+    for title in titles {
+        let mut counted = std::collections::HashSet::new();
+        for word in title.split(|c: char| !(c.is_alphanumeric() || c == '-')) {
+            let word = word.trim_matches('-');
+            let key = word.to_lowercase();
+            if word.is_empty() || !counted.insert(key.clone()) {
+                continue;
+            }
+            let as_is = seen.entry(key).or_default();
+            *as_is.entry(word).or_default() += 1;
+        }
+    }
+    let one = |word: &str| {
+        let forms = seen.get(&word.to_lowercase())?;
+        let best = forms.iter().max_by_key(|(w, n)| (**n, **w))?;
+        Some((*best.0).to_owned())
+    };
+    let words = words.split(' ').map(|w| one(w).unwrap_or(w.to_owned()));
+    words.collect::<Vec<_>>().join(" ")
+}
+
+pub fn host(url: &Url) -> &str {
+    let host = url.host_str().unwrap_or_default();
+    host.strip_prefix("www.").unwrap_or(host)
+}
+
+/// The name of a site without its ending: "raycast" of "www.raycast.com".
+pub fn label(url: &Url) -> &str {
+    let host = host(url);
+    let mut parts = host.rsplit('.');
+    let _ending = parts.next();
+    match (parts.next(), parts.next()) {
+        // co.uk, com.au and the like.
+        (Some(short), Some(name)) if short.len() <= 3 && short != "x" => name,
+        (Some(name), _) => name,
+        _ => host,
+    }
+}
+
+pub fn clipped(title: &str) -> bool {
+    let title = title.trim_end();
+    title.ends_with('…') || title.ends_with("...")
+}
+
+pub fn tidy(text: &str) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = text.replace(" ,", ",").replace(" .", ".");
+    // Marks that led to a note, and a space a link left behind.
+    let text = text.replace("**", "").replace("*.", ".");
+    text.replace(" 's ", "'s ").replace(" ’s ", "’s ")
+}
+
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// A date as it is read: "2026-12-18" is "Dec 18, 2026", and what is already
+/// in words stays.
+pub fn when(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let mut numbers = raw.get(..10).unwrap_or(raw).split('-');
+    if let (Some(y), Some(m)) = (numbers.next(), numbers.next())
+        && y.len() == 4
+        && let (Ok(y), Ok(m)) = (y.parse::<u16>(), m.parse::<usize>())
+        && let Some(month) = MONTHS.get(m.wrapping_sub(1))
+    {
+        return Some(match numbers.next().and_then(|d| d.parse::<u8>().ok()) {
+            Some(day) if (1..=31).contains(&day) => format!("{month} {day}, {y}"),
+            _ => format!("{month} {y}"),
+        });
+    }
+    (!raw.is_empty() && raw.chars().count() <= 24).then(|| raw.to_owned())
+}
+
+/// A title that was never written for a reader.
+pub fn junk(title: &str) -> bool {
+    let letters = title.chars().filter(|c| c.is_alphabetic()).count();
+    let total = title.chars().count().max(1);
+    let shouts = title.matches('!').count() >= 3 || title.contains('#');
+    letters * 2 < total
+        || letters < 8
+        || shouts
+        || title.starts_with("www.")
+        || title.starts_with("http")
+        || title.starts_with(|c: char| !c.is_alphanumeric() && !"\"'“‘$€£¿¡(".contains(c))
+}

@@ -89,10 +89,9 @@ pub fn recorded(mode: Mode, words: &str, file: &PathBuf) -> anyhow::Result<Recor
 }
 
 fn sample(mode: Mode) -> anyhow::Result<Recorded> {
-    let name = mode.name().to_lowercase();
-    let file = format!(
-        "{}/../zephium-search/examples/recordings/{name}.sse",
-        env!("CARGO_MANIFEST_DIR")
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../zephium-search/tests/fixtures/shopping.sse"
     );
     recorded(mode, "Lume", &file.into())
 }

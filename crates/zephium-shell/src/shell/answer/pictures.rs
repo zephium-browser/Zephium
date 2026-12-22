@@ -142,7 +142,7 @@ impl AnswerLayer {
         let key = url.to_owned();
         let task = cx.spawn(async move |this, cx| {
             let found = beside(TIME, async move {
-                let picture = reader.detail(&page).await.ok()?.picture?;
+                let picture = reader.of_page(&page).await.ok()?;
                 let bytes = reader.fetch(&picture).await.ok()?.image().bytes;
                 tokio::task::spawn_blocking(move || {
                     let image = crate::media::decode(&bytes, SIDE)?;
