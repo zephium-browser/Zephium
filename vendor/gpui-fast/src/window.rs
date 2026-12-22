@@ -2651,6 +2651,7 @@ impl Window {
                     .unwrap_or(DispatchEventResult::default())
             })
         });
+        #[cfg(not(windows))]
         platform_window.on_hit_test_window_control({
             let mut cx = cx.to_async();
             Box::new(move || {
@@ -3841,6 +3842,18 @@ impl Window {
             .set_background_appearance(background_appearance);
     }
 
+    /// Normal and highlighted system colours in high contrast.
+    #[cfg(windows)]
+    pub fn caption_contrast(&self) -> Option<[(Hsla, Hsla); 2]> {
+        self.platform_window.caption_contrast()
+    }
+
+    /// Invoke a caption control through the normal system command path.
+    #[cfg(windows)]
+    pub fn invoke_caption(&self, area: WindowControlArea) {
+        self.platform_window.invoke_caption(area);
+    }
+
     /// Mark the window as dirty at the platform level.
     pub fn set_window_edited(&mut self, edited: bool) {
         self.platform_window.set_edited(edited);
@@ -4416,6 +4429,8 @@ impl Window {
         let previous_focus_path = self.rendered_frame.focus_path();
         let previous_window_active = self.rendered_frame.window_active;
         mem::swap(&mut self.rendered_frame, &mut self.next_frame);
+        #[cfg(windows)]
+        crate::fast::composition::publish_caption(self);
         self.scene_animation_interval
             .set(self.rendered_frame.scene.animation_frame_interval());
         self.next_frame.clear();

@@ -69,7 +69,7 @@ unsafe extern "system" fn messages(
     _: usize,
 ) -> LRESULT {
     match msg {
-        WM_LBUTTONDOWN => {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             crate::press::pressed();
             let client = POINT {
                 x: l.0 as i16 as i32,
@@ -89,17 +89,21 @@ unsafe extern "system" fn messages(
             }
         }
         WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP | WM_POINTERENTER | WM_POINTERLEAVE => {
-            if forward(hwnd, msg, w.0 as u16 as u32).unwrap_or(false) {
-                return LRESULT(0);
+            let id = w.0 as u16 as u32;
+            if msg == WM_POINTERDOWN {
+                forget_contact(hwnd, id);
+            }
+            match forward(hwnd, msg, id) {
+                Ok(true) => return LRESULT(0),
+                Ok(false) => {}
+                Err(_) => {
+                    // A failed handoff must not leave the id on a page if
+                    // Windows promotes the contact to mouse input.
+                    forget_contact(hwnd, id);
+                }
             }
         }
-        WM_POINTERCAPTURECHANGED => {
-            for p in pages(hwnd) {
-                p.contacts
-                    .borrow_mut()
-                    .retain(|id| *id != w.0 as u16 as u32);
-            }
-        }
+        WM_NCPOINTERDOWN | WM_POINTERCAPTURECHANGED => forget_contact(hwnd, w.0 as u16 as u32),
         WM_CAPTURECHANGED => {
             for page in pages(hwnd) {
                 page.buttons.set(0);
@@ -136,6 +140,42 @@ unsafe extern "system" fn messages(
     unsafe { DefSubclassProc(hwnd, msg, w, l) }
 }
 
+fn forget_contact(hwnd: HWND, id: u32) {
+    for page in pages(hwnd) {
+        page.contacts.borrow_mut().retain(|held| *held != id);
+    }
+}
+
+fn page_may_start(msg: u32, flags: POINTER_FLAGS, hit: u32) -> bool {
+    hit == HTCLIENT
+        && msg != WM_POINTERUP
+        && (msg == WM_POINTERDOWN || !flags.contains(POINTER_FLAG_INCONTACT))
+        && !flags.contains(POINTER_FLAG_CANCELED)
+}
+
+#[test]
+fn a_contact_from_the_caption_cannot_be_adopted_by_a_page() {
+    for hit in [HTMINBUTTON, HTMAXBUTTON, HTCLOSE, HTCAPTION, HTTOPRIGHT] {
+        assert!(!page_may_start(WM_POINTERDOWN, POINTER_FLAG_INCONTACT, hit));
+    }
+    assert!(!page_may_start(
+        WM_POINTERUPDATE,
+        POINTER_FLAG_INCONTACT,
+        HTCLIENT
+    ));
+    assert!(!page_may_start(WM_POINTERUP, POINTER_FLAG_UP, HTCLIENT));
+    assert!(page_may_start(
+        WM_POINTERDOWN,
+        POINTER_FLAG_INCONTACT,
+        HTCLIENT
+    ));
+    assert!(page_may_start(
+        WM_POINTERUPDATE,
+        POINTER_FLAG_INRANGE,
+        HTCLIENT
+    ));
+}
+
 fn forward(hwnd: HWND, msg: u32, id: u32) -> Result<bool> {
     let mut info = POINTER_INFO::default();
     unsafe {
@@ -151,6 +191,16 @@ fn forward(hwnd: HWND, msg: u32, id: u32) -> Result<bool> {
     let held = pages(hwnd)
         .into_iter()
         .find(|p| p.contacts.borrow().contains(&id));
+    // Keep an entire contact with the owner of its down. Implicit capture
+    // can deliver a caption's updates and up as client pointer messages.
+    if held.is_none() {
+        let screen = info.ptPixelLocation;
+        let packed = LPARAM((screen.x as u16 as isize) | ((screen.y as u16 as isize) << 16));
+        let hit = unsafe { SendMessageW(hwnd, WM_NCHITTEST, Some(WPARAM(0)), Some(packed)) };
+        if !page_may_start(msg, info.pointerFlags, hit.0 as u32) {
+            return Ok(false);
+        }
+    }
     let Some(page) = held.or_else(|| at(hwnd, point)) else {
         return Ok(false);
     };
@@ -164,7 +214,7 @@ fn forward(hwnd: HWND, msg: u32, id: u32) -> Result<bool> {
         if !contacts.contains(&id) {
             contacts.push(id);
         }
-    } else if msg == WM_POINTERUP {
+    } else if msg == WM_POINTERUP || info.pointerFlags.contains(POINTER_FLAG_CANCELED) {
         page.contacts.borrow_mut().retain(|held| *held != id);
     }
     let local = |s| {

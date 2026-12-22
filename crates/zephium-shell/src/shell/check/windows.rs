@@ -23,7 +23,9 @@ impl<H: Capture> Check<'_, H> {
         use gpui::{point, px};
         use zephium_ui::tokens::size;
 
-        let width = self.cx.update(|w, _| w.viewport_size().width)?;
+        let (width, maximized) = self
+            .cx
+            .update(|w, _| (w.viewport_size().width, w.is_maximized()))?;
         let middle = (size::rim() + size::field_bar()) / 2.;
         let at = |n: f32| point(width - size::caption_button() * n, middle);
         let handle = self.cx.window_handle();
@@ -37,7 +39,9 @@ impl<H: Capture> Check<'_, H> {
                 system::caption_hit(handle, center, self.cx)?,
                 system::caption_hit(handle, point(center.x, px(1.)), self.cx)?,
             ];
-            observed(name, hits == [expected; 2], hits);
+            // HTTOP owns the restored frame, including the strip over each button.
+            let top = if maximized { expected } else { 12 };
+            observed(name, hits == [expected, top], hits);
         }
 
         for (name, position) in [("maximize", at(1.5)), ("close", at(0.5))] {

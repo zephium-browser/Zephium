@@ -23,9 +23,8 @@
 //! - input is queued in arrival order and dispatched on a later main-thread
 //!   turn; the platform gets the default result, as it did when the borrow
 //!   failed;
-//! - the window-control hit test must answer synchronously and only reads
-//!   last frame's hitboxes, so it answers `None` (client area) for that one
-//!   message; the next mouse message asks again.
+//! - Windows reads the published caption rectangles without borrowing
+//!   the app. Platforms using the hover callback get `None` while borrowed.
 
 use std::{
     cell::{Cell, RefCell},
@@ -130,6 +129,11 @@ pub(crate) fn register(
     handle: AnyWindowHandle,
     cx: AsyncApp,
 ) {
+    #[cfg(windows)]
+    platform_window.on_caption_changed(Box::new({
+        let cx = cx.clone();
+        move || refresh_when_free(handle, cx.clone())
+    }));
     let this = Rc::new(ReentrantWindowCallbacks {
         handle,
         cx,
@@ -152,9 +156,18 @@ pub(crate) fn register(
         let this = this.clone();
         move |event| ReentrantWindowCallbacks::input(&this, event)
     }));
-    platform_window.on_hit_test_window_control_at(Box::new(move |position| {
-        ReentrantWindowCallbacks::hit_test_window_control(&this, position)
-    }));
+    // Native Windows reads the published map even during a nested update.
+    // The test platform also accepts direct point queries.
+    if cfg!(any(
+        not(windows),
+        test,
+        feature = "test-support",
+        feature = "bench-support"
+    )) {
+        platform_window.on_hit_test_window_control_at(Box::new(move |position| {
+            ReentrantWindowCallbacks::hit_test_window_control(&this, position)
+        }));
+    }
 }
 
 impl ReentrantWindowCallbacks {
@@ -214,6 +227,20 @@ impl ReentrantWindowCallbacks {
                     != (platform.content_size(), platform.scale_factor())
             {
                 return None;
+            }
+            #[cfg(windows)]
+            if let Some(at) = position {
+                return crate::fast::composition::with_caption_regions(
+                    &window.rendered_frame,
+                    |regions| {
+                        for (bounds, area) in regions {
+                            if bounds.contains(&at) {
+                                return area;
+                            }
+                        }
+                        None
+                    },
+                );
             }
             window
                 .rendered_frame
