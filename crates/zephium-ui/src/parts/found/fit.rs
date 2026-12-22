@@ -127,6 +127,13 @@ fn cut(text: &str, end: Option<usize>, prose: bool) -> Option<String> {
     let whole =
         text[room.len()..].starts_with(char::is_whitespace) || room.ends_with(char::is_whitespace);
     let mut out = room.trim_end_matches(LOOSE).to_owned();
+    // So little inside brackets says nothing.
+    let began = |at: &usize| *at > 0 && out.len() - at < 12 && !out[*at..].contains(')');
+    if let Some(at) = out.rfind('(').filter(began) {
+        out.truncate(out[..at].trim_end_matches(LOOSE).len());
+        out.push(GOES_ON);
+        return Some(out);
+    }
     out.push(GOES_ON);
     if !whole {
         // A single word longer than the place is all there is to show.
@@ -207,6 +214,9 @@ fn a_text_ends_with_a_sentence_or_a_whole_word() {
     let said = "He called it “the basis of all progress.” Later he went home again";
     let want = Some("He called it “the basis of all progress.”");
     assert_eq!(cut(said, end(said, "Later he"), true).as_deref(), want);
+    let began = "William King-Noel, 1st Earl of Lovelace (m. 1835–1852)";
+    let want = Some("William King-Noel, 1st Earl of Lovelace…");
+    assert_eq!(cut(began, end(began, "(m. "), false).as_deref(), want);
     let inside = "The tower (from the Lat. Turris) is open every day of the year";
     let want = Some("The tower (from the Lat. Turris) is…");
     assert_eq!(
