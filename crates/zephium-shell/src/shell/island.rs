@@ -172,7 +172,32 @@ impl Shell {
     fn over_island(&mut self, wide: Pixels, cx: &mut Context<Self>) -> (Over, Option<AnyElement>) {
         let over_page = self.place != Place::Canvas;
         if let Some(voice) = self.island.voice.clone() {
-            return (Over::Voice, Some(self.voice_part(voice, wide, cx)));
+            let sheet = self.stop_sheet(cx).or_else(|| self.voice_review(wide, cx));
+            let limits = self.live_limits().map(|(seconds, micros, low)| {
+                let amount = micros as f64 / 1e6;
+                div()
+                    .step(text::body())
+                    .text_color(cx.look().ink.primary)
+                    .child(if low {
+                        format!("Near the voice limit · up to {seconds}s or ${amount:.2}")
+                    } else {
+                        format!("Up to {seconds}s or ${amount:.2} left")
+                    })
+            });
+            let row = self.voice_part(voice, wide, cx);
+            return (
+                Over::Voice,
+                Some(
+                    div()
+                        .w(wide)
+                        .flex()
+                        .flex_col()
+                        .children(sheet.map(|s| s.width(wide).bare()))
+                        .children(limits)
+                        .child(row)
+                        .into_any_element(),
+                ),
+            );
         }
         if self.flow.stop.is_some() {
             let sheet = self.stop_sheet(cx).map(|sheet| {

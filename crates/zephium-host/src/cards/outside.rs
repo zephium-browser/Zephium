@@ -350,14 +350,8 @@ impl Outside {
     }
     /// The person picks the folder. Speech can name an installed built-in
     /// agent but cannot specify an executable, switch modes or grant access.
-    pub async fn start_named(
-        &self,
-        scope: Scope,
-        name: String,
-        words: String,
-        folder: std::path::PathBuf,
-    ) -> Result<ResourceId, Error> {
-        let provider = tokio::task::spawn_blocking(move || {
+    async fn named(name: String) -> Result<agent::Provider, Error> {
+        tokio::task::spawn_blocking(move || {
             let name = name.to_ascii_lowercase();
             let kind = name.strip_suffix(" code").unwrap_or(&name);
             agent::installed(&Default::default()).into_iter().find(|p| {
@@ -370,7 +364,22 @@ impl Outside {
         })
         .await
         .map_err(|_| Error::Unavailable)?
-        .ok_or(Error::Unavailable)?;
+        .ok_or(Error::Unavailable)
+    }
+    pub async fn coding_doer(
+        name: String,
+        folder: std::path::PathBuf,
+    ) -> Result<zephium_core::product::Doer, Error> {
+        zephium_product::outside::coding(&Self::named(name).await?, folder)
+    }
+    pub async fn start_named(
+        &self,
+        scope: Scope,
+        name: String,
+        words: String,
+        folder: std::path::PathBuf,
+    ) -> Result<ResourceId, Error> {
+        let provider = Self::named(name).await?;
         let spec = agent::StartSpec {
             id: agent::SessionId(u128::from_be_bytes(ResourceId::generate().bytes()).into()),
             provider,

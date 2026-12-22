@@ -24,6 +24,9 @@ use tokio_tungstenite::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
     Network,
+    Service,
+    Daily,
+    Credit,
     Account,
     Limit,
     Device(Fault),
@@ -44,6 +47,11 @@ pub enum Action {
     Agent,
     Coding,
     Status,
+    Find,
+    Close,
+    Answer,
+    Save,
+    Assign,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -60,22 +68,41 @@ pub enum Status {
 
 fn declaration() -> serde_json::Value {
     let tools = [
+        (Action::Find, "Reveal a card. Text is @number from the current view, exact name, this, left or right."),
+        (Action::Close, "Close one open page card. Text as for find."),
+        (Action::Answer, "Answer the displayed question. Text is the exact words the person spoke. Never infer consent."),
+        (Action::Save, "Only when explicitly asked to keep our talk. Text is note or tasks; for tasks add one title per newline."),
+        (Action::Assign, "Schedule work. Text is three lines: me, Zephium or named coding agent; local YYYY-MM-DD HH:MM or now; task title."),
         (Action::Search, "Show a search on the canvas. Text is the query including weather, time, movie or product as applicable."),
-        (Action::Open, "Go to a site. Text is the public hostname only."),
+        (Action::Open, "Go to a site. Text is the public hostname or a card reference as for find."),
         (Action::Result, "Open a visible search result. Text is its one-based number as digits."),
-        (Action::Read, "Ask about the front page or selection. Text is the question."),
+        (Action::Read, "Ask about the front page or selection. Text is the question, optionally prefixed with @number and newline."),
         (Action::Note, "Make a note. Text is the note."),
         (Action::Task, "Add a task. Text is the title including any due date."),
-        (Action::Arrange, "Place this card next to another. Text is the other card's title."),
+        (Action::Arrange, "Place this card next to another. Text is the other card reference as for find, or these two to arrange the selected pair."),
         (Action::Agent, "Start the main agent for research, decisions or work. Text is the request."),
         (Action::Coding, "Start a specifically named coding agent. Text is its name, a newline and the task."),
-        (Action::Status, "Check progress of the current run. Text is empty.")
+        (Action::Status, "Check progress. Text is empty for the current run or the name of its agent.")
     ];
     let tools = tools.map(|(name, description)| json!({"name":name, "description":description}));
     json!({"type":"open", "tools":tools})
 }
 
+/// Ordered facts for one foreground session. Captions replace the current
+/// speaker's draft. Only the final snapshot belongs in the conversation.
 pub enum Event {
+    Limits {
+        seconds: u32,
+        micros: u64,
+        low: bool,
+    },
+    Interrupted,
+    Caption {
+        own: bool,
+        words: String,
+        complete: bool,
+    },
+    Waiting,
     Connecting,
     Hearing,
     Listening([f32; 5]),
@@ -104,7 +131,42 @@ impl Call {
         }
     }
 }
+pub struct Service {
+    id: Option<tokio_tungstenite::tungstenite::http::HeaderValue>,
+    url: String,
+    authorization: tokio_tungstenite::tungstenite::http::HeaderValue,
+}
+impl Service {
+    pub fn hosted(origin: &str, bearer: &str, id: &str) -> Result<Self, Failure> {
+        let host = origin
+            .trim_end_matches('/')
+            .strip_prefix("https://")
+            .ok_or(Failure::Service)?;
+        if host.is_empty() || host.contains(['/', '?', '#', '@']) {
+            return Err(Failure::Service);
+        }
+        let mut service = Self::new(format!("wss://{host}/v1/voice"), bearer)?;
+        service.id = Some(id.parse().map_err(|_| Failure::Protocol)?);
+        Ok(service)
+    }
+    pub fn local(port: u16, id: &str) -> Result<Self, Failure> {
+        Self::new(format!("ws://127.0.0.1:{port}/v1/voice"), id)
+    }
+    fn new(url: String, bearer: &str) -> Result<Self, Failure> {
+        let mut authorization = tokio_tungstenite::tungstenite::http::HeaderValue::from_str(
+            &format!("Bearer {bearer}"),
+        )
+        .map_err(|_| Failure::Account)?;
+        authorization.set_sensitive(true);
+        Ok(Self {
+            url,
+            authorization,
+            id: None,
+        })
+    }
+}
 pub struct Session {
+    view: mpsc::Sender<(u64, String)>,
     control: Arc<Control>,
     muted: watch::Sender<bool>,
     current: Arc<AtomicU64>,
@@ -133,8 +195,18 @@ impl Session {
         self.current.fetch_add(1, Ordering::AcqRel);
         self.muted.send_replace(on);
     }
-    pub fn start_local(session: String, control: Arc<Control>) -> (Self, mpsc::Receiver<Event>) {
-        let result = Self::with_audio(8787, session, control.clone(), Arc::new(SystemAudio));
+    pub fn describe(&self, view: String) {
+        if view.len() <= 4096 {
+            let _ = self
+                .view
+                .try_send((self.current.load(Ordering::Acquire), view));
+        }
+    }
+    pub fn start(
+        service: impl Future<Output = Result<Service, Failure>> + Send + 'static,
+        control: Arc<Control>,
+    ) -> (Self, mpsc::Receiver<Event>) {
+        let result = Self::begin(service, control.clone(), Arc::new(SystemAudio));
         #[cfg(target_os = "macos")]
         let result = {
             let (mut s, events) = result;
@@ -149,12 +221,24 @@ impl Session {
         control: Arc<Control>,
         audio: Arc<dyn Audio>,
     ) -> (Self, mpsc::Receiver<Event>) {
+        Self::begin(
+            async move { Service::local(port, &session) },
+            control,
+            audio,
+        )
+    }
+    fn begin(
+        service: impl Future<Output = Result<Service, Failure>> + Send + 'static,
+        control: Arc<Control>,
+        audio: Arc<dyn Audio>,
+    ) -> (Self, mpsc::Receiver<Event>) {
+        let (view, views) = mpsc::channel(2);
         let (announce, answers) = mpsc::channel(1);
-        let (events, rx) = mpsc::channel(16);
+        let (events, rx) = mpsc::channel(48);
         let (muted, mute) = watch::channel(false);
         let current = Arc::new(AtomicU64::new(0));
         let mut driver = Driver {
-            port,
+            views,
             audio,
             answers,
             control: control.clone(),
@@ -163,14 +247,17 @@ impl Session {
             current: current.clone(),
         };
         let worker = tokio::spawn(async move {
-            let end = timeout(Duration::from_secs(180), driver.run(session))
-                .await
-                .unwrap_or(Failure::Limit);
+            let end = match timeout(Duration::from_secs(20), service).await {
+                Ok(Ok(service)) => driver.run(service).await,
+                Ok(Err(reason)) => reason,
+                Err(_) => Failure::Network,
+            };
             driver.current.fetch_add(1, Ordering::AcqRel);
             let _ = driver.events.send(Event::Ended(end)).await;
         });
         (
             Self {
+                view,
                 control,
                 muted,
                 current,
@@ -184,7 +271,7 @@ impl Session {
     }
 }
 struct Driver {
-    port: u16,
+    views: mpsc::Receiver<(u64, String)>,
     audio: Arc<dyn Audio>,
     answers: mpsc::Receiver<(u64, String)>,
     control: Arc<Control>,
@@ -196,6 +283,16 @@ struct Driver {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Incoming {
     Ready,
+    Limits {
+        seconds: u32,
+        micros: u64,
+        low: bool,
+    },
+    Caption {
+        own: bool,
+        words: String,
+        complete: bool,
+    },
     Renewed,
     Interrupt,
     Thinking,
@@ -224,7 +321,7 @@ impl Driver {
     fn emit(&self, event: Event) -> Result<(), Failure> {
         self.events.try_send(event).map_err(|_| Failure::Stopped)
     }
-    async fn run(&mut self, session: String) -> Failure {
+    async fn run(&mut self, session: Service) -> Failure {
         for attempt in 0..=2 {
             if self.control.stopped() {
                 return Failure::Stopped;
@@ -250,16 +347,18 @@ impl Driver {
         }
         Failure::Network
     }
-    async fn connect(&mut self, session: &str) -> Result<(), Failure> {
-        let mut request = format!("ws://127.0.0.1:{}/v1/voice", self.port)
+    async fn connect(&mut self, session: &Service) -> Result<(), Failure> {
+        let mut request = session
+            .url
+            .as_str()
             .into_client_request()
-            .map_err(|_| Failure::Protocol)?;
-        request.headers_mut().insert(
-            "authorization",
-            format!("Bearer {session}")
-                .parse()
-                .map_err(|_| Failure::Account)?,
-        );
+            .map_err(|_| Failure::Service)?;
+        request
+            .headers_mut()
+            .insert("authorization", session.authorization.clone());
+        if let Some(id) = &session.id {
+            request.headers_mut().insert("x-zephium-voice", id.clone());
+        }
         let config = WebSocketConfig::default()
             .max_message_size(Some(16384))
             .max_frame_size(Some(16384));
@@ -275,6 +374,19 @@ impl Driver {
             {
                 Failure::Account
             }
+            tokio_tungstenite::tungstenite::Error::Http(r) => match r.status().as_u16() {
+                402 | 429
+                    if r.headers()
+                        .get("x-zephium-limit")
+                        .is_some_and(|v| v == "daily") =>
+                {
+                    Failure::Daily
+                }
+                402 => Failure::Credit,
+                429 => Failure::Limit,
+                404 | 426 | 501 | 503 => Failure::Service,
+                _ => Failure::Network,
+            },
             _ => Failure::Network,
         })?;
         if self.control.stopped() {
@@ -288,6 +400,9 @@ impl Driver {
     async fn exchange(&mut self, ws: &mut Socket) -> Result<(), Failure> {
         let (reply, mut results) = mpsc::channel(4);
         let mut device = Device::new(self.control.clone());
+        let mut speech = audio::Speech::default();
+        let mut local = None;
+        let mut remote = false;
         let mut ready = false;
         let mut muted = false;
         let mut levels = [0.; 5];
@@ -309,8 +424,10 @@ impl Driver {
                 Frame(Result<audio::Frame, Fault>),
                 Wire(Message),
                 Answer(u64, String),
+                View(u64, String),
             }
             let next = tokio::select! {
+                Some((epoch,view)) = self.views.recv(), if ready && !muted => Next::View(epoch,view),
                 _ = tick.tick() => Next::Tick,
                 _ = self.mute.changed(), if ready => Next::Mute,
                 Some((generation,id,status)) = results.recv() => Next::Result(generation,id,status),
@@ -322,6 +439,11 @@ impl Driver {
                 return Err(Failure::Stopped);
             }
             match next {
+                Next::View(epoch, view) => {
+                    if epoch == self.current.load(Ordering::Acquire) {
+                        send(ws, wire(json!({"type":"view","text":view}))).await?;
+                    }
+                }
                 Next::Answer(generation, text) => {
                     if generation == self.current.load(Ordering::Acquire) {
                         send(ws, wire(json!({"type":"announce", "text":text}))).await?;
@@ -339,6 +461,7 @@ impl Driver {
                         device.check()?;
                         if speaking && listening && device.empty() {
                             speaking = false;
+                            self.emit(Event::Waiting)?;
                             self.emit(Event::Listening(levels))?;
                         }
                     }
@@ -346,6 +469,9 @@ impl Driver {
                 Next::Mute => {
                     muted = *self.mute.borrow_and_update();
                     self.current.fetch_add(1, Ordering::AcqRel);
+                    speech = audio::Speech::default();
+                    local = None;
+                    remote = false;
                     device.stop();
                     send(ws, wire(json!({"type":"mute", "on":muted}))).await?;
                     if muted {
@@ -366,6 +492,32 @@ impl Driver {
                     if *self.mute.borrow() || self.control.stopped() {
                         continue;
                     }
+                    match speech.observe(samples.peak) {
+                        Some(true) if local.is_none() && !remote => {
+                            self.current.fetch_add(1, Ordering::AcqRel);
+                            local = Some((device.interrupt(), Instant::now()));
+                            if speaking {
+                                self.emit(Event::Interrupted)?;
+                            }
+                            speaking = false;
+                            listening = true;
+                            self.emit(Event::Hearing)?;
+                        }
+                        Some(false) => {
+                            listening = false;
+                            self.emit(Event::Thinking)?;
+                        }
+                        // A pause within an utterance must not retarget a question.
+                        Some(true) => listening = true,
+                        _ => {}
+                    }
+                    if local.is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(2))
+                        && !speech.talking()
+                    {
+                        local = None;
+                        listening = true;
+                        self.emit(Event::Waiting)?;
+                    }
                     if device.meter_due() && listening && !speaking {
                         levels.rotate_left(1);
                         levels[4] = samples.peak;
@@ -376,6 +528,7 @@ impl Driver {
                 Next::Wire(message) => match message {
                     Message::Close(frame) => {
                         return Err(match frame.as_ref().map(|f| f.reason.as_str()) {
+                            Some("daily") => Failure::Daily,
                             Some("limit") => Failure::Limit,
                             Some("account") => Failure::Account,
                             Some("invalid") => Failure::Protocol,
@@ -384,7 +537,7 @@ impl Driver {
                         })
                     }
                     Message::Binary(bytes) if ready => {
-                        if !muted {
+                        if !muted && local.is_none() {
                             device.enqueue(&bytes)?;
                             if !speaking {
                                 speaking = true;
@@ -411,18 +564,54 @@ impl Driver {
                                 }
                             }
                             _ if !ready => return Err(Failure::Protocol),
-                            Incoming::Renewed => renewed = Instant::now(),
-                            Incoming::Interrupt => {
-                                self.current.fetch_add(1, Ordering::AcqRel);
-                                let ms = device.interrupt();
-                                speaking = false;
-                                listening = true;
-                                send(ws, wire(json!({"type":"played", "ms":ms}))).await?;
-                                if !muted {
-                                    self.emit(Event::Hearing)?
+                            Incoming::Limits {
+                                seconds,
+                                micros,
+                                low,
+                            } => self.emit(Event::Limits {
+                                seconds,
+                                micros,
+                                low,
+                            })?,
+                            Incoming::Caption {
+                                own,
+                                words,
+                                complete,
+                            } => {
+                                if !muted && words.len() <= 4096 && local.is_none() {
+                                    let event = Event::Caption {
+                                        own,
+                                        words,
+                                        complete,
+                                    };
+                                    if complete {
+                                        self.emit(event)?
+                                    } else {
+                                        let _ = self.events.try_send(event);
+                                    }
                                 }
                             }
+                            Incoming::Renewed => renewed = Instant::now(),
+                            Incoming::Interrupt => {
+                                remote = true;
+                                let ms = if let Some((ms, _)) = local.take() {
+                                    ms
+                                } else {
+                                    self.current.fetch_add(1, Ordering::AcqRel);
+                                    if speaking {
+                                        self.emit(Event::Interrupted)?;
+                                    }
+                                    if !muted {
+                                        self.emit(Event::Hearing)?;
+                                    }
+                                    speaking = false;
+                                    listening = true;
+                                    device.interrupt()
+                                };
+                                send(ws, wire(json!({"type":"played", "ms":ms}))).await?;
+                            }
                             Incoming::Thinking => {
+                                remote = false;
                                 listening = false;
                                 if !muted {
                                     self.emit(Event::Thinking)?
@@ -437,7 +626,7 @@ impl Driver {
                                 {
                                     return Err(Failure::Protocol);
                                 }
-                                if !muted && !*self.mute.borrow() {
+                                if local.is_none() && !muted && !*self.mute.borrow() {
                                     self.emit(Event::Call(Call {
                                         action: name,
                                         text,
@@ -449,8 +638,12 @@ impl Driver {
                                 }
                             }
                             Incoming::Done => {
+                                if local.is_some() || remote {
+                                    continue;
+                                }
                                 listening = true;
                                 if !muted && !speaking {
+                                    self.emit(Event::Waiting)?;
                                     self.emit(Event::Listening(levels))?
                                 }
                             }
@@ -463,5 +656,60 @@ impl Driver {
                 },
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    struct Route(mpsc::Sender<Arc<Link>>);
+    impl Audio for Route {
+        fn run(&self, port: &Arc<Link>) -> Result<(), Fault> {
+            self.0
+                .try_send(port.clone())
+                .map_err(|_| Fault::DeviceLost)?;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn mute_and_sleep_revoke_the_old_capture_even_after_a_new_route_starts() {
+        timeout(Duration::from_secs(5), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (routes, mut opened) = mpsc::channel(2);
+            let owner = Arc::new(Control::default());
+            let (session, mut events) = Session::with_audio(
+                listener.local_addr().unwrap().port(),
+                "test".into(),
+                owner.clone(),
+                Arc::new(Route(routes)),
+            );
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+            socket.next().await.unwrap().unwrap();
+            socket.send(wire(json!({"type":"ready"}))).await.unwrap();
+            let first = opened.recv().await.unwrap();
+            assert!(first.capture(&[3000; 480]));
+            while !matches!(events.recv().await.unwrap(), Event::Hearing) {}
+            session.mute(true);
+            while !matches!(events.recv().await.unwrap(), Event::Muted) {}
+            session.mute(false);
+            let second = opened.recv().await.unwrap();
+            assert!(!first.capture(&[3000; 480]));
+            assert!(second.capture(&[3000; 480]));
+            owner.signal(Stop::Interrupt);
+            assert!(!second.capture(&[3000; 480]));
+            while let Some(event) = events.recv().await {
+                if let Event::Ended(reason) = event {
+                    assert_eq!(reason, Failure::Stopped);
+                    return;
+                }
+            }
+            panic!("missing end of session")
+        })
+        .await
+        .unwrap()
     }
 }

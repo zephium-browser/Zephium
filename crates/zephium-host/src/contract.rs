@@ -1002,3 +1002,47 @@ impl Positions {
         )
     }
 }
+
+impl Window {
+    /// Resolve credentials off the UI thread, against this window's store.
+    /// Temporary windows never consult a signed-in profile.
+    pub fn live_voice(
+        &self,
+        control: Arc<crate::voice::Control>,
+    ) -> (
+        crate::voice::live::Session,
+        tokio::sync::mpsc::Receiver<crate::voice::live::Event>,
+    ) {
+        use crate::voice::live::{Failure, Service, Session};
+        use zephium_agentic::lead::keys;
+        let (private, temporary, store) = (self.private, self.temporary, self.export_store.clone());
+        Session::start(
+            async move {
+                if private {
+                    return Err(Failure::Service);
+                }
+                if temporary {
+                    runs::local_service().ok_or(Failure::Service)?;
+                    return Service::local(8787, &ResourceId::generate().to_string());
+                }
+                keys::read_before(
+                    tokio::time::Instant::now() + keys::KEY_READ_TIMEOUT,
+                    move || {
+                        let profile = store.upgrade().ok_or(Failure::Stopped)?;
+                        let hosted =
+                            crate::account::card_session(&profile).ok_or(Failure::Account)?;
+                        let token = hosted.session().bearer().map_err(|_| Failure::Account)?;
+                        Service::hosted(
+                            &hosted.base(),
+                            token.expose(),
+                            &ResourceId::generate().to_string(),
+                        )
+                    },
+                )
+                .await
+                .map_err(|_| Failure::Account)?
+            },
+            control,
+        )
+    }
+}

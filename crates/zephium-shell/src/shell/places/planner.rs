@@ -1456,20 +1456,48 @@ impl Shell {
         if self.store.link.private {
             return self.notice("Tasks stay out of private pages", cx);
         }
+        self.add_voice_tasks(std::iter::once(words), cx)
+    }
+    pub(in crate::shell) fn add_voice_tasks<'a>(
+        &mut self,
+        words: impl Iterator<Item = &'a str>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.store.link.private {
+            return;
+        }
         let today = self.today();
         let mut plan = Planner::default();
-        let parsed = plan.read(words, today);
-        if parsed.title.is_empty() || parsed.title.len() > 1024 || parsed.labels.len() > 32 {
-            return self.notice("Use a short title and at most 32 labels", cx);
+        let mut tasks = Vec::new();
+        for word in words {
+            let parsed = plan.read(word, today);
+            if tasks.len() >= 16
+                || parsed.title.is_empty()
+                || parsed.title.len() > 1024
+                || parsed.labels.len() > 32
+            {
+                return self.notice("Use a short title and at most 32 labels", cx);
+            }
+            tasks.push(plan.capture(parsed, today))
         }
-        let task = plan.capture(parsed, today);
+        let count = tasks.len();
+        if count == 0 {
+            return;
+        }
         let scope = self.store.scope().0;
         self.then(
-            Ask::Planner(self.store.state.revision, Edit::Add(vec![task], None)),
+            Ask::Planner(self.store.state.revision, Edit::Add(tasks, None)),
             move |s, done, _, cx| {
                 if s.store.scope().0 == scope && done.is_some() {
                     s.places.planner.key = None;
-                    s.confirmed("Task added", cx);
+                    s.confirmed(
+                        if count == 1 {
+                            "Task added"
+                        } else {
+                            "Tasks added"
+                        },
+                        cx,
+                    );
                 }
             },
         );

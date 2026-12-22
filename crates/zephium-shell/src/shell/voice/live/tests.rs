@@ -8,7 +8,7 @@ fn frame_time() -> Duration {
 
 struct Files {
     requests: Mutex<mpsc::Receiver<Vec<i16>>>,
-    end: mpsc::Sender<Instant>,
+    end: mpsc::Sender<(Instant, Instant)>,
     sound: mpsc::Sender<Instant>,
 }
 
@@ -17,9 +17,11 @@ impl Audio for Files {
         let mut input = vec![].into_iter();
         let mut waiting = false;
         let mut next = Instant::now();
+        let mut started = next;
         let requests = self.requests.lock().map_err(|_| Fault::DeviceLost)?;
         while port.active() {
             if let Ok(samples) = requests.try_recv() {
+                started = Instant::now();
                 input = samples.into_iter();
                 waiting = true;
             }
@@ -29,7 +31,7 @@ impl Audio for Files {
                 return Err(Fault::DeviceLost);
             }
             if before > 0 && input.len() == 0 {
-                let _ = self.end.send(Instant::now());
+                let _ = self.end.send((started, Instant::now()));
             }
             let mut output = [0.; 480];
             port.render(&mut output);
@@ -64,6 +66,7 @@ fn spoken_requests() -> anyhow::Result<()> {
             }),
         );
         b.update(|s, _, cx| s.attach_live(session, cx))?;
+        let scripted = std::env::var("VOICE_SCRIPTED").as_deref() == Ok("1");
         let mut usage = 0;
         let mut missed = 0;
         for i in 1..=6 {
@@ -79,6 +82,11 @@ fn spoken_requests() -> anyhow::Result<()> {
             )?;
             let begin = Instant::now();
             let mut drawn = None;
+            let mut hearing = None;
+            let mut thinking = None;
+            let mut heard = false;
+            let mut said = false;
+            let mut level = false;
             let mut action = None;
             let mut speaking = false;
             loop {
@@ -93,6 +101,23 @@ fn spoken_requests() -> anyhow::Result<()> {
                 };
                 let call = matches!(event, Event::Call(_));
                 match &event {
+                    Event::Hearing => {
+                        hearing.get_or_insert_with(Instant::now);
+                    }
+                    Event::Thinking => {
+                        thinking.get_or_insert_with(Instant::now);
+                    }
+                    Event::Caption {
+                        own: true,
+                        complete: true,
+                        ..
+                    } => heard = true,
+                    Event::Caption {
+                        own: false,
+                        complete: true,
+                        ..
+                    } => said = true,
+                    Event::Listening(peaks) if !speaking => level |= peaks.iter().any(|p| *p > 0.),
                     Event::Ended(e) => anyhow::bail!("session ended {e:?}"),
                     Event::Call(c) => {
                         action = Some(c.action);
@@ -122,8 +147,20 @@ fn spoken_requests() -> anyhow::Result<()> {
                     drawn = Some(Instant::now());
                 }
             }
-            let end = ended.recv_timeout(Duration::from_secs(1))?;
+            let (onset, end) = ended.recv_timeout(Duration::from_secs(1))?;
             let first = sounds.recv_timeout(Duration::from_secs(1))?;
+            if scripted {
+                let start = hearing
+                    .unwrap()
+                    .saturating_duration_since(onset)
+                    .as_millis();
+                let stop = thinking.unwrap().saturating_duration_since(end).as_millis();
+                println!("edges {i} start {start} ms end {stop} ms");
+                anyhow::ensure!(start < 100 && stop < 100 && level && heard && said);
+                anyhow::ensure!(
+                    drawn.is_some_and(|d| d.saturating_duration_since(end).as_millis() < 350)
+                );
+            }
             let expected = match i {
                 5 => Action::Note,
                 6 => Action::Task,
@@ -141,6 +178,34 @@ fn spoken_requests() -> anyhow::Result<()> {
                 first.saturating_duration_since(end).as_millis(),
                 usage as f64 / 1e6
             );
+        }
+        if scripted {
+            b.update(|s, w, cx| {
+                let active = s.voice.live.as_ref().unwrap();
+                assert!(active.history.contains("Lisbon") && active.history.contains("Working"));
+                assert!(active.limits.is_some());
+                for (action, body) in [
+                    (Action::Save, "note"),
+                    (Action::Save, "tasks\nReview notes\nPrepare a draft"),
+                    (
+                        Action::Assign,
+                        "Zephium\n2099-01-02 14:15\nReview shopping list",
+                    ),
+                ] {
+                    assert!(matches!(
+                        s.propose_voice(action, body, w, cx),
+                        Status::Waiting
+                    ));
+                    assert!(s
+                        .voice_review(zephium_ui::tokens::size::ask(), cx)
+                        .is_some());
+                    s.drop_voice_proposal(cx);
+                }
+                assert!(matches!(
+                    s.propose_voice(Action::Assign, "me\n2020-01-02 18:00\nLate", w, cx),
+                    Status::Unavailable
+                ));
+            })?;
         }
         b.update(|s, _, cx| s.cancel_voice(cx))?;
         anyhow::ensure!(missed == 0, "{missed} unexpected actions");
@@ -160,14 +225,14 @@ fn no_navigation_to_local_resources_or_calls_after_a_selection_change() -> anyho
             "example.org?token=a",
         ] {
             b.update(|s, w, cx| {
-                let turn = Turn::capture(s, cx);
+                let turn = Turn::capture(s, None, cx);
                 assert!(matches!(
                     s.act_live(Action::Open, target, turn, w, cx),
                     Status::Unavailable
                 ));
             })?;
         }
-        let turn = b.update(|s, _, cx| Turn::capture(s, cx))?;
+        let turn = b.update(|s, _, cx| Turn::capture(s, None, cx))?;
         b.update(|s, _, _| s.new_note("Selection".into()))?;
         b.settle(
             |_| true,
@@ -186,6 +251,97 @@ fn no_navigation_to_local_resources_or_calls_after_a_selection_change() -> anyho
                 .id;
             s.select(card, cx);
             assert!(!turn.valid(s, cx));
+        })
+    })
+}
+
+#[test]
+fn agreement_requires_the_same_question_and_exact_speech() -> anyhow::Result<()> {
+    use flow::Consequence as C;
+    bench::run(|b| {
+        b.update(|s, _, cx| {
+            let mut stop = flow::StopView {
+                command: "Draft".into(),
+                step: "the report".into(),
+                target: Some("Alex".into()),
+                kind: C::Send,
+                site: "Office".into(),
+                always: None,
+            };
+            let yes = "Send the report to Alex";
+            for bad in [
+                "yes",
+                "send it",
+                "send the report to Riley",
+                "do not send the report to Alex",
+            ] {
+                assert!(!work::agreement(&stop, bad));
+            }
+            assert!(work::agreement(&stop, yes));
+            for kind in [C::Pay, C::Enter, C::LetRead, C::Irreversible] {
+                stop.kind = kind;
+                assert!(!work::agreement(
+                    &stop,
+                    &format!("{} the report to Alex", kind.allow())
+                ));
+            }
+            stop.kind = C::Send;
+            s.stop_before(Some(stop.clone()), cx);
+            let mut snapshot = Turn::capture(s, None, cx).view;
+            assert!(matches!(
+                s.answer_live(&snapshot, yes, cx),
+                Status::Unavailable
+            ));
+            snapshot.heard = yes.into();
+            s.stop_before(Some(stop), cx);
+            assert!(matches!(
+                s.answer_live(&snapshot, yes, cx),
+                Status::Unavailable
+            ));
+        })
+    })
+}
+
+#[test]
+fn references_are_local_to_the_visible_turn() -> anyhow::Result<()> {
+    bench::run(|b| {
+        for count in 1..=2 {
+            b.update(|s, _, _| s.new_note(format!("Reference {count}")))?;
+            b.settle(
+                |_| true,
+                |s| {
+                    s.cards()
+                        .iter()
+                        .filter(|c| matches!(c.kind, CardKind::Note(_)))
+                        .count()
+                        == count
+                },
+            )?;
+        }
+        b.update(|s, w, cx| {
+            let cards: Vec<_> = s
+                .cards()
+                .iter()
+                .filter(|c| matches!(c.kind, CardKind::Note(_)))
+                .collect();
+            let point = cards[1].bounds.rect().center();
+            let right = cards[1].id;
+            let left = cards[0].id;
+            s.select(left, cx);
+            let t = Turn::capture(s, Some(point), cx);
+            assert_eq!(t.view.get(s, "this", &t.selected), Some(right));
+            assert_eq!(t.view.get(s, "@0", &t.selected), None);
+            assert!(t.view.describe(s, &t.selected).contains("\"pointed\":true"));
+            assert!(matches!(
+                s.act_live(Action::Close, "this", t, w, cx),
+                Status::Unavailable
+            ));
+            let t = Turn::capture(s, Some(point), cx);
+            assert!(matches!(
+                s.act_live(Action::Find, "this", t, w, cx),
+                Status::Submitted
+            ));
+            assert_eq!(s.canvas_selection(cx), vec![right]);
         })
     })
 }
