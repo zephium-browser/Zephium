@@ -17,9 +17,15 @@ pub struct Prompts {
     pub entries: Vec<crate::cards::Prompt>,
 }
 mod pages;
+#[cfg(target_os = "macos")]
+pub use zephium_webext_macos::SystemNotice;
+#[cfg(windows)]
+mod toast;
 pub(crate) use pages::AppViews;
 pub use pages::{Child, MainThread, PageEvent, PageHandle, PageState, PagesView, PictureBytes};
 pub use runs::{RunAsk, RunsView};
+#[cfg(windows)]
+pub use toast::SystemNotice;
 mod saves;
 mod worker;
 use saves::{Command, Queue};
@@ -274,6 +280,8 @@ pub enum Ask {
     Reopen(CardId, Revision),
     Remove(Vec<CardId>),
     Undo,
+    /// Takes back one closing of these cards, whatever happened since.
+    BringBack(Vec<CardId>),
     Visit(CardId, Revision),
     Reorder {
         workspace: WorkspaceId,
@@ -592,6 +600,7 @@ impl Window {
                     | Ask::Place(_)
                     | Ask::Remove(_)
                     | Ask::Undo
+                    | Ask::BringBack(_)
                     | Ask::Enter(_)
                     | Ask::Today(_)
                     | Ask::Peek(_)

@@ -10,7 +10,7 @@ pub(super) struct Bench {
     pub(super) shell: Entity<Shell>,
     pub(super) window: AnyWindowHandle,
     /// Puts things in the store that a window may not ask for.
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(test)]
     pub(super) product: zephium_host::product::Fixture,
 }
 
@@ -102,7 +102,7 @@ pub(super) fn run_on(
     let (product, writer) = runtime
         .block_on(Product::connect(&profile))
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(test)]
     let fixture = profile
         .fixture()
         .ok_or_else(|| anyhow::anyhow!("no throwaway profile"))?;
@@ -134,7 +134,7 @@ pub(super) fn run_on(
         cx,
         shell,
         window,
-        #[cfg(all(test, target_os = "macos"))]
+        #[cfg(test)]
         product: fixture,
     };
     let result = test(&mut bench);

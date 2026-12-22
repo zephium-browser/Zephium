@@ -1,9 +1,8 @@
 use crate::{Canvas, Detail};
 use gpui::{App, AppContext, Context, RenderImage, Task};
-use image::{Frame, ImageReader, Limits};
+use image::Frame;
 use std::{
     collections::{HashMap, HashSet},
-    io::Cursor,
     sync::Arc,
 };
 
@@ -114,6 +113,17 @@ impl Images {
             self.skipped.insert(key);
             return;
         }
+        // Keep the old image up to this point, including on decode failure.
+        // Once its replacement is available, release both pixels and atlas slot.
+        for detail in [Detail::Far, Detail::Simplified, Detail::Full] {
+            let previous = (key.0, detail);
+            if !self.wanted.contains(&previous)
+                && let Some(old) = self.ready.remove(&previous)
+            {
+                self.bytes -= old.bytes;
+                cx.drop_image(old.pixels, None);
+            }
+        }
         while self.bytes > self.budget - bytes {
             let Some((&old, _)) = self
                 .ready
@@ -161,26 +171,13 @@ fn decode(image: Image, detail: Detail, budget: usize) -> Option<RenderImage> {
     if budget < 4 || image.bytes.len() > 32 * 1024 * 1024 {
         return None;
     }
-    let mut reader = ImageReader::new(Cursor::new(image.bytes))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(128 * 1024 * 1024);
-    reader.limits(limits);
-    let decoded = reader.decode().ok()?;
     let side = match detail {
         Detail::Full => 2048,
         Detail::Simplified => 512,
         Detail::Far => 128,
     };
     let side = side.min(((budget / 4) as f64).sqrt() as u32);
-    let mut rgba = if decoded.width().max(decoded.height()) > side {
-        decoded.thumbnail(side, side).into_rgba8()
-    } else {
-        decoded.into_rgba8()
-    };
+    let mut rgba = crate::thumbnail(&image.bytes, side, 8192, 128 << 20)?;
     for pixel in rgba.pixels_mut() {
         pixel.0.swap(0, 2);
     }
@@ -213,6 +210,15 @@ mod tests {
             assert!(Arc::ptr_eq(&first, &images.get(1, Detail::Full).unwrap()));
             assert!(images.get(3, Detail::Full).is_some());
             assert_eq!(images.bytes, 8);
+            let far = (1, Detail::Far);
+            images.visible.remove(&key(1));
+            images.wanted.remove(&key(1));
+            images.visible.insert(far);
+            images.wanted.insert(far);
+            assert!(Arc::ptr_eq(&first, &images.get(1, Detail::Far).unwrap()));
+            images.finish(far, pixels(), cx);
+            assert_eq!(Arc::strong_count(&first), 1);
+            assert!(images.get(3, Detail::Full).is_some());
             images.clear(cx);
             assert_eq!(images.bytes, 0);
         });

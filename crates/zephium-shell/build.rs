@@ -83,7 +83,10 @@ fn messages() {
     std::fs::write(out.join("messages.rs"), code).expect("write messages");
 }
 
+mod package_blocker;
+
 fn main() {
+    package_blocker::package();
     messages();
     // Resource compilation needs the Windows SDK on the packaging host.
     #[cfg(windows)]

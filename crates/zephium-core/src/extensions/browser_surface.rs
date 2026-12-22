@@ -116,12 +116,9 @@ impl ExtensionBrowserRequest {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExtensionBrowserRequestAction {
-    /// Presents one same-principal extension document through the native
-    /// extension UI trust zone. The native broker retains the authenticated
-    /// context and URL; neither crosses the Shell boundary as an ambient
-    /// `webkit-extension:` navigation capability.
-    OpenExtensionPage,
     CreateTab {
+        /// The extension that asks; `None` for a sign-in the engine runs.
+        by: Option<Arc<str>>,
         window: Option<WindowId>,
         url: Option<Arc<str>>,
         active: bool,
@@ -182,8 +179,7 @@ impl ExtensionBrowserRequestAction {
             Self::CreateTab { url, .. } => url.as_deref(),
             Self::LoadTabUrl { url, .. } => Some(url),
             Self::CloseTabIfUnchanged { url, .. } => Some(url),
-            Self::OpenExtensionPage
-            | Self::ActivateTab { .. }
+            Self::ActivateTab { .. }
             | Self::CloseTab { .. }
             | Self::CloseTabIfPristine { .. }
             | Self::ReloadTab { .. }
@@ -206,13 +202,6 @@ pub enum ExtensionBrowserRequestError {
 pub enum ExtensionBrowserRequestResult {
     Complete,
     CreatedTab(ItemId),
-    /// The Shell admitted presentation in the profile's extension-only trust
-    /// zone. The native broker must still rejoin the exact context, URL and
-    /// resource lease before completing WebKit's request.
-    ExtensionPageAuthorized {
-        tab: ItemId,
-        window: WindowId,
-    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -693,6 +682,7 @@ mod tests {
             profile,
             id,
             ExtensionBrowserRequestAction::CreateTab {
+                by: None,
                 window: Some(7),
                 url: Some(Arc::from("https://example.test/")),
                 active: true,
@@ -701,17 +691,6 @@ mod tests {
         .unwrap();
         assert_eq!(valid.profile(), profile);
         assert_eq!(valid.id(), id);
-
-        let internal = ExtensionBrowserRequest::new(
-            profile,
-            id,
-            ExtensionBrowserRequestAction::OpenExtensionPage,
-        )
-        .unwrap();
-        assert_eq!(
-            internal.action(),
-            &ExtensionBrowserRequestAction::OpenExtensionPage
-        );
 
         assert_eq!(
             ExtensionBrowserRequest::new(

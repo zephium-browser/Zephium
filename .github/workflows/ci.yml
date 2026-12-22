@@ -217,7 +217,7 @@ jobs:
       - name: Install NSIS
         if: runner.os == 'Windows'
         run: choco install nsis -y --no-progress
-      - name: Package the shipping shell
+      - name: Prepare protection lists and package the shipping shell
         run: ${{ env.PYTHON }} scripts/release/bundle.py
       - name: Open twice and verify Today after quit
         timeout-minutes: 10

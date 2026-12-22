@@ -127,19 +127,77 @@ fn wait_exit(queue: OwnedFd) -> io::Result<ExitStatus> {
 
 pub(super) struct Tree {
     pid: i32,
+    life: std::sync::Arc<()>,
     record: Option<std::path::PathBuf>,
     release: Option<std::sync::mpsc::Sender<()>>,
     reaped: tokio::sync::oneshot::Receiver<()>,
     exited: tokio::sync::oneshot::Receiver<io::Result<ExitStatus>>,
 }
+// A suspended agent starts in its own group. Join a reader to that group
+// before resuming the leader. Its pipe has one writer, held by this process.
+// On abrupt exit EOF kills only that group, even if the leader exited first.
+// The script is constant, with no inherited environment or user input.
+fn watch_owner(pid: i32) -> io::Result<std::process::Child> {
+    use std::{
+        os::unix::process::CommandExt,
+        process::{Command, Stdio},
+    };
+    Command::new("/bin/sh")
+        .env_clear()
+        .current_dir("/")
+        .args(["-c", "read -r unused || kill -KILL 0"])
+        .process_group(pid)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+}
+
 impl Tree {
+    pub(super) fn terminal(
+        mut child: Box<dyn portable_pty::Child + Send + Sync>,
+    ) -> Result<Self, Failure> {
+        let Some(pid) = child
+            .process_id()
+            .and_then(|n| i32::try_from(n).ok())
+            .filter(|p| *p > 1 && unsafe { libc::getpgid(*p) } == *p)
+        else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Failure::Spawn);
+        };
+        // The group guard now owns the wait. Keep the leader unreaped until
+        // the final signal, exactly as for an agent process.
+        let mut tree = Self::new(pid, None)?;
+        if let Some(path) = super::groups::helper_record() {
+            super::groups::record(&path, pid).map_err(|_| Failure::Spawn)?;
+            tree.record = Some(path);
+            super::groups::register_helper(pid).map_err(|_| Failure::Spawn)?;
+        }
+        Ok(tree)
+    }
+
+    pub(super) fn listeners(&self) -> super::Listeners {
+        super::Listeners {
+            group: self.pid,
+            life: std::sync::Arc::downgrade(&self.life),
+        }
+    }
     fn new(pid: i32, log: Option<crate::diagnostics::SessionLog>) -> Result<Self, Failure> {
         let (tx, exited) = tokio::sync::oneshot::channel();
         let (release, released) = std::sync::mpsc::channel();
         let (done, reaped) = tokio::sync::oneshot::channel();
         // Register while suspended. NOTE_EXIT ignores job-control stops and leaves
         // the leader unreaped until the group has received its final signal.
+        let mut reader_pid = None;
         let worker = watch_exit(pid).and_then(|queue| {
+            let reader = if log.is_some() {
+                let child = watch_owner(pid)?;
+                reader_pid = Some(child.id() as i32);
+                Some(child)
+            } else {
+                None
+            };
             std::thread::Builder::new()
                 .name("agent-exit".into())
                 .spawn(move || {
@@ -149,17 +207,24 @@ impl Tree {
                     }
                     let _ = tx.send(result);
                     let _ = released.recv();
+                    if let Some(mut reader) = reader {
+                        let _ = reader.wait();
+                    }
                     reap(pid);
                     let _ = done.send(());
                 })
         });
         if worker.is_err() {
             unsafe { libc::kill(-pid, libc::SIGKILL) };
+            if let Some(id) = reader_pid {
+                reap(id);
+            }
             reap(pid);
             return Err(Failure::Spawn);
         }
         Ok(Self {
             pid,
+            life: Default::default(),
             record: None,
             exited,
             release: Some(release),

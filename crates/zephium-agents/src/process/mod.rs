@@ -1,3 +1,4 @@
+pub mod terminal;
 use crate::{bounds, Failure};
 use std::{ffi::OsString, path::PathBuf, process::ExitStatus};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, BufReader};
@@ -47,7 +48,19 @@ pub(crate) struct Pipes {
     pub error: Reader,
 }
 pub(crate) struct Process(platform::Tree);
+mod listeners;
+pub use listeners::Listeners;
 impl Process {
+    pub fn listeners(&self) -> Listeners {
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            self.0.listeners()
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            Listeners {}
+        }
+    }
     pub async fn exited(&mut self) -> Result<ExitStatus, Failure> {
         self.0.exited().await
     }

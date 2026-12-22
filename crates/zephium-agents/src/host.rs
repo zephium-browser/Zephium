@@ -194,6 +194,9 @@ impl AgentHost {
         }
     }
 
+    pub fn same_runtime(&self, other: &Self) -> bool {
+        matches!((&self.native,&other.native),(Some(left),Some(right)) if Arc::ptr_eq(left,right))
+    }
     pub async fn for_acp(&self, registration: AcpProgram, refresh: bool) -> Option<Self> {
         let runtime = self.native.as_ref()?;
         let provider = Provider::Acp {
@@ -603,6 +606,13 @@ impl AgentHost {
         items
     }
 
+    pub fn listeners(&self, id: &SessionId) -> Option<Listeners> {
+        self.native.as_ref()?.listeners(id)
+    }
+    /// Deltas are cosmetic. Stop producing them when the last visible card goes away.
+    pub fn observe(&self, id: &SessionId) -> Option<Arc<()>> {
+        self.native.as_ref()?.observe(id)
+    }
     pub fn focus(&self, id: Option<&SessionId>) {
         if let Some(rt) = &self.native {
             return rt.focus(id);

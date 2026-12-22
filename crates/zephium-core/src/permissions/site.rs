@@ -34,6 +34,7 @@ impl SitePermissionKind {
             Self::Camera => Some(PagePermissionKind::Camera),
             Self::Microphone => Some(PagePermissionKind::Microphone),
             Self::Geolocation => Some(PagePermissionKind::Geolocation),
+            Self::Notifications => Some(PagePermissionKind::Notifications),
             _ => None,
         }
     }
@@ -43,7 +44,8 @@ impl SitePermissionKind {
             PagePermissionKind::Camera => Some(Self::Camera),
             PagePermissionKind::Microphone => Some(Self::Microphone),
             PagePermissionKind::Geolocation => Some(Self::Geolocation),
-            PagePermissionKind::Notifications | PagePermissionKind::ClipboardRead => None,
+            PagePermissionKind::Notifications => Some(Self::Notifications),
+            PagePermissionKind::ClipboardRead => None,
         }
     }
 }
@@ -72,12 +74,12 @@ mod tests {
             SitePermissionKind::Camera,
             SitePermissionKind::Microphone,
             SitePermissionKind::Geolocation,
+            SitePermissionKind::Notifications,
         ] {
             let page = kind.page().unwrap();
             assert_eq!(SitePermissionKind::from_page(page), Some(kind));
         }
         for kind in [
-            SitePermissionKind::Notifications,
             SitePermissionKind::ClipboardRead,
             SitePermissionKind::Midi,
             SitePermissionKind::Sensors,

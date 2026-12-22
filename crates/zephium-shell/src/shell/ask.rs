@@ -166,6 +166,7 @@ impl Shell {
             if self.front_card() == Some(card) && !quiet {
                 self.pages.borrow_mut().blur(card, &self.focus, window, cx);
             }
+            self.stop_live(cx);
             self.asking.push(Asking {
                 card,
                 id,
@@ -783,6 +784,7 @@ impl Shell {
     ) {
         if self.store.scope().0 == request.scope && self.outside.len() < 16 {
             self.question_serial += 1;
+            self.stop_live(cx);
             self.outside.push_back((self.question_serial, request));
             cx.notify();
         }

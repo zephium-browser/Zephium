@@ -301,7 +301,7 @@ async fn pair(shell: &WeakEntity<Shell>, base: &str, cx: &mut AsyncWindowContext
 /// each frame, and ends where it began. Says how the frames came out:
 /// drawn, on time, late, refreshes missed, then draw times in microseconds
 /// at the median, at 95 percent, and at most.
-async fn motion(
+pub(super) async fn motion(
     shell: &WeakEntity<Shell>,
     zoom: bool,
     cx: &mut AsyncWindowContext,

@@ -46,6 +46,12 @@ impl Run {
             root.join(&mode)
         };
         create(&output);
+        if mode == "on"
+            && let Some(rule) = fox_trial()
+        {
+            assert_eq!(std::env::var("LAB_CASES").unwrap(), "foxnews");
+            std::fs::write(output.join("fox-trial.txt"), rule).unwrap();
+        }
         if mode == "on" && fox_control() {
             assert!(std::env::var("LAB_CASES")
                 .unwrap()
@@ -155,9 +161,22 @@ fn seed() -> (PathBuf, Value) {
 }
 
 // Diagnostic trials keep network filtering, cosmetics and the existing
-// property settings identical. Only the four new Fox calls are excepted.
+// property settings identical. Only the Fox listener, timer and text filters are excepted.
 fn fox_control() -> bool {
     std::env::var("LAB_FOX_CONTROL").as_deref() == Ok("1")
+}
+
+// One exception to a pinned filter per cold visit. No page or caller
+// supplied expression can enter the catalog.
+fn fox_trial() -> Option<&'static str> {
+    let trial = std::env::var_os("LAB_FOX_TRIAL")?;
+    assert!(!fox_control() && std::env::var("LAB_TRACE").as_deref() == Ok("1"));
+    Some(match trial.to_str() {
+        Some("disabled") => "rmnt, script, adblockerDisabled,",
+        Some("unshift") => r"rmnt, script, /typeof [a-z]\.unshift/,",
+        Some("timer") => "abort-current-inline-script, setTimeout, succeedscene.com)",
+        _ => panic!("unknown Fox trial"),
+    })
 }
 
 fn identity() -> [u8; 32] {
@@ -168,6 +187,9 @@ fn identity() -> [u8; 32] {
     hash.update(CONTROL_RULES);
     if fox_control() {
         hash.update(b"fox-control-v1");
+    }
+    if let Some(rule) = fox_trial() {
+        hash.update(rule);
     }
     hash.finalize().into()
 }
@@ -191,6 +213,7 @@ fn source_text(dir: &Path, id: &SourceId, source: &Value) -> String {
 
 fn sources() -> StaticPolicyCatalog {
     let (dir, catalog) = seed();
+    let trial = fox_trial();
     let mut extra = CONTROL_RULES.to_owned();
     let mut sources: Vec<_> = catalog["sources"]
         .as_array()
@@ -199,10 +222,16 @@ fn sources() -> StaticPolicyCatalog {
         .map(|source| {
             let id = SourceId::new(source["id"].as_str().unwrap()).unwrap();
             let text = source_text(&dir, &id, source);
-            if fox_control() {
+            if fox_control() || trial.is_some() {
                 for line in text.lines() {
-                    if let Some(call) = line.strip_prefix("foxnews.com##+js(")
-                        && matches!(call.split(',').next(), Some("aeld" | "nostif" | "rmnt"))
+                    if let Some((domains, call)) = line.split_once("##+js(")
+                        && domains.split(',').any(|host| host == "foxnews.com")
+                        && match trial {
+                            Some(prefix) => call.starts_with(prefix),
+                            None => {
+                                matches!(call.split(',').next(), Some("aeld" | "nostif" | "rmnt"))
+                            }
+                        }
                     {
                         extra.push_str("foxnews.com#@#+js(");
                         extra.push_str(call);
@@ -220,7 +249,9 @@ fn sources() -> StaticPolicyCatalog {
         })
         .collect();
     if fox_control() {
-        assert_eq!(extra.lines().count(), CONTROL_RULES.lines().count() + 4);
+        assert_eq!(extra.lines().count(), CONTROL_RULES.lines().count() + 6);
+    } else if trial.is_some() {
+        assert_eq!(extra.lines().count(), CONTROL_RULES.lines().count() + 1);
     }
     sources.push(PolicySource::new(
         SourceId::new("lab-control").unwrap(),

@@ -15,10 +15,16 @@ pub struct FileGrantIssuer {
     registry: Arc<Registry>,
     files: ControlFiles,
     program: PathBuf,
+    identity: Option<crate::transport::Identity>,
     live: Mutex<HashMap<GrantId, Access>>,
     closed: std::sync::atomic::AtomicBool,
 }
 impl FileGrantIssuer {
+    /// Match the listener even for a temporary profile or a different build.
+    pub fn for_identity(mut self, identity: crate::transport::Identity) -> Self {
+        self.identity = Some(identity);
+        self
+    }
     pub fn close(&self) {
         let mut live = self
             .live
@@ -44,6 +50,7 @@ impl FileGrantIssuer {
             registry,
             files,
             program: bundled_cli,
+            identity: None,
             live: Default::default(),
             closed: Default::default(),
         }
@@ -111,11 +118,19 @@ impl GrantIssuer for FileGrantIssuer {
             }
         })?;
         live.insert(id.clone(), access);
+        let mut env = vec![("ZEPHIUM_GRANT".into(), path.clone())];
+        if let Some(identity) = &self.identity {
+            env.push((
+                "ZEPHIUM_CONTROL_CHANNEL".into(),
+                identity.identifier().to_owned(),
+            ));
+        }
         Ok(ScopedMcpEndpoint {
+            work: r.work,
             grant: id,
             program: self.program.clone(),
             args: vec!["mcp".into(), "--grant".into(), path.clone()],
-            env: vec![("ZEPHIUM_GRANT".into(), path)],
+            env,
         })
     }
     fn revoke(&self, id: &GrantId) {

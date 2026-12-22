@@ -9,11 +9,11 @@
   if (!(watch || fox || msn || paper)) return;
 
   const now = performance.now.bind(performance);
-  const rows = [];
+  const rows = [], limit = fox ? 1024 : 192;
   let done = false, first = true, snapshot = () => {}, stop = () => {};
   const record = (key, ...fields) => {
-    if (done || rows.length >= 192) return;
-    if (rows.length === 191) rows.push(['cut', Math.round(now())]);
+    if (done || rows.length >= limit) return;
+    if (rows.length === limit - 1) rows.push(['cut', Math.round(now())]);
     else rows.push([key, Math.round(now()), ...fields]);
   };
   const mask = flags => flags.reduce((n, flag, i) => flag ? n | (1 << i) : n, 0);
@@ -140,6 +140,30 @@
         'googletagservices.com','google-analytics.com','criteo.net','adsafeprotected.com']
         .findIndex(domain => h === domain || h.endsWith('.' + domain)) + 1;
     }
+    // Compare paths, never queries, fragments, credentials or page text.
+    // Timing entries alone don't establish success for opaque responses.
+    const endpoint = (event, address, kind) => {
+      if (!address || address.length > 8192 || !address.startsWith('https://')) return;
+      const {host, pathname} = new URL(address);
+      let h = 2166136261;
+      for (const c of host + pathname) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+      record(event, h >>> 16, h & 65535, kind, source(address));
+    };
+    guard(() => {
+      resources = new PerformanceObserver(list => {
+        for (const r of list.getEntries().slice(0,512)) {
+          if (done || rows.length >= limit) break;
+          endpoint('timing', r.name, ['script','img','link','fetch','xmlhttprequest'].indexOf(r.initiatorType) + 1);
+        }
+      });
+      resources.observe({entryTypes: ['resource']});
+    })();
+    for (const type of ['load','error']) document.addEventListener?.(type, guard(e => {
+      if (!e.isTrusted || done || rows.length >= limit) return;
+      const el = e.target;
+      endpoint(type === 'load' ? 'loaded' : 'miss', el.currentSrc || el.src || el.href,
+        el instanceof HTMLScriptElement ? 1 : el instanceof HTMLImageElement ? 2 : 3);
+    }), true);
     const names = ['admrlWpJsonP','admiral','__apNoHold','Taplytics','googletag','apstag',
       'adsbygoogle','dataLayer','Visitor','s_gi','s','_satellite','pbjs','ga','adBlockDetected'];
     let last, budget = 1024;
@@ -167,7 +191,8 @@
       const child = current.firstChild;
       const text = child?.length <= 262144 ? child.data : '';
       return 100 + mask([text.includes('__apNoHold'), text.includes('document.referrer.indexOf'),
-        /admiral|admrl/i.test(text), text.includes('clearTimeout')]);
+        /admiral|admrl/i.test(text), text.includes('clearTimeout'),
+        text.includes('adblockerDisabled'), /typeof [a-z]\.unshift/.test(text)]);
     }
     function observe(owner, key, inspect) {
       const check = guard(inspect);

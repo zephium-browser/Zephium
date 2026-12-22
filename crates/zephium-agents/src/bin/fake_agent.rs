@@ -12,6 +12,15 @@ fn main() {
         sleep()
     }
     let path = env::current_exe().unwrap();
+    if args == ["--serve"] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        fs::write(
+            path.with_extension("address"),
+            listener.local_addr().unwrap().to_string(),
+        )
+        .unwrap();
+        sleep()
+    }
     let name = path.file_stem().unwrap().to_str().unwrap();
     if args == ["--version"] {
         println!(
@@ -41,6 +50,8 @@ fn main() {
     let mut prefix = String::new();
     let mut output = io::stdout().lock();
     let mut last = Value::Null;
+    let mut _server = None;
+    let mut child: Option<process::Child> = None;
     for line in script.lines() {
         let op: Value = serde_json::from_str(line).unwrap();
         if let Some(expected) = op["expect_args"].as_array() {
@@ -161,6 +172,9 @@ fn main() {
         if let Some(key) = op["without_arg"].as_str() {
             assert!(!args.iter().any(|a| a.contains(key)))
         }
+        if op["workspace"] == true {
+            workspace(&path);
+        }
         if op["env_check"] == true {
             assert!(env::vars_os()
                 .filter_map(|(k, _)| k.into_string().ok())
@@ -169,6 +183,31 @@ fn main() {
                         && !k.to_ascii_uppercase().starts_with("TAURI_")
                         && k != "CLAUDECODE"));
             assert!(env::var_os("ZEPHIUM_GRANT").is_some());
+        }
+        if op["serve"] == true {
+            child = Some(
+                Command::new(&path)
+                    .arg("--serve")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            );
+        }
+        if op["kill_server"] == true {
+            let mut server = child.take().unwrap();
+            server.kill().unwrap();
+            server.wait().unwrap();
+        }
+        if op["listen"] == true {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            fs::write(
+                path.with_extension("address"),
+                listener.local_addr().unwrap().to_string(),
+            )
+            .unwrap();
+            _server = Some(listener);
         }
         if op["grandchild"] == true {
             let child = Command::new(&path)
@@ -208,4 +247,108 @@ fn sleep() -> ! {
     loop {
         std::thread::park()
     }
+}
+
+// Run in the fixture process so only the grant actually delivered by the
+// native adapter can be used. No argument or path comes from page content.
+fn workspace(path: &std::path::Path) {
+    assert!(env::var("ZEPHIUM_CONTROL_CHANNEL")
+        .unwrap()
+        .starts_with("app.zephium.test-"));
+    let cli = std::path::PathBuf::from(env::var_os("ZEPHIUM_CLI").unwrap());
+    assert!(cli.is_absolute() && cli.file_stem().unwrap() == "zephium-cli");
+    let phase = |s: &str| fs::write(path.with_extension("stage"), s).unwrap();
+    let call = |args: &[&str], ok: bool| {
+        phase(args[0]);
+        let out = Command::new(&cli)
+            .arg("--json")
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        if out.status.success() != ok {
+            let err = serde_json::from_slice::<Value>(&out.stderr).unwrap_or_default();
+            phase(&format!("{} {}", args[0], err["error"]));
+            panic!("Unexpected control response")
+        }
+        if ok {
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()
+        } else {
+            Value::Null
+        }
+    };
+    let id = |reply: Value, kind: &str| {
+        reply["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["kind"] == kind)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    for _ in 0..500 {
+        if path.with_extension("offered").exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10))
+    }
+    let cards = call(&["look"], true);
+    let peer = cards["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["title"] == "Review partner")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    call(&["open", "shop1.example/lamp"], true);
+    call(&["put", "Review the lamp", "--beside", peer], true);
+    let task = id(call(&["plan"], true), "offered");
+    let run = id(call(&["take", &task], true), "run");
+    call(&["report", "ready", "Review the note", "--run", &run], true);
+    call(&["take", &task], false);
+    call(&["look", "workspaces"], false);
+    call(&["task", "Unapproved assignment"], false);
+    phase("mcp");
+    let mut mcp = Command::new(cli)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut tx = mcp.stdin.take().unwrap();
+    let mut lines = io::BufReader::new(mcp.stdout.take().unwrap()).lines();
+    let mut exchange = |request: Value| {
+        writeln!(tx, "{request}").unwrap();
+        let Some(id) = request.get("id") else {
+            return Value::Null;
+        };
+        for line in lines.by_ref().take(8) {
+            let response: Value = serde_json::from_str(&line.unwrap()).unwrap();
+            if response["id"] == *id {
+                return response["result"].clone();
+            }
+        }
+        panic!("no tool reply")
+    };
+    exchange(
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}),
+    );
+    exchange(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let response = exchange(
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"look","arguments":{}}}),
+    );
+    drop(tx);
+    let _ = mcp.kill();
+    mcp.wait().unwrap();
+    assert!(
+        response["isError"] != true
+            && response["content"][0]["text"]
+                .as_str()
+                .is_some_and(|s| s.contains("Review partner"))
+    );
+    phase("done");
 }

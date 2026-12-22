@@ -47,6 +47,8 @@ pub enum StopReason {
 #[cfg_attr(feature = "ipc-types", derive(specta::Type))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Failure {
+    Storage,
+    Offline,
     NotInstalled,
     BelowFloor,
     SignedOut,
@@ -400,6 +402,9 @@ pub enum SessionEvent {
         input_tokens: u64,
         output_tokens: u64,
         context_window: Option<u64>,
+        /// The latest context occupancy. Cumulative usage is not a fill level.
+        #[serde(default)]
+        context_used: Option<u64>,
         cost_usd: Option<f64>,
     },
     TurnDiff {
@@ -424,4 +429,25 @@ pub enum SignedIn {
     Yes(Option<String>),
     No,
     Unknown,
+}
+
+impl Failure {
+    pub fn recovery(&self) -> &'static str {
+        match self {
+            Self::Storage => "Could not save this session. Check the disk before continuing.",
+            Self::Offline => "Connection lost. Reconnect and resume the session.",
+            Self::NotInstalled => "Install the selected agent to continue.",
+            Self::BelowFloor => "Update the agent to continue.",
+            Self::SignedOut => "Sign in to the agent to continue.",
+            Self::UsageLimit { .. } => "Usage limit reached. Resume when more is available.",
+            Self::FolderMissing => "Choose the working folder again.",
+            Self::Exited { .. } => "The agent quit unexpectedly. Resume the session.",
+            Self::Protocol => "Could not read the agent’s reply. Check for an update.",
+            Self::Spawn => "Could not start the agent. Check its installation.",
+            Self::SpawnTimeout | Self::HandshakeTimeout | Self::FirstMessageTimeout => {
+                "The agent did not respond in time. Try again."
+            }
+            Self::Overloaded => "The agent is busy. Try again later.",
+        }
+    }
 }

@@ -1,32 +1,68 @@
 //! Runs list-update work below the priority of the pages being browsed.
 
-#[cfg(windows)]
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
 
-#[cfg(windows)]
 thread_local! {
-    // Scoped to the candidate, never the active profile's policy or a callback.
     static STOP: std::cell::RefCell<Option<Arc<AtomicBool>>> = const { std::cell::RefCell::new(None) };
+    #[cfg(windows)]
+    static BACKGROUND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn with_stop<T>(stop: Option<Arc<AtomicBool>>, work: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Arc<AtomicBool>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            STOP.replace(self.0.take());
+        }
+    }
+    let _restore = Restore(STOP.replace(stop));
+    work()
+}
+
+#[cfg(feature = "runtime")]
+pub(crate) fn current_stop() -> Option<Arc<AtomicBool>> {
+    STOP.with_borrow(Clone::clone)
 }
 
 /// Only a speculative list update may lower the helper process it starts.
 #[cfg(windows)]
 pub fn preparing_catalog() -> bool {
-    STOP.with_borrow(Option::is_some)
+    BACKGROUND.get()
 }
 
-/// Whether the current list update should abandon its rebuildable work.
+/// Whether this compile should abandon its rebuildable work.
 pub fn preparation_cancelled() -> bool {
+    if STOP.with_borrow(|stop| stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst))) {
+        return true;
+    }
     #[cfg(windows)]
     {
-        STOP.with_borrow(|stop| stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)))
-            || (PIPE.load(Ordering::Acquire) && pipe_cancelled(&std::io::stdin()))
+        PIPE.load(Ordering::Acquire) && pipe_cancelled(&std::io::stdin())
     }
     #[cfg(not(windows))]
-    false
+    PARENT_GONE.load(Ordering::Acquire)
+}
+
+#[cfg(not(windows))]
+static PARENT_GONE: AtomicBool = AtomicBool::new(false);
+
+/// A dedicated helper reads no more data after its framed input. EOF (or
+/// unexpected input) cancels the worker without polling on each rule.
+#[cfg(not(windows))]
+pub fn watch_compile_parent() {
+    use std::io::Read;
+    if std::thread::Builder::new()
+        .spawn(|| {
+            let _ = std::io::stdin().read(&mut [0]);
+            PARENT_GONE.store(true, Ordering::Release);
+        })
+        .is_err()
+    {
+        PARENT_GONE.store(true, Ordering::Release);
+    }
 }
 
 #[cfg(windows)]
@@ -77,12 +113,11 @@ pub(crate) fn promote(worker: &std::thread::JoinHandle<()>) {
 /// shared with the profile compiles that hold first pages, so it must never
 /// stay lowered.
 pub(crate) fn in_background<T>(
-    #[cfg(windows)] stop: &Arc<AtomicBool>,
     #[cfg(windows)] lowering: &AtomicBool,
     work: impl FnOnce() -> T,
 ) -> T {
     #[cfg(windows)]
-    STOP.with_borrow_mut(|current| *current = Some(stop.clone()));
+    BACKGROUND.set(true);
     // Pair this transition with shutdown's final promotion. It must see
     // either a worker entering SetThreadPriority or one that saw stop.
     #[cfg(windows)]
@@ -172,7 +207,7 @@ impl Drop for Lowered {
             // SAFETY: the pseudo-handle names the calling thread.
             let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL) };
         }
-        STOP.with_borrow_mut(|current| *current = None);
+        BACKGROUND.set(false);
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]

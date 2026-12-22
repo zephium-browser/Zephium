@@ -153,7 +153,7 @@ impl Shell {
     }
 
     pub(in crate::shell) fn leave_voice_page(&mut self, cx: &mut Context<Self>) {
-        if self.voice.windows.started.is_some() {
+        if self.voice.live.is_none() && self.voice.windows.started.is_some() {
             self.voice_blur(cx);
         }
     }

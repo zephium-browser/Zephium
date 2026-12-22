@@ -31,7 +31,7 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub temporary: bool,
     /// Another installation: stable, dev or its identifier
-    #[arg(long, global = true, value_parser = crate::identity::parse_channel, hide = true)]
+    #[arg(long, global = true, env="ZEPHIUM_CONTROL_CHANNEL", value_parser = crate::identity::parse_channel, hide = true)]
     pub channel: Option<zephium_control::transport::Identity>,
     #[command(subcommand)]
     pub command: Command,

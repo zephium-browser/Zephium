@@ -213,6 +213,7 @@ pub struct Button {
     keys: Option<SharedString>,
     /// The keys shown in its help, for a button without words.
     help_keys: Option<SharedString>,
+    spoken: Option<SharedString>,
     on: bool,
     /// The light of its ring, while it works.
     busy: Option<Turning>,
@@ -235,6 +236,7 @@ impl Button {
             size: ButtonSize::Medium,
             keys: None,
             help_keys: None,
+            spoken: None,
             on: false,
             busy: None,
             held: Held::default(),
@@ -286,6 +288,11 @@ impl Button {
         self.help_keys = Some(keys.into());
         self
     }
+    /// What it is called aloud, where its words alone don't say of what.
+    pub fn spoken(mut self, spoken: impl Into<SharedString>) -> Self {
+        self.spoken = Some(spoken.into());
+        self
+    }
     /// Held down, for a button that stays on.
     pub fn on(mut self, on: bool) -> Self {
         self.on = on;
@@ -329,7 +336,7 @@ impl RenderOnce for Button {
         let el = div()
             .id(self.id)
             .role(Role::Button)
-            .aria_label(self.name.clone())
+            .aria_label(self.spoken.unwrap_or_else(|| self.name.clone()))
             .relative()
             .flex()
             .flex_none()

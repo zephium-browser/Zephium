@@ -31,6 +31,22 @@ impl Shell {
                 .child(words)
         };
         match voice {
+            Voice::Live(line, muted) => base
+                .child(div().min_w_0().flex_1().child(line))
+                .child(
+                    Button::new("live-mute", if muted { "Resume" } else { "Mute" })
+                        .size(ButtonSize::Small)
+                        .on_press(self.on_shell(cx, move |s, _, _| s.mute_live(!muted))),
+                )
+                .child(close),
+            Voice::Disconnected(why) => base
+                .child(label(why))
+                .child(
+                    Button::new("live-retry", "Try again")
+                        .size(ButtonSize::Small)
+                        .on_press(self.on_shell(cx, |s, w, cx| s.start_live(w, cx))),
+                )
+                .child(close),
             Voice::Listening(line) => base
                 .child(div().min_w_0().flex_1().child(line))
                 .child(

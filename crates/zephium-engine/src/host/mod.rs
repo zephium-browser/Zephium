@@ -57,6 +57,8 @@ mod http_auth;
 mod lifecycle;
 mod media;
 mod navigation;
+#[cfg(any(target_os = "macos", windows))]
+mod notices;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod page_open;
 mod page_ops;
@@ -333,6 +335,8 @@ struct ObservedView {
     // Before `view`, so a running search is stopped while its view lives.
     find: Option<crate::platform::imp::FindSession>,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
+    notices: Option<notices::Slot>,
+    #[cfg(any(target_os = "macos", windows))]
     store_button: store_button::StoreButtonSlot,
     #[cfg(target_os = "macos")]
     sign_in: Option<crate::platform::macos::sign_in::SignInForms>,

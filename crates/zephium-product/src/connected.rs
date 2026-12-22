@@ -447,6 +447,11 @@ impl WorkspaceControl {
                 if let Some(run) = session {
                     // It was started for one workspace and stays there.
                     let own = w.records.sessions.get(&run).ok_or(Refusal::NotFound)?;
+                    if own.session.scope.space != space
+                        || own.session.scope.profile != scope.profile
+                    {
+                        return Err(Refusal::Bound);
+                    }
                     let own = own.session.scope.workspace;
                     if named.is_some() && named != own {
                         return Err(Refusal::Bound);
@@ -499,6 +504,9 @@ fn named<'a>(active: impl Iterator<Item = &'a Workspace>, name: &str) -> Told<Wo
 
 /// A card by its short name: here, or else in another workspace of the space.
 fn find(w: &Worker, scope: Scope, id: &str) -> Told<(Scope, Card)> {
+    find_card(w, scope, id, false)
+}
+fn find_card(w: &Worker, scope: Scope, id: &str, bound: bool) -> Told<(Scope, Card)> {
     let of = |workspace| Scope {
         workspace: Some(workspace),
         ..scope
@@ -512,6 +520,9 @@ fn find(w: &Worker, scope: Scope, id: &str) -> Told<(Scope, Card)> {
     };
     if let Some(card) = within(scope)? {
         return Ok((scope, card));
+    }
+    if bound {
+        return Err(Refusal::NotFound);
     }
     let active = w.snapshot(scope).map_err(refusal)?.active;
     for other in active.iter().filter(|v| v.space == scope.space).take(64) {

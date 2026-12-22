@@ -200,10 +200,11 @@ impl WorkspaceControl {
             && search.len() >= 4
             && !search.contains('.')
         {
+            let bound = at.caller.session.is_some();
             let (search, web, scope) = (search.to_owned(), web.clone(), at.scope);
             let (visits, client) = (self.visits.clone(), at.caller.client.clone());
             at.step(Right::Look, move |w| {
-                let (scope, card) = find(w, scope, &search)?;
+                let (scope, card) = find_card(w, scope, &search, bound)?;
                 let live = visits.subject(&client, card.id);
                 let subject = found_by(w, scope, card.id, live)?;
                 let hits = found::hits(&subject, web.as_ref());
@@ -333,7 +334,10 @@ impl WorkspaceControl {
 
     pub(super) async fn read(&self, at: Place, p: catalog::Read) -> Told<Reply> {
         let (scope, id) = (at.scope, p.id.clone());
-        let what = at.step(Right::Look, move |w| thing(w, scope, &id)).await?;
+        let bound = at.caller.session.is_some();
+        let what = at
+            .step(Right::Look, move |w| thing(w, scope, &id, bound))
+            .await?;
         let (find, from) = (p.find.as_deref(), p.from);
         match what {
             Thing::Text(title, text) => {
@@ -471,7 +475,7 @@ impl WorkspaceControl {
         let (scope, id, caller) = (at.scope, p.id.clone(), at.caller.clone());
         let (scope, card, url) = at
             .step(Right::Change, move |w| {
-                let (scope, card) = find(w, scope, &id)?;
+                let (scope, card) = find_card(w, scope, &id, caller.session.is_some())?;
                 let CardKind::Page(page) = card.kind else {
                     return Err(Refusal::say("use works on a page you opened."));
                 };
@@ -668,8 +672,11 @@ enum Thing {
 }
 
 /// Whatever the id stands for: a card, a task or a skill.
-fn thing(w: &Worker, scope: Scope, id: &str) -> Told<Thing> {
+fn thing(w: &Worker, scope: Scope, id: &str, bound: bool) -> Told<Thing> {
     if let Some(name) = id.strip_prefix("skill:") {
+        if bound {
+            return Err(Refusal::Bound);
+        }
         let own = w.library(scope, "").map_err(refusal)?.skills;
         let skill = workspace::describe(&own)
             .into_iter()
@@ -681,9 +688,12 @@ fn thing(w: &Worker, scope: Scope, id: &str) -> Told<Thing> {
             Err(Refusal::Private)
         };
     }
-    let (scope, card) = match find(w, scope, id) {
+    let (scope, card) = match find_card(w, scope, id, bound) {
         Err(Refusal::NotFound) => {
-            let tasks = look::open_tasks(w, scope)?;
+            let mut tasks = look::open_tasks(w, scope)?;
+            if bound {
+                tasks.retain(|t| t.context.workspace == scope.workspace)
+            }
             let ids: Vec<_> = tasks.iter().map(|t| t.id.to_string()).collect();
             let id = pick(id, &ids)?.ok_or(Refusal::NotFound)?;
             let task = tasks.iter().find(|t| t.id.to_string() == *id);
@@ -713,6 +723,25 @@ fn thing(w: &Worker, scope: Scope, id: &str) -> Told<Thing> {
                 url,
                 public,
             })
+        }
+        CardKind::AgentSession(run) => {
+            let row = w
+                .records
+                .sessions
+                .get(&run)
+                .filter(|r| r.session.scope == scope && r.session.card == card.id)
+                .ok_or(Refusal::NotFound)?;
+            let facts = row
+                .steps
+                .iter()
+                .rev()
+                .take(20)
+                .rev()
+                .filter(|s| safe(s, 512) && !s.contains("://"))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n");
+            text(facts)
         }
         CardKind::Search(_) => Ok(Thing::Results(scope, card)),
         CardKind::Answer(_) if matches!(card.origin, Origin::Agent(_)) => {

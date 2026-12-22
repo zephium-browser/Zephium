@@ -41,13 +41,13 @@ fn build() -> String {
 }
 
 pub(super) fn sanitize(input: &Value) -> Value {
-    const EVENTS: &str = "start dom load globals script failed listener timeout error location wall
+    const EVENTS: &str = "start dom load timing loaded miss globals script failed listener timeout error location wall
         player media snackbar reload request config layout match label cut";
     let Some(rows) = input.as_array() else {
         return Value::Null;
     };
     let mut trace = Vec::new();
-    for row in rows.iter().take(192) {
+    for row in rows.iter().take(1024) {
         let Some([name, rest @ ..]) = row.as_array().map(Vec::as_slice) else {
             continue;
         };
@@ -85,11 +85,11 @@ mod tests {
         ]);
         assert_eq!(sanitize(&raw), json!([valid]));
         assert_eq!(
-            sanitize(&Value::Array(vec![valid; 193]))
+            sanitize(&Value::Array(vec![valid; 1025]))
                 .as_array()
                 .unwrap()
                 .len(),
-            192
+            1024
         );
         assert!(sanitize(&json!({"page": 1})).is_null());
         let source = build();

@@ -35,6 +35,10 @@ pub(super) struct EventPermit {
     state: Arc<Mutex<EventPermitState>>,
     #[cfg(target_os = "windows")]
     extensions: Option<ExtensionNavigationGrants>,
+    /// The one extension whose own page this view shows. WebKit builds such a
+    /// view for that extension alone.
+    #[cfg(target_os = "macos")]
+    extension: Option<Arc<str>>,
 }
 
 #[cfg(target_os = "windows")]
@@ -56,6 +60,8 @@ impl EventPermit {
             state: Arc::new(Mutex::new(EventPermitState::Inactive)),
             #[cfg(target_os = "windows")]
             extensions: None,
+            #[cfg(target_os = "macos")]
+            extension: None,
         }
     }
 
@@ -64,7 +70,27 @@ impl EventPermit {
             state: Arc::new(Mutex::new(EventPermitState::Bound(Arc::downgrade(token)))),
             #[cfg(target_os = "windows")]
             extensions: None,
+            #[cfg(target_os = "macos")]
+            extension: None,
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn of_extension(mut self, id: Option<Arc<str>>) -> Self {
+        self.extension = id;
+        self
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn extension(&self) -> Option<&Arc<str>> {
+        self.extension.as_ref()
+    }
+
+    /// Whether this view may show `target` as its page: an extension's view
+    /// only that extension's pages, any other view none of them.
+    #[cfg(target_os = "macos")]
+    pub(super) fn is_home_of(&self, target: &str) -> bool {
+        navigation::extension_page(target).as_deref() == self.extension.as_deref()
     }
 
     #[cfg(target_os = "windows")]
@@ -97,7 +123,6 @@ impl EventPermit {
         navigation::is_allowed_str(target) || self.grants_extension(target)
     }
 
-    /// Only Windows opens extension documents through a view's own permit.
     #[cfg(target_os = "windows")]
     fn grants_extension(&self, target: &str) -> bool {
         let (Some(grants), Ok(url)) = (&self.extensions, url::Url::parse(target)) else {
@@ -107,7 +132,12 @@ impl EventPermit {
             .is_some_and(|id| grants.lock().is_ok_and(|grants| grants.contains(id)))
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    fn grants_extension(&self, target: &str) -> bool {
+        self.extension.is_some() && self.is_home_of(target)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     fn grants_extension(&self, _target: &str) -> bool {
         false
     }

@@ -106,6 +106,49 @@ impl SearchLayer {
         true
     }
 
+    pub(in crate::shell) fn spoken_pages(&self) -> Vec<u64> {
+        let Some((_, layout)) = &self.laid.open else {
+            return vec![];
+        };
+        self.sheet().map_or_else(Vec::new, |sheet| {
+            sheet
+                .pages
+                .iter()
+                .take(layout.pages.len())
+                .map(|p| key(&p.id))
+                .collect()
+        })
+    }
+
+    pub(in crate::shell) fn spoken_result(
+        &mut self,
+        number: usize,
+        before: &[u64],
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(i) = number.checked_sub(1) else {
+            return false;
+        };
+        let Some(&expected) = before.get(i) else {
+            return false;
+        };
+        if !self.is_shown()
+            || self
+                .laid
+                .open
+                .as_ref()
+                .and_then(|(_, sheet)| sheet.pages.get(i))
+                .is_none()
+            || self
+                .thing(Spot::Page(i))
+                .is_none_or(|(id, ..)| id != expected)
+        {
+            return false;
+        }
+        self.press(Spot::Page(i), cx);
+        true
+    }
+
     /// What one press does.
     pub(super) fn press(&mut self, spot: Spot, cx: &mut Context<Self>) {
         match spot {

@@ -1383,6 +1383,7 @@ fn compile_webkit_with(
     let mut bad_filter_ids = HashSet::new();
     for source in &*prepared {
         for line in source.rules.lines() {
+            check_cancelled()?;
             let ParsedLine::Network(filter) =
                 parse_filter(line, true, parse_options(source.format))
                     .map_err(|_| CompileError::UpstreamInvariant)?
@@ -1406,6 +1407,7 @@ fn compile_webkit_with(
     for source in &*prepared {
         let mut lines = source.rules.lines();
         for descriptor in &source.accepted {
+            check_cancelled()?;
             let line = lines.next().ok_or(CompileError::AdmissionInvariant)?;
             if let Some(failure) = descriptor.webkit_failure {
                 increment(&mut drops, failure);
@@ -1717,10 +1719,14 @@ fn canonical_webkit_json(
         let mut serializer = serde_json::Serializer::new(&mut output);
         let mut sequence = serializer.serialize_seq(Some(rules.len()))?;
         for rule in rules {
+            if crate::priority::preparation_cancelled() {
+                return Err(serde::ser::Error::custom("compile cancelled"));
+            }
             sequence.serialize_element(&canonical(rule))?;
         }
         sequence.end()
     })();
+    check_cancelled()?;
     if let Err(error) = result {
         if let Some(actual) = output.exceeded_at {
             return Err(CompileError::WebKitJsonTooLarge {

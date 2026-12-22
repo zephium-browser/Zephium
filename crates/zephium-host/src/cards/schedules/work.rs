@@ -5,7 +5,7 @@ use crate::cards::{
 };
 use std::collections::HashSet;
 use zephium_core::work::context::MAX_CONTEXT_ITEMS;
-use zephium_product::outside::{Handed, Selected};
+use zephium_product::outside::{Message, Selected};
 
 struct Brief {
     words: String,
@@ -203,10 +203,11 @@ impl Schedules {
                     changed,
                     quote: None,
                 });
-                let given = Handed {
+                let given = Message {
                     words: brief.words,
                     before: brief.before,
                     selected: selected.collect(),
+                    ..Default::default()
                 };
                 outside
                     .assigned(job, given)

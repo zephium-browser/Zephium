@@ -261,7 +261,7 @@ impl EngineHost {
         })
     }
 
-    fn admit_page_permission_request(
+    pub(super) fn admit_page_permission_request(
         &mut self,
         profile: ProfileId,
         item: ItemId,
@@ -313,6 +313,7 @@ impl EngineHost {
             self.refresh_page_permission_presence();
             return;
         }
+        self.refresh_page_permission_presence();
         permit.emit(
             &self.sink,
             EngineEvent::PermissionRequested {
@@ -402,6 +403,13 @@ impl EngineHost {
         request: PagePermissionRequestId,
         response: WryResponse,
     ) -> bool {
+        if let Some(view) = self.views.get(&item)
+            && view.event_permit.same_generation(permit)
+            && let Some(slot) = &view.notices
+            && slot.resolve(&view.view, &view.navigation, request, response)
+        {
+            return true;
+        }
         let Some(request) = wry::PermissionRequestId::from_u64(request.get()) else {
             return false;
         };

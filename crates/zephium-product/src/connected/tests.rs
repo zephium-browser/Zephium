@@ -559,6 +559,20 @@ async fn a_session_the_person_started_stays_in_its_workspace() {
     grant.workflows = vec![workflow];
     let client = f.program("Session", grant.clone(), Some(session.run)).await;
     call(&client, Name::Put, json!({"text":"Inside"})).await;
+    let other = f.program("Outside", f.grant(true), None).await;
+    call(
+        &other,
+        Name::Put,
+        json!({"workspace":"Other","text":"Hidden note"}),
+    )
+    .await;
+    let other_cards = call(&other, Name::Look, json!({"workspace":"Other"})).await;
+    let note = named(&other_cards, "note");
+    assert!(client.call(Name::Read, json!({"id":note})).await.is_err());
+    assert_eq!(
+        client.call(Name::Look, json!({"at":"workspaces"})).await,
+        Err(Refusal::Bound)
+    );
     for (name, params) in [
         (Name::Put, json!({"text":"Outside","workspace":"Other"})),
         (Name::Arrange, json!({"do":"new","name":"Third"})),
@@ -885,4 +899,441 @@ async fn offers_and_reports_are_bound_to_the_granted_client() {
         )
         .await
         .is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+#[ignore = "build the CLI and fixture binary first"]
+async fn granted_workspace_replay() {
+    use zephium_agents as a;
+    for (name, provider, script, begin, end) in [
+        (
+            "codex",
+            a::Provider::Codex,
+            include_str!("../../../zephium-agents/fixtures/codex/scripted-turn.jsonl"),
+            7,
+            3,
+        ),
+        (
+            "claude",
+            a::Provider::Claude,
+            include_str!("../../../zephium-agents/fixtures/claude/scripted-turn.jsonl"),
+            3,
+            2,
+        ),
+        (
+            "acp",
+            a::Provider::Acp {
+                preset_or_custom: "fixture".into(),
+            },
+            include_str!("../../../zephium-agents/fixtures/acp/scripted-turn.jsonl"),
+            4,
+            2,
+        ),
+    ] {
+        workspace_turn(name, provider, Some((script, begin, end))).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+#[ignore = "uses the person's installed agents and plan"]
+async fn installed_workspace_turns() {
+    use zephium_agents as a;
+    let agents = a::installed(&a::NativeConfig::default());
+    assert!(!agents.is_empty(), "No installed agents");
+    let mut failures = 0;
+    for provider in agents {
+        let name = match &provider {
+            a::Provider::Claude => "claude",
+            a::Provider::Codex => "codex",
+            a::Provider::Acp { .. } => "acp",
+        };
+        if tokio::spawn(workspace_turn(name, provider, None))
+            .await
+            .is_err()
+        {
+            failures += 1;
+        }
+    }
+    assert_eq!(
+        failures, 0,
+        "Some installed agents did not finish the workspace exercise"
+    );
+}
+
+// Only command names and outcomes. Never record arguments, addresses or tokens.
+struct Recording {
+    control: WorkspaceControl,
+    calls: Mutex<Vec<(Name, bool)>>,
+}
+#[async_trait::async_trait]
+impl ActionHost for Recording {
+    async fn execute(&self, execution: Execution, action: Action) -> Told<Reply> {
+        let name = action.name();
+        let reply = self.control.execute(execution, action).await;
+        let mut calls = self.calls.lock().unwrap();
+        if calls.len() < 128 {
+            calls.push((name, reply.is_ok()));
+        }
+        reply
+    }
+}
+
+fn failure_kind(f: &zephium_agents::Failure) -> &'static str {
+    use zephium_agents::Failure::*;
+    match f {
+        Storage => "storage",
+        Offline => "offline",
+        NotInstalled => "not installed",
+        BelowFloor => "outdated",
+        SignedOut => "signed out",
+        UsageLimit { .. } => "usage limit",
+        FolderMissing => "folder missing",
+        Exited { .. } => "exited",
+        Protocol => "protocol",
+        Spawn => "spawn",
+        SpawnTimeout => "spawn timeout",
+        HandshakeTimeout => "handshake timeout",
+        FirstMessageTimeout => "first message timeout",
+        Overloaded => "overloaded",
+    }
+}
+
+async fn workspace_turn(
+    name: &str,
+    provider: zephium_agents::Provider,
+    fixture: Option<(&str, usize, usize)>,
+) {
+    use zephium_agents as a;
+    use zephium_control::{
+        grants::FileGrantIssuer,
+        transport::{Identity, RegularProfile},
+    };
+    let binaries = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug");
+    let cli = format!("zephium-cli{}", std::env::consts::EXE_SUFFIX);
+    let f = Fixture::new().await;
+    let s = f.scope;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().canonicalize().unwrap();
+    let executable = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    let command = binaries.join(&cli).canonicalize().unwrap();
+    let folder = dir.join("project");
+    std::fs::create_dir(&folder).unwrap();
+    let config = if let Some((script, begin, end)) = fixture {
+        std::fs::copy(
+            binaries.join(format!("fake_agent{}", std::env::consts::EXE_SUFFIX)),
+            &executable,
+        )
+        .unwrap();
+        let mut lines = script
+            .lines()
+            .take(begin)
+            .map(|s| {
+                let mut row: Value = serde_json::from_str(s).unwrap();
+                row.as_object_mut().unwrap().remove("env_check");
+                if let Some(read) = row.get_mut("read").and_then(Value::as_object_mut) {
+                    read.remove("/message/content/0/text");
+                }
+                row.to_string()
+            })
+            .collect::<Vec<_>>();
+        lines.push(json!({"workspace":true}).to_string());
+        lines.extend(
+            script
+                .lines()
+                .skip(script.lines().count() - end)
+                .map(str::to_owned),
+        );
+        std::fs::write(executable.with_extension("jsonl"), lines.join("\n")).unwrap();
+        let mut config = a::NativeConfig {
+            codex: Some(executable.clone()),
+            claude: Some(executable.clone()),
+            ..Default::default()
+        };
+        config.acp.push(a::AcpProgram {
+            name: "fixture".into(),
+            program: executable.clone(),
+            args: vec![],
+        });
+        config
+    } else {
+        a::NativeConfig::default()
+    };
+    let recording = Arc::new(Recording {
+        control: f.control.clone(),
+        calls: Mutex::default(),
+    });
+    let identity = Identity::parse(&format!("app.zephium.test-{}", ResourceId::generate()))
+        .unwrap()
+        .temporary();
+    let control = identity.control_dir().unwrap();
+    let files = ControlFiles::open(control.clone(), true).unwrap();
+    let issuer = Arc::new(
+        FileGrantIssuer::new(f.registry.clone(), files.clone(), command)
+            .for_identity(identity.clone()),
+    );
+    let server = Server::new(
+        f.registry.clone(),
+        recording.clone(),
+        Arc::new(FakePairing(mpsc::channel(1).0)),
+        files.clone(),
+    );
+    let (_owner, profiles) = tokio::sync::watch::channel(vec![RegularProfile {
+        id: s.profile.to_string(),
+        name: "Example".into(),
+        default: true,
+    }]);
+    let (stop, shutdown) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        server
+            .run(
+                identity,
+                "1".into(),
+                profiles,
+                async {
+                    let _ = shutdown.await;
+                },
+                |_| Ok(()),
+            )
+            .await
+    });
+    for _ in 0..100 {
+        if files.discovery().is_ok() {
+            break;
+        }
+        if server.is_finished() {
+            panic!("listener unavailable {:?}", server.await)
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let peer = f
+        .product
+        .on_worker(move |w| {
+            w.open_session(s, "Review partner".into(), vec![], a::Provider::Codex, None)
+        })
+        .await
+        .unwrap();
+    let mut sessions = outside::Sessions::new(f.product.clone(), a::HostConfig::Native(config));
+    let spec = a::StartSpec {
+        id: crate::admission::session_id(&peer.run.to_string()).unwrap(),
+        provider,
+        folder,
+        launch: a::Launch::New { prompt: None },
+        model: None,
+        effort: None,
+        mode: a::ModeId("ask".into()),
+        mcp: None,
+        attachments_dir: dir.join("files"),
+        #[cfg(target_os = "macos")]
+        group_record: None,
+    };
+    let key = sessions
+            .converse(
+                s,
+                spec,
+                outside::Message {
+                    words: "Use only the Zephium workspace tools. This is a throwaway test workspace. Look for Review partner. Call the open tool with what set to https://shop1.example/lamp before writing the note. Then put the note 'Review the lamp' beside Review partner, find the offered task Check price using plan, take it and report ready with the returned run id. Check that look at workspaces is refused once. Do not retry refusals, use other tools, change files or sign in. Reply briefly.".into(),
+                    ..Default::default()
+                },
+                false,
+                Some(outside::Connection {
+                    control: f.control.clone(),
+                    issuer: issuer.clone(),
+                    change: true,
+                    pages: false,
+                    workflows: vec![],
+                }),
+            )
+            .await
+            .unwrap();
+    let grant = sessions.connected().pop().unwrap().1;
+    let task = PlanStep {
+        title: "Check price".into(),
+        assignment: Assignment {
+            doer: Doer::Offered(ResourceId::parse(&grant).unwrap()),
+            review: true,
+            start_ms: None,
+        },
+        after: vec![],
+    };
+    f.product
+        .edit(
+            s,
+            f.product.snapshot(s).await.unwrap().revision,
+            CanvasEdit::Planner(PlannerEdit::Accept(vec![task])),
+        )
+        .await
+        .unwrap();
+    if fixture.is_some() {
+        std::fs::write(executable.with_extension("offered"), "").unwrap();
+    }
+    let mut tried_open = false;
+    let mut reason = "timeout";
+    let mut tool = None;
+    let complete = tokio::time::timeout(
+        std::time::Duration::from_secs(if fixture.is_some() { 30 } else { 120 }),
+        async {
+            loop {
+                let event = match sessions.next().await {
+                    Ok((_, event)) => event,
+                    Err(error) => {
+                        reason = match error {
+                            crate::Error::Invalid => "invalid session",
+                            crate::Error::Capacity => "session capacity",
+                            crate::Error::Missing => "session missing",
+                            crate::Error::Conflict => "session conflict",
+                            crate::Error::Unavailable => "session unavailable",
+                        };
+                        break false;
+                    }
+                };
+                match event {
+                    a::SessionEvent::Item(item) => {
+                        if let a::ItemBody::Tool { server, name, .. } = item.body {
+                            tried_open |= server.as_deref() == Some("zephium") && name == "open"
+                                || matches!(
+                                    name.as_str(),
+                                    "mcp__zephium__open" | "mcp_zephium_open"
+                                );
+                        }
+                    }
+                    a::SessionEvent::TurnEnded { outcome, .. } => {
+                        reason = match &outcome {
+                            a::TurnOutcome::Completed => "completed",
+                            a::TurnOutcome::Interrupted => "interrupted",
+                            a::TurnOutcome::Failed(f) => failure_kind(f),
+                        };
+                        break outcome == a::TurnOutcome::Completed;
+                    }
+                    a::SessionEvent::RequestOpened(request) => {
+                        use a::RequestKind::*;
+                        reason = match request.kind {
+                            Command { .. } => "command",
+                            Edit { .. } => "edit",
+                            Permission { .. } => "permission",
+                            Tool { name, .. } => {
+                                tool = catalog::Name::ALL
+                                    .iter()
+                                    .find(|t| {
+                                        [
+                                            t.wire().to_owned(),
+                                            format!("mcp__zephium__{}", t.wire()),
+                                            format!("mcp_zephium_{}", t.wire()),
+                                        ]
+                                        .contains(&name)
+                                    })
+                                    .map(|t| t.wire())
+                                    .or(match name.as_str() {
+                                        "Bash" => Some("Bash"),
+                                        "Read" => Some("Read"),
+                                        "Write" => Some("Write"),
+                                        "Edit" => Some("Edit"),
+                                        _ => Some("other"),
+                                    });
+                                "tool"
+                            }
+                            Question { .. } => "question",
+                            Plan { .. } => "plan",
+                            Elicitation { .. } => "elicitation",
+                        };
+                        break false;
+                    }
+                    a::SessionEvent::State(a::State::Failed(f)) => {
+                        reason = failure_kind(&f);
+                        break false;
+                    }
+                    a::SessionEvent::State(a::State::Stopped(_)) => {
+                        reason = "stopped";
+                        break false;
+                    }
+                    _ => {}
+                }
+            }
+        },
+    )
+    .await;
+    let stage = if fixture.is_some() {
+        std::fs::read_to_string(executable.with_extension("stage")).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    sessions.shutdown().await.unwrap();
+    issuer.close();
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+    assert!(files
+        .read_grant(&control.join("grants").join(grant))
+        .is_err());
+    std::fs::remove_dir_all(control).unwrap();
+    let calls = recording.calls.lock().unwrap().clone();
+    let source = if fixture.is_some() {
+        "scripted"
+    } else {
+        "installed"
+    };
+    let open = if calls.contains(&(Name::Open, true)) {
+        "opened"
+    } else if calls.contains(&(Name::Open, false)) {
+        "refused"
+    } else if tool == Some("open") {
+        "permission requested"
+    } else if tried_open {
+        "attempted but did not reach host"
+    } else if matches!(complete, Ok(true)) {
+        "not chosen"
+    } else {
+        "no attempt observed"
+    };
+    eprintln!(
+        "{name} ended {reason}, tool {}, open {open}",
+        tool.unwrap_or("none")
+    );
+    let tape = json!({"reason":reason,"tool":tool,"open":open,"agent":name,"source":source,"completed":matches!(complete,Ok(true)),"calls":calls});
+    let mut record = tempfile::Builder::new()
+        .prefix(&format!("{source}-{name}-"))
+        .suffix(".json")
+        .tempfile_in(binaries.parent().unwrap())
+        .unwrap();
+    serde_json::to_writer(&mut record, &tape).unwrap();
+    let (_, path) = record.keep().unwrap();
+    eprintln!(
+        "Recorded {name} workspace calls in {}",
+        path.file_name().unwrap().to_string_lossy()
+    );
+    assert!(matches!(complete, Ok(true)), "{name} stopped at {stage}");
+    if fixture.is_some() {
+        assert_eq!(stage, "done")
+    }
+    for action in [
+        Name::Look,
+        Name::Open,
+        Name::Put,
+        Name::Plan,
+        Name::Take,
+        Name::Report,
+    ] {
+        assert!(calls.contains(&(action, true)), "{action:?} missing");
+    }
+    assert!(
+        calls.contains(&(Name::Look, false)),
+        "No out-of-scope refusal"
+    );
+    let partner = f
+        .program("Review partner", f.grant(false), Some(peer.run))
+        .await;
+    let handoff = call(&partner, Name::Look, json!({})).await;
+    let note = named(&handoff, "note");
+    let _page = named(&handoff, "page");
+    let text = call(&partner, Name::Read, json!({"id":note})).await;
+    assert!(text.render(4096).contains("Review the lamp"));
+    assert!(partner
+        .call(Name::Put, json!({"text":"No edit access"}))
+        .await
+        .is_err());
+    drop(partner);
+    let WorkView::Plan(plan, _) = f.product.work(s, WorkRead::Plan).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(plan.rows[0].state, WorkState::Review);
+    assert!(f.product.session_results(key).await.is_ok());
+    f.product.close().await.unwrap();
 }

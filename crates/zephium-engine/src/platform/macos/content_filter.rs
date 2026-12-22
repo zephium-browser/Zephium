@@ -1,7 +1,10 @@
 use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 use block2::RcBlock;
 use dispatch2::{DispatchQoS, DispatchQueue, GlobalQueueIdentifier, MainThreadBound};
@@ -74,17 +77,18 @@ impl Drop for ContentPolicyRegistration {
     }
 }
 
-pub(crate) struct ContentPolicyCompilationCancellation {
-    cancelled: Rc<Cell<bool>>,
-}
+#[derive(Clone, Default)]
+pub(crate) struct ContentPolicyCompilationCancellation(Arc<AtomicBool>);
 
 impl ContentPolicyCompilationCancellation {
     pub(crate) fn cancel(&self) {
-        // WKContentRuleListStore exposes no native cancellation handle. This
-        // advisory flag prevents a completed lookup/removal from starting the
-        // next native phase after timeout. The host still retains the physical
-        // slot until the currently outstanding exact callback settles.
-        self.cancelled.set(true);
+        // Outstanding store callbacks must still settle. A helper can be
+        // stopped and reaped by the queue that owns its process handle.
+        self.0.store(true, Ordering::Release);
+    }
+
+    fn get(&self) -> bool {
+        self.0.load(Ordering::Acquire)
     }
 }
 
@@ -205,15 +209,15 @@ pub fn use_rule_helper() {
     let _ = USE_HELPER.set(());
 }
 
-fn run_helper(cache: &Path, text: &str) -> bool {
-    use std::{
-        io::Write,
-        process::{Command, Stdio},
-    };
+fn run_helper(cache: &Path, text: &str, stop: &ContentPolicyCompilationCancellation) -> bool {
+    use std::process::{Command, Stdio};
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
-    let Ok(mut child) = Command::new(exe)
+    if stop.get() {
+        return false;
+    }
+    let Ok(child) = Command::new(exe)
         .arg(RULE_HELPER)
         .env("ZEPHIUM_RULE_CACHE", cache)
         .stdin(Stdio::piped())
@@ -221,11 +225,41 @@ fn run_helper(cache: &Path, text: &str) -> bool {
     else {
         return false;
     };
-    let sent = child
-        .stdin
-        .take()
-        .is_some_and(|mut pipe| pipe.write_all(text.as_bytes()).is_ok());
-    child.wait().is_ok_and(|s| s.success()) && sent
+    send_rules(child, text, stop)
+}
+
+fn send_rules(
+    mut child: std::process::Child,
+    text: &str,
+    stop: &ContentPolicyCompilationCancellation,
+) -> bool {
+    use std::{
+        io::Write,
+        thread,
+        time::{Duration, Instant},
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    // Keep ownership of the child even if it stalls before reading stdin.
+    thread::scope(|scope| {
+        let writer = child.stdin.take().and_then(|mut pipe| {
+            thread::Builder::new()
+                .spawn_scoped(scope, move || pipe.write_all(text.as_bytes()))
+                .ok()
+        });
+        while writer.is_some() && !stop.get() && Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    return status.success()
+                        && writer.is_some_and(|w| matches!(w.join(), Ok(Ok(()))))
+                }
+                Ok(None) => thread::sleep(Duration::from_millis(20)),
+                Err(_) => break,
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        false
+    })
 }
 
 /// The child derives the identifier from the bytes, never from an argument.
@@ -312,7 +346,7 @@ struct CompilationContext<F> {
     encoded: Cell<Option<Arc<dyn zephium_core::blocker::DeclarativeRuleText>>>,
     artifact_digest: [u8; 32],
     phase: Cell<CompilationPhase>,
-    cancelled: Rc<Cell<bool>>,
+    cancelled: ContentPolicyCompilationCancellation,
     done: Cell<Option<F>>,
 }
 
@@ -559,10 +593,8 @@ pub(crate) fn compile(
     artifact_digest: [u8; 32],
     done: impl FnOnce(Result<NativeContentPolicy, ContentRuleApplyFailure>) + 'static,
 ) -> ContentPolicyCompilationCancellation {
-    let cancelled = Rc::new(Cell::new(false));
-    let cancellation = ContentPolicyCompilationCancellation {
-        cancelled: cancelled.clone(),
-    };
+    let cancellation = ContentPolicyCompilationCancellation::default();
+    let cancelled = cancellation.clone();
     let Some(mtm) = MainThreadMarker::new() else {
         done(Err(ContentRuleApplyFailure::NativeCompilation));
         return cancellation;
@@ -755,6 +787,7 @@ where
     // A cached artifact reads, re-checks and validates tens of megabytes
     // before it can be compiled; none of that may hold the main thread.
     let cache = context.helper_cache.clone();
+    let stop = context.cancelled.clone();
     let resume = MainThreadBound::new(context, mtm);
     DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(
         DispatchQoS::UserInitiated,
@@ -762,10 +795,10 @@ where
     .exec_async(move || {
         if let Some(cache) = cache {
             let result = encoded
-                .load()
+                .load_unless(&|| stop.get())
                 .ok_or(ContentRuleApplyFailure::InvalidArtifact)
                 .and_then(|text| {
-                    run_helper(&cache, &text)
+                    run_helper(&cache, &text, &stop)
                         .then_some(())
                         .ok_or(ContentRuleApplyFailure::NativeCompilation)
                 });
@@ -793,7 +826,7 @@ where
             return;
         }
         let text = encoded
-            .load()
+            .load_unless(&|| stop.get())
             .map(|text| ImmutableText(NSString::from_str(&text)));
         drop(encoded);
         DispatchQueue::main().exec_async(move || {
@@ -931,6 +964,27 @@ fn rule_identifier(digest: [u8; 32]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quit_during_native_helper_input_reaps_a_stalled_reader() {
+        use std::{
+            process::{Command, Stdio},
+            time::{Duration, Instant},
+        };
+        let child = Command::new("/bin/sleep")
+            .arg("5")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stop = ContentPolicyCompilationCancellation::default();
+        let signal = stop.clone();
+        let worker = std::thread::spawn(move || send_rules(child, &"x".repeat(1 << 20), &signal));
+        std::thread::sleep(Duration::from_millis(50));
+        let start = Instant::now();
+        stop.cancel();
+        assert!(!worker.join().unwrap());
+        assert!(start.elapsed() < Duration::from_millis(750));
+    }
 
     fn webkit_error(code: WKErrorCode) -> Retained<NSError> {
         unsafe { NSError::errorWithDomain_code_userInfo(WKErrorDomain, code.0, None) }

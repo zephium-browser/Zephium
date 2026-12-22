@@ -16,86 +16,35 @@ impl EngineHost {
         profile: ProfileId,
         request: ExtensionBrowserRequestId,
         settlement: ExtensionBrowserRequestSettlement,
-        page_token: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
         first_url_after_reply: Option<(
             std::sync::Arc<str>,
             zephium_core::ports::engine::NavigationRequestId,
         )>,
     ) -> bool {
-        match self
+        if !self
             .webext
             .settle_browser_request(profile, request, settlement)
         {
-            super::webext::BrowserRequestOutcome::NotOurs => false,
-            super::webext::BrowserRequestOutcome::Settled => {
-                if let (
-                    ExtensionBrowserRequestSettlement::Applied(
-                        zephium_core::extensions::ExtensionBrowserRequestResult::CreatedTab(tab),
-                    ),
-                    Some((url, intent)),
-                ) = (settlement, first_url_after_reply)
-                {
-                    self.sink.emit(
-                        zephium_core::ports::engine::EngineEvent::ExtensionCreatedTabReplied {
-                            profile,
-                            request,
-                            tab,
-                            url,
-                            intent,
-                        },
-                    );
-                }
-                true
-            }
-            super::webext::BrowserRequestOutcome::Page {
-                extension_id,
-                url,
-                done,
-            } => {
-                let ExtensionBrowserRequestSettlement::Applied(
-                    zephium_core::extensions::ExtensionBrowserRequestResult::ExtensionPageAuthorized {
-                        tab,
-                        window,
-                    },
-                ) = settlement
-                else {
-                    return true;
-                };
-                let sink = self.sink.clone();
-                let presented = match (self.ensure_stage(window), page_token) {
-                    (Some(stage), Some(permit)) => self.webext.present_page(
-                        profile,
-                        tab,
-                        stage,
-                        permit,
-                        &extension_id,
-                        &url,
-                        &sink,
-                    ),
-                    _ => Err("the window is gone".to_owned()),
-                };
-                match presented {
-                    Ok(()) => {
-                        if let Some(done) = done {
-                            done(Ok(Some(self.webext.tab_number(profile, tab))));
-                        }
-                    }
-                    Err(error) => {
-                        eprintln!("extensions: could not show {extension_id} page: {error}");
-                        if let Some(done) = done {
-                            done(Err(error));
-                        }
-                        self.sink.emit(
-                            zephium_core::ports::engine::EngineEvent::ExtensionPageClosed {
-                                profile,
-                                id: tab,
-                            },
-                        );
-                    }
-                }
-                true
-            }
+            return false;
         }
+        if let (
+            ExtensionBrowserRequestSettlement::Applied(
+                zephium_core::extensions::ExtensionBrowserRequestResult::CreatedTab(tab),
+            ),
+            Some((url, intent)),
+        ) = (settlement, first_url_after_reply)
+        {
+            self.sink.emit(
+                zephium_core::ports::engine::EngineEvent::ExtensionCreatedTabReplied {
+                    profile,
+                    request,
+                    tab,
+                    url,
+                    intent,
+                },
+            );
+        }
+        true
     }
 
     pub(crate) fn set_extension_browser_surface(

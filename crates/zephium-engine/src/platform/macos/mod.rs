@@ -171,7 +171,8 @@ pub use native::{
 };
 pub(crate) use native::{ask_web_process, end_web_process};
 pub(crate) use native::{
-    background_preferences_key, native_discard_idle, page_footprint, set_background_suspension,
+    background_preferences_key, native_discard_idle, page_footprint, process_footprint,
+    set_background_suspension,
 };
 pub(crate) use native::{bare_page, set_warm_spare_layout};
 pub(crate) use native::{install_capture_menu, permission_owner_is_focused};

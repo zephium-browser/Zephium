@@ -22,7 +22,6 @@ const KINDS: &[(Kind, &str, &str)] = &[
     (Kind::Geolocation, "Location", "Asks"),
     (Kind::Downloads, "Downloads", "Asks"),
     (Kind::Popups, "Pop-up windows", "Not allowed"),
-    #[cfg(windows)]
     (Kind::Notifications, "Notifications", "Asks"),
     #[cfg(windows)]
     (Kind::ClipboardRead, "Read the clipboard", "Asks"),
@@ -378,7 +377,7 @@ impl Shell {
 
     /// Keeps one decision for every address of a site, one after another:
     /// each is looked at before it is changed.
-    fn let_site(
+    pub(in crate::shell) fn let_site(
         &mut self,
         mut to: Vec<PageOrigin>,
         kind: Kind,

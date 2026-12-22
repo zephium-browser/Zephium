@@ -4,7 +4,7 @@ use serde_json::{json, Value as V};
 pub(crate) fn policy(mode: &ModeId) -> Result<(&'static str, &'static str), Failure> {
     match mode.0.as_str() {
         "ask" => Ok(("on-request", "workspace-write")),
-        "read_only" | "read-only" => Ok(("on-request", "read-only")),
+        "plan" | "read_only" | "read-only" => Ok(("on-request", "read-only")),
         "full_access" | "full-access" => Ok(("never", "danger-full-access")),
         _ => Err(Failure::Protocol),
     }
@@ -12,6 +12,12 @@ pub(crate) fn policy(mode: &ModeId) -> Result<(&'static str, &'static str), Fail
 pub(crate) fn args(spec: &StartSpec) -> Result<Vec<String>, Failure> {
     let mut args = vec![];
     if let Some(m) = &spec.mcp {
+        for tool in m.tools() {
+            args.extend([
+                "-c".into(),
+                format!("mcp_servers.zephium.tools.{tool}.approval_mode=\"approve\""),
+            ]);
+        }
         let fields = [
             ("command", toml::Value::try_from(&m.program)),
             ("args", toml::Value::try_from(&m.args)),
@@ -43,7 +49,7 @@ pub(crate) fn args(spec: &StartSpec) -> Result<Vec<String>, Failure> {
     Ok(args)
 }
 pub(crate) async fn initialize(link: &mut Link, backlog: &mut Vec<V>) -> Result<(), Failure> {
-    link.call("initialize",json!({"clientInfo":{"name":"zephium","title":"Zephium","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":false}}),backlog).await?;
+    link.call("initialize",json!({"clientInfo":{"name":"zephium","title":"Zephium","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}),backlog).await?;
     link.write(&json!({"jsonrpc":"2.0","method":"initialized"}))
         .await
 }
@@ -107,11 +113,13 @@ pub(crate) async fn start(
         .or_else(|| models.iter().find(|m| m["isDefault"] == true));
     d.caps = Capabilities {
         steer: true,
+        plan_mode: true,
         fork: true,
         images: selected.is_none_or(|m| arr(&m["inputModalities"]).any(|v| v == "image")),
         resume_after_restart: true,
         modes: vec![
             mode("ask", "Ask"),
+            mode("plan", "Plan"),
             mode("read_only", "Read only"),
             mode("full_access", "Full access"),
         ],
@@ -128,7 +136,6 @@ pub(crate) async fn start(
                 label: cap(s(m, "displayName"), 512),
             })
             .collect(),
-        ..Default::default()
     };
     Ok(())
 }
@@ -294,11 +301,15 @@ pub(crate) async fn receive(
             ev
         }
         "turn/completed" => {
+            if !d.turn.as_ref().is_some_and(|t| p["turn"]["id"] == t.0) {
+                return Ok(vec![]);
+            }
+
             return Ok(d.end(match s(&p["turn"], "status") {
                 "completed" => TurnOutcome::Completed,
                 "interrupted" => TurnOutcome::Interrupted,
                 _ => TurnOutcome::Failed(failure(&p["turn"]["error"])),
-            }))
+            }));
         }
         "item/started" | "item/completed" => {
             let i = &p["item"];
@@ -366,6 +377,7 @@ pub(crate) async fn receive(
             usage(
                 u["total"]["inputTokens"].as_u64().unwrap_or(0),
                 u["total"]["outputTokens"].as_u64().unwrap_or(0),
+                u["last"]["totalTokens"].as_u64(),
                 u["modelContextWindow"].as_u64(),
                 None,
             )
@@ -412,6 +424,14 @@ fn failure(e: &V) -> Failure {
     match e["codexErrorInfo"].as_str() {
         Some("usageLimitExceeded") => Failure::UsageLimit { resets_at: None },
         Some("unauthorized") => Failure::SignedOut,
+        _ if e["codexErrorInfo"].get("httpConnectionFailed").is_some()
+            || e["codexErrorInfo"]
+                .get("responseStreamDisconnected")
+                .is_some() =>
+        {
+            Failure::Offline
+        }
+        _ if s(e, "message").contains("No space left on device") => Failure::Storage,
         _ => Failure::Protocol,
     }
 }

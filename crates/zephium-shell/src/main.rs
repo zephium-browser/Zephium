@@ -45,7 +45,21 @@ fn main() -> Result<()> {
         .nth(1)
         .is_some_and(|arg| arg == zephium_host::cards::PREPARE_BLOCKER)
     {
-        return zephium_host::cards::prepare_blocker_cache();
+        let bundle = zephium_host::cards::BundledBlocker {
+            #[cfg(bundled_blocker)]
+            record: Some(include_bytes!(concat!(env!("OUT_DIR"), "/blocker.gz"))),
+            #[cfg(not(bundled_blocker))]
+            record: None,
+            #[cfg(bundled_rule_list)]
+            native: Some((
+                env!("ZEPHIUM_RULE_BUILD"),
+                env!("ZEPHIUM_RULE_FILE"),
+                include_bytes!(concat!(env!("OUT_DIR"), "/rule-list.gz")),
+            )),
+            #[cfg(all(target_os = "macos", not(bundled_rule_list)))]
+            native: None,
+        };
+        return zephium_host::cards::prepare_blocker_cache(bundle);
     }
     if std::env::args_os()
         .nth(1)
@@ -655,6 +669,9 @@ impl App {
     }
 
     fn deliver(&mut self, events: Vec<PageEvent>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shell.read(cx).has_page_notices() {
+            self.shell.update(cx, |s, cx| s.prune_notices(cx));
+        }
         for e in events {
             self.shell.update(cx, |s, cx| s.page_event(e, window, cx));
         }

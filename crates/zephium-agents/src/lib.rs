@@ -1,3 +1,6 @@
+mod activity;
+pub mod changes;
+pub use activity::{grouped, Activity, ActivityLine};
 pub mod bounds;
 pub use zephium_agentic::contains_recognized_secret;
 mod locate;
@@ -9,6 +12,7 @@ pub use process::{
     groups::{install as install_process_groups, shutdown_helpers},
     responsibility_disclaimed,
 };
+pub use process::{terminal, Listeners};
 mod acp;
 mod attachments;
 pub use attachments::{
@@ -144,3 +148,7 @@ pub enum HostEvent {
     Session { id: SessionId, event: SessionEvent },
     Providers(Vec<ProviderStatus>),
 }
+
+#[cfg(feature = "fixture")]
+#[path = "../fixtures/workspace.rs"]
+pub mod workspace;

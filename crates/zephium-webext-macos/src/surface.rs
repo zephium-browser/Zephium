@@ -84,15 +84,19 @@ define_class!(
 
         #[unsafe(method_id(urlForWebExtensionContext:))]
         fn url_for(&self, _context: &WKWebExtensionContext) -> Option<Retained<NSURL>> {
-            self.webview()
-                .and_then(|view| unsafe { view.URL() })
-                .or_else(|| {
-                    let snapshot = self.ivars().snapshot.borrow();
-                    snapshot
-                        .url
-                        .as_deref()
-                        .and_then(|url| NSURL::URLWithString(&NSString::from_str(url)))
-                })
+            self.address()
+        }
+
+        // The part behind the point says which tab this is. The compatibility
+        // layer reads it and takes it off before an extension sees the tab.
+        #[unsafe(method(sizeForWebExtensionContext:))]
+        fn size_for(&self, _context: &WKWebExtensionContext) -> NSSize {
+            let size = match (self.webview(), self.window()) {
+                (Some(view), _) => view.bounds().size,
+                (None, Some(window)) => window.size(),
+                (None, None) => NSSize::ZERO,
+            };
+            NSSize::new(size.width.floor() + mark(self.id()), size.height)
         }
 
         #[unsafe(method(isLoadingCompleteForWebExtensionContext:))]
@@ -321,6 +325,22 @@ impl Tab {
 
     pub(crate) fn id(&self) -> u64 {
         self.ivars().id
+    }
+
+    pub(crate) fn address(&self) -> Option<Retained<NSURL>> {
+        self.webview()
+            .and_then(|view| unsafe { view.URL() })
+            .or_else(|| {
+                let snapshot = self.ivars().snapshot.borrow();
+                snapshot
+                    .url
+                    .as_deref()
+                    .and_then(|url| NSURL::URLWithString(&NSString::from_str(url)))
+            })
+    }
+
+    pub(crate) fn title(&self) -> String {
+        self.ivars().snapshot.borrow().title.clone()
     }
 
     pub(crate) fn window(&self) -> Option<Retained<Window>> {
@@ -557,7 +577,8 @@ define_class!(
         /// itself is never closed for an extension. A tab manager with its own
         /// page open means the pages in the window, and those it may close one
         /// by one anyway; an extension that opened windows means its own, so
-        /// from it the request is refused once they are gone.
+        /// from it the request is refused once they are gone. A page whose
+        /// address it may not know stays: it can't have kept it.
         #[unsafe(method(closeForWebExtensionContext:completionHandler:))]
         fn close(
             &self,
@@ -570,6 +591,13 @@ define_class!(
             };
             let extension = unsafe { context.uniqueIdentifier() }.to_string();
             let own = shared.tabs_showing(&extension);
+            let names = crate::bridge::reads_tabs(context);
+            let knows = |tab: &Tab| {
+                names
+                    || tab
+                        .address()
+                        .is_some_and(|url| unsafe { context.hasAccessToURL(&url) })
+            };
             let closing: Vec<u64> = match shared.popouts.borrow_mut().get_mut(&extension) {
                 Some(owned) => owned
                     .extract_if(.., |tab| self.tab(*tab).is_some())
@@ -578,7 +606,7 @@ define_class!(
                 None => self
                     .tabs()
                     .iter()
-                    .filter(|tab| !tab.is_pinned() && !own.contains(&tab.id()))
+                    .filter(|tab| !tab.is_pinned() && !own.contains(&tab.id()) && knows(tab))
                     .map(|tab| tab.id())
                     .collect(),
             };
@@ -614,7 +642,20 @@ define_class!(
     }
 );
 
+/// A tab's number as a part of one, which a width carries exactly.
+fn mark(id: u64) -> f64 {
+    u32::try_from(id).map_or(0.0, |id| f64::from(id) / 4_294_967_296.0)
+}
+
 impl Window {
+    fn size(&self) -> NSSize {
+        if let Some(native) = self.native() {
+            return native.frame().size;
+        }
+        let (_, _, width, height) = self.ivars().frame.get();
+        NSSize::new(width, height)
+    }
+
     pub(crate) fn new(mtm: MainThreadMarker, id: u64, shared: RcWeak<Shared>) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(WindowIvars {
             id,

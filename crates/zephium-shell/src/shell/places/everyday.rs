@@ -40,6 +40,9 @@ struct Said {
 #[derive(Default)]
 pub(in crate::shell) struct Everyday {
     pub view: Option<std::sync::Arc<Frame>>,
+    /// What the last frame brought. `view` runs ahead of it once a change is
+    /// answered, and still has to be told as news.
+    told: Option<std::sync::Arc<Frame>>,
     /// What the open list was last asked for.
     pub(super) asked: Option<String>,
     /// The next part of a long list is on its way.
@@ -54,6 +57,7 @@ pub(in crate::shell) struct Everyday {
     pub(super) sure: bool,
     said: Option<Said>,
     pub(super) settings: super::settings::Place,
+    pub(in crate::shell) added: super::extensions::Added,
     pub(super) start: Option<super::start::Start>,
     pub(super) halt: super::halt::Known,
     pub(super) lines: std::cell::RefCell<super::history::Lines>,
@@ -94,11 +98,18 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let old = self.everyday.view.replace(view.clone());
+        self.everyday.view = Some(view.clone());
+        let old = self.everyday.told.replace(view.clone());
         let title = self.window_title();
         if self.titled != title {
             window.set_window_title(&title);
             self.titled = title;
+        }
+        if old
+            .as_ref()
+            .is_none_or(|old| !std::sync::Arc::ptr_eq(&old.extensions, &view.extensions))
+        {
+            self.extensions_changed(&view.extensions.value.installed, window, cx);
         }
         let same = |f: fn(&Frame) -> *const ()| old.as_ref().is_some_and(|o| f(o) == f(view));
         if !std::sync::Arc::ptr_eq(&self.store.state.settings, &view.settings)
@@ -232,6 +243,9 @@ impl Shell {
         if panel == Some(Panel::Settings) {
             self.read_settings(cx);
         }
+        if panel == Some(Panel::Extensions) {
+            self.arrive_extensions(cx);
+        }
         if panel != Some(Panel::History) && self.holds_history() {
             // The visits read so far need not stay in memory.
             self.browse(Ask::History(HistoryAsk::Close), cx);
@@ -255,7 +269,10 @@ impl Shell {
             self.focus_place(window, cx);
             return true;
         }
-        if self.everyday.people.leave()
+        let extension = self.places.open == Some(Panel::Extensions)
+            && self.everyday.added.open.take().is_some();
+        if extension
+            || self.everyday.people.leave()
             || std::mem::take(&mut self.everyday.sure)
             || self.everyday.editing.take().is_some()
         {

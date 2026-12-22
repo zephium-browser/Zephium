@@ -51,6 +51,9 @@ pub struct CosmeticReport {
 /// A cosmetic artifact could not be admitted or queried within its limits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum CosmeticError {
+    /// The compiler is stopping.
+    #[error("cosmetic preparation cancelled")]
+    Cancelled,
     /// Aggregate input, rule count or emitted CSS exceeds its fixed budget.
     #[error("cosmetic policy exceeds its resource budget")]
     ResourceLimit,
@@ -321,6 +324,9 @@ impl CosmeticPolicy {
                 return Err(CosmeticError::ResourceLimit);
             }
             for line in source.lines().map(str::trim) {
+                if crate::priority::preparation_cancelled() {
+                    return Err(CosmeticError::Cancelled);
+                }
                 lines += 1;
                 if lines > 500_000 || line.len() > 64 * 1024 {
                     return Err(CosmeticError::ResourceLimit);
@@ -531,6 +537,9 @@ impl CosmeticPolicy {
         let mut generic = Vec::new();
         let mut predicates = 0usize;
         for (index, rule) in data.rules.iter().enumerate() {
+            if crate::priority::preparation_cancelled() {
+                return Err(CosmeticError::Cancelled);
+            }
             validate_selector(&rule.selector)?;
             if rule.action.is_some() && rule.include.is_empty()
                 || matches!(&rule.action, Some(Action::Filter(f)) if !f.valid())
@@ -561,6 +570,9 @@ impl CosmeticPolicy {
             }
         }
         for control in &data.controls {
+            if crate::priority::preparation_cancelled() {
+                return Err(CosmeticError::Cancelled);
+            }
             // Reconstruct the only admitted syntax; persisted controls cannot
             // introduce redirect, CSP, removeparam, or executable resources.
             let (pattern, modifiers) = control

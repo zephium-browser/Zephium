@@ -42,7 +42,15 @@ pub(crate) fn args(
     ]
     .map(str::to_owned)
     .to_vec();
-    let mcp = if spec.mcp.is_some() {
+    let mcp = if let Some(server) = &spec.mcp {
+        args.push("--allowedTools".into());
+        args.push(
+            server
+                .tools()
+                .map(|name| format!("mcp__zephium__{name}"))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
         json!({"zephium":endpoint(spec)})
     } else {
         json!({})
@@ -100,7 +108,10 @@ pub(crate) async fn start(d: &mut Driver, link: &mut Link) -> Result<(), Failure
                         label: field(&m["displayName"], 512),
                     })
                     .collect(),
-                efforts: vec!["low".into(), "medium".into(), "high".into()],
+                efforts: ["low", "medium", "high", "xhigh", "max"]
+                    .into_iter()
+                    .map(String::from)
+                    .collect(),
                 ..Default::default()
             };
             if d.caps.models.is_empty() {
@@ -282,6 +293,17 @@ pub(crate) fn receive(d: &mut Driver, v: &V) -> Result<Vec<SessionEvent>, Failur
             }
         }
         "assistant" => {
+            if v["parent_tool_use_id"].is_null() {
+                let u = &v["message"]["usage"];
+                if let Some(input) = u["input_tokens"].as_u64() {
+                    d.context_used = Some(
+                        input
+                            .saturating_add(u["cache_creation_input_tokens"].as_u64().unwrap_or(0))
+                            .saturating_add(u["cache_read_input_tokens"].as_u64().unwrap_or(0))
+                            .saturating_add(u["output_tokens"].as_u64().unwrap_or(0)),
+                    );
+                }
+            }
             let turn = d.turn.clone().unwrap_or_else(|| TurnId("history".into()));
             return Ok(assistant_items(&turn, v)?
                 .into_iter()
@@ -318,7 +340,19 @@ pub(crate) fn receive(d: &mut Driver, v: &V) -> Result<Vec<SessionEvent>, Failur
             let mut out = vec![usage(
                 u["input_tokens"].as_u64().unwrap_or(0),
                 u["output_tokens"].as_u64().unwrap_or(0),
-                None,
+                d.context_used,
+                v["modelUsage"]
+                    .as_object()
+                    .and_then(|models| {
+                        d.model.as_ref().and_then(|id| models.get(id)).or_else(|| {
+                            if models.len() == 1 {
+                                models.values().next()
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                    .and_then(|u| u["contextWindow"].as_u64()),
                 v["total_cost_usd"].as_f64(),
             )];
             let outcome = if d.interrupted {
@@ -336,6 +370,15 @@ pub(crate) fn receive(d: &mut Driver, v: &V) -> Result<Vec<SessionEvent>, Failur
                 TurnOutcome::Failed(
                     if errors.contains("rate_limit") || errors.contains("usage limit") {
                         Failure::UsageLimit { resets_at: None }
+                    } else if errors.contains("enospc")
+                        || errors.contains("no space left on device")
+                    {
+                        Failure::Storage
+                    } else if errors.contains("connection error")
+                        || errors.contains("network is unreachable")
+                        || errors.contains("econnreset")
+                    {
+                        Failure::Offline
                     } else if errors.contains("authentication") || errors.contains("not logged in")
                     {
                         Failure::SignedOut
@@ -400,10 +443,10 @@ pub(crate) fn receive(d: &mut Driver, v: &V) -> Result<Vec<SessionEvent>, Failur
             let mut opts = vec![];
             if name != "AskUserQuestion" {
                 opts.push(option("allow", "Allow once", OptionKind::AllowOnce));
-                if session_suggestions(p).is_some() {
+                if let Some(rules) = session_suggestions(p) {
                     opts.push(option(
                         "allowForSession",
-                        "Allow for session",
+                        &format!("Allow for session · {}", field(&json!(rules), TOOL_INPUT)),
                         OptionKind::AllowSession,
                     ))
                 }

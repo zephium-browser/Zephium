@@ -141,6 +141,12 @@ impl crate::check::Capture for Surfaces {
             .replay_click(100., y)
     }
 
+    fn click_at(&self, id: CardId, x: f64, y: f64) -> Result<()> {
+        ensure!(self.presented(id));
+        let (_, surface) = self.surfaces.get(&id).context("missing surface")?;
+        surface.replay_click(x, y)
+    }
+
     fn press(&self, id: CardId, url: Option<&str>, y: f64) -> Result<Option<Press>> {
         if let Some(url) = url {
             self.check_click_target(id, url)?;

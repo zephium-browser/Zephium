@@ -106,7 +106,11 @@ fn open() -> Result<(IAudioClient, IAudioCaptureClient), Fault> {
 }
 
 /// Drains every packet ready now. `false` when the device went away.
-fn drain(capture: &IAudioCaptureClient, core: &Core, scratch: &mut Vec<f32>) -> bool {
+pub(crate) fn drain(
+    capture: &IAudioCaptureClient,
+    mut push: impl FnMut(&[f32]),
+    scratch: &mut Vec<f32>,
+) -> bool {
     loop {
         // SAFETY: the capture client is live on this thread; each GetBuffer
         // is paired with ReleaseBuffer before the next.
@@ -138,7 +142,7 @@ fn drain(capture: &IAudioCaptureClient, core: &Core, scratch: &mut Vec<f32>) -> 
             }
             let _ = capture.ReleaseBuffer(frames);
         }
-        core.push(scratch);
+        push(scratch);
     }
 }
 
@@ -176,7 +180,7 @@ impl Capture {
                 let _ = ready.send(Ok(()));
                 let mut scratch = Vec::new();
                 while !worker_stop.load(Ordering::Acquire) {
-                    if !drain(&capture, &worker_core, &mut scratch) {
+                    if !drain(&capture, |data| worker_core.push(data), &mut scratch) {
                         worker_core.listener().ended(crate::Ending::Lost);
                         break;
                     }
