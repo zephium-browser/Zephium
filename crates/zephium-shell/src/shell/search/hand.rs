@@ -175,24 +175,57 @@ impl SearchLayer {
             })
     }
 
-    /// Keeps what the pointer is on, for a hand on the mouse.
+    /// What else a press can do with what the pointer is on, for a hand on
+    /// the mouse: open it whole, and keep it.
     pub(super) fn actions(&self, spot: Spot, id: u64, cx: &mut Context<Self>) -> Div {
-        let weak = cx.weak_entity();
-        div().absolute().top(space::s4()).right(space::s4()).child(
-            Button::icon("keep", Sign::Add, "Keep in the workspace")
+        let act = |name: &'static str, sign, help: &'static str, keys: &'static str, wish: Wish| {
+            let weak = cx.weak_entity();
+            Button::icon(name, sign, help)
                 .kind(ButtonKind::Usual)
                 .size(ButtonSize::Small)
-                .help_keys("K")
+                .help_keys(keys)
                 .on_press(move |window: &mut Window, cx: &mut gpui::App| {
                     // What lies under the button keeps its own press.
                     cx.stop_propagation();
                     let _ = weak.update(cx, |this, cx| {
                         if this.is_there(spot, id) {
                             this.focus.focus(window, cx);
-                            this.choose(spot, Wish::Keep, cx);
+                            this.choose(spot, wish, cx);
                         }
                     });
-                }),
-        )
+                })
+        };
+        let whole = act(
+            "whole",
+            Sign::Open,
+            "Open whole, or click twice",
+            if cfg!(windows) {
+                "Shift Enter"
+            } else {
+                "⇧↩"
+            },
+            Wish::Whole,
+        );
+        let keep = act("keep", Sign::Add, "Keep in the workspace", "K", Wish::Keep);
+        // Over a picture, or beside the name on a card. A row without one has
+        // its price or its hours up there.
+        let bare = match spot {
+            Spot::Page(i) if !self.in_cards() => {
+                let page = self.sheet().and_then(|sheet| sheet.pages.get(i));
+                page.is_some_and(|page| page.picture.is_none())
+            }
+            _ => false,
+        };
+        div()
+            .absolute()
+            .right(space::s4())
+            .map(|el| match bare {
+                true => el.bottom(space::s4()),
+                false => el.top(space::s4()),
+            })
+            .flex()
+            .gap(space::s4())
+            .child(whole)
+            .when(self.is_loose(spot), |el| el.child(keep))
     }
 }

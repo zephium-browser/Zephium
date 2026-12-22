@@ -8,7 +8,9 @@ use zephium_canvas::model::search::{
     self as model, Breadth, Cards, Group, Line, SheetPlace, SheetPlan,
 };
 use zephium_ui::movement::arrival;
-use zephium_ui::parts::found::{width, Course, Mark, PageCard, Scale, Shelf, Span};
+use zephium_ui::parts::found::{
+    width, Course, Mark, PageCard, Scale, Shelf, Span, Versus, VersusRow,
+};
 use zephium_ui::tokens::{motion, text, ActiveLook};
 
 /// How wide the page last opened from a search is beside its list, in a
@@ -24,12 +26,15 @@ const SEAT_GAP: f32 = 8.;
 const SEATS: usize = 3;
 /// How far the plain ground reaches beyond the words.
 const CLEAR: f32 = 48.;
+/// How many other times two sides met are told of.
+const MEETS: usize = 4;
 /// The line that stands for the days before.
 const EARLIER: f32 = 32.;
 
 /// What stands beside the pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Beside {
+    About,
     Offers,
     Voices,
     Clips,
@@ -39,23 +44,33 @@ pub(super) enum Beside {
 impl Beside {
     pub fn name(self) -> &'static str {
         match self {
+            Self::About => "About it",
             Self::Offers => "Prices",
             Self::Voices => "People say",
             Self::Clips => "Videos",
             Self::Asks => "People ask",
         }
     }
+    /// The pages it stands for, where it does.
+    pub fn pages(self, sheet: &Sheet) -> Option<&[zephium_search::Page]> {
+        match self {
+            Self::About => Some(&sheet.about_it),
+            Self::Voices => Some(&sheet.voices),
+            _ => None,
+        }
+    }
     fn most(self) -> usize {
         match self {
             Self::Offers => 5,
             Self::Voices | Self::Clips => 3,
-            Self::Asks => 4,
+            Self::About | Self::Asks => 4,
         }
     }
     fn all(sheet: &Sheet) -> Vec<(Self, usize)> {
         // What others ask of a thing says nothing about it.
         let asks = if sheet.thing { 0 } else { sheet.asks.len() };
         [
+            (Self::About, sheet.about_it.len()),
             (Self::Offers, sheet.offers.len()),
             (Self::Voices, sheet.voices.len()),
             (Self::Clips, sheet.clips.len()),
@@ -76,6 +91,8 @@ pub(super) enum Below {
     Again,
     Engine,
     Deeper,
+    /// It reads what was found and goes on from there.
+    Agent,
 }
 
 /// A search that is folded, as it lies in the column.
@@ -108,6 +125,11 @@ pub(super) struct Laid {
     /// The addresses of the same and the shape each place was given, so that
     /// all of it stays as it was when more becomes known.
     order: Vec<(Url, f32)>,
+    /// Pictures of the thing are on their way, and only they can tell how
+    /// each is shaped. Their place is kept as it will be.
+    pub awaited: bool,
+    /// Since when they are, and for which search.
+    since: Option<(u64, Instant)>,
     /// The pictures that have a place, there or not.
     pub kept: HashSet<Url>,
     pub spots: Arc<[(Spot, u64, Rect)]>,
@@ -126,6 +148,9 @@ impl Laid {
             .is_some_and(|g| g.at.elapsed() < motion::lead())
     }
 }
+
+/// How long the place of pictures stays empty until they tell their shapes.
+pub(super) const SHAPES: Duration = Duration::from_millis(1500);
 
 /// What one of the searches is called for good, so its line can be followed
 /// from where it was.
@@ -174,6 +199,13 @@ impl SearchLayer {
         } else if matches!(now.state, State::Failed(_)) && self.wall().is_none() {
             out.push(Below::Again);
         }
+        if self.offers_agent
+            && now.state == State::Done
+            && self.card().is_some()
+            && self.sheet().is_some_and(|sheet| !sheet.pages.is_empty())
+        {
+            out.push(Below::Agent);
+        }
         if !now.looking() && self.engine_page().is_some() {
             out.push(Below::Engine);
         }
@@ -212,6 +244,12 @@ impl SearchLayer {
         )
     }
 
+    /// Pictures are what is searched for.
+    fn is_wall(&self) -> bool {
+        let now = self.now.as_ref();
+        now.is_some_and(|now| now.row.search.mode == Mode::Pictures)
+    }
+
     /// Decides which pictures get a place: those that are there or coming.
     fn keep_places(&mut self) {
         let Some(sheet) = self.sheet().cloned() else {
@@ -220,18 +258,39 @@ impl SearchLayer {
             self.laid.kept.clear();
             return;
         };
+        let stands = self.laid.order.clone();
         let awaits = |p: &zephium_search::Picture| self.reads.awaits(&p.url);
         let band = (0..sheet.shots.len()).filter(|i| awaits(&sheet.shots[*i].picture));
         let mut band: Vec<usize> = band.collect();
         let stood = |i: &usize| {
             let url = &sheet.shots[*i].picture.url;
-            self.laid.order.iter().position(|(u, _)| u == url)
+            stands.iter().position(|(u, _)| u == url)
         };
+        let told = |i: &usize| {
+            let picture = &sheet.shots[*i].picture;
+            picture.width.is_some() || self.reads.still(&picture.url).is_some()
+        };
+        if self.is_wall() || !sheet.thing {
+            self.laid.awaited = false;
+        } else if band.iter().any(|i| stood(i).is_some()) {
+            // Where they stand is decided, and one that comes later is not
+            // pressed between them.
+            self.laid.awaited = false;
+            band.retain(|i| stood(i).is_some());
+        } else {
+            let row = self.now.as_ref().map_or(0, |now| row_key(&now.row));
+            let since = self.laid.since.filter(|(of, _)| *of == row);
+            let since = since.unwrap_or_else(|| (row, Instant::now()));
+            let late = since.1.elapsed() >= SHAPES;
+            let awaited = !late && !band.iter().all(told);
+            band.retain(|i| !awaited && told(i));
+            (self.laid.since, self.laid.awaited) = (Some(since), awaited);
+        }
         band.sort_by_key(|i| stood(i).unwrap_or(usize::MAX));
         let shape = |i: &usize| {
             let picture = &sheet.shots[*i].picture;
             match (stood(i), picture.width, picture.height) {
-                (Some(at), ..) => self.laid.order[at].1,
+                (Some(at), ..) => stands[at].1,
                 (_, Some(w), Some(h)) if w > 0 && h > 0 => w as f32 / h as f32,
                 // One that is there tells it itself. An engine's own small
                 // pictures are square.
@@ -259,6 +318,9 @@ impl SearchLayer {
     /// band, where there is another. Its place closes only while nobody has
     /// begun to look around.
     pub(super) fn lacks(&mut self, url: &Url, cx: &mut Context<Self>) {
+        if self.laid.awaited {
+            return self.lay(cx);
+        }
         let Some(sheet) = self.sheet().cloned() else {
             return;
         };
@@ -283,7 +345,11 @@ impl SearchLayer {
         }
         if self.laid.kept.contains(url) && self.now.as_ref().is_some_and(|now| !now.touched) {
             if let Some(at) = self.laid.band.iter().position(is) {
-                self.close(at);
+                if self.is_wall() {
+                    self.close(at);
+                } else {
+                    self.laid.order.remove(at);
+                }
             }
             self.lay(cx);
         }
@@ -353,16 +419,24 @@ impl SearchLayer {
                 plan.named = head.answered(cx).max(width(&sheet.name, text::title(), cx));
             }
         }
+        if let Some(others) = sheet.meets.len().checked_sub(1) {
+            plan.course = Versus::height();
+            plan.days = Group {
+                rows: vec![VersusRow::HEIGHT; others.min(MEETS)],
+            };
+        }
         plan.facts = self.facts(one).map_or(0., |f| f.height(known, cx));
         plan.words = self.told(one).map_or(0., |words| words.height(told, cx));
         plan.shots = self.laid.order.iter().map(|(_, shape)| *shape).collect();
-        plan.wall = self
-            .now
-            .as_ref()
-            .is_some_and(|n| n.row.search.mode == Mode::Pictures);
+        plan.wall = self.is_wall();
+        plan.awaited = self.laid.awaited;
         plan.own = sheet.official;
         let way = |j| self.way(j, still, one).width(cx);
         plan.jumps = sheet.jumps.iter().map(way).collect();
+        let missing = sheet
+            .wants_town
+            .then(|| Self::missing(still, one).width(cx));
+        plan.jumps.extend(missing);
         let shown = &sheet.pages[..self.pages_shown(sheet)];
         // Beside an open page there is only room for a list.
         if sheet.thing && !beside {
@@ -417,8 +491,8 @@ impl SearchLayer {
                             let picture = self.picture(clip.picture.as_ref());
                             Some(Self::clip_row(clip, picture, still, one).height(side, cx))
                         }
-                        Beside::Voices => {
-                            let row = Self::voice_row(sheet.voices.get(i)?, still, one);
+                        Beside::Voices | Beside::About => {
+                            let row = Self::voice_row(kind.pages(sheet)?.get(i)?, still, one);
                             Some(row.height(side, cx))
                         }
                         _ => Some(Self::short(sheet, *kind, i, still, one)?.height(side, cx)),
@@ -731,6 +805,20 @@ impl SearchLayer {
             for (i, (jump, r)) in sheet.jumps.iter().zip(&place.jumps).enumerate() {
                 out.push((Spot::Jump(i), salted("jump", &jump.id), here(r)));
             }
+            for (i, (figure, r)) in sheet.figures.iter().zip(&place.marks).enumerate() {
+                if let Some(url) = &figure.of {
+                    out.push((Spot::Mark(i), salted("mark", url.as_str()), here(r)));
+                }
+            }
+            if sheet.wants_town
+                && let Some(r) = place.jumps.last()
+            {
+                out.push((Spot::Missing, salted("missing", ""), here(r)));
+            }
+            let meets = std::iter::once(&place.course).chain(&place.days.1);
+            for (i, (_, r)) in sheet.meets.iter().zip(meets).enumerate() {
+                out.push((Spot::Meet(i), salted("meet", &i.to_string()), here(r)));
+            }
             // One whose hours are not known has nothing more to show.
             let days = place.days.1.iter().enumerate();
             for (i, r) in days.filter(|(i, _)| self.has_course(*i)) {
@@ -739,6 +827,7 @@ impl SearchLayer {
             for (g, ((kind, _), (_, rows))) in self.laid.sides.iter().zip(&place.side).enumerate() {
                 for (i, r) in rows.iter().enumerate() {
                     let id = match kind {
+                        Beside::About => &sheet.about_it[i].id,
                         Beside::Offers => &sheet.offers[i].id,
                         Beside::Voices => &sheet.voices[i].id,
                         Beside::Clips => &sheet.clips[i].id,
@@ -754,6 +843,7 @@ impl SearchLayer {
                     Below::Again => "again",
                     Below::Engine => "engine",
                     Below::Deeper => "deeper",
+                    Below::Agent => "agent",
                 };
                 out.push((Spot::Foot(i), salted("foot", name), here(r)));
             }
