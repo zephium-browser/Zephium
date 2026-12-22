@@ -225,7 +225,7 @@ impl Log {
                 let window = one()?;
                 self.tabs.retain(|_, tab| tab.window != window);
             }
-            21 => self.tab(one()?).seen = Some((i64_at(bytes, 8)? - EPOCH) / 1_000_000),
+            21 => self.tab(one()?).seen = Some(i64_at(bytes, 8)?.saturating_sub(EPOCH) / 1_000_000),
             24 => {
                 let (from, count) = (two()?, i32_at(bytes, 8)?);
                 if from >= 0 && count > 0 {
@@ -591,6 +591,14 @@ mod tests {
         let mut lies = whole.clone();
         command(&mut lies, 6, &ints(&[i32::MAX, 1, 0, i32::MAX]));
         assert!(replay(&lies).is_err(), "a length beyond the file");
+        // A time before all times.
+        let mut early = whole.clone();
+        command(
+            &mut early,
+            21,
+            &[ints(&[1, 0]), i64::MIN.to_le_bytes().to_vec()].concat(),
+        );
+        assert_eq!(replay(&early).unwrap()[0].seen, None);
         for end in 0..whole.len() {
             let _ = replay(&whole[..end]);
         }
