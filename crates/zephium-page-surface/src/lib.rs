@@ -253,7 +253,7 @@ pub struct Surface {
 #[cfg(target_os = "macos")]
 enum Turn {
     /// Stay as it was on its way until there is a picture of it.
-    Wait(Placement),
+    Wait(Box<Placement>),
     /// Be laid out anew, under the picture if it needs one.
     Now(Option<zephium_engine::Still>),
 }
@@ -342,20 +342,20 @@ impl Surface {
         }
         let room = next.room.or(now.room);
         if room.is_some() {
-            return Turn::Wait(Placement {
+            return Turn::Wait(Box::new(Placement {
                 bounds: now.bounds,
                 laid: now.laid,
                 scale: now.scale,
                 room,
                 ..*next
-            });
+            }));
         }
-        Turn::Wait(Placement {
+        Turn::Wait(Box::new(Placement {
             bounds,
             laid: Some((has.width, has.height)),
             scale: now.scale,
             ..*next
-        })
+        }))
     }
 
     /// Enter at the first or last web tab stop when traversing from GPUI.
@@ -443,7 +443,7 @@ impl PageSurface for Surface {
         let still = self.still(&placement);
         #[cfg(target_os = "macos")]
         let placement = match &still {
-            Turn::Wait(held) => *held,
+            Turn::Wait(held) => **held,
             // Its picture lies where it was, in the same view.
             Turn::Now(still) if still.is_some() || self.native.covered() => Placement {
                 room: placement.room.or(was.and_then(|was| was.room)),

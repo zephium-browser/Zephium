@@ -129,10 +129,15 @@ impl Drop for Over {
     }
 }
 
+/// Takes the picture over a page away again.
+struct Lift {
+    gone: Rc<Cell<bool>>,
+    _task: gpui::Task<()>,
+}
+
 pub(super) struct Host {
     window: gpui::AsyncWindowContext,
-    /// What takes the picture over the page away, and whether it did.
-    over: RefCell<Option<(gpui::Task<()>, Rc<Cell<bool>>)>>,
+    over: RefCell<Option<Lift>>,
     native: NativeView,
     accessibility: std::rc::Rc<accessibility::Page>,
     scaler: Retained<NSView>,
@@ -315,7 +320,7 @@ impl Host {
         self.over
             .borrow()
             .as_ref()
-            .is_some_and(|(_, gone)| !gone.get())
+            .is_some_and(|lift| !lift.gone.get())
     }
 
     /// What the page stands on.
@@ -391,7 +396,7 @@ impl Host {
             done.set(true);
             let _ = cx.update(|window, _| window.refresh());
         });
-        self.over.replace(Some((lift, gone)));
+        self.over.replace(Some(Lift { gone, _task: lift }));
     }
 
     pub fn visible(&self, shown: bool) -> Result<()> {

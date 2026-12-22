@@ -116,7 +116,16 @@ impl<H: Capture> Check<'_, H> {
                 self.update(|s, w, cx| s.end_beside(w, cx))?;
                 self.pause(700).await;
             }
-            self.update(|_, w, _| w.resize(gpui::size(gpui::px(700.), gpui::px(520.))))?;
+            let screen = self
+                .cx
+                .update(|w, cx| w.display(cx).map(|d| d.bounds().size))?;
+            if let Some(screen) = screen {
+                self.update(|_, w, _| w.resize(gpui::size(screen.width, whole.height)))?;
+                self.pause(900).await;
+                self.stand_for(&name("wide")).await?;
+            }
+            let small = gpui::size(whole.width * 0.55, whole.height * 0.64);
+            self.update(|_, w, _| w.resize(small))?;
             self.pause(900).await;
             self.stand_for(&name("small")).await?;
             self.update(|s, _, cx| s.turn_card_to(Tool::Home, cx))?;
