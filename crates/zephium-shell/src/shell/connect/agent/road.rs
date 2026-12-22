@@ -227,7 +227,7 @@ impl Shell {
     }
 
     /// Gives it on, or starts it, once that is stored.
-    fn on_the_way(&mut self, give: Option<(Vec<usize>, Doer)>, begin: bool) {
+    pub(in crate::shell) fn on_the_way(&mut self, give: Option<(Vec<usize>, Doer)>, begin: bool) {
         let change = Travel { give, begin };
         let Some(key) = self.connected.agent.key else {
             return;

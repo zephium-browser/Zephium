@@ -3,7 +3,15 @@ set -eu
 cd "$(dirname "$0")/.."
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$PWD/target"
 jobs=${CARGO_BUILD_JOBS:-4}
-if [ "${1:-}" = watch ]; then
+if [ "${ZEPHIUM_CHECK_ONLY:-}" = asks ]; then set -- asks; fi
+if [ "${1:-}" = asks ]; then
+    # Real questions, one on each line. The model behind the local service costs money.
+    : "${ZEPHIUM_CHECK_ASK:?a question on each line}"
+    unset ZEPHIUM_CHECK_SAVE_SEARCHES ZEPHIUM_CHECK_SEARCHES ZEPHIUM_SEARCH_ORIGIN
+    export ZEPHIUM_CHECK_ONLY=asks ZEPHIUM_CHECK_LIVE_ONLY=1 ZEPHIUM_MODEL_ORIGIN=http://127.0.0.1:8787
+    export ZEPHIUM_CHECK_ROOT="${ZEPHIUM_CHECK_ROOT:-$PWD/target/asks-check}"
+    jobs=2
+elif [ "${1:-}" = watch ]; then
     unset ZEPHIUM_MODEL_ORIGIN ZEPHIUM_CHECK_LIVE_ONLY ZEPHIUM_CHECK_SAVE_SEARCHES ZEPHIUM_CHECK_SEARCHES
     export ZEPHIUM_CHECK_ONLY=watch ZEPHIUM_CHECK_ROOT="$PWD/target/w1"
     jobs=2

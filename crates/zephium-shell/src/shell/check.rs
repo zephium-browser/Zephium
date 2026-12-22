@@ -443,7 +443,8 @@ impl<H: Capture> Check<'_, H> {
                 }
             }
             // A live search is looked at as sharp as it was.
-            let sharp = std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("live");
+            let only = std::env::var("ZEPHIUM_CHECK_ONLY");
+            let sharp = matches!(only.as_deref(), Ok("live" | "asks"));
             let wide = if sharp { width } else { 1500 };
             let frame = resize::resize(image, wide, height * wide / width);
             // Kept even when a condition below fails, so it can be looked at.
@@ -1103,11 +1104,11 @@ async fn live<H: Capture>(check: &mut Check<'_, H>) {
     // Only these questions, one on each line, each seen near and from afar.
     if let Ok(asked) = std::env::var("ZEPHIUM_CHECK_ASK") {
         for (i, words) in asked.lines().enumerate() {
-            let asked = check.live_agent(words, 60 + i as u8 * 10, true).await;
-            if let Err(e) = asked {
-                eprintln!("CHECK {e:#}");
-                record(&format!("question {i}"), false);
+            let asked = check.asked(words, i).await;
+            if let Err(e) = &asked {
+                println!("SEEN {e:#}");
             }
+            record(&format!("question {i}"), asked.is_ok());
         }
         return;
     }
@@ -1122,7 +1123,7 @@ async fn live<H: Capture>(check: &mut Check<'_, H>) {
         if std::env::var("ZEPHIUM_CHECK_ONLY").is_ok_and(|only| !words.contains(only.as_str())) {
             continue;
         }
-        if let Err(e) = check.live_agent(words, n, false).await {
+        if let Err(e) = check.live_agent(words, n).await {
             if std::env::var_os("ZEPHIUM_AGENT_TRACE").is_some() {
                 eprintln!("CHECK {e:#}");
             }

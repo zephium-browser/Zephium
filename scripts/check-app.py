@@ -408,6 +408,9 @@ PARTS = {
     "live": (
         "live search 1",
     ),
+    "asks": (
+        "question 0",
+    ),
     "passwords": (),
     "stand": (),
 }
@@ -520,7 +523,7 @@ def report(out, log, status, samples, windows, *, camera=True):
             header = stream.read(24)
         # A live search is kept as sharp as it was.
         wide = int.from_bytes(header[16:20], "big")
-        if (header[:8] != b"\x89PNG\r\n\x1a\n" or (wide < 1500 if only == "live" else wide != 1500)
+        if (header[:8] != b"\x89PNG\r\n\x1a\n" or (wide < 1500 if only in ("live", "asks") else wide != 1500)
                 or not int.from_bytes(header[20:24], "big")):
             failures.append(f"invalid picture {picture.stem}")
             continue
@@ -630,7 +633,7 @@ def environment(out, *, camera=True, quit_kind=None):
         else:
             env["ZEPHIUM_SEARCH_ORIGIN"] = local[0]
         # What asks the real web goes the way an ordinary window goes.
-        if "ZEPHIUM_CHECK_ERRANDS" in env or env.get("ZEPHIUM_CHECK_ONLY") == "live":
+        if "ZEPHIUM_CHECK_ERRANDS" in env or env.get("ZEPHIUM_CHECK_ONLY") in ("live", "asks"):
             env.pop("ZEPHIUM_SEARCH_ORIGIN")
         for server in (other, site):
             threading.Thread(target=server.serve_forever, args=(0.05 if quit_kind else 0.5,), daemon=True).start()
