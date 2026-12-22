@@ -167,6 +167,12 @@ impl Shell {
 
     /// The run working in this workspace, or none.
     pub fn set_run(&mut self, run: Option<RunView>, window: &mut Window, cx: &mut Context<Self>) {
+        if run
+            .as_ref()
+            .is_some_and(|r| matches!(r.now, Now::NeedsPage(_)))
+        {
+            self.stop_live(cx)
+        }
         self.running = match (self.running.take(), run) {
             (_, None) => {
                 self.island.open = false;

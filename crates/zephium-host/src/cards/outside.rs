@@ -123,6 +123,53 @@ impl Outside {
             .map_err(|_| Error::Unavailable)?;
         recv.await.map_err(|_| Error::Unavailable)?
     }
+    /// The person picks the folder. Speech can name an installed built-in
+    /// agent but cannot specify an executable, switch modes or grant access.
+    pub async fn start_named(
+        &self,
+        scope: Scope,
+        name: String,
+        words: String,
+        folder: std::path::PathBuf,
+    ) -> Result<ResourceId, Error> {
+        let provider = tokio::task::spawn_blocking(move || {
+            let name = name.to_ascii_lowercase();
+            let kind = name.strip_suffix(" code").unwrap_or(&name);
+            agent::installed(&Default::default()).into_iter().find(|p| {
+                !matches!(p, agent::Provider::Acp { .. })
+                    && serde_json::to_value(p)
+                        .ok()
+                        .and_then(|v| v.get("kind").map(|k| k == kind))
+                        == Some(true)
+            })
+        })
+        .await
+        .map_err(|_| Error::Unavailable)?
+        .ok_or(Error::Unavailable)?;
+        let spec = agent::StartSpec {
+            id: agent::SessionId(u128::from_be_bytes(ResourceId::generate().bytes()).into()),
+            provider,
+            folder,
+            launch: agent::Launch::New { prompt: None },
+            model: None,
+            effort: None,
+            mode: agent::ModeId("ask".into()),
+            mcp: None,
+            attachments_dir: Default::default(),
+            #[cfg(target_os = "macos")]
+            group_record: None,
+        };
+        self.launch(Launch {
+            scope,
+            spec,
+            words,
+            selected: vec![],
+            share_library: false,
+            access: None,
+        })
+        .await
+        .map(|s| s.run)
+    }
     pub async fn launch(&self, launch: Launch) -> Result<Session, Error> {
         let (send, recv) = oneshot::channel();
         self.commands

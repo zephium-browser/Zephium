@@ -513,6 +513,9 @@ impl Shell {
     pub fn stop_before(&mut self, stop: Option<StopView>, cx: &mut Context<Self>) {
         self.question_serial += 1;
         self.flow.serial = self.question_serial;
+        if stop.is_some() {
+            self.stop_live(cx)
+        }
         self.flow.stop = stop;
         self.flow.always = false;
         cx.notify();
