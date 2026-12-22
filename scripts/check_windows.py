@@ -95,11 +95,14 @@ class Watch:
     """Looks for connections past the proxies until it is asked what it saw."""
 
     def __init__(self):
-        # First that it would notice one, at a port no page asks for.
-        with socket.socket() as own:
-            own.setblocking(False)
-            own.connect_ex((NOWHERE, 81))
-            self.works = any(reaching(81) or time.sleep(0.05) for _ in range(20))
+        # First that it would notice one, at a port no page asks for. A busy
+        # computer may take longer than one try to list it.
+        self.works, late = False, time.monotonic() + 10
+        while not self.works and time.monotonic() < late:
+            with socket.socket() as own:
+                own.setblocking(False)
+                own.connect_ex((NOWHERE, 81))
+                self.works = any(reaching(81) or time.sleep(0.05) for _ in range(20))
         self.seen = self.looks = 0
         self.over = threading.Event()
         self.thread = threading.Thread(target=self.look, daemon=True)
