@@ -438,6 +438,8 @@ impl PageSurface for Surface {
         placement.viewport()?;
         let placement = self.settled(placement);
         #[cfg(target_os = "macos")]
+        self.native.goes(placement.room.is_some());
+        #[cfg(target_os = "macos")]
         let was = self.laid();
         #[cfg(target_os = "macos")]
         let still = self.still(&placement);

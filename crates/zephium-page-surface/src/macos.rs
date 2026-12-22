@@ -138,6 +138,8 @@ struct Lift {
 pub(super) struct Host {
     window: gpui::AsyncWindowContext,
     over: RefCell<Option<Lift>>,
+    /// The page is on its way with a side of the window.
+    on_way: Rc<Cell<bool>>,
     native: NativeView,
     accessibility: std::rc::Rc<accessibility::Page>,
     scaler: Retained<NSView>,
@@ -174,6 +176,7 @@ impl Host {
             previous: Cell::new(None),
             window: window.to_async(cx),
             over: RefCell::default(),
+            on_way: Rc::default(),
             ground: RefCell::default(),
             native,
             scaler,
@@ -315,6 +318,11 @@ impl Host {
         }
     }
 
+    /// Whether a side of the window is moving over or beside the page.
+    pub fn goes(&self, on_way: bool) {
+        self.on_way.set(on_way);
+    }
+
     /// Whether a picture lies over the page.
     pub fn covered(&self) -> bool {
         self.over
@@ -381,10 +389,17 @@ impl Host {
         );
         let gone = Rc::new(Cell::new(false));
         let done = gone.clone();
+        let on_way = self.on_way.clone();
         let lift = self.window.spawn(async move |cx| {
             let clock = cx.background_executor().clone();
             let _ = told.with_timeout(PRESENTS, &clock).await;
             clock.timer(FRAME).await;
+            // One thing after the other: the side comes to rest, then the
+            // page turns over, and two pages side by side do it together.
+            let until = clock.now() + PRESENTS;
+            while on_way.get() && clock.now() < until {
+                clock.timer(FRAME).await;
+            }
             // Letters are set a little wider at a small size, so the sharp
             // ones come in softly.
             CATransaction::begin();
