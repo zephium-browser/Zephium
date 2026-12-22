@@ -50,6 +50,7 @@ pub(super) fn locate_segment(
     views: impl gpui::IntoElement,
     target: Target,
     index: usize,
+    count: usize,
 ) -> impl gpui::IntoElement {
     use gpui::{ParentElement, Styled};
     gpui::div().relative().flex_none().child(views).child(
@@ -57,7 +58,7 @@ pub(super) fn locate_segment(
             |_, _, _| (),
             move |bounds, _, _, _| {
                 let mut at = bounds.center();
-                at.x = bounds.left() + bounds.size.width * ((index as f32 + 0.5) / 3.);
+                at.x = bounds.left() + bounds.size.width * ((index as f32 + 0.5) / count as f32);
                 target.set(Some(at));
             },
         )
@@ -558,6 +559,42 @@ impl<H: Capture> Check<'_, H> {
                 cx,
             );
         })
+    }
+    /// Presses at the first point, goes over the others with the button down,
+    /// and lets go at the last, a frame after every step as by hand.
+    async fn drag(&mut self, way: &[gpui::Point<gpui::Pixels>]) -> Result<()> {
+        let (Some(&first), Some(&last)) = (way.first(), way.last()) else {
+            return Ok(());
+        };
+        self.before_press().await?;
+        let button = MouseButton::Left;
+        let down = PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: first,
+            click_count: 1,
+            modifiers: Default::default(),
+            first_mouse: false,
+        });
+        let moves = way[1..].iter().map(|&position| {
+            PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position,
+                pressed_button: Some(button),
+                modifiers: Default::default(),
+            })
+        });
+        let up = PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position: last,
+            click_count: 1,
+            modifiers: Default::default(),
+        });
+        for event in std::iter::once(down).chain(moves).chain([up]) {
+            self.cx.update(|w, cx| {
+                w.dispatch_event(event, cx);
+            })?;
+            self.pause(80).await;
+        }
+        Ok(())
     }
     async fn sheets(&mut self, page: CardId) -> Result<()> {
         let answers = Rc::new(RefCell::new(None));

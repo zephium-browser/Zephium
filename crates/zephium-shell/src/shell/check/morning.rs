@@ -61,6 +61,7 @@ impl<H: Capture> Check<'_, H> {
                 .await?
         );
         self.picture("calendar-day", None).await?;
+        self.by_hand().await?;
         self.key("w")?;
         self.pause(250).await;
         self.picture("calendar-week", None).await?;
@@ -73,6 +74,128 @@ impl<H: Capture> Check<'_, H> {
                 .await?
         );
         self.key("escape")?;
+        Ok(())
+    }
+
+    /// Where a minute of the day stands, in the middle of its column.
+    fn hour_at(&mut self, m: u16) -> Result<gpui::Point<gpui::Pixels>> {
+        let spot = self.update(|s, _, _| s.hour_spot(m))?;
+        Ok(spot.context("the hours are not on screen")?.0)
+    }
+
+    /// Draws, moves and pulls times, and turns the focus, with the pointer.
+    async fn by_hand(&mut self) -> Result<()> {
+        let planned = |s: &Shell| {
+            let tasks = s.store.state.attention.tasks.values();
+            let mut tasks = tasks.filter(|(t, _)| t.title == "Dinner with Ada");
+            tasks
+                .next()
+                .map(|(t, _)| (t.due_time.clone(), t.plan.duration))
+        };
+        let is = |time: &str, long: u32| (Some(time.to_owned()), Some(long));
+        let below = |p: gpui::Point<gpui::Pixels>, by: f32| gpui::point(p.x, p.y + gpui::px(by));
+
+        let way = [
+            self.hour_at(12 * 60 + 1)?,
+            self.hour_at(12 * 60 + 40)?,
+            self.hour_at(13 * 60 + 30)?,
+        ];
+        self.drag(&way).await?;
+        for key in [
+            "D", "i", "n", "n", "e", "r", " ", "w", "i", "t", "h", " ", "A", "d", "a",
+        ] {
+            self.type_key(key)?;
+        }
+        self.key("enter")?;
+        ensure!(
+            self.wait("drew a time by hand", |s| planned(s)
+                == Some(is("12:00", 90)))
+                .await?
+        );
+
+        self.pause(400).await;
+        let from = self.hour_at(12 * 60 + 30)?;
+        let way = [from, self.hour_at(13 * 60)?, self.hour_at(14 * 60 + 30)?];
+        self.drag(&way).await?;
+        ensure!(
+            self.wait("moved it by hand", |s| planned(s) == Some(is("14:00", 90)))
+                .await?
+        );
+
+        self.pause(400).await;
+        let end = below(self.hour_at(15 * 60 + 30)?, -4.);
+        let way = [end, self.hour_at(15 * 60 + 45)?, self.hour_at(16 * 60)?];
+        self.drag(&way).await?;
+        ensure!(
+            self.wait("pulled its end by hand", |s| planned(s)
+                == Some(is("14:00", 120)))
+                .await?
+        );
+
+        self.pause(400).await;
+        let start = below(self.hour_at(14 * 60)?, 4.);
+        let way = [
+            start,
+            self.hour_at(14 * 60 + 15)?,
+            self.hour_at(14 * 60 + 30)?,
+        ];
+        self.drag(&way).await?;
+        ensure!(
+            self.wait("pulled its start by hand", |s| planned(s)
+                == Some(is("14:30", 90)))
+                .await?
+        );
+        self.picture("calendar-by-hand", None).await?;
+
+        // The circle: open it, and turn it from its top a quarter further.
+        self.locate_again().await?;
+        let line = self.located()?;
+        self.click(line).await?;
+        self.pause(700).await;
+        self.locate_again().await?;
+        let center = self.located()?;
+        let around = |minutes: f32| {
+            let (sin, cos) = (minutes / 60. * std::f32::consts::TAU).sin_cos();
+            gpui::point(
+                center.x + gpui::px(66. * sin),
+                center.y - gpui::px(66. * cos),
+            )
+        };
+        let way = [25., 35., 45., 55., 65., 75.].map(around);
+        self.drag(&way).await?;
+        ensure!(
+            self.wait("turned the focus past the hour", |s| s.focus_length() == 75)
+                .await?
+        );
+        self.picture("focus-by-hand", None).await?;
+        self.click(line).await?;
+        self.pause(700).await;
+        Ok(())
+    }
+
+    async fn locate_again(&mut self) -> Result<()> {
+        self.update(|s, _, cx| {
+            s.places.control.set(None);
+            cx.notify();
+        })?;
+        self.pause(300).await;
+        Ok(())
+    }
+    fn located(&mut self) -> Result<gpui::Point<gpui::Pixels>> {
+        self.update(|s, _, _| s.places.control.take())?
+            .context("missing place control")
+    }
+    fn type_key(&mut self, key: &str) -> Result<()> {
+        let key = gpui::Keystroke {
+            key: if key == " " {
+                "space".into()
+            } else {
+                key.to_lowercase()
+            },
+            key_char: Some(key.into()),
+            ..Default::default()
+        };
+        self.cx.update(|w, cx| w.dispatch_keystroke(key, cx))?;
         Ok(())
     }
 }
