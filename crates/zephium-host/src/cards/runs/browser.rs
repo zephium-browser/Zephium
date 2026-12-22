@@ -774,7 +774,13 @@ impl w::Host for Host {
                             .search
                             .results(request, &mut update)
                             .await
-                            .map_err(|_| Error::Unavailable)?;
+                            .map_err(|e| match e {
+                                // Another program can only pass on why.
+                                zephium_search::Error::Wall(_) if self.runs.outside => {
+                                    Error::Consent
+                                }
+                                _ => Error::Unavailable,
+                            })?;
                         if let Some(reader) = reader {
                             self.readers
                                 .lock()

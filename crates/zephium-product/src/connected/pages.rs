@@ -152,6 +152,7 @@ impl WorkspaceControl {
             .unless_stopped(async {
                 web.search(visit.key(), &card).await.map_err(|e| match e {
                     workspace::Error::Capacity => Refusal::Busy,
+                    workspace::Error::Consent => Refusal::say("The person's search engine wants an answer from a person before it shows results. Tell them: another engine can be chosen in Settings, under Search. Meanwhile open takes any address you know."),
                     _ => Refusal::say("The search engine gave no results just now. Try other words, or again in a moment."),
                 })
             })
