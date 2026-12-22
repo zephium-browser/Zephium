@@ -425,7 +425,12 @@ impl Shell {
             .id("opened-task")
             .w_full()
             .bg(look.tone.raised)
-            .shadow(look.shadow(Depth::Card))
+            // In a list a wide shadow would be cut by its edge.
+            .shadow(look.shadow(if self.places.planner.on_board {
+                Depth::Overlay
+            } else {
+                Depth::Control
+            }))
             .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel))
             // Not before the press ends: what is pressed would move away.
             .on_mouse_down_out(cx.listener(|s, _, _, cx| {

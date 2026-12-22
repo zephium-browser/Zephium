@@ -268,7 +268,7 @@ pub struct PlacesState {
     to_agent: bool,
     editing: Option<(ResourceId, Entity<InputState>, gpui::Subscription)>,
     cursor: Option<ResourceId>,
-    done_open: bool,
+    pub(in crate::shell) done_open: bool,
     list: UniformListScrollHandle,
     scroll: gpui::ScrollHandle,
 }

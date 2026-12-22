@@ -181,7 +181,7 @@ impl Shell {
         site_mark(picture, site, f32::from(side), &look, Scale(1.)).into_any_element()
     }
 
-    pub(super) fn show_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn show_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.fold_task(cx);
         if self.places.planner.editing() {
             return;
@@ -201,7 +201,7 @@ impl Shell {
     ) -> AnyElement {
         if self.places.planner.runs {
             let wide = if side {
-                room - space::s12() * 2.
+                room - space::s8() * 2.
             } else {
                 place::column(room)
             };
@@ -403,8 +403,14 @@ impl Shell {
             })
             .when(side, |el| {
                 el.child(
-                    icon("task-calendar", Sign::Calendar, "Calendar")
-                        .on_press(act(cx, |s, w, cx| s.open_calendar(false, w, cx))),
+                    icon("task-calendar", Sign::Calendar, "Calendar").on_press(act(
+                        cx,
+                        |s, w, cx| {
+                            // A day needs more room than there is beside a page.
+                            s.split_panel(cx);
+                            s.open_calendar(false, w, cx)
+                        },
+                    )),
                 )
             })
             .child(
@@ -810,7 +816,7 @@ impl Shell {
             words.truncate(match (t.page.is_some(), short) {
                 (true, true) => 0,
                 (true, false) | (false, true) => 1,
-                (false, false) => 3,
+                (false, false) => 2,
             });
         }
         let page = t.page.map(|card| {
@@ -837,6 +843,33 @@ impl Shell {
                 .when(!words.is_empty(), |el| {
                     el.child(div().min_w_0().one_line().child(words.join("  ·  ")))
                 })
+        })
+    }
+
+    /// How much it matters and when it is, at the end of a line.
+    fn say_known(
+        &self,
+        level: u8,
+        when: String,
+        late: bool,
+        cx: &Context<Self>,
+    ) -> Option<gpui::Div> {
+        let look = cx.look();
+        (level > 0 || !when.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(space::s8())
+                .step(text::small())
+                .figures()
+                .text_color(if late {
+                    look.status.bad.text
+                } else {
+                    look.ink.tertiary
+                })
+                .when(level > 0, |el| el.child(Weight::new(level).quiet(late)))
+                .when(!when.is_empty(), |el| el.child(when))
         })
     }
 
@@ -891,17 +924,28 @@ impl Shell {
         let doing = self.say_doing(t, false, cx);
         // Beside a page there is room for one of them.
         let facts = self
-            .say_facts(t, two_lines, false, cx)
+            .say_facts(t, two_lines, !when.is_empty(), cx)
             .filter(|_| !two_lines || doing.is_none());
+        let level = if over { 0 } else { menus::level(t.priority) };
+        // The name has its line to itself where there is another one.
+        let below = two_lines && (doing.is_some() || facts.is_some());
+        let mut known = self.say_known(level, when, late, cx);
         let words = if two_lines {
+            let second = below.then(|| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::s8())
+                    .child(div().flex_1().min_w_0().children(doing).children(facts))
+                    .children(known.take())
+            });
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
                 .child(title)
-                .children(doing)
-                .children(facts)
+                .children(second)
         } else {
             div()
                 .flex_1()
@@ -941,23 +985,15 @@ impl Shell {
                     open(w, cx)
                 })
         });
+        let waits = t.agent && run.is_none() && !closed;
+        let ends = known.is_some() || waits || run.is_some() || list == List::Trash;
         let end = div()
             .flex()
             .flex_none()
             .items_center()
             .gap(space::s8())
-            .step(text::small())
-            .figures()
-            .text_color(if late {
-                look.status.bad.text
-            } else {
-                look.ink.tertiary
-            })
-            .when(!over && menus::level(t.priority) > 0, |el| {
-                el.child(Weight::new(menus::level(t.priority)).quiet(late))
-            })
-            .when(!when.is_empty(), |el| el.child(when))
-            .when(t.agent && run.is_none() && !closed, |el| {
+            .children(known)
+            .when(waits, |el| {
                 el.child(
                     Glyph::new(Sign::Agent)
                         .size(size::icon_s())
@@ -989,7 +1025,7 @@ impl Shell {
             .when(!marked, |el| el.hover(|el| el.bg(look.fill.quiet_hover)))
             .child(mark)
             .child(words)
-            .child(end)
+            .children(ends.then_some(end))
             .on_click(cx.listener(move |s, event: &gpui::ClickEvent, w, cx| {
                 s.places.cursor = Some(id);
                 if event.modifiers().shift || event.modifiers().secondary(cx) {
@@ -1163,10 +1199,21 @@ impl Shell {
         let (when, late) = self.say_when(t);
         let closed = t.state.closed();
         let level = if closed { 0 } else { menus::level(t.priority) };
-        let weight = || Weight::new(level).quiet(late);
-        let facts = self.say_facts(t, true, !when.is_empty(), cx);
+        let doing = self.say_doing(t, true, cx);
+        let facts = self
+            .say_facts(t, true, !when.is_empty(), cx)
+            .filter(|_| doing.is_none());
         // One line says it all; an icon never stands on a line of its own.
-        let foot = !when.is_empty() || facts.is_some();
+        let foot = !when.is_empty() || facts.is_some() || doing.is_some();
+        let mut known = self.say_known(level, when, late, cx);
+        let foot = foot.then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(space::s8())
+                .child(div().flex_1().min_w_0().children(doing).children(facts))
+                .children(known.take())
+        });
         let on = self.places.cursor == Some(id);
         div()
             .w_full()
@@ -1204,31 +1251,9 @@ impl Shell {
                                     })
                                     .child(title.clone()),
                             )
-                            .when(!foot && level > 0, |el| {
-                                el.child(div().pt(space::s4()).child(weight()))
-                            }),
+                            .children(known.map(|el| el.pt(space::s2()))),
                     )
-                    .children(self.say_doing(t, true, cx))
-                    .when(foot, |el| {
-                        el.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(space::s8())
-                                .step(text::small())
-                                .figures()
-                                .text_color(if late {
-                                    look.status.bad.text
-                                } else {
-                                    look.ink.tertiary
-                                })
-                                .child(div().flex_1().min_w_0().children(facts))
-                                .when(level > 0, |el| el.child(weight()))
-                                .when(!when.is_empty(), |el| {
-                                    el.child(div().flex_none().child(when))
-                                }),
-                        )
-                    })
+                    .children(foot)
                     .on_click(cx.listener(move |s, _, w, cx| s.unfold(id, false, w, cx)))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -1302,13 +1327,14 @@ impl Shell {
             read.extend(w.repeat.as_ref().map(words::say_repeat));
             read.extend(w.duration.map(menus::say_minutes));
             read.extend(w.deadline.map(|d| format!("by {}", say_day(d, today))));
+            // Where there is little room it stands above what can be pressed.
             let words = div()
-                .flex_1()
+                .map(|el| if narrow { el.w_full() } else { el.flex_1() })
                 .min_w_0()
                 .one_line()
                 .child(read.join("  ·  "));
             said = said.child(words).children(self.page_chip(cx)).child(
-                Button::new("to-agent", if narrow { "Agent" } else { "Give to agent" })
+                Button::new("to-agent", "Give to agent")
                     .sign(Sign::Agent)
                     .help_keys(if cfg!(windows) {
                         "Ctrl Enter"
@@ -1364,6 +1390,7 @@ impl Shell {
         };
         Some(
             zephium_ui::parts::Chip::new("about-page", name)
+                .flat()
                 .picture(mark)
                 .on(on)
                 .on_press(act(cx, move |s, _, cx| {

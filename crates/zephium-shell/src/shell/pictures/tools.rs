@@ -276,6 +276,34 @@ pub(super) fn tasks(shots: &mut Shots) -> anyhow::Result<()> {
         s.tasks_in_list(TaskList::Anytime, w, cx);
     })?;
     shots.take("20-anytime")?;
+    shots.bench.update(|s, w, cx| {
+        use crate::shell::places::{TaskRow, TaskState as At, TasksView};
+        let row = |title: &str, at, detail: &str| TaskRow {
+            detail: detail.to_owned().into(),
+            run: true,
+            agent: true,
+            ..TaskRow::new(ResourceId::generate(), title.to_owned(), at)
+        };
+        s.split_panel(cx);
+        s.set_tasks(
+            TasksView {
+                tasks: vec![
+                    row("Reply to the landlord", At::Waiting, ""),
+                    row("Compare headphones under 400", At::Running, ""),
+                    row(
+                        "Trains to Gdańsk",
+                        At::Done,
+                        "Leave at 7:40, change in Warsaw",
+                    ),
+                ],
+                ..Default::default()
+            },
+            cx,
+        );
+        s.places.done_open = true;
+        s.show_runs(w, cx);
+    })?;
+    shots.take("21-agents-work")?;
     Ok(())
 }
 

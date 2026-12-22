@@ -821,7 +821,7 @@ impl Shell {
         let high = size::table_row() + space::s16();
         let front: AnyElement = match picture {
             Some(picture) => gpui::img(picture)
-                .w(high * 1.5)
+                .w(high * 1.25)
                 .h(high)
                 .flex_none()
                 .object_fit(gpui::ObjectFit::Cover)
@@ -844,6 +844,7 @@ impl Shell {
             .id(("page-in-note", row))
             .group("page-in-note")
             .my(space::s4())
+            .relative()
             .w_full()
             .h(high)
             .flex()
@@ -880,6 +881,7 @@ impl Shell {
                 div()
                     .flex_none()
                     .max_w(size::menu_choices() / 2.)
+                    .pr(space::s12())
                     .one_line()
                     .step(text::label())
                     .figures()
@@ -888,8 +890,15 @@ impl Shell {
             }))
             .child(
                 div()
-                    .flex_none()
+                    // Over the words, which have the room until then.
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .flex()
+                    .items_center()
                     .px(space::s8())
+                    .bg(look.tone.raised)
                     .invisible()
                     .group_hover("page-in-note", |el| el.visible())
                     .child(
