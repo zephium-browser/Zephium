@@ -66,6 +66,8 @@ enum Voice {
     Glance,
     Opens,
     Goes,
+    /// What is said after the things, as quiet as the words before them.
+    After,
 }
 
 impl AnswerView {
@@ -473,6 +475,18 @@ impl AnswerLayer {
         self.piece(doc, block, width, Voice::Goes, from, live, cx)
     }
 
+    /// The same after the things it is about.
+    pub(super) fn said_after(
+        &mut self,
+        doc: &AnswerView,
+        block: &Block,
+        width: f32,
+        from: (&Sight, &Trace),
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.piece(doc, block, width, Voice::After, from, true, cx)
+    }
+
     /// One part of the page.
     #[allow(clippy::too_many_arguments)]
     fn piece(
@@ -510,9 +524,12 @@ impl AnswerLayer {
                         ..text::heading()
                     },
                     Voice::Opens => text::lead(),
-                    Voice::Goes => text::reading(),
+                    Voice::Goes | Voice::After => text::reading(),
                 },
-                ink: look.ink.primary,
+                ink: match voice {
+                    Voice::After => look.ink.secondary,
+                    _ => look.ink.primary,
+                },
                 lines: None,
                 trace: trace.clone(),
                 open: self.follows(cx),

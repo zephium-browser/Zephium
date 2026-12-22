@@ -99,7 +99,7 @@ impl AnswerLayer {
         let later: Vec<usize> = (0..items.len())
             .filter(|i| items[*i].later && !chain.contains(i))
             .collect();
-        if later.len() > LATER || !on.free {
+        if later.len() > LATER || !on.free && !later.is_empty() {
             rows.push(self.later_rows(all, &later, on, cx));
         }
         div()

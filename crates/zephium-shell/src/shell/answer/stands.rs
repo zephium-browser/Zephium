@@ -246,11 +246,11 @@ impl AnswerLayer {
             Stands::Said => (self.sentence(&layout.words, on, cx), None),
             Stands::Coming | Stands::Page => (self.verdict(layout, on, cx), coming),
         };
-        let below = match layout.stands {
-            Stands::Coming | Stands::Page => &layout.plain,
-            _ => &layout.rest,
+        let (below, after) = match layout.stands {
+            Stands::Coming | Stands::Page => (&layout.plain, false),
+            _ => (&layout.rest, true),
         };
-        let rest = self.others(below, on, cx);
+        let rest = self.others(below, after, on, cx);
         let below = |el: AnyElement| div().pt(s.at(APART)).child(el);
         div()
             .w(s.at(on.width))
@@ -366,7 +366,7 @@ impl AnswerLayer {
     }
 
     /// What has no place of its own, one below the other as it was written.
-    fn others(&mut self, ids: &[u16], on: On, cx: &mut Context<Self>) -> Option<Div> {
+    fn others(&mut self, ids: &[u16], after: bool, on: On, cx: &mut Context<Self>) -> Option<Div> {
         let blocks: Vec<&Block> = on
             .doc
             .blocks
@@ -376,7 +376,10 @@ impl AnswerLayer {
         let width = on.width.min(super::written::MEASURE);
         let drawn: Vec<AnyElement> = blocks
             .into_iter()
-            .filter_map(|b| self.said(on.doc, b, width, (on.sight, on.trace), true, cx))
+            .filter_map(|b| match after {
+                true => self.said_after(on.doc, b, width, (on.sight, on.trace), cx),
+                false => self.said(on.doc, b, width, (on.sight, on.trace), true, cx),
+            })
             .collect();
         (!drawn.is_empty()).then(|| {
             div()

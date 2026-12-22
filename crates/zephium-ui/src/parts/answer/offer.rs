@@ -72,10 +72,10 @@ impl RenderOnce for Offer {
                     .min_w_0()
                     .flex()
                     .flex_col()
+                    .child(trace.words(is.name, text::title(), 2, look.ink.primary, s))
                     .when(!is.figure.is_empty(), |el| {
                         el.child(trace.words(is.figure, figure(), 1, look.ink.primary, s))
                     })
-                    .child(trace.words(is.name, text::title(), 2, look.ink.primary, s))
                     .when(sold && !is.site.is_empty(), |el| {
                         el.child(from(is.icon, is.site, is.note, &look, s))
                     }),
