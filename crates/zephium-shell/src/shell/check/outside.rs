@@ -1,5 +1,5 @@
 use super::*;
-use answer::RunIntent;
+use answer::{Now, RunIntent};
 use flow::FlowIntent;
 
 /// Another program works here through the real command line. The supervisor
@@ -58,13 +58,13 @@ impl<H: Capture> Check<'_, H> {
             }
             let stop = self.update(|s, _, _| s.flow.stop.as_ref().map(|q| q.kind))?;
             if let Some(kind) = stop {
-                let first = if kind == flow::Consequence::Enter {
+                let first = if kind == flow::Consequence::LetRead {
                     !std::mem::replace(&mut asked, true)
                 } else {
                     !std::mem::replace(&mut pressed, true)
                 };
                 if first {
-                    let name = if kind == flow::Consequence::Enter {
+                    let name = if kind == flow::Consequence::LetRead {
                         "outside-3-site"
                     } else {
                         "outside-4-press"
@@ -72,6 +72,16 @@ impl<H: Capture> Check<'_, H> {
                     self.picture(name, None).await?;
                 }
                 self.flow(FlowIntent::AllowOnce)?;
+            }
+            // A page as the person sees it is read only where they see it.
+            let wanted = self.update(|s, _, _| match s.running.as_ref().map(|r| &r.view.now) {
+                Some(Now::NeedsPage(id)) if s.place == Place::Canvas => Some(*id),
+                _ => None,
+            })?;
+            if let Some(id) = wanted {
+                self.picture("outside-3-open", None).await?;
+                self.run_button(|_| RunIntent::Open(id))?;
+                self.pause(500).await;
             }
             // It works in a workspace of its own. The person goes and looks.
             self.update(|s, w, cx| {

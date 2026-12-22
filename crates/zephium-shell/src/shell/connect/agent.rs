@@ -582,16 +582,15 @@ impl Shell {
                         E::Local => return None,
                     };
                     let site = media::site_name(&q.target).unwrap_or_else(|| "this site".into());
-                    if kind == C::Enter && let Some(by) = &row.by {
+                    if kind == C::Enter
+                        && let Some(by) = &row.by
+                    {
                         return Some(flow::StopView {
                             command: "".into(),
                             step: format!("Let {by} read {site} as you?").into(),
                             site: "".into(),
-                            target: Some(
-                                "It sees what you see on this site, until you remove its access in Settings. What it reads goes to the service behind it."
-                                    .into(),
-                            ),
-                            kind,
+                            target: None,
+                            kind: C::LetRead,
                         });
                     }
                     if kind == C::Enter {
@@ -610,7 +609,10 @@ impl Shell {
                         site: site.into(),
                         target: None,
                         kind,
-                        step: q.preview.clone().into(),
+                        step: match &row.by {
+                            Some(by) => format!("{by}: {}", q.preview).into(),
+                            None => q.preview.clone().into(),
+                        },
                     })
                 });
                 self.stop_before(view, cx);
@@ -620,7 +622,10 @@ impl Shell {
             } else if let Some(id) = row.needs_page {
                 Now::NeedsPage(id)
             } else if row.live {
-                Now::Working(doing(row))
+                Now::Working(match &row.by {
+                    Some(by) => format!("{by} · {}", doing(row)).into(),
+                    None => doing(row),
+                })
             } else if let Some(by) = row.by.as_ref().filter(|_| row.state == p::TaskState::Done) {
                 Now::Done(format!("{by} is done").into())
             } else if row.state == p::TaskState::Done {

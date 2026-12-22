@@ -12,10 +12,9 @@ fn cards(w: &Worker, scope: Scope, ids: &[String]) -> Told<Vec<Card>> {
             if of == scope {
                 Ok(card)
             } else {
-                Err(Refusal::say(format!(
-                    "Some of those cards are in workspace {}. Name that workspace too.",
-                    look::here(w, of)?
-                )))
+                Err(Refusal::say(
+                    "Those cards are in different workspaces. Take one workspace at a time.",
+                ))
             }
         })
         .collect()
@@ -31,6 +30,17 @@ fn connect(w: &mut Worker, scope: Scope, from: CardId, to: CardId) -> Told<()> {
         connected: true,
     };
     w.apply(scope, base, line).map(|_| ()).map_err(refusal)
+}
+
+/// Work on a card is done where that card is.
+async fn where_it_is(at: Place, card: Option<&String>) -> Told<Place> {
+    let Some(card) = card.filter(|_| at.caller.session.is_none()).cloned() else {
+        return Ok(at);
+    };
+    let scope = at.scope;
+    let find = move |w: &mut Worker| find(w, scope, &card);
+    let (scope, _) = at.step(Right::Look, find).await?;
+    Ok(Place { scope, ..at })
 }
 
 impl WorkspaceControl {
@@ -64,6 +74,8 @@ impl WorkspaceControl {
                 "That holds something like a key or a password. Leave it out.",
             ));
         }
+        let card = p.beside.as_ref().filter(|_| p.workspace.is_none());
+        let at = where_it_is(at, card).await?;
         let scope = at.scope;
         if p.keep {
             // Only a suggestion: the person decides what Zephium remembers.
@@ -110,6 +122,8 @@ impl WorkspaceControl {
     }
 
     pub(super) async fn arrange(&self, at: Place, p: catalog::Arrange) -> Told<Reply> {
+        let first = p.ids.first().filter(|_| p.workspace.is_none());
+        let at = where_it_is(at, first).await?;
         let scope = at.scope;
         let name = p.name.unwrap_or_default();
         if !name.is_empty() && !safe(&name, 200) {

@@ -301,6 +301,8 @@ pub enum Consequence {
     Irreversible,
     /// Reads pages with the person's own sign-in, and changes nothing.
     Enter,
+    /// The same for a program from outside, from now on.
+    LetRead,
 }
 
 impl Consequence {
@@ -313,6 +315,9 @@ impl Consequence {
             Self::Delete => "It can’t be brought back.",
             Self::Irreversible => "This can’t be undone.",
             Self::Enter => "It only reads. What it finds there goes to the model that answers you.",
+            Self::LetRead => {
+                "It sees what you see there, until you remove it in Settings. What it reads goes to the service behind it."
+            }
         }
     }
 
@@ -324,6 +329,7 @@ impl Consequence {
             Self::Delete => "Delete once",
             Self::Irreversible => "Allow once",
             Self::Enter => "Open as me",
+            Self::LetRead => "Let it read",
         }
     }
 
@@ -331,7 +337,7 @@ impl Consequence {
     pub(super) fn refuse(self, manual: bool) -> &'static str {
         match self {
             _ if manual => "I’ve done it",
-            Self::Enter => "Not now",
+            Self::Enter | Self::LetRead => "Not now",
             _ => "I’ll do it",
         }
     }
@@ -343,7 +349,7 @@ impl Consequence {
             Self::Pay => "With",
             Self::Delete => "What",
             Self::Irreversible => "On",
-            Self::Enter => "Pages",
+            Self::Enter | Self::LetRead => "Pages",
         }
     }
 
@@ -354,13 +360,13 @@ impl Consequence {
             Self::Pay => Sign::Lock,
             Self::Delete => Sign::Delete,
             Self::Irreversible => Sign::Warning,
-            Self::Enter => Sign::Person,
+            Self::Enter | Self::LetRead => Sign::Person,
         }
     }
 
     pub(super) fn tone(self) -> Tone {
         match self {
-            Self::Send | Self::Publish | Self::Enter => Tone::Plain,
+            Self::Send | Self::Publish | Self::Enter | Self::LetRead => Tone::Plain,
             Self::Pay | Self::Delete | Self::Irreversible => Tone::Wait,
         }
     }

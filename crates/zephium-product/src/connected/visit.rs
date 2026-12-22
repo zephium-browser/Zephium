@@ -390,7 +390,7 @@ impl Worker<'_> {
         }
     }
     /// Whether this program put the card there itself.
-    pub(super) fn made_by(&self, scope: Scope, card: &Card, label: &str) -> bool {
+    pub(super) fn made_by(&self, mut scope: Scope, card: &Card, label: &str) -> bool {
         let mut at = card.clone();
         for _ in 0..4 {
             if let CardKind::AgentSession(run) = at.kind {
@@ -400,10 +400,11 @@ impl Worker<'_> {
             let (Origin::Agent(up) | Origin::Card(up) | Origin::Search(up)) = at.origin else {
                 return false;
             };
-            let Ok(card) = self.card(scope, up) else {
+            // It may have been moved away from the work it came from.
+            let Ok((of, card)) = find(self, scope, &up.to_string()) else {
                 return false;
             };
-            at = card;
+            (scope, at) = (of, card);
         }
         false
     }

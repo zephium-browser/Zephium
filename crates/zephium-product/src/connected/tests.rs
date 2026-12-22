@@ -340,6 +340,14 @@ async fn it_searches_opens_reads_and_leaves_a_note() {
     .await;
     let tasks = call(&works, Name::Look, json!({"at":"tasks"})).await;
     assert_eq!(tasks.items[0].facts, "due 2026-12-24, 0 of 1 steps done");
+    // A page of its own stays its own in another workspace.
+    call(&works, Name::Arrange, json!({"do":"new","name":"Lamps"})).await;
+    let away = json!({"do":"move","ids":[page],"to":"Lamps"});
+    call(&works, Name::Arrange, away).await;
+    let away = json!({"do":"remove","ids":[page]});
+    assert_eq!(call(&works, Name::Arrange, away).await.items, vec![]);
+    let skill = json!({"id":"skill:compare-and-choose"});
+    assert!(call(&works, Name::Read, skill).await.text.is_some());
 }
 
 #[tokio::test]

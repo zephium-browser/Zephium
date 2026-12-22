@@ -754,6 +754,12 @@ impl RunView {
                 {
                     return;
                 }
+                // What a program from outside leaves is what it came for.
+                if let Note(card) = step
+                    && self.by.is_some()
+                {
+                    self.show = Some(card);
+                }
                 self.activity.push(step);
                 if !matches!(step, Model(_)) {
                     self.status = step.words().into()

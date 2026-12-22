@@ -75,7 +75,7 @@ pub enum Priority {
 #[derive(clap::Args)]
 pub struct Place {
     /// The workspace, by id or exact name. Otherwise the one you work in
-    #[arg(long = "in", value_name = "WORKSPACE")]
+    #[arg(long = "in", value_name = "WORKSPACE", global = true)]
     workspace: Option<String>,
 }
 

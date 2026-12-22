@@ -73,7 +73,7 @@ def errands(z):
     today = z("look", "workspaces")
     z.check("outside sees workspaces", "Which camera" in today.split(BELOW)[1])
     z.check("outside cannot remove", "Only cards you added" in z(
-        "arrange", "remove", own, "--in", first.split()[1].rstrip(","), ok=False))
+        "arrange", "remove", own, ok=False))
     for address in ("http://127.0.0.1:8080/", "file:///etc/passwd", "https://192.168.1.1/"):
         z.check("outside stays on public pages", "Only public pages" in z("open", address, ok=False))
     # The person's page stands at a local address here: no yes opens those.

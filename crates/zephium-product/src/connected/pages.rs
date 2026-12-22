@@ -16,7 +16,7 @@ fn unread(error: workspace::Error) -> Refusal {
             "The page shows only its cookie question, and that is the person's to answer.",
         ),
         E::Invalid => Refusal::say(
-            "Zephium keeps this page from agents, or it asks for proof that a person is there.",
+            "Agents can't read that page. It may not exist, want a sign-in, or ask for proof that a person is there.",
         ),
         E::Capacity => Refusal::Busy,
         _ => Refusal::say(
@@ -125,7 +125,9 @@ impl WorkspaceControl {
     pub(super) async fn search(&self, at: Place, p: catalog::Search) -> Told<Reply> {
         let web = self.web()?.clone();
         // Never a key, a card number or anything else that must not leave.
-        if zephium_core::work::search::validate_public_search_query(&p.query).is_err() {
+        if !safe(&p.query, 4096)
+            || zephium_core::work::search::validate_public_search_query(&p.query).is_err()
+        {
             return Err(Refusal::say(
                 "That looks like something private. Search without it.",
             ));
@@ -616,7 +618,7 @@ fn thing(w: &Worker, scope: Scope, id: &str) -> Told<Thing> {
         let own = w.library(scope, "").map_err(refusal)?.skills;
         let skill = workspace::describe(&own)
             .into_iter()
-            .find(|s| s.name == name)
+            .find(|s| look::skill(&s.name) == look::skill(name))
             .ok_or(Refusal::NotFound)?;
         return if safe(&skill.body, 65_536) {
             Ok(Thing::Text(skill.name, skill.body))

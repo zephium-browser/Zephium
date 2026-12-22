@@ -249,11 +249,18 @@ fn skills(w: &Worker, scope: Scope) -> Told<Vec<Item>> {
         .into_iter()
         .filter(|s| safe(&s.body, 65_536))
         .map(|s| Item {
-            id: format!("skill:{}", s.name),
-            title: s.hint,
+            id: skill(&s.name),
+            title: s.name,
+            text: s.hint,
             ..Item::default()
         })
         .collect())
+}
+/// The id of a skill: one word, so that it needs no quoting.
+pub(super) fn skill(name: &str) -> String {
+    let words = name.split(|c: char| !c.is_alphanumeric());
+    let words: Vec<_> = words.filter(|w| !w.is_empty()).collect();
+    format!("skill:{}", words.join("-").to_lowercase())
 }
 fn workflows(w: &Worker, scope: Scope, allowed: &[ResourceId]) -> Told<Vec<Item>> {
     let all = w.library(scope, "").map_err(refusal)?.workflows;
