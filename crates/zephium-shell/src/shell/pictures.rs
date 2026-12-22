@@ -1,0 +1,104 @@
+//! The whole window, drawn to pictures without a screen.
+//!
+//! `ZEPHIUM_PICTURES=<directory> cargo test -p zephium-shell --lib pictures -- --ignored`
+//!
+//! `ZEPHIUM_SCENE` keeps the scenes whose name contains it, `ZEPHIUM_LOOK` is
+//! `dark` or `light`, `ZEPHIUM_SIZE` is like `1440x900`. A web page is a plain
+//! stand-in here, and the system's window material doesn't show: both are
+//! judged in the running app.
+
+use std::path::PathBuf;
+
+use super::bench::{run_on, Bench, Stage};
+use super::*;
+use zephium_ui::Appearance;
+
+type Play = fn(&mut Shots) -> anyhow::Result<()>;
+
+/// Each scene starts from an empty profile.
+const SCENES: &[(&str, Play)] = &[("start", |s| s.take("")), ("notes", notes)];
+
+struct Shots<'a> {
+    bench: &'a mut Bench,
+    dir: PathBuf,
+    name: String,
+}
+
+impl Shots<'_> {
+    /// Draws until everything has come to rest, then saves the window.
+    fn take(&mut self, step: &str) -> anyhow::Result<()> {
+        let b = &mut *self.bench;
+        for _ in 0..40 {
+            b.cx.run_until_parked();
+            b.cx.update_window(b.window, |_, w, cx| {
+                w.simulate_next_frame(cx);
+                w.refresh();
+                w.draw(cx).clear(cx);
+            })?;
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        let step = if step.is_empty() {
+            String::new()
+        } else {
+            format!("-{step}")
+        };
+        let path = self.dir.join(format!("{}{step}.png", self.name));
+        b.cx.capture_screenshot(b.window)?.save(&path)?;
+        println!("{}", path.display());
+        Ok(())
+    }
+}
+
+fn notes(shots: &mut Shots) -> anyhow::Result<()> {
+    shots.bench.update(|s, _, cx| {
+        s.set_travel(Duration::ZERO, cx);
+        for name in ["What matters", "Questions for Maya", "Packing"] {
+            s.new_note(name.into());
+        }
+    })?;
+    shots.bench.settle(
+        |_| true,
+        |s| s.cards().len() == 3 && s.waiting_edits.borrow().is_empty(),
+    )?;
+    shots.take("open")?;
+    shots.bench.update(|s, w, cx| s.go_back(w, cx))?;
+    shots.take("canvas")
+}
+
+#[test]
+#[ignore = "draws pictures for people to look at"]
+fn pictures() -> anyhow::Result<()> {
+    let asked = |name: &str| std::env::var(name).unwrap_or_default();
+    let dir = PathBuf::from(asked("ZEPHIUM_PICTURES"));
+    anyhow::ensure!(dir.is_dir(), "ZEPHIUM_PICTURES names no directory");
+    let (scene, look, size) = (
+        asked("ZEPHIUM_SCENE"),
+        asked("ZEPHIUM_LOOK"),
+        asked("ZEPHIUM_SIZE"),
+    );
+    let (wide, high) = match size.split_once('x') {
+        Some((wide, high)) => (wide.parse()?, high.parse()?),
+        None => (1440., 900.),
+    };
+    for (word, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        if !word.contains(look.as_str()) {
+            continue;
+        }
+        for (name, play) in SCENES.iter().filter(|(name, _)| name.contains(&scene)) {
+            let stage = Stage {
+                wide,
+                high,
+                look: appearance,
+                renderer: gpui_platform::current_headless_renderer,
+            };
+            run_on(stage, |bench| {
+                play(&mut Shots {
+                    bench,
+                    dir: dir.clone(),
+                    name: format!("{name}-{word}"),
+                })
+            })?;
+        }
+    }
+    Ok(())
+}

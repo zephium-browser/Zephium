@@ -59,7 +59,36 @@ impl Bench {
     }
 }
 
+type Renderer = fn() -> anyhow::Result<Option<Box<dyn gpui::PlatformHeadlessRenderer>>>;
+
+/// The window a test runs in.
+#[derive(Clone, Copy)]
+pub(super) struct Stage {
+    pub(super) wide: f32,
+    pub(super) high: f32,
+    pub(super) look: zephium_ui::Appearance,
+    pub(super) renderer: Renderer,
+}
+
+impl Default for Stage {
+    fn default() -> Self {
+        Self {
+            wide: 1280.,
+            high: 820.,
+            look: zephium_ui::Appearance::Light,
+            renderer: || Ok(None),
+        }
+    }
+}
+
 pub(super) fn run(test: impl FnOnce(&mut Bench) -> anyhow::Result<()>) -> anyhow::Result<()> {
+    run_on(Stage::default(), test)
+}
+
+pub(super) fn run_on(
+    stage: Stage,
+    test: impl FnOnce(&mut Bench) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -73,20 +102,23 @@ pub(super) fn run(test: impl FnOnce(&mut Bench) -> anyhow::Result<()>) -> anyhow
     let mut cx = HeadlessAppContext::with_platform(
         gpui_platform::current_text_system(),
         std::sync::Arc::new(zephium_ui::Assets),
-        || Ok(None),
+        stage.renderer,
     );
     cx.update(|cx| {
         gpui_component::init(cx);
-        zephium_ui::theme::install(zephium_ui::Appearance::Light, cx);
+        zephium_ui::theme::install(stage.look, cx);
     });
     let pages: Rc<RefCell<Surfaces>> = Rc::new(RefCell::new(StandIn::new()));
     let mut made = None;
     let window = cx
-        .open_window(size(1280., 820.).map(gpui::Pixels::from), |window, cx| {
-            let shell = cx.new(|cx| Shell::new(product, pages, Chrome::Mac, window, cx));
-            made = Some(shell.clone());
-            cx.new(|cx| gpui_component::Root::new(shell, window, cx))
-        })?
+        .open_window(
+            size(stage.wide, stage.high).map(gpui::Pixels::from),
+            |window, cx| {
+                let shell = cx.new(|cx| Shell::new(product, pages, Chrome::Mac, window, cx));
+                made = Some(shell.clone());
+                cx.new(|cx| gpui_component::Root::new(shell, window, cx))
+            },
+        )?
         .into();
     let shell = made.ok_or_else(|| anyhow::anyhow!("no shell"))?;
     cx.update_window(window, |_, w, _| w.activate_window())?;

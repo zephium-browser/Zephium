@@ -27,6 +27,8 @@ mod note;
 mod notices;
 mod page;
 mod paint;
+#[cfg(test)]
+mod pictures;
 pub mod places;
 mod private;
 pub mod search;
