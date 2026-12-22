@@ -294,6 +294,9 @@ async fn load_note(
     .await
 }
 
+/// What can be put in at the caret: its name, its kind and what is written.
+type Offer = (String, &'static str, String);
+
 impl Shell {
     fn watch_notes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let scope = self.store.scope().0;
@@ -1054,7 +1057,7 @@ impl Shell {
 
     /// What the menu at the caret offers: kinds of lines behind a slash, or
     /// things to mention behind an @.
-    fn note_offers(&self, cx: &gpui::App) -> Option<(bool, Vec<(String, &'static str, String)>)> {
+    fn note_offers(&self, cx: &gpui::App) -> Option<(bool, Vec<Offer>)> {
         let d = self.places.books.doc.as_ref()?;
         let field = d.input.as_ref()?.0.read(cx);
         let raw = d.writing.words.text();
