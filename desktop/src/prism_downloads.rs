@@ -17,7 +17,9 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager as _, WebviewWindow};
 use tauri_specta::Event;
 use zephium_app::Handle;
+use zephium_core::downloads::{DownloadPreferences, DownloadStoreCall, DownloadStoreReply};
 use zephium_core::ids::{ItemId, ProfileId, SpaceId};
+use zephium_core::ports::store::Store as _;
 use zephium_engine::{MediaGrabObserved, MediaIntentKind, WebviewEngine};
 use zephium_prism::{
     FileStart, MediaProbeView, MediaRefusal, MediaSite, MediaStart, PrismJobView, PrismManager,
@@ -35,6 +37,7 @@ const EVENT_MEDIA: &str = "zephium:prism-media";
 const EVENT_PICKER: &str = "zephium:prism-picker";
 const EVENT_NOTICE: &str = "zephium:prism-notice";
 const RESOLVE_SPACE_TIMEOUT: Duration = Duration::from_secs(2);
+const PREFERENCES_TIMEOUT: Duration = Duration::from_secs(2);
 const COOKIE_TIMEOUT: Duration = Duration::from_secs(3);
 const THUMBNAIL_TIMEOUT: Duration = Duration::from_secs(10);
 const JOB_EVENT_INTERVAL: Duration = Duration::from_millis(200);
@@ -266,6 +269,72 @@ fn downloads_dir() -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
+/// Where a Space's downloads go: the folder it picked, else the system one.
+/// None when the pick is unreadable, gone or replaced, so that nothing lands
+/// somewhere the person did not choose. Blocks on the store and the disk.
+fn destination(profile: ProfileId) -> Option<PathBuf> {
+    let (sender, reply) = std::sync::mpsc::sync_channel(1);
+    let asked = APP_STORE.get()?.download_call(
+        profile,
+        DownloadStoreCall::Preferences,
+        Box::new(move |reply| {
+            let _ = sender.send(reply);
+        }),
+    );
+    if !asked {
+        return None;
+    }
+    match reply.recv_timeout(PREFERENCES_TIMEOUT) {
+        Ok(DownloadStoreReply::Preferences(preferences)) => destination_for(
+            &preferences,
+            downloads_dir,
+            zephium_engine::is_picked_download_directory,
+        ),
+        _ => {
+            note("destination unavailable: preferences");
+            None
+        }
+    }
+}
+
+fn destination_for(
+    preferences: &DownloadPreferences,
+    system: impl FnOnce() -> Option<PathBuf>,
+    is_picked: impl FnOnce(&std::path::Path, &str) -> bool,
+) -> Option<PathBuf> {
+    let Some(directory) = preferences.directory.as_deref() else {
+        return system();
+    };
+    let identity = preferences.directory_identity.as_deref()?;
+    if !is_picked(std::path::Path::new(directory), identity) {
+        note("destination unavailable: picked folder");
+        return None;
+    }
+    Some(plain_path(directory))
+}
+
+/// The picker keeps `\\?\C:\…`, which yt-dlp and ffmpeg do not all accept. Only
+/// a drive path short enough to need no prefix loses it.
+fn plain_path(directory: &str) -> PathBuf {
+    const MAX_PLAIN: usize = 200;
+    let plain = directory.strip_prefix(r"\\?\").filter(|rest| {
+        let bytes = rest.as_bytes();
+        bytes.len() <= MAX_PLAIN
+            && bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && &bytes[1..3] == b":\\"
+    });
+    PathBuf::from(plain.unwrap_or(directory))
+}
+
+/// `destination` from an async command, off its thread.
+async fn destination_of(profile: ProfileId) -> Option<PathBuf> {
+    tauri::async_runtime::spawn_blocking(move || destination(profile))
+        .await
+        .ok()
+        .flatten()
+}
+
 /// Builds the manager, registers the browser handoff and the media pill.
 pub(crate) fn init(app: AppHandle, data_dir: &std::path::Path) {
     let Some(store) = APP_STORE.get().cloned() else {
@@ -324,7 +393,8 @@ pub(crate) fn shutdown() {
 }
 
 fn take_browser_download(request: zephium_engine::PrismHandoffRequest) {
-    let notice = take_browser_download_with(manager(), downloads_dir(), request);
+    let notice =
+        take_browser_download_with(manager(), destination(request.storage_profile), request);
     emit_notice(notice);
 }
 
@@ -456,13 +526,13 @@ fn site_referer(site: MediaSite) -> Option<String> {
 /// Saves a post's items as files with the download engine, `<base>_01.jpg`
 /// … in order: the CDN addresses are signed and public, so no cookies go
 /// with them. Answers with the first job, after one notice for all.
-fn save_post(
+async fn save_post(
     profile: ProfileId,
     site: MediaSite,
     base: &str,
     items: Vec<(zephium_prism::Url, String)>,
 ) -> Option<zephium_prism::PrismJobView> {
-    let (Some(manager), Some(dir)) = (manager(), downloads_dir()) else {
+    let (Some(manager), Some(dir)) = (manager(), destination_of(profile).await) else {
         return None;
     };
     let mut first = None;
@@ -673,7 +743,7 @@ async fn post_download(
     let base = post_base(media.title.as_deref(), url.as_str());
     let page = page_images(images, site);
     if site == MediaSite::Tiktok && !page.is_empty() {
-        return started(save_post(profile, site, &base, page));
+        return started(save_post(profile, site, &base, page).await);
     }
     let settings = settings_for(profile);
     let cookies = space_cookies(profile, tab, url.as_str(), settings.space_cookies_for(site)).await;
@@ -695,9 +765,9 @@ async fn post_download(
                 .map(|_| base.clone())
                 .unwrap_or_else(|| post_base(title.as_deref(), url.as_str()));
             let items = slides.into_iter().map(|s| (s.url, s.ext)).collect();
-            started(save_post(profile, site, &base, items))
+            started(save_post(profile, site, &base, items).await)
         }
-        None if !page.is_empty() => started(save_post(profile, site, &base, page)),
+        None if !page.is_empty() => started(save_post(profile, site, &base, page).await),
         // Nothing to save directly: the media download says why.
         None => quick_download(profile, tab, media, None).await,
     }
@@ -755,7 +825,7 @@ async fn quick_download(
     let Ok(url) = zephium_prism::validate_url(&media.url) else {
         return PrismStartResult::Refused;
     };
-    let Some(dir) = downloads_dir() else {
+    let Some(dir) = destination_of(profile).await else {
         return PrismStartResult::Refused;
     };
     let site = zephium_prism::media_site(&url);
@@ -867,7 +937,7 @@ pub(crate) async fn prism_downloads_list(
         storage_profile: profile.to_string(),
         settings: settings_for(profile),
         jobs: manager.list(profile),
-        folder: downloads_dir().map(|d| d.to_string_lossy().into_owned()),
+        folder: destination(profile).map(|d| d.to_string_lossy().into_owned()),
     })
     .await
     .ok()
@@ -891,10 +961,13 @@ pub(crate) async fn prism_download_start(
     let (Some(info), Some(manager)) = (space_of(&caller, input.space_id).await, manager()) else {
         return PrismStartResult::Refused;
     };
-    let (Ok(url), Some(dir)) = (zephium_prism::validate_url(&input.url), downloads_dir()) else {
+    let profile = info.storage_profile;
+    let (Ok(url), Some(dir)) = (
+        zephium_prism::validate_url(&input.url),
+        destination_of(profile).await,
+    ) else {
         return PrismStartResult::Refused;
     };
-    let profile = info.storage_profile;
     tauri::async_runtime::spawn_blocking(move || {
         match manager.start_file(
             profile,
@@ -1314,7 +1387,7 @@ pub(crate) async fn prism_media_download(
             .await;
         }
     }
-    let Some(dir) = downloads_dir() else {
+    let Some(dir) = destination_of(profile).await else {
         return PrismStartResult::Refused;
     };
     let tab = input.tab_id.as_deref().and_then(ItemId::parse);
@@ -1514,6 +1587,84 @@ mod tests {
         };
         remember_settings(profile, &custom);
         assert!(!cached_settings(profile).floating_button);
+    }
+
+    #[test]
+    fn prism_saves_to_the_picked_folder_and_only_falls_back_without_one() {
+        let system = || Some(PathBuf::from(r"C:\Users\me\Downloads"));
+        let unset = DownloadPreferences::default();
+        assert_eq!(
+            destination_for(&unset, system, |_, _| panic!("nothing was picked")),
+            system()
+        );
+
+        let picked = DownloadPreferences {
+            directory: Some(r"\\?\D:\Files".into()),
+            directory_identity: Some("volume:file".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            destination_for(
+                &picked,
+                || panic!("the picked folder wins"),
+                |path, identity| {
+                    path == std::path::Path::new(r"\\?\D:\Files") && identity == "volume:file"
+                }
+            ),
+            Some(PathBuf::from(r"D:\Files"))
+        );
+
+        // A folder that is gone or was swapped is refused, never replaced by
+        // the system one behind the person's back.
+        assert_eq!(
+            destination_for(&picked, || panic!("no silent fallback"), |_, _| false),
+            None
+        );
+        let unverified = DownloadPreferences {
+            directory_identity: None,
+            ..picked
+        };
+        assert_eq!(
+            destination_for(&unverified, || panic!("no silent fallback"), |_, _| true),
+            None
+        );
+    }
+
+    /// The system folder is only ever the fallback of `destination`.
+    #[test]
+    fn no_download_goes_to_the_system_folder_directly() {
+        for source in [
+            include_str!("prism_downloads.rs"),
+            include_str!("prism_downloads/fallback.rs"),
+        ] {
+            let production = source.split("#[cfg(test)]").next().unwrap();
+            assert!(!production.contains("= downloads_dir()"));
+            assert!(!production.contains("downloads_dir())"));
+        }
+    }
+
+    #[test]
+    fn a_folder_that_is_not_the_picked_one_is_not_recognized() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("files");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(!zephium_engine::is_picked_download_directory(
+            &folder, "0:0"
+        ));
+        assert!(!zephium_engine::is_picked_download_directory(
+            &root.path().join("missing"),
+            "0:0"
+        ));
+    }
+
+    #[test]
+    fn only_a_short_drive_path_loses_its_verbatim_prefix() {
+        assert_eq!(plain_path(r"\\?\D:\Files"), PathBuf::from(r"D:\Files"));
+        for kept in [r"D:\Files", r"\\?\UNC\server\share", "/Users/me/Files"] {
+            assert_eq!(plain_path(kept), PathBuf::from(kept));
+        }
+        let long = format!(r"\\?\D:\{}", "a".repeat(240));
+        assert_eq!(plain_path(&long), PathBuf::from(&long));
     }
 
     #[test]

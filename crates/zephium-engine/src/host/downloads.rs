@@ -200,6 +200,8 @@ struct Transfer {
     resuming: bool,
     /// Waits for the person before it may choose its destination.
     site: Option<site::SiteHold>,
+    /// Hands an eligible download to Prism in place of a native destination.
+    prism: Option<site::PrismHand>,
     /// The person answered for this download on its card, which counts as
     /// their click.
     confirmed: bool,
@@ -1411,6 +1413,13 @@ static PRISM_HANDOFF: std::sync::OnceLock<PrismHandoff> = std::sync::OnceLock::n
 /// Registers the Prism handoff once; later calls are ignored.
 pub fn set_prism_handoff(handoff: PrismHandoff) {
     let _ = PRISM_HANDOFF.set(handoff);
+}
+
+/// Whether `path` is still the folder the person picked, which `identity`
+/// names. Reads the disk, so never call it on the UI thread.
+pub fn is_picked_download_directory(path: &std::path::Path, identity: &str) -> bool {
+    super::download_files::select_directory(path.to_path_buf())
+        .is_ok_and(|(_, current)| current == identity)
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]

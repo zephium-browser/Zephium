@@ -520,6 +520,7 @@ impl Downloads {
                 resume: None,
                 resuming: false,
                 site,
+                prism: None,
                 confirmed: false,
                 deadline: DecisionDeadline::new(DecisionPhase::Admission, Instant::now()),
             },

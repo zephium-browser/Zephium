@@ -130,7 +130,9 @@ pub struct DownloadIndicatorRect {
     pub radius: f64,
 }
 
-pub use host::downloads::{set_prism_handoff, PrismHandoff, PrismHandoffRequest};
+pub use host::downloads::{
+    is_picked_download_directory, set_prism_handoff, PrismHandoff, PrismHandoffRequest,
+};
 pub use host::media_grabber::{
     GrabbedMedia, MediaGrabObserved, MediaGrabObserver, MediaGrabPolicy, MediaIntent,
     MediaIntentKind, PageCookiesDone,

@@ -551,6 +551,8 @@ UI receives typed metadata and issues ID-scoped actions. Private-profile records
 remain in memory. A clicked download saves straight to the Downloads folder by
 default; asking for a destination first is an opt-in preference. A native directory
 selection records its filesystem identity before automatic saves are permitted.
+The Prism engine follows the same preference: asking first keeps the native
+transfer, and a selected folder that is gone or replaced refuses the download.
 Same-volume private staging is journaled before native bytes are admitted.
 Publication applies and checks quarantine, synchronizes the file, and uses an
 exclusive rename with collision suffixes. Open/Reveal verify the recorded file

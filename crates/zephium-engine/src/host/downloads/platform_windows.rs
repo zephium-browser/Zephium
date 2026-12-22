@@ -508,20 +508,20 @@ impl Downloads {
         };
         // DownloadStarting says neither who clicked nor which frame asked, so
         // the site's own decision is what guards a download nobody started.
-        let mut site = match self.site_admission(partition.profile(), ask, &origin, true) {
+        let site = match self.site_admission(partition.profile(), ask, &origin, true) {
             super::site::SiteAdmission::Refuse => return,
             super::site::SiteAdmission::Open => None,
             super::site::SiteAdmission::Hold(hold) => Some(hold),
         };
         let insecure = url::Url::parse(&uri).is_ok_and(|url| is_insecure_source(&url));
-        let prism_eligible = !insecure
+        // An ordinary, secure download in a persistent Space may go to Prism.
+        // It keeps the native transfer until its site is allowed and the
+        // Space's preferences are read: "Ask where to save" keeps it here.
+        let prism = (!insecure
             && !ask_destination
             && !initial_open
-            && !matches!(partition, Partition::Ephemeral(_));
-        // A held site decision keeps the native transfer while it waits; once
-        // the person allows it, an otherwise eligible download still goes to
-        // Prism (which checks the Space's own wish and the size again).
-        if let (Some(hold), true) = (site.as_mut(), prism_eligible) {
+            && !matches!(partition, Partition::Ephemeral(_)))
+        .then(|| {
             let (controller, event, operation, uri) = (
                 controller.clone(),
                 args.clone(),
@@ -529,19 +529,9 @@ impl Downloads {
                 uri.clone(),
             );
             let profile = partition.profile();
-            hold.hand_to_prism_on_allow(Box::new(move || {
-                hand_to_prism(profile, &controller, &event, &operation, &uri)
-            }));
-        }
-        // An ordinary, allowed, secure download in a persistent Space may go
-        // to Prism. "Ask where to save", a held site decision, an insecure
-        // source and Private Spaces keep the native transfer.
-        if site.is_none()
-            && prism_eligible
-            && hand_to_prism(partition.profile(), controller, args, &operation, &uri)
-        {
-            return;
-        }
+            Box::new(move || hand_to_prism(profile, &controller, &event, &operation, &uri))
+                as super::site::PrismHand
+        });
         let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
             return;
         };
@@ -725,6 +715,7 @@ impl Downloads {
                 kept: false,
                 user_pausing: false,
                 site,
+                prism,
                 confirmed: false,
                 deadline: DecisionDeadline::new(DecisionPhase::Admission, Instant::now()),
             },

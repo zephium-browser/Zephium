@@ -37,16 +37,22 @@ pub(super) struct SiteHold {
     clicked: bool,
     preferences: Option<DownloadPreferences>,
     request: Option<u32>,
-    /// Hands the download to Prism once the person allows it, when it would
-    /// have gone there had the site not asked first. True when it went.
-    prism: Option<Box<dyn FnOnce() -> bool>>,
 }
 
-impl SiteHold {
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    pub(super) fn hand_to_prism_on_allow(&mut self, hand: Box<dyn FnOnce() -> bool>) {
-        self.prism = Some(hand);
-    }
+/// Hands a download to Prism. True when it went.
+pub(super) type PrismHand = Box<dyn FnOnce() -> bool>;
+
+/// Whether Prism may choose where a download goes. It saves to the folder the
+/// Space picked, but it cannot ask: "Ask where to save", or a folder nobody
+/// can verify any more, keeps the native transfer and its save dialog.
+fn prism_may_place(preferences: &DownloadPreferences) -> bool {
+    !preferences.ask_destination
+        && (preferences.directory.is_none() || preferences.directory_identity.is_some())
+}
+
+/// Runs the handoff where the preferences allow it. True when Prism took it.
+fn hand_over(prism: Option<PrismHand>, preferences: &DownloadPreferences) -> bool {
+    prism_may_place(preferences) && prism.is_some_and(|hand| hand())
 }
 
 pub(super) struct Prompt {
@@ -123,7 +129,6 @@ impl Downloads {
                 clicked,
                 preferences: None,
                 request: None,
-                prism: None,
             }),
         }
     }
@@ -131,6 +136,22 @@ impl Downloads {
     /// Chooses the destination, unless the transfer waits for the person.
     pub(super) fn decide(self: &Rc<Self>, id: DownloadId, preferences: DownloadPreferences) {
         if !self.hold_for_site(id, preferences.clone()) {
+            self.place(id, preferences);
+        }
+    }
+
+    /// An allowed download goes to Prism where it may, else to a native
+    /// destination. Every way of allowing one ends here.
+    fn place(self: &Rc<Self>, id: DownloadId, preferences: DownloadPreferences) {
+        let prism = self
+            .active
+            .borrow_mut()
+            .get_mut(&id)
+            .filter(|transfer| may_become_active(transfer.record.state, transfer.cancelling))
+            .and_then(|transfer| transfer.prism.take());
+        if hand_over(prism, &preferences) {
+            self.withdraw_to_prism(id);
+        } else {
             self.choose_destination(id, preferences);
         }
     }
@@ -163,12 +184,7 @@ impl Downloads {
         if download_gate(remembered, hold.clicked, preferences.auto_allow_sites)
             == DownloadGate::Open
         {
-            let prism = transfer.site.take().and_then(|mut hold| hold.prism.take());
-            drop(active);
-            if prism.is_some_and(|hand| hand()) {
-                self.withdraw_to_prism(id);
-                return true;
-            }
+            transfer.site = None;
             return false;
         }
         let Some(hold) = transfer.site.as_mut() else {
@@ -269,16 +285,14 @@ impl Downloads {
             return false;
         };
         for id in prompt.transfers {
-            let prism;
             let preferences = {
                 let mut active = self.active.borrow_mut();
                 let Some(transfer) = active.get_mut(&id) else {
                     continue;
                 };
-                let Some(mut hold) = transfer.site.take() else {
+                let Some(hold) = transfer.site.take() else {
                     continue;
                 };
-                prism = hold.prism.take();
                 let remembered = self
                     .sites
                     .borrow()
@@ -295,8 +309,7 @@ impl Downloads {
                 }
             };
             match preferences {
-                Some(_) if prism.is_some_and(|hand| hand()) => self.withdraw_to_prism(id),
-                Some(preferences) => self.choose_destination(id, preferences),
+                Some(preferences) => self.place(id, preferences),
                 None => self.cancel(id, None),
             }
         }
@@ -394,104 +407,91 @@ impl crate::host::EngineHost {
     }
 }
 
-/// Resolves a held site decision against `auto_allow_sites`. Returns `Some(prism)`
-/// when the gate opens (clearing `site` and extracting any Prism handoff callback),
-/// or `None` when the transfer must still wait or be refused.
-#[cfg(test)]
-fn resolve_auto_allow(
-    site: &mut Option<SiteHold>,
-    remembered: Option<bool>,
-    auto_allow_sites: bool,
-) -> Option<Option<Box<dyn FnOnce() -> bool>>> {
-    let hold = site.as_ref()?;
-    if download_gate(remembered, hold.clicked, auto_allow_sites) != DownloadGate::Open {
-        return None;
-    }
-    Some(site.take().and_then(|mut hold| hold.prism.take()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicBool;
 
-    fn test_site_hold(clicked: bool) -> SiteHold {
-        let origin = url::Url::parse("https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/")
-            .ok()
-            .and_then(|u| PageOrigin::from_url(&u).ok())
-            .expect("valid https origin");
-        let token = Arc::new(AtomicBool::new(true));
-        SiteHold {
-            ask: SiteAsk {
-                item: Rc::new(Cell::new(ItemId::generate())),
-                permit: EventPermit::bound(&token),
-                sink: Sink::new(Arc::new(|_| {})),
-                site: Some(origin.clone()),
-                opened_by_click: clicked,
-            },
-            site: origin,
-            allowed: false,
-            clicked,
-            preferences: None,
-            request: None,
-            prism: None,
+    fn handed(preferences: &DownloadPreferences) -> (bool, bool) {
+        let called = Rc::new(Cell::new(false));
+        let flag = called.clone();
+        let hand: PrismHand = Box::new(move || {
+            flag.set(true);
+            true
+        });
+        (hand_over(Some(hand), preferences), called.get())
+    }
+
+    fn picked() -> DownloadPreferences {
+        DownloadPreferences {
+            directory: Some("D:\\Files".into()),
+            directory_identity: Some("0:0".into()),
+            ..Default::default()
         }
     }
 
     #[test]
-    fn auto_allow_on_undecided_site_invokes_prism_handoff() {
-        let mut hold = test_site_hold(true);
-        let handed = Rc::new(Cell::new(false));
-        let flag = handed.clone();
-        hold.hand_to_prism_on_allow(Box::new(move || {
-            flag.set(true);
-            true
-        }));
-        let mut slot = Some(hold);
+    fn prism_takes_a_download_with_and_without_a_picked_folder() {
+        for auto_allow_sites in [false, true] {
+            for preferences in [DownloadPreferences::default(), picked()] {
+                let preferences = DownloadPreferences {
+                    auto_allow_sites,
+                    ..preferences
+                };
+                assert_eq!(handed(&preferences), (true, true));
+            }
+        }
+    }
 
-        let prism = resolve_auto_allow(&mut slot, None, true);
-        assert!(slot.is_none(), "site hold cleared when auto-allow opens");
-        let Some(Some(hand)) = prism else {
-            panic!("expected Prism handoff callback on auto-allow");
+    #[test]
+    fn asking_where_to_save_never_reaches_prism() {
+        for auto_allow_sites in [false, true] {
+            for preferences in [DownloadPreferences::default(), picked()] {
+                let preferences = DownloadPreferences {
+                    ask_destination: true,
+                    auto_allow_sites,
+                    ..preferences
+                };
+                assert_eq!(handed(&preferences), (false, false));
+            }
+        }
+        // A folder without its identity is asked about natively too.
+        let unverified = DownloadPreferences {
+            directory_identity: None,
+            ..picked()
         };
-        assert!(hand());
-        assert!(handed.get(), "Prism handoff callback must be invoked");
+        assert_eq!(handed(&unverified), (false, false));
     }
 
     #[test]
-    fn blocked_site_refuses_and_never_invokes_prism() {
-        let mut hold = test_site_hold(true);
-        let handed = Rc::new(Cell::new(false));
-        let flag = handed.clone();
-        hold.hand_to_prism_on_allow(Box::new(move || {
-            flag.set(true);
-            true
-        }));
-        let mut slot = Some(hold);
+    fn a_download_prism_declines_or_never_had_stays_native() {
+        let preferences = DownloadPreferences::default();
+        assert!(!hand_over(None, &preferences));
+        assert!(!hand_over(Some(Box::new(|| false)), &preferences));
+    }
 
-        // Explicit block (`Some(false)`) must NOT open even with `auto_allow_sites == true`.
+    #[test]
+    fn a_blocked_site_is_refused_even_with_auto_allow() {
+        for auto_allow in [false, true] {
+            assert_eq!(
+                download_gate(Some(false), true, auto_allow),
+                DownloadGate::Refuse
+            );
+        }
+    }
+
+    /// Every allowed path must pass through the one check above.
+    #[test]
+    fn every_way_of_allowing_a_download_checks_the_preferences() {
+        let source = include_str!("site.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap();
         assert_eq!(
-            download_gate(Some(false), true, false),
-            DownloadGate::Refuse
+            production.matches("hand_over(prism, &preferences)").count(),
+            1
         );
-        assert_eq!(download_gate(Some(false), true, true), DownloadGate::Refuse);
-        assert!(resolve_auto_allow(&mut slot, Some(false), true).is_none());
-        assert!(
-            slot.is_some(),
-            "blocked site must not clear hold via auto-allow"
-        );
-        assert!(
-            !handed.get(),
-            "Prism must never be invoked for a blocked site"
-        );
-    }
-
-    #[test]
-    fn auto_allow_without_prism_callback_continues_native_path() {
-        // e.g. Private Space or "Save link as" leaves `hold.prism == None`.
-        let mut slot = Some(test_site_hold(true));
-        let prism = resolve_auto_allow(&mut slot, None, true);
-        assert!(slot.is_none());
-        assert!(matches!(prism, Some(None)));
+        assert_eq!(production.matches("self.choose_destination(").count(), 1);
+        assert_eq!(production.matches("self.place(id, preferences)").count(), 2);
+        let windows = include_str!("platform_windows.rs");
+        // The definition, and the one deferred call.
+        assert_eq!(windows.matches("hand_to_prism(").count(), 2);
     }
 }

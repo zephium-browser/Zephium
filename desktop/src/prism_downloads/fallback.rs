@@ -12,7 +12,7 @@ use zephium_credentials::dpapi::Zeroizing;
 use zephium_prism::{FallbackRequest, FileStart, PrismJobView, PrismSettings};
 
 use super::{
-    allowed, downloads_dir, emit_notice, manager, note, post_base, settings_for, space_of,
+    allowed, destination_of, emit_notice, manager, note, post_base, settings_for, space_of,
     PrismNotice, PrismNoticeKind,
 };
 
@@ -142,7 +142,7 @@ async fn fetch_and_save(
         .fetch_fallback(profile, page, &settings.fallback_api_base_url, key)
         .await?;
     let base = post_base(title.or(media.title.as_deref()), page.as_str());
-    let dir = downloads_dir().ok_or(E::Unreachable)?;
+    let dir = destination_of(profile).await.ok_or(E::Unreachable)?;
     let mut first = None;
     let mut saved = 0usize;
     for (index, item) in media.items.into_iter().enumerate() {
