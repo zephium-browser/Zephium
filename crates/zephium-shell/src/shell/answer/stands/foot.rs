@@ -121,6 +121,13 @@ impl AnswerLayer {
         let s = on.sight.scale;
         let both = on.both();
         let (large, stood) = (self.large.take(), std::mem::take(&mut self.stood));
+        let gathered = matches!(
+            on.doc.stands.as_deref(),
+            Some(Layout {
+                stands: Stands::Waits { .. },
+                ..
+            })
+        );
         let mut leaves = reading.unwrap_or_else(|| {
             let mut pages = self.plan_of(on.doc).leaves.clone();
             // A thing is the way to its own page.
@@ -133,7 +140,8 @@ impl AnswerLayer {
                 .collect()
         });
         let room = if both { on.width - OWN.0 } else { on.width };
-        let fit = (((room + NEAR) / (LEAF + NEAR)) as usize).clamp(1, LEAVES);
+        let fit = (((room + NEAR) / (LEAF + NEAR)) as usize).clamp(1, waits::LATER);
+        let fit = if gathered { fit } else { fit.min(LEAVES) };
         let (fit, leaf) = if both {
             (fit, LEAF)
         } else {

@@ -23,12 +23,14 @@ const ACROSS: usize = 3;
 const FIGURE: usize = 14;
 
 /// A thing with what is known of it, as it is drawn.
-struct One {
-    is: Offered,
-    told: Vec<(SharedString, Vec<Run>)>,
-    page: Option<Cite>,
+pub(super) struct One {
+    pub is: Offered,
+    pub told: Vec<(SharedString, Vec<Run>)>,
+    pub page: Option<Cite>,
+    /// Where it is, when no page of it was read.
+    pub url: String,
     /// The thing in words, to keep it.
-    kept: String,
+    pub kept: String,
 }
 
 /// The figure someone looks for, and what is said with it: "$349 at Newegg".
@@ -104,7 +106,21 @@ impl AnswerLayer {
             is,
             told,
             page,
+            url: String::new(),
             kept,
+        }
+    }
+
+    /// Where a thing leads.
+    fn way_to(
+        &self,
+        one: &One,
+        on: On,
+        cx: &mut Context<Self>,
+    ) -> Option<zephium_ui::parts::Handler> {
+        match one.page {
+            Some(n) => Some(self.turn_to(n, on)),
+            None => (!one.url.is_empty()).then(|| self.lead_to(one.url.clone(), cx)),
         }
     }
 
@@ -488,7 +504,7 @@ impl AnswerLayer {
 
     /// A thing on the canvas that leads to its page. Under the pointer it
     /// says what else can be done with it.
-    fn thing(
+    pub(super) fn thing(
         &mut self,
         i: usize,
         one: &One,
@@ -497,7 +513,7 @@ impl AnswerLayer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (s, look) = (on.sight.scale, on.sight.look);
-        let open = one.page.map(|n| self.turn_to(n, on));
+        let open = self.way_to(one, on, cx);
         let corner = s.of(radius::card());
         let bar = (self.at == Some(i)).then(|| self.reach(i, one, on, cx));
         let ring = look.focus;
@@ -559,10 +575,8 @@ impl AnswerLayer {
     fn reach(&self, i: usize, one: &One, on: On, cx: &mut Context<Self>) -> Div {
         let (s, look, card) = (on.sight.scale, on.sight.look, on.doc.card);
         let (kept, name) = (one.kept.clone(), one.is.name.clone());
-        let open = one.page.map(|n| {
-            let go = self.turn_to(n, on);
-            Act::new("Open", go).sign(Sign::Outside).bare()
-        });
+        let open = self.way_to(one, on, cx);
+        let open = open.map(|go| Act::new("Open", go).sign(Sign::Outside).bare());
         let keep = self.act(cx, move |_, cx| cx.emit(AnswerIntent::Keep(kept.clone())));
         // Only the last answer is asked on from.
         let asks = on.free && self.followed.is_none() && on.doc.next.is_none();

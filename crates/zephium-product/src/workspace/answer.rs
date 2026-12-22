@@ -8,9 +8,11 @@ pub use layout::{Layout, Shows, Stands, Thing};
 pub use world::{Appointment, Clock};
 mod sums;
 mod verdict;
+mod waits;
 pub(crate) mod written;
 use super::comparison::{around, as_written, contains_value, ends_a_range, tells};
 use super::formula::{self, ONE};
+pub use waits::{Passed, Wait};
 pub use written::{plainly, spoken, Bar, Item, Named, Row, Section, Span, Style, Words};
 
 use super::*;

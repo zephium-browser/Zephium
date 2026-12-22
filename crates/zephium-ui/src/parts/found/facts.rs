@@ -55,8 +55,14 @@ impl Facts {
     const NEAR: f32 = 6.;
 
     fn label(&self, cx: &App) -> f32 {
-        let names = self.facts.iter().map(|f| width(&f.name, text::body(), cx) + 12.);
-        names.fold(Self::LABEL.0, f32::max).min(Self::LABEL.1).ceil()
+        let names = self
+            .facts
+            .iter()
+            .map(|f| width(&f.name, text::body(), cx) + 12.);
+        names
+            .fold(Self::LABEL.0, f32::max)
+            .min(Self::LABEL.1)
+            .ceil()
     }
 
     pub fn height(&self, wide: f32, cx: &App) -> f32 {

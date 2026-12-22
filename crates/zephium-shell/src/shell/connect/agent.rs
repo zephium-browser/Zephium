@@ -984,6 +984,12 @@ impl Shell {
             AnswerIntent::OpenLink(card, url) => {
                 return self.open_page(url.clone(), Origin::Card(*card))
             }
+            // Their words are theirs to send, so they go along to be pasted.
+            AnswerIntent::Reply { card, url, words } => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(words.clone()));
+                self.open_page(url.clone(), Origin::Card(*card));
+                return self.notice("Your answer is copied. Paste it there.", cx);
+            }
             AnswerIntent::Tasks(card, block) => return self.make_tasks(*card, *block),
             AnswerIntent::Task(card, name) => {
                 let title = name.chars().take(200).collect();

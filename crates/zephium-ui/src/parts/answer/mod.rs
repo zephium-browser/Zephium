@@ -24,6 +24,7 @@ mod quote;
 mod shelf;
 mod strip;
 mod table;
+mod waits;
 mod work;
 
 pub use chart::{Bar, Bars};
@@ -45,6 +46,7 @@ pub use quote::Quote;
 pub use shelf::{Shelf, Thing};
 pub use strip::{Shot, Strip};
 pub use table::{Grid, GridCell};
+pub use waits::{Passed, Then, Waiting};
 pub use work::{Folded, State, WorkLine};
 
 pub use super::found::Scale;

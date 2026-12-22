@@ -46,8 +46,9 @@ pub enum Stands {
         days: Vec<(String, Vec<Appointment>)>,
         costs: Vec<(String, Known)>,
     },
-    /// What waits for them, the most urgent first.
-    Waits(Vec<Item>),
+    /// What waits for them, the most urgent first, and those of it that have
+    /// to go one after the other.
+    Waits { items: Vec<Wait>, chain: Vec<usize> },
     /// An idea, drawn, and where to read on.
     Idea { drawn: u16, further: Vec<Item> },
     /// One fact that was worked out here.
@@ -189,6 +190,7 @@ struct Found {
     shows: Vec<Shows>,
     facts: Vec<(String, Known)>,
     further: Vec<Item>,
+    waits: Vec<Wait>,
     days: Vec<(String, Vec<Appointment>)>,
     drawn: Option<u16>,
     fact: Option<u16>,
@@ -209,6 +211,7 @@ impl Found {
         !self.things.is_empty()
             || self.of.iter().any(|ids| !ids.is_empty())
             || !self.days.is_empty()
+            || !self.waits.is_empty()
             || self.drawn.is_some()
     }
 
@@ -291,6 +294,9 @@ impl Found {
                 self.further.extend(items.iter().cloned());
                 self.of[FURTHER].push(id);
             }
+            Section::Waits { items } if self.waits.is_empty() => {
+                self.waits.clone_from(items);
+            }
             Section::Chart { .. } if self.drawn.is_none() => self.drawn = Some(id),
             _ => return false,
         }
@@ -359,7 +365,16 @@ impl Found {
         let mut left = |ids: &[&[u16]]| rest.extend(ids.iter().flat_map(|ids| ids.iter()));
         let drawn: Vec<u16> = self.drawn.into_iter().collect();
         let fact: Vec<u16> = self.fact.into_iter().collect();
-        let stands = if !self.things.is_empty() {
+        let stands = if !self.waits.is_empty() {
+            left(&[&shows, &facts, &further, &drawn, &fact]);
+            if !self.things.is_empty() {
+                rest.push(self.table);
+            }
+            Stands::Waits {
+                chain: waits::chain(&self.waits),
+                items: self.waits,
+            }
+        } else if !self.things.is_empty() {
             // The pictures of a choice are those of the things themselves.
             left(&[&facts, &further, &fact]);
             Stands::Choice {
@@ -401,7 +416,10 @@ impl Found {
             }
         } else if !self.further.is_empty() {
             left(&[&facts, &fact]);
-            Stands::Waits(self.further)
+            Stands::Waits {
+                items: self.further.into_iter().map(Wait::from).collect(),
+                chain: vec![],
+            }
         } else if let Some(id) = self.fact {
             left(&[&facts]);
             Stands::Fact(id)
@@ -797,7 +815,7 @@ mod tests {
         assert_eq!((shows.len(), facts.len()), (1, 2));
         assert!(matches!(
             stands("# Two wait\n\n- [The trailer](https://film.example/w/trailer): new"),
-            Stands::Waits(items) if items.len() == 1
+            Stands::Waits { items, .. } if items.len() == 1
         ));
         assert!(matches!(
             stands("```day 2026-12-22\n09:00-10:00 Write\n10:00-12:00 Learn\n```"),

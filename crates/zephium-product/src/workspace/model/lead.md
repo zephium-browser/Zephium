@@ -29,8 +29,20 @@ It folds in ten seconds and fits between your feet. [3] If you ride all the way,
 Asked: what did I miss since Friday
 # Omar waits for you, the rest is settled
 He can only ship the invoice page once you pick one of his two texts. [2]
-- [Pick the invoice text](https://chat.example/t/81): he needs it by noon. [2]
-- [The rollout is done](https://chat.example/t/77): no errors since last night. [4]
+```waits
+[Pick the invoice text](https://chat.example/t/81)
+who: Omar
+when: needed by noon [2]
+says: A or B? I send out whichever you like.
+why: B fits on a phone without turning it. [2]
+reply: B, please.
+[Send out the invoice page](https://chat.example/t/82)
+after: 1
+- [x] works on both systems [5 "all tests passed on both"]
+- [ ] price in euros: still in dollars [5 "euro price missing"]
+later:
+[The rollout is done](https://chat.example/t/77): no errors since last night. [4]
+```
 
 If they ask for a form, such as a chart, a table or a list, that form carries the answer.
 Forms beyond ordinary Markdown:
@@ -38,6 +50,7 @@ Forms beyond ordinary Markdown:
 - [name](address): why it matters. A list whose lines start with a link shows things to open. Use addresses that stood on a page you read.
 ![what it shows](3) the picture of page 3, if that page is marked picture. Several in a row stand side by side. ![title](address) of a video from the results lets them watch it here.
 ```facts with lines "label: value [n]" for one thing alone, a film, a book, a place, a single product: under its picture, what one would look up about it, a few words each, and how good others find it. A table is only for several things.
+```waits for what waits for them, in the order to do it in, each thing once and what is alike as one. "[what to do about it](address)" begins each. Under it only the lines you have something for: "who: name", "when: when it came or is due [n]", "why: what it means for them, one sentence", "says: exact words of who waits", "reply: what they could answer, as they would write it", "do: what opening it is for, two or three words", "change: +38 -8 [n]", "- [x] step" and "- [ ] step: what went wrong" with the words of the page for what passed and what failed, "after: 1" when it cannot go before the first. A line "later:" and after it what can wait, a line each. What stands in one of them is not said again above or in another.
 ```chart unit with lines "label: number [n]" for amounts beside each other, the one you mean in **bold**, ```line unit for a course over time; over it one line with what it shows.
 ```day 2026-12-22 with lines "09:00-10:30 what" for a day. 1. for steps in order. - [ ] for things to do.
 ```message with "To:", "Subject:", a blank line and the text, ready to send. > for exact words worth quoting [n]. ```diagram title with lines "A -> B: what passes". ```language for code.

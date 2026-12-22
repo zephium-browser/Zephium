@@ -2,7 +2,7 @@
 //! words, so that the eye never leaves its edge.
 
 use gpui::prelude::FluentBuilder as _;
-use zephium_host::cards::runs::{spoken, Section, Span, Style, Words};
+use zephium_host::cards::runs::{spoken, Item, Section, Span, Style, Wait, Words};
 use zephium_ui::parts::answer::{
     self as look, Act, Cited, Course, Hears, Lines, Mark, Onward, Prose, Quote, Run, Shelf, Shot,
     Snippet, Strip, Thing, Trace, Way,
@@ -118,12 +118,32 @@ pub(super) fn cites(section: &Section) -> Vec<Cite> {
             .chain(heads.iter().copied())
             .collect(),
         Section::Items { items } => items.iter().flat_map(|i| of(&i.detail)).collect(),
+        Section::Waits { items } => {
+            let each = |i: &Wait| {
+                let steps = i.steps.iter().flat_map(|s| of(&s.note));
+                let own = of(&i.when).into_iter().chain(of(&i.why)).chain([i.from]);
+                own.chain(steps).collect::<Vec<_>>()
+            };
+            items.iter().flat_map(each).collect()
+        }
         Section::Pictures { items } => items.iter().map(|f| f.source).collect(),
         Section::Chart { points, .. } => points.iter().map(|p| p.source).collect(),
         Section::Quote { source, .. } => vec![*source],
     };
     out.retain(|n| *n > 0);
     out
+}
+
+/// What a section has to open.
+fn opening(section: &Section) -> Vec<Item> {
+    match section {
+        Section::Items { items } => items.clone(),
+        Section::Waits { items } => {
+            let there = |i: &&Wait| !i.url.is_empty();
+            items.iter().filter(there).map(Wait::item).collect()
+        }
+        _ => vec![],
+    }
 }
 
 /// How many letters a section has to read.
@@ -150,6 +170,7 @@ pub(super) fn high(section: &Section) -> f32 {
         Section::Facts { items } => items.len() as f32 * 20.,
         Section::Grid { rows, .. } => 40. + rows.len() as f32 * 82.,
         Section::Items { items } => items.len() as f32 * 60.,
+        Section::Waits { items } => items.len() as f32 * 60.,
         Section::Pictures { .. } | Section::Video { .. } => 250.,
         Section::Chart { points, course, .. } => match course {
             true => 180.,
@@ -202,6 +223,14 @@ pub(super) fn kept(section: &Section) -> Option<String> {
         Section::Items { items } => items
             .iter()
             .map(|i| format!("{}: {}\n{}", i.name, spoken(&i.detail), i.url))
+            .collect(),
+        Section::Waits { items } => items
+            .iter()
+            .map(|i| {
+                let from = [i.who.clone(), spoken(&i.when), i.name.clone()];
+                let from: Vec<_> = from.into_iter().filter(|s| !s.is_empty()).collect();
+                format!("{}: {}\n{}", from.join(", "), spoken(&i.why), i.url)
+            })
             .collect(),
         Section::Video { url, title } => vec![format!("{title}\n{url}")],
         Section::Chart { unit, points, .. } => points
@@ -492,9 +521,9 @@ impl AnswerLayer {
                 pick,
                 ..
             } => self.grid(doc, id, (columns, rows, *pick), width, (sight, trace), cx),
-            Section::Items { items } => look::Opens {
+            Section::Items { .. } | Section::Waits { .. } => look::Opens {
                 id,
-                items: items
+                items: opening(section)
                     .iter()
                     .map(|item| {
                         let site = crate::media::site_name(&item.url).unwrap_or_default();

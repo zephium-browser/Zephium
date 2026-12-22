@@ -18,6 +18,7 @@ mod comes;
 mod foot;
 pub(super) mod glide;
 mod see;
+mod waits;
 
 use glide::Glide;
 
@@ -61,7 +62,7 @@ impl On<'_> {
 pub(in crate::shell) fn stands_as(layout: Layout) -> Option<Arc<Layout>> {
     let own = matches!(
         layout.stands,
-        Stands::Choice { .. } | Stands::Work { .. } | Stands::Coming
+        Stands::Choice { .. } | Stands::Work { .. } | Stands::Waits { .. } | Stands::Coming
     );
     (own || layout.head.is_some()).then(|| Arc::new(layout))
 }
@@ -180,7 +181,7 @@ impl AnswerLayer {
                 let (large, small) = self.pages_read(sight, cx);
                 (large, Some(small))
             }
-            _ => (vec![], None),
+            _ => (vec![], self.later(layout, on)),
         };
         let large = self.large(large, width, (sight, &trace), cx);
         let foot = self.foot_of(small, on, window, cx);
@@ -207,10 +208,14 @@ impl AnswerLayer {
                 let main = self.choice(layout, on, cx);
                 (self.verdict(layout, on, cx), Some(main))
             }
+            Stands::Waits { .. } => {
+                let main = self.waits(layout, on, cx);
+                (self.verdict(layout, on, cx), Some(main))
+            }
             _ => (self.verdict(layout, on, cx), coming),
         };
         let below = match layout.stands {
-            Stands::Choice { .. } | Stands::Work { .. } => &layout.rest,
+            Stands::Choice { .. } | Stands::Work { .. } | Stands::Waits { .. } => &layout.rest,
             _ => &layout.plain,
         };
         let rest = self.others(below, on, cx);

@@ -111,6 +111,10 @@ pub enum Section {
     Items {
         items: Vec<Item>,
     },
+    /// What waits for the person, the most urgent first.
+    Waits {
+        items: Vec<Wait>,
+    },
     /// The pictures of pages that were read, side by side.
     Pictures {
         items: Vec<Fact>,
@@ -214,6 +218,26 @@ impl<'a> Pages<'a> {
                 }
                 None => false,
             })
+    }
+
+    fn any(&self, holds: impl Fn(&str) -> bool) -> bool {
+        self.folded
+            .get_or_init(|| self.sources.iter().map(|s| folded(&s.text)).collect())
+            .iter()
+            .any(|text| holds(text))
+    }
+
+    /// Whether a page names this person or thing. A name is often the start
+    /// of what someone is called there: Lena is lenaq.
+    pub(super) fn knows(&self, name: &str) -> bool {
+        let name = folded(name);
+        name.len() > 3 && self.any(|text| text.contains(name.trim_end()))
+    }
+
+    /// Whether these words stand on a page, however few they are.
+    pub(super) fn states(&self, words: &str) -> bool {
+        let words = folded(words);
+        words.len() > 3 && self.any(|text| text.contains(&words))
     }
 
     /// All figures on them, gathered when the first is looked for.
@@ -556,7 +580,7 @@ fn options() -> Options {
 }
 
 /// One line on its own, as the fenced blocks hold them.
-fn line(text: &str, pages: &Pages) -> Words {
+pub(super) fn line(text: &str, pages: &Pages) -> Words {
     let mut line = Line::default();
     for event in Parser::new_ext(text.trim(), options()) {
         line.mark(event, pages);
@@ -566,7 +590,7 @@ fn line(text: &str, pages: &Pages) -> Words {
 
 /// A label and what follows it. The first colon that is not inside a time or
 /// an address parts them.
-fn named(text: &str) -> Option<(&str, &str)> {
+pub(super) fn named(text: &str) -> Option<(&str, &str)> {
     let at = text
         .match_indices(':')
         .find(|(at, _)| text[at + 1..].starts_with(char::is_whitespace))
@@ -575,7 +599,7 @@ fn named(text: &str) -> Option<(&str, &str)> {
     (!label.is_empty() && !value.is_empty()).then_some((label, value))
 }
 
-fn unmarked(text: &str) -> &str {
+pub(super) fn unmarked(text: &str) -> &str {
     let text = text.trim();
     let mark = ["- ", "* ", "• "].iter().find_map(|m| text.strip_prefix(m));
     mark.unwrap_or(text).trim()
@@ -653,6 +677,10 @@ fn fenced(info: &str, body: &str, pages: &Pages) -> Vec<Part> {
                 .take(4)
                 .collect();
             (!items.is_empty()).then_some(Section::Next { items })
+        }
+        "waits" => {
+            let items = waits::read(body, pages);
+            (!items.is_empty()).then_some(Section::Waits { items })
         }
         "message" => return message(body),
         "day" => return day(rest, body, pages),
@@ -790,6 +818,14 @@ fn diagram(title: &str, body: &str) -> Vec<Part> {
         nodes,
         edges,
     }]
+}
+
+/// Whether a line fits and every number in it names a page.
+pub(super) fn holds_line(w: &Words, pages: &Pages) -> bool {
+    !w.is_empty()
+        && w.len() <= 128
+        && safe(&plainly(w), WORDS)
+        && cited(w).all(|n| pages.get(n).is_some())
 }
 
 /// A list whose every line starts with a link is a list of things to open.
@@ -1259,12 +1295,7 @@ fn fill(words: &mut Words, place: Place, pages: &Pages) -> bool {
 impl Section {
     /// Whether every line fits and every number names a page.
     fn holds(&self, pages: &Pages) -> bool {
-        let line = |w: &Words| {
-            !w.is_empty()
-                && w.len() <= 128
-                && safe(&plainly(w), WORDS)
-                && cited(w).all(|n| pages.get(n).is_some())
-        };
+        let line = |w: &Words| holds_line(w, pages);
         let local = |n: Citation| n == 0 || pages.get(n).is_some();
         match self {
             Self::Title { text } | Self::Heading { text } => safe(text, 240),
@@ -1300,6 +1331,7 @@ impl Section {
                             && (i.detail.is_empty() || line(&i.detail))
                     })
             }
+            Self::Waits { items } => waits::hold(items, pages),
             Self::Pictures { items } => {
                 (1..=6).contains(&items.len())
                     && items
@@ -1363,6 +1395,10 @@ impl Section {
                 .map(|i| format!("{} {} {}", i.name, i.url, plainly(&i.detail)))
                 .collect::<Vec<_>>()
                 .join("\n"),
+            Self::Waits { items } => {
+                let lines: Vec<_> = items.iter().map(Wait::plain).collect();
+                lines.join("\n")
+            }
             Self::Pictures { items } => items
                 .iter()
                 .map(|p| p.text.as_str())
