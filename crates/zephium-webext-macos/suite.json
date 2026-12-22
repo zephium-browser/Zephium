@@ -279,10 +279,7 @@
   {
     "name": "LanguageTool",
     "id": "oldceeleldhonbafppcapldpdifcinji",
-    "popup": true,
-    "popup_has": [
-      "languagetool"
-    ],
+    "popup": false,
     "check": [
       {
         "url": "/text.html",
