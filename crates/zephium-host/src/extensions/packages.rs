@@ -1,33 +1,47 @@
-//! Direct device-to-Google package transport. A response is untrusted until
-//! the caller verifies its CRX signature, requested ID and archive contents.
-use super::{
-    FixedOriginFetchError as Error, FixedOriginTransport, FixedOriginTransportConfigError,
-};
+//! Cookieless package downloads. The caller verifies the signature, ID and archive.
 use reqwest::{
-    header::{ACCEPT_ENCODING, LOCATION},
+    header::{
+        HeaderMap, ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, LOCATION, TRANSFER_ENCODING,
+    },
     Client, StatusCode,
 };
 use std::time::{Duration, Instant};
 use url::Url;
 
-/// Bounded, cookieless extension-download client with fixed Google endpoints.
+#[derive(Debug)]
+pub(super) enum Error {
+    InvalidBaseUrl,
+    ClientUnavailable,
+    Network,
+    Timeout,
+    Boundary,
+    FinalUrl,
+    ResponseEncoding,
+    ResponseLength,
+    ResponseTooLarge,
+    ResponseLengthMismatch,
+    CapacityUnavailable,
+    Status,
+    NotFound,
+}
+
+/// Bounded, cookieless extension-download client.
 /// It accepts an extension ID, never a page-provided download URL.
-pub struct ChromeStoreTransport {
+pub(super) struct ExtensionPackages {
     client: Client,
     version: String,
 }
-impl std::fmt::Debug for ChromeStoreTransport {
+impl std::fmt::Debug for ExtensionPackages {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ChromeStoreTransport")
-            .finish_non_exhaustive()
+        f.debug_struct("ExtensionPackages").finish_non_exhaustive()
     }
 }
-impl ChromeStoreTransport {
+impl ExtensionPackages {
     /// `selection_version` is the update service's package-selection version,
     /// not a claim that the host implements every API in that Chrome release.
-    pub fn new(selection_version: &str) -> Result<Self, FixedOriginTransportConfigError> {
+    pub(super) fn new(selection_version: &str) -> Result<Self, Error> {
         if !valid_version(selection_version) {
-            return Err(FixedOriginTransportConfigError::InvalidBaseUrl);
+            return Err(Error::InvalidBaseUrl);
         }
         let client = Client::builder()
             .https_only(true)
@@ -37,7 +51,7 @@ impl ChromeStoreTransport {
             .timeout(Duration::from_secs(45))
             .user_agent("Zephium/0.1 ExtensionInstaller")
             .build()
-            .map_err(|_| FixedOriginTransportConfigError::ClientUnavailable)?;
+            .map_err(|_| Error::ClientUnavailable)?;
         Ok(Self {
             client,
             version: selection_version.to_owned(),
@@ -47,7 +61,7 @@ impl ChromeStoreTransport {
     /// Downloads the current original package, or reports no offered update.
     /// No opaque server ETag, cookie, account or client identifier is stored.
     /// Dropping this future cancels the request; the client owns no worker.
-    pub async fn fetch(
+    pub(super) async fn fetch(
         &self,
         id: &str,
         installed_version: Option<&str>,
@@ -69,11 +83,11 @@ impl ChromeStoreTransport {
                 .timeout(remaining)
                 .send()
                 .await
-                .map_err(|error| super::classify_network_error(&error))?;
+                .map_err(|_| Error::Network)?;
             if response.url() != &url {
                 return Err(Error::FinalUrl);
             }
-            if !super::response_encoding_admitted(response.headers()) {
+            if !response_encoding_admitted(response.headers()) {
                 return Err(Error::ResponseEncoding);
             }
             if response.status() == StatusCode::NO_CONTENT {
@@ -112,13 +126,71 @@ impl ChromeStoreTransport {
             if response.status() != StatusCode::OK {
                 return Err(Error::Status);
             }
-            return FixedOriginTransport::read_bounded_response(response, max_bytes)
-                .await
-                .map(Some);
+            return read_bounded_response(response, max_bytes).await.map(Some);
         }
         Err(Error::FinalUrl)
     }
 }
+fn exact_content_length(headers: &HeaderMap) -> Result<usize, Error> {
+    if headers.contains_key(TRANSFER_ENCODING) {
+        return Err(Error::ResponseLength);
+    }
+    let mut values = headers.get_all(CONTENT_LENGTH).iter();
+    let value = match (values.next(), values.next()) {
+        (Some(value), None) => value.as_bytes(),
+        _ => return Err(Error::ResponseLength),
+    };
+    if value.is_empty()
+        || (value.len() > 1 && value[0] == b'0')
+        || !value.iter().all(u8::is_ascii_digit)
+    {
+        return Err(Error::ResponseLength);
+    }
+    let value = std::str::from_utf8(value)
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .and_then(|value| usize::try_from(value).ok())
+        .filter(|value| *value != 0)
+        .ok_or(Error::ResponseLength)?;
+    Ok(value)
+}
+
+fn response_encoding_admitted(headers: &HeaderMap) -> bool {
+    let mut encodings = headers.get_all(CONTENT_ENCODING).iter();
+    match (encodings.next(), encodings.next()) {
+        (None, None) => true,
+        (Some(encoding), None) => encoding.as_bytes().eq_ignore_ascii_case(b"identity"),
+        _ => false,
+    }
+}
+
+async fn read_bounded_response(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Box<[u8]>, Error> {
+    let declared = exact_content_length(response.headers())?;
+    if declared > max_bytes {
+        return Err(Error::ResponseTooLarge);
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(declared)
+        .map_err(|_| Error::CapacityUnavailable)?;
+    if bytes.capacity() > max_bytes {
+        return Err(Error::ResponseTooLarge);
+    }
+    while let Some(chunk) = response.chunk().await.map_err(|_| Error::Network)? {
+        if chunk.len() > declared - bytes.len() {
+            return Err(Error::ResponseTooLarge);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.len() != declared {
+        return Err(Error::ResponseLengthMismatch);
+    }
+    Ok(bytes.into_boxed_slice())
+}
+
 fn valid_version(value: &str) -> bool {
     if value.len() > 32 {
         return false;
@@ -170,6 +242,28 @@ fn package_endpoint(url: &Url) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn refuses_ambiguous_or_encoded_package_bodies() {
+        let mut headers = HeaderMap::new();
+        assert!(exact_content_length(&headers).is_err());
+        for value in ["0", "012", "+12", "12, 12", "18446744073709551616"] {
+            headers.insert(CONTENT_LENGTH, value.parse().unwrap());
+            assert!(exact_content_length(&headers).is_err());
+        }
+        headers.insert(CONTENT_LENGTH, "12".parse().unwrap());
+        assert_eq!(exact_content_length(&headers).unwrap(), 12);
+        headers.append(CONTENT_LENGTH, "12".parse().unwrap());
+        assert!(exact_content_length(&headers).is_err());
+        headers.insert(CONTENT_LENGTH, "12".parse().unwrap());
+        headers.insert(TRANSFER_ENCODING, "chunked".parse().unwrap());
+        assert!(exact_content_length(&headers).is_err());
+        headers.insert(CONTENT_ENCODING, "gzip".parse().unwrap());
+        assert!(!response_encoding_admitted(&headers));
+        headers.insert(CONTENT_ENCODING, "identity".parse().unwrap());
+        assert!(response_encoding_admitted(&headers));
+        headers.append(CONTENT_ENCODING, "gzip".parse().unwrap());
+        assert!(!response_encoding_admitted(&headers));
+    }
     #[test]
     fn store_request_encodes_only_the_selected_item_and_version() {
         let url = request_url(

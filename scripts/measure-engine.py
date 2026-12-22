@@ -203,7 +203,7 @@ def run(folder, server):
 def main():
     if sys.platform not in ("darwin", "win32"):
         sys.exit("Run on macOS or Windows.")
-    subprocess.run(["cargo", "build", "--release", "--locked", "-j", "3", "-p", "zephium-shell",
+    subprocess.run([sys.executable, HERE / "release/build_shell.py", "cargo", "build", "--release", "--locked", "-j", "3", "-p", "zephium-shell",
                     "--bin", "zephium-shell", "--features", "measure"], cwd=HERE.parent, check=True)
     with temporary_profile() as folder, http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page) as server:
         server.lock, server.count = threading.Lock(), Counter()

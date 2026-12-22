@@ -1,5 +1,6 @@
 //! Review freezes the package. Confirmation is bound to the exact registry,
 //! source and prepared bytes, including when replacing an installation.
+mod packages;
 use super::*;
 use crate::owner::{Owner, Result, STALE};
 use std::sync::{Arc, OnceLock, Weak};
@@ -484,8 +485,7 @@ pub(crate) fn keep_current(
     })
 }
 async fn check(ext: &WebExtensions, profile: ProfileId, line: &crate::owner::Line<ExtensionAsk>) {
-    let Ok(transport) =
-        zephium_updater::ExtensionPackages::new(zephium_webext::store::CHROME_VERSION)
+    let Ok(transport) = packages::ExtensionPackages::new(zephium_webext::store::CHROME_VERSION)
     else {
         return;
     };
@@ -563,7 +563,7 @@ fn offered(
         .iter()
         .find(|e| e.id == id.as_str())
         .map(|e| e.version.as_str());
-    let transport = zephium_updater::ExtensionPackages::new(zephium_webext::store::CHROME_VERSION)
+    let transport = packages::ExtensionPackages::new(zephium_webext::store::CHROME_VERSION)
         .map_err(|_| "Extension downloads aren’t available.")?;
     let bytes = tokio::runtime::Handle::current()
         .block_on(transport.fetch(id.as_str(), version, crx::MAX_CRX_SIZE))

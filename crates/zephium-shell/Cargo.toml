@@ -24,17 +24,8 @@ check-app = [
     "gpui/test-support", "gpui_platform/test-support",
 ]
 
-[target.'cfg(target_os = "macos")'.build-dependencies]
-zephium-engine.workspace = true
-tempfile.workspace = true
-objc2 = "0.6"
-objc2-foundation = "0.3"
-
 [build-dependencies]
-zephium-core.workspace = true
-zephium-blocker = { workspace = true, features = ["webkit", "runtime", "runtime-exact"] }
-zephium-blocker-service.workspace = true
-flate2 = "=1.1.9"
+sha2 = "=0.10.9"
 serde_json.workspace = true
 
 [dependencies]
