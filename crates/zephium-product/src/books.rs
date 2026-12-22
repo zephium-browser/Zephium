@@ -140,7 +140,8 @@ impl State {
             && let CanvasEdit::Note {
                 note: Some(id),
                 text,
-            } = &edit
+            }
+            | CanvasEdit::TypedNote(id, text) = &edit
         {
             let key = id.to_string();
             let (rev, previous_size) = self

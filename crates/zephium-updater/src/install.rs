@@ -51,7 +51,7 @@ impl Updates {
         let Ok(Some(prepared)) = self.task.await else {
             return false;
         };
-        tokio::task::spawn_blocking(move || prepared.install())
+        tokio::task::spawn_blocking(move || prepared.install(deadline))
             .await
             .is_ok_and(|r| r.is_ok())
     }
@@ -99,7 +99,34 @@ fn run(cmd: &mut Command, limit: Duration) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
+#[derive(PartialEq, Eq)]
+struct Executable {
+    device: u64,
+    inode: u64,
+    changed: (i64, i64),
+}
+
+#[cfg(target_os = "macos")]
+fn executable(bundle: &std::path::Path) -> Result<Executable, String> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = bundle
+        .join("Contents/MacOS/zephium-shell")
+        .symlink_metadata()
+        .map_err(|_| "missing browser executable")?;
+    if !metadata.is_file() {
+        return Err("invalid browser executable".into());
+    }
+    Ok(Executable {
+        device: metadata.dev(),
+        inode: metadata.ino(),
+        changed: (metadata.ctime(), metadata.ctime_nsec()),
+    })
+}
+
+#[cfg(target_os = "macos")]
 struct Prepared {
+    installed: Executable,
+    staged: Executable,
     dir: tempfile::TempDir,
     live: PathBuf,
     version: String,
@@ -115,7 +142,10 @@ impl Prepared {
             .filter(|p| p.extension().is_some_and(|ext| ext == "app"))
             .ok_or("not bundled")?
             .to_owned();
+        let installed = executable(&live)?;
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
             .prefix(".zephium-")
             .tempdir_in(live.parent().ok_or("not installed")?)
             .map_err(|_| "installation is read only")?;
@@ -135,19 +165,24 @@ impl Prepared {
         let candidate = dir.path().join("Zephium.app");
         let version = pending.version.to_string();
         let probe = candidate.join("Contents/MacOS/zephium-shell");
-        if !candidate.symlink_metadata().is_ok_and(|m| m.is_dir())
-            || !probe.symlink_metadata().is_ok_and(|m| m.is_file())
-        {
+        if !candidate.symlink_metadata().is_ok_and(|m| m.is_dir()) {
             return Err("invalid app bundle".into());
         }
-        Self::verify(&candidate)?;
+        let staged = executable(&candidate)?;
+        Self::verify(&candidate, Duration::from_secs(30))?;
         run(
             Command::new(probe).args(["--temporary", "--verify-start", &version]),
             Duration::from_secs(120),
         )?;
-        Ok(Self { dir, live, version })
+        Ok(Self {
+            dir,
+            live,
+            version,
+            installed,
+            staged,
+        })
     }
-    fn verify(candidate: &std::path::Path) -> Result<(), String> {
+    fn verify(candidate: &std::path::Path, limit: Duration) -> Result<(), String> {
         run(
             Command::new("/usr/bin/codesign")
                 .args([
@@ -157,12 +192,28 @@ impl Prepared {
                     "-R=identifier \"app.zephium.two\" and anchor apple generic",
                 ])
                 .arg(candidate),
-            Duration::from_secs(30),
+            limit,
         )
     }
-    fn install(self) -> Result<(), String> {
+    fn install(self, deadline: Instant) -> Result<(), String> {
         let candidate = self.dir.path().join("Zephium.app");
-        Self::verify(&candidate)?;
+        // Reserve the launch probe and rollback time even on a busy machine.
+        let remaining = || {
+            deadline
+                .saturating_duration_since(Instant::now())
+                .saturating_sub(Duration::from_secs(3))
+        };
+        if remaining().is_zero() {
+            return Err("installation deferred".into());
+        }
+        Self::verify(&candidate, remaining().min(Duration::from_secs(30)))?;
+        // Another installer may have replaced the running version since staging.
+        if executable(&self.live)? != self.installed
+            || executable(&candidate)? != self.staged
+            || remaining().is_zero()
+        {
+            return Err("installation deferred".into());
+        }
         let result = replace(&self.live, &candidate, || {
             run(
                 Command::new(self.live.join("Contents/MacOS/zephium-shell")).args([
@@ -237,22 +288,49 @@ impl Prepared {
         }
         Ok(Self { pending, dir, root })
     }
-    fn install(mut self) -> Result<(), String> {
+    fn install(mut self, deadline: Instant) -> Result<(), String> {
+        use std::os::windows::{
+            fs::{MetadataExt, OpenOptionsExt},
+            process::CommandExt,
+        };
         let mut file = tempfile::Builder::new()
             .suffix(".exe")
             .tempfile_in(&self.root)
             .map_err(|_| "cannot stage installer")?;
         std::io::copy(self.pending.payload.verified_file()?, &mut file)
             .map_err(|_| "cannot write installer")?;
+        file.as_file()
+            .sync_all()
+            .map_err(|_| "cannot flush installer")?;
         let path = self.root.join("installer.exe");
         file.persist_noclobber(&path)
             .map_err(|_| "cannot retain installer")?;
+        // Keep writes and renames denied from verification through CreateProcess.
+        let mut installer = std::fs::File::options()
+            .read(true)
+            .share_mode(1) // FILE_SHARE_READ
+            .custom_flags(0x0020_0000) // FILE_FLAG_OPEN_REPARSE_POINT
+            .open(&path)
+            .map_err(|_| "cannot lock installer")?;
+        if !installer
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.file_attributes() & 0x400 == 0)
+        {
+            return Err("invalid installer".into());
+        }
+        self.pending.payload.verify_installer(&mut installer)?;
+        if Instant::now() >= deadline {
+            return Err("installation deferred".into());
+        }
         // NSIS consumes the remainder of the command line after /D= verbatim.
-        use std::os::windows::process::CommandExt;
-        let mut cmd = Command::new(&path);
-        cmd.args(["/S", "/UPDATE"])
-            .raw_arg(format!("/D={}", self.dir.display()));
-        cmd.spawn().map_err(|_| "cannot start installer")?;
+        let mut destination = std::ffi::OsString::from("/D=");
+        destination.push(self.dir);
+        Command::new(&path)
+            .args(["/S", "/UPDATE"])
+            .raw_arg(destination)
+            .spawn()
+            .map_err(|_| "cannot start installer")?;
+        drop(installer);
 
         Ok(())
     }
@@ -274,4 +352,32 @@ fn failed_launch_exchanges_the_previous_bundle_back() {
     assert_eq!(std::fs::read(&old).unwrap(), b"working");
     replace(&old, &new, || Ok(())).unwrap();
     assert_eq!(std::fs::read(&old).unwrap(), b"broken");
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn replacing_a_staged_executable_invalidates_the_probe() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("Contents/MacOS");
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = bin.join("zephium-shell");
+    std::fs::write(&path, "tested").unwrap();
+    let staged = executable(dir.path()).unwrap();
+    std::fs::write(bin.join("other"), "untested").unwrap();
+    std::fs::rename(bin.join("other"), path).unwrap();
+    assert!(executable(dir.path()).unwrap() != staged);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn incomplete_or_late_shutdown_skips_a_ready_update() {
+    let ready = || Updates {
+        state: watch::channel(State::Ready).1,
+        // A missing artifact makes an attempted install observable without launching anything.
+        task: tokio::spawn(async { None }),
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    assert!(ready().finish(false, deadline).await);
+    assert!(ready().finish(true, Instant::now()).await);
+    assert!(!ready().finish(true, deadline).await);
 }

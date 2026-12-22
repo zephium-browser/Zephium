@@ -45,6 +45,13 @@ Function .onInit
       SetErrorLevel 1
       Abort
     ${EndIf}
+    ReadRegStr $0 HKCU "${UNINSTALL}" "DisplayVersion"
+    ${VersionCompare} "$0" "${VERSION}" $1
+    ${If} $0 == ""
+    ${OrIf} $1 != 2
+      SetErrorLevel 1
+      Abort
+    ${EndIf}
   ${EndIf}
   ReadRegStr $0 HKCU "${UNINSTALL}" "DisplayVersion"
   ${If} $0 != ""
@@ -73,31 +80,46 @@ Section "Zephium"
   SetShellVarContext current
   SetOutPath "$INSTDIR"
   ; Probe before moving the current application. Never launch a real profile.
+  ClearErrors
   File /oname=zephium-next.exe "${STAGE}\${EXE}"
+  IfErrors failed
   nsExec::ExecToStack /TIMEOUT=120000 '"$INSTDIR\zephium-next.exe" --temporary --verify-start ${VERSION}'
   Pop $0
   Pop $1
   StrCmp $0 "0" 0 failed
+  ; Back up first. Neither replacement nor rollback removes the live name
+  ; before the same-volume rename succeeds (REPLACE_EXISTING | WRITE_THROUGH).
+  StrCpy $3 0
   IfFileExists "$INSTDIR\${EXE}" 0 replace
-  StrCpy $2 80
+  Delete "$INSTDIR\zephium-previous.exe"
+  System::Call 'kernel32::CopyFileW(w "$INSTDIR\${EXE}", w "$INSTDIR\zephium-previous.exe", i 1) i .r0'
+  StrCmp $0 0 failed
+  StrCpy $3 1
+  replace:
+    StrCpy $2 80
   retry:
-    ClearErrors
-    Rename "$INSTDIR\${EXE}" "$INSTDIR\zephium-previous.exe"
-    IfErrors 0 replace
+    System::Call 'kernel32::MoveFileExW(w "$INSTDIR\zephium-next.exe", w "$INSTDIR\${EXE}", i 9) i .r0'
+    StrCmp $0 0 0 probe
     Sleep 100
     IntOp $2 $2 - 1
     IntCmp $2 0 failed retry retry
-  replace:
-    ClearErrors
-    Rename "$INSTDIR\zephium-next.exe" "$INSTDIR\${EXE}"
-    IfErrors restore
+  probe:
     nsExec::ExecToStack /TIMEOUT=10000 '"$INSTDIR\${EXE}" --temporary --verify-install ${VERSION}'
     Pop $0
     Pop $1
     StrCmp $0 "0" accepted
+    StrCmp $3 1 restore
     Delete "$INSTDIR\${EXE}"
+    Goto failed
   restore:
-    Rename "$INSTDIR\zephium-previous.exe" "$INSTDIR\${EXE}"
+    StrCpy $2 80
+  retry_restore:
+    System::Call 'kernel32::MoveFileExW(w "$INSTDIR\zephium-previous.exe", w "$INSTDIR\${EXE}", i 9) i .r0'
+    StrCmp $0 0 0 failed
+    Sleep 100
+    IntOp $2 $2 - 1
+    ; Keep the backup if a lock prevents rollback.
+    IntCmp $2 0 failed retry_restore retry_restore
   failed:
     Delete "$INSTDIR\zephium-next.exe"
     MessageBox MB_ICONSTOP "Zephium could not start. Close any open windows and check for WebView2 updates." /SD IDOK

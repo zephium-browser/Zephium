@@ -24,6 +24,9 @@ struct State {
     rejected: Vec<(Scope, Pending, Ask)>,
     failures: u32,
     refused: bool,
+    draining: bool,
+    settings: usize,
+    last_note: Option<(ResourceId, Revision)>,
     closed: bool,
 }
 #[derive(Clone)]
@@ -313,13 +316,21 @@ impl Queue {
             let outcome = if !allowed {
                 Outcome::Refused(Refusal::Scope)
             } else {
-                q.refused = true;
+                // A position sample may return after its one-second deadline.
+                q.refused |= !matches!(ask, Ask::Position(..));
                 Outcome::Failed(Error::Unavailable)
             };
             let _ = reply.send(outcome);
             self.update(&q);
             return asked;
         }
+        // A receipt can beat the next frame and the next keystroke.
+        let base = match (&ask, q.last_note) {
+            (Ask::Note { note: Some(id), .. }, Some((prior, revision))) if prior == *id => {
+                base.map(|v| v.max(revision))
+            }
+            _ => base,
+        };
         q.rejected.retain(|(s, _, a)| *s != scope || !ask.same(a));
         if ask.replaceable()
             && let Some(i) = q
@@ -388,7 +399,7 @@ impl Queue {
             q.writing = None;
             q.failures = 0;
             let _ = cmd.reply.send(Outcome::Refused(Refusal::Superseded));
-        } else if (error == Error::Conflict && q.failures > 3) || (q.closed && q.failures > 2) {
+        } else if (error == Error::Conflict && q.failures > 3) || (q.draining && q.failures > 2) {
             return Some(cmd);
         } else {
             q.writing = None;
@@ -398,14 +409,22 @@ impl Queue {
         self.update(&q);
         None
     }
-    pub fn start_run(&self) {
+    pub fn start_run(&self, ask: &Ask) {
         let mut q = self.lock();
         if let Some(p) = q.writing.take() {
+            q.settings += usize::from(matches!(ask, Ask::Set(_)));
             q.running.push(p);
+            if q.draining {
+                self.signal();
+            }
         }
     }
     pub fn finish_run(&self, cmd: Command, outcome: Outcome) {
         let mut q = self.lock();
+        if matches!(cmd.ask, Ask::Set(_)) {
+            q.settings -= 1;
+            q.refused |= q.draining && !matches!(outcome, Outcome::Done(_));
+        }
         q.running.retain(|p| p.ticket != cmd.pending.ticket);
         let _ = cmd.reply.send(outcome);
         self.update(&q);
@@ -426,6 +445,9 @@ impl Queue {
         q.writing = None;
         q.failures = 0;
         if let Outcome::Done(done) = &outcome {
+            if let Ask::Note { note: Some(id), .. } = cmd.ask {
+                q.last_note = Some((id, done.revision));
+            }
             // Ordered renames in this queue build on each other. A different
             // writer's intervening change still conflicts at the store.
             if cmd.base.is_some() {
@@ -474,7 +496,7 @@ impl Queue {
                     ));
                 }
             } else {
-                q.refused |= q.closed && !gone && !matches!(cmd.ask, Ask::Peek(_));
+                q.refused |= q.draining && !gone && !matches!(cmd.ask, Ask::Peek(_));
             }
         }
         self.update(&q);
@@ -483,7 +505,7 @@ impl Queue {
     }
     pub fn retry_refresh(&self) -> bool {
         let mut q = self.lock();
-        if q.closed {
+        if q.draining {
             return false;
         }
         q.failures = q.failures.saturating_add(1);
@@ -504,8 +526,38 @@ impl Queue {
             }
         }
     }
+    pub fn rejected_notes(&self) -> Vec<(Scope, ropey::Rope)> {
+        self.lock()
+            .rejected
+            .iter()
+            .filter_map(|(scope, _, ask)| match ask {
+                Ask::Note { text, .. } => Some((*scope, text.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+    pub async fn save(&self) -> bool {
+        let mut changed = self.changed.subscribe();
+        {
+            let mut q = self.lock();
+            q.draining = true;
+            self.wake.notify_one();
+        }
+        loop {
+            {
+                let q = self.lock();
+                if q.closed || (q.edits.is_empty() && q.writing.is_none() && q.settings == 0) {
+                    return !q.refused && q.rejected.is_empty() && !q.closed;
+                }
+            }
+            if changed.changed().await.is_err() {
+                return false;
+            }
+        }
+    }
     pub fn close(&self) {
         let mut q = self.lock();
+        q.draining = true;
         q.closed = true;
         q.failures = 0;
         self.wake.notify_one();

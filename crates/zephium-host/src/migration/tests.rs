@@ -486,6 +486,18 @@ async fn interrupted_105_copy_resumes_without_transferring_private_state_or_code
         fs::remove_file(&main).unwrap();
         fs::remove_file(sidecar).unwrap();
     }
+    for damaged in [Vec::new(), b"broken".to_vec(), {
+        let mut future = fs::read(&saved).unwrap();
+        future[60..64].copy_from_slice(&999_u32.to_be_bytes());
+        future
+    }] {
+        fs::write(&main, &damaged).unwrap();
+        assert_eq!(ask(&owner, MigrationAsk::Bring).await, Err(FAILED));
+        assert!(fs::read(&main).unwrap() == damaged);
+        assert_eq!(profile.profiles.latest().value.profiles.len(), 1);
+        assert!(!stage.exists());
+        fs::remove_file(&main).unwrap();
+    }
     fs::rename(saved, &main).unwrap();
     ask(&owner, MigrationAsk::Bring).await.unwrap();
     assert!(matches!(&*owner.latest(), MigrationState::Done(m)
