@@ -118,7 +118,7 @@ pub(super) struct Actions {
     pub(super) changed: std::cell::Cell<bool>,
     told: Option<Option<CardId>>,
     /// Stands for having no page in front.
-    nowhere: ItemId,
+    pub(super) nowhere: ItemId,
     target: Option<(ItemId, Option<NavigationPresentationId>)>,
     /// What the page was when its buttons were asked for.
     state: Option<Option<Arc<PageState>>>,

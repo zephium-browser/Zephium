@@ -2475,24 +2475,27 @@ impl EngineHost {
         // Private windows never get the Ask panel's reader. The app check's
         // own page is the one exception, and no shipping build has it.
         #[cfg(all(feature = "agentic-browser", target_os = "macos"))]
-        if page_of_site
-            && (public_card
-                || super::workflow::check_page(partition, url)
-                || !matches!(partition, Partition::Ephemeral(_)))
+        if public_card
+            || super::workflow::check_page(partition, url)
+            || !matches!(partition, Partition::Ephemeral(_))
         {
             let committed = navigation.clone();
             let settled = navigation.clone();
-            *page_reader.borrow_mut() = crate::platform::macos::browse_reader::BrowseReader::new(
-                &crate::platform::imp::native_webview(&view),
-                id.clone(),
-                super::page_reader::enabled(),
-                Rc::new(move || {
-                    committed
-                        .shareable()
-                        .map(|epoch| epoch.presentation_id().into_raw())
-                }),
-                Rc::new(move || settled.current() == settled.current_committed()),
-            );
+            // An extension's own page is never read.
+            if page_of_site {
+                *page_reader.borrow_mut() =
+                    crate::platform::macos::browse_reader::BrowseReader::new(
+                        &crate::platform::imp::native_webview(&view),
+                        id.clone(),
+                        super::page_reader::enabled(),
+                        Rc::new(move || {
+                            committed
+                                .shareable()
+                                .map(|epoch| epoch.presentation_id().into_raw())
+                        }),
+                        Rc::new(move || settled.current() == settled.current_committed()),
+                    );
+            }
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {

@@ -37,7 +37,17 @@ impl Walk<'_> {
             if let Some(at) = native::button().await {
                 break at;
             }
-            ensure!(start.elapsed() < Duration::from_secs(45), "no button");
+            if start.elapsed() > Duration::from_secs(45) {
+                self.at(0).picture("store-none", None).await?;
+                println!(
+                    "SEEN {}",
+                    self.at(0).update(|s, _, _| format!(
+                        "{:?}",
+                        s.page_state(page).map(|p| (p.url.clone(), p.title.clone()))
+                    ))?
+                );
+                anyhow::bail!("no button, asked about cookies {asked}");
+            }
             self.pause(700).await;
         };
         println!("SEEN store button at {at:?}, asked about cookies {asked}");

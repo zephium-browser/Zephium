@@ -4860,24 +4860,6 @@ mod tests {
         assert_eq!(*completions.lock().unwrap(), [Some(vec![1])]);
     }
 
-    #[cfg(target_os = "macos")]
-    fn test_engine() -> WebviewEngine {
-        WebviewEngine {
-            dispatch: Arc::new(|_| false),
-            sink: Arc::new(|_| {}),
-            retirement: Arc::new(Mutex::new(RetirementGate::default())),
-            event_delivery: Arc::new(EventDeliveryGate::default()),
-            fatal_security_failure: Arc::new(|_| {}),
-            runtime_security_advisories: RuntimeSecurityAdvisories::new(),
-            layout_updates: test_layout_updates(),
-            tab_preview: TabPreviewSlot::default(),
-            stage_motion: StageMotionHints::default(),
-            user_content_dispatch: Arc::new(UserContentDispatchGate::default()),
-            #[cfg(feature = "agentic-browser")]
-            agent_context_port: agent_context_port::AgentContextPortSlot::disabled_for_test(),
-        }
-    }
-
     #[test]
     fn user_content_dispatch_gate_bounds_scope_count_and_retained_bytes() {
         let gate = Arc::new(UserContentDispatchGate::default());

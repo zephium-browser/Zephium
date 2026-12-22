@@ -419,7 +419,9 @@ impl MainThread {
         self.pages.contains_key(&id)
     }
     pub fn owns_item(&self, item: ItemId) -> bool {
-        self.items.contains_key(&item) || self.children.values().any(|c| c.item == item)
+        self.items.contains_key(&item)
+            || self.children.values().any(|c| c.item == item)
+            || self.extensions.nowhere == item
     }
     pub fn transfer(&mut self, id: CardId, to: &mut Self) -> bool {
         let Some((item, stage)) =
