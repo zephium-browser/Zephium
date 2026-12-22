@@ -223,6 +223,108 @@ fn arriving_frames_an_unseen_map_only_once() -> anyhow::Result<()> {
     })
 }
 
+/// The person goes to another workspace and comes back.
+#[test]
+fn a_search_is_open_again_after_a_visit_elsewhere() -> anyhow::Result<()> {
+    use zephium_core::home::SearchId;
+    let words = "rust programming language";
+    let subject = Arc::new(zephium_search::replay(
+        zephium_search::Request::new(words, zephium_search::Mode::Everything),
+        [include_bytes!("../../../zephium-search/tests/fixtures/rust.sse").as_slice()],
+        |_| {},
+    )?);
+    let search = || search::Search {
+        query: words.into(),
+        mode: search::Mode::Everything,
+    };
+    // Left before it was found, and left once it was read.
+    for read in [false, true] {
+        run(|b| {
+            draw(b)?;
+            let id = CardId::generate();
+            // The host keeps it, whether or not anyone looks.
+            let kept = |s: &mut Shell| {
+                let canvas = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).canvas);
+                let card = m::Card {
+                    id,
+                    kind: CardKind::Search(SearchId::generate()),
+                    title: words.into(),
+                    origin: Origin::Field,
+                    group: m::GroupId::generate(),
+                    bounds: Bounds {
+                        x: 0,
+                        y: 0,
+                        width: 360,
+                        height: 200,
+                    },
+                    placed_by: m::PlacedBy::System,
+                    open: false,
+                    changed: 1,
+                };
+                canvas.cards = vec![Arc::new(card)].into();
+                Arc::make_mut(&mut canvas.bindings).cards.insert(id, 1);
+                Arc::make_mut(&mut canvas.searches).insert(id, subject.clone());
+            };
+            let mut left = None;
+            b.update(|s, _, cx| {
+                s.set_travel(Duration::ZERO, cx);
+                s.begin_search(search(), cx);
+                if read {
+                    kept(s);
+                    s.search.update(cx, |l, cx| {
+                        l.fill(Some(id), subject.clone(), cx);
+                        l.finish(None, cx);
+                    });
+                }
+            })?;
+            for _ in 0..3 {
+                draw(b)?;
+            }
+            b.update(|s, w, cx| {
+                assert_eq!(s.search.read(cx).unseen(), !read);
+                left = Some((s.canvas.read(cx).camera(), s.search.read(cx).open_bounds()));
+                let here = s.workspace().unwrap();
+                s.leave_open_search(here, cx);
+                s.disconnect_workspace(w, cx);
+                assert!(!s.search.read(cx).is_shown());
+            })?;
+            draw(b)?;
+            b.update(|s, _, cx| {
+                if !read {
+                    kept(s);
+                }
+                s.restore_map(cx);
+                s.left = s.workspace();
+                s.come_in(cx);
+            })?;
+            for _ in 0..3 {
+                draw(b)?;
+            }
+            b.update(|s, _, cx| {
+                let layer = s.search.read(cx);
+                assert_eq!(layer.card(), Some(id), "read before {read}");
+                assert!(s.current_search(id) && !layer.unseen());
+                let (camera, open) = (s.canvas.read(cx).camera(), layer.open_bounds());
+                assert!(open.is_some_and(|r| camera::shows(camera, r, s.area())));
+                if read {
+                    assert_eq!(Some((camera, open)), left);
+                }
+                // One that was folded stays so.
+                s.search.update(cx, |l, cx| l.fold(cx));
+            })?;
+            b.update(|s, w, cx| {
+                let here = s.workspace().unwrap();
+                s.leave_open_search(here, cx);
+                s.disconnect_workspace(w, cx);
+                s.restore_map(cx);
+                assert!(s.search.read(cx).has(id));
+                assert_eq!(s.search.read(cx).card(), None);
+            })
+        })?;
+    }
+    Ok(())
+}
+
 #[test]
 fn late_memory_keeps_the_selected_site_or_search() -> anyhow::Result<()> {
     use super::field::Pick;

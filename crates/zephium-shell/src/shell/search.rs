@@ -202,6 +202,24 @@ struct Now {
     sight: Option<Camera>,
 }
 
+/// A search that was open when the person left its workspace. One that was
+/// still looking had no card yet.
+pub(super) struct LeftOpen {
+    search: Search,
+    card: Option<CardId>,
+}
+
+impl LeftOpen {
+    /// Which of these it is.
+    pub fn among(&self, rows: &[Row]) -> Option<CardId> {
+        let is = |row: &&Row| match self.card {
+            Some(card) => row.card() == Some(card),
+            None => row.search == self.search,
+        };
+        rows.iter().filter(is).max_by_key(|row| row.time)?.card()
+    }
+}
+
 impl Now {
     fn looking(&self) -> bool {
         matches!(self.state, State::Queued | State::Looking | State::Slow)
@@ -412,6 +430,26 @@ impl SearchLayer {
         let over = self.trail.len().saturating_sub(PAST_KEPT);
         self.trail.drain(..over);
         self.lay(cx);
+    }
+
+    /// Opens one of those that were put back, as it was before.
+    pub(super) fn open_again(&mut self, card: CardId, cx: &mut Context<Self>) {
+        let at = self.trail.iter().position(|r| r.card() == Some(card));
+        let Some(at) = at.filter(|_| self.now.is_none()) else {
+            return;
+        };
+        let row = self.trail.remove(at);
+        self.open(row, cx);
+        self.lay(cx);
+    }
+
+    /// What is open here, to find it again.
+    pub(super) fn left_open(&self) -> Option<LeftOpen> {
+        let now = self.now.as_ref().filter(|now| !now.run)?;
+        Some(LeftOpen {
+            search: now.row.search.clone(),
+            card: now.row.card(),
+        })
     }
 
     pub(super) fn open_run(

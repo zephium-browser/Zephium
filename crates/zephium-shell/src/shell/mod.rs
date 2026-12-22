@@ -824,6 +824,9 @@ impl Shell {
     }
 
     fn begin_map(&mut self, s: search::Search, card: Option<CardId>, cx: &mut Context<Self>) {
+        if let Some(here) = self.workspace() {
+            self.connected.left_open.remove(&here);
+        }
         let rate = self.field.rate.as_ref();
         let rate = rate.filter(|(words, _)| words.trim() == s.query.trim());
         let said = rate.map(|(words, answer)| zephium_search::Said::of(answer, words));

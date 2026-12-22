@@ -1264,12 +1264,13 @@ pub async fn run<H: Capture>(
         return Ok(());
     }
     // One part alone, for work on it.
-    if let Ok(only @ ("browse" | "workflow" | "agent" | "morning" | "places")) =
+    if let Ok(only @ ("browse" | "workflow" | "agent" | "morning" | "places" | "map")) =
         std::env::var("ZEPHIUM_CHECK_ONLY").as_deref()
     {
         let part = match only {
             "places" => check.everyday_places().await,
             "morning" => check.morning().await,
+            "map" => check.map().await,
             "browse" => check.browse(false).await,
             "agent" => check.agent(port, today).await,
             _ => check.workflow().await,
@@ -1325,7 +1326,8 @@ pub async fn run<H: Capture>(
     if scene!(home, check.home()).is_err() {
         record("home interrupted", false);
     }
-    if scene!(map, check.map()).is_err() {
+    if let Err(why) = scene!(map, check.map()) {
+        println!("SEEN map interrupted ({why:#})");
         record("map interrupted", false);
     }
     if std::env::var_os("ZEPHIUM_MODEL_ORIGIN").is_some() {

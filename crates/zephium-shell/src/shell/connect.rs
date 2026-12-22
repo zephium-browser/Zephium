@@ -18,6 +18,8 @@ pub(super) struct Connected {
     pub(super) agent: agent::Agent,
     pub(super) workflow: workflows::Workflow,
     map: maps::Map,
+    /// The search that was open in each workspace when the person left it.
+    pub(super) left_open: HashMap<WorkspaceId, search::LeftOpen>,
 
     pub(super) outside: Option<outside::Outside>,
     pub(super) setting: Option<Task<()>>,

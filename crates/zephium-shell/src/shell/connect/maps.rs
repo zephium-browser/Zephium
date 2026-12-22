@@ -224,7 +224,7 @@ impl Shell {
         self.frame_map(cx);
     }
 
-    pub(super) fn restore_map(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn restore_map(&mut self, cx: &mut Context<Self>) {
         if self.connected.map.task.is_some() {
             return;
         }
@@ -249,6 +249,7 @@ impl Shell {
             self.follow_map(ticket, false, cx);
             return;
         }
+        let here = self.workspace();
         let searches: Vec<_> = self
             .cards()
             .iter()
@@ -266,9 +267,30 @@ impl Shell {
         }
         let origin = self.column_origin(cx);
         let room = self.area().free.size;
-        self.search
-            .update(cx, |l, cx| l.restore(searches, origin, room, cx));
+        let left = here.and_then(|here| self.connected.left_open.get(&here));
+        let open = left.and_then(|left| left.among(&searches));
+        let reader = self.pages.borrow().search_pictures();
+        self.search.update(cx, |l, cx| {
+            l.restore(searches, origin, room, cx);
+            if let Some(card) = open {
+                l.set_reader(reader);
+                l.open_again(card, cx);
+            }
+        });
+        if open.is_some() {
+            here.and_then(|here| self.connected.left_open.remove(&here));
+            self.connected.map.current = open;
+        }
         self.link_search(cx);
+    }
+
+    /// The person leaves this workspace, and finds its search open when they
+    /// come back.
+    pub(in crate::shell) fn leave_open_search(&mut self, from: WorkspaceId, cx: &gpui::App) {
+        match self.search.read(cx).left_open() {
+            Some(open) => self.connected.left_open.insert(from, open),
+            None => self.connected.left_open.remove(&from),
+        };
     }
     pub(in crate::shell) fn choose_result(
         &mut self,
