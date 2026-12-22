@@ -32,10 +32,10 @@ fn at_button(button: impl IntoElement, anchor: Mark) -> impl IntoElement {
 }
 
 // A window may close before its native prompt or card creation completes.
-struct Decision<T: Default>(Option<Box<dyn FnOnce(T)>>);
+pub(super) struct Decision<T: Default>(pub(super) Option<Box<dyn FnOnce(T)>>);
 
 impl<T: Default> Decision<T> {
-    fn answer(mut self, value: T) {
+    pub(super) fn answer(mut self, value: T) {
         if let Some(reply) = self.0.take() {
             reply(value)
         }
@@ -64,8 +64,7 @@ pub(super) struct Services {
     /// Where a popup hangs: each pinned button, and the list for the others.
     anchors: Vec<(Option<zephium_core::ids::ExtensionInstallId>, Mark)>,
     closing: Vec<(ExtensionBrowserRequestId, CardId)>,
-    /// How many pages an extension closed, until the person was told.
-    put_away: usize,
+    pub(super) own: super::extension_pages::Known,
     consent: Option<Consent>,
     actions: Option<Arc<ExtensionActionSnapshot>>,
     pub(super) store: super::store_page::StorePage,
@@ -180,6 +179,7 @@ impl Shell {
                             }
                             // The transient popup returns focus to its previous owner.
                             this.return_focus(window, cx);
+                            this.asked_extension(install);
                             let main = this.pages.borrow().main.clone();
                             if !main.is_some_and(|m| {
                                 let mut m = m.borrow_mut();
@@ -264,7 +264,7 @@ impl Shell {
                     )),
                 );
             }
-            if e.has_options && e.running {
+            if e.options.is_some() && e.running {
                 rows.push(
                     MenuItem::new(("extension-preferences", i), "Options").on_press(
                         self.on_shell(cx, move |this, w, cx| this.open_options(install, w, cx)),
@@ -302,50 +302,6 @@ impl Shell {
                 .child(at_button(open, menu_anchor))
                 .into_any_element(),
         )
-    }
-
-    /// An extension opens web pages freely, as the person agreed when they
-    /// added it. Each is a page of this workspace they can close or undo.
-    pub(super) fn extension_open(
-        &mut self,
-        request: ExtensionBrowserRequestId,
-        opener: Option<CardId>,
-        address: Arc<str>,
-        active: bool,
-        cx: &mut Context<Self>,
-    ) {
-        use zephium_core::product::{Intent, Open, Origin};
-        let Some(main) = self.pages.borrow().main.clone() else {
-            return;
-        };
-        let owner = main.clone();
-        let reply = Decision(Some(Box::new(move |card| {
-            owner.borrow().answer_extension_open(request, card)
-        })));
-        self.then(
-            Ask::Edit(Intent::Open {
-                content: Open::Page {
-                    url: address.to_string(),
-                    title: String::new(),
-                },
-                origin: opener.map_or(Origin::External, Origin::Card),
-            }),
-            move |this, done, w, cx| {
-                let card = done
-                    .and_then(|d| d.card)
-                    .filter(|id| this.card(*id).is_some());
-                if let Some(id) = card {
-                    this.store
-                        .link
-                        .prepare_page(&mut main.borrow_mut(), id, None);
-                    if active {
-                        this.show_page(id, w, cx)
-                    }
-                }
-                reply.answer(card);
-            },
-        );
-        cx.notify();
     }
 
     #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -395,32 +351,21 @@ impl Shell {
                 if many == 0 {
                     return;
                 }
-                this.remove(ids, window, cx);
-                this.services.put_away = many;
-                this.tell_put_away(cx);
+                this.remove(ids.clone(), window, cx);
+                if many > 1 {
+                    let undo = move |s: &mut Self, _: &mut Window, _: &mut Context<Self>| {
+                        s.enqueue(Ask::BringBack(ids.clone()));
+                    };
+                    this.say(
+                        Sign::Case,
+                        format!("An extension closed {many} pages."),
+                        Some(("Undo", std::rc::Rc::new(undo))),
+                        cx,
+                    )
+                }
             });
         })
         .detach();
-    }
-
-    /// Says that pages went and takes it back. An extension's own page covers
-    /// the window, so this waits until that is closed.
-    pub(super) fn tell_put_away(&mut self, cx: &mut Context<Self>) {
-        if self.guest.is_some() {
-            return;
-        }
-        let many = std::mem::take(&mut self.services.put_away);
-        if many > 1 {
-            let undo = |s: &mut Self, _: &mut Window, _: &mut Context<Self>| {
-                s.enqueue(crate::model::Ask::Undo);
-            };
-            self.say(
-                Sign::Case,
-                format!("An extension closed {many} pages."),
-                Some(("Undo", std::rc::Rc::new(undo))),
-                cx,
-            )
-        }
     }
 
     /// The extension's own shortcut acts as a press on its button.
@@ -451,6 +396,7 @@ impl Shell {
             )
         });
         self.return_focus(window, cx);
+        self.asked_extension(install);
         let mut main = main.borrow_mut();
         if main.engine.set_parent(window) {
             main.press_extension(install, at);
@@ -473,7 +419,6 @@ impl Shell {
             .installed
             .iter()
             .find(|e| e.enabled && e.id == r.extension_id);
-        let guest = self.guest.as_ref().map(|g| g.handle.item);
         let page = self
             .open_page_id()
             .and_then(|id| Some((id, self.page_state(id)?.navigation?)));
@@ -488,15 +433,13 @@ impl Shell {
             s.store.link.latest().extensions.revision == revision
                 && main.scope().profile == profile
                 && main.core.active_for_extensions()
-                && s.guest.as_ref().map(|g| g.handle.item) == guest
-                && (guest.is_some()
-                    || page.is_some_and(|(id, nav)| {
-                        s.open_page_id() == Some(id)
-                            && !main.core.anonymous(id)
-                            && main
-                                .resident(id)
-                                .is_some_and(|p| p.shown && p.state_navigation() == Some(nav))
-                    }))
+                && page.is_some_and(|(id, nav)| {
+                    s.open_page_id() == Some(id)
+                        && !main.core.anonymous(id)
+                        && main
+                            .resident(id)
+                            .is_some_and(|p| p.shown && p.state_navigation() == Some(nav))
+                })
         };
         let Some(extension) = caller.filter(|e| {
             self.services.consent.is_none()
@@ -529,9 +472,7 @@ impl Shell {
                 let _ = this.update(cx, |s, cx| s.answer_extension(request, false, cx));
             }),
         });
-        if let Some(g) = self.guest.as_mut() {
-            g.yield_to_access(&self.focus, window, cx);
-        } else if let Some((id, _)) = page {
+        if let Some((id, _)) = page {
             self.pages.borrow_mut().blur(id, &self.focus, window, cx);
         }
         cx.notify();
@@ -561,10 +502,6 @@ impl Shell {
             _ => return false,
         }
         true
-    }
-
-    pub(super) fn has_consent(&self) -> bool {
-        self.services.consent.is_some()
     }
 
     pub(super) fn access_sheet(
@@ -616,10 +553,7 @@ impl Shell {
             self.hang(
                 sheet,
                 width,
-                match self.guest {
-                    Some(_) => viewport.width / 2.,
-                    None => self.well().center().x,
-                },
+                self.well().center().x,
                 f32::from(super::head::bar()),
             )
             .0,

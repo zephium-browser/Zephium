@@ -77,7 +77,8 @@ impl WindowFacts<'_> {
                         && matches!(content, Open::Page { .. })
                 }
                 Origin::Card(id) => has(id) && matches!(content, Open::Page { .. }),
-                Origin::External | Origin::Field => matches!(content, Open::Page { .. }),
+                Origin::External => matches!(content, Open::Page { .. }),
+                Origin::Field => matches!(content, Open::Page { .. } | Open::Extension { .. }),
                 Origin::Agent(_) => false,
             },
             Intent::Move { cards, to } => {

@@ -1168,7 +1168,6 @@ impl RetirementGate {
             // it after profile retirement so Shell can explicitly reject the
             // retained native completion instead of waiting for its timeout.
             event @ EngineEvent::ExtensionBrowserRequested { .. }
-            | event @ EngineEvent::ExtensionPageClosed { .. }
             | event @ EngineEvent::PermissionRequested { .. }
             | event @ EngineEvent::WebExtensionAccessRequested(_)
             | event @ EngineEvent::WebExtensionAccessRemoved(_)
@@ -1187,23 +1186,9 @@ impl RetirementGate {
                     install,
                     result,
                 }),
-            EngineEvent::ExtensionPageChanged {
-                profile,
-                id,
-                title,
-                loading,
-                can_go_back,
-                can_go_forward,
-            } => self
-                .profile_is_active(profile)
-                .then(|| EngineEvent::ExtensionPageChanged {
-                    profile,
-                    id,
-                    title: zephium_core::item::sanitize_page_title(&title),
-                    loading,
-                    can_go_back,
-                    can_go_forward,
-                }),
+            event @ EngineEvent::ExtensionStopped { profile, .. } => {
+                self.profile_is_active(profile).then_some(event)
+            }
             event @ EngineEvent::TitleChanged { id, .. }
             | event @ EngineEvent::UrlChanged { id, .. }
             | event @ EngineEvent::PresentationPending { id, .. }
@@ -3398,19 +3383,6 @@ impl Engine for WebviewEngine {
         }))
     }
 
-    #[cfg(target_os = "macos")]
-    fn open_web_extension_options(
-        &self,
-        profile: ProfileId,
-        extension_id: String,
-    ) -> NativeDispatch {
-        NativeDispatch::from_scheduled(self.run(move || {
-            host::best_effort_with(move |host| {
-                host.open_web_extension_options(profile, &extension_id)
-            });
-        }))
-    }
-
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn answer_web_extension_access(
         &self,
@@ -3571,52 +3543,16 @@ impl Engine for WebviewEngine {
     ) -> NativeDispatch {
         #[cfg(target_os = "macos")]
         {
-            let page = match settlement {
-                ExtensionBrowserRequestSettlement::Applied(zephium_core::extensions::ExtensionBrowserRequestResult::ExtensionPageAuthorized { tab, .. }) => Some(tab),
-                _ => None,
-            };
-            let token = page
-                .and_then(|id| lock_retirement_gate(&self.retirement).reserve_item(id, profile));
-            if page.is_some() && token.is_none() {
-                self.run(move || {
-                    let _ = host::with_extension_browser_request_terminal(move |host| {
-                        let _ = host.settle_extension_browser_request(profile, request, ExtensionBrowserRequestSettlement::Rejected(zephium_core::extensions::ExtensionBrowserRequestRejection::NativeAdmissionFailed), None, None);
-                    });
-                });
-                return NativeDispatch::Rejected;
-            }
-            let queued_token = token.clone();
-            let retirement = self.retirement.clone();
-            let sink = self.sink.clone();
-            let scheduled = self.run(move || {
-                let settlement = if page.zip(queued_token.as_ref()).is_some_and(|(id, token)| {
-                    !lock_retirement_gate(&retirement).allows_reserved_item(id, profile, token)
-                }) {
-                    ExtensionBrowserRequestSettlement::Rejected(
-                        zephium_core::extensions::ExtensionBrowserRequestRejection::InvalidContext,
-                    )
-                } else {
-                    settlement
-                };
-                let admitted = host::with_extension_browser_request_terminal(move |host| {
+            NativeDispatch::from_scheduled(self.run(move || {
+                let _ = host::with_extension_browser_request_terminal(move |host| {
                     let _ = host.settle_extension_browser_request(
                         profile,
                         request,
                         settlement,
-                        queued_token,
                         first_url_after_reply,
                     );
                 });
-                if !admitted && let Some(id) = page {
-                    sink(EngineEventIngress::global(
-                        EngineEvent::ExtensionPageClosed { profile, id },
-                    ));
-                }
-            });
-            if !scheduled && let Some((id, token)) = page.zip(token) {
-                lock_retirement_gate(&self.retirement).forget_item_if_token(id, &token);
-            }
-            NativeDispatch::from_scheduled(scheduled)
+            }))
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -4901,50 +4837,6 @@ mod tests {
         assert!(!updates.finish_batch());
         request.refuse();
         assert_eq!(*completions.lock().unwrap(), [Some(vec![1])]);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn extension_guest_admission_reserves_layout_identity_and_rolls_back_rejected_dispatch() {
-        let mut engine = test_engine();
-        let profile = ProfileId::from(900);
-        let id = ItemId::from(901);
-        let request = ExtensionBrowserRequestId::new(1).unwrap();
-        let settlement = ExtensionBrowserRequestSettlement::Applied(
-            zephium_core::extensions::ExtensionBrowserRequestResult::ExtensionPageAuthorized {
-                tab: id,
-                window: 1,
-            },
-        );
-        assert_eq!(
-            engine.settle_extension_browser_request(profile, request, settlement, None),
-            NativeDispatch::Rejected
-        );
-        assert!(!lock_retirement_gate(&engine.retirement).allows_item(id));
-        engine.dispatch = Arc::new(|_| true);
-        assert_eq!(
-            engine.settle_extension_browser_request(profile, request, settlement, None),
-            NativeDispatch::Scheduled
-        );
-        assert_eq!(
-            lock_retirement_gate(&engine.retirement).active_profile(id),
-            Some(profile)
-        );
-        assert_eq!(
-            engine.set_content(
-                1,
-                Some(Pane::leaf(id)),
-                Some(Rect::new(0., 0., 800., 600.)),
-                Some(id),
-            ),
-            NativeDispatch::Scheduled
-        );
-        assert_eq!(
-            engine.settle_extension_browser_request(profile, request, settlement, None),
-            NativeDispatch::Rejected
-        );
-        assert_eq!(engine.close(id), NativeDispatch::Scheduled);
-        assert!(!lock_retirement_gate(&engine.retirement).allows_item(id));
     }
 
     #[cfg(target_os = "macos")]

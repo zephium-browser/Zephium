@@ -116,7 +116,7 @@ pub(super) struct Actions {
     workspaces: Vec<(Scope, WindowId)>,
     /// A page, its address, its title or its place changed.
     pub(super) changed: std::cell::Cell<bool>,
-    told: Option<(Option<CardId>, Option<ItemId>)>,
+    told: Option<Option<CardId>>,
     target: Option<(ItemId, NavigationPresentationId)>,
     state: Option<Arc<PageState>>,
     asked: Option<ExtensionBrowserSurfaceGeneration>,
@@ -145,6 +145,7 @@ impl MainThread {
         use EngineEvent::*;
         Some(match event {
             ExtensionBrowserRequested { request } => request.profile(),
+            ExtensionStopped { profile, .. } => *profile,
             WebExtensionAccessRequested(r) => r.profile,
             WebExtensionAccessRemoved(r) => r.profile,
             WebExtensionDataRequested(r) => r.profile,
@@ -181,7 +182,7 @@ impl MainThread {
                 window: Some(window),
                 ..
             } => self.extensions.workspaces.iter().any(|(_, w)| w == window),
-            CreateTab { .. } | OpenExtensionPage => false,
+            CreateTab { .. } => false,
         }
     }
 
@@ -230,8 +231,7 @@ impl MainThread {
         }
         self.extension_front();
         let card = card.filter(|&c| !self.core.anonymous(c));
-        let now = (card, self.guest);
-        let told = self.extensions.told.replace(now) == Some(now);
+        let told = self.extensions.told.replace(card) == Some(card);
         let changed = self.extensions.changed.replace(false) || !told;
         let generation = if changed {
             let windows = self.extension_windows(card);
@@ -246,9 +246,6 @@ impl MainThread {
         } else {
             None
         };
-        if self.guest.is_some() {
-            return None;
-        }
         let page = card
             .and_then(|c| self.resident(c))
             .filter(|p| !p.state.failed && !p.state.gone)
@@ -306,25 +303,9 @@ impl MainThread {
                 here.extend(self.extension_tab(*id, &card.title, address, false));
             }
         }
-        let active = match self.guest {
-            Some(item) => {
-                here.extend(
-                    ExtensionBrowserTab::from_snapshot(
-                        None,
-                        item,
-                        true,
-                        "Extension",
-                        None,
-                        false,
-                        false,
-                    )
-                    .ok(),
-                );
-                Some(item)
-            }
-            None => front.and_then(|id| self.page_item(id)),
-        }
-        .filter(|item| here.iter().any(|t| t.id() == *item));
+        let active = front
+            .and_then(|id| self.page_item(id))
+            .filter(|item| here.iter().any(|t| t.id() == *item));
         let mut out = Vec::new();
         out.extend(
             ExtensionBrowserWindow::new(self.workspace_window(canvas.scope), false, active, here)
@@ -427,7 +408,6 @@ impl MainThread {
         let id = self.page_of(tab)?;
         let p = self.resident(id)?;
         (self.core.active_for_extensions()
-            && self.guest.is_none()
             && tab == item
             && !self.core.anonymous(id)
             && p.state.navigation == Some(nav)
@@ -545,21 +525,22 @@ impl MainThread {
                     }
                 }
             }
-            PresentationPending { id, navigation, .. }
-            | PresentationReady { id, navigation, .. }
-                if self.guest == Some(*id) =>
-            {
-                let _ = self.engine.present_navigation(*id, *navigation);
-            }
-            ExtensionPageClosed { profile, id }
-                if *profile == self.core.profile() && Some(*id) == self.guest =>
-            {
-                out.push(PageEvent::ExtensionClosed(*id))
-            }
-            NativeTabCloseRequested { id } | ViewCreationFailed { id } | Crashed { id }
-                if Some(*id) == self.guest =>
-            {
-                out.push(PageEvent::ExtensionClosed(*id))
+            // Its pages wait without a view until it runs again.
+            ExtensionStopped { extension, .. } => {
+                let own: Vec<_> = self
+                    .pages
+                    .iter()
+                    .filter(|(_, p)| {
+                        zephium_core::navigation::extension_page(&p.state.url).as_deref()
+                            == Some(extension)
+                    })
+                    .map(|(&id, _)| id)
+                    .collect();
+                for id in own {
+                    self.release(id);
+                }
+                self.publish();
+                self.refresh = true;
             }
             ExtensionActionsInvalidated { .. } | WebExtensionSettled { .. } => {
                 if let WebExtensionSettled {
@@ -602,14 +583,6 @@ impl MainThread {
                 out.push(PageEvent::ExtensionAccess(r.clone()))
             }
             ExtensionBrowserRequested { request } => {
-                use ExtensionBrowserRequestAction::*;
-                if matches!(request.action(), OpenExtensionPage)
-                    && self.core.active_for_extensions()
-                    && self.guest.is_none()
-                {
-                    out.push(PageEvent::ExtensionPage(request.id()));
-                    return true;
-                }
                 self.extension_request(request.id(), request.action(), out)
             }
             _ => return false,
@@ -639,7 +612,7 @@ impl MainThread {
             return refuse(No::InvalidScope);
         }
         if let LoadTabUrl { tab, url } = action {
-            let ok = safe_page_address(url)
+            let ok = shows(url)
                 && self
                     .extension_card(*tab)
                     .is_some_and(|c| self.navigate(c, url));
@@ -662,11 +635,12 @@ impl MainThread {
         let sent = |d: NativeDispatch| d == NativeDispatch::Scheduled;
         let done = match action {
             CreateTab {
+                by,
                 window,
                 url: Some(address),
                 active,
             } => {
-                if !safe_page_address(address)
+                if !shows(address)
                     || window.is_some_and(|w| {
                         !self
                             .extensions
@@ -680,10 +654,11 @@ impl MainThread {
                     let opener = self
                         .extensions
                         .told
-                        .and_then(|(card, _)| card)
+                        .flatten()
                         .filter(|c| self.canvas.bindings.pages.contains(c));
                     out.push(PageEvent::ExtensionOpen {
                         request: id,
+                        by: by.clone(),
                         opener,
                         address: address.clone(),
                         active: *active,
@@ -695,10 +670,11 @@ impl MainThread {
                 Ok(c)
                     if self
                         .resident(c)
-                        .is_some_and(|p| safe_page_address(&p.state.url)) =>
+                        .is_some_and(|p| shows(&p.state.url)) =>
                 {
                     out.push(PageEvent::ExtensionOpen {
                         request: id,
+                        by: None,
                         opener: Some(c),
                         address: self
                             .resident(c)
@@ -764,8 +740,7 @@ impl MainThread {
             SetTabZoom { .. }
             | CloseTabIfPristine { .. }
             | CreateTab { .. }
-            | LoadTabUrl { .. }
-            | OpenExtensionPage => Err(No::Unsupported),
+            | LoadTabUrl { .. } => Err(No::Unsupported),
         };
         match done {
             Ok(()) => self.answer_extension(id, true),
@@ -807,64 +782,6 @@ impl MainThread {
                 .settle_extension_browser_request(self.core.profile(), request, reply, None);
     }
 
-    pub fn extension_guest(&mut self) -> Option<PageHandle> {
-        if self.guest.is_some() || !self.core.active_for_extensions() {
-            return None;
-        }
-        let item = ItemId::generate();
-        self.guest = Some(item);
-        Some(PageHandle {
-            item,
-            stage: crate::door::window_id(),
-            engine: self.engine.clone(),
-        })
-    }
-
-    pub fn retire_guest(&mut self, handle: &PageHandle) {
-        if self.guest == Some(handle.item) {
-            self.guest = None;
-            self.extensions.state = None;
-            self.extensions.changed.set(true);
-            let _ = self.engine.close(handle.item);
-            let _ = self.engine.release_window(handle.stage);
-        }
-    }
-
-    pub fn answer_guest(
-        &self,
-        request: ExtensionBrowserRequestId,
-        handle: Option<&PageHandle>,
-    ) -> bool {
-        let reply = match handle
-            .filter(|h| self.guest == Some(h.item) && self.core.active_for_extensions())
-        {
-            Some(h) => ExtensionBrowserRequestSettlement::Applied(
-                ExtensionBrowserRequestResult::ExtensionPageAuthorized {
-                    tab: h.item,
-                    window: h.stage,
-                },
-            ),
-            None => ExtensionBrowserRequestSettlement::Rejected(
-                ExtensionBrowserRequestRejection::InvalidScope,
-            ),
-        };
-        self.engine
-            .settle_extension_browser_request(self.core.profile(), request, reply, None)
-            == NativeDispatch::Scheduled
-    }
-
-    #[cfg(windows)]
-    pub fn open_guest_options(
-        &self,
-        h: &PageHandle,
-        install: zephium_core::ids::ExtensionInstallId,
-        id: &str,
-        bounds: Rect,
-    ) -> bool {
-        self.guest == Some(h.item)
-            && self.core.active_for_extensions()
-            && self.core.open_options(h.item, install, id, bounds)
-    }
 }
 
 impl MainThread {
@@ -872,6 +789,12 @@ impl MainThread {
         self.extensions.state = None;
         self.extensions.changed.set(true);
     }
+}
+
+/// What an extension may put in a page: a site, or a page of an extension.
+/// The engine shows the latter only while that extension runs.
+fn shows(address: &str) -> bool {
+    safe_page_address(address) || zephium_core::navigation::extension_page(address).is_some()
 }
 
 fn safe_page_address(address: &str) -> bool {
@@ -885,15 +808,19 @@ fn safe_page_address(address: &str) -> bool {
 }
 
 #[test]
-fn extension_cannot_turn_a_guest_or_credentials_into_a_web_card() {
+fn an_extension_opens_sites_and_extension_pages_and_nothing_else() {
+    let own = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/p.html";
+    assert!(shows(own) && !safe_page_address(own));
     for target in [
-        "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/p.html",
+        "chrome-extension://short/p.html",
+        "chrome://settings",
+        "javascript:alert(1)",
         "file:///example",
         "https://u:pw@example.org/",
         "data:text/plain,x",
         "about:blank",
     ] {
-        assert!(!safe_page_address(target));
+        assert!(!shows(target));
     }
     assert!(safe_page_address("https://example.org/"));
 }

@@ -1,7 +1,10 @@
 //! Real store extensions in the real window, from packages already on disk:
 //! each alone, then several at once with more pages, windows and a profile.
 use super::*;
-use zephium_core::{extensions::ExtensionRuntimeInstance, ids::ItemId};
+use zephium_core::{
+    extensions::ExtensionRuntimeInstance, ids::ItemId, navigation::extension_page,
+    product::PagePosition,
+};
 use zephium_host::{
     extensions::{Extension, ExtensionAsk},
     profiles::ProfileAsk,
@@ -10,6 +13,19 @@ use zephium_host::{
 const DARK_READER: &str = "eimadpbcbfnmbkopoojfekhnkhdbieeh";
 const ONE_TAB: &str = "chphlpgkkbolifaimnlloiipkdnihall";
 const VAULT: &str = "nngceckbapebfimnlniiiahkandclblb";
+
+/// What Zephium does itself: these need only not break anything.
+const OURS: [&str; 4] = [
+    "gighmmpiobklfepjocnamgkkbiglidom",
+    "cfhdojbkjhnklbpkdaibdccddilifddb",
+    "ddkjiahejlhfcafbddmgiahcphecmpfh",
+    "laookkfknpbbblfpciffpaejjkokdgca",
+];
+
+fn own_cards(s: &Shell, id: &str) -> Vec<CardId> {
+    let own = |c: &CardId| s.store.address(*c).and_then(extension_page).as_deref() == Some(id);
+    s.cards().iter().map(|c| c.id).filter(own).collect()
+}
 
 fn installed(s: &Shell, id: &str) -> Option<(zephium_core::ids::ExtensionInstallId, bool)> {
     let view = s.store.link.latest().extensions.value.clone();
@@ -38,6 +54,10 @@ impl Walk<'_> {
             .filter_map(|e| Some(e.ok()?.path()))
             .filter(|p| p.extension().is_some_and(|e| e == "crx"))
             .filter(|p| p.metadata().is_ok_and(|m| m.len() > 0))
+            .filter(|p| {
+                let id = p.file_stem().unwrap_or_default().to_string_lossy();
+                !OURS.contains(&&*id)
+            })
             .collect();
         packages.sort();
         self.at(0).host()?.borrow_mut().hold_active();
@@ -67,6 +87,8 @@ impl Walk<'_> {
             good == packages.len(),
             (good, packages.len()),
         );
+        let own = self.own_page(&from, page).await;
+        scene("an own page", own);
         let several = self.several(&from, page).await;
         scene("several extensions", several);
         let store = self.store().await;
@@ -121,16 +143,17 @@ impl Walk<'_> {
     async fn alone(&mut self, path: &std::path::Path, id: &str) -> Result<()> {
         let started = self.add(0, path, id).await?;
         self.pause(1500).await;
-        // A page of its own that greets the person covers the button.
-        let greets = self.at(0).update(|s, w, cx| {
-            let greets = s.guest.is_some();
-            if greets {
-                s.command(Command::Escape, w, cx)
-            }
-            greets
+        // A page of its own greets the person behind what is in front.
+        let own = id.to_owned();
+        let greets = self.at(0).update(|s, _, _| {
+            (
+                own_cards(s, &own).len(),
+                s.own_page().as_deref() == Some(&*own),
+            )
         })?;
+        observed("greets behind", !greets.1, greets);
         self.pause(300).await;
-        println!("SEEN ext {id} greets {greets}");
+        println!("SEEN ext {id} greets {greets:?}");
         let popup = self.popup(0, id, id).await;
         println!("SEEN ext {id} started {started} ms, popup {popup:?}");
         let install = self
@@ -173,19 +196,13 @@ impl Walk<'_> {
                         let known = p.navigation.is_some();
                         (p.url.clone(), p.failed, p.gone, p.loading, known)
                     });
-                    (s.place, page.is_some(), s.guest.is_some(), state)
+                    (s.place, page.is_some(), state)
                 })?;
                 anyhow::bail!("no button over {front:?}");
             }
             self.pause(35).await;
         };
         self.pause(250).await;
-        // It may greet the person late, over the whole window.
-        if self.at(window).update(|s, _, _| s.guest.is_some())? {
-            self.at(window)
-                .update(|s, w, cx| s.command(Command::Escape, w, cx))?;
-            self.pause(400).await;
-        }
         let pin = self
             .at(window)
             .update(|s, _, _| s.services.pin.get())?
@@ -354,28 +371,127 @@ impl Walk<'_> {
             let page = self.at(0).enter(&url).await?;
             ensure!(self.at(0).wait_open(page).await?);
         }
-        let pages = |s: &Shell| s.cards().len();
-        let before = self.at(0).update(|s, _, _| pages(s))?;
+        let own = self.at(0).update(|s, _, _| own_cards(s, ONE_TAB))?;
+        let long = self
+            .at(0)
+            .update(|s, _, _| {
+                let long = |c: &CardId| s.store.address(*c).is_some_and(|u| u.ends_with("/long"));
+                s.cards().iter().map(|c| c.id).find(long)
+            })?
+            .context("no long page")?;
+        self.at(0).open(long).await?;
+        let to = PagePosition {
+            scroll: 700,
+            zoom_percent: 100,
+        };
+        self.at(0).host()?.borrow().move_page(long, to)?;
+        self.pause(600).await;
+        // The order and depth of every row, as the tree draws them.
+        let tree = |s: &Shell| {
+            let c = &s.store.state.canvas;
+            let gone = |id: &CardId| {
+                let own = s.store.address(*id).and_then(extension_page);
+                own.as_deref() == Some(ONE_TAB)
+            };
+            let row = |id: &CardId| (*id, c.card(*id).map(|card| card.origin));
+            let rows = c.outline.iter().filter(|id| !gone(id)).map(row);
+            rows.collect::<Vec<_>>()
+        };
+        let before = self.at(0).update(|s, _, _| tree(s))?;
         let pressed = self.popup(0, ONE_TAB, "one-tab").await;
         self.pause(2500).await;
-        let after = self.at(0).update(|s, _, _| (pages(s), s.guest.is_some()))?;
+        let (left, front) = self
+            .at(0)
+            .update(|s, _, _| (tree(s).len(), s.own_page()))?;
         observed(
             "gathered every page into its own",
-            before >= 3 && after == (0, true),
-            (before, after, pressed),
+            before.len() >= 3 && left == 0 && front.as_deref() == Some(ONE_TAB),
+            (before.len(), left, front, own.len(), pressed),
         );
         self.at(0).picture("gathered", None).await?;
-        let text = self.at(0).update(|s, w, cx| {
-            s.command(Command::Escape, w, cx);
-            s.check_undo(w, cx)
-        })?;
+        let text = self.at(0).update(|s, w, cx| s.check_undo(w, cx))?;
         self.pause(1500).await;
-        let back = self.at(0).update(|s, _, _| pages(s))?;
+        let back = self.at(0).update(|s, _, _| tree(s))?;
         observed(
-            "one undo brings them back",
+            "one undo brings them back to their places",
             back == before,
-            (text, before, back),
+            (text, before.len(), back.len()),
         );
+        self.at(0).open(long).await?;
+        ensure!(self.at(0).wait_open(long).await?);
+        self.pause(1200).await;
+        let read = self.at(0).host()?.borrow().position(long)?;
+        let at = tokio::time::timeout(Duration::from_secs(3), read).await??;
+        observed(
+            "and to where they were read",
+            at.is_some_and(|at| at.scroll.abs_diff(700) <= 24),
+            at.map(|at| at.scroll),
+        );
+        Ok(())
+    }
+
+    /// An extension's page is a page: opened once, named, in the tree, beside
+    /// another, asleep while its extension is off, gone with it.
+    async fn own_page(&mut self, from: &std::path::Path, page: CardId) -> Result<()> {
+        self.add(0, &from.join(format!("{DARK_READER}.crx")), DARK_READER)
+            .await?;
+        self.pause(1500).await;
+        let install = self.at(0).update(|s, _, _| installed(s, DARK_READER))?;
+        let install = install.context("not installed")?.0;
+        self.at(0)
+            .update(|s, w, cx| s.open_options(install, w, cx))?;
+        let front = |s: &Shell| s.own_page().as_deref() == Some(DARK_READER);
+        ensure!(
+            self.at(0)
+                .within_seconds("options in front", 10, front)
+                .await?
+        );
+        let own = self.at(0).update(|s, _, _| s.open_page_id())?;
+        let own = own.context("no page in front")?;
+        ensure!(self.at(0).wait_open(own).await?);
+        self.pause(1200).await;
+        self.at(0).picture("own-page", None).await?;
+        let seen = self.at(0).update(|s, _, _| {
+            let state = s.page_state(own).map(|p| (p.title.clone(), p.failed));
+            let listed = s.store.state.canvas.outline.contains(&own);
+            let icon = s.board.borrow().icon(own, Some(DARK_READER)).is_some();
+            (state, listed, icon)
+        })?;
+        observed(
+            "it has a name, an icon and a row",
+            seen.0.as_ref().is_some_and(|(_, failed)| !failed) && seen.1 && seen.2,
+            &seen,
+        );
+        self.at(0).open(page).await?;
+        self.at(0)
+            .update(|s, w, cx| s.open_options(install, w, cx))?;
+        self.pause(800).await;
+        let again = self
+            .at(0)
+            .update(|s, _, _| (s.open_page_id(), own_cards(s, DARK_READER).len()))?;
+        observed("options open once", again == (Some(own), 1), again);
+        for on in [false, true] {
+            self.at(0)
+                .update(|s, _, cx| s.extend(ExtensionAsk::Enable(install, on), cx))?;
+            let is = move |s: &Shell| installed(s, DARK_READER).is_some_and(|e| e.1 == on);
+            ensure!(self.at(0).within_seconds("off or on", 30, is).await?);
+            self.pause(1500).await;
+            let name = if on { "own-back" } else { "own-off" };
+            self.at(0).picture(name, None).await?;
+            let live = self
+                .at(0)
+                .update(|s, _, _| s.page_state(own).is_some_and(|p| !p.gone && !p.failed))?;
+            observed(name, live == on, live);
+        }
+        self.at(0)
+            .update(|s, _, cx| s.extend(ExtensionAsk::Uninstall(install), cx))?;
+        let gone = |s: &Shell| s.card(own).is_none();
+        observed(
+            "removed with its extension",
+            self.at(0).within_seconds("page gone", 10, gone).await?,
+            own,
+        );
+        self.at(0).open(page).await?;
         Ok(())
     }
 }

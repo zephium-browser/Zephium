@@ -99,6 +99,12 @@ impl Shell {
             window.set_window_title(&title);
             self.titled = title;
         }
+        if old
+            .as_ref()
+            .is_none_or(|old| !std::sync::Arc::ptr_eq(&old.extensions, &view.extensions))
+        {
+            self.extensions_changed(&view.extensions.value.installed, window, cx);
+        }
         let same = |f: fn(&Frame) -> *const ()| old.as_ref().is_some_and(|o| f(o) == f(view));
         if !std::sync::Arc::ptr_eq(&self.store.state.settings, &view.settings)
             || old.is_none()

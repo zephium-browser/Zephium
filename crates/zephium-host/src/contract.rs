@@ -274,6 +274,8 @@ pub enum Ask {
     Reopen(CardId, Revision),
     Remove(Vec<CardId>),
     Undo,
+    /// Takes back one closing of these cards, whatever happened since.
+    BringBack(Vec<CardId>),
     Visit(CardId, Revision),
     Reorder {
         workspace: WorkspaceId,
@@ -568,6 +570,7 @@ impl Window {
                     | Ask::Place(_)
                     | Ask::Remove(_)
                     | Ask::Undo
+                    | Ask::BringBack(_)
                     | Ask::Enter(_)
                     | Ask::Today(_)
                     | Ask::Peek(_)

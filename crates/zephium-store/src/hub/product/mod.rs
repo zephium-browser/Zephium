@@ -257,7 +257,7 @@ fn read(
                 [id.to_string()],
                 |r| {
                     let url: String = r.get(0)?;
-                    require(valid_url(&url))?;
+                    require(valid_page(&url))?;
                     Ok(View::Page {
                         url,
                         title: r.get(1)?,

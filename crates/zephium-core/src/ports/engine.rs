@@ -78,8 +78,6 @@ pub struct WebExtensionLoad {
 pub struct WebExtensionLoaded {
     pub name: String,
     pub version: String,
-    #[cfg(target_os = "windows")]
-    pub options: Option<Box<url::Url>>,
 }
 
 /// Which engine data partition a view lives in. Every persistent profile gets
@@ -1224,14 +1222,6 @@ pub trait Engine {
     ) -> NativeDispatch {
         NativeDispatch::Unsupported
     }
-    /// Opens an extension's options page in a tab.
-    fn open_web_extension_options(
-        &self,
-        _profile: ProfileId,
-        _extension_id: String,
-    ) -> NativeDispatch {
-        NativeDispatch::Unsupported
-    }
     /// Settles a [`EngineEvent::WebExtensionAccessRequested`].
     fn answer_web_extension_access(
         &self,
@@ -1765,23 +1755,11 @@ pub enum EngineEvent {
         url: Arc<str>,
         intent: NavigationRequestId,
     },
-    /// A native extension document's browser-owned tab guest was closed or
-    /// failed admission. The Shell must rejoin both fields to its typed tab
-    /// marker before removing it; the event carries no page URL authority.
-    ExtensionPageClosed {
+    /// An extension was turned off, removed or started anew, so the views of
+    /// its own pages no longer work.
+    ExtensionStopped {
         profile: ProfileId,
-        id: ItemId,
-    },
-    /// Trusted native page metadata for an already broker-bound extension
-    /// tab. The Shell must join profile and typed marker before projection;
-    /// extension URLs are deliberately absent from this browser-owned event.
-    ExtensionPageChanged {
-        profile: ProfileId,
-        id: ItemId,
-        title: String,
-        loading: bool,
-        can_go_back: bool,
-        can_go_forward: bool,
+        extension: Arc<str>,
     },
     /// Terminal response to one exact effective action-cohort query.
     ExtensionActionsSnapshotSettled {

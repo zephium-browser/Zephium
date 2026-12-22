@@ -144,6 +144,9 @@ pub struct Board {
     pub highest: Option<(CardId, f32)>,
     pub reduce_motion: bool,
     pub icons: super::icons::Icons,
+    /// Installed extensions by their id, which is also the site of their
+    /// own pages.
+    pub extensions: HashMap<String, Extension>,
     /// Cards a running workflow is using, with what it is doing there.
     pub runs: HashMap<CardId, (super::flow::RunState, gpui::SharedString)>,
     /// The page a run needs. It stays live wherever the view goes.
@@ -162,7 +165,22 @@ pub struct Board {
     beyond: Vec<AnyElement>,
 }
 
+/// What a page that belongs to an extension goes by.
+pub struct Extension {
+    pub name: SharedString,
+    pub icon: Option<std::sync::Arc<gpui::RenderImage>>,
+}
+
 impl Board {
+    /// The words for a site: an extension's name, or the site itself.
+    pub fn site_words(&self, site: &str) -> SharedString {
+        match self.extensions.get(site) {
+            Some(own) => own.name.clone(),
+            None if site.len() == 32 && !site.contains('.') => "Extension".into(),
+            None => site.to_owned().into(),
+        }
+    }
+
     /// How wide a page on the canvas is laid out before it is made smaller.
     pub(super) fn width_of(&self, card: CardId) -> f32 {
         let seated = self.seated.filter(|(id, _)| *id == card);
@@ -217,6 +235,7 @@ impl Board {
             highest: None,
             reduce_motion: false,
             icons: Default::default(),
+            extensions: HashMap::new(),
             runs: HashMap::new(),
             watches: HashMap::new(),
             needed: None,
@@ -236,18 +255,20 @@ impl Board {
         id: CardId,
         site: Option<&str>,
     ) -> Option<std::sync::Arc<gpui::RenderImage>> {
-        let icon = self
-            .media
-            .icon(id, site)
+        let own = site.and_then(|s| self.extensions.get(s));
+        let icon = own
+            .and_then(|own| own.icon.clone())
+            .or_else(|| self.media.icon(id, site))
             .or_else(|| site.and_then(|s| self.icons.bundled(s)))?;
         Some(self.icons.tune(icon, self.look.is_dark()))
     }
 
     /// A site's icon, tuned to show on this appearance.
     pub fn site_icon(&self, site: &str) -> Option<std::sync::Arc<gpui::RenderImage>> {
-        let icon = self
-            .media
-            .site_icon(site)
+        let own = self.extensions.get(site);
+        let icon = own
+            .and_then(|own| own.icon.clone())
+            .or_else(|| self.media.site_icon(site))
             .or_else(|| self.icons.bundled(site))?;
         Some(self.icons.tune(icon, self.look.is_dark()))
     }

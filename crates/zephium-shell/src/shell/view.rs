@@ -450,10 +450,7 @@ impl Render for Shell {
         let access = self
             .access_sheet(window, cx)
             .or_else(|| self.store_sheet(window, cx));
-        let mut parts = if let Some(parts) = self.render_guest(window, cx) {
-            parts
-        } else {
-            match self.follow_screen(window, cx) {
+        let mut parts = match self.follow_screen(window, cx) {
                 Some(id) => self.render_screen(id, window, cx),
                 None => {
                     let style = gpui::StyleRefinement::default().absolute().size_full();
@@ -497,8 +494,7 @@ impl Render for Shell {
                     );
                     parts
                 }
-            }
-        };
+            };
         parts.extend(access);
         let shell = div()
             .id("shell")

@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn page(row: &Row<'_>, i: usize) -> Result<PageMetadata> {
     let url: String = row.get(i)?;
-    require(valid_url(&url))?;
+    require(valid_page(&url))?;
     Ok(PageMetadata {
         url,
         position: PagePosition {

@@ -472,6 +472,12 @@ pub enum Open {
         url: String,
         title: String,
     },
+    /// An extension's own page. Only the extension or the person's Options
+    /// leads to one; no address that was typed, dropped or found does.
+    Extension {
+        url: String,
+        title: String,
+    },
     Search(String),
     Reference {
         kind: CardKind,
@@ -719,6 +725,10 @@ pub fn text(s: &str, max: usize) -> bool {
 }
 pub fn valid_url(s: &str) -> bool {
     bounded(s, 8192) && navigation::is_allowed_str(s)
+}
+/// What a page that is already here may show: a site, or an extension's own.
+pub fn valid_page(s: &str) -> bool {
+    bounded(s, 8192) && navigation::is_browser_target_str(s)
 }
 
 impl Workflow {

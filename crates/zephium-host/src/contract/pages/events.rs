@@ -118,7 +118,7 @@ impl MainThread {
                         state.refused = None;
                     }
                 }
-                if !loading && self.items.contains_key(&id) {
+                if !loading && self.page_of(id).is_some_and(|card| !self.core.own(card)) {
                     let _ = self.engine.discover_favicon(id);
                 }
             }
@@ -313,7 +313,7 @@ impl MainThread {
             }
             NativeTabCloseRequested { id } => {
                 if let Some(page) = self.page_of(id)
-                    && self.resident(page).is_some_and(|p| p.adopted)
+                    && (self.core.own(page) || self.resident(page).is_some_and(|p| p.adopted))
                 {
                     out.push(PageEvent::Closed { id: page })
                 }
@@ -412,9 +412,7 @@ impl MainThread {
     pub fn event_item(event: &EngineEvent) -> Option<ItemId> {
         use EngineEvent::*;
         match event {
-            ExtensionPageClosed { id, .. }
-            | ExtensionPageChanged { id, .. }
-            | ExtensionActionsSnapshotSettled { tab: id, .. }
+            ExtensionActionsSnapshotSettled { tab: id, .. }
             | StoreButtonClicked { id, .. }
             | UrlChanged { id, .. }
             | TitleChanged { id, .. }

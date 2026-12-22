@@ -776,6 +776,36 @@ fn cascading_undo_keeps_prior_deletions_and_the_replacement_day() {
 }
 
 #[test]
+fn an_extension_page_opens_only_as_one_and_never_becomes_a_site() {
+    let (_dir, mut store, s) = setup();
+    let own = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/options.html";
+    let open = |content| Intent::Open {
+        content,
+        origin: Origin::Field,
+    };
+    let title = String::new;
+    let page = |url: &str| Open::Page {
+        url: url.into(),
+        title: title(),
+    };
+    let extension = |url: &str| Open::Extension {
+        url: url.into(),
+        title: title(),
+    };
+    for bad in [
+        page(own),
+        Open::Batch(vec![(page(own), None)]),
+        extension("https://example.org/"),
+        extension("chrome-extension://short/a.html"),
+        extension("chrome://settings"),
+    ] {
+        let base = snapshot(&store, s, day()).revision;
+        assert!(store.apply(s, base, day(), 1, open(bad)).is_err());
+    }
+    apply(&mut store, s, day(), open(extension(own)));
+}
+
+#[test]
 fn stale_drags_conflict_only_on_the_same_card_and_open_is_atomic() {
     let (_dir, mut store, s) = setup();
     let root = search(&mut store, s, "islands");

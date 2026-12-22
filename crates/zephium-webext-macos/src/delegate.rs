@@ -146,7 +146,7 @@ define_class!(
             &self,
             _controller: &WKWebExtensionController,
             configuration: &WKWebExtensionTabConfiguration,
-            _context: &WKWebExtensionContext,
+            context: &WKWebExtensionContext,
             completion: &DynBlock<dyn Fn(*mut ProtocolObject<dyn WKWebExtensionTab>, *mut NSError)>,
         ) {
             let completion = completion.copy();
@@ -158,6 +158,7 @@ define_class!(
             };
             let request = unsafe {
                 TabRequest::Create {
+                    extension: context.uniqueIdentifier().to_string(),
                     window: configuration.window().and_then(|window| {
                         let window: &AnyObject = window.as_ref();
                         window_id(&shared, window)
@@ -227,6 +228,7 @@ define_class!(
                 let extension = extension.clone();
                 shared.host().tab_request(
                     TabRequest::Create {
+                        extension: extension.clone(),
                         window: None,
                         url: Some(url.clone()),
                         active: true,

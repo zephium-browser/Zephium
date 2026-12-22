@@ -14,7 +14,7 @@ mod cards;
 mod connect;
 mod day;
 pub mod downloads;
-mod extension_page;
+mod extension_pages;
 mod field;
 pub mod flow;
 mod head;
@@ -405,7 +405,6 @@ pub struct Shell {
     store: Product,
     hiding: Option<hiding::Picking>,
     services: services::Services,
-    guest: Option<extension_page::Guest>,
     pages: Rc<RefCell<Surfaces>>,
     board: Rc<RefCell<Board>>,
     canvas: Entity<Canvas>,
@@ -665,7 +664,6 @@ impl Shell {
         let mut shell = Self {
             hiding: None,
             services: Default::default(),
-            guest: None,
             connected: Default::default(),
             waiting_edits: Default::default(),
             models: binding::Models::new(&store.state, cx),
@@ -1658,13 +1656,14 @@ impl Shell {
             PageEvent::ExtensionAccess(r) => self.extension_access(*r, window, cx),
             PageEvent::ExtensionOpen {
                 request,
+                by,
                 opener,
                 address,
                 active,
-            } => self.extension_open(request, opener, address, active, cx),
+            } => self.extension_open(request, by, opener, address, active, cx),
             PageEvent::ExtensionShow(request, id) => {
                 let here = self.card(id).is_some();
-                if here && self.open_page_id() != Some(id) {
+                if here && self.open_page_id() != Some(id) && !self.stays_behind(id) {
                     self.show_page(id, window, cx);
                 }
                 self.answer_extension_request(request, here);
@@ -1676,14 +1675,6 @@ impl Shell {
                 }),
             PageEvent::StorePressed(card, id) => self.store_pressed(card, id, window, cx),
             PageEvent::ExtensionShortcut(install) => self.extension_shortcut(install, window, cx),
-            PageEvent::ExtensionPage(request) => {
-                self.open_guest(extension_page::Source::Request(request), window, cx)
-            }
-            PageEvent::ExtensionClosed(item) => {
-                if self.guest.as_ref().is_some_and(|g| g.handle.item == item) {
-                    self.close_guest(window, cx)
-                }
-            }
             PageEvent::ExtensionFailed => {
                 self.notice("Couldn’t open that extension. Try again.", cx)
             }
@@ -1895,10 +1886,6 @@ impl Shell {
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.extension_key("escape", cx) || self.store_key("escape", cx) {
-            return;
-        }
-        if self.guest.is_some() {
-            self.close_guest(window, cx);
             return;
         }
         if self.hiding.is_some() {

@@ -365,7 +365,7 @@ impl Shell {
                         this.extend(ExtensionAsk::Pin(id, !pinned), cx)
                     })),
                 )
-                .children((one.has_options && one.running).then(|| {
+                .children((one.options.is_some() && one.running).then(|| {
                     Button::new(("extension-options", n), "Options")
                         .size(ButtonSize::Small)
                         .on_press(act(cx, move |this, w, cx| this.open_options(id, w, cx)))
