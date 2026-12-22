@@ -169,7 +169,7 @@ impl Server {
             ));
         }
         let _pair = self.pair_gate.try_acquire().map_err(|_| Error::Busy)?;
-        let key = |profile: &str| ControlFiles::key(kind, &pair.name, profile);
+        let key = |profile: &str| ControlFiles::peer_key(kind, &pair.name, profile, pid);
         self.capacity.pair(&key(""))?;
         let profile = profile
             .as_deref()

@@ -495,7 +495,14 @@ impl Shell {
                 })
             });
         drop(pages);
-        if self.board.borrow().needed != needed {
+        let previous = self.board.borrow().needed;
+        if previous != needed {
+            if let Some(id) = previous
+                && state.canvas.bindings.anonymous.contains(&id)
+                && self.pages.borrow().presented(id)
+            {
+                self.pages.borrow().capture(id);
+            }
             self.board.borrow_mut().needed = needed;
             self.canvas.update(cx, |_, cx| cx.notify());
             cx.notify();
@@ -545,12 +552,12 @@ impl Shell {
         // A program from outside that went away and came back works in a new
         // run. The person sees that one, and it is the one they stop.
         if !row.live
-            && row.by.is_some()
+            && row.client.is_some()
             && let Some(next) = state
                 .runs
                 .entries
                 .values()
-                .find(|r| r.live && r.by == row.by && r.key.scope() == key.scope())
+                .find(|r| r.live && r.client == row.client && r.key.scope() == key.scope())
         {
             return self.select_agent(next.key.run, w, cx);
         }
@@ -580,7 +587,7 @@ impl Shell {
             if agent.permission != permission {
                 agent.permission = permission;
                 self.connected.workflow.waiting = false;
-                let view = row.permission.as_ref().and_then(|q| {
+                let view = row.permission.as_ref().map(|q| {
                     use flow::Consequence as C;
                     use runs::Effect as E;
                     let kind = match q.effect {
@@ -590,32 +597,32 @@ impl Shell {
                         E::Delete => C::Delete,
                         E::Irreversible => C::Irreversible,
                         E::Enter => C::Enter,
-                        E::Local => return None,
+                        E::Local => C::Irreversible,
                     };
                     let site = media::site_name(&q.target).unwrap_or_else(|| "this site".into());
                     if kind == C::Enter
                         && let Some(by) = &row.by
                     {
-                        return Some(flow::StopView {
+                        return flow::StopView {
                             command: "".into(),
                             step: format!("Let {by} read {site} as you?").into(),
                             site: "".into(),
                             target: None,
                             kind: C::LetRead,
-                        });
+                        };
                     }
                     if kind == C::Enter {
                         let pages = q.preview.lines();
                         let pages = pages.map(|p| p.trim_start_matches("https://"));
-                        return Some(flow::StopView {
+                        return flow::StopView {
                             command: "".into(),
                             step: format!("Open {site} signed in as you?").into(),
                             site: "".into(),
                             target: Some(pages.collect::<Vec<_>>().join("\n").into()),
                             kind,
-                        });
+                        };
                     }
-                    Some(flow::StopView {
+                    flow::StopView {
                         command: "".into(),
                         site: site.into(),
                         target: None,
@@ -624,7 +631,7 @@ impl Shell {
                             Some(by) => format!("{by}: {}", q.preview).into(),
                             None => q.preview.clone().into(),
                         },
-                    })
+                    }
                 });
                 self.stop_before(view, cx);
             }
@@ -642,7 +649,7 @@ impl Shell {
                     None => doing(row),
                 })
             } else if let Some(by) = row.by.as_ref().filter(|_| row.state == p::TaskState::Done) {
-                Now::Done(format!("{by} is done").into())
+                Now::Done(format!("{by} · {}", row.status).into())
             } else if row.state == p::TaskState::Done {
                 Now::Done(match self.pages_read() {
                     0 if self.connected.agent.page.is_some() => "Answer ready".into(),

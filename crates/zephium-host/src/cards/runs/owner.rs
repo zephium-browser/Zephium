@@ -63,6 +63,7 @@ pub struct RunView {
     pub words: String,
     /// The program from outside that works here, by the name it gave.
     pub by: Option<String>,
+    pub client: Option<ResourceId>,
     pub state: TaskState,
     pub live: bool,
     pub error: Option<Error>,
@@ -167,11 +168,13 @@ impl Book {
         self: &Arc<Self>,
         runs: Runs,
         session: Session,
+        client: ResourceId,
         by: String,
         words: String,
     ) -> Result<()> {
         let mut row = RunView::new(session.key, words);
         row.by = Some(by);
+        row.client = Some(client);
         row.live = true;
         let driver = Driver {
             control: session.control.clone(),
@@ -608,6 +611,7 @@ impl RunView {
             key,
             words,
             by: None,
+            client: None,
             state: TaskState::Running,
             live: false,
             error: None,
@@ -635,10 +639,28 @@ impl RunView {
             return Err(Error::Missing);
         };
         if matches!(task.context.owner, p::Owner::OutsideAgent(_)) {
-            // What it did is on the canvas. It kept no course of its own.
+            // A completed answer has a checkpoint. Other visits keep a summary.
             let mut row = Self::new(key, task.title);
             row.by = row.words.split_once(": ").map(|(by, _)| by.to_owned());
             row.state = task.state;
+            if let Ok(history) = runs.history(key).await {
+                row.answer = history.iter().find_map(|step| match step {
+                    Activity::Answer(id) => Some(*id),
+                    _ => None,
+                });
+                if let Some(id) = row.answer {
+                    row.document = Some(Arc::new(runs.document(id).await?));
+                }
+                row.activity = history;
+            }
+            row.status = match runs
+                .product
+                .read(key.scope(), Query::RunResult(key.run))
+                .await
+            {
+                Ok(View::RunResult(board)) => board.summary,
+                _ => row.guest_summary(),
+            };
             return Ok(row);
         }
         let (plan, history) = runs.progress(key).await?;
@@ -697,10 +719,27 @@ impl RunView {
             self.pages.truncate(8);
         }
     }
+    fn guest_summary(&self) -> String {
+        let pages = self
+            .activity
+            .iter()
+            .filter(|a| matches!(a, Activity::Read(..)))
+            .count();
+        let notes = self
+            .activity
+            .iter()
+            .filter(|a| matches!(a, Activity::Note(_)))
+            .count();
+        p::connected::work_summary(pages, notes, self.answer.is_some(), self.live)
+    }
     fn fold(&mut self, update: Update) {
         match update {
             Update::Responding => self.status = "Working".into(),
-            Update::Resting => self.status = "Waiting for its next step".into(),
+            Update::Resting => {
+                if self.permission.is_none() && self.reading.is_none() {
+                    self.status = self.guest_summary();
+                }
+            }
             Update::Show(id) => self.show = Some(id),
             Update::NeedsPage(card, needs) => {
                 self.waiting.retain(|c| *c != card);
@@ -809,6 +848,9 @@ impl RunView {
                 self.show = None;
                 self.error = result.err();
                 self.state = result.unwrap_or(TaskState::Waiting);
+                if self.by.is_some() && self.state == TaskState::Done {
+                    self.status = self.guest_summary();
+                }
             }
         }
     }

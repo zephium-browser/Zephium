@@ -68,15 +68,18 @@ impl Reach {
 }
 
 commands! {
-    Search, "search", [Changes], "Search the web in the person's Zephium and leave a search card on their canvas.", "Returns results as short lines: the thing's own pages first, with price, rating and date when known. Open one with open and its id, like 7k2q.3.";
-    Open, "open", [Changes], "Open a page of your own next to your work. Takes an address or the id of a result, like 7k2q.3. Signed out: it never sees the person's accounts.", "Returns its words.";
-    Read, "read", [Reads AsThem], "Read a page, search, note, answer, task or skill by id. find gives only the passages about something; from continues where the last part ended. A page the person is signed in to is read only when they allow that site.", "Returns a part of the words, and how to get the next.";
-    Use, "use", [Changes Leaves], "Press something on a page you opened. The person is asked before anything that sends, pays, publishes, deletes or can't be undone.", "Without press it returns what can be pressed, afterwards the page as it is then.";
-    Look, "look", [Reads], "See what is here: the cards on the workspace, or at: workspaces, tasks, knowledge, skills, workflows.", "Every line starts with the id the other commands take.";
-    Put, "put", [Changes], "Leave a note on the canvas for the person, beside what it is about. With keep, suggest something Zephium should remember from now on; the person decides.", "Returns its id.";
-    Arrange, "arrange", [Changes], "Tidy the canvas: new makes a workspace and works there from now on, name renames the workspace, connect draws lines from the first id to the others, move takes cards to another workspace, remove takes away cards you added.", "Returns what changed.";
-    Task, "task", [Changes], "Add a task to the person's list, with a date, steps and the cards it is about.", "Returns its id.";
-    Run, "run", [Changes Leaves], "Start a workflow the person offers you. It runs in Zephium and shows them its steps.", "Returns once it has started.";
+    Search, "search", [Changes], "Search the web.", "Open results by id, like 7k2q.3.";
+    Open, "open", [Changes], "Open a result or address signed out.", "Returns page id and words.";
+    Read, "read", [Reads AsThem], "Read by id. Signed-in pages need site permission.", "Use find for passages, from for more.";
+    Use, "use", [Changes Leaves], "List controls on your page or press a number. Supply value to fill.", "Commitments and uncertain presses need approval.";
+    Look, "look", [Reads], "List cards or other things in this space.", "Use the ids in other commands.";
+    Put, "put", [Changes], "Leave a note, suggest knowledge with keep, or give pages for a Markdown answer.", "Cite pages in order [1], ![alt](1) for pictures. Tables take prices from cited pages.";
+    Arrange, "arrange", [Changes], "Create or name a workspace, connect cards, move or remove yours.", "Returns what changed.";
+    Task, "task", [Changes], "Add a task.", "Returns its id.";
+    Run, "run", [Changes Leaves], "Start an offered workflow.", "Returns a receipt.";
+    Ask, "ask", [Changes], "Ask Zephium's agent a self-contained question.", "Returns its answer.";
+    Time, "time", [Changes], "Time spent in this space today.", "By workspace.";
+
 }
 
 macro_rules! fields {
@@ -86,17 +89,23 @@ macro_rules! fields {
         pub struct $name { $($(#[$attr])* pub $field: $ty),* }
     };
 }
+fields!(Time {});
+fields!(Ask {
+    question: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace: Option<String>,
+});
 fields!(Search {
     /// What to search for, in plain words.
     query: String,
-    /// Workspace by id or exact name. Otherwise the one you work in.
+    /// Id or exact name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace: Option<String>,
 });
 fields!(Open {
     /// An https address, or the id of a result.
     what: String,
-    /// Workspace by id or exact name. Otherwise the one you work in.
+    /// Id or exact name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace: Option<String>,
 });
@@ -116,12 +125,14 @@ fields!(Use {
     /// The number in the list of what can be pressed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     press: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    value: Option<String>,
 });
 fields!(Look {
     /// What to see. Otherwise the cards on the workspace.
     #[serde(default)]
     at: At,
-    /// Workspace by id or exact name. Otherwise the one you work in.
+    /// Id or exact name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace: Option<String>,
     /// Continue from here, as the last part said.
@@ -143,13 +154,16 @@ pub enum At {
 fields!(Put {
     /// The words of the note, first line as its title.
     text: String,
-    /// The card it is about. It gets a line to the note.
+    /// Ids of pages read, in citation order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pages: Option<Vec<String>>,
+    /// The card it is about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     beside: Option<String>,
     /// Suggest this as something to remember. Needs beside: where you learned it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     keep: bool,
-    /// Workspace by id or exact name. Otherwise the one you work in.
+    /// Id or exact name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace: Option<String>,
 });
@@ -175,7 +189,7 @@ fields!(Arrange {
     /// The workspace to move to, by id or exact name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     to: Option<String>,
-    /// Workspace by id or exact name. Otherwise the one you work in.
+    /// Id or exact name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace: Option<String>,
 });
@@ -206,14 +220,14 @@ fields!(Task {
     /// The cards it is about.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     ids: Vec<String>,
-    /// Workspace by id or exact name. Otherwise the one you work in.
+    /// Id or exact name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace: Option<String>,
 });
 fields!(Run {
     /// The id or the command of the workflow, as look at workflows shows it.
     workflow: String,
-    /// Workspace by id or exact name. Otherwise the one you work in.
+    /// Id or exact name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace: Option<String>,
 });
@@ -279,7 +293,8 @@ impl Action {
             Self::Arrange(p) => p.workspace.as_deref(),
             Self::Task(p) => p.workspace.as_deref(),
             Self::Run(p) => p.workspace.as_deref(),
-            Self::Read(_) | Self::Use(_) => None,
+            Self::Ask(p) => p.workspace.as_deref(),
+            Self::Read(_) | Self::Use(_) | Self::Time(_) => None,
         }
     }
 
@@ -311,9 +326,29 @@ impl Action {
                 text("The id", &p.id, 64)?;
                 p.find.iter().try_for_each(|s| text("find", s, 400))
             }
-            Self::Use(p) => text("The id", &p.id, 64),
+            Self::Time(_) => Ok(()),
+            Self::Ask(p) => text("Question", &p.question, 4096),
+            Self::Use(p) => {
+                text("The id", &p.id, 64)?;
+                if let Some(value) = &p.value {
+                    if p.press.is_none() {
+                        return Err(Error::say("Choose a field number with press."));
+                    }
+                    text("Value", value, 1024)?;
+                }
+                Ok(())
+            }
             Self::Look(_) => Ok(()),
             Self::Put(p) => {
+                if let Some(pages) = &p.pages {
+                    if p.keep || p.beside.is_some() || pages.is_empty() || pages.len() > 8 {
+                        return Err(Error::say(
+                            "Give one to eight pages without keep or beside.",
+                        ));
+                    }
+                    ids(pages)?;
+                    return text("Answer", &p.text, 32768);
+                }
                 text("The note", &p.text, if p.keep { 2000 } else { 65_536 })?;
                 if p.keep && p.beside.is_none() {
                     return Err(Error::say(
@@ -399,6 +434,9 @@ impl Name {
     }
     /// It reads or writes something that is not on this computer.
     pub const fn reaches_out(self) -> bool {
-        matches!(self, Self::Search | Self::Open | Self::Use | Self::Run)
+        matches!(
+            self,
+            Self::Search | Self::Open | Self::Use | Self::Run | Self::Ask
+        )
     }
 }

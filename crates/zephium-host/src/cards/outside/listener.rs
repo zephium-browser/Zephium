@@ -388,7 +388,7 @@ impl Pairing for Local {
         // The name comes from the program. It may not talk to the person.
         let name = pair.name.replace(['“', '”', '"'], "");
         let detail = format!(
-            "Look: see your notes, tasks and answers in {}, and which pages are open.\nWork: also search, open pages of its own, add notes and tasks, and tidy up.\nIt asks you again before it reads a site as you, and before anything that can’t be undone. What it sees goes to the service behind it.",
+            "Look: see your notes, tasks and answers in {}, and which pages are open.\nWork: also search, open pages of its own, add answers, notes and tasks, ask your agent, see time by workspace and tidy up.\nIt asks you again before it reads a site as you, and before sending, paying or making other commitments. What it sees goes to the service behind it.",
             if space.name.is_empty() { "this space" } else { &space.name }
         );
         if !reviewable(&detail) || !reviewable(&name) {

@@ -16,7 +16,7 @@ pub(super) struct Meter {
     owner: Option<(WindowId, WorkspaceId)>,
 }
 
-fn local_ms() -> i64 {
+pub(super) fn local_ms() -> i64 {
     let now = jiff::Zoned::now();
     now.timestamp().as_millisecond() + i64::from(now.offset().seconds()) * 1000
 }

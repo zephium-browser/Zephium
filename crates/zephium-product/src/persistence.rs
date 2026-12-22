@@ -67,6 +67,13 @@ fn decode<T: DeserializeOwned>(body: &str) -> Result<T, Error> {
     serde_json::from_str(body).map_err(|_| Error::Invalid)
 }
 #[derive(serde::Deserialize)]
+struct SavedSession(
+    outside::Session,
+    zephium_agents::Provider,
+    Vec<String>,
+    #[serde(default)] Option<ResourceId>,
+);
+#[derive(serde::Deserialize)]
 struct SavedTask(
     i64,
     Option<Check>,
@@ -80,7 +87,7 @@ impl Records {
         for (&id, s) in &self.sessions {
             rows.insert(
                 (OutsideRuns, id, 0),
-                encode((s.session, &s.provider, &s.steps))?,
+                encode((s.session, &s.provider, &s.steps, s.client))?,
             );
             for (i, item) in s.results.iter().enumerate() {
                 rows.insert((AgentResults, id, i as u64), encode(item)?);
@@ -137,8 +144,7 @@ impl Records {
             }
             match table {
                 OutsideRuns => {
-                    let (session, provider, steps): (outside::Session, _, Vec<String>) =
-                        decode(body)?;
+                    let SavedSession(session, provider, steps, client) = decode(body)?;
                     if session.scope.profile != profile
                         || session.run != id
                         || steps.len() > ITEMS
@@ -151,6 +157,7 @@ impl Records {
                         outside::SessionRecord {
                             session,
                             provider,
+                            client,
                             steps,
                             results: vec![],
                             log: Default::default(),

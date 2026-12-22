@@ -8,14 +8,14 @@ impl WorkspaceControl {
     pub(super) async fn look(&self, at: Place, p: catalog::Look) -> Told<Reply> {
         let scope = at.scope;
         let from = p.from.map_or(0, |n| n.saturating_sub(1)) as usize;
-        let label = at.caller.label.clone();
+        let caller = at.caller.clone();
         let sites = at.grant()?.sites;
         let flows = at.grant()?.workflows;
         let what = p.at;
         let mut reply = at
             .step(Right::Look, move |w| {
                 let rows = match what {
-                    At::Cards => cards(w, scope, &label, &sites)?,
+                    At::Cards => cards(w, scope, &caller, &sites)?,
                     At::Workspaces => workspaces(w, scope)?,
                     At::Tasks => tasks(w, scope)?,
                     At::Knowledge => knowledge(w, scope)?,
@@ -66,7 +66,12 @@ pub(super) fn count(n: usize, one: &str) -> String {
 /// The short name of the workspace itself.
 pub(super) fn here(w: &Worker, scope: Scope) -> Told<String> {
     let snapshot = w.snapshot(scope).map_err(refusal)?;
-    let ids: Vec<_> = snapshot.active.iter().map(|v| v.id.to_string()).collect();
+    let ids: Vec<_> = snapshot
+        .active
+        .iter()
+        .filter(|v| v.space == scope.space)
+        .map(|v| v.id.to_string())
+        .collect();
     let id = scope.workspace.ok_or(Refusal::NotFound)?;
     Ok(short(&id.to_string(), &ids))
 }
@@ -89,7 +94,7 @@ pub(super) fn kind(kind: &CardKind) -> &'static str {
     }
 }
 
-fn cards(w: &Worker, scope: Scope, label: &str, sites: &[String]) -> Told<Vec<Item>> {
+fn cards(w: &Worker, scope: Scope, caller: &Caller, sites: &[String]) -> Told<Vec<Item>> {
     let canvas = w
         .snapshot(scope)
         .map_err(refusal)?
@@ -101,7 +106,7 @@ fn cards(w: &Worker, scope: Scope, label: &str, sites: &[String]) -> Told<Vec<It
     for card in &canvas.cards {
         let mut facts = Vec::new();
         let mut title = open_words(&card.title);
-        let own = w.made_by(scope, card, label);
+        let own = w.made_by(scope, card, caller);
         if let CardKind::Page(id) = card.kind {
             let View::Page { title: at, url, .. } =
                 w.read(scope, Query::Page(id)).map_err(refusal)?
@@ -275,4 +280,69 @@ fn workflows(w: &Worker, scope: Scope, allowed: &[ResourceId]) -> Told<Vec<Item>
             ..Item::default()
         })
         .collect())
+}
+
+impl WorkspaceControl {
+    pub(super) async fn time(&self, at: Place) -> Told<Reply> {
+        self.may_work(&at)?;
+        if at.caller.session.is_some() {
+            return Err(Refusal::Bound);
+        }
+        let scope = at.scope;
+        at.step(Right::Change, move |w| {
+            let rows = w
+                .store
+                .today_by_workspace(scope, hours::local_ms())
+                .map_err(refusal)?;
+            let mut reply = Reply::said(if rows.is_empty() {
+                "No time recorded in this space today."
+            } else {
+                "Time recorded today in this space, busiest workspaces first."
+            });
+            for (name, ms) in rows {
+                let minutes = ms / 60_000;
+                let facts = match minutes {
+                    0 => "Under a minute".into(),
+                    1..60 => format!("{minutes} min"),
+                    _ => format!("{} h {} min", minutes / 60, minutes % 60),
+                };
+                reply.items.push(Item {
+                    title: open_words(&name),
+                    facts,
+                    ..Item::default()
+                });
+            }
+            Ok(reply)
+        })
+        .await
+    }
+
+    pub(super) async fn question(&self, at: Place, p: catalog::Ask) -> Told<Reply> {
+        if !safe(&p.question, 4096) {
+            return Err(Refusal::Private);
+        }
+        let visit = self.visit(&at, &p.question).await?;
+        let web = self.web()?;
+        web.tell(
+            visit.session.run,
+            workspace::Event::Step(workspace::Activity::Writing),
+        );
+        let answer = visit
+            .unless_stopped(async {
+                web.question(visit.key(), p.question).await.map_err(|_| {
+                    Refusal::say(
+                        "Zephium could not answer. Check the agent in Settings or try again later.",
+                    )
+                })
+            })
+            .await?;
+        at.still(Right::Change)?;
+        if !safe(&answer, 32768) {
+            return Err(Refusal::Private);
+        }
+        Ok(Reply {
+            text: Some(answer),
+            ..Reply::default()
+        })
+    }
 }

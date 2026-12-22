@@ -48,6 +48,7 @@ pub struct SessionRecord {
     pub steps: Vec<String>,
     pub session: Session,
     pub provider: agent::Provider,
+    pub(super) client: Option<ResourceId>,
     pub(super) log: BTreeMap<u64, (agent::Item, usize)>,
     pub(super) log_bytes: usize,
 }
@@ -354,6 +355,7 @@ impl Worker<'_> {
             SessionRecord {
                 session,
                 provider,
+                client: None,
                 log: BTreeMap::new(),
                 log_bytes: 0,
                 results: vec![],
@@ -414,8 +416,9 @@ impl ProductService {
         &self,
         key: Session,
         state: TaskState,
-        step: &'static str,
+        step: impl Into<String>,
     ) -> Result<(), Error> {
+        let step = step.into();
         self.on_worker(move |w| {
             let View::Task(task) = w.read(key.scope, Query::Task(key.run))? else {
                 return Err(Error::Missing);
@@ -431,7 +434,7 @@ impl ProductService {
             let base = w.snapshot(key.scope)?.revision;
             let result = (state == TaskState::Done).then(|| ResultBoard {
                 picture: None,
-                summary: step.into(),
+                summary: step.clone(),
                 pieces: vec![],
             });
             w.apply(

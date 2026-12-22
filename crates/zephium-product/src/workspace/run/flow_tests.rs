@@ -1201,3 +1201,29 @@ async fn a_page_that_led_elsewhere_is_not_read_as_the_person() {
     assert_eq!(run.state.record.last(), Some(&Activity::Refused));
     service.product.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_guest_question_carries_no_private_context_and_cannot_start_work() {
+    let script = Arc::new(Script(
+        Mutex::new(vec![
+            (0, vec![("say", json!("Compare the warranty periods."))]),
+            (
+                0,
+                vec![("say", json!("Done")), ("open", json!({"page": 1}))],
+            ),
+        ]),
+        Mutex::default(),
+    ));
+    let lead = model(script.clone());
+    let ask = || lead.guest_answer("What should I compare?".to_owned());
+    assert_eq!(ask().await.unwrap(), "Compare the warranty periods.");
+    assert!(ask().await.is_err());
+    let requests = script.1.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in requests.iter() {
+        assert!(request.tools.is_empty() && !request.native_search);
+        assert!(matches!(request.messages.as_slice(),
+            [WorkModelMessage::User(parts)] if matches!(parts.as_slice(),
+                [WorkModelPart::Text(words)] if words=="What should I compare?")));
+    }
+}
