@@ -55,6 +55,7 @@ impl Web for Guests {
     fn begin(
         &self,
         key: Key,
+        client: ResourceId,
         by: &str,
         words: &str,
     ) -> std::result::Result<mpsc::Receiver<Command>, p::Error> {
@@ -76,7 +77,7 @@ impl Web for Guests {
             adjustments: mpsc::channel(1).0,
         };
         self.book
-            .attend(runs, session, by.into(), words.into())
+            .attend(runs, session, client, by.into(), words.into())
             .map_err(|_| p::Error::Capacity)?;
         self.live
             .lock()
@@ -86,6 +87,14 @@ impl Web for Guests {
     }
     fn tell(&self, run: ResourceId, event: Event) {
         if let Ok(guest) = self.guest(run) {
+            if let Event::Step(w::Activity::Read(card, _) | w::Activity::Used(card, _)) = &event
+                && self
+                    .visible
+                    .page(guest.host.runs.scope, *card, None)
+                    .is_some_and(|p| p.anonymous)
+            {
+                self.visible.outdate(*card);
+            }
             guest.host.web.held.hear(&event);
             let _ = guest.events.try_send(Update::Agent(event));
         }
@@ -138,7 +147,12 @@ impl Web for Guests {
                 // It may wait for a page the person is asked about. Neither a
                 // stopped run nor a closing profile waits with it.
                 tokio::select! {
-                    _ = show => {}
+                    _ = show => {
+                        if guest.host.runs.visible.page(key.scope(),card,None).is_some_and(|p|p.anonymous) {
+                            guest.host.runs.visible.outdate(card);
+                            let _ = guest.events.try_send(Update::Resting);
+                        }
+                    }
                     () = gone.closed() => {}
                     _ = closing.wait_for(|now| *now) => {}
                 }
@@ -177,6 +191,9 @@ impl Web for Guests {
             Err(_) => authority::Decision::Refused(authority::Refusal::Scope),
         }
     }
+    fn bind_value(&self, key: Key, action: &mut w::Action, value: Option<String>) -> Result<()> {
+        self.guest(key.run)?.host.bind_value(action, value)
+    }
     async fn press(
         &self,
         key: Key,
@@ -208,6 +225,22 @@ impl Web for Guests {
             .filter(|p| browser::safe(p))
             .collect::<Vec<_>>()
             .join("\n"))
+    }
+    async fn question(&self, key: Key, words: String) -> Result<String> {
+        let guest = self.guest(key.run)?;
+        let runs = &guest.host.runs;
+        runs.check(key)?;
+        runs.allowed().map_err(|_| Error::Unavailable)?;
+        let disabled = runs.jobs.until_disabled(true);
+        tokio::select! {
+            biased;
+            _ = disabled => Err(Error::Unavailable),
+            result = async {
+                let model = runs.model().await.map_err(|_| Error::Unavailable)?;
+                runs.check(key)?;
+                model.guest_answer(words).await
+            } => result,
+        }
     }
     fn site_allowed(&self, client: &str, site: &str) {
         if let Some(keep) = self.on_site.get() {
