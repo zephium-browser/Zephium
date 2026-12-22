@@ -57,7 +57,7 @@ pub struct Recipe {
     pub corners: Corners,
     pub density: Density,
     pub text: Type,
-    #[serde(default)]
+    #[serde(default = "geist")]
     pub face: Face,
     pub pattern: Pattern,
 }
@@ -78,10 +78,9 @@ fn tint<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<[u16; 2]>, 
     }
 }
 
-impl Default for Face {
-    fn default() -> Self {
-        Self::Geist
-    }
+/// A look saved before there was a choice.
+fn geist() -> Face {
+    Face::Geist
 }
 
 pub const ORIGINAL: Recipe = Recipe {

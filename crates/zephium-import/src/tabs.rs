@@ -640,10 +640,7 @@ mod tests {
         assert_eq!(chromium(profile.path()).unwrap().len(), 1);
         let later = format!("Session_{}", 301 + TOGETHER);
         std::fs::write(sealed.join(later), b"SNSS").unwrap();
-        assert!(matches!(
-            chromium(profile.path()),
-            Err(ImportError::Sealed)
-        ));
+        assert!(matches!(chromium(profile.path()), Err(ImportError::Sealed)));
     }
 
     /// Packs without compressing: one run of literals.
