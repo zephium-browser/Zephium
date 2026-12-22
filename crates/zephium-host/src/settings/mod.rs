@@ -157,14 +157,27 @@ pub enum SettingChange {
     Bind {
         command: String,
         accelerator: Option<String>,
-        /// Takes it from the command that has it now.
-        replace: bool,
+        replace: Option<&'static str>,
     },
     ResetKey(String),
     ResetKeys,
 }
 pub type SettingsOwner = Owner<SettingChange, Settings>;
 const WRITE: &str = "Couldn’t save settings. Try again.";
+fn check_binding(outcome: KeymapOutcome) -> Result<()> {
+    match outcome {
+        KeymapOutcome::Applied => Ok(()),
+        KeymapOutcome::Stale => Err(crate::owner::STALE),
+        KeymapOutcome::Conflict { .. } => {
+            Err("Another command already uses this shortcut. Clear it there first.")
+        }
+        KeymapOutcome::Reserved => Err("The system or a text editor needs this shortcut."),
+        KeymapOutcome::Fixed => Err("This shortcut can’t be changed."),
+        KeymapOutcome::Unavailable => Err(WRITE),
+        _ => Err("Choose a command and a shortcut that won’t type text."),
+    }
+}
+
 fn imported_display(
     store: &SqliteStore,
     profile: zephium_core::ids::ProfileId,
@@ -290,29 +303,19 @@ pub(crate) fn load_scoped(
                     command,
                     accelerator,
                     replace,
-                } => match keymap_bind(&store, &map, || true, command, accelerator, replace) {
-                    KeymapOutcome::Applied => {}
-                    KeymapOutcome::Conflict { .. } => {
-                        return Err(
-                            "Another command already uses this shortcut. Clear it there first.",
-                        )
-                    }
-                    KeymapOutcome::Reserved => {
-                        return Err("The system or a text editor needs this shortcut.")
-                    }
-                    KeymapOutcome::Fixed => return Err("This shortcut can’t be changed."),
-                    KeymapOutcome::Unavailable => return Err(WRITE),
-                    _ => return Err("Choose a command and a shortcut that won’t type text."),
-                },
+                } => check_binding(keymap_bind(
+                    &store,
+                    &map,
+                    || true,
+                    command,
+                    accelerator,
+                    replace,
+                ))?,
                 SettingChange::ResetKey(command) => {
-                    if !keymap_reset(&store, &map, || true, Some(command)) {
-                        return Err(WRITE);
-                    }
+                    check_binding(keymap_reset(&store, &map, || true, Some(command)))?
                 }
                 SettingChange::ResetKeys => {
-                    if !keymap_reset(&store, &map, || true, None) {
-                        return Err(WRITE);
-                    }
+                    check_binding(keymap_reset(&store, &map, || true, None))?
                 }
             }
             let mut next = Settings {
@@ -421,7 +424,7 @@ async fn shortcut_collision_preserves_the_original_binding_and_settings_reopen()
         .ask(SettingChange::Bind {
             command: a.id.clone(),
             accelerator: b.accelerator.clone(),
-            replace: false,
+            replace: None,
         })
         .unwrap()
         .await
@@ -473,4 +476,153 @@ async fn shortcut_collision_preserves_the_original_binding_and_settings_reopen()
         PreferenceValue::Number(15)
     ));
     assert!(restored.drain().await);
+}
+
+#[tokio::test]
+async fn resetting_a_displaced_shortcut_cannot_duplicate_a_saved_binding() {
+    let store = Arc::new(SqliteStore::in_memory().unwrap());
+    let open = || load(store.clone(), Arc::default()).unwrap().0;
+    let settings = open();
+    let keys = settings
+        .latest()
+        .value
+        .keymap
+        .iter()
+        .find(|e| e.id == "tab.close")
+        .unwrap()
+        .accelerator
+        .clone()
+        .unwrap();
+    let take = |command: &str, from: &'static str| SettingChange::Bind {
+        command: command.into(),
+        accelerator: Some(keys.clone()),
+        replace: Some(from),
+    };
+    let ask = async |change| settings.ask(change).unwrap().await.unwrap();
+    ask(take("tab.new", "tab.close")).await.unwrap();
+    let saved = store.app_setting("keymap").unwrap();
+    let reset = SettingChange::ResetKey("tab.close".into());
+    assert!(ask(reset).await.unwrap_err().contains("already uses"));
+    assert_eq!(store.app_setting("keymap").as_deref(), Some(saved.as_str()));
+    assert!(settings.drain().await);
+    let reopened = open();
+    let owners = || {
+        reopened
+            .latest()
+            .value
+            .keymap
+            .iter()
+            .filter(|e| e.accelerator.as_ref() == Some(&keys))
+            .map(|e| e.id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(owners(), ["tab.new"]);
+    reopened
+        .ask(take("tab.close", "tab.new"))
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(owners(), ["tab.close"]);
+    assert!(reopened.drain().await);
+}
+
+#[tokio::test]
+async fn freeing_a_shortcut_invalidates_approval_and_preserves_the_other_binding() {
+    let store = Arc::new(SqliteStore::in_memory().unwrap());
+    let open = || load(store.clone(), Arc::default()).unwrap().0;
+    let settings = open();
+    let alternate = if cfg!(target_os = "macos") {
+        "tab.next.alt"
+    } else {
+        "nav.reload.alt"
+    };
+    let initial = settings.latest();
+    let keys = |id: &str| {
+        initial
+            .value
+            .keymap
+            .iter()
+            .find(|e| e.id == id)
+            .unwrap()
+            .accelerator
+            .clone()
+            .unwrap()
+    };
+    let other = keys(alternate);
+    let close = keys("tab.close");
+    let ask = async |change| settings.ask(change).unwrap().await.unwrap();
+    ask(SettingChange::Bind {
+        command: "tab.new".into(),
+        accelerator: Some(other.clone()),
+        replace: Some(alternate),
+    })
+    .await
+    .unwrap();
+    let pending = SettingChange::Bind {
+        command: "tab.new".into(),
+        accelerator: Some(close.clone()),
+        replace: Some("tab.close"),
+    };
+    ask(SettingChange::Bind {
+        command: "tab.close".into(),
+        accelerator: None,
+        replace: None,
+    })
+    .await
+    .unwrap();
+    let saved = store.app_setting("keymap").unwrap();
+    assert_eq!(ask(pending).await, Err(crate::owner::STALE));
+    assert_eq!(store.app_setting("keymap").as_deref(), Some(saved.as_str()));
+    ask(SettingChange::ResetKey("tab.close".into()))
+        .await
+        .unwrap();
+    assert!(settings.drain().await);
+    let reopened = open();
+    let latest = reopened.latest();
+    let entry = |id: &str| latest.value.keymap.iter().find(|e| e.id == id).unwrap();
+    assert_eq!(entry("tab.close").accelerator, Some(close));
+    assert_eq!(entry("tab.new").accelerator, Some(other));
+    assert!(entry(alternate).customized && entry(alternate).accelerator.is_none());
+    assert!(reopened.drain().await);
+}
+
+#[tokio::test]
+async fn fixed_pane_shortcut_cannot_be_taken() {
+    let store = Arc::new(SqliteStore::in_memory().unwrap());
+    let open = || load(store.clone(), Arc::default()).unwrap().0;
+    let settings = open();
+    let initial = settings.latest();
+    let fixed = "work.pane.openInBrowse";
+    let keys = |view: &Settings, id: &str| {
+        view.keymap
+            .iter()
+            .find(|e| e.id == id)
+            .unwrap()
+            .accelerator
+            .clone()
+    };
+    let chord = keys(&initial.value, fixed);
+    assert!(chord.is_some());
+    let usual = keys(&initial.value, "tab.new");
+    let saved = store.app_setting("keymap");
+    for replace in [None, Some(fixed)] {
+        let reply = settings
+            .ask(SettingChange::Bind {
+                command: "tab.new".into(),
+                accelerator: chord.clone(),
+                replace,
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        assert_eq!(reply, Err("This shortcut can’t be changed."));
+        assert_eq!(store.app_setting("keymap"), saved);
+    }
+    assert!(settings.drain().await);
+    let reopened = open();
+    let view = reopened.latest();
+    assert_eq!(keys(&view.value, "tab.new"), usual);
+    assert_eq!(keys(&view.value, fixed), chord);
+    assert!(reopened.drain().await);
 }

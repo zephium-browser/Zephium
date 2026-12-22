@@ -791,7 +791,7 @@ async fn settings_are_shared_between_windows_and_only_confirmed_changes_survive(
         Ask::Set(SettingChange::Bind {
             command: "tab.new".into(),
             accelerator: Some("CmdOrCtrl+W".into()),
-            replace: false,
+            replace: None,
         }),
     ];
     if !Preference::Protection.spec().available {
