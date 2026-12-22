@@ -6,24 +6,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::{px, Pixels, Point};
-use zephium_ui::tokens::size;
-
-/// How long the pointer rests on the line before the card comes.
-const REST: Duration = Duration::from_millis(70);
-/// The same near the page, where a pointer that went too far turns back.
-const BORDER: Duration = Duration::from_millis(260);
-/// At the edge of the window nothing else can be meant.
-const EDGE: Duration = Duration::from_millis(45);
-/// Who moves along the line for so long is looking for something on it.
-const ALONG: Duration = Duration::from_millis(300);
-/// How long the card stays once the pointer has left it.
-const STAYS: Duration = Duration::from_millis(480);
-/// Moving less than this is resting.
-const STILL: f64 = 4.;
-/// How wide the side of the line is that borders on the page.
-const NEXT_TO_PAGE: f32 = 12.;
-/// A card that came by key stays until the pointer has gone this far.
-const TOUCHED: f64 = 24.;
+use zephium_ui::tokens::{motion, size, space};
 
 /// Where the pointer is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +49,11 @@ enum Called {
     At(Point<Pixels>),
 }
 
+/// Moving less than this is resting.
+fn near(a: Point<Pixels>, b: Point<Pixels>, by: Pixels) -> bool {
+    (a - b).magnitude() < f64::from(f32::from(by))
+}
+
 impl Near {
     /// It came by key, with the pointer somewhere else.
     pub fn called(&mut self) {
@@ -95,7 +83,7 @@ impl Near {
             self.called = Called::At(at);
         }
         if let Called::At(from) = self.called {
-            if zone == Zone::Away && (at - from).magnitude() < TOUCHED {
+            if zone == Zone::Away && near(at, from, space::s24()) {
                 return Turn::Nothing;
             }
             self.called = Called::No;
@@ -111,9 +99,7 @@ impl Near {
             self.left = None;
             if !out && zone == Zone::Line {
                 self.came.get_or_insert(now);
-                let moved = self
-                    .rest
-                    .is_none_or(|(_, was)| (at - was).magnitude() > STILL);
+                let moved = self.rest.is_none_or(|(_, was)| !near(at, was, space::s4()));
                 if moved {
                     self.rest = Some((now, at));
                 }
@@ -130,9 +116,9 @@ impl Near {
             };
             if held {
                 self.left = Some(now);
-                return Turn::Later(STAYS);
+                return Turn::Later(motion::card_stays());
             }
-            return match (left + STAYS).checked_duration_since(now) {
+            return match (left + motion::card_stays()).checked_duration_since(now) {
                 Some(rest) if !rest.is_zero() => Turn::Later(rest),
                 _ => {
                     self.left = None;
@@ -145,11 +131,11 @@ impl Near {
             return Turn::Nothing;
         };
         let due = if at.x <= px(1.) {
-            since + EDGE
-        } else if at.x > size::tools() - px(NEXT_TO_PAGE) {
-            since + BORDER
+            since + motion::near_edge()
+        } else if at.x > size::tools() - space::s12() {
+            since + motion::near_page()
         } else {
-            (since + REST).min(came + ALONG)
+            (since + motion::near()).min(came + motion::near_along())
         };
         match due.checked_duration_since(now) {
             Some(rest) if !rest.is_zero() => Turn::Later(rest),
@@ -165,7 +151,14 @@ impl Near {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::point;
+
+    fn ms(ms: u64) -> Duration {
+        Duration::from_secs_f64(ms as f64 / 1000.)
+    }
+
+    fn point(x: f32, y: f32) -> Point<Pixels> {
+        gpui::point(px(x), px(y))
+    }
 
     /// Plays a pointer's way, a place every 8 ms as a mouse reports it, and
     /// says when the card came.
@@ -180,17 +173,17 @@ mod tests {
             } else {
                 Zone::Away
             };
-            if near.moved(zone, point(px(x), px(y)), false, false, at) == Turn::Come {
+            if near.moved(zone, point(x, y), false, false, at) == Turn::Come {
                 return Some((at - start).as_millis() as u64);
             }
-            at += Duration::from_millis(8);
+            at += ms(8);
         }
-        let end = at + Duration::from_millis(then);
+        let end = at + ms(then);
         while at < end {
             if near.turn(false, false, at) == Turn::Come {
                 return Some((at - start).as_millis() as u64);
             }
-            at += Duration::from_millis(8);
+            at += ms(8);
         }
         None
     }
@@ -208,7 +201,7 @@ mod tests {
     fn a_pointer_that_rests_on_the_line_brings_the_card() {
         let way = line((400., 300.), (28., 180.), 20);
         let came = plays(&way, 400).expect("came");
-        assert!(came >= 160 && came < 300, "{came}");
+        assert!((160..300).contains(&came), "{came}");
         // Flung against the edge of the screen it is there sooner.
         let mut way = line((400., 300.), (0., 300.), 8);
         way.extend([(0., 301.); 4]);
@@ -233,8 +226,8 @@ mod tests {
     #[test]
     fn it_goes_a_while_after_the_pointer_left_and_not_while_it_is_used() {
         let start = Instant::now();
-        let at = |ms: u64| start + Duration::from_millis(ms);
-        let away = point(px(600.), px(300.));
+        let at = |after: u64| start + ms(after);
+        let away = point(600., 300.);
         let mut near = Near::default();
         assert!(matches!(
             near.moved(Zone::Away, away, true, false, at(0)),
@@ -242,7 +235,7 @@ mod tests {
         ));
         assert!(matches!(near.turn(true, false, at(400)), Turn::Later(_)));
         // Back in time, it stays.
-        near.moved(Zone::Card, point(px(200.), px(300.)), true, false, at(410));
+        near.moved(Zone::Card, point(200., 300.), true, false, at(410));
         assert_eq!(near.turn(true, false, at(900)), Turn::Nothing);
         near.moved(Zone::Away, away, true, false, at(1000));
         assert_eq!(near.turn(true, false, at(1500)), Turn::Go);
@@ -259,10 +252,10 @@ mod tests {
         let start = Instant::now();
         let mut near = Near::default();
         near.called();
-        let mut at = |x: f32, ms: u64| {
-            let now = start + Duration::from_millis(ms);
-            near.moved(Zone::Away, point(px(x), px(300.)), true, false, now);
-            near.turn(true, false, now + STAYS)
+        let mut at = |x: f32, after: u64| {
+            let now = start + ms(after);
+            near.moved(Zone::Away, point(x, 300.), true, false, now);
+            near.turn(true, false, now + motion::card_stays())
         };
         assert_eq!(at(600., 0), Turn::Nothing);
         assert_eq!(at(606., 5000), Turn::Nothing);
@@ -272,19 +265,13 @@ mod tests {
     #[test]
     fn sent_away_under_the_pointer_it_waits_until_the_pointer_was_elsewhere() {
         let start = Instant::now();
-        let at = |ms: u64| start + Duration::from_millis(ms);
-        let here = point(px(28.), px(180.));
+        let at = |after: u64| start + ms(after);
+        let here = point(28., 180.);
         let mut near = Near::default();
         near.send_away();
         near.moved(Zone::Line, here, false, false, at(0));
         assert_eq!(near.turn(false, false, at(900)), Turn::Nothing);
-        near.moved(
-            Zone::Away,
-            point(px(300.), px(180.)),
-            false,
-            false,
-            at(1000),
-        );
+        near.moved(Zone::Away, point(300., 180.), false, false, at(1000));
         near.moved(Zone::Line, here, false, false, at(1100));
         assert_eq!(near.turn(false, false, at(1200)), Turn::Come);
     }

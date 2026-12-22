@@ -313,6 +313,8 @@ icon_l = 20
 # The mark of a state: an agent's ring, a check's tick.
 mark = 14
 dot = 6
+# On a tool, or at a row's end: it waits for the person.
+waits = 7
 # The ring of a button that works.
 ring_s = 9
 ring_m = 11
@@ -461,6 +463,16 @@ menu_next = 160
 fresh = 1100
 # How long the pointer rests on a workspace before a quick look at it opens.
 peek = 500
+# The hidden card comes for a pointer that rests on the line of tools: this
+# long, longer beside the page, where one that went too far turns back, and
+# shorter at the edge of the window, where nothing else can be meant.
+near = 70
+near_page = 260
+near_edge = 45
+# Who moves along the line for so long is looking for something on it.
+near_along = 300
+# How long the card stays once the pointer has left it.
+card_stays = 480
 # How fast a thing warms under the pointer, and how slowly it cools again.
 warm = 60
 cool = 180

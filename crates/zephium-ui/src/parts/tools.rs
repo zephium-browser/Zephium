@@ -161,7 +161,7 @@ impl RenderOnce for ToolButton {
                         None => el.child(Glyph::new(self.sign).size(size::tool_icon()).color(ink)),
                     })
                     .when(self.waits, |el| {
-                        let dot = px(7.);
+                        let dot = size::waits();
                         el.child(
                             div()
                                 .absolute()
@@ -329,7 +329,7 @@ impl DoingRow {
     }
     /// It waits for the person.
     pub fn waits(self, look: &crate::tokens::Look) -> Self {
-        let dot = px(7.);
+        let dot = size::waits();
         self.end(div().size(dot).rounded(dot / 2.).bg(look.status.wait.solid))
     }
     pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {

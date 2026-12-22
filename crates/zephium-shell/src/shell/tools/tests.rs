@@ -8,6 +8,10 @@ use super::*;
 use crate::shell::bench::{run, Bench};
 use crate::shell::places::Panel;
 
+fn frame() -> Duration {
+    Duration::from_secs_f64(1. / 60.)
+}
+
 fn draw(b: &mut Bench) -> anyhow::Result<()> {
     b.cx.update_window(b.window, |_, w, cx| {
         w.simulate_next_frame(cx);
@@ -17,8 +21,8 @@ fn draw(b: &mut Bench) -> anyhow::Result<()> {
 
 /// Lets time pass, a frame at a time.
 fn pass(b: &mut Bench, millis: u64) -> anyhow::Result<()> {
-    for _ in 0..millis.div_ceil(16) {
-        b.cx.advance_clock(Duration::from_millis(16));
+    for _ in 0..(millis * 60).div_ceil(1000) {
+        b.cx.advance_clock(frame());
         b.cx.run_until_parked();
         draw(b)?;
     }

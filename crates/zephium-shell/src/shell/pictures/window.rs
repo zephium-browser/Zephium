@@ -71,7 +71,7 @@ fn fill(shots: &mut Shots) -> anyhow::Result<()> {
         s.new_note("What matters".into());
         let pages: Vec<_> = s.cards().iter().map(|c| c.id).take(3).collect();
         for id in pages {
-            s.enqueue(crate::model::Ask::App(AppAction::Make(id.into())));
+            s.enqueue(crate::model::Ask::App(AppAction::Make(id)));
         }
     })?;
     shots.bench.settle(

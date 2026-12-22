@@ -1329,7 +1329,7 @@ fn sidebar_swipe_cost() -> anyhow::Result<()> {
             times.push(start.elapsed());
             if i == 29 {
                 let off = b.read(|s| s.swipe_offset()) + delta * 30.;
-                assert!(off.abs() < gpui::px(0.01), "{off:?}");
+                assert!(f32::from(off).abs() < 0.01, "{off:?}");
             }
         }
         assert_eq!(b.read(|s| s.store.state.canvas.outline.len()), 200);
