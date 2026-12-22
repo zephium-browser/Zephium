@@ -203,14 +203,25 @@ impl RenderOnce for Living {
         if cols > 0 {
             let series = values.len();
             let index = choice.hover.filter(|&i| i < series).unwrap_or(series - 1);
-            let name = short(&self.rows[index + 1][0]);
-            let main = self.rows[index + 1][c].clone();
+            // The latest of a course speaks for it, and a total for its parts.
+            // Any other table has no line above the rest.
+            let sum = self.grid.as_ref().filter(|_| choice.hover.is_none());
+            let sum = sum.and_then(|g| g.rows.get(g.sums.iter().position(|s| *s)?));
+            let quiet = self.grid.is_some() && !dated && choice.hover.is_none() && sum.is_none();
+            let name = match sum {
+                Some((name, _)) => name.to_string(),
+                None => short(&self.rows[index + 1][0]),
+            };
+            let main = match sum.and_then(|(_, cells)| cells.get(c - 1)) {
+                Some(cell) => cell.words.clone(),
+                None => self.rows[index + 1][c].clone(),
+            };
             let mut caption = if cols > 1 {
                 format!("{} · {name}", head[c])
             } else {
                 name
             };
-            if index > 0 && (dated || weekday(&self.rows[index + 1][0])) {
+            if sum.is_none() && index > 0 && (dated || weekday(&self.rows[index + 1][0])) {
                 let prior = values[index - 1];
                 let pct = (values[index] - prior) / prior.abs() * 100.;
                 if pct.is_finite() {
@@ -297,14 +308,16 @@ impl RenderOnce for Living {
                     .items_center()
                     .gap(z.of(space::s8()))
                     .flex_none()
-                    .child(words(main, text::heading(), 1, look.ink.primary, z))
-                    .child(div().min_w_0().flex_1().child(words(
-                        caption,
-                        text::small(),
-                        1,
-                        look.ink.secondary,
-                        z,
-                    )))
+                    .when(!quiet, |el| {
+                        el.child(words(main, text::heading(), 1, look.ink.primary, z))
+                            .child(div().min_w_0().flex_1().child(words(
+                                caption,
+                                text::small(),
+                                1,
+                                look.ink.secondary,
+                                z,
+                            )))
+                    })
                     .child(div().absolute().right_0().child(controls)),
             );
         }

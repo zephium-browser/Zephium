@@ -50,8 +50,11 @@ impl RenderOnce for Bars {
             .iter()
             .map(|b| super::wide(&b.name, text::label(), cx));
         let names = names.fold(72f32, f32::max).min(220.).ceil() + 1.;
-        let values = self.bars.iter().map(|b| b.value.chars().count()).max();
-        let values = (values.unwrap_or(0) as f32 * 7.6).clamp(44., 130.);
+        let values = self
+            .bars
+            .iter()
+            .map(|b| super::wide(&b.value, text::label(), cx));
+        let values = values.fold(43f32, f32::max).min(160.).ceil() + 1.;
         let any = self.bars.iter().any(|b| b.picked);
         let trace = self.trace;
         div()

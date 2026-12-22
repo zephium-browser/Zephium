@@ -41,6 +41,17 @@ fn things(rows: &[zephium_host::cards::runs::Row]) -> bool {
     rows.len() > 1 && own * 2 > rows.len()
 }
 
+/// What a chart's amounts are, told once above it, and the unit that stands
+/// at each of them: "Remaining capacity in %" is told, and "%" stands.
+fn measure(unit: &str) -> (&str, &str) {
+    if unit.chars().count() <= 12 {
+        return ("", unit);
+    }
+    let last = unit.split_whitespace().last().unwrap_or_default();
+    let last = last.trim_matches(['(', ')']);
+    (unit, if last.chars().count() <= 6 { last } else { "" })
+}
+
 /// Pictures and films, which stand side by side.
 fn shows(block: &Block) -> bool {
     matches!(
@@ -448,20 +459,24 @@ impl AnswerLayer {
                 unit,
                 points,
                 course: true,
-            } => Course {
-                id,
-                points: points
-                    .iter()
-                    .map(|p| {
-                        let v = p.value as f64 / 1e6;
-                        (p.label.clone().into(), quantity(v, unit).into(), v as f32)
-                    })
-                    .collect(),
-                unit: SharedString::default(),
-                scale: s,
+            } => {
+                let (told, unit) = measure(unit);
+                Course {
+                    id,
+                    points: points
+                        .iter()
+                        .map(|p| {
+                            let v = p.value as f64 / 1e6;
+                            (p.label.clone().into(), quantity(v, unit).into(), v as f32)
+                        })
+                        .collect(),
+                    unit: told.to_owned().into(),
+                    scale: s,
+                }
+                .into_any_element()
             }
-            .into_any_element(),
             Section::Chart { unit, points, .. } => {
+                let (told, unit) = measure(unit);
                 let longs: Vec<f32> = points.iter().map(|p| p.value as f32 / 1e6).collect();
                 look::Bars {
                     id,
@@ -478,7 +493,7 @@ impl AnswerLayer {
                             new: self.fresh(id, i),
                         })
                         .collect(),
-                    unit: SharedString::default(),
+                    unit: told.to_owned().into(),
                     trace: trace.clone(),
                     scale: s,
                 }
