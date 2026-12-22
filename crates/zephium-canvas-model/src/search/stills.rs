@@ -10,6 +10,8 @@ const MOST: f32 = 340.;
 const LOSS: f32 = 1.18;
 /// Whatever is smaller cannot be made out.
 const SLIM: f32 = 84.;
+/// Fewer than these beside the first show little of a thing.
+const ENOUGH: usize = 5;
 /// The most columns after the first picture.
 const COLUMNS: usize = 6;
 
@@ -21,8 +23,9 @@ pub fn stills_high(width: f32) -> f32 {
 
 /// One picture large, and after it the others alone or one over another, each
 /// in its own shape. They are widened a little so that they end where the
-/// sheet does. Where there are too few for that they end early.
-pub fn stills(ratios: &[f32], width: f32) -> Vec<Rect> {
+/// sheet does. Where there are too few for that they end early. Those after
+/// the first `large` ones are too small to be as high as the row.
+pub fn stills(ratios: &[f32], large: usize, width: f32) -> Vec<Rect> {
     let high = stills_high(width);
     let Some((first, rest)) = ratios.split_first() else {
         return Vec::new();
@@ -33,7 +36,14 @@ pub fn stills(ratios: &[f32], width: f32) -> Vec<Rect> {
         columns: Vec::new(),
     };
     let mut columns = Vec::new();
-    try_columns(rest, high, width - first, first, &mut columns, &mut best);
+    let small = ratios.len().saturating_sub(large.max(1));
+    let row = Row {
+        high,
+        room: width - first,
+        first,
+        small,
+    };
+    row.try_columns(rest, &mut columns, &mut best);
     let taken: f32 = best.columns.iter().map(|c| c.wide).sum();
     let gaps = TIGHT * best.columns.len() as f32;
     let by = ((width - gaps) / (first + taken)).clamp(0.5, LOSS);
@@ -74,45 +84,64 @@ struct Best {
     columns: Vec<Column>,
 }
 
-/// Every way to stand them in columns that fits, for there are few.
-fn try_columns(
-    rest: &[f32],
+struct Row {
     high: f32,
     room: f32,
     first: f32,
-    columns: &mut Vec<Column>,
-    best: &mut Best,
-) {
-    let taken: f32 = columns.iter().map(|c| c.wide).sum();
-    let gaps = TIGHT * columns.len() as f32;
-    let by = (room + first - gaps) / (first + taken);
-    // One as high as the first takes the eye from it.
-    let alone = columns.iter().filter(|c| !c.two).count() as f32;
-    let slim = columns.iter().filter(|c| c.least * by.min(1.) < SLIM);
-    let cost = 2. * by.max(1. / by).ln() + 0.08 * alone + 0.2 * slim.count() as f32;
-    if cost < best.cost {
-        *best = Best {
-            cost,
-            columns: columns.clone(),
+    /// So many at the end do not stand alone.
+    small: usize,
+}
+
+impl Row {
+    /// Every way to stand them in columns that fits, for there are few.
+    fn try_columns(&self, rest: &[f32], columns: &mut Vec<Column>, best: &mut Best) {
+        let &Self {
+            high,
+            room,
+            first,
+            small,
+        } = self;
+        let taken: f32 = columns.iter().map(|c| c.wide).sum();
+        let gaps = TIGHT * columns.len() as f32;
+        let by = (room + first - gaps) / (first + taken);
+        // One as high as the first takes the eye from it.
+        let alone = columns.iter().filter(|c| !c.two).count() as f32;
+        let slim = columns.iter().filter(|c| c.least * by.min(1.) < SLIM);
+        let shown = columns
+            .iter()
+            .map(|c| 1 + usize::from(c.two))
+            .sum::<usize>();
+        let left = (rest.len() + shown).min(ENOUGH).saturating_sub(shown);
+        let cost = 2. * by.max(1. / by).ln()
+            + 0.08 * alone
+            + 0.2 * slim.count() as f32
+            + 0.04 * left as f32;
+        if cost < best.cost {
+            *best = Best {
+                cost,
+                columns: columns.clone(),
+            };
+        }
+        if columns.len() == COLUMNS || by < 1. / LOSS {
+            return;
+        }
+        let mut next = |wide: f32, least: f32, two: bool| {
+            let least = wide.min(least);
+            columns.push(Column { wide, least, two });
+            let used = 1 + usize::from(two);
+            self.try_columns(&rest[used..], columns, best);
+            columns.pop();
         };
-    }
-    if columns.len() == COLUMNS || by < 1. / LOSS {
-        return;
-    }
-    let mut next = |wide: f32, least: f32, two: bool| {
-        let least = wide.min(least);
-        columns.push(Column { wide, least, two });
-        let used = 1 + usize::from(two);
-        try_columns(&rest[used..], high, room, first, columns, best);
-        columns.pop();
-    };
-    if let [one, two, ..] = rest {
-        let (one, two) = (shape(*one), shape(*two));
-        let wide = (high - TIGHT) / (1. / one + 1. / two);
-        next(wide, wide / one.max(two), true);
-    }
-    if let [one, ..] = rest {
-        next(shape(*one) * high, high, false);
+        if let [one, two, ..] = rest {
+            let (one, two) = (shape(*one), shape(*two));
+            let wide = (high - TIGHT) / (1. / one + 1. / two);
+            next(wide, wide / one.max(two), true);
+        }
+        if let [one, ..] = rest
+            && rest.len() > small
+        {
+            next(shape(*one) * high, high, false);
+        }
     }
 }
 
@@ -125,7 +154,7 @@ fn pictures_of_a_thing_end_together_and_none_is_cut_much() {
     let place = [0.75, 0.75, 1.33];
     for ratios in [&film[..], &person, &place] {
         for width in [460., 664., 828., 1028.] {
-            let rects = stills(ratios, width);
+            let rects = stills(ratios, ratios.len(), width);
             let high = stills_high(width);
             assert!(rects.len() >= 2 && rects.len() <= ratios.len());
             let end = rects.iter().map(|r| r.end().x).fold(0., f32::max);
@@ -141,9 +170,21 @@ fn pictures_of_a_thing_end_together_and_none_is_cut_much() {
             }
         }
     }
-    assert!(stills(&[], 900.).is_empty());
+    // A row does not stop at two while there are more.
+    let faces = [1.78, 1.5, 1.33, 0.63, 0.8, 0.7, 0.7, 0.67, 0.81];
+    assert!(stills(&faces, 9, 1028.).len() > 4);
+    assert!(stills(&[], 0, 900.).is_empty());
     // A single one keeps its shape.
-    let one = stills(&[0.7], 1028.);
+    let one = stills(&[0.7], 1, 1028.);
     assert_eq!(one.len(), 1);
     assert!(one[0].size.x < 300.);
+    // Small ones never stand as high as the row.
+    let place = [0.75, 1.44, 1.33, 0.75, 1., 0.91, 1., 0.78, 1., 0.8];
+    for width in [460., 664., 1028.] {
+        let rects = stills(&place, 1, width);
+        let high = stills_high(width);
+        assert!(rects.len() > 2 && rects[1..].iter().all(|r| r.size.y < high * 0.75));
+        let end = rects.iter().map(|r| r.end().x).fold(0., f32::max);
+        assert!(end > width - 1. && end <= width + 0.5, "{end} of {width}");
+    }
 }

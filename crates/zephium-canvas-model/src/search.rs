@@ -134,6 +134,8 @@ pub struct SheetPlan {
     pub words: f32,
     /// The width of each picture over its height.
     pub shots: Vec<f32>,
+    /// How many of them, from the first, are sharp enough to stand alone.
+    pub large: usize,
     /// Pictures are what was searched for, so they fill the sheet.
     pub wall: bool,
     /// Pictures of the thing are on their way, and how each is shaped is not
@@ -403,7 +405,7 @@ fn thing(plan: &SheetPlan, mut y: f32, place: &mut SheetPlace) -> f32 {
         y = shots(plan, y, width, 12, place);
     } else if plan.awaited || !plan.shots.is_empty() {
         y += 22.;
-        let all = stills(&plan.shots, width).into_iter();
+        let all = stills(&plan.shots, plan.large, width).into_iter();
         place.shots = all.map(|r| r.translated(Point::new(0., y))).collect();
         y += stills_high(width);
     }

@@ -149,9 +149,6 @@ impl Laid {
     }
 }
 
-/// How long the place of pictures stays empty until they tell their shapes.
-pub(super) const SHAPES: Duration = Duration::from_millis(1500);
-
 /// What one of the searches is called for good, so its line can be followed
 /// from where it was.
 fn row_key(row: &Row) -> u64 {
@@ -281,7 +278,7 @@ impl SearchLayer {
             let row = self.now.as_ref().map_or(0, |now| row_key(&now.row));
             let since = self.laid.since.filter(|(of, _)| *of == row);
             let since = since.unwrap_or_else(|| (row, Instant::now()));
-            let late = since.1.elapsed() >= SHAPES;
+            let late = since.1.elapsed() >= zephium_ui::motion::SHAPES;
             let awaited = !late && !band.iter().all(told);
             band.retain(|i| !awaited && told(i));
             (self.laid.since, self.laid.awaited) = (Some(since), awaited);
@@ -428,6 +425,8 @@ impl SearchLayer {
         plan.facts = self.facts(one).map_or(0., |f| f.height(known, cx));
         plan.words = self.told(one).map_or(0., |words| words.height(told, cx));
         plan.shots = self.laid.order.iter().map(|(_, shape)| *shape).collect();
+        let large = |i: &&usize| sheet.shots.get(**i).is_some_and(|s| !s.is_small());
+        plan.large = self.laid.band.iter().take_while(large).count();
         plan.wall = self.is_wall();
         plan.awaited = self.laid.awaited;
         plan.own = sheet.official;
