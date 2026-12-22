@@ -1,8 +1,7 @@
-//! A running browser keeps its databases open and may be mid-write. Reading a
-//! private copy (with its write-ahead log) never disturbs it and never sees
-//! a torn page: SQLite recovers the copy as it would after a crash.
+//! Only SQLite's private copy can replay journals. Refuse a live snapshot
+//! if the database or either recovery file changed during the transfer.
 
-use std::path::Path;
+use std::{fs, io::Read, path::Path};
 
 use rusqlite::{Connection, OpenFlags};
 use tempfile::TempDir;
@@ -11,35 +10,122 @@ use crate::ImportError;
 
 pub(crate) struct Snapshot {
     pub(crate) conn: Connection,
-    // Dropped after the connection, removing the copy.
     _dir: TempDir,
 }
 
-pub(crate) fn open(path: &Path) -> Result<Snapshot, ImportError> {
-    if !path.is_file() {
-        return Err(ImportError::Missing);
+fn stamp(path: &Path) -> Result<Option<(u64, std::time::SystemTime)>, ImportError> {
+    let meta = match path.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    fingerprint(&meta).map(Some)
+}
+
+fn fingerprint(meta: &fs::Metadata) -> Result<(u64, std::time::SystemTime), ImportError> {
+    if !meta.is_file() {
+        return Err(ImportError::Unreadable);
     }
-    let dir = tempfile::Builder::new()
-        .prefix("zephium-import-")
-        .tempdir()?;
-    let copy = dir.path().join("snapshot.sqlite");
-    std::fs::copy(path, &copy)?;
-    for suffix in ["-wal", "-journal"] {
-        let mut companion = path.as_os_str().to_owned();
-        companion.push(suffix);
-        let mut target = copy.as_os_str().to_owned();
-        target.push(suffix);
-        match std::fs::copy(&companion, &target) {
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err(ImportError::Unreadable);
         }
     }
-    // Read-write only so SQLite can replay the copied log into the copy.
+    Ok((meta.len(), meta.modified()?))
+}
+
+pub(crate) fn open(path: &Path) -> Result<Snapshot, ImportError> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("zephium-import-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder.tempdir()?;
+    let files = ["", "-wal", "-journal"].map(|suffix| {
+        let mut source = path.as_os_str().to_owned();
+        source.push(suffix);
+        (
+            std::path::PathBuf::from(source),
+            dir.path().join(format!("snapshot.sqlite{suffix}")),
+        )
+    });
+    let before = files
+        .iter()
+        .map(|(p, _)| stamp(p))
+        .collect::<Result<Vec<_>, _>>()?;
+    if before[0].is_none() {
+        return Err(ImportError::Missing);
+    }
+    let mut left = 8_u64 << 30;
+    for ((source, target), stamp) in files.iter().zip(&before) {
+        let Some((size, _)) = *stamp else { continue };
+        left = left.checked_sub(size).ok_or(ImportError::Unreadable)?;
+        let mut options = fs::File::options();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+        }
+        let source = options.open(source)?;
+        if Some(fingerprint(&source.metadata()?)?) != *stamp {
+            return Err(ImportError::Busy);
+        }
+        let mut input = source.take(size + 1);
+        let mut out = fs::File::create_new(target)?;
+        if std::io::copy(&mut input, &mut out)? != size {
+            return Err(ImportError::Busy);
+        }
+    }
+    for ((source, _), old) in files.iter().zip(before) {
+        if stamp(source)? != old {
+            return Err(ImportError::Busy);
+        }
+    }
     let conn = Connection::open_with_flags(
-        &copy,
+        &files[0].1,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    conn.pragma_update(None, "query_only", true)?;
+    conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")?;
     Ok(Snapshot { conn, _dir: dir })
+}
+
+#[test]
+fn snapshot_reads_committed_wal_without_changing_the_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("History");
+    let source = Connection::open(&path).unwrap();
+    source
+        .execute_batch(
+            "PRAGMA journal_mode=WAL; CREATE TABLE visits(id); INSERT INTO visits VALUES(1);",
+        )
+        .unwrap();
+    let bytes = || ["History", "History-wal"].map(|p| fs::read(dir.path().join(p)).unwrap());
+    let before = bytes();
+    let snapshot = open(&path).unwrap();
+    assert_eq!(
+        snapshot
+            .conn
+            .query_row("SELECT id FROM visits", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert!(snapshot.conn.execute("DELETE FROM visits", []).is_err());
+    drop(snapshot);
+    assert!(bytes() == before);
+    drop(source);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&path, dir.path().join("History-wal")).unwrap();
+        assert!(matches!(open(&path), Err(ImportError::Unreadable)));
+    }
 }

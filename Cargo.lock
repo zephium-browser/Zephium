@@ -199,7 +199,7 @@ checksum = "0258346f92c78dbc5b336b9a5b27c64447aa10643bc64e651db2edb145361564"
 dependencies = [
  "anstyle",
  "memchr",
- "unicode-width 0.2.3",
+ "unicode-width",
 ]
 
 [[package]]
@@ -1156,7 +1156,7 @@ checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
 dependencies = [
  "serde",
  "termcolor",
- "unicode-width 0.2.3",
+ "unicode-width",
 ]
 
 [[package]]
@@ -1550,6 +1550,12 @@ checksum = "46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13"
 dependencies = [
  "cmov",
 ]
+
+[[package]]
+name = "data-encoding"
+version = "2.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "data-url"
@@ -2822,7 +2828,7 @@ dependencies = [
  "tracing",
  "unicode-bidi",
  "unicode-segmentation",
- "unicode-width 0.2.3",
+ "unicode-width",
  "uuid",
  "web-time",
  "windows 0.62.2",
@@ -7292,6 +7298,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.0",
+ "digest 0.11.3",
+]
+
+[[package]]
 name = "sha1_smol"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8097,6 +8114,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tokio-tungstenite"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17a073bfed563fa236697a068031408a93cd9522e08abf9933ead3e73411bd71"
+dependencies = [
+ "futures-util",
+ "log",
+ "tokio",
+ "tungstenite",
+]
+
+[[package]]
 name = "tokio-util"
 version = "0.7.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8397,6 +8426,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "tungstenite"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e48ac77174b19c110a50ab2128b24215ac9cb40e0e12e093fb602d175c569d22"
+dependencies = [
+ "bytes",
+ "data-encoding",
+ "http",
+ "httparse",
+ "log",
+ "rand 0.10.2",
+ "sha1",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "typed-path"
 version = "0.9.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8510,12 +8555,6 @@ name = "unicode-vo"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b1d386ff53b415b7fe27b50bb44679e2cc4660272694b7b6f3326d8480823a94"
-
-[[package]]
-name = "unicode-width"
-version = "0.1.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dd6e30e90baa6f72411720665d41d89b9a3d039dc45b8faea1ddd07f617f6af"
 
 [[package]]
 name = "unicode-width"
@@ -10106,6 +10145,7 @@ dependencies = [
  "flate2",
  "idna",
  "proptest",
+ "psl",
  "regex",
  "ring",
  "rustix",
@@ -10163,7 +10203,10 @@ dependencies = [
  "gpui-fast-platform",
  "image",
  "memory-stats",
+ "png",
  "zephium-canvas-model",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -10179,13 +10222,10 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "clap_complete",
- "jiff 0.2.39",
- "libc",
  "plist",
  "serde_json",
  "tempfile",
  "tokio",
- "unicode-width 0.1.14",
  "windows 0.61.3",
  "zephium-control",
 ]
@@ -10209,7 +10249,6 @@ dependencies = [
  "tokio",
  "tracing",
  "ulid",
- "url",
  "windows-sys 0.61.2",
  "zephium-core",
 ]
@@ -10334,7 +10373,6 @@ dependencies = [
  "zephium-public-fetch",
  "zephium-search",
  "zephium-store",
- "zephium-update-transport",
  "zephium-updater",
  "zephium-voice",
  "zephium-webext",
@@ -10347,6 +10385,7 @@ dependencies = [
 name = "zephium-import"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "plist",
  "rusqlite",
  "serde_json",
@@ -10541,6 +10580,7 @@ dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
  "embed-resource",
+ "flate2",
  "futures-util",
  "global-hotkey",
  "gpui-base",
@@ -10565,9 +10605,12 @@ dependencies = [
  "url",
  "windows-version",
  "wry",
+ "zephium-blocker",
+ "zephium-blocker-service",
  "zephium-canvas",
  "zephium-canvas-model",
  "zephium-core",
+ "zephium-engine",
  "zephium-host",
  "zephium-page-surface",
  "zephium-search",
@@ -10636,6 +10679,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "zephium-update-transport",
 ]
 
 [[package]]
@@ -10644,10 +10688,16 @@ version = "0.1.0"
 dependencies = [
  "block2 0.6.2",
  "embed_plist",
+ "futures-util",
  "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "objc2-avf-audio",
  "objc2-foundation 0.3.2",
  "objc2-speech",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
  "windows 0.61.3",
 ]
 
@@ -10896,9 +10946,9 @@ dependencies = [
 
 [[package]]
 name = "zune-core"
-version = "0.5.3"
+version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d56377fd46368984a170bc5aac5567e52ca5da874caa60bea39fcbca78fb658b"
+checksum = "3514e5fd6f1c692bc739bae3db0800e91556c305919b06c4d757f69be1da4453"
 
 [[package]]
 name = "zune-inflate"
@@ -10911,9 +10961,9 @@ dependencies = [
 
 [[package]]
 name = "zune-jpeg"
-version = "0.5.15"
+version = "0.5.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
+checksum = "6eb1cee40a2340f6da285a47e41ff72a40a3a62b23ded56a1612683014489165"
 dependencies = [
  "zune-core",
 ]

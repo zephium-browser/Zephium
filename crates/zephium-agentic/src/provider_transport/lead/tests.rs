@@ -418,7 +418,7 @@ fn cost_follows_the_catalog_price_and_search_fees() {
         Arc::new(LeadStaticCredential::new(
             LeadSecret::new("k".into()).unwrap(),
         )),
-        models::builtin_price(WorkModelProvider::Anthropic, "claude-opus-5-5"),
+        models::builtin_price(WorkModelProvider::Anthropic, "claude-opus-5-6"),
     );
     let decoded = Decoded {
         usage: WorkModelUsage {

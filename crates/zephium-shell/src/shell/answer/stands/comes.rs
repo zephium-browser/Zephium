@@ -3,11 +3,11 @@
 
 use gpui::prelude::FluentBuilder as _;
 use zephium_ui::parts::found::{PageCard, Shelf, Still, Whose};
-use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::size;
 
 use super::foot::{Go, Leaf, LEAF};
 use super::*;
+use crate::shell::creature;
 
 /// How many pages are seen large.
 const LARGE: usize = 2;
@@ -36,9 +36,7 @@ impl AnswerLayer {
         let asked = self.coming("asked", asked, sight);
         let state = self.state(q, sight).map(IntoElement::into_any_element);
         let now = state.or_else(|| {
-            let mark = Glyph::new(Sign::Agent)
-                .size(s.of(size::icon_m() + space::s2()))
-                .color(look.ink.secondary);
+            let mark = creature::small(creature::State::Reads, s.of(size::control_s()));
             Some(
                 div()
                     .flex()
@@ -124,9 +122,12 @@ impl AnswerLayer {
                         name: hit.site.clone(),
                         icon: self.tuned(&hit.icon, &sight.look),
                     },
+                    note: SharedString::default(),
                     words: SharedString::default(),
                     price: SharedString::default(),
                     picture,
+                    wide: 0.,
+                    high: None,
                     shelf: Shelf::default(),
                     scale: sight.scale,
                 },

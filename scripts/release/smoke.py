@@ -28,7 +28,12 @@ def installed():
             directory = Path(tmp) / "Zephium 2"
             subprocess.run(f'"{setup}" /S /D={directory}', check=True, timeout=240)
             try:
-                yield directory / f"{EXE}.exe"
+                browser = directory / f"{EXE}.exe"
+                installed_file = browser.stat()
+                replay = subprocess.run(f'"{setup}" /S /UPDATE /D={directory}', timeout=240)
+                if replay.returncode == 0 or not os.path.samestat(installed_file, browser.stat()):
+                    raise RuntimeError("Setup accepted a replay of the installed version")
+                yield browser
             finally:
                 subprocess.run(f'"{directory / "uninstall.exe"}" /S _?={directory}',
                                check=True, timeout=60)

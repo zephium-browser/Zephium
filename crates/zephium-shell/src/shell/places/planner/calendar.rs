@@ -1,35 +1,157 @@
-use super::super::{
-    act,
-    words::{clock, say_whole_day},
-};
+//! The one calendar: a day beside the page, a week where there is room. A
+//! time is drawn on it, moved and pulled at its ends, and takes just what was
+//! drawn.
+
+use super::super::words::{clock, say_whole_day};
 use super::*;
-use gpui::{div, prelude::*, AnyElement, Pixels, ScrollHandle, SharedString};
-use gpui::{point, Animation, AnimationExt, DragMoveEvent};
-use zephium_ui::{
-    material::{edge_layer, Reach, Relief},
-    parts::{
-        place::{self, Compose, Empty},
-        Check, Checked, Tooltip,
-    },
-    tokens::motion,
-};
-use zephium_ui::{
-    parts::{Button, ButtonKind, ButtonSize, Typed as _},
-    sign::Sign,
-    tokens::{line, radius, size, space, text, ActiveLook as _},
-};
+use gpui::{point, Pixels, Point, ScrollHandle, SharedString};
+use zephium_ui::tokens::{size, space};
+
+mod draw;
+mod grid;
+
+/// How long a thing is that nobody gave a length.
+const HOUR: u16 = 60;
+const DAY: u16 = 1440;
+/// Times fall on quarters.
+const STEP: u16 = 15;
+
+/// A part of a day, in minutes from midnight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Slot {
+    day: Date,
+    from: u16,
+    to: u16,
+}
+
+impl Slot {
+    fn new(day: Date, from: u16, to: u16) -> Self {
+        Self { day, from, to }
+    }
+    fn of(t: &p::Planned) -> Option<Self> {
+        let from = minute(t.time.as_deref()?)?;
+        let long = t.minutes.unwrap_or(HOUR.into()).min((DAY - from).into());
+        Some(Self::new(t.date?, from, from + long as u16))
+    }
+    fn long(&self) -> u32 {
+        (self.to - self.from).into()
+    }
+    fn say(&self) -> String {
+        format!("{} – {}", clock(self.from), clock(self.to))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum What {
+    New,
+    Task(ResourceId),
+    /// Its start, and its end.
+    Top(ResourceId),
+    Bottom(ResourceId),
+}
+
+/// What is under the finger, and where it has come to.
+#[derive(Clone, Copy)]
+struct Hold {
+    what: What,
+    slot: Slot,
+    /// As it was when it was taken.
+    was: Slot,
+    /// Where in it it was taken.
+    grab: Option<u16>,
+    down: Point<Pixels>,
+    last: Point<Pixels>,
+    moved: bool,
+    /// Pulled out of the hours, up to the things without one.
+    out: bool,
+}
+
+impl Hold {
+    fn new(what: What, slot: Slot, down: Point<Pixels>) -> Self {
+        Self {
+            what,
+            slot,
+            was: slot,
+            grab: None,
+            down,
+            last: down,
+            moved: false,
+            out: false,
+        }
+    }
+    fn task(&self) -> Option<ResourceId> {
+        match self.what {
+            What::New => None,
+            What::Task(id) | What::Top(id) | What::Bottom(id) => Some(id),
+        }
+    }
+    /// `m` is where the pointer is on that day.
+    fn follow(&mut self, day: Date, m: u16, p: Point<Pixels>) {
+        self.last = p;
+        let far = p - self.down;
+        self.moved |= far.x.abs().max(far.y.abs()) > size::drag();
+        if !self.moved {
+            return;
+        }
+        let was = self.was;
+        self.slot = match self.what {
+            What::New => {
+                let m = nearest(m);
+                Slot::new(was.day, was.from.min(m), was.to.max(m))
+            }
+            What::Task(_) => {
+                let long = was.to - was.from;
+                let grab = self.grab.unwrap_or(0);
+                let from = nearest(m.saturating_sub(grab)).min(DAY - long.max(STEP));
+                Slot::new(day, from, from + long)
+            }
+            What::Top(_) => {
+                let last = was.to.saturating_sub(STEP);
+                Slot::new(was.day, nearest(m).min(last), was.to)
+            }
+            What::Bottom(_) => {
+                let first = (was.from + STEP).min(DAY);
+                Slot::new(was.day, was.from, nearest(m).max(first))
+            }
+        };
+    }
+}
+
+fn nearest(m: u16) -> u16 {
+    ((m + STEP / 2) / STEP * STEP).min(DAY)
+}
+
+/// How the hours lie on the screen.
+#[derive(Clone, Copy, Default)]
+struct Grid {
+    gutter: Pixels,
+    column: Pixels,
+    days: i32,
+}
 
 pub(super) struct Calendar {
     day: Date,
-    cursor: Option<(Date, u16)>,
-    writing: Option<(Date, u16)>,
-    pub(super) pulse: Option<gpui::Task<()>>,
     week: bool,
+    /// It has the middle of the window.
+    pub(super) whole: bool,
+    /// The month that is shown to pick a day from.
+    month: Option<Date>,
+    /// What has no day yet is unfolded.
+    loose: bool,
+    writing: Option<Slot>,
+    hold: Option<Hold>,
+    /// Something carried here from a list, and where it would come to stand.
+    over: Option<(ResourceId, Date, u16)>,
+    pub(super) pulse: Option<gpui::Task<()>>,
+    /// Goes on while something is held at an end of what is seen.
+    drifting: bool,
     pub(super) agenda: Option<p::Agenda>,
+    /// It has been brought to the hours that matter.
+    placed: bool,
     selected: Option<ResourceId>,
     scroll: ScrollHandle,
-    rail: ScrollHandle,
     across: ScrollHandle,
+    grid: Grid,
 }
 
 fn minute(time: &str) -> Option<u16> {
@@ -37,53 +159,121 @@ fn minute(time: &str) -> Option<u16> {
     let (h, m) = (h.parse::<u16>().ok()?, m.parse::<u16>().ok()?);
     (h < 24 && m < 60).then(|| h * 60 + m)
 }
-fn column_width(available: Pixels, days: i32) -> Pixels {
-    (available / days as f32).max(text::small().size * 7.)
-}
-fn height() -> Pixels {
-    (text::small().line + text::label().line + space::s12()) * 2.
-}
+
 impl Calendar {
-    fn start(&self) -> Date {
+    fn new(day: Date) -> Self {
+        Self {
+            day,
+            week: true,
+            whole: false,
+            month: None,
+            loose: false,
+            writing: None,
+            hold: None,
+            over: None,
+            pulse: None,
+            drifting: false,
+            agenda: None,
+            placed: false,
+            selected: None,
+            scroll: ScrollHandle::new(),
+            across: ScrollHandle::new(),
+            grid: Grid::default(),
+        }
+    }
+    /// Seven days stand side by side only in the middle of the window.
+    fn weeks(&self) -> bool {
+        self.week && self.whole
+    }
+    fn first_of_week(&self) -> Date {
         let offset = (7 + self.day.weekday() - week_start()) % 7;
-        if self.week {
-            self.day.add_days(-i32::from(offset)).unwrap_or(self.day)
+        self.day.add_days(-i32::from(offset)).unwrap_or(self.day)
+    }
+    /// The first day that is shown.
+    fn start(&self) -> Date {
+        if self.weeks() {
+            self.first_of_week()
         } else {
             self.day
         }
     }
     fn days(&self) -> i32 {
-        if self.week {
+        if self.weeks() {
             7
         } else {
             1
         }
     }
+    fn shows(&self, day: Date) -> bool {
+        (0..self.days()).contains(&(day.epoch_days() - self.start().epoch_days()))
+    }
+    /// What can be gone through with the keys: what stands on the days shown,
+    /// and what has none.
     fn visible(&self, t: &p::Planned) -> bool {
-        self.week || t.date.is_none_or(|d| d == self.day)
+        !t.done && t.date.is_none_or(|d| self.shows(d))
+    }
+    fn task(&self, id: ResourceId) -> Option<&p::Planned> {
+        self.agenda.as_ref()?.tasks.iter().find(|t| t.id == id)
+    }
+    /// Shows at once what is about to be kept. What the store says replaces
+    /// it.
+    fn put(&mut self, id: ResourceId, slot: Slot) {
+        let tasks = self.agenda.iter_mut().flat_map(|a| &mut a.tasks);
+        for t in tasks.filter(|t| t.id == id) {
+            t.date = Some(slot.day);
+            t.time = Some(clock(slot.from));
+            t.minutes = Some(slot.long());
+        }
+    }
+    fn reveal(&self, m: u16) {
+        let top = -self.scroll.offset().y;
+        let screen = self.scroll.bounds().size.height;
+        if y(m) < top || y(m) + height() > top + screen {
+            self.scroll
+                .set_offset(point(Pixels::ZERO, -y(m.saturating_sub(HOUR))));
+        }
     }
 }
 
-#[derive(Clone)]
-struct Move {
-    id: ResourceId,
-    revision: p::Revision,
-    resize: Option<(Date, u16)>,
-    title: String,
-    grab: Pixels,
+/// How high an hour is.
+fn height() -> Pixels {
+    size::table_row() + space::s12()
 }
-impl Render for Move {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .relative()
-            .top(self.grab + size::control_l())
-            .bg(cx.look().tone.overlay)
-            .rounded(radius::row())
-            .p(space::s8())
-            .max_w(size::menu_wide())
-            .step(text::body())
-            .one_line()
-            .child(self.title.clone())
+fn y(m: u16) -> Pixels {
+    height() * (f32::from(m) / f32::from(HOUR))
+}
+/// The minute at a height.
+fn at(pos: Pixels) -> u16 {
+    (pos / height() * f32::from(HOUR))
+        .round()
+        .clamp(0., DAY.into()) as u16
+}
+#[cfg(test)]
+fn snap(pos: Pixels) -> u16 {
+    nearest(at(pos))
+}
+pub(in crate::shell::places) fn now() -> u16 {
+    let t = jiff::Zoned::now();
+    t.hour() as u16 * 60 + t.minute() as u16
+}
+
+/// An hour from now at the next five minutes, while that is still today.
+pub(in crate::shell::places) fn hour_from_now() -> Option<u16> {
+    let m = (now() + HOUR).next_multiple_of(5);
+    (m < DAY).then_some(m)
+}
+
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl Shell {
+    /// Where a minute of the first day stands in the window, and where the
+    /// hours begin.
+    pub(in crate::shell) fn hour_spot(&self, m: u16) -> Option<(Point<Pixels>, Pixels)> {
+        let cal = self.places.planner.calendar.as_ref()?;
+        let bounds = cal.scroll.bounds();
+        let x = bounds.left() + cal.grid.gutter + cal.grid.column / 2.;
+        let top =
+            bounds.top() + cal.scroll.offset().y + zephium_ui::tokens::text::caption().line + y(m);
+        Some((point(x, top), bounds.top()))
     }
 }
 
@@ -124,9 +314,22 @@ impl Shell {
         }
     }
 
+    /// The calendar of the open tool, made when it is first asked for.
+    pub(in crate::shell::places) fn fold_month(&mut self) {
+        self.calendar().month = None;
+    }
+
+    fn calendar(&mut self) -> &mut Calendar {
+        let today = self.today();
+        let calendar = &mut self.places.planner.calendar;
+        calendar.get_or_insert_with(|| Calendar::new(today))
+    }
+
     pub fn open_calendar(&mut self, week: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.open_calendar_on(self.today(), week, w, cx)
     }
+
+    /// Goes to a day. A week needs the middle of the window.
     pub fn open_calendar_on(
         &mut self,
         day: Date,
@@ -134,48 +337,21 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.places.open != Some(Panel::Tasks) {
-            self.show_panel(Some(Panel::Tasks), cx);
-        } else {
-            self.fold_task(cx);
+        if self.places.open != Some(Panel::Time) {
+            self.show_panel(Some(Panel::Time), cx);
         }
-        if self.places.planner.editing() {
+        if self.places.open != Some(Panel::Time) {
             return;
         }
-        if !self.places.planner.in_calendar() {
-            self.switch_calendar_line(cx);
+        self.places.hours.show_report(false);
+        let calendar = self.calendar();
+        calendar.day = day;
+        calendar.week = week;
+        if week && self.panel_beside() {
+            self.split_panel(cx);
         }
-        self.places.planner.pause();
-        self.places.planner.runs = false;
-        self.places.planner.calendar = Some(Calendar {
-            cursor: None,
-            writing: None,
-            pulse: None,
-            day,
-            week,
-            agenda: None,
-            selected: None,
-            scroll: ScrollHandle::new(),
-            rail: ScrollHandle::new(),
-            across: ScrollHandle::new(),
-        });
         self.focus_place(w, cx);
         cx.notify();
-    }
-
-    fn switch_calendar_line(&mut self, cx: &Context<Self>) {
-        std::mem::swap(&mut self.places.line, &mut self.places.planner.other_line);
-        self.read_line(cx);
-    }
-
-    pub(in crate::shell::places) fn leave_calendar(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.places.planner.calendar.take().is_none() {
-            return false;
-        }
-        self.places.planner.pause();
-        self.switch_calendar_line(cx);
-        cx.notify();
-        true
     }
 
     fn start_calendar_clock(&mut self, cx: &mut Context<Self>) {
@@ -187,13 +363,11 @@ impl Shell {
                 .await;
             if weak
                 .update(cx, |s, cx| {
-                    if let Some(cal) = &s.places.planner.calendar {
-                        let today = s.today();
-                        let day = today.epoch_days() - cal.start().epoch_days();
-                        if today != last || (0..cal.days()).contains(&day) {
-                            last = today;
-                            cx.notify()
-                        }
+                    let today = s.today();
+                    let shown = s.places.planner.calendar.as_ref();
+                    if shown.is_some_and(|c| today != last || c.shows(today)) {
+                        last = today;
+                        cx.notify()
                     }
                 })
                 .is_err()
@@ -212,9 +386,9 @@ impl Shell {
         let Some(cal) = &mut plan.calendar else {
             return;
         };
-        let start = cal.start();
+        let start = cal.first_of_week();
         let key = (scope, rev, start);
-        if plan.key == Some(key) {
+        if plan.key == Some(key) || cal.hold.is_some() {
             return;
         }
         if plan
@@ -226,9 +400,12 @@ impl Shell {
         }
         plan.key = Some(key);
         plan.loading = Some(cx.spawn(async move |weak, cx| {
-            let result = super::super::load(&weak, cx, scope, |link| {
-                link.read(p::Query::Calendar(start))
-            })
+            let (agenda, projects) = futures_util::future::join(
+                super::super::load(&weak, cx, scope, |link| {
+                    link.read(p::Query::Calendar(start))
+                }),
+                super::super::load(&weak, cx, scope, |link| link.read(p::Query::TaskProjects)),
+            )
             .await;
             let _ = weak.update(cx, |s, cx| {
                 s.places.planner.loading = None;
@@ -236,7 +413,10 @@ impl Shell {
                     s.places.planner.key = None;
                     return cx.notify();
                 }
-                if let Ok(p::View::Calendar(agenda)) = result {
+                if let Ok(p::View::TaskProjects(projects)) = projects {
+                    s.places.planner.projects = projects;
+                }
+                if let Ok(p::View::Calendar(agenda)) = agenda {
                     s.present_calendar(agenda, cx);
                 } else if let Some(cal) = &mut s.places.planner.calendar {
                     cal.agenda = None;
@@ -247,80 +427,56 @@ impl Shell {
     }
 
     pub fn present_calendar(&mut self, agenda: p::Agenda, cx: &mut Context<Self>) {
-        let self_today = self.today();
-        let (scope, rev) = self.store.scope();
+        let (today, (scope, rev)) = (self.today(), self.store.scope());
         let plan = &mut self.places.planner;
         let Some(cal) = &mut plan.calendar else {
             return;
         };
-        plan.key = Some((scope, rev, cal.start()));
+        plan.key = Some((scope, rev, cal.first_of_week()));
         plan.loading = None;
-        if cal.agenda.is_none() {
-            let first = if cal.day == self_today {
-                now().saturating_sub(60)
+        if !std::mem::replace(&mut cal.placed, true) {
+            let first = if cal.shows(today) {
+                Some(now())
             } else {
-                agenda
-                    .tasks
-                    .iter()
-                    .filter(|t| cal.visible(t))
-                    .filter_map(|t| minute(t.time.as_deref()?))
-                    .chain(
-                        agenda
-                            .events
-                            .iter()
-                            .filter(|e| cal.week || e.date == cal.day)
-                            .map(|e| e.minute),
-                    )
-                    .min()
-                    .unwrap_or(540)
-                    .saturating_sub(60)
+                let tasks = agenda.tasks.iter().filter_map(Slot::of);
+                tasks.filter(|s| cal.shows(s.day)).map(|s| s.from).min()
             };
-            cal.scroll
-                .set_offset(point(Pixels::ZERO, -y(first.min(1200))));
+            // An hour before it says where it stands in the day.
+            let from = first.unwrap_or(9 * HOUR).saturating_sub(HOUR);
+            cal.scroll.set_offset(point(Pixels::ZERO, -y(from)));
         }
         cal.agenda = Some(agenda);
         cx.notify();
     }
 
-    fn calendar_page(&mut self, delta: i32, week: Option<bool>, cx: &mut Context<Self>) {
-        let today = self.today();
-        if let Some(c) = &mut self.places.planner.calendar {
-            c.cursor = None;
-            if let Some(week) = week {
-                c.week = week;
-            } else if delta == 0 {
-                c.day = today;
-                c.scroll
-                    .set_offset(point(Pixels::ZERO, -y(now().saturating_sub(60))));
-            } else if let Some(day) = c.day.add_days(delta * c.days()) {
-                c.day = day;
-            }
-            cx.notify();
+    /// The day the person picked.
+    fn go_to_day(&mut self, day: Date, cx: &mut Context<Self>) {
+        self.fold_task(cx);
+        let calendar = self.calendar();
+        calendar.day = day;
+        calendar.month = None;
+        cx.notify();
+    }
+
+    fn turn_calendar(&mut self, by: i32, cx: &mut Context<Self>) {
+        let calendar = self.calendar();
+        if let Some(day) = calendar.day.add_days(by * calendar.days()) {
+            self.go_to_day(day, cx);
         }
     }
 
-    fn drop_hour(&mut self, m: &Move, date: Date, end: u16, cx: &mut Context<Self>) {
-        let Some(a) = self
-            .places
-            .planner
-            .calendar
-            .as_ref()
-            .and_then(|c| c.agenda.as_ref())
-        else {
-            return;
-        };
-        if a.revision != m.revision || !a.tasks.iter().any(|t| t.id == m.id) {
-            return;
+    fn calendar_today(&mut self, cx: &mut Context<Self>) {
+        let today = self.today();
+        self.go_to_day(today, cx);
+        self.calendar().reveal(now());
+    }
+
+    fn calendar_weeks(&mut self, week: bool, cx: &mut Context<Self>) {
+        self.calendar().week = week;
+        if week && self.panel_beside() {
+            self.split_panel(cx);
         }
-        let change = if let Some((day, start)) = m.resize {
-            if day != date || end <= start {
-                return;
-            }
-            Change::Duration(u32::from(end - start))
-        } else {
-            Change::Schedule(Some(date), Some(clock(end.min(1425))))
-        };
-        self.commit_plan(Edit::Change(vec![m.id], change), cx);
+        cx.notify();
     }
 
     fn pin_calendar(&mut self, cx: &mut Context<Self>) {
@@ -358,91 +514,87 @@ impl Shell {
             index.map_or(0, |i| (i + 1) % n)
         };
         let task = tasks[next];
-        cal.selected = Some(task.id);
-        if let Some(m) = task.time.as_deref().and_then(minute) {
-            cal.reveal(m);
-            if cal.week
-                && let Some(date) = task.date
-            {
-                let day = date.epoch_days() - cal.start().epoch_days();
+        if let Some(slot) = Slot::of(task) {
+            cal.reveal(slot.from);
+            if cal.weeks() {
+                let day = slot.day.epoch_days() - cal.start().epoch_days();
+                let Grid { gutter, column, .. } = cal.grid;
                 let width = cal.across.bounds().size.width;
-                let gutter = text::small().size * 4.;
-                let column = column_width(width - gutter, 7);
                 let left = column * day as f32;
-                let x = cal
-                    .across
-                    .offset()
-                    .x
-                    .max(-left)
-                    .min(width - left - gutter - column);
-                cal.across
-                    .set_offset(gpui::point(x.min(Pixels::ZERO), Pixels::ZERO));
+                let x = cal.across.offset().x.max(-left);
+                let x = x.min(width - left - gutter - column).min(Pixels::ZERO);
+                cal.across.set_offset(point(x, Pixels::ZERO));
             }
-        } else {
-            cal.rail
-                .scroll_to_item(1 + tasks[..next].iter().filter(|t| t.time.is_none()).count());
+        } else if task.date.is_none() {
+            cal.loose = true;
         }
+        cal.selected = Some(task.id);
         cx.notify();
     }
+
     fn calendar_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
-        if k.modifiers.platform || k.modifiers.control || k.modifiers.alt {
+        let ours = self.places.focus.as_ref().is_some_and(|f| f.is_focused(w));
+        if !ours || k.modifiers.platform || k.modifiers.control || k.modifiers.alt {
             return;
         }
         let Some(cal) = &mut self.places.planner.calendar else {
             return;
         };
-        if cal.writing.is_some() {
-            return;
-        }
-        let Some(a) = &cal.agenda else { return };
-        let tasks: Vec<_> = a.tasks.iter().filter(|t| cal.visible(t)).collect();
-        let index = tasks.iter().position(|t| Some(t.id) == cal.selected);
+        let chosen = cal.selected.and_then(|id| cal.task(id));
+        let chosen = chosen.filter(|t| cal.visible(t)).cloned();
         let key = k.key.as_str();
         let delta = if matches!(key, "up" | "left" | "pageup") {
             -1
         } else {
             1
         };
-        match key {
-            "space" if index.is_some() => {
-                let id = tasks[index.unwrap_or_default()].id;
-                self.commit_plan(Edit::Change(vec![id], Change::Complete), cx);
+        match (key, chosen) {
+            ("n", _) => {
+                let (day, today) = (cal.day, self.today());
+                let from = if day == today {
+                    (now() / STEP + 1) * STEP
+                } else {
+                    9 * HOUR
+                }
+                .min(DAY - HOUR);
+                self.start_slot(Slot::new(day, from, from + HOUR), w, cx);
             }
-            "n" => {
-                let day = cal.day;
-                let start = cal.cursor.unwrap_or((day, 540));
-                self.start_slot(start.0, start.1.min(1425), w, cx);
+            ("d" | "w", _) => self.calendar_weeks(key == "w", cx),
+            ("pageup" | "pagedown", _) => self.turn_calendar(delta, cx),
+            ("p", _) => self.pin_calendar(cx),
+            ("t", _) => self.calendar_today(cx),
+            ("space", Some(t)) => self.tick_task(t.id, t.done, cx),
+            ("enter", Some(t)) => self.unfold(t.id, false, w, cx),
+            ("backspace" | "delete", Some(t)) => {
+                self.commit_plan(Edit::Change(vec![t.id], Change::Remove), cx)
             }
-            "d" | "w" => self.calendar_page(0, Some(key == "w"), cx),
-            "pageup" | "pagedown" => self.calendar_page(delta, None, cx),
-            "p" => self.pin_calendar(cx),
-            "t" => self.calendar_page(0, None, cx),
-            "enter" | "up" | "down" | "left" | "right" if index.is_some() => {
-                let t = tasks[index.unwrap_or_default()];
-                let id = t.id;
-                let date = t.date.unwrap_or(cal.day);
-                let start = t.time.as_deref().and_then(minute);
+            ("up" | "down" | "left" | "right", Some(t)) => {
+                let day = t.date.unwrap_or(cal.day);
+                let slot = Slot::of(&t);
                 let change = match key {
-                    "enter" => return self.open_pin(id, w, cx),
                     "left" | "right" => {
-                        let Some(day) = date.add_days(delta) else {
+                        let Some(day) = day.add_days(delta) else {
                             return;
                         };
                         cal.day = day;
                         Change::Schedule(Some(day), t.time.clone())
                     }
-                    _ if k.modifiers.shift => Change::Duration(
-                        (t.minutes.unwrap_or(60) as i32 + delta * 15).clamp(15, 1440) as u32,
-                    ),
+                    _ if k.modifiers.shift => {
+                        let long = t.minutes.unwrap_or(HOUR.into()) as i32;
+                        let step = i32::from(STEP);
+                        Change::Duration(Some((long + delta * step).clamp(step, DAY.into()) as u32))
+                    }
                     _ => {
-                        let m = start
-                            .map_or(540, |v| (i32::from(v) + delta * 60).clamp(0, 1439) as u16);
+                        let m = slot.map_or(9 * HOUR, |s| {
+                            let last = i32::from(DAY - STEP);
+                            (i32::from(s.from) + delta * i32::from(STEP)).clamp(0, last) as u16
+                        });
                         cal.reveal(m);
-                        Change::Schedule(Some(date), Some(clock(m)))
+                        Change::Schedule(Some(day), Some(clock(m)))
                     }
                 };
-                self.commit_plan(Edit::Change(vec![id], change), cx);
+                self.commit_plan(Edit::Change(vec![t.id], change), cx);
             }
             _ => return,
         }
@@ -450,787 +602,242 @@ impl Shell {
         cx.stop_propagation();
     }
 
+    /// What the calendar says for this minute.
+    pub(in crate::shell::places) fn planned_now(&self) -> Option<ResourceId> {
+        let (today, now) = (self.today(), now());
+        let mut tasks = self.calendar_agenda()?.tasks.iter().filter(|t| !t.done);
+        tasks
+            .find(|t| Slot::of(t).is_some_and(|s| s.day == today && (s.from..s.to).contains(&now)))
+            .map(|t| t.id)
+    }
+
     pub(in crate::shell) fn calendar_agenda(&self) -> Option<&p::Agenda> {
         self.places.planner.calendar.as_ref()?.agenda.as_ref()
     }
 
+    /// Lets go of what is held or written in the hours.
     pub(in crate::shell::places) fn cancel_slot(
         &mut self,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self
-            .places
-            .planner
-            .calendar
-            .as_mut()
-            .and_then(|c| c.writing.take())
-            .is_none()
-        {
+        let Some(cal) = &mut self.places.planner.calendar else {
+            return false;
+        };
+        if cal.hold.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if cal.writing.take().is_none() {
             return false;
         }
+        self.places.line = None;
+        self.places.written = None;
         self.focus_place(w, cx);
         cx.notify();
         true
     }
 
     fn save_slot(&mut self, _: bool, w: &mut Window, cx: &mut Context<Self>) {
-        let Some((date, m)) = self
-            .places
-            .planner
-            .calendar
-            .as_ref()
-            .and_then(|c| c.writing)
-        else {
+        let writing = self.places.planner.calendar.as_ref();
+        let Some(slot) = writing.and_then(|c| c.writing) else {
             return;
         };
-        let Some(mut written) = self.places.written.clone() else {
+        let written = self.places.written.clone();
+        let Some(mut written) = written.filter(|w| !w.title.is_empty()) else {
+            self.cancel_slot(w, cx);
             return;
         };
-        if written.title.is_empty() {
-            return;
-        }
-        written.due = Some(date);
-        written.time = Some(clock(m));
+        // The hours were drawn, whatever the words say.
+        written.due = Some(slot.day);
+        written.time = Some(clock(slot.from));
+        written.duration = Some(slot.long());
         written.later = false;
         let task = self.places.planner.capture(written, self.today());
-        self.clear_line(w, cx);
         self.cancel_slot(w, cx);
+        if let Some(agenda) = &mut self.calendar().agenda {
+            agenda.tasks.push(p::Planned {
+                id: task.id,
+                title: task.title.clone(),
+                date: Some(slot.day),
+                time: Some(clock(slot.from)),
+                minutes: Some(slot.long()),
+                done: false,
+            });
+        }
         self.commit_plan(Edit::Add(vec![task], None), cx);
     }
 
-    fn start_slot(&mut self, date: Date, m: u16, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(cal) = &mut self.places.planner.calendar {
-            cal.writing = Some((date, m));
-            cal.cursor = None;
-            self.line("Task name", Self::save_slot, w, cx);
-            self.focus_line(w, cx);
-            cx.notify();
-        }
+    fn start_slot(&mut self, slot: Slot, w: &mut Window, cx: &mut Context<Self>) {
+        self.fold_task(cx);
+        let cal = self.calendar();
+        cal.hold = None;
+        cal.writing = Some(slot);
+        cal.reveal(slot.from);
+        self.places.line = None;
+        self.line("What is it?", Self::save_slot, w, cx);
+        self.focus_line(w, cx);
+        cx.notify();
     }
+}
 
-    fn calendar_task(
-        &self,
-        t: &p::Planned,
-        rev: p::Revision,
-        selected: bool,
-        h: Pixels,
-        width: Pixels,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let look = cx.look();
-        let id = t.id;
-        let drag = Move {
-            id,
-            revision: rev,
-            resize: None,
-            title: t.title.clone(),
-            grab: Pixels::ZERO,
-        };
-        let preview =
-            |m: &Move, offset: gpui::Point<Pixels>, _: &mut Window, cx: &mut gpui::App| {
-                cx.new(|_| Move {
-                    grab: offset.y,
-                    ..m.clone()
-                })
-            };
-        let start = t.time.as_deref().and_then(minute);
-        let done = act(cx, move |s, w, cx| {
-            s.focus_place(w, cx);
-            s.commit_plan(Edit::Change(vec![id], Change::Complete), cx)
-        });
-        let check = Check::new("done", format!("Complete {}", t.title), Checked::No)
-            .bare()
-            .in_list()
-            .on_change(move |_, w, cx| {
-                cx.stop_propagation();
-                done(w, cx)
-            });
-        let compact = width < text::small().size * 9.;
-        let split = width < text::small().size * 6.;
-        let stack = split && h >= size::control_s() + text::small().line;
-
-        let range = start.map(|m| {
-            let end = (m + t.minutes.unwrap_or(60).min(1440) as u16).min(1440);
-            format!("{} – {}", clock(m), clock(end))
-        });
-        let hint = range
-            .as_ref()
-            .map_or_else(|| t.title.clone(), |range| format!("{} · {range}", t.title));
-        let mut content = div()
-            .min_w_0()
-            .when(stack, |el| el.w_full().text_center())
-            .when(!stack, |el| el.flex_1())
-            .child(
-                div()
-                    .step(if compact {
-                        text::small()
-                    } else {
-                        text::label()
-                    })
-                    .one_line()
-                    .text_color(look.ink.primary)
-                    .child(t.title.clone()),
-            );
-        if !split
-            && h >= text::label().line + text::small().line + space::s8()
-            && let (Some(m), Some(range)) = (start, range)
-        {
-            content = content.child(
-                div()
-                    .step(text::small())
-                    .one_line()
-                    .text_color(look.ink.secondary)
-                    .child(if width < text::small().size * 11. {
-                        clock(m)
-                    } else {
-                        range
-                    }),
-            );
-        }
-        let group: SharedString = format!("slot-{id}").into();
-        let r = radius::row();
-        let mut row = div()
-            .id(group.clone())
-            .group(group.clone())
-            .relative()
-            .flex()
-            .gap(space::s4())
-            .items_center()
-            .size_full()
-            .rounded(r)
-            .cursor_pointer()
-            .px(space::s6())
-            .tooltip(move |_, cx| Tooltip::new(hint.clone()).view(cx))
-            .overflow_hidden()
-            .when(stack, |el| el.flex_col().justify_center())
-            .when(!split || stack, |el| el.child(check))
-            .child(content)
-            .on_click(cx.listener(move |s, e: &gpui::ClickEvent, w, cx| {
-                cx.stop_propagation();
-                if e.click_count() == 2 {
-                    return s.open_pin(id, w, cx);
-                }
-                if let Some(c) = &mut s.places.planner.calendar {
-                    c.selected = Some(id);
-                    c.cursor = None
-                }
-                s.focus_place(w, cx);
-                cx.notify()
-            }))
-            .on_drag(drag.clone(), preview)
-            .when(selected, |el| {
-                el.border(line::edge()).border_color(look.focus)
-            })
-            .hover(move |e| e.bg(look.fill.quiet_hover));
-        if let (Some(date), Some(m)) = (t.date, start) {
-            row = row
-                .bg(look.tone.raised)
-                .shadow(look.lifted(0.))
-                .child(edge_layer(r, look.edge(Relief::Raised, Reach::Panel)))
-                .child(
-                    div()
-                        .id("resize")
-                        .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .right_0()
-                        .h(space::s8())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_ns_resize()
-                        .opacity(0.)
-                        .group_hover(group, |e| e.opacity(1.))
-                        .child(
-                            div()
-                                .rounded_full()
-                                .w(space::s24())
-                                .h(space::s2())
-                                .bg(look.ink.secondary),
-                        )
-                        .on_drag(
-                            Move {
-                                resize: Some((date, m)),
-                                ..drag
-                            },
-                            preview,
-                        ),
-                );
-        }
-        row.into_any_element()
-    }
-
-    pub(super) fn render_calendar(
+#[cfg(test)]
+impl Shell {
+    /// Draws a time as the pointer does.
+    pub(in crate::shell) fn draw_slot(
         &mut self,
-        room: Pixels,
-        _window: &mut Window,
+        [from, to]: [u16; 2],
+        write: bool,
+        w: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        if self
-            .places
-            .planner
-            .calendar
-            .as_ref()
-            .is_some_and(|c| c.pulse.is_none())
-        {
-            self.start_calendar_clock(cx);
+    ) {
+        let slot = Slot::new(self.today(), from, to);
+        if write {
+            return self.start_slot(slot, w, cx);
         }
-        self.load_calendar(cx);
-        let focus = self
-            .places
-            .focus
-            .get_or_insert_with(|| cx.focus_handle())
-            .clone();
-        let Some(cal) = &self.places.planner.calendar else {
-            return div().into_any_element();
-        };
-        let look = cx.look();
-        let first = cal.start();
-        let week = cal.week;
-        let pad = place::inset(room);
-        let icon = |id, sign, name| Button::icon(id, sign, name).kind(ButtonKind::Bare);
-        let change = act(cx, move |s, _, cx| s.calendar_page(0, Some(!week), cx));
-        let picker = place::period("calendar-mode", week, change);
-        let mut bar = place::toolbar()
-            .flex_wrap()
-            .child(self.task_views(cx))
-            .child(
-                place::title()
-                    .flex_1()
-                    .one_line()
-                    .text_color(look.ink.primary)
-                    .child(if week {
-                        format!("Week of {}", say_whole_day(first))
-                    } else {
-                        say_whole_day(first)
-                    }),
-            )
-            .child(picker)
-            .child(
-                icon("earlier", Sign::Back, "Earlier")
-                    .help_keys("Page Up")
-                    .on_press(act(cx, |s, _, cx| s.calendar_page(-1, None, cx))),
-            )
-            .child(
-                Button::new("today", "Today")
-                    .help_keys("T")
-                    .kind(ButtonKind::Bare)
-                    .size(ButtonSize::Small)
-                    .on_press(act(cx, |s, _, cx| s.calendar_page(0, None, cx))),
-            )
-            .child(
-                icon("later", Sign::Forward, "Later")
-                    .help_keys("Page Down")
-                    .on_press(act(cx, |s, _, cx| s.calendar_page(1, None, cx))),
-            );
-        if self.place == crate::shell::Place::Canvas {
-            let pin = if place::narrow(room) {
-                icon("pin-calendar", Sign::Pin, "Pin to canvas")
-            } else {
-                Button::new("pin-calendar", "Pin to canvas")
-                    .sign(Sign::Pin)
-                    .kind(ButtonKind::Bare)
-                    .size(ButtonSize::Small)
-            };
-            bar = bar.child(
-                pin.help_keys("P")
-                    .on_press(act(cx, |s, _, cx| s.pin_calendar(cx))),
-            );
-        }
-        let mut root = div()
-            .id("calendar-place")
-            .key_context(if cal.writing.is_none() {
-                "Place Calendar"
-            } else {
-                "Place"
-            })
-            .on_action(
-                cx.listener(|s, _: &crate::shell::actions::NextSlot, _, cx| {
-                    s.cycle_slot(false, cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|s, _: &crate::shell::actions::PreviousSlot, _, cx| {
-                    s.cycle_slot(true, cx)
-                }),
-            )
-            .track_focus(&focus)
-            .on_key_down(cx.listener(Self::calendar_key))
-            .on_action(cx.listener(|s, _: &crate::shell::actions::Undo, _, cx| s.undo_task(cx)))
-            .flex()
-            .flex_col()
-            .size_full()
-            .px(pad)
-            .pb(space::s16())
-            .gap(space::s16())
-            .child(bar);
-        let Some(a) = self.calendar_agenda() else {
-            if self.places.planner.loading.is_some() {
-                return root
-                    .child(Empty::new("Loading calendar…", ""))
-                    .into_any_element();
-            }
-            return root
-                .child(Empty::new("Couldn’t load calendar", "").action(
-                    Button::new("retry", "Try again").on_press(act(cx, |s, _, cx| {
-                        s.places.planner.key = None;
-                        cx.notify()
-                    })),
-                ))
-                .into_any_element();
-        };
-        if let Some((day, m)) = cal.writing
-            && let Some((line, _)) = &self.places.line
-        {
-            root = root.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::s12())
-                    .child(format!("{} · {}", say_whole_day(day), clock(m)))
-                    .child(div().flex_1().child(Compose::new(line, "Task name"))),
-            );
-        }
-        if a.more {
-            root = root.child("Showing the first 256 entries of each kind")
-        }
-        let unplanned: Vec<_> = a
-            .tasks
-            .iter()
-            .filter(|t| cal.visible(t) && t.time.is_none())
-            .collect();
-        let aside = !week && room > size::menu_choices() * 3. && !unplanned.is_empty();
-        let mut width = room - pad * 2.;
-        let mut body = div().relative().flex().flex_1().min_h_0().gap(space::s16());
-        if !unplanned.is_empty() {
-            let mut rail = div()
-                .id("unplanned")
-                .track_scroll(&cal.rail)
-                .flex()
-                .flex_none()
-                .gap(space::s4())
-                .when(aside, |e| {
-                    e.flex_col().overflow_y_scroll().w(size::menu_choices())
-                })
-                .when(!aside, |e| e.overflow_x_scroll().items_center())
-                .child(
-                    div()
-                        .px(space::s6())
-                        .flex_none()
-                        .step(text::small())
-                        .text_color(look.ink.secondary)
-                        .child("Unplanned"),
-                );
-            for task in unplanned {
-                let h = size::control_l();
-                rail = rail.child(div().flex_none().h(h).w(size::menu_choices()).child(
-                    self.calendar_task(
-                        task,
-                        a.revision,
-                        cal.selected == Some(task.id),
-                        h,
-                        size::menu_choices(),
-                        cx,
-                    ),
-                ))
-            }
-            if aside {
-                width -= size::menu_choices() + space::s16();
-                body = body.child(rail)
-            } else {
-                root = root.child(rail)
-            }
-        }
-        let days = cal.days();
-        let gutter = text::small().size * 4.;
-        let col = column_width(width - gutter, days);
-        let mut grid = div()
-            .flex()
-            .flex_col()
-            .w(gutter + col * days as f32)
-            .h_full()
-            .flex_none();
-        let dates: Vec<_> = (0..days).filter_map(|i| first.add_days(i)).collect();
-        if week {
-            let mut header = div().flex().flex_none().pl(gutter);
-            for &date in &dates {
-                let name =
-                    ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][date.weekday() as usize];
-                header = header.child(
-                    div().w(col).child(
-                        Button::new(
-                            ("choose-day", date.day() as usize),
-                            SharedString::from(format!("{name} {}", date.day())),
-                        )
-                        .kind(ButtonKind::Bare)
-                        .on(date == self.today())
-                        .on_press(act(cx, move |s, _, cx| {
-                            if let Some(c) = &mut s.places.planner.calendar {
-                                c.day = date;
-                                c.week = false;
-                            }
-                            cx.notify()
-                        })),
-                    ),
-                );
-            }
-            grid = grid.child(header)
-        }
-        let hours = self.timeline(cal, a, &dates, col, gutter, cx);
-        let sheet = div()
-            .id("week-scroll")
-            .track_scroll(&cal.across)
-            .relative()
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .overflow_x_scroll()
-            .child(grid.child(hours));
-        body = body.child(sheet);
-        if self.reduce() {
-            root.child(body).into_any_element()
-        } else {
-            root.child(body.with_animation(
-                ("calendar-change", usize::from(week)),
-                Animation::new(motion::open()),
-                move |el, t| el.left(space::s24() * (1. - t).powi(3) * if week { 1. } else { -1. }),
-            ))
-            .into_any_element()
-        }
+        let mut hold = Hold::new(What::New, slot, Point::default());
+        hold.moved = true;
+        self.calendar().hold = Some(hold);
+        cx.notify();
     }
-    fn timeline(
-        &self,
-        cal: &Calendar,
-        a: &p::Agenda,
-        dates: &[Date],
-        col: Pixels,
-        gutter: Pixels,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let look = cx.look();
+    /// Has a task under the pointer, on its way to another time.
+    pub(in crate::shell) fn hold_slot(&mut self, title: &str, from: u16, cx: &mut Context<Self>) {
+        let cal = self.calendar();
+        let tasks = cal.agenda.iter().flat_map(|a| &a.tasks);
+        let Some((id, slot)) = tasks
+            .filter(|t| t.title.starts_with(title))
+            .find_map(|t| Some((t.id, Slot::of(t)?)))
+        else {
+            return;
+        };
+        let mut hold = Hold::new(What::Task(id), slot, Point::default());
+        hold.moved = true;
+        hold.slot = Slot::new(slot.day, from, from + slot.long() as u16);
+        cal.hold = Some(hold);
+        cx.notify();
+    }
+    pub(in crate::shell) fn planned(&self, title: &str) -> Option<ResourceId> {
+        let mut tasks = self.calendar_agenda()?.tasks.iter();
+        tasks.find(|t| t.title.starts_with(title)).map(|t| t.id)
+    }
+    pub(in crate::shell) fn loose_tasks(&mut self, cx: &mut Context<Self>) {
+        self.calendar().loose = true;
+        cx.notify();
+    }
+    pub(in crate::shell) fn calendar_week(&mut self, cx: &mut Context<Self>) {
+        self.calendar().month = None;
+        cx.notify();
+    }
+    pub(in crate::shell) fn calendar_month(&mut self, cx: &mut Context<Self>) {
         let today = self.today();
-        let current = now();
-        let inset = text::small().line;
-        let width = gutter + col * dates.len() as f32;
-        let start = cal.start();
-        let at = move |p: gpui::Point<Pixels>, cal: &Calendar| {
-            let bounds = cal.scroll.bounds();
-            let x = p.x - bounds.left() - gutter;
-            let m = p.y - bounds.top() - cal.scroll.offset().y - inset;
-            if !bounds.contains(&p)
-                || x < Pixels::ZERO
-                || x >= width - gutter
-                || m < Pixels::ZERO
-                || m > y(1440)
-            {
-                return None;
-            }
-            Some((start.add_days((x / col) as i32)?, snap(m)))
-        };
-        let mut sheet = div()
-            .relative()
-            .flex_none()
-            .w(width)
-            .h(y(1440) + inset * 2.);
-        let has_now = dates.contains(&today);
-        for h in 0..24 {
-            let top = inset + y(h * 60);
-            let line_at = |pos: Pixels| {
-                div()
-                    .absolute()
-                    .left(gutter)
-                    .right_0()
-                    .top(pos)
-                    .h(line::edge())
+        self.calendar().month = Some(today);
+        cx.notify();
+    }
+}
+
+/// How something lies among what has the same hour.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Lies {
+    /// Moved in, so that what is under it can be seen.
+    inward: bool,
+    top: Pixels,
+    bottom: Pixels,
+    over: bool,
+    under: bool,
+}
+
+/// What has no room there, and where that is said.
+struct More {
+    top: Pixels,
+    which: Vec<usize>,
+}
+
+/// Lays what overlaps over each other, each one's first line left free. More
+/// than two at once are not shown: they are said together, at the height that
+/// is left for it.
+fn stack(spans: &[(Pixels, Pixels)], first: Pixels) -> (Vec<Option<Lies>>, Vec<More>) {
+    let mut laid: Vec<Option<Lies>> = Vec::with_capacity(spans.len());
+    let mut more: Vec<More> = Vec::new();
+    for (i, &(start, end)) in spans.iter().enumerate() {
+        let live = laid.iter_mut().zip(spans).filter(|(_, s)| s.1 > start);
+        let mut live: Vec<_> = live.filter_map(|(l, _)| l.as_mut()).collect();
+        let free = live.iter().map(|l| l.top + first).fold(start, Pixels::max);
+        if live.len() >= 2 {
+            // Under the last one where that is too short to lie on it.
+            let low = live.last().map_or(free, |l| l.bottom);
+            let free = if low - free < first {
+                free.max(low)
+            } else {
+                free
             };
-            sheet = sheet
-                .child(line_at(top).bg(look.guide))
-                .child(line_at(top + height() * 0.5).bg(look.guide.opacity(0.35)));
-            if !has_now || (y(current) - y(h * 60)).abs() > inset {
-                sheet = sheet.child(
-                    div()
-                        .absolute()
-                        .top(top - inset * 0.5)
-                        .step(text::small())
-                        .text_color(look.ink.tertiary)
-                        .child(clock(h * 60)),
-                );
-            }
-        }
-        let findings = self.calendar_findings(start, cal.days());
-        let mut blocks = Vec::new();
-        for (i, &date) in dates.iter().enumerate() {
-            let x = gutter + col * i as f32;
-            let mut items: Vec<_> = a
-                .tasks
-                .iter()
-                .filter(|t| t.date == Some(date))
-                .filter_map(|t| {
-                    Some((
-                        minute(t.time.as_deref()?)?,
-                        t.minutes.unwrap_or(60),
-                        Entry::Task(t),
-                    ))
-                })
-                .chain(
-                    a.events
-                        .iter()
-                        .chain(&findings)
-                        .filter(|e| e.date == date)
-                        .map(|e| (e.minute, e.minutes.unwrap_or_default(), Entry::Event(e))),
-                )
-                .collect();
-            items.sort_by_key(|r| r.0);
-            let spans: Vec<_> = items
-                .iter()
-                .map(|(m, len, _)| {
-                    let top = y(*m);
-                    let high = y((*len).min(1440 - u32::from(*m)) as u16).max(size::control_s());
-                    (top, top + high)
-                })
-                .collect();
-            for (((m, _, entry), (top, end)), (lane, count)) in
-                items.into_iter().zip(&spans).zip(lanes(&spans))
+            match more
+                .last_mut()
+                .filter(|m| m.which.iter().any(|&j| spans[j].1 > start))
             {
-                let h = *end - *top;
-                let w = col / count as f32;
-                let body = match entry {
-                    Entry::Task(t) => {
-                        self.calendar_task(t, a.revision, cal.selected == Some(t.id), h, w, cx)
-                    }
-                    Entry::Event(e) => {
-                        let focus = e.minutes.is_some();
-                        let name = if focus && w >= text::small().size * 11. {
-                            format!("{} · {} min", e.title, e.minutes.unwrap_or_default())
-                        } else {
-                            e.title.clone()
-                        };
-                        let hint = format!("{}  {name}", clock(m));
-                        let words = if w < text::small().size * 10. {
-                            name
-                        } else {
-                            hint.clone()
-                        };
-                        div()
-                            .id(("event", blocks.len()))
-                            .tooltip(move |_, cx| Tooltip::new(hint.clone()).view(cx))
-                            .size_full()
-                            .flex()
-                            .gap(space::s4())
-                            .items_center()
-                            .px(space::s6())
-                            .when(focus, |el| el.rounded(radius::row()).bg(look.fill.quiet_on))
-                            .when(!focus, |el| {
-                                el.child(
-                                    div()
-                                        .flex_none()
-                                        .size(space::s6())
-                                        .rounded_full()
-                                        .bg(look.ink.secondary),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .step(text::small())
-                                    .one_line()
-                                    .text_color(look.ink.secondary)
-                                    .child(words),
-                            )
-                            .into_any_element()
-                    }
-                };
-                blocks.push(
-                    div()
-                        .absolute()
-                        .top(inset + *top)
-                        .left(x + lane as f32 * w + space::s2())
-                        .w((w - space::s4()).max(line::edge()))
-                        .h(h)
-                        .child(body),
-                );
+                Some(more) => more.which.push(i),
+                None => more.push(More {
+                    top: free,
+                    which: vec![i],
+                }),
             }
-            if date == today {
-                let pos = inset + y(current);
-                sheet = sheet
-                    .child(
-                        div()
-                            .absolute()
-                            .top(pos - inset * 0.5)
-                            .step(text::label())
-                            .text_color(look.focus)
-                            .child(clock(current)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(x)
-                            .top(pos)
-                            .w(col)
-                            .h(line::edge())
-                            .bg(look.focus),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(x)
-                            .top(pos - space::s2())
-                            .size(space::s4())
-                            .rounded_full()
-                            .bg(look.focus),
-                    );
-            }
+            laid.push(None);
+            continue;
         }
-        let mut layer = div()
-            .id("slots")
-            .relative()
-            .flex_none()
-            .w(width)
-            .h(y(1440) + inset * 2.)
-            .child(sheet)
-            .on_mouse_move(cx.listener(move |s, e: &gpui::MouseMoveEvent, _, cx| {
-                if let Some(c) = &mut s.places.planner.calendar {
-                    if cx.has_active_drag() {
-                        return;
-                    }
-                    let pos = at(e.position, c).map(|(day, m)| (day, m.min(1425)));
-                    if c.cursor != pos {
-                        c.cursor = pos;
-                        cx.notify()
-                    }
-                }
-            }))
-            .on_hover(cx.listener(|s, over: &bool, _, cx| {
-                if !over
-                    && let Some(c) = &mut s.places.planner.calendar
-                    && c.cursor.take().is_some()
-                {
-                    cx.notify()
-                }
-            }))
-            .on_drag_move(cx.listener(move |s, e: &DragMoveEvent<Move>, _, cx| {
-                if let Some(c) = &mut s.places.planner.calendar {
-                    let pos =
-                        at(e.event.position, c).and_then(|(day, m)| match e.drag(cx).resize {
-                            Some((date, start)) => (date == day && m > start).then_some((day, m)),
-                            None => Some((day, m.min(1425))),
-                        });
-                    if c.cursor != pos {
-                        c.cursor = pos;
-                        cx.notify()
-                    }
-                }
-            }))
-            .on_drop(cx.listener(move |s, m: &Move, w, cx| {
-                if let Some(c) = &mut s.places.planner.calendar
-                    && let Some((date, min)) = at(w.mouse_position(), c)
-                {
-                    c.cursor = None;
-                    s.drop_hour(m, date, min, cx)
-                }
-            }))
-            .on_click(cx.listener(move |s, _, w, cx| {
-                if let Some(c) = &s.places.planner.calendar
-                    && let Some((date, min)) = at(w.mouse_position(), c)
-                {
-                    s.start_slot(date, min.min(1425), w, cx)
-                }
-            }));
-        if cx.has_active_drag() {
-            layer = layer.children(std::mem::take(&mut blocks));
+        let lies = Lies {
+            inward: live.iter().any(|l| !l.inward),
+            top: free,
+            bottom: end.max(free + first),
+            over: !live.is_empty(),
+            under: false,
+        };
+        for l in &mut live {
+            l.under = true
         }
-        if let Some((date, m)) = cal.cursor
-            && let Some(i) = dates.iter().position(|d| *d == date)
-        {
-            layer = layer.child(
-                div()
-                    .absolute()
-                    .left(gutter + col * i as f32)
-                    .top(inset + y(m))
-                    .w(col)
-                    .h(height() * 0.25)
-                    .rounded(radius::row())
-                    .bg(look.fill.quiet_on)
-                    .px(space::s6())
-                    .step(text::small())
-                    .text_color(look.ink.primary)
-                    .child(clock(m)),
-            );
-        }
-        div()
-            .id("hours")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&cal.scroll)
-            .child(layer.children(blocks))
-            .into_any_element()
+        laid.push(Some(lies));
     }
-}
-
-enum Entry<'a> {
-    Task(&'a p::Planned),
-    Event(&'a p::Event),
-}
-fn now() -> u16 {
-    let t = jiff::Zoned::now();
-    t.hour() as u16 * 60 + t.minute() as u16
-}
-fn y(m: u16) -> Pixels {
-    height() * (f32::from(m) / 60.)
-}
-fn snap(pos: Pixels) -> u16 {
-    ((pos / height() * 4.).round() as u16).min(96) * 15
-}
-
-impl Calendar {
-    fn reveal(&self, m: u16) {
-        let top = -self.scroll.offset().y;
-        let screen = self.scroll.bounds().size.height;
-        if y(m) < top || y(m) + height() > top + screen {
-            self.scroll
-                .set_offset(point(Pixels::ZERO, -y(m.saturating_sub(60))));
-        }
-    }
-}
-
-// Colour the interval graph in start order. All members of a connected
-// group share the same lane width, including chains of partial overlaps.
-fn lanes(spans: &[(Pixels, Pixels)]) -> Vec<(usize, usize)> {
-    let mut result = Vec::with_capacity(spans.len());
-    let mut ends = Vec::new();
-    let mut first = 0;
-    for &(start, end) in spans {
-        if ends.iter().all(|&e| e <= start) {
-            for (_, n) in &mut result[first..] {
-                *n = ends.len()
-            }
-            first = result.len();
-            ends.clear()
-        }
-        let lane = ends.iter().position(|&e| e <= start).unwrap_or(ends.len());
-        if lane == ends.len() {
-            ends.push(end)
-        } else {
-            ends[lane] = end
-        }
-        result.push((lane, 0));
-    }
-    for (_, n) in &mut result[first..] {
-        *n = ends.len()
-    }
-    result
+    (laid, more)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn touching_edges_reuse_a_lane_but_overlapping_chains_keep_their_width() {
-        let intervals = [(505, 530), (510, 570), (530, 555), (570, 600)].map(|(a, b)| (y(a), y(b)));
-        assert_eq!(lanes(&intervals), [(0, 2), (1, 2), (0, 2), (0, 1)]);
+    fn two_at_an_hour_can_both_be_read_and_more_are_said_together() {
+        let line = y(20);
+        let span = |a, b| (y(a), y(b));
+        let (laid, more) = stack(&[span(540, 600), span(540, 570), span(600, 630)], line);
+        let lies: Vec<_> = laid.into_iter().flatten().collect();
+        assert_eq!(lies.len(), 3);
+        assert!(more.is_empty());
+        assert!(lies[0].under && !lies[0].inward && !lies[0].over);
+        assert!(lies[1].over && lies[1].inward && lies[1].top >= lies[0].top + line);
+        assert_eq!(lies[2].top, y(600));
+        assert!(!lies[2].over && !lies[2].inward);
+
+        let crowd = [
+            span(540, 600),
+            span(545, 600),
+            span(550, 600),
+            span(560, 600),
+        ];
+        let (laid, more) = stack(&crowd, line);
+        assert_eq!(laid.iter().filter(|l| l.is_some()).count(), 2);
+        assert_eq!(more.len(), 1);
+        assert_eq!(more[0].which, [2, 3]);
+        assert!(more[0].top >= laid[1].unwrap().top + line);
         assert_eq!(snap(y(517)), 510);
         assert_eq!(snap(y(518)), 525);
+    }
+
+    #[test]
+    fn a_time_is_as_long_as_it_was_drawn_whichever_way() {
+        let day = Date::new(2026, 12, 22).unwrap();
+        let mut hold = Hold::new(What::New, Slot::new(day, 600, 615), point(y(0), y(0)));
+        hold.follow(day, 690, point(y(0), y(60)));
+        assert_eq!((hold.slot.from, hold.slot.to), (600, 690));
+        hold.follow(day, 540, point(y(0), y(60)));
+        assert_eq!((hold.slot.from, hold.slot.to), (540, 615));
+        let mut hold = Hold::new(What::Top(1u128.into()), hold.slot, point(y(0), y(0)));
+        hold.follow(day, 700, point(y(0), y(60)));
+        assert_eq!((hold.slot.from, hold.slot.to), (600, 615));
     }
 }

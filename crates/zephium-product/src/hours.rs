@@ -16,7 +16,7 @@ pub(super) struct Meter {
     owner: Option<(WindowId, WorkspaceId)>,
 }
 
-fn local_ms() -> i64 {
+pub(super) fn local_ms() -> i64 {
     let now = jiff::Zoned::now();
     now.timestamp().as_millisecond() + i64::from(now.offset().seconds()) * 1000
 }
@@ -66,6 +66,21 @@ impl State {
             let _ = self.store.spend(w, &ledger.take(profile), wall, days);
         }
     }
+    /// Writes down the stretch that still runs, which goes on from here.
+    fn bank(&mut self, at: Instant, wall: i64) {
+        let Some(((_, profile), (_, workspace))) = self.root.as_ref().zip(self.meter.owner) else {
+            return;
+        };
+        let Some(segment) = self.meter.tracker.checkpoint(at, wall) else {
+            return;
+        };
+        let mut ledger = Ledger::default();
+        ledger.spend(&segment);
+        let days = self.meter.retention.unwrap_or(90);
+        let _ = self
+            .store
+            .spend(workspace, &ledger.take(*profile), wall, days);
+    }
     pub(super) fn finish_attention(&mut self) {
         self.account(None, None, None, Instant::now(), local_ms());
     }
@@ -107,7 +122,11 @@ impl ProductService {
                         };
                         s.store.clear_hours().map(|_| Overview::default())
                     }
-                    Clock::Report(q, chosen) => s.store.overview(q, chosen, local_ms()),
+                    Clock::Report(q, chosen) => {
+                        // A page looked at for long has not been left yet.
+                        s.bank(Instant::now(), local_ms());
+                        s.store.overview(q, chosen, local_ms())
+                    }
                     Clock::Options(options) => {
                         s.store.save_options(&options).map(|_| Overview::default())
                     }
@@ -117,5 +136,40 @@ impl ProductService {
             let _ = send.send(result);
         })))?;
         recv.await.map_err(|_| Error::Unavailable)?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_report_counts_the_page_that_has_not_been_left_once() {
+        let (_dir, p, s) = crate::tests::setup().await;
+        let start = Instant::now();
+        p.attention(
+            WindowId::from(1_u64),
+            s.workspace.unwrap(),
+            Some(Place::Work),
+            90,
+        )
+        .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        // Two days, so that midnight does not come between.
+        let q = TimeQuery {
+            from_hour: local_ms().div_euclid(24 * HOUR_MS) * 24 - 24,
+            bucket_hours: 24,
+            buckets: 3,
+            site: None,
+        };
+        let mut seen = 0;
+        for _ in 0..2 {
+            let clock = Clock::Report(q.clone(), None);
+            let report = p.clock(s, clock).await.unwrap().report;
+            let spent = report.buckets.iter().map(|b| b.work_ms).sum::<i64>();
+            assert!(spent >= 40.max(seen), "{spent} after {seen}");
+            assert!(spent <= start.elapsed().as_millis() as i64, "{spent}");
+            seen = spent;
+        }
     }
 }

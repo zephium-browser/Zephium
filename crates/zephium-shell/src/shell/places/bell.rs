@@ -1,0 +1,650 @@
+//! The bell: one list of what waits for the person, and of what happened
+//! while they were elsewhere. Every line leaves when it is dealt with.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Instant;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, Animation, AnimationExt as _, AnyElement, Context, InteractiveElement, IntoElement,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled, Window,
+};
+use zephium_core::ids::ProfileId;
+use zephium_core::product::{Due, TaskChange as Change};
+use zephium_host::watching::WatchAsk;
+use zephium_ui::parts::place::{self, Empty, GroupHead};
+use zephium_ui::parts::{
+    Body, Button, ButtonKind, ButtonSize, Fold, Menu, MenuItem, Opens, RunState, TellRow, Tone,
+    Typed as _,
+};
+use zephium_ui::sign::{Glyph, Sign};
+use zephium_ui::tokens::{motion, size, space, text, ActiveLook as _};
+
+use super::needs::{Act, Need};
+use super::{act, words, Panel, TaskState};
+use crate::model::ResourceId;
+use crate::shell::creature;
+use crate::shell::downloads::{DownloadIntent, Got};
+use crate::shell::Shell;
+
+/// Downloads that ended and were not looked at since, for every window of a
+/// profile.
+#[derive(Default)]
+pub(in crate::shell) struct Arrived(Vec<(ProfileId, SharedString, i64)>);
+
+impl gpui::Global for Arrived {}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// The lines as they stood last. What was dealt with leaves a gap that closes,
+/// so the next line is not suddenly under the pointer.
+#[derive(Default)]
+pub(super) struct Lines {
+    stood: Vec<(SharedString, Rc<Cell<Pixels>>)>,
+    gaps: Vec<Gap>,
+    turns: usize,
+}
+
+struct Gap {
+    /// The line it stood under.
+    after: Option<SharedString>,
+    high: Pixels,
+    turn: usize,
+    since: Instant,
+}
+
+impl Lines {
+    fn follow(&mut self, now: &[&Need]) {
+        let there = |key: &SharedString| now.iter().any(|n| n.key == *key);
+        self.gaps.retain(|gap| gap.since.elapsed() < motion::open());
+        let mut after = None;
+        for (key, high) in &self.stood {
+            if there(key) {
+                after = Some(key.clone());
+            } else if high.get() > Pixels::ZERO {
+                self.turns += 1;
+                self.gaps.push(Gap {
+                    after: after.clone(),
+                    high: high.get(),
+                    turn: self.turns,
+                    since: Instant::now(),
+                });
+            }
+        }
+        let before = std::mem::take(&mut self.stood);
+        self.stood = now
+            .iter()
+            .map(|need| {
+                let known = before.iter().find(|(key, _)| *key == need.key);
+                (
+                    need.key.clone(),
+                    known.map(|k| k.1.clone()).unwrap_or_default(),
+                )
+            })
+            .collect();
+    }
+
+    fn high(&self, key: &SharedString) -> Rc<Cell<Pixels>> {
+        let mut stood = self.stood.iter();
+        stood
+            .find(|(known, _)| known == key)
+            .map(|(_, high)| high.clone())
+            .unwrap_or_default()
+    }
+
+    fn gaps_after(&self, key: Option<&SharedString>) -> Vec<AnyElement> {
+        let here = self.gaps.iter().filter(|gap| gap.after.as_ref() == key);
+        here.map(|gap| {
+            let high = gap.high;
+            div()
+                .flex_none()
+                .with_animation(
+                    ("bell-gap", gap.turn),
+                    Animation::new(motion::open()),
+                    move |el, t| el.h(high * (1. - t).powi(3)),
+                )
+                .into_any_element()
+        })
+        .collect()
+    }
+}
+
+/// "14:20", or the day before it where that was not today.
+fn when(date: zephium_core::tasks::Date, time: &str, today: zephium_core::tasks::Date) -> String {
+    if date == today {
+        time.to_owned()
+    } else {
+        format!("{}, {time}", words::say_day(date, today))
+    }
+}
+
+pub(in crate::shell) fn moment(ms: i64, today: zephium_core::tasks::Date) -> Option<String> {
+    let t = jiff::Timestamp::from_millisecond(ms).ok()?;
+    let t = t.to_zoned(jiff::tz::TimeZone::system());
+    let time = words::clock(t.hour() as u16 * 60 + t.minute() as u16);
+    Some(when(words::local_date(&t)?, &time, today))
+}
+
+fn measured(high: Rc<Cell<Pixels>>) -> impl IntoElement {
+    gpui::canvas(move |b, _, _| high.set(b.size.height), |_, _, _, _| ())
+        .absolute()
+        .inset_0()
+}
+
+fn joined(parts: impl IntoIterator<Item = Option<SharedString>>) -> SharedString {
+    let parts: Vec<_> = parts
+        .into_iter()
+        .flatten()
+        .filter(|p| !p.is_empty())
+        .collect();
+    parts.join(" · ").into()
+}
+
+impl Shell {
+    /// How much waits for the person, and how much only happened.
+    pub fn bell(&self, cx: &gpui::App) -> (usize, usize) {
+        (self.waits().len(), self.news(cx).len())
+    }
+
+    /// Everything that waits: what was asked, then the tasks whose hour came.
+    fn waits(&self) -> Vec<Need> {
+        let mut all = self.needs();
+        // What it would like to remember can wait longest.
+        let last = all.iter().position(|n| n.key.starts_with("remember-"));
+        let at = last.unwrap_or(all.len());
+        let due = self.places.due.iter().map(|d| self.hour_came(d));
+        all.splice(at..at, due.collect::<Vec<_>>());
+        all
+    }
+
+    fn hour_came(&self, due: &Due) -> Need {
+        let away = due.space.and_then(|s| Some((s, self.other_space(s)?)));
+        let elsewhere = away.as_ref().map(|(_, name)| name.clone());
+        let (answers, opens) = if let Some((space, _)) = away {
+            (vec![], Act::Space(space))
+        } else {
+            let mut answers = vec![];
+            if due.moves {
+                let words = if super::planner::hour_from_now().is_some() {
+                    "In an hour"
+                } else {
+                    "Tomorrow"
+                };
+                answers.push((words.into(), ButtonKind::Bare, Act::Later(due.clone())));
+            }
+            answers.push(("Done".into(), ButtonKind::Usual, Act::Tick(due.task)));
+            (answers, Act::Task(due.task))
+        };
+        Need {
+            about: joined([
+                Some(when(due.date, &due.time, self.today()).into()),
+                elsewhere,
+            ]),
+            answers,
+            opens: Some(opens),
+            leaves: Some(Act::Heard(due.task)),
+            ..Need::new(format!("due-{}", due.task), Sign::Clock, due.title.clone())
+        }
+    }
+
+    /// What happened, the newest first.
+    fn news(&self, cx: &gpui::App) -> Vec<Need> {
+        let mut news: Vec<(i64, Need)> = Vec::new();
+        for row in &self.page_notices {
+            use crate::shell::page_notices::Response;
+            let act = |response| Act::Notification(row.serial, response);
+            let name = if row.text.title.is_empty() {
+                row.site()
+            } else {
+                &row.text.title
+            };
+            let need = Need {
+                means: row.text.body.clone().into(),
+                about: joined([Some(row.site().to_owned().into()), self.moment(row.at)]),
+                opens: Some(act(Response::Open)),
+                leaves: Some(act(Response::Close)),
+                more: vec![(Sign::Bell, "Silence this site", act(Response::Silence))],
+                ..Need::new(
+                    format!("notice-{}", row.serial),
+                    Sign::Bell,
+                    name.to_owned(),
+                )
+            };
+            news.push((row.at, need));
+        }
+        let outcomes = &self.store.state.attention.outcomes;
+        for task in self.finished() {
+            let outcome = task.outcome.as_ref();
+            let line = outcome.map(|o| o.line.clone()).unwrap_or_default();
+            let at = outcomes.get(&task.id).and_then(|o| o.finished_ms);
+            let need = Need {
+                by: Some(RunState::Done),
+                means: if line == task.title { "".into() } else { line },
+                about: joined([
+                    outcome.and_then(|o| o.when.clone()),
+                    task.space.clone(),
+                    task.workspace.as_ref().map(|(_, name)| name.clone()),
+                ]),
+                opens: Some(Act::Open(task.id)),
+                leaves: Some(Act::Looked(task.id)),
+                ..Need::new(format!("done-{}", task.id), Sign::Agent, task.title.clone())
+            };
+            news.push((at.unwrap_or(0), need));
+        }
+        for (row, f) in self.findings() {
+            let (title, change, detail) = self.finding_words(row, f);
+            let (key, id) = (row.key, f.id.clone());
+            let mut more = Vec::new();
+            if f.task.is_none() {
+                let ask = WatchAsk::MakeTask(key, id.clone());
+                more.push((Sign::Task, "Make a task", Act::Watch(ask)));
+            }
+            let less = WatchAsk::Seen(key, id.clone(), true);
+            more.push((Sign::Minus, "Less like this", Act::Watch(less)));
+            let need = Need {
+                about: detail.into(),
+                opens: Some(Act::Finding(key, id.clone(), true)),
+                leaves: Some(Act::Finding(key, id.clone(), false)),
+                more,
+                ..Need::new(
+                    format!("watch-{}-{id}", key.task),
+                    Sign::Show,
+                    format!("{title} {change}"),
+                )
+            };
+            news.push((f.at, need));
+        }
+        let profile = self.store.scope().0.profile;
+        let arrived = cx.try_global::<Arrived>();
+        for (_, id, at) in arrived.iter().flat_map(|a| &a.0).filter(|a| a.0 == profile) {
+            let Some(d) = self.downloads.iter().find(|d| d.id == *id) else {
+                continue;
+            };
+            let key = format!("got-{id}");
+            let about = joined([self.moment(*at), Some(d.site.clone())]);
+            let leaves = Some(Act::Got(id.clone()));
+            let need = match &d.got {
+                Got::Done => Need {
+                    about,
+                    opens: Some(Act::Download(DownloadIntent::Open(id.clone()))),
+                    more: vec![(
+                        Sign::Folder,
+                        "Show in folder",
+                        Act::Download(DownloadIntent::Show(id.clone())),
+                    )],
+                    leaves,
+                    ..Need::new(key, Sign::Download, d.name.clone())
+                },
+                Got::Failed(why) => Need {
+                    tone: Tone::Bad,
+                    means: why.clone(),
+                    about,
+                    answers: vec![(
+                        "Try again".into(),
+                        ButtonKind::Usual,
+                        Act::Download(DownloadIntent::Restart(id.clone())),
+                    )],
+                    leaves,
+                    ..Need::new(key, Sign::Wrong, d.name.clone())
+                },
+                _ => continue,
+            };
+            news.push((*at, need));
+        }
+        news.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        news.into_iter().map(|(_, need)| need).collect()
+    }
+
+    fn moment(&self, ms: i64) -> Option<SharedString> {
+        moment(ms, self.today()).map(Into::into)
+    }
+
+    /// A download came to its end.
+    pub(in crate::shell) fn came_in(&self, id: SharedString, cx: &mut Context<Self>) {
+        let profile = self.store.scope().0.profile;
+        if self.store.link.private {
+            return;
+        }
+        let list = &mut cx.default_global::<Arrived>().0;
+        if !list.iter().any(|(_, known, _)| *known == id) {
+            list.push((profile, id, now_ms()));
+        }
+    }
+
+    pub(in crate::shell) fn got_seen(&self, id: &SharedString, cx: &mut Context<Self>) {
+        let list = &mut cx.default_global::<Arrived>().0;
+        let before = list.len();
+        list.retain(|(_, known, _)| known != id);
+        if list.len() != before {
+            cx.refresh_windows();
+        }
+    }
+
+    /// What the clock says: the words once, and the list until it is dealt
+    /// with.
+    pub(in crate::shell) fn rung(
+        &mut self,
+        said: zephium_core::product::Reminders,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(words) = said.say {
+            self.say_once(words.into(), Sign::Clock, cx);
+        }
+        if self.places.due != said.due {
+            self.places.due = said.due;
+            cx.notify();
+        }
+    }
+
+    /// Reads the clock again, after the one that was dealt with.
+    pub(in crate::shell) fn ring(&mut self, heard: Option<ResourceId>, cx: &mut Context<Self>) {
+        if let Some(id) = heard {
+            self.places.due.retain(|d| d.task != id);
+            cx.notify();
+        }
+        let minute = super::planner::now();
+        let read = self.store.link.take_reminders(self.today(), minute, heard);
+        cx.spawn(async move |this, cx| {
+            let Ok(said) = read.await else { return };
+            let _ = this.update(cx, |s, cx| s.rung(said, cx));
+        })
+        .detach();
+    }
+
+    /// A task in the list was changed somewhere.
+    pub(in crate::shell) fn ring_again(&mut self, cx: &mut Context<Self>) {
+        let revision = self.store.state.attention.revision;
+        if !self.places.due.is_empty() && self.places.rung != revision {
+            self.places.rung = revision;
+            self.ring(None, cx);
+        }
+    }
+
+    /// Puts a task off: an hour from now, or to tomorrow when the day is over.
+    pub(super) fn put_off(&mut self, due: &Due, cx: &mut Context<Self>) {
+        let today = self.today();
+        let change = match super::planner::hour_from_now() {
+            Some(m) => Change::Schedule(Some(today), Some(words::clock(m))),
+            None => Change::Day(today.add_days(1)),
+        };
+        self.commit_plan(
+            zephium_core::product::PlannerEdit::Change(vec![due.task], change),
+            cx,
+        );
+        self.ring(Some(due.task), cx);
+    }
+
+    fn put_all_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for need in self.news(cx) {
+            match need.leaves {
+                // Said once for each it would be a row of messages.
+                Some(Act::Finding(key, id, _)) => self.change_watch(WatchAsk::Seen(key, id, false)),
+                Some(leaves) => self.need_act(&leaves, window, cx),
+                None => {}
+            }
+        }
+    }
+
+    fn told(&self, need: Need, shown: bool, cx: &Context<Self>) -> AnyElement {
+        let look = cx.look();
+        let key = need.key.clone();
+        let id = |part: &str| SharedString::from(format!("{key}-{part}"));
+        let press = |what: Act| act(cx, move |this, window, cx| this.need_act(&what, window, cx));
+        let icon = if let Some(Act::Notification(serial, _)) = &need.opens {
+            self.page_notices
+                .iter()
+                .find(|row| row.serial == *serial)
+                .and_then(|row| self.board.borrow().icon(row.card, Some(row.site())))
+        } else {
+            None
+        };
+        let lead = match need.by {
+            None if icon.is_some() => gpui::div()
+                .size(size::icon_m())
+                .children(icon.map(|image| gpui::img(image).size(size::icon_m())))
+                .into_any_element(),
+            Some(state) => creature::at_work(state),
+            None => {
+                let ink = match need.tone {
+                    Tone::Plain | Tone::Good => look.ink.secondary,
+                    Tone::Wait => look.status.wait.text,
+                    Tone::Bad => look.status.bad.text,
+                };
+                Glyph::new(need.sign)
+                    .size(size::icon_m())
+                    .color(ink)
+                    .into_any_element()
+            }
+        };
+        let mut row = TellRow::new(need.key.clone(), need.asks)
+            .lead(lead)
+            .means(need.means)
+            .about(need.about)
+            .shown(shown);
+        for (name, value) in need.facts {
+            row = row.fact(name, value);
+        }
+        if let Some(opens) = need.opens {
+            row = row.on_press(press(opens));
+        }
+        if !need.more.is_empty() {
+            let items = need
+                .more
+                .into_iter()
+                .enumerate()
+                .map(|(n, (sign, name, what))| {
+                    MenuItem::new(id(&format!("more-{n}")), name)
+                        .sign(sign)
+                        .on_press(press(what))
+                });
+            let menu = Menu::new(id("menu"), size::menu_choices()).group(items.collect());
+            let name = id("more");
+            row = row.tool(
+                Opens::new(
+                    id("opens"),
+                    move |open, press| {
+                        Button::icon(name, Sign::More, "More")
+                            .size(ButtonSize::Small)
+                            .kind(ButtonKind::Bare)
+                            .on(open)
+                            .on_press(move |w, cx| press(w, cx))
+                    },
+                    Body::Menu(menu),
+                )
+                .anchor(gpui::Anchor::TopRight),
+            );
+        }
+        if let Some(leaves) = need.leaves {
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            let found = matches!(leaves, Act::Finding(..));
+            let button = Button::icon(id("leaves"), Sign::Close, "Put away")
+                .size(ButtonSize::Small)
+                .kind(ButtonKind::Bare)
+                .on_press(press(leaves));
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            if found {
+                let seen = self.connected.watch.seen.clone();
+                return row
+                    .tool(crate::shell::check::locate(button, seen))
+                    .into_any_element();
+            }
+            row = row.tool(button);
+        }
+        // The plain next step stands first, under the words.
+        for (n, (name, kind, what)) in need.answers.into_iter().rev().enumerate() {
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            let found = matches!((&what, self.places.due.first()), (Act::Tick(id), Some(d)) if d.task == *id);
+            let button = Button::new(id(&n.to_string()), name)
+                .kind(kind)
+                .size(ButtonSize::Small)
+                .disabled(need.waits)
+                .on_press(press(what));
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            let button = {
+                let target = if found {
+                    self.places.control.clone()
+                } else {
+                    Default::default()
+                };
+                crate::shell::check::locate(button, target)
+            };
+            row = row.answer(button);
+        }
+        row.into_any_element()
+    }
+
+    fn bell_head(&self, side: bool, news: bool, cx: &Context<Self>) -> gpui::Div {
+        place::toolbar()
+            .pl(space::s12())
+            .gap(space::s4())
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .one_line()
+                    .step(if side { text::title() } else { text::heading() })
+                    .child("Notifications"),
+            )
+            .when(news, |el| {
+                el.child(
+                    Button::new("clear-news", "Clear")
+                        .kind(ButtonKind::Bare)
+                        .size(ButtonSize::Small)
+                        .on_press(act(cx, |s, w, cx| s.put_all_away(w, cx))),
+                )
+            })
+            .child(
+                place::split_button("beside-bell", side)
+                    .on_press(act(cx, |s, _, cx| s.split_panel(cx))),
+            )
+    }
+
+    pub(super) fn render_bell(
+        &mut self,
+        width: Pixels,
+        side: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let wide = if side {
+            width - space::s8() * 2.
+        } else {
+            place::column(width)
+        };
+        let shown = window.last_input_was_keyboard() || window.last_input_was_touch();
+        let (waits, news) = (self.waits(), self.news(cx));
+        let head = self.bell_head(side, !news.is_empty(), cx);
+        if self.reduce() {
+            self.places.lines = Lines::default();
+        } else {
+            let all: Vec<_> = waits.iter().chain(&news).collect();
+            self.places.lines.follow(&all);
+        }
+        let lines = &self.places.lines;
+        let mut list = div().flex().flex_col().w(wide).mx_auto().pb(if side {
+            space::s8()
+        } else {
+            space::s32()
+        });
+        if waits.is_empty() && news.is_empty() {
+            list = list.child(self.all_quiet(cx));
+        }
+        list = list.children(lines.gaps_after(None));
+        for (key, name, rows) in [
+            ("bell-waits", "Needs you", waits),
+            ("bell-news", "While you were away", news),
+        ] {
+            if rows.is_empty() {
+                continue;
+            }
+            // How many wait is worth knowing, how much happened is not.
+            let count = if key == "bell-waits" { rows.len() } else { 0 };
+            list =
+                list.child(GroupHead::new(key, name, count))
+                    .children(rows.into_iter().flat_map(|need| {
+                        let high = lines.high(&need.key);
+                        let gaps = lines.gaps_after(Some(&need.key));
+                        let row = div()
+                            .relative()
+                            .flex_none()
+                            .child(self.told(need, shown, cx))
+                            .child(measured(high))
+                            .into_any_element();
+                        std::iter::once(row).chain(gaps)
+                    }));
+        }
+        let watched = self.connected.watch.rows.len();
+        if watched > 0 {
+            let open = self.places.watching;
+            let body = self.watching(wide, shown, cx);
+            let high = self.places.watching_high.clone();
+            let guess = high.get().max(place::row());
+            let body = div().relative().child(body).child(measured(high));
+            list = list
+                .child(GroupHead::new("bell-watching", "Watching", watched).folds(
+                    open,
+                    act(cx, |s, _, cx| {
+                        s.places.watching = !s.places.watching;
+                        cx.notify();
+                    }),
+                ))
+                .child(Fold::new(
+                    "bell-watches",
+                    open,
+                    guess,
+                    vec![body.into_any_element()],
+                ));
+        }
+        self.place_frame("needs-place", cx)
+            .gap(if side { space::s2() } else { space::s16() })
+            .child(div().flex_none().w(wide).mx_auto().child(head))
+            .child(
+                div()
+                    .id("needs-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.places.scroll)
+                    .child(list),
+            )
+            .into_any_element()
+    }
+
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) fn first_due(&self) -> Option<ResourceId> {
+        self.places.due.first().map(|d| d.task)
+    }
+
+    #[cfg(test)]
+    pub(in crate::shell) fn fold_watches(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.places.watching = open;
+        self.places.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    fn all_quiet(&self, cx: &Context<Self>) -> Empty {
+        let tasks = self.places.tasks.tasks.iter();
+        let running = tasks.filter(|t| t.state == TaskState::Running).count();
+        let about = match running {
+            0 => "Questions from pages and agents, finished work and downloads come here.".into(),
+            1 => "One agent is at work. What it asks and finds comes here.".into(),
+            n => format!("{n} agents are at work. What they ask and find comes here."),
+        };
+        let empty = Empty::new("Nothing new", about);
+        if running == 0 {
+            return empty;
+        }
+        empty.action(
+            Button::new("see-tasks", "Show them")
+                .size(ButtonSize::Small)
+                .on_press(act(cx, |this, _, cx| {
+                    this.show_panel(Some(Panel::Tasks), cx)
+                })),
+        )
+    }
+}

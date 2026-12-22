@@ -419,8 +419,8 @@ async fn only_an_unreadable_first_page_gets_a_second_chance() {
 async fn session_navigation_is_neither_a_preview_nor_a_saved_address() {
     use zephium_core::product::{CardId, Intent};
     const HTML: &str = r#"<main>
-        <article><h2><a href="/goto?url=CAESfirst&amp;gsessionid=abc" data-result-site="Library" data-result-address="library.example › books">The complete collection of books</a></h2></article>
-        <article><h2><a href="/goto?url=CAESother" data-result-site="Library" data-result-address="library.example › editions">The complete collection of books</a></h2></article>
+        <article><h2><a href="/goto?url=CAESfirst&amp;gsessionid=abc" data-result-site="Library" data-result-address="library.example › books">The complete collection of books</a></h2><p>All of them in one place.</p></article>
+        <article><h2><a href="/goto?url=CAESother" data-result-site="Library" data-result-address="library.example › editions">The complete collection of books</a></h2><p>All of them in one place.</p></article>
         <article><h2><a href="/goto?url=CAESthird" data-result-direct="https://library.org/index">Index</a></h2></article>
         <article><h2><a href="/goto?url=CAESpaid&amp;adurl=extra">Paid</a></h2></article>
         <article><h2><a href="/aclk?url=CAESpaid">Advertisement</a></h2></article>
@@ -465,4 +465,119 @@ fn redirects_must_end_at_an_external_public_page() {
         assert!(result_destination(unsafe_url).is_none());
     }
     assert!(result_destination("https://www.rust-lang.org/learn#book").is_some());
+}
+
+/// A page the engine writes in a new way. Its rows are still found, and what
+/// stands on every one of them is not.
+struct Rewritten {
+    html: String,
+    noted: std::sync::Mutex<Vec<&'static str>>,
+}
+
+impl ResultsSource for Rewritten {
+    fn load(&self, url: url::Url) -> Reading<std::result::Result<ResultsPage, PageFailure>> {
+        let html = self.html.clone();
+        Box::pin(async move {
+            Ok(ResultsPage {
+                url,
+                html,
+                truncated: false,
+            })
+        })
+    }
+    fn misread(&self, what: &'static str) {
+        self.noted.lock().unwrap().push(what);
+    }
+}
+
+/// `rows` rows as the page is projected, `bad` of them without `lost`.
+fn projected(rows: usize, bad: usize, lost: &str) -> String {
+    let row = |i: usize| {
+        let gone = |what: &str| i < bad && lost == what;
+        let part = |what: &str, text: String| match gone(what) {
+            true => String::new(),
+            false => text,
+        };
+        format!(
+            r#"<article><h2><a href="/goto?url=CAES{i}x"{}{}{}>Harbour walk {i}</a></h2>{}</article>"#,
+            part("site", format!(" data-result-site=\"Shore {i}\"")),
+            part(
+                "address",
+                format!(" data-result-address=\"https://shore{i}.example.org › walk\"")
+            ),
+            if gone("page") {
+                " data-result-kind=\"video\""
+            } else {
+                ""
+            },
+            part(
+                "words",
+                format!("<p>Where path number {i} meets the water.</p>")
+            ),
+        )
+    };
+    format!("<main>{}</main>", (0..rows).map(row).collect::<String>())
+}
+
+async fn rewritten(html: String) -> (Result<Subject>, Vec<&'static str>) {
+    let reader = Rewritten {
+        html,
+        noted: Default::default(),
+    };
+    let found = HiddenPage {
+        engine: Google,
+        reader: &reader,
+    }
+    .search(
+        Request::new("harbour walk", Mode::Everything),
+        Access::Private,
+        |_| {},
+    )
+    .await;
+    (found, reader.noted.into_inner().unwrap())
+}
+
+async fn falls_back(lost: &str, note: &str) {
+    // On all of them, and on most of them.
+    for bad in [8, 5] {
+        let (found, noted) = rewritten(projected(8, bad, lost)).await;
+        assert!(
+            matches!(found, Err(Error::Wall(Wall::Unreadable))),
+            "{bad} rows without {lost}"
+        );
+        assert_eq!(noted, [note]);
+    }
+    // A few bare rows are how pages are.
+    let (found, noted) = rewritten(projected(8, 3, lost)).await;
+    assert_eq!(found.unwrap().hits().len(), 8, "{lost}");
+    assert!(noted.is_empty());
+}
+
+#[tokio::test]
+async fn a_page_read_without_its_passages_is_not_shown() {
+    falls_back("words", "Search page without passages").await;
+}
+
+#[tokio::test]
+async fn a_page_read_without_the_names_of_its_sites_is_not_shown() {
+    falls_back("site", "Search page without names").await;
+}
+
+#[tokio::test]
+async fn a_page_read_without_its_addresses_is_not_shown() {
+    falls_back("address", "Search page without addresses").await;
+}
+
+#[tokio::test]
+async fn a_page_read_without_its_list_is_not_shown() {
+    let (found, noted) = rewritten(projected(8, 8, "page")).await;
+    assert!(matches!(found, Err(Error::Wall(Wall::Unreadable))));
+    assert_eq!(noted, ["Search page without rows"]);
+}
+
+#[tokio::test]
+async fn a_page_with_two_rows_is_shown_as_it_is() {
+    let (found, noted) = rewritten(projected(2, 2, "words")).await;
+    assert_eq!(found.unwrap().hits().len(), 2);
+    assert!(noted.is_empty());
 }

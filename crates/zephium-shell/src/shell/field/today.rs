@@ -28,12 +28,12 @@ enum StartKind {
 }
 
 impl StartKind {
-    fn about(self) -> (Sign, &'static str) {
+    fn about(self) -> (Sign, gpui::SharedString) {
         match self {
-            Self::Ask => (Sign::Agent, "Ask the agent"),
-            Self::Search => (Sign::Search, "Search the web"),
-            Self::Open => (Sign::Page, "Open the site"),
-            Self::Note => (Sign::Note, "Write a note"),
+            Self::Ask => (Sign::Agent, crate::shell::creature::ask()),
+            Self::Search => (Sign::Search, "Search the web".into()),
+            Self::Open => (Sign::Page, "Open the site".into()),
+            Self::Note => (Sign::Note, "Write a note".into()),
         }
     }
 }

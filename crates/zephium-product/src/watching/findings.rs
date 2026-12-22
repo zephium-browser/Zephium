@@ -260,6 +260,24 @@ impl Worker<'_> {
             }
         }
         let plan = row.plan.as_mut().ok_or(Error::Invalid)?;
+        if hit
+            && scope.workspace.is_some()
+            && let Some(f) = plan.findings.iter().rev().find(|f| !f.seen)
+        {
+            self.store.record_fact(
+                scope,
+                WorkFact {
+                    source: Proof::Watch(task.id),
+                    doer: None,
+                    at_ms: f.at,
+                    state: WorkState::NeedsYou,
+                    line: format!("{} · {}", task.title, f.after)
+                        .chars()
+                        .take(240)
+                        .collect(),
+                },
+            )?;
+        }
         if hit && let Some(id) = plan.options.complete {
             if let Ok((mut bound, version)) = self.completion(scope, id, plan.options.card)
                 && Some(&version) == plan.task_revision.as_ref()

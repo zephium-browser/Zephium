@@ -4,6 +4,7 @@
 use super::place::{Below, Beside};
 use super::*;
 use url::Url;
+use zephium_host::cards::runs::regional;
 use zephium_search::{Clip, Jump, Page};
 use zephium_ui::parts::found::{
     ClipRow, Fact, Facts, Foot, Head, Mark, PageCard, PageRow, Scale, Shelf, Short, Still, Told,
@@ -66,9 +67,11 @@ impl SearchLayer {
                 about: SharedString::default(),
                 words: SharedString::default(),
                 said: None,
+                sign: None,
                 meanings: Vec::new(),
                 state,
                 time: now.row.time(),
+                wide: self.breadth.whole,
                 shelf,
                 scale,
             });
@@ -95,9 +98,11 @@ impl SearchLayer {
             about: about.unwrap_or(note).into(),
             words: words.unwrap_or_default().into(),
             said,
+            sign: self.sky(),
             meanings,
             state,
             time: now.row.time(),
+            wide: self.breadth.whole,
             shelf,
             scale,
         })
@@ -121,7 +126,7 @@ impl SearchLayer {
     pub(super) fn marks(&self, scale: Scale) -> Vec<Mark> {
         let figures = self.sheet().map_or(&[][..], |sheet| &sheet.figures);
         let mark = |figure: &zephium_search::Figure| Mark {
-            value: figure.value.clone().into(),
+            value: regional(&figure.value).into(),
             note: figure.note.clone().into(),
             whose: Whose {
                 name: figure.note.clone().into(),
@@ -154,7 +159,7 @@ impl SearchLayer {
     pub(super) fn way(&self, jump: &Jump, shelf: Shelf, scale: Scale) -> Way {
         Way {
             name: jump.name.clone().into(),
-            note: jump.note.clone().unwrap_or_default().into(),
+            note: regional(jump.note.as_deref().unwrap_or_default()).into(),
             // Another site is known by its mark, a part of this one by its name.
             icon: jump.at.as_ref().and_then(|at| self.site_icon(at, None)),
             main: false,
@@ -163,8 +168,7 @@ impl SearchLayer {
         }
     }
 
-    /// A page around a thing, by what it is good for: its title where that
-    /// says more than the name, or else what it tells.
+    /// A page around a thing, by what it is good for.
     pub(super) fn page_card(
         &self,
         page: &Page,
@@ -172,27 +176,23 @@ impl SearchLayer {
         shelf: Shelf,
         scale: Scale,
     ) -> PageCard {
-        let sheet = self.sheet();
-        let title = sheet.and_then(|sheet| sheet.headline(page));
-        let name = match (&page.when, &title) {
-            (Some(when), Some(_)) => format!("{}, {when}", page.site),
-            _ => page.site.clone(),
-        };
-        // What is said under the name already stands in its page as well.
-        let words = page.text.clone();
+        let good = &page.good;
         PageCard {
-            title: title.unwrap_or_default().into(),
+            title: regional(&good.title).into(),
+            note: regional(&good.note).into(),
             whose: Whose {
-                name: name.into(),
+                name: page.site.clone().into(),
                 icon,
             },
-            words: words.unwrap_or_default().into(),
-            price: page.price.clone().unwrap_or_default().into(),
+            words: good.words.clone().unwrap_or_default().into(),
+            price: SharedString::default(),
             // One that does not come leaves its place to the words.
             picture: match page.picture.as_ref() {
                 Some(p) if self.reads.awaits(&p.url) => self.picture(Some(p)),
                 _ => Still::None,
             },
+            wide: 0.,
+            high: None,
             shelf,
             scale,
         }
@@ -203,13 +203,12 @@ impl SearchLayer {
             Some(by) if !by.is_empty() => format!("{}, {by}", voice.site),
             _ => voice.site.clone(),
         };
-        let when = voice.when.iter().map(String::as_str);
-        let by: Vec<&str> = std::iter::once(&*place).chain(when).collect();
+        let when = voice.when.iter().cloned();
         ClipRow {
             title: voice.title.clone().into(),
-            by: by.join("  ·  ").into(),
-            length: SharedString::default(),
+            by: std::iter::once(place).chain(when).map(Into::into).collect(),
             picture: Still::None,
+            wide: 0.,
             shelf,
             scale,
         }
@@ -226,6 +225,10 @@ impl SearchLayer {
         Some(Told {
             words: words.into(),
             whose: None,
+            wide: match self.is_beside() {
+                true => zephium_canvas::model::search::SLIM,
+                false => self.breadth.list,
+            },
             shelf: Shelf::default(),
             scale,
         })
@@ -256,6 +259,7 @@ impl SearchLayer {
                 name: page.site.clone().into(),
                 icon,
             }),
+            wide: self.breadth.list,
             shelf,
             scale,
         }
@@ -270,11 +274,13 @@ impl SearchLayer {
                 .iter()
                 .map(|(name, value)| Fact {
                     name: name.clone().into(),
-                    value: value.clone().into(),
+                    value: regional(value).into(),
                     page: None,
                 })
                 .collect(),
+            lines: Facts::LINES,
             open: None,
+            trace: None,
             scale,
         })
     }
@@ -345,10 +351,11 @@ impl SearchLayer {
             title: title.into(),
             site: site.into(),
             aside: page.when.clone().unwrap_or_default().into(),
-            price: page.price.clone().unwrap_or_default().into(),
+            price: regional(page.price.as_deref().unwrap_or_default()).into(),
             words: words.into(),
             icon,
             picture,
+            wide: 0.,
             slim_from: self.is_beside().then_some(self.breadth.list),
             shelf,
             scale,
@@ -358,16 +365,13 @@ impl SearchLayer {
     pub(super) fn clip_row(clip: &Clip, picture: Still, shelf: Shelf, scale: Scale) -> ClipRow {
         ClipRow {
             title: clip.title.clone().into(),
-            by: [Some(&clip.by), clip.when.as_ref()]
+            by: [clip.length.as_ref(), Some(&clip.by), clip.when.as_ref()]
                 .into_iter()
                 .flatten()
-                .filter(|w| !w.is_empty())
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("  ·  ")
-                .into(),
-            length: clip.length.clone().unwrap_or_default().into(),
+                .map(|w| w.clone().into())
+                .collect(),
             picture,
+            wide: 0.,
             shelf,
             scale,
         }
@@ -384,13 +388,14 @@ impl SearchLayer {
             Beside::Asks => (sheet.asks.get(i)?.clone(), String::new()),
             Beside::Offers => {
                 let offer = sheet.offers.get(i)?;
-                (offer.shop.clone(), offer.price.clone())
+                (offer.shop.clone(), regional(&offer.price))
             }
             Beside::Clips | Beside::Voices => return None,
         };
         Some(Short {
             words: words.into(),
             end: end.into(),
+            wide: 0.,
             shelf,
             scale,
         })

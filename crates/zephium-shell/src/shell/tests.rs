@@ -223,6 +223,209 @@ fn arriving_frames_an_unseen_map_only_once() -> anyhow::Result<()> {
     })
 }
 
+/// The person goes to another workspace and comes back.
+#[test]
+fn a_search_is_open_again_after_a_visit_elsewhere() -> anyhow::Result<()> {
+    use zephium_core::home::SearchId;
+    let words = "rust programming language";
+    let subject = Arc::new(zephium_search::replay(
+        zephium_search::Request::new(words, zephium_search::Mode::Everything),
+        [include_bytes!("../../../zephium-search/tests/fixtures/rust.sse").as_slice()],
+        |_| {},
+    )?);
+    let search = || search::Search {
+        query: words.into(),
+        mode: search::Mode::Everything,
+    };
+    // Left before it was found, and left once it was read.
+    for read in [false, true] {
+        run(|b| {
+            draw(b)?;
+            let id = CardId::generate();
+            // The host keeps it, whether or not anyone looks.
+            let kept = |s: &mut Shell| {
+                let canvas = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).canvas);
+                let card = m::Card {
+                    id,
+                    kind: CardKind::Search(SearchId::generate()),
+                    title: words.into(),
+                    origin: Origin::Field,
+                    group: m::GroupId::generate(),
+                    bounds: Bounds {
+                        x: 0,
+                        y: 0,
+                        width: 360,
+                        height: 200,
+                    },
+                    placed_by: m::PlacedBy::System,
+                    open: false,
+                    changed: 1,
+                };
+                canvas.cards = vec![Arc::new(card)].into();
+                Arc::make_mut(&mut canvas.bindings).cards.insert(id, 1);
+                Arc::make_mut(&mut canvas.searches).insert(id, subject.clone());
+            };
+            let mut left = None;
+            b.update(|s, _, cx| {
+                s.set_travel(Duration::ZERO, cx);
+                s.begin_search(search(), cx);
+                if read {
+                    kept(s);
+                    s.search.update(cx, |l, cx| {
+                        l.fill(Some(id), subject.clone(), cx);
+                        l.finish(None, cx);
+                    });
+                }
+            })?;
+            for _ in 0..3 {
+                draw(b)?;
+            }
+            b.update(|s, w, cx| {
+                assert_eq!(s.search.read(cx).unseen(), !read);
+                left = Some((s.canvas.read(cx).camera(), s.search.read(cx).open_bounds()));
+                let here = s.workspace().unwrap();
+                s.leave_open_search(here, cx);
+                s.disconnect_workspace(w, cx);
+                assert!(!s.search.read(cx).is_shown());
+            })?;
+            draw(b)?;
+            b.update(|s, _, cx| {
+                if !read {
+                    kept(s);
+                }
+                s.restore_map(cx);
+                s.left = s.workspace();
+                s.come_in(cx);
+            })?;
+            for _ in 0..3 {
+                draw(b)?;
+            }
+            b.update(|s, _, cx| {
+                let layer = s.search.read(cx);
+                assert_eq!(layer.card(), Some(id), "read before {read}");
+                assert!(s.current_search(id) && !layer.unseen());
+                let (camera, open) = (s.canvas.read(cx).camera(), layer.open_bounds());
+                assert!(open.is_some_and(|r| camera::shows(camera, r, s.area())));
+                if read {
+                    assert_eq!(Some((camera, open)), left);
+                }
+                // One that was folded stays so.
+                s.search.update(cx, |l, cx| l.fold(cx));
+            })?;
+            b.update(|s, w, cx| {
+                let here = s.workspace().unwrap();
+                s.leave_open_search(here, cx);
+                s.disconnect_workspace(w, cx);
+                s.restore_map(cx);
+                assert!(s.search.read(cx).has(id));
+                assert_eq!(s.search.read(cx).card(), None);
+            })
+        })?;
+    }
+    Ok(())
+}
+
+/// The engine asks the person something on its own page before it answers.
+#[test]
+fn a_search_goes_on_once_the_engine_was_answered() -> anyhow::Result<()> {
+    let asked = || SearchAsked {
+        depth: zephium_search::Depth::Engine,
+        query: "rust language".into(),
+        mode: search::Mode::Everything,
+    };
+    let results = "https://www.google.com/search?q=rust+language";
+    run(|b| {
+        draw(b)?;
+        b.update(|s, _, cx| {
+            let leave = |s: &mut Shell, waits, cx: &mut Context<Shell>| {
+                s.leave_for_engine(results.parse().unwrap(), waits, cx);
+                assert!(!s.search.read(cx).is_shown());
+            };
+            // Nothing was wanted, or it is still wanted, or they looked for
+            // something else there.
+            for (waits, page) in [
+                (None, results),
+                (
+                    Some(asked()),
+                    "https://consent.google.com/ml?q=rust+language",
+                ),
+                (Some(asked()), "https://www.google.com/search?q=go+language"),
+            ] {
+                leave(s, waits, cx);
+                assert!(s.answered_engine(page).is_none(), "{page}");
+            }
+            leave(s, Some(asked()), cx);
+            let answered = s.answered_engine(results).expect("it was answered");
+            s.ask_again(&answered, cx);
+            assert!(s.search.read(cx).is_shown());
+            // Once is enough.
+            leave(s, None, cx);
+            assert!(s.answered_engine(results).is_none());
+        })
+    })
+}
+
+/// A search tells of its card before the workspace does.
+#[test]
+fn a_search_stays_open_until_its_card_is_there() -> anyhow::Result<()> {
+    use zephium_core::home::SearchId;
+    let words = "rust programming language";
+    let subject = zephium_search::replay(
+        zephium_search::Request::new(words, zephium_search::Mode::Everything),
+        [include_bytes!("../../../zephium-search/tests/fixtures/rust.sse").as_slice()],
+        |_| {},
+    )?;
+    run(|b| {
+        draw(b)?;
+        let id = CardId::generate();
+        let search = search::Search {
+            query: words.into(),
+            mode: search::Mode::Everything,
+        };
+        let open = |s: &Shell, cx: &gpui::App| s.search.read(cx).card() == Some(id);
+        b.update(|s, _, cx| {
+            s.begin_search(search, cx);
+            s.fill_map(id, search::reads::Prepared::new(subject), cx);
+            s.search.update(cx, |l, cx| l.finish(None, cx));
+            assert!(open(s, cx), "it closed before its card came");
+            // Something else changes meanwhile.
+            s.restore_map(cx);
+            assert!(open(s, cx) && s.current_search(id));
+        })?;
+        draw(b)?;
+        b.update(|s, _, cx| {
+            let canvas = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).canvas);
+            canvas.cards = vec![Arc::new(m::Card {
+                id,
+                kind: CardKind::Search(SearchId::generate()),
+                title: words.into(),
+                origin: Origin::Field,
+                group: m::GroupId::generate(),
+                bounds: Bounds {
+                    x: 0,
+                    y: 0,
+                    width: 360,
+                    height: 200,
+                },
+                placed_by: m::PlacedBy::System,
+                open: false,
+                changed: 1,
+            })]
+            .into();
+            Arc::make_mut(&mut canvas.bindings).cards.insert(id, 1);
+            s.link_search(cx);
+            s.restore_map(cx);
+            assert!(open(s, cx));
+            // Now it is closed for good.
+            let canvas = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).canvas);
+            canvas.cards = vec![].into();
+            Arc::make_mut(&mut canvas.bindings).cards.remove(&id);
+            s.restore_map(cx);
+            assert!(!s.search.read(cx).is_shown());
+        })
+    })
+}
+
 #[test]
 fn late_memory_keeps_the_selected_site_or_search() -> anyhow::Result<()> {
     use super::field::Pick;
@@ -1565,9 +1768,11 @@ fn closing_a_place_leaves_no_animation_running() -> anyhow::Result<()> {
             s.show_panel(None, cx);
             s.focus_canvas(w, cx);
         })?;
-        for _ in 0..16 {
+        // The page takes its room back on the real clock.
+        for _ in 0..100 {
             b.cx.advance_clock(zephium_ui::motion::FADE);
             draw(b)?;
+            std::thread::sleep(zephium_ui::motion::FADE / 10);
         }
         let frames = bench::SHELL.get();
         for _ in 0..4 {
@@ -1777,5 +1982,31 @@ fn an_extensions_page_goes_with_it() -> anyhow::Result<()> {
             s.extensions_changed(&[], w, cx)
         })?;
         b.settle(|_| true, |s| s.cards().len() == 2)
+    })
+}
+
+#[test]
+fn a_hundred_hidden_cards_keep_a_preview_without_pinning_the_source() -> anyhow::Result<()> {
+    run(|b| {
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+            .encode_image(&image::RgbImage::new(192, 192))?;
+        let ids: Vec<_> = (0..100).map(|_| CardId::generate()).collect();
+        b.update(|s, window, cx| {
+            let media = &mut s.board.borrow_mut().media;
+            for id in &ids {
+                media.card_ready(*id, media::card_image(&bytes, 192).unwrap(), 192, cx);
+                let full = Arc::downgrade(&media.picture(*id).unwrap());
+                media.out_of_view(*id, window, cx);
+                assert!(full.upgrade().is_none());
+            }
+            for id in ids {
+                assert!(media.picture(id).is_some());
+                assert!(media.needs_picture(id, 192));
+                media.forget(id, cx);
+                assert!(media.picture(id).is_none());
+            }
+        })?;
+        Ok(())
     })
 }

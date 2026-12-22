@@ -9,7 +9,7 @@ use gpui::{
     SharedString, Styled, StyledText, TextRun, Window,
 };
 
-use super::{high, lines, say, site_mark, Pane, Scale, Still, Whose};
+use super::{fit, fit_line, fit_told, high, lines, say, site_mark, Pane, Scale, Still, Whose};
 use crate::material::focus_ring;
 use crate::parts::Typed as _;
 use crate::sign::{Glyph, Sign};
@@ -25,13 +25,13 @@ pub struct Shelf {
 }
 
 /// How far a ground reaches past its words, as the layout has it.
-const PAD: f32 = 12.;
+pub(super) const PAD: f32 = 12.;
 /// From the mark of a site to the words.
 const WORDS: f32 = 36.;
 const MARK: f32 = 20.;
 
 /// The ground under a row: nothing, until it is pointed at.
-fn ground(shelf: Shelf, look: &Look, scale: Scale) -> Div {
+pub(super) fn ground(shelf: Shelf, look: &Look, scale: Scale) -> Div {
     let corner = scale.of(radius::groove());
     div()
         .relative()
@@ -60,14 +60,26 @@ pub fn width(words: &str, step: Step, cx: &App) -> f32 {
     f32::from(shaped.width()).ceil()
 }
 
-/// `front` in the stronger ink, and `rest` after it as one text.
-fn told(front: &str, rest: &str, step: Step, most: usize, look: &Look, scale: Scale) -> Div {
+/// `front`, and `rest` after it as one text.
+fn told_as_one(front: &str, rest: &str) -> String {
     let between = if front.is_empty() || rest.is_empty() {
         ""
     } else {
         "   "
     };
-    let words = format!("{front}{between}{rest}");
+    format!("{front}{between}{rest}")
+}
+
+/// `words` with as much of them in the stronger ink as stands before the rest.
+fn told(
+    front: usize,
+    words: SharedString,
+    step: Step,
+    most: usize,
+    look: &Look,
+    scale: Scale,
+) -> Div {
+    let front = front.min(words.len());
     if !scale.reads(step) {
         return say(words, step, most, look.ink.tertiary, scale);
     }
@@ -81,7 +93,7 @@ fn told(front: &str, rest: &str, step: Step, most: usize, look: &Look, scale: Sc
         .step(scale.step(step))
         .text_color(look.ink.secondary)
         .lines(most)
-        .child(StyledText::new(words).with_highlights([(0..front.len(), strong)]))
+        .child(StyledText::new(words).with_highlights([(0..front, strong)]))
 }
 
 /// A page, by its title, with where it is and what it says of itself.
@@ -98,6 +110,8 @@ pub struct PageRow {
     pub words: SharedString,
     pub icon: Option<Arc<RenderImage>>,
     pub picture: Still,
+    /// How wide it stands there.
+    pub wide: f32,
     /// It stands in a slimmer list than the one it was measured in, and keeps
     /// its height.
     pub slim_from: Option<f32>,
@@ -135,20 +149,38 @@ impl PageRow {
         }
     }
 
-    /// The lines of its title and of its words, in a list this wide.
-    fn lines(&self, wide: f32, cx: &App) -> (usize, usize) {
-        let (title, words, most) = Self::steps(self.first);
+    /// How wide its title and its words are in a list this wide.
+    fn widths(&self, wide: f32, cx: &App) -> (f32, f32) {
         let picture = self.picture();
         let beside = if picture > 0. { picture + 16. } else { 0. };
         let wide = wide - WORDS - beside;
-        let said = format!("{}   {}", self.front(), self.words);
         let price = match self.price.is_empty() {
             true => 0.,
-            false => width(&self.price, title, cx) + 16.,
+            false => width(&self.price, Self::steps(self.first).0, cx) + 16.,
         };
+        (wide - price, wide)
+    }
+
+    /// Its title, and its words with what stands before them, as far as there
+    /// is room for `most` lines of each.
+    fn fitted(&self, wide: f32, most: (usize, usize), cx: &App) -> (SharedString, SharedString) {
+        let (title, words, _) = Self::steps(self.first);
+        let (of_title, of_words) = self.widths(wide, cx);
+        let said = SharedString::from(told_as_one(&self.front(), &self.words));
         (
-            lines(&self.title, title, wide - price, 2, cx),
-            lines(&said, words, wide, most, cx),
+            fit(&self.title, title, of_title, most.0, cx),
+            fit_told(&said, words, of_words, most.1, cx),
+        )
+    }
+
+    /// The lines of its title and of its words, in a list this wide.
+    fn lines(&self, wide: f32, cx: &App) -> (usize, usize) {
+        let (title, words, most) = Self::steps(self.first);
+        let (said, told) = self.fitted(wide, (2, most), cx);
+        let (of_title, of_words) = self.widths(wide, cx);
+        (
+            lines(&said, title, of_title, 2, cx),
+            lines(&told, words, of_words, most, cx),
         )
     }
 
@@ -180,6 +212,7 @@ impl RenderOnce for PageRow {
         };
         let picture = self.picture();
         let front = self.front();
+        let (said, told_) = self.fitted(self.wide, (of_title, of_words), cx);
         let lift = (f32::from(title.line) - MARK) / 2.;
         ground(self.shelf, &look, s)
             .flex()
@@ -206,7 +239,7 @@ impl RenderOnce for PageRow {
                             .flex()
                             .gap(s.at(16.))
                             .child(
-                                say(self.title, title, of_title, look.ink.primary, s)
+                                say(said, title, of_title, look.ink.primary, s)
                                     .flex_1()
                                     .min_w_0(),
                             )
@@ -215,7 +248,7 @@ impl RenderOnce for PageRow {
                                 el.child(price.flex_none())
                             }),
                     )
-                    .child(told(&front, &self.words, words, of_words, &look, s)),
+                    .child(told(front.len(), told_, words, of_words, &look, s)),
             )
             .when(picture > 0., |el| {
                 el.child(
@@ -237,9 +270,11 @@ impl RenderOnce for PageRow {
 #[derive(Clone, IntoElement)]
 pub struct ClipRow {
     pub title: SharedString,
-    pub by: SharedString,
-    pub length: SharedString,
+    /// Whose it is, how long and since when, as far as there is room.
+    pub by: Vec<SharedString>,
     pub picture: Still,
+    /// How wide it stands there.
+    pub wide: f32,
     pub shelf: Shelf,
     pub scale: Scale,
 }
@@ -248,13 +283,18 @@ impl ClipRow {
     const PICTURE: (f32, f32) = (104., 58.);
     const ROOM: f32 = 8.;
 
-    pub fn height(&self, wide: f32, cx: &App) -> f32 {
-        let beside = if self.picture.is_none() {
+    fn beside(&self) -> f32 {
+        if self.picture.is_none() {
             0.
         } else {
             Self::PICTURE.0 + 12.
-        };
-        let title = lines(&self.title, text::label(), wide - beside, 2, cx);
+        }
+    }
+
+    pub fn height(&self, wide: f32, cx: &App) -> f32 {
+        let beside = self.beside();
+        let title = fit(&self.title, text::label(), wide - beside, 2, cx);
+        let title = lines(&title, text::label(), wide - beside, 2, cx);
         let words = high(text::label(), title) + 2. + high(text::small(), 1);
         words.max(if beside > 0. { Self::PICTURE.1 } else { 0. }) + 2. * Self::ROOM
     }
@@ -265,6 +305,10 @@ impl RenderOnce for ClipRow {
         let look = cx.look();
         let s = self.scale;
         let (w, h) = Self::PICTURE;
+        let room = self.wide - self.beside();
+        let title = fit(&self.title, text::label(), room, 2, cx);
+        let by: Vec<&str> = self.by.iter().map(AsRef::as_ref).collect();
+        let by = fit_line(&by, text::small(), room, cx);
         ground(self.shelf, &look, s)
             .flex()
             .gap(s.at(12.))
@@ -284,18 +328,8 @@ impl RenderOnce for ClipRow {
                     .flex()
                     .flex_col()
                     .gap(s.at(2.))
-                    .child(say(self.title, text::label(), 2, look.ink.primary, s))
-                    .child(say(
-                        if self.length.is_empty() {
-                            self.by
-                        } else {
-                            format!("{}  ·  {}", self.length, self.by).into()
-                        },
-                        text::small(),
-                        1,
-                        look.ink.tertiary,
-                        s,
-                    )),
+                    .child(say(title, text::label(), 2, look.ink.primary, s))
+                    .child(say(by, text::small(), 1, look.ink.tertiary, s)),
             )
     }
 }
@@ -305,6 +339,8 @@ impl RenderOnce for ClipRow {
 pub struct Short {
     pub words: SharedString,
     pub end: SharedString,
+    /// How wide it stands there.
+    pub wide: f32,
     pub shelf: Shelf,
     pub scale: Scale,
 }
@@ -312,12 +348,18 @@ pub struct Short {
 impl Short {
     const ROOM: f32 = 6.;
 
+    fn end(&self) -> f32 {
+        if self.end.is_empty() {
+            0.
+        } else {
+            90.
+        }
+    }
+
     pub fn height(&self, wide: f32, cx: &App) -> f32 {
-        let end = if self.end.is_empty() { 0. } else { 90. };
-        high(
-            text::body(),
-            lines(&self.words, text::body(), wide - end, 2, cx),
-        ) + 2. * Self::ROOM
+        let wide = wide - self.end();
+        let words = fit(&self.words, text::body(), wide, 2, cx);
+        high(text::body(), lines(&words, text::body(), wide, 2, cx)) + 2. * Self::ROOM
     }
 }
 
@@ -330,12 +372,13 @@ impl RenderOnce for Short {
         } else {
             look.ink.secondary
         };
+        let words = fit(&self.words, text::body(), self.wide - self.end(), 2, cx);
         ground(self.shelf, &look, s)
             .flex()
             .gap(s.of(space::s12()))
             .px(s.at(PAD))
             .py(s.at(Self::ROOM))
-            .child(say(self.words, text::body(), 2, ink, s).flex_1())
+            .child(say(words, text::body(), 2, ink, s).flex_1())
             .when(!self.end.is_empty(), |el| {
                 el.child(
                     say(self.end, text::label(), 1, look.ink.primary, s)
@@ -410,11 +453,15 @@ pub struct Head {
     pub words: SharedString,
     /// What is answered, and the answer.
     pub said: Option<(SharedString, SharedString)>,
+    /// What the answer looks like, before it.
+    pub sign: Option<Sign>,
     /// Each meaning of a word.
     pub meanings: Vec<SharedString>,
     /// What it is waiting for, or what went wrong.
     pub state: SharedString,
     pub time: SharedString,
+    /// How wide it stands there.
+    pub wide: f32,
     /// Pressing the name folds it all away.
     pub shelf: Shelf,
     pub scale: Scale,
@@ -437,12 +484,31 @@ fn margin(time: SharedString, over: f32, line: f32, look: &Look, scale: Scale) -
 pub const MARGIN: f32 = 44.;
 
 impl Head {
+    /// How far under its name the middle of a big answer is.
+    pub fn level(&self) -> f32 {
+        let step = self.name_step();
+        f32::from(step.line) + 6. + high(text::display(), 1) / 2.
+    }
+
+    /// How wide the answer is.
+    pub fn answered(&self, cx: &App) -> f32 {
+        let sign = self.sign.map_or(0., |_| ITS_SIGN + 12.);
+        let said = self.said.as_ref();
+        said.map_or(0., |(_, said)| sign + width(said, text::display(), cx))
+    }
+
     fn name_step(&self) -> Step {
         if self.grand {
             text::display()
         } else {
             text::title()
         }
+    }
+
+    /// Its few lines more, as far as there is room for them.
+    fn told(&self, wide: f32, cx: &App) -> SharedString {
+        let wide = wide.min(LINE);
+        fit_told(&self.words, text::reading(), wide, WORDS_OF_IT, cx)
     }
 
     pub fn height(&self, wide: f32, cx: &App) -> f32 {
@@ -462,7 +528,8 @@ impl Head {
             high_ += 4. + high(text::reading(), 1);
         }
         if !self.words.is_empty() {
-            let said = lines(&self.words, text::reading(), LINE, WORDS_OF_IT, cx);
+            let words = self.told(wide, cx);
+            let said = lines(&words, text::reading(), wide.min(LINE), WORDS_OF_IT, cx);
             high_ += 10. + high(text::reading(), said);
         }
         if !self.state.is_empty() {
@@ -481,12 +548,14 @@ const LINE: f32 = 660.;
 const WORDS_OF_IT: usize = 3;
 /// A thing's own mark beside its name.
 const ITS_MARK: f32 = 40.;
+const ITS_SIGN: f32 = 34.;
 
 impl RenderOnce for Head {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let s = self.scale;
         let step = self.name_step();
+        let words = self.told(self.wide, cx);
         let line = |words: SharedString, most| {
             say(words, text::reading(), most, look.ink.secondary, s).max_w(s.at(LINE))
         };
@@ -523,8 +592,14 @@ impl RenderOnce for Head {
                 div()
                     .mt(s.at(6.))
                     .flex()
+                    .items_center()
                     .gap(s.at(12.))
                     .figures()
+                    .children(self.sign.map(|sign| {
+                        Glyph::new(sign)
+                            .size(s.at(ITS_SIGN))
+                            .color(look.ink.primary)
+                    }))
                     .when(!asked.is_empty(), |el| {
                         el.child(big(asked, look.ink.tertiary))
                     })
@@ -533,8 +608,8 @@ impl RenderOnce for Head {
             .when(!self.about.is_empty(), |el| {
                 el.child(line(self.about, 1).mt(s.at(4.)))
             })
-            .when(!self.words.is_empty(), |el| {
-                el.child(line(self.words, WORDS_OF_IT).mt(s.at(10.)))
+            .when(!words.is_empty(), |el| {
+                el.child(line(words, WORDS_OF_IT).mt(s.at(10.)))
             })
             .children(self.meanings.into_iter().map(|m| {
                 say(m, text::reading(), 3, look.ink.primary, s)
@@ -553,6 +628,8 @@ pub struct Told {
     pub words: SharedString,
     /// Who says it, where that is a page of its own.
     pub whose: Option<Whose>,
+    /// How wide it stands there.
+    pub wide: f32,
     pub shelf: Shelf,
     pub scale: Scale,
 }
@@ -563,7 +640,8 @@ impl Told {
 
     pub fn height(&self, wide: f32, cx: &App) -> f32 {
         let step = text::reading();
-        let words = high(step, lines(&self.words, step, wide, WORDS_OF_IT, cx));
+        let words = fit_told(&self.words, step, wide, WORDS_OF_IT, cx);
+        let words = high(step, lines(&words, step, wide, WORDS_OF_IT, cx));
         let whose = self.whose.as_ref();
         words + whose.map_or(0., |_| Self::ABOVE + high(text::label(), 1))
     }
@@ -592,7 +670,7 @@ impl RenderOnce for Told {
             .size_full()
             .relative()
             .child(say(
-                self.words,
+                fit_told(&self.words, text::reading(), self.wide, WORDS_OF_IT, cx),
                 text::reading(),
                 WORDS_OF_IT,
                 look.ink.secondary,
@@ -736,7 +814,7 @@ impl Strip {
 }
 
 /// The name of what stands beside the pages.
-pub fn heading(name: &'static str, look: &Look, scale: Scale) -> Div {
+pub fn heading(name: impl Into<SharedString>, look: &Look, scale: Scale) -> Div {
     say(name, text::label(), 1, look.ink.tertiary, scale)
 }
 

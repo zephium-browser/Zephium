@@ -16,6 +16,7 @@ mod parts;
 mod place;
 pub(super) mod reads;
 mod rows;
+mod weather;
 
 pub use ink::Picture;
 pub(super) use ink::{picture, spark, Ink, Z};
@@ -117,7 +118,7 @@ pub struct Search {
 
 impl Search {
     /// What it goes by in a list: two searches for the same words are told
-    /// apart by what they looked for.
+    /// apart by what they looked for, where the words do not say so.
     pub fn name(&self) -> SharedString {
         self.label(zephium_search::search_name(&self.query, ""))
             .into()
@@ -126,6 +127,8 @@ impl Search {
     pub(super) fn label(&self, title: String) -> String {
         match self.mode {
             Mode::Everything => title,
+            // The words say it themselves.
+            mode if Mode::guess(&self.query) == Some(mode) => title,
             mode => format!("{title} · {}", mode.name().to_lowercase()),
         }
     }
@@ -196,10 +199,30 @@ struct Now {
     shown: Option<Instant>,
     /// All the pages, not only the first few.
     more: bool,
+    /// Which of the days is looked at, where there are some.
+    day: usize,
     /// The person has begun to use it. From then on nothing moves by itself.
     touched: bool,
     /// How the canvas lay when it was shown.
     sight: Option<Camera>,
+}
+
+/// A search that was open when the person left its workspace. One that was
+/// still looking had no card yet.
+pub(super) struct LeftOpen {
+    search: Search,
+    card: Option<CardId>,
+}
+
+impl LeftOpen {
+    /// Which of these it is.
+    pub fn among(&self, rows: &[Row]) -> Option<CardId> {
+        let is = |row: &&Row| match self.card {
+            Some(card) => row.card() == Some(card),
+            None => row.search == self.search,
+        };
+        rows.iter().filter(is).max_by_key(|row| row.time)?.card()
+    }
 }
 
 impl Now {
@@ -317,6 +340,7 @@ impl SearchLayer {
             self.first_results = None;
             self.finished_map = None;
         }
+        crate::person::read();
         let before = self.here();
         self.fold_now(cx);
         self.origin = origin;
@@ -344,6 +368,7 @@ impl SearchLayer {
             run: false,
             state: State::Looking,
             more: false,
+            day: 0,
             touched: false,
             sight: None,
         });
@@ -414,6 +439,26 @@ impl SearchLayer {
         self.lay(cx);
     }
 
+    /// Opens one of those that were put back, as it was before.
+    pub(super) fn open_again(&mut self, card: CardId, cx: &mut Context<Self>) {
+        let at = self.trail.iter().position(|r| r.card() == Some(card));
+        let Some(at) = at.filter(|_| self.now.is_none()) else {
+            return;
+        };
+        let row = self.trail.remove(at);
+        self.open(row, cx);
+        self.lay(cx);
+    }
+
+    /// What is open here, to find it again.
+    pub(super) fn left_open(&self) -> Option<LeftOpen> {
+        let now = self.now.as_ref().filter(|now| !now.run)?;
+        Some(LeftOpen {
+            search: now.row.search.clone(),
+            card: now.row.card(),
+        })
+    }
+
     pub(super) fn open_run(
         &mut self,
         row: Row,
@@ -444,6 +489,7 @@ impl SearchLayer {
             state: State::Done,
             shown: None,
             more: false,
+            day: 0,
             touched: false,
             sight: None,
         });

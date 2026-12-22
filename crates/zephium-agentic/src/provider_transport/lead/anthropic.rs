@@ -27,6 +27,28 @@ pub(super) fn budget_thinking(model: &str) -> bool {
     .any(|prefix| model.starts_with(prefix))
 }
 
+/// Names the header that lets a request say what happens to thinking whose
+/// conversation changed.
+pub(super) const BINDING: &str = "thinking-binding-controls-2026-08-01";
+
+/// Models whose thinking belongs to the exact conversation it came from. They
+/// refuse a request that changed anything before it.
+pub(super) fn bound_thinking(model: &str) -> bool {
+    let mut parts = model.trim_start_matches("claude-").split('-').skip(1);
+    let mut number = || {
+        parts
+            .next()
+            .filter(|part| part.len() < 3)
+            .and_then(|part| part.parse::<u8>().ok())
+    };
+    number().is_some_and(|major| (major, number().unwrap_or(0)) > (5, 0))
+}
+
+/// The same generation takes no forced tool, except its small model.
+fn forces_tools(model: &str) -> bool {
+    !bound_thinking(model) || model.starts_with("claude-haiku-")
+}
+
 /// Direct search without dynamic filtering. The filtering versions run search
 /// from provisioned code execution, whose blocks a replay must carry exactly,
 /// and Zephium Cloud admits only this version.
@@ -82,7 +104,11 @@ pub(super) fn body(
                             "type": "tool_use", "id": call.id, "name": call.name, "input": call.arguments,
                         })),
                         part => {
-                            if let Some(block) = replayed(part, WIRE) {
+                            // Through Cloud the request cannot say what to do
+                            // with thinking that no longer fits.
+                            if !(target.cloud && bound_thinking(&request.model.model))
+                                && let Some(block) = replayed(part, WIRE)
+                            {
                                 content.push(block.clone());
                             }
                         }
@@ -137,6 +163,21 @@ pub(super) fn body(
             .map_or(SEARCH_MAX_USES, |calls| calls.min(SEARCH_MAX_USES));
         tools.push(json!({"type": SEARCH_TOOL, "name": "web_search", "max_uses": uses}));
     }
+    let mut forced = !request.tools.is_empty() && request.tool_choice != WorkModelToolChoice::Auto;
+    let mut choice = tool_choice(request)?;
+    if forced && !forces_tools(model) {
+        // Asked for in words, after everything that is cached.
+        let wish = match choice {
+            WorkModelToolChoice::Named(name) => format!("Answer by calling the tool {name}."),
+            _ => "Answer by calling one of the tools.".to_owned(),
+        };
+        push(
+            &mut messages,
+            "user",
+            vec![json!({"type": "text", "text": wish})],
+        );
+        (forced, choice) = (false, &WorkModelToolChoice::Auto);
+    }
     let mut body = Map::new();
     body.insert("model".into(), json!(model));
     body.insert("max_tokens".into(), json!(request.max_output_tokens));
@@ -146,7 +187,7 @@ pub(super) fn body(
     }
     body.insert("messages".into(), Value::Array(messages));
     if !tools.is_empty() {
-        let mut choice = match tool_choice(request)? {
+        let mut choice = match choice {
             WorkModelToolChoice::Auto => json!({"type": "auto"}),
             WorkModelToolChoice::Required => json!({"type": "any"}),
             WorkModelToolChoice::Named(name) => json!({"type": "tool", "name": name}),
@@ -155,7 +196,6 @@ pub(super) fn body(
         body.insert("tools".into(), Value::Array(tools));
         body.insert("tool_choice".into(), choice);
     }
-    let forced = !request.tools.is_empty() && request.tool_choice != WorkModelToolChoice::Auto;
     if let Some(reasoning) = request.reasoning.filter(|_| !forced) {
         if budget_thinking(model) {
             let budget: u32 = match reasoning {
@@ -183,6 +223,14 @@ pub(super) fn body(
             body.insert("thinking".into(), json!({"type": "adaptive"}));
             body.insert("output_config".into(), json!({"effort": effort}));
         }
+    }
+    // A run offers other tools as it goes and shortens old pages, so thinking
+    // that no longer fits is dropped and the request goes through.
+    if bound_thinking(model) && !target.cloud {
+        let thinking = body
+            .entry("thinking")
+            .or_insert_with(|| json!({"type": "adaptive"}));
+        thinking["block_binding"] = json!({"prefix_mismatch_behavior": "drop_block"});
     }
     Ok(Value::Object(body))
 }

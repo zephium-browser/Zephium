@@ -141,6 +141,10 @@ def supervise(app, root, kind, limit, *, trigger=None, started=None, watch=None)
                 # Which closing step failed or ran out of time. Fixed words only.
                 elif TIMING.fullmatch(line) or re.fullmatch(r"Browser shutdown [a-z ()]{1,100}", line):
                     log.append(line + "\n")
+                elif re.fullmatch(r"Download staging (open directory|read identity|open parent|"
+                                  r"recheck directory|unlink payload|remove directory|sync parent)"
+                                  r" failed \(errno [0-9]{1,3}\)", line):
+                    log.append(line + "\n")
                 elif "panicked at" in line:
                     log.append("FAIL panic\n")
                 elif line in ("Error: request refused", "Error: could not reach the running window",

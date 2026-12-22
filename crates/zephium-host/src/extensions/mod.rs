@@ -495,8 +495,9 @@ pub(crate) fn keep_current(
     })
 }
 async fn check(ext: &WebExtensions, profile: ProfileId, line: &crate::owner::Line<ExtensionAsk>) {
-    use zephium_update_transport::chrome_store::ChromeStoreTransport;
-    let Ok(transport) = ChromeStoreTransport::new(zephium_webext::store::CHROME_VERSION) else {
+    let Ok(transport) =
+        zephium_updater::ExtensionPackages::new(zephium_webext::store::CHROME_VERSION)
+    else {
         return;
     };
     for entry in ext.registry(profile).extensions {
@@ -584,12 +585,11 @@ fn offered(
     rows: &[Entry],
     baseline: String,
 ) -> Result<Pending> {
-    use zephium_update_transport::chrome_store::ChromeStoreTransport as PackageTransport;
     let version = rows
         .iter()
         .find(|e| e.id == id.as_str())
         .map(|e| e.version.as_str());
-    let transport = PackageTransport::new(zephium_webext::store::CHROME_VERSION)
+    let transport = zephium_updater::ExtensionPackages::new(zephium_webext::store::CHROME_VERSION)
         .map_err(|_| "Extension downloads aren’t available.")?;
     let bytes = tokio::runtime::Handle::current()
         .block_on(transport.fetch(id.as_str(), version, crx::MAX_CRX_SIZE))

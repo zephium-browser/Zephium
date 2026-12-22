@@ -274,6 +274,28 @@ fn score_stays_with_its_team_when_the_teams_appear_in_reverse_order() {
         [Answer::Panel(p)] if p.kind == PanelKind::Music && p.facts[0].value == "Fala"));
 }
 
+/// A page says of itself how far it has come, so nobody is sent to it while
+/// it is still on its way.
+#[test]
+fn a_page_is_waited_for_until_it_is_all_there() {
+    use zephium_search::{come, Come};
+    const ROWS: &str = r#"<main><article><h2><a href="https://a.example/">A</a></h2></article>"#;
+    for (html, want) in [
+        // A first visit, before the engine loads the real page.
+        ("<!--loading--><main><p></p></main>", Come::Nothing),
+        (&format!("<!--filling-->{ROWS}"), Come::Filling),
+        (ROWS, Come::Whole),
+        ("<!--settled--><main><p>News</p></main>", Come::Unknown),
+        ("<main><p>Before you continue</p></main>", Come::Nothing),
+    ] {
+        assert_eq!(come(html), want, "{html}");
+    }
+    // What came is read, even if the rest never does.
+    let html =
+        r#"<!--filling--><main></main><!--answers:[{"kind":"question","question":"Why?"}]-->"#;
+    assert_eq!(answers(html).len(), 1);
+}
+
 #[tokio::test]
 async fn related_questions_alone_never_hide_a_page_that_could_not_be_read() {
     let html = "<main></main><!--answers:[{\"kind\":\"question\",\"question\":\"Why?\"}]-->";
@@ -315,8 +337,18 @@ fn a_weather_box_named_only_for_itself_is_about_the_place_that_was_asked() {
     assert_eq!(w.wind.as_deref(), Some("7 mph"));
     // What is said in the other unit, and a day with half its numbers, are
     // left out.
-    let hours: Vec<_> = w.hourly.iter().map(|h| h.temperature).collect();
-    assert_eq!(hours, [40, 43]);
+    let hours: Vec<_> = w.hourly.iter().map(|h| (h.day, h.temperature)).collect();
+    assert_eq!(hours, [(0, 40), (0, 43), (1, 39)]);
+    // Rain belongs to the hour it names, or to none. Wind is told for some
+    // hours only and holds for those beside them.
+    let rain: Vec<_> = w.hourly.iter().map(|h| h.rain).collect();
+    assert_eq!(rain, [Some(15), Some(60), None]);
+    let wind = w.hourly.iter().map(|h| h.wind.as_ref());
+    let wind: Vec<_> = wind
+        .map(|w| w.map(|w| (w.speed.as_str(), w.turned)))
+        .collect();
+    let south = Some(("7 mph", Some(270)));
+    assert_eq!(wind, [south, south, Some(("9 mph", None))]);
     assert_eq!(w.days.len(), 1);
     assert_eq!((w.days[0].low, w.days[0].high), (38, 46));
 }
@@ -394,6 +426,49 @@ fn a_panel_says_who_plays_and_where_it_can_be_seen() {
     assert_eq!(film.watch.len(), 1);
     assert_eq!(film.watch[0].terms.as_deref(), Some("From $3.99"));
     assert_eq!(film.profiles.len(), 1);
+}
+
+#[test]
+fn hours_that_were_never_drawn_are_there_all_the_same() {
+    let read = answers(&fixtures(ROWS)["unseen"]);
+    let [Answer::Weather(w)] = &read[..] else {
+        panic!("missing weather in {read:?}")
+    };
+    let hours = w.hourly.iter().map(|h| (h.temperature, h.rain));
+    assert_eq!(hours.collect::<Vec<_>>(), [(4, Some(15)), (-2, Some(60))]);
+    let wind = w.hourly[1].wind.as_ref().map(|w| (&*w.speed, w.turned));
+    assert_eq!(wind, Some(("14 km/h", None)));
+}
+
+#[test]
+fn a_shop_is_told_by_what_it_is_not_by_its_reviews() {
+    let read = answers(&fixtures(ROWS)["shop"]);
+    let [Answer::Panel(shop)] = &read[..] else {
+        panic!("missing panel in {read:?}")
+    };
+    let said = shop.subtitle.as_deref();
+    assert_eq!(said, Some("Sporting goods store in Harbour City"));
+}
+
+#[test]
+fn what_is_told_of_a_thing_most_says_what_it_is() {
+    let fact = |id: &str, n: usize| {
+        format!(r#"{{"id":"kc:/{id}:{n}","label":"Fact {n}","value":"Something"}}"#)
+    };
+    let of = |facts: &[String]| {
+        let panel = format!(
+            r#"{{"kind":"panel","name":"A Church","subtitle":"In a town","facts":[{}]}}"#,
+            facts.join(",")
+        );
+        match answers(&format!("<main></main><!--answers:[{panel}]-->")).pop() {
+            Some(Answer::Panel(panel)) => (panel.kind, panel.facts.len()),
+            _ => panic!("missing panel"),
+        }
+    };
+    let (grave, wall) = ("people/place_of_interment", "architecture/structure");
+    let facts = [fact(grave, 1), fact(wall, 2), fact(wall, 3)];
+    assert_eq!(of(&facts), (PanelKind::Place, 3));
+    assert_eq!(of(&facts[..2]).0, PanelKind::Person);
 }
 
 #[test]

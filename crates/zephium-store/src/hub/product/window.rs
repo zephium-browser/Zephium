@@ -6,6 +6,7 @@ use zephium_core::resources::{DocumentNode, NoteDocument, ResourceContent, Resou
 pub enum CanvasEdit {
     FileNote(ResourceId, String, bool),
     Planner(PlannerEdit),
+    Drive(Drive),
     Intent(Intent),
     App(AppAction),
     SidebarScroll(u32),
@@ -73,6 +74,10 @@ pub enum CanvasEdit {
         note: Option<ResourceId>,
         text: String,
     },
+    /// Direct typing in a note already open on the canvas.
+    TypedNote(ResourceId, String),
+    /// A note an agent put there, originating from that agent's card.
+    NoteBy(CardId, String),
     Reorder {
         workspace: WorkspaceId,
         to: usize,
@@ -88,7 +93,7 @@ impl CanvasEdit {
     pub(super) fn metadata(&self, scope: Scope) -> Option<String> {
         match self {
             Self::Intent(intent) => edits::metadata(scope, intent),
-            Self::FileNote(id, ..) | Self::Note { note: Some(id), .. } => {
+            Self::TypedNote(id, _) | Self::FileNote(id, ..) | Self::Note { note: Some(id), .. } => {
                 Some(format!("note:{id}"))
             }
             Self::Reorder { .. } => Some(format!("order:{}", scope.space)),
@@ -99,7 +104,11 @@ impl CanvasEdit {
     pub(super) fn conflicts(&self, db: &Connection, scope: Scope, base: Revision) -> Result<bool> {
         if matches!(
             self,
-            Self::Leave | Self::LoadRun { .. } | Self::SaveRun { .. } | Self::AnonymousPages(_)
+            Self::Drive(_)
+                | Self::Leave
+                | Self::LoadRun { .. }
+                | Self::SaveRun { .. }
+                | Self::AnonymousPages(_)
         ) {
             return Ok(false);
         }
@@ -158,7 +167,12 @@ impl CanvasEdit {
         if edits::conflicts(db, scope, base, &Intent::Enter)? {
             return Ok(true);
         }
-        match self.metadata(scope) {
+        // Typing can supersede an automatic change but never another editor.
+        let key = match self {
+            Self::TypedNote(..) => self.metadata(scope).map(|key| format!("typing:{key}")),
+            _ => self.metadata(scope),
+        };
+        match key {
             Some(key) => db
                 .prepare_cached("SELECT 1 FROM edit_revisions WHERE key=?1 AND changed>?2")?
                 .exists(params![key, base]),
@@ -222,8 +236,17 @@ impl Edit<'_> {
             "INSERT INTO canvas_undo VALUES(?1,?2,?3)",
             params![w.to_string(), self.next, json(&step)?],
         )?;
-        self.db.execute("DELETE FROM canvas_undo WHERE workspace=?1 AND revision <=
-            (SELECT revision FROM canvas_undo WHERE workspace=?1 ORDER BY revision DESC LIMIT 1 OFFSET 64)",[w.to_string()])?;
+        // A kept card can open in another workspace. Its undo belongs to
+        // the source, so expire the supporting rows by revision alone.
+        let expired = self.db.prepare_cached(
+            "DELETE FROM canvas_undo WHERE workspace=?1 AND revision <=
+            (SELECT revision FROM canvas_undo WHERE workspace=?1 ORDER BY revision DESC LIMIT 1 OFFSET 64)
+            RETURNING revision",
+        )?.query_map([w.to_string()], |row| row.get::<_, Revision>(0))?.collect::<Result<Vec<_>>>()?;
+        for revision in expired {
+            self.db
+                .execute("DELETE FROM opened_cards WHERE revision=?1", [revision])?;
+        }
         Ok(())
     }
 
@@ -459,6 +482,7 @@ impl Edit<'_> {
                 found(db.execute("UPDATE placements SET opened=1 WHERE workspace=?1 AND card=?2 AND removed=0",params![w.to_string(),id.to_string()])?==1)?;
                 Ok(())
             }
+            CanvasEdit::Drive(action) => self.drive(action),
             CanvasEdit::Planner(action) => self.plan(action),
             CanvasEdit::App(action) => self.app(w, action),
             CanvasEdit::KeepAnswer(card, kept) => self.keep_answer(w, card, kept, true),
@@ -748,7 +772,9 @@ impl Edit<'_> {
                 }
                 Ok(())
             }
+            CanvasEdit::TypedNote(id, text) => self.note(w, Some(id), text, None, Origin::Field),
             CanvasEdit::Note { note, text } => self.note(w, note, text, None, Origin::Field),
+            CanvasEdit::NoteBy(agent, text) => self.note(w, None, text, None, Origin::Agent(agent)),
             CanvasEdit::KeepNote(answer, text) => {
                 require(
                     canvas::card(self.db, w, answer)?

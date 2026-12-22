@@ -5,6 +5,7 @@ use crate::{
     Task, WorkspaceId, MAX_SELECTION,
 };
 use std::time::Duration;
+use zephium_control::catalog::Asks;
 use zephium_core::ids::WindowId;
 
 #[derive(Clone, Copy)]
@@ -201,7 +202,7 @@ pub fn admit(caller: Caller<'_>, ask: &Ask) -> Decision {
                 approved,
             },
         ) if owner == id => {
-            if effect == Effect::Local || approved {
+            if approved || effect.reach().asks() == Asks::Once {
                 Allowed
             } else {
                 NeedsYou(effect)

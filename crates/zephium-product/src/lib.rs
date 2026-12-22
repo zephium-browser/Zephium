@@ -14,6 +14,7 @@ pub mod sites;
 #[cfg(test)]
 mod tests;
 pub mod watching;
+mod work;
 pub mod workspace;
 
 use persistence::Cache;
@@ -22,7 +23,7 @@ use std::path::PathBuf;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 pub use zephium_core::product::*;
 use zephium_core::{profiles::ProfileKind, session::PersistedProfile};
-pub use zephium_notes::paragraph;
+pub use zephium_notes::{paragraph, words};
 pub use zephium_store::CanvasEdit;
 use zephium_store::ProductStore;
 
@@ -198,6 +199,7 @@ enum Request {
 
 #[derive(Clone)]
 pub struct ProductService {
+    assignment: Option<ResourceId>,
     suggest_names: bool,
     requests: mpsc::Sender<Request>,
     changes: broadcast::Sender<Operation>,
@@ -291,9 +293,21 @@ impl ProductService {
                     watches_allowed,
                     suggested: asks,
                 };
+                worker.now = jiff::Timestamp::now().as_millisecond();
+                loop {
+                    match worker.transact(true, |w| w.recover_work(true)) {
+                        Ok(true) => continue,
+                        Ok(false) => break,
+                        Err(e) => {
+                            let _ = started.send(Err(e));
+                            return;
+                        }
+                    }
+                }
                 if started.send(Ok(())).is_err() {
                     return;
                 }
+                let mut closing = Vec::new();
                 while let Some(request) = queue.blocking_recv() {
                     let now = jiff::Zoned::now();
                     let Ok(day) = now.date().to_string().parse() else {
@@ -321,17 +335,23 @@ impl ProductService {
                         }
                         Request::Close(reply) => {
                             queue.close();
-                            worker.finish_attention();
-                            drop(worker);
-                            let _ = reply.send(());
-                            return;
+                            // Other senders may already have admitted work behind Close.
+                            closing.push(reply);
                         }
+                    }
+                }
+                if !closing.is_empty() {
+                    worker.finish_attention();
+                    drop(worker);
+                    for reply in closing {
+                        let _ = reply.send(());
                     }
                 }
             })
             .map_err(|_| Error::Unavailable)?;
         ready.await.map_err(|_| Error::Unavailable)??;
         Ok(Self {
+            assignment: None,
             suggest_names: false,
             requests,
             changes,
@@ -405,6 +425,16 @@ impl ProductService {
         intent: Intent,
     ) -> Result<Operation, Error> {
         let edit = match intent {
+            Intent::StartRun {
+                owner,
+                title,
+                cards,
+            } if self.assignment.is_some() => CanvasEdit::Drive(Drive::Start(
+                self.assignment.ok_or(Error::Invalid)?,
+                owner,
+                title,
+                cards,
+            )),
             Intent::RenameWorkspace(name) if self.suggest_names => CanvasEdit::SuggestName(name),
             other => CanvasEdit::Intent(other),
         };
@@ -440,8 +470,14 @@ impl ProductService {
             .await
     }
 
-    pub async fn take_reminders(&self, day: Date, minute: u16) -> Result<Option<String>, Error> {
-        self.on_worker(move |w| w.store.take_reminders(day, minute))
+    /// What the clock has to say, after the one that was just dealt with.
+    pub async fn take_reminders(
+        &self,
+        day: Date,
+        minute: u16,
+        heard: Option<ResourceId>,
+    ) -> Result<zephium_core::product::Reminders, Error> {
+        self.on_worker(move |w| w.store.take_reminders(day, minute, heard))
             .await
     }
 
@@ -496,6 +532,34 @@ impl ProductService {
 #[cfg(test)]
 mod service_tests {
     use super::*;
+    #[tokio::test]
+    async fn close_waits_for_work_already_admitted_by_another_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = PersistedProfile {
+            id: 1.into(),
+            name: "Profile".into(),
+            kind: ProfileKind::Named,
+        };
+        let product = ProductService::open(dir.path().into(), profile, None)
+            .await
+            .unwrap();
+        let (release, wait) = oneshot::channel();
+        product
+            .send(Request::Job(Box::new(move |_| {
+                wait.blocking_recv().unwrap()
+            })))
+            .unwrap();
+        let (reply, closed) = oneshot::channel();
+        product.send(Request::Close(reply)).unwrap();
+        let (reply, mut saved) = oneshot::channel();
+        product
+            .send(Request::Job(Box::new(move |_| reply.send(()).unwrap())))
+            .unwrap();
+        release.send(()).unwrap();
+        closed.await.unwrap();
+        saved.try_recv().unwrap();
+    }
+
     #[tokio::test]
     async fn profile_isolation_in_storage_replies_and_ordered_changes() {
         let dir = tempfile::tempdir().unwrap();

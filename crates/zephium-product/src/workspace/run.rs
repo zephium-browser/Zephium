@@ -303,7 +303,7 @@ impl Request {
         )
     }
 
-    fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self) -> Result<()> {
         require(
             safe(&self.words, MOST_WORDS)
                 && (!self.beside
@@ -449,29 +449,6 @@ fn opened(op: &Operation) -> Result<CardId> {
         .ok_or(Error::Unavailable)
 }
 
-#[async_trait::async_trait]
-impl<H: Host + Checkpoints + 'static> connected::CardReader for RunService<H> {
-    async fn read(
-        &self,
-        scope: Scope,
-        id: CardId,
-        changed: Revision,
-    ) -> std::result::Result<String, crate::Error> {
-        use crate::Error as Failure;
-        let View::Card(Some(item)) = self.product.read(scope, Query::Card(id)).await? else {
-            return Err(Failure::Missing);
-        };
-        if item.changed != changed {
-            return Err(Failure::Conflict);
-        }
-        let doc = self
-            .document(scope, id)
-            .await
-            .map_err(|_| Failure::Unavailable)?;
-        serde_json::to_string(&doc.answer).map_err(|_| Failure::Invalid)
-    }
-}
-
 impl<H: Host + Checkpoints + 'static> RunService<H> {
     pub fn new(product: ProductService, host: Arc<H>) -> Self {
         Self { product, host }
@@ -561,44 +538,15 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
                 )
                 .await?;
             let agent = opened(&op)?;
-            let state = State {
-                version: 1,
+            let state = State::begin(
                 key,
-                generation: 0,
-                issued: Some(issued.min(snapshot.revision)),
-                // What they attached is read before anything is asked.
-                queue: request
-                    .selected
-                    .iter()
-                    .filter(|s| !earlier.cards.contains(&s.card))
-                    .cloned()
-                    .collect(),
-                fetches: vec![],
-                depth: vec![],
-                entered: vec![],
                 request,
                 agent,
-                record: vec![Activity::Started(agent)],
-                sources,
                 earlier,
-                answer: Answer::default(),
-                card: None,
-                plan: vec![],
-                corrections: vec![],
-                learned: vec![],
-                status: TaskState::Running,
-                dispatching: false,
-                revision: op.revision,
-                refusal: None,
-                chat: Default::default(),
-                draft: None,
-                guides: vec![],
-                recalled: vec![],
-                private_outline: false,
-                named: None,
-                tried: vec![],
-                serves: vec![],
-            };
+                sources,
+                issued.min(snapshot.revision),
+                op.revision,
+            );
             let mut active = self.attach(state);
             active.save().await?;
             active
@@ -685,12 +633,17 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
         let View::Task(task) = self.product.read(key.scope(), Query::Task(key.run)).await? else {
             return Err(Error::Missing);
         };
+        // A connected program can leave a completed answer with its own
+        // checkpoint. Only its history is shared. Resume still requires our run.
+        let guest =
+            task.context.owner == Owner::OutsideAgent(key.run) && task.state == TaskState::Done;
         require(
             task.run
-                && task.context.owner == Owner::Agent
+                && (task.context.owner == Owner::Agent || guest)
                 && task.context.workspace == Some(key.workspace),
         )?;
         let saved = self.load(key).await?;
+        require(!guest || (saved.status == TaskState::Done && saved.card.is_some()))?;
         Ok((saved.plan, saved.record))
     }
 
@@ -846,7 +799,8 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
     }
 }
 
-enum Command {
+/// What the person asks of work under way.
+pub enum Command {
     Pause,
     Stop,
     Correct(String),
@@ -855,6 +809,11 @@ enum Command {
 #[derive(Clone)]
 pub struct Control(mpsc::Sender<Command>);
 impl Control {
+    /// For work that something other than a run carries out.
+    pub fn channel() -> (Self, mpsc::Receiver<Command>) {
+        let (send, asks) = mpsc::channel(16);
+        (Self(send), asks)
+    }
     fn send(&self, c: Command) -> Result<()> {
         self.0.try_send(c).map_err(|e| {
             if matches!(e, mpsc::error::TrySendError::Full(_)) {
@@ -1329,3 +1288,55 @@ mod tools;
 mod flow_tests;
 #[cfg(test)]
 mod tests;
+
+impl State {
+    fn begin(
+        key: Key,
+        request: Request,
+        agent: CardId,
+        earlier: Earlier,
+        sources: Vec<Source>,
+        issued: Revision,
+        revision: Revision,
+    ) -> Self {
+        Self {
+            version: 1,
+            key,
+            generation: 0,
+            issued: Some(issued),
+            // What they attached is read before anything is asked.
+            queue: request
+                .selected
+                .iter()
+                .filter(|s| !earlier.cards.contains(&s.card))
+                .cloned()
+                .collect(),
+            fetches: vec![],
+            depth: vec![],
+            entered: vec![],
+            request,
+            agent,
+            record: vec![Activity::Started(agent)],
+            sources,
+            earlier,
+            answer: Answer::default(),
+            card: None,
+            plan: vec![],
+            corrections: vec![],
+            learned: vec![],
+            status: TaskState::Running,
+            dispatching: false,
+            revision,
+            refusal: None,
+            chat: Default::default(),
+            draft: None,
+            guides: vec![],
+            recalled: vec![],
+            private_outline: false,
+            named: None,
+            tried: vec![],
+            serves: vec![],
+        }
+    }
+}
+mod guest;

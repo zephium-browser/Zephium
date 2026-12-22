@@ -104,6 +104,29 @@ impl Product {
     pub(crate) async fn close(self) -> Result<(), Error> {
         self.writer.close().await
     }
+    pub(crate) async fn work(&self, scope: Scope, read: WorkRead) -> Result<WorkView, Error> {
+        self.check(scope.profile)?;
+        self.writer.work(scope, read).await
+    }
+    pub(crate) fn assignment(&self) -> Option<ResourceId> {
+        self.writer.assignment()
+    }
+    pub(crate) fn assigned(&self, token: ResourceId) -> Self {
+        Self {
+            writer: self.writer.assigned(token),
+            ..self.clone()
+        }
+    }
+    pub(crate) async fn queue(&self) -> Result<WorkQueue, Error> {
+        self.writer.work_queue().await
+    }
+    pub(crate) async fn stopped(&self, run: ResourceId) -> Result<(), Error> {
+        self.writer.stopped(run).await
+    }
+    pub(crate) async fn report(&self, scope: Scope, action: Drive) -> Result<(), Error> {
+        self.check(scope.profile)?;
+        self.writer.report(scope, action).await.map(|_| ())
+    }
     pub(crate) fn runs<H: w::Host + Checkpoints + 'static>(
         &self,
         host: Arc<H>,
@@ -148,8 +171,9 @@ impl Product {
         &self,
         day: Date,
         minute: u16,
-    ) -> Result<Option<String>, Error> {
-        self.writer.take_reminders(day, minute).await
+        heard: Option<ResourceId>,
+    ) -> Result<Reminders, Error> {
+        self.writer.take_reminders(day, minute, heard).await
     }
 
     pub(crate) async fn read(&self, scope: Scope, q: Query) -> Result<View, Error> {

@@ -18,8 +18,8 @@ use zephium_ui::material::{Lit as _, Reach, Relief};
 use zephium_ui::parts::place::{Empty, PlaceHead};
 use zephium_ui::parts::{
     Avatar, Badge, Body, Button, ButtonKind, ButtonSize, Chip, KeyPlate, ListRow, Menu, MenuButton,
-    MenuItem, Opens, Scene, SceneCard, SearchField, SettingRow, Switch, TextField, Tone, Turning,
-    Typed as _,
+    MenuItem, Opens, PictureTile, Scene, SceneCard, SearchField, SettingRow, Switch, TextField,
+    Tone, Turning, Typed as _,
 };
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{line, motion, radius, size, space, text, ActiveLook as _, Look};
@@ -29,10 +29,12 @@ mod account;
 mod agent;
 mod auth;
 mod browser;
+mod character;
 mod controls;
 mod destinations;
 mod general;
 mod languages;
+mod making;
 mod permissions;
 mod shortcuts;
 mod sites;
@@ -301,9 +303,9 @@ pub(in crate::shell) struct Place {
     auth: Option<auth::Form>,
     agent: agent::State,
     clearing_memory: bool,
-    adjusting: bool,
     naming: bool,
-    custom: bool,
+    /// Any colour at all is being chosen as the accent.
+    own_accent: bool,
     preview: Option<zephium_ui::recipe::Library>,
     edit_generation: u64,
     saving_startup: Option<gpui::EntityId>,
@@ -313,6 +315,12 @@ pub(in crate::shell) struct Place {
     editing: Option<String>,
     transfer: Option<gpui::Task<()>>,
     find: Option<Entity<InputState>>,
+    /// The search has the keys because the page opened, not by a choice.
+    offered: bool,
+    /// The character on the page of the agent, while that page is open.
+    creature: Option<Entity<crate::shell::creature::Creature>>,
+    /// It slept because the agent was off.
+    slept: bool,
     /// The first panel of what was found, for the keyboard to go into.
     found: Option<gpui::FocusHandle>,
     /// The setting a search led to, by its words, until something else is
@@ -341,13 +349,14 @@ struct System {
 impl Place {
     pub(super) fn turn(&mut self) {
         self.find = None;
+        self.offered = false;
+        self.creature = None;
         self.found = None;
         self.choosing = false;
         self.proxying = None;
         self.own_engine = false;
-        self.adjusting = false;
         self.naming = false;
-        self.custom = false;
+        self.own_accent = false;
         self.controls = Default::default();
         self.sites = Default::default();
         self.transfer = None;
@@ -397,6 +406,10 @@ impl Shell {
             let look = zephium_ui::look::ActiveLook::look(&**cx);
             self.set_look(look, cx);
         }
+        let name = self.word(P::CharacterName, "");
+        if crate::shell::creature::choose(&self.word(P::Character, ""), name) {
+            self.answer_layer.update(cx, |_, cx| cx.notify());
+        }
         self.wear_theme(cx);
         self.follow_keys(cx);
     }
@@ -436,8 +449,7 @@ impl Shell {
         place.key_save = None;
         let left = place.refused.take().is_some()
             || place.clash.take().is_some()
-            || place.listens.take().is_some()
-            || std::mem::take(&mut place.adjusting);
+            || place.listens.take().is_some();
         if left {
             cx.notify();
         }
@@ -841,22 +853,28 @@ impl Shell {
             Some(find) => find.clone(),
             None => {
                 let find = cx.new(|cx| InputState::new(window, cx).placeholder(find_hint));
-                cx.subscribe_in(&find, window, |this, _, event: &InputEvent, window, cx| {
-                    match event {
-                        InputEvent::Change => {
-                            this.places.scroll = Default::default();
-                            cx.notify();
-                        }
-                        // On to the control of what was found first.
-                        InputEvent::PressEnter { .. } => {
-                            if let Some(found) = this.everyday.settings.found.clone() {
-                                found.focus(window, cx);
-                                window.focus_next(cx);
+                cx.subscribe_in(
+                    &find,
+                    window,
+                    |this, field, event: &InputEvent, window, cx| {
+                        match event {
+                            InputEvent::Change => {
+                                this.everyday.settings.offered &= field.read(cx).value().is_empty();
+                                this.places.scroll = Default::default();
+                                cx.notify();
                             }
+                            // On to the control of what was found first.
+                            InputEvent::PressEnter { .. } => {
+                                if let Some(found) = this.everyday.settings.found.clone() {
+                                    found.focus(window, cx);
+                                    window.focus_next(cx);
+                                }
+                            }
+                            InputEvent::Blur => this.everyday.settings.offered = false,
+                            InputEvent::Focus => {}
                         }
-                        _ => {}
-                    }
-                })
+                    },
+                )
                 .detach();
                 self.everyday.settings.find = Some(find.clone());
                 find
@@ -886,20 +904,9 @@ impl Shell {
         } else {
             index_width() + gap + page
         };
-        let adjusting =
-            words.is_empty() && group == Group::Look && self.everyday.settings.adjusting;
-        let editor = size::kept() * 2.6;
-        let beside = adjusting && room >= wide + editor + space::s24();
-        let wide = if beside {
-            wide + editor + space::s24()
-        } else {
-            wide
-        };
         let columns = ((page + space::s12()) / (size::kept() * 1.4 + space::s12())) as u16;
         let columns = columns.clamp(1, 4);
-        let body = if adjusting && !beside {
-            self.adjustments(window, cx)
-        } else if words.is_empty() {
+        let body = if words.is_empty() {
             let parts = self.group_parts(group, columns, window, cx);
             self.settings_page(parts, window, cx)
         } else {
@@ -957,18 +964,7 @@ impl Shell {
                                     .child(content)
                                     .child(veil(&cx.look())),
                             ),
-                    )
-                    .when(beside, |el| {
-                        el.child(
-                            div()
-                                .id("theme-editor")
-                                .w(editor)
-                                .flex_none()
-                                .h_full()
-                                .overflow_y_scroll()
-                                .child(self.adjustments(window, cx).pb(space::s32())),
-                        )
-                    }),
+                    ),
             )
             .children(said)
             .children(sure)
@@ -1023,7 +1019,10 @@ impl Shell {
             .w(index_width())
             .min_h_0()
             .gap(space::s16())
-            .child(SearchField::field(find, hint, "", index_width()))
+            .child(
+                SearchField::field(find, hint, "", index_width())
+                    .quiet(self.everyday.settings.offered),
+            )
             .child(
                 div()
                     .id("settings-rail")
@@ -1079,13 +1078,17 @@ impl Shell {
                 },
                 Body::Menu(menu),
             ))
-            .child(SearchField::field(find, hint, "", size::kept() * 1.7))
+            .child(
+                SearchField::field(find, hint, "", size::kept() * 1.7)
+                    .quiet(self.everyday.settings.offered),
+            )
             .into_any_element()
     }
 
     /// The keys are for finding a setting until something else is pressed.
-    pub(super) fn focus_find(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(find) = self.everyday.settings.find.clone() {
+            self.everyday.settings.offered = true;
             find.update(cx, |find, cx| find.focus(window, cx));
         }
     }

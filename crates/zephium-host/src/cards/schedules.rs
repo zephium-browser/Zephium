@@ -1,4 +1,5 @@
 //! Only the profile clock starts a scheduled workflow.
+mod work;
 use super::{
     runs::Book,
     workflows::{Clock, Decision, Jobs, Pause, Progress, Run, Workflows},
@@ -44,6 +45,7 @@ pub struct WorkflowView {
     pub scheduled: bool,
 }
 struct Active {
+    run: Option<ResourceId>,
     scope: Scope,
     token: ResourceId,
     stop: watch::Sender<bool>,
@@ -134,8 +136,12 @@ impl Book {
                     };
                     a.waiting = None;
                     match event {
-                        Some(Progress::Step { index, .. }) => row.index = Some(index),
+                        Some(Progress::Step { index, run, .. }) => {
+                            a.run = Some(run);
+                            row.index = Some(index)
+                        }
                         Some(Progress::Waiting(pause)) => {
+                            a.run = Some(pause.run);
                             let id = ResourceId::generate();
                             row.question = Some((id, pause.step.clone()));
                             a.waiting = Some((id, pause));
@@ -158,6 +164,7 @@ impl Book {
             .map_err(|_| Refusal::Busy)?;
         let run = host.run_reviewed(flow).map_err(|_| Refusal::Busy)?;
         *active = Some(Active {
+            run: None,
             scope,
             token,
             stop: run.cancellation(),
@@ -175,12 +182,12 @@ struct Schedules {
     engine: Arc<WebviewEngine>,
     book: Arc<Book>,
     ready: Arc<AtomicBool>,
-    last: HashMap<ResourceId, (Date, u16)>,
 }
 pub(super) fn start(
     profile: &Profile,
     engine: Arc<WebviewEngine>,
     ready: Arc<AtomicBool>,
+    outside: Option<super::outside::Outside>,
 ) -> tokio::task::JoinHandle<()> {
     let schedules = Schedules {
         service: profile.product(),
@@ -189,13 +196,15 @@ pub(super) fn start(
         engine,
         book: profile.runs.clone(),
         ready,
-        last: HashMap::new(),
     };
-    tokio::spawn(schedules.run())
+    tokio::spawn(async move {
+        tokio::join!(schedules.run(), schedules.assignments(outside));
+    })
 }
 
 impl Schedules {
-    async fn run(mut self) {
+    async fn run(&self) {
+        let mut last_seen = HashMap::new();
         use tokio::sync::broadcast::error::RecvError;
         let mut stop = self.jobs.stopping.subscribe();
         let mut changes = self.service.subscribe();
@@ -225,15 +234,14 @@ impl Schedules {
                 };
                 schedules = next;
                 dirty = false;
-                self.last
-                    .retain(|id, _| schedules.iter().any(|(_, key, _)| key == id));
+                last_seen.retain(|id, _| schedules.iter().any(|(_, key, _)| key == id));
             }
             if !schedules.is_empty()
                 && self.ready.load(Ordering::Acquire)
                 && let Ok(Ok(now)) = tokio::task::spawn_blocking(Clock::local_minute).await
             {
                 for (scope, id, schedule) in &schedules {
-                    let last = self.last.get(id).copied();
+                    let last = last_seen.get(id).copied();
                     if last.is_some_and(|t| t >= now) {
                         continue;
                     }
@@ -242,11 +250,11 @@ impl Schedules {
                     {
                         // Keep the occurrence due across midnight if another workflow owns the slot.
                         if let Some(yesterday) = now.0.add_days(-1) {
-                            self.last.entry(*id).or_insert((yesterday, 1439));
+                            last_seen.entry(*id).or_insert((yesterday, 1439));
                         }
                         continue;
                     }
-                    self.last.insert(*id, now);
+                    last_seen.insert(*id, now);
                 }
             }
         }

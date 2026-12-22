@@ -1,16 +1,20 @@
 //! An ordered, revisable document. A formula is a short postfix program over
 //! exact decimals, without jumps, recursion or calls.
+mod days;
 mod known;
 mod layout;
 mod world;
+pub use days::{Cost, Costs, Day, Stop};
 pub use known::{Basis, Known, Place};
 pub use layout::{Layout, Shows, Stands, Thing};
 pub use world::{Appointment, Clock};
 mod sums;
 mod verdict;
+mod waits;
 pub(crate) mod written;
 use super::comparison::{around, as_written, contains_value, ends_a_range, tells};
 use super::formula::{self, ONE};
+pub use waits::{Passed, Wait};
 pub use written::{plainly, spoken, Bar, Item, Named, Row, Section, Span, Style, Words};
 
 use super::*;
@@ -1537,12 +1541,10 @@ fn purchase_price(before: &str, after: &str) -> bool {
             .any(|word| suffix.starts_with(word))
 }
 
-/// Amounts of money written in running text, with what follows a number
+/// Amounts of money written in running text, with what stands beside a number
 /// taken as its currency too.
 fn amounts(text: &str) -> Vec<(String, i128)> {
-    const AFTER: [&str; 9] = [
-        "€", "eur", "euro", "euros", "usd", "dollars", "gbp", "pounds", "pln",
-    ];
+    let text = formula::joined(text);
     let words: Vec<&str> = text
         .split(|c: char| c.is_whitespace() || matches!(c, '–' | '—' | '|' | '(' | ')' | ';'))
         .collect();
@@ -1551,14 +1553,11 @@ fn amounts(text: &str) -> Vec<(String, i128)> {
         if !word.bytes().any(|b| b.is_ascii_digit()) || word.contains('{') {
             continue;
         }
-        let marked = word.contains(['$', '€', '£', '¥']);
-        let followed = words.get(i + 1).is_some_and(|w| {
-            let w = w
-                .trim_matches(|c: char| c.is_ascii_punctuation())
-                .to_lowercase();
-            AFTER.contains(&w.as_str())
-        });
-        if marked || followed {
+        let beside = |at: Option<usize>| {
+            let word = at.and_then(|at| words.get(at));
+            word.is_some_and(|w| !w.contains(|c: char| c.is_ascii_digit()) && money::currency(w))
+        };
+        if money::currency(word) || beside(i.checked_sub(1)) || beside(i.checked_add(1)) {
             for part in word.split(['-', '/']) {
                 if let Some(n) = formula::amount(part) {
                     out.push((word.trim_matches(['.', ',', ':']).to_owned(), n));

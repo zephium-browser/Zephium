@@ -17,7 +17,7 @@ const AIR: f32 = 24.;
 impl Shell {
     /// The canvas and the part of it nothing covers, as the layout is heading.
     pub(super) fn area(&self) -> camera::Area {
-        let well = self.well_at(self.sidebar.target());
+        let well = self.settled_well();
         let side = |v: gpui::Pixels| f32::from(v);
         let (x, y) = (side(well.left()), side(well.top()));
         let (w, h) = (
@@ -41,15 +41,21 @@ impl Shell {
 
     /// The canvas in the window, beside as much of the sidebar as shows.
     pub(super) fn well(&self) -> gpui::Bounds<gpui::Pixels> {
-        self.well_at(self.sidebar.value())
+        self.well_at(self.sidebar.value(), self.aside.value())
     }
 
-    pub(super) fn well_at(&self, sidebar: f32) -> gpui::Bounds<gpui::Pixels> {
+    /// The same once everything has come to rest.
+    pub(super) fn settled_well(&self) -> gpui::Bounds<gpui::Pixels> {
+        self.well_at(self.sidebar.target(), self.aside.target())
+    }
+
+    fn well_at(&self, sidebar: f32, aside: f32) -> gpui::Bounds<gpui::Pixels> {
         let (w, h) = self.size;
-        zephium_ui::parts::ground::well_with_width(
+        zephium_ui::parts::ground::well_between(
             gpui::size(gpui::px(w), gpui::px(h)),
             sidebar,
             self.side_width(),
+            size::tool() * aside,
         )
     }
 

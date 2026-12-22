@@ -2774,6 +2774,10 @@ impl EngineHost {
             )
         })
         .flatten();
+        #[cfg(any(target_os = "macos", windows))]
+        let notices = (!workflow && !public_card)
+            .then(|| super::notices::Slot::install(&view, id.clone(), navigation.clone()))
+            .flatten();
         // Private windows run no extensions, so their pages carry no button.
         #[cfg(target_os = "macos")]
         let store_button = if !crate::store_allows_extensions(partition) || !page_of_site {
@@ -3273,6 +3277,8 @@ impl EngineHost {
             #[cfg(target_os = "windows")]
             native_terminal_failure: self.native_terminal_failure.clone(),
             find: None,
+            #[cfg(any(target_os = "macos", windows))]
+            notices,
             #[cfg(target_os = "macos")]
             store_button,
             #[cfg(target_os = "macos")]

@@ -1,17 +1,8 @@
 use super::*;
-use crate::shell::places::words::{clock, local_date, say_day};
-use gpui::{prelude::FluentBuilder as _, StatefulInteractiveElement, StyledImage};
+use crate::shell::places::{bell::moment, words::local_date};
+use gpui::prelude::FluentBuilder as _;
 
 const PAGE: usize = 8;
-
-fn day(ms: i64, today: zephium_core::tasks::Date) -> (String, String) {
-    let Ok(t) = jiff::Timestamp::from_millisecond(ms) else {
-        return ("Earlier".into(), String::new());
-    };
-    let t = t.to_zoned(jiff::tz::TimeZone::system());
-    let day = local_date(&t).map_or_else(|| "Earlier".to_owned(), |d| say_day(d, today));
-    (day, clock(t.hour() as u16 * 60 + t.minute() as u16))
-}
 
 fn state(row: &Watching, wait: Waiting) -> Option<String> {
     if row.remote().is_some_and(|r| r.removing) {
@@ -66,7 +57,7 @@ fn line(name: String, cx: &Context<Shell>) -> gpui::Stateful<gpui::Div> {
         .flex_none()
         .items_center()
         .px(space::s12())
-        .gap(space::s8())
+        .gap(space::s8() + space::s2())
         .rounded(radius::row())
         .min_h(size::table_row())
         .hover(|el| el.bg(look.fill.quiet))
@@ -127,21 +118,16 @@ impl Shell {
         } else {
             format!("· {}", f.after)
         };
-        let (date, time) = day(f.at, self.today());
-        let date = if date == "Today" || date == "Yesterday" {
-            date.to_lowercase()
-        } else {
-            date
-        };
+        let at = moment(f.at, self.today()).unwrap_or_default();
         let old = f
             .before
             .as_deref()
-            .map(|v| format!("was {} · ", answer::short(&value(v), 48)))
+            .map(|v| format!(" · was {}", answer::short(&value(v), 48)))
             .unwrap_or_default();
         (
             name,
             answer::short(&change, 96),
-            format!("{old}{date}, {time} · {source}"),
+            format!("{at}{old} · {source}"),
         )
     }
 
@@ -165,134 +151,6 @@ impl Shell {
     }
     pub(in crate::shell) fn findings(&self) -> Vec<(&Watching, &Finding)> {
         self.sorted_findings(false)
-    }
-
-    fn finding_row(
-        &self,
-        row: &Watching,
-        f: &Finding,
-        wide: Pixels,
-        show: bool,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let look = zephium_ui::tokens::ActiveLook::look(&**cx);
-        let key = row.key;
-        let name = |part: &str| SharedString::from(format!("{}-{}-{part}", key.task, f.id));
-        let (title, change, detail) = self.finding_words(row, f);
-        let open = |visit| {
-            let id = f.id.clone();
-            self.on_shell(cx, move |s, w, cx| s.read_finding(key, &id, visit, w, cx))
-        };
-        let click = open(true);
-        let lead = row.plan.as_ref().map(|p| {
-            let o = &p.options;
-            let thumb = self
-                .board
-                .borrow()
-                .media
-                .picture(o.card)
-                .filter(|_| self.card_url(o.card).as_deref() == Some(o.at.url.as_str()));
-            let tile = div()
-                .flex_none()
-                .size(size::table_row())
-                .relative()
-                .overflow_hidden()
-                .rounded(radius::groove())
-                .bg(look.fill.quiet)
-                .flex()
-                .items_center()
-                .justify_center();
-            if let Some(image) = thumb {
-                tile.child(
-                    gpui::img(image)
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .object_fit(gpui::ObjectFit::Cover),
-                )
-            } else {
-                tile.child(self.watch_icon(o, cx))
-            }
-        });
-        let content = div()
-            .id(name("body"))
-            .flex()
-            .items_center()
-            .flex_1()
-            .min_w_0()
-            .gap(space::s12())
-            .cursor_pointer()
-            .on_click(move |_, w, cx| click(w, cx))
-            .children(lead)
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .gap(space::s2())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::s4())
-                            .step(text::reading())
-                            .child(div().min_w_0().one_line().child(title))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .max_w(gpui::relative(0.55))
-                                    .one_line()
-                                    .child(change),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .one_line()
-                            .step(text::body())
-                            .text_color(look.ink.secondary)
-                            .child(detail),
-                    ),
-            );
-        let action = |part, sign, label, ask: WatchAsk| {
-            icon(name(part), sign, label)
-                .on_press(self.on_shell(cx, move |s, _, _| s.change_watch(ask.clone())))
-        };
-        let actions = pointing(name("tools"), show)
-            .child(icon(name("open"), Sign::Open, "Open").on_press(open(true)))
-            .children(f.task.is_none().then(|| {
-                action(
-                    "task",
-                    Sign::Task,
-                    "Make a task",
-                    WatchAsk::MakeTask(key, f.id.clone()),
-                )
-            }))
-            .children((!f.seen).then(|| {
-                action(
-                    "less",
-                    Sign::Minus,
-                    "Less like this",
-                    WatchAsk::Seen(key, f.id.clone(), true),
-                )
-            }));
-        let seen = (!f.seen).then(|| {
-            let button = if wide < size::ask() {
-                icon(name("seen"), Sign::Tick, "Seen")
-            } else {
-                bare(name("seen"), "Seen")
-            }
-            .on_press(open(false));
-            #[cfg(all(debug_assertions, feature = "check-app"))]
-            let button = super::super::check::locate(button, self.connected.watch.seen.clone());
-            button
-        });
-        line(name("hit").to_string(), cx)
-            .py(space::s8())
-            .child(content)
-            .child(actions)
-            .children(seen)
-            .into_any_element()
     }
 
     fn watching_row(
@@ -348,7 +206,7 @@ impl Shell {
             .when(!narrow, |el| el.items_center().gap(space::s8()))
             .child(
                 div()
-                    .step(text::reading())
+                    .step(text::body())
                     .one_line()
                     .min_w_0()
                     .when(!narrow, |el| el.max_w(wide / 3.))
@@ -358,7 +216,7 @@ impl Shell {
                 div()
                     .min_w_0()
                     .one_line()
-                    .step(text::body())
+                    .step(text::small())
                     .text_color(look.ink.secondary)
                     .child(words)
             }));
@@ -491,91 +349,55 @@ impl Shell {
         )
     }
 
-    pub(in crate::shell) fn watch_list(
+    /// The pages it keeps an eye on, and what was already looked at.
+    pub(in crate::shell) fn watching(
         &self,
         wide: Pixels,
         show: bool,
         cx: &Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> AnyElement {
         let watches = &self.connected.watch;
-        if watches.rows.is_empty() {
-            return None;
-        }
-        let look = zephium_ui::tokens::ActiveLook::look(&**cx);
         let mut list = div().flex().flex_col().flex_none().w_full();
-        let hits = self.sorted_findings(watches.archive);
-        let page = watches
-            .findings_page
-            .min(hits.len().saturating_sub(1) / PAGE);
-        let heading = |label: String| {
-            div()
-                .step(text::label())
-                .text_color(look.ink.secondary)
-                .child(label)
-        };
-        let mut last = None;
-        for (row, f) in hits.iter().skip(page * PAGE).take(PAGE) {
-            let date = day(f.at, self.today()).0;
-            if last.as_ref() != Some(&date) {
-                last = Some(date.clone());
-                let label = if watches.archive {
-                    format!("Seen · {date}")
-                } else {
-                    date
-                };
-                list = list.child(
-                    heading(label)
-                        .px(space::s12())
-                        .pt(space::s12())
-                        .pb(space::s4()),
-                );
-            }
-            list = list.child(self.finding_row(row, f, wide, show, cx));
-        }
-        list = list.children(self.watch_pages(true, page, hits.len(), cx));
-        let past = watches.archive
-            || watches.rows.iter().any(|(r, _)| {
-                r.plan
-                    .as_ref()
-                    .is_some_and(|p| p.findings.iter().any(|f| f.seen))
-            });
-        list = list.child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_between()
-                .px(space::s12())
-                .pt(space::s16())
-                .pb(space::s6())
-                .child(heading("Watching".into()))
-                .children(past.then(|| {
-                    bare(
-                        "past-findings",
-                        if watches.archive {
-                            "Back to new"
-                        } else {
-                            "Show seen"
-                        },
-                    )
-                    .on_press(self.on_shell(cx, |s, _, cx| {
-                        let watches = &mut s.connected.watch;
-                        watches.archive = !watches.archive;
-                        watches.findings_page = 0;
-                        cx.notify();
-                    }))
-                })),
-        );
-        let page = watches
-            .page
-            .min(watches.rows.len().saturating_sub(1) / PAGE);
+        let count = watches.rows.len();
+        let page = watches.page.min(count.saturating_sub(1) / PAGE);
         for (row, wait) in watches.rows.iter().skip(page * PAGE).take(PAGE) {
             list = list.child(self.watching_row(row, *wait, wide, show, cx));
         }
-        Some(
-            list.children(self.watch_pages(false, page, watches.rows.len(), cx))
-                .into_any_element(),
-        )
+        list = list.children(self.watch_pages(false, page, count, cx));
+        let seen = self.sorted_findings(true);
+        if seen.is_empty() {
+            return list.into_any_element();
+        }
+        let open = watches.archive;
+        list = list.child(
+            GroupHead::new("seen-findings", "Seen before", seen.len()).folds(
+                open,
+                self.on_shell(cx, |s, _, cx| {
+                    let watches = &mut s.connected.watch;
+                    watches.archive = !watches.archive;
+                    watches.findings_page = 0;
+                    cx.notify();
+                }),
+            ),
+        );
+        if open {
+            let page = watches
+                .findings_page
+                .min(seen.len().saturating_sub(1) / PAGE);
+            for (row, f) in seen.iter().skip(page * PAGE).take(PAGE) {
+                let (title, change, detail) = self.finding_words(row, f);
+                let (key, id) = (row.key, f.id.clone());
+                let name = SharedString::from(format!("seen-{}-{id}", key.task));
+                let open = self.on_shell(cx, move |s, w, cx| s.read_finding(key, &id, true, w, cx));
+                list = list.child(
+                    TellRow::new(name, format!("{title} {change}"))
+                        .about(detail)
+                        .on_press(open),
+                );
+            }
+            list = list.children(self.watch_pages(true, page, seen.len(), cx));
+        }
+        list.into_any_element()
     }
 }
 

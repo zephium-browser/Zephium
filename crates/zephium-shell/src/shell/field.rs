@@ -896,7 +896,7 @@ impl Shell {
                 sent = false;
                 self.field.pending = Some((at, typed.clone()));
                 let about = self.attached();
-                self.begin_agent(words, None, about, window, cx)
+                self.begin_agent(words, None, (about, true), window, cx)
             }
             (Pick::Card(id), _) => {
                 if self.place == Place::Canvas

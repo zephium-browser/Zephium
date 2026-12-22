@@ -203,7 +203,7 @@ impl Destination {
                     s.submit_talk(Some(words), w, cx);
                 } else {
                     s.show_panel(None, cx);
-                    s.begin_agent(words, None, self.selected, w, cx);
+                    s.begin_agent(words, None, (self.selected, false), w, cx);
                 }
                 if s.question_serial != before
                     && s.store

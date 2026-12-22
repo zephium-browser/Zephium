@@ -46,7 +46,7 @@ impl Token {
         self.0.as_bytes()
     }
 }
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct TokenHash(pub [u8; 32]);
 impl TokenHash {
     pub fn matches(&self, other: &Self) -> bool {

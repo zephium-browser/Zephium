@@ -19,24 +19,53 @@ mod field;
 mod first;
 mod search;
 mod settings;
+mod tools;
 
 type Play = fn(&mut Shots) -> anyhow::Result<()>;
 
 /// Each scene starts from an empty profile.
 const SCENES: &[(&str, Play)] = &[
     ("start", |s| s.take("")),
+    ("outside", |shots| {
+        shots.bench.update(|s, _, cx| {
+            s.stop_before(
+                Some(flow::StopView {
+                    command: "".into(),
+                    step: "Research helper wants to press “Register”".into(),
+                    site: "example.org".into(),
+                    target: None,
+                    kind: flow::Consequence::Irreversible,
+                    always: None,
+                }),
+                cx,
+            );
+        })?;
+        shots.take("press")
+    }),
     ("notes", notes),
     ("answers", |s| match std::env::var_os("ZEPHIUM_ANSWERS") {
         Some(_) => answers::answers(s),
         None => Ok(()),
     }),
     ("field", field::scenes),
+    ("tasks", tools::tasks),
+    ("empty-tasks", tools::empty),
+    ("time", tools::time),
+    ("empty-time", tools::empty_time),
+    ("notebook", tools::notebook),
+    ("writing", tools::writing),
+    ("empty-notes", tools::empty_notes),
+    ("bell", tools::bell),
     ("search", search::ordinary),
     ("day", search::day),
     ("steps", search::steps),
     ("known", search::known),
+    ("weather", search::weather),
     ("arrival", search::arrival),
     ("first", first::scenes),
+    ("faces", settings::faces),
+    ("looks", settings::looks),
+    ("moves", settings::moves),
     ("settings", settings::scenes),
     ("extensions", extensions::scenes),
     ("added", extensions::places),
@@ -72,6 +101,18 @@ impl Shots<'_> {
         Ok(())
     }
 
+    /// Moves the pointer.
+    fn point(&mut self, position: gpui::Point<gpui::Pixels>) -> anyhow::Result<()> {
+        let b = &mut *self.bench;
+        b.cx.update_window(b.window, |_, w, cx| {
+            let moved = gpui::MouseMoveEvent {
+                position,
+                ..Default::default()
+            };
+            w.dispatch_event(gpui::PlatformInput::MouseMove(moved), cx);
+        })
+    }
+
     /// Saves the window as it is at rest.
     fn take(&mut self, step: &str) -> anyhow::Result<()> {
         self.rest()?;
@@ -80,6 +121,10 @@ impl Shots<'_> {
 
     /// Saves the frames of something that moves.
     fn film(&mut self, step: &str, frames: usize) -> anyhow::Result<()> {
+        self.film_every(step, frames, frame())
+    }
+
+    fn film_every(&mut self, step: &str, frames: usize, every: Duration) -> anyhow::Result<()> {
         for n in 0..frames {
             let b = &mut *self.bench;
             b.cx.run_until_parked();
@@ -90,7 +135,7 @@ impl Shots<'_> {
                 println!("{step} {n}: {:?}", began.elapsed());
             })?;
             self.save(&format!("{step}-{n:02}"))?;
-            self.bench.cx.advance_clock(frame());
+            self.bench.cx.advance_clock(every);
         }
         Ok(())
     }

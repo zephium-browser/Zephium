@@ -10,6 +10,12 @@ pub(in crate::shell) struct Map {
     task: Option<Task<()>>,
     keep: HashMap<u64, Task<()>>,
     current: Option<p::CardId>,
+    /// A card the search itself told of. The workspace tells of it a moment
+    /// later, and until then it is not gone.
+    coming: Option<p::CardId>,
+    /// The engine wants an answer from the person first, on its own page.
+    /// Once they come back from there it is asked again.
+    unanswered: Option<SearchAsked>,
     /// Pressed twice before its page was there, so it is meant whole.
     whole: Option<u64>,
 }
@@ -44,7 +50,40 @@ impl Shell {
     pub(in crate::shell) fn current_search(&self, id: p::CardId) -> bool {
         self.connected.map.current == Some(id)
     }
+    /// Whether a search still has its card here, or is about to get it.
+    pub(in crate::shell) fn keeps_search(&self, id: p::CardId) -> bool {
+        self.connected.map.coming == Some(id)
+            || self.store.state.canvas.bindings.cards.contains_key(&id)
+    }
+    /// What the workspace knows is no longer on its way to it.
+    pub(in crate::shell) fn search_came(&mut self) {
+        let there = &self.store.state.canvas.bindings.cards;
+        let coming = &mut self.connected.map.coming;
+        *coming = coming.filter(|id| !there.contains_key(id));
+    }
     pub(super) fn search_map(&mut self, asked: &SearchAsked, cx: &mut Context<Self>) {
+        self.ask_engine(asked, true, cx);
+    }
+    /// The person comes back from `page`, where the engine had asked them
+    /// something. This is what they were searching for, if it shows it now.
+    pub(in crate::shell) fn answered_engine(&mut self, page: &str) -> Option<SearchAsked> {
+        let asked = self.connected.map.unanswered.take()?;
+        let page = url::Url::parse(page).ok()?;
+        zephium_core::search::SearchEngine::of_results_url(&page)
+            .is_some_and(|engine| engine.shows_results_for(&page, &asked.query))
+            .then_some(asked)
+    }
+    /// What is still not answered is said on the canvas, so this never leads
+    /// to the engine's page a second time.
+    pub(in crate::shell) fn ask_again(&mut self, asked: &SearchAsked, cx: &mut Context<Self>) {
+        let search = Search {
+            query: asked.query.clone().into(),
+            mode: asked.mode,
+        };
+        self.begin_search(search, cx);
+        self.ask_engine(asked, false, cx);
+    }
+    fn ask_engine(&mut self, asked: &SearchAsked, may_leave: bool, cx: &mut Context<Self>) {
         let shortcut = self
             .pages
             .borrow()
@@ -78,7 +117,7 @@ impl Shell {
             request.parts = vec![Kind::Image]
         }
         match host.start(request) {
-            Ok(ticket) => self.follow_map(ticket, true, cx),
+            Ok(ticket) => self.follow_map(ticket, may_leave.then(|| asked.clone()), cx),
             Err(error) => self.search.update(cx, |l, cx| l.finish(Some(error), cx)),
         }
     }
@@ -86,7 +125,7 @@ impl Shell {
     fn follow_map(
         &mut self,
         mut ticket: SearchTicket,
-        requested_here: bool,
+        asked: Option<SearchAsked>,
         cx: &mut Context<Self>,
     ) {
         let reader = self.pages.borrow().search_pictures();
@@ -148,7 +187,7 @@ impl Shell {
                     )
                 );
                 // Following a profile search never asks to navigate this window.
-                if requested_here
+                if asked.is_some()
                     && needs_page
                     && this.places.open.is_none()
                     && this.place == Place::Canvas
@@ -159,10 +198,13 @@ impl Shell {
                         .is_some_and(|s| s.hits().is_empty() && s.answers().is_empty())
                     && let Some(url) = this.search.read(cx).engine_page()
                 {
-                    this.search.update(cx, |l, cx| l.return_to_previous(cx));
-                    this.connected.map.current = this.search.read(cx).card();
-                    this.link_search(cx);
-                    this.open_page(url.to_string(), Origin::Field);
+                    let waits = matches!(
+                        problem,
+                        Some(Error::Wall(
+                            Wall::Consent | Wall::Challenge | Wall::LoginRequired
+                        ))
+                    );
+                    this.leave_for_engine(url, asked.filter(|_| waits), cx);
                 } else {
                     this.search.update(cx, |l, cx| l.finish(problem, cx));
                 }
@@ -170,12 +212,29 @@ impl Shell {
             });
         }));
     }
+    /// Opens the engine's own page for a search it does not answer here. It
+    /// waits for the person if the engine wants something from them.
+    pub(in crate::shell) fn leave_for_engine(
+        &mut self,
+        page: url::Url,
+        waits: Option<SearchAsked>,
+        cx: &mut Context<Self>,
+    ) {
+        self.search.update(cx, |l, cx| l.return_to_previous(cx));
+        self.connected.map.current = self.search.read(cx).card();
+        self.connected.map.unanswered = waits;
+        self.link_search(cx);
+        self.open_page(page.to_string(), crate::model::Origin::Field);
+    }
     pub(in crate::shell) fn fill_map(
         &mut self,
         id: p::CardId,
         prepared: Prepared,
         cx: &mut Context<Self>,
     ) {
+        if self.connected.map.current != Some(id) {
+            self.connected.map.coming = Some(id);
+        }
         self.search.update(cx, |l, cx| {
             let subject = l.receive_tiles(prepared, cx);
             l.fill(Some(id), subject, cx)
@@ -224,12 +283,12 @@ impl Shell {
         self.frame_map(cx);
     }
 
-    pub(super) fn restore_map(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn restore_map(&mut self, cx: &mut Context<Self>) {
         if self.connected.map.task.is_some() {
             return;
         }
         if let Some(card) = self.connected.map.current {
-            if self.store.state.canvas.bindings.cards.contains_key(&card) {
+            if self.keeps_search(card) {
                 return;
             }
             // The open search was closed. The others stay where they are.
@@ -245,10 +304,13 @@ impl Shell {
             .find_map(|r| link.follow_search(r.id));
         if let Some(ticket) = running {
             let search = requested(&ticket.borrow().request);
-            self.begin_map(search, ticket.borrow().card, cx);
-            self.follow_map(ticket, false, cx);
+            let card = ticket.borrow().card;
+            self.connected.map.coming = card;
+            self.begin_map(search, card, cx);
+            self.follow_map(ticket, None, cx);
             return;
         }
+        let here = self.workspace();
         let searches: Vec<_> = self
             .cards()
             .iter()
@@ -266,9 +328,30 @@ impl Shell {
         }
         let origin = self.column_origin(cx);
         let room = self.area().free.size;
-        self.search
-            .update(cx, |l, cx| l.restore(searches, origin, room, cx));
+        let left = here.and_then(|here| self.connected.left_open.get(&here));
+        let open = left.and_then(|left| left.among(&searches));
+        let reader = self.pages.borrow().search_pictures();
+        self.search.update(cx, |l, cx| {
+            l.restore(searches, origin, room, cx);
+            if let Some(card) = open {
+                l.set_reader(reader);
+                l.open_again(card, cx);
+            }
+        });
+        if open.is_some() {
+            here.and_then(|here| self.connected.left_open.remove(&here));
+            self.connected.map.current = open;
+        }
         self.link_search(cx);
+    }
+
+    /// The person leaves this workspace, and finds its search open when they
+    /// come back.
+    pub(in crate::shell) fn leave_open_search(&mut self, from: WorkspaceId, cx: &gpui::App) {
+        match self.search.read(cx).left_open() {
+            Some(open) => self.connected.left_open.insert(from, open),
+            None => self.connected.left_open.remove(&from),
+        };
     }
     pub(in crate::shell) fn choose_result(
         &mut self,

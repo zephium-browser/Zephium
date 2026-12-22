@@ -288,6 +288,8 @@ pub struct StopView {
     pub kind: Consequence,
     /// Who or what it reaches: an address, an account, a list of items.
     pub target: Option<SharedString>,
+    /// The site they can say yes to once and for all, by its own name.
+    pub always: Option<SharedString>,
 }
 
 /// What a step that waits for the person would change.
@@ -301,18 +303,23 @@ pub enum Consequence {
     Irreversible,
     /// Reads pages with the person's own sign-in, and changes nothing.
     Enter,
+    /// The same for a program from outside, from now on.
+    LetRead,
 }
 
 impl Consequence {
     /// What doing it means, said once, plainly.
     pub fn means(self) -> &'static str {
         match self {
-            Self::Send => "Once sent, it can’t be called back.",
+            Self::Send => "This sends information to the site.",
             Self::Publish => "Others will see it as soon as it is up.",
             Self::Pay => "Money leaves your account.",
-            Self::Delete => "It can’t be brought back.",
-            Self::Irreversible => "This can’t be undone.",
+            Self::Delete => "This removes the selected item.",
+            Self::Irreversible => "The site may make a change when you continue.",
             Self::Enter => "It only reads. What it finds there goes to the model that answers you.",
+            Self::LetRead => {
+                "It sees what you see there, until you remove it in Settings. What it reads goes to the service behind it."
+            }
         }
     }
 
@@ -324,6 +331,7 @@ impl Consequence {
             Self::Delete => "Delete once",
             Self::Irreversible => "Allow once",
             Self::Enter => "Open as me",
+            Self::LetRead => "Let it read",
         }
     }
 
@@ -331,7 +339,7 @@ impl Consequence {
     pub(super) fn refuse(self, manual: bool) -> &'static str {
         match self {
             _ if manual => "I’ve done it",
-            Self::Enter => "Not now",
+            Self::Enter | Self::LetRead => "Not now",
             _ => "I’ll do it",
         }
     }
@@ -343,7 +351,7 @@ impl Consequence {
             Self::Pay => "With",
             Self::Delete => "What",
             Self::Irreversible => "On",
-            Self::Enter => "Pages",
+            Self::Enter | Self::LetRead => "Pages",
         }
     }
 
@@ -354,13 +362,13 @@ impl Consequence {
             Self::Pay => Sign::Lock,
             Self::Delete => Sign::Delete,
             Self::Irreversible => Sign::Warning,
-            Self::Enter => Sign::Person,
+            Self::Enter | Self::LetRead => Sign::Person,
         }
     }
 
     pub(super) fn tone(self) -> Tone {
         match self {
-            Self::Send | Self::Publish | Self::Enter => Tone::Plain,
+            Self::Send | Self::Publish | Self::Enter | Self::LetRead => Tone::Plain,
             Self::Pay | Self::Delete | Self::Irreversible => Tone::Wait,
         }
     }
@@ -425,6 +433,8 @@ pub struct FlowState {
     pub recorder: Option<RecorderView>,
     pub review: Option<ReviewState>,
     pub stop: Option<StopView>,
+    /// The site that is asked about is to be opened as them from now on.
+    always: bool,
     serial: u64,
     pub workflows: Vec<WorkflowItem>,
 }
@@ -503,7 +513,11 @@ impl Shell {
     pub fn stop_before(&mut self, stop: Option<StopView>, cx: &mut Context<Self>) {
         self.question_serial += 1;
         self.flow.serial = self.question_serial;
+        if stop.is_some() {
+            self.stop_live(cx)
+        }
         self.flow.stop = stop;
+        self.flow.always = false;
         cx.notify();
     }
 

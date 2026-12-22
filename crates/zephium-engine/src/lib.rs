@@ -1235,6 +1235,7 @@ impl RetirementGate {
             | event @ EngineEvent::HtmlExtracted { id, .. }
             | event @ EngineEvent::DocumentRead { id, .. }
             | event @ EngineEvent::FindResult { id, .. }
+            | event @ EngineEvent::PageNotification { id, .. }
             | event @ EngineEvent::StoreButtonClicked { id, .. }
             | event @ EngineEvent::CaptureSelection { id, .. }
             | event @ EngineEvent::ShortcutPressed { item: id, .. }
@@ -2844,6 +2845,24 @@ impl WebviewEngine {
         if !queued && let Some(done) = take(&slot) {
             refused(done);
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn saved_notice_permission(
+        &self,
+        id: ItemId,
+        navigation: NavigationPresentationId,
+        origin: zephium_core::permissions::PageOrigin,
+        allow: bool,
+    ) {
+        let _ = self.run_for_active_item(id, move |host| {
+            host.saved_notice_permission(id, navigation, origin, allow)
+        });
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub fn answer_notice(&self, id: ItemId, serial: u64, click: bool) {
+        let _ = self.run_for_active_item(id, move |host| host.answer_notice(id, serial, click));
     }
 
     fn run_for_active_item(

@@ -1,0 +1,244 @@
+//! The search as it really is: typed into the field, answered by the engine
+//! itself and drawn in the window. It asks a few things at the pace of a
+//! person, from a store that is thrown away and signed in nowhere.
+use super::*;
+use crate::shell::field::Pick;
+use zephium_canvas_model::{Camera, Point};
+
+/// How long someone looks at one search before the next.
+const PACE: u64 = 9_000;
+
+/// What came of a search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Met {
+    Results,
+    /// The engine first wants to know about cookies.
+    Consent,
+    /// The engine takes it for a robot. Nothing more is asked of it.
+    Challenge,
+    /// Its own page stands there instead.
+    OwnPage,
+    Nothing,
+}
+
+fn met(url: &str) -> Met {
+    let Ok(url) = url::Url::parse(url) else {
+        return Met::Nothing;
+    };
+    match url.host_str() {
+        Some("consent.google.com") => Met::Consent,
+        Some("sorry.google.com") => Met::Challenge,
+        _ if url.path().starts_with("/sorry") => Met::Challenge,
+        _ => Met::OwnPage,
+    }
+}
+
+impl<H: Capture> Check<'_, H> {
+    fn standing(&self) -> Result<Option<Met>> {
+        let page = self.shell.read_with(self.cx, |s, _| match s.place {
+            Place::Open(id) => s.page_state(id).filter(|p| !p.loading).map(|p| met(&p.url)),
+            _ => None,
+        })?;
+        Ok(page)
+    }
+
+    /// Types `words` as a person does and waits for what comes of them.
+    async fn look_up(&mut self, n: usize, words: &str) -> Result<Met> {
+        self.host()?.borrow_mut().hold_active();
+        self.update(|s, w, cx| {
+            s.new_field(w, cx);
+            s.type_in_field(words, w, cx);
+        })?;
+        self.pause(700).await;
+        self.picture(&format!("live-{n:02}-a-field"), None).await?;
+        let start = Instant::now();
+        self.submit(words, |p| matches!(p, Pick::Search { .. }))?;
+        self.came_of(n, start).await
+    }
+
+    async fn came_of(&mut self, n: usize, start: Instant) -> Result<Met> {
+        while start.elapsed() < Duration::from_secs(20) {
+            if let Some(first) = self.update(|s, _, cx| s.search.read(cx).first_results)? {
+                let first = first.duration_since(start).as_millis();
+                println!("SEARCH_MS {n} first {first}");
+                self.until(20, |s, cx| {
+                    let layer = s.search.read(cx);
+                    s.map_ended() && !layer.reading()
+                })
+                .await;
+                if let Some(end) = self.update(|s, _, cx| s.search.read(cx).finished_map)? {
+                    let end = end.duration_since(start).as_millis();
+                    println!("SEARCH_MS {n} complete {end}");
+                }
+                return Ok(Met::Results);
+            }
+            if let Some(met) = self.standing()? {
+                return Ok(met);
+            }
+            self.pause(50).await;
+        }
+        Ok(Met::Nothing)
+    }
+
+    pub(super) async fn live(&mut self, asked: &str) -> Result<()> {
+        self.fresh().await?;
+        for (i, words) in asked.split('|').enumerate() {
+            let n = i + 1;
+            if i > 0 {
+                self.pause(PACE).await;
+            }
+            let mut came = self.look_up(n, words).await?;
+            // It asks about cookies on a page of its own or over the results,
+            // and only once.
+            if i == 0 && matches!(came, Met::Consent | Met::OwnPage) {
+                self.pause(1500).await;
+                self.picture(&format!("live-{n:02}-b-asked"), None).await?;
+                ensure!(reject_all(), "the engine's page is not there");
+                self.pause(6000).await;
+                self.picture(&format!("live-{n:02}-c-page"), None).await?;
+                // The search goes on by itself.
+                self.back().await?;
+                came = self.came_of(n, Instant::now()).await?;
+            }
+            println!("SEEN search {n} {came:?}");
+            record(&format!("live search {n}"), came == Met::Results);
+            self.pause(1200).await;
+            self.picture(&format!("live-{n:02}-d-found"), None).await?;
+            match came {
+                Met::Results => {}
+                Met::Challenge => anyhow::bail!("the engine asked whether this is a person"),
+                // The others would come to the same end.
+                _ if i == 0 => anyhow::bail!("the first search was not answered here"),
+                _ => {
+                    if self.update(|s, _, _| s.place != Place::Canvas)? {
+                        self.back().await?;
+                    }
+                    continue;
+                }
+            }
+            // What does not fit in the window stands further down.
+            let further = self.update(|s, _, cx| {
+                let canvas = s.canvas.read(cx);
+                let (camera, view) = (canvas.camera(), canvas.viewport());
+                let end = s.search.read(cx).open_bounds()?.end().y;
+                let low = camera.center.y + view.size.y / 2. / camera.zoom();
+                (end > low + 40.).then(|| {
+                    let down = (end - low + 60.).min(view.size.y * 0.8 / camera.zoom());
+                    let center = Point::new(camera.center.x, camera.center.y + down);
+                    Camera::new(center, camera.zoom())
+                })
+            })?;
+            if let Some(further) = further {
+                self.update(|s, _, cx| s.canvas.update(cx, |c, cx| c.glide(further, cx)))?;
+                self.pause(1200).await;
+                self.picture(&format!("live-{n:02}-e-further"), None)
+                    .await?;
+            }
+            if n == 1 {
+                self.first_page(n).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Opens the first page of the list beside it, as the keyboard does.
+    async fn first_page(&mut self, n: usize) -> Result<()> {
+        let map = self.update(|s, _, cx| s.search.read(cx).focus())?;
+        self.cx.update(|w, cx| map.focus(w, cx))?;
+        self.key("down")?;
+        self.pause(200).await;
+        self.key("enter")?;
+        let opened = self
+            .until(20, |s, cx| {
+                let seated = s.search.read(cx).seated();
+                seated.is_some_and(|(id, _)| s.pages.borrow().presented(id))
+            })
+            .await;
+        record("live page beside", opened);
+        self.pause(3000).await;
+        self.picture(&format!("live-{n:02}-f-beside"), None).await
+    }
+}
+
+/// Presses "Reject all" where the engine asks about its own cookies, and
+/// nothing else anywhere else. The question has it in the language of the
+/// place it is asked from. False without a page to press it on.
+#[cfg(target_os = "macos")]
+fn reject_all() -> bool {
+    use objc2::rc::Retained;
+    use objc2::{msg_send, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSView};
+    use objc2_foundation::NSString;
+    use objc2_web_kit::WKWebView;
+
+    const PRESS: &str = r#"(() => {
+        const asked = location.origin === "https://consent.google.com" ? document
+            : location.origin === "https://www.google.com"
+                ? document.querySelector('#xe7COe[role="dialog"][aria-modal="true"]') : null;
+        if (!asked) return;
+        const all = [...asked.querySelectorAll("button, input[type=submit]")];
+        const said = (el) => (el.value || el.textContent || "").trim();
+        const no = ["Reject all", "Odrzuć wszystko", "Tout refuser", "Alle ablehnen",
+            "Rechazar todo", "Rifiuta tutto"];
+        all.find((el) => no.includes(said(el)))?.click();
+    })()"#;
+
+    fn asking(view: &NSView) -> Option<Retained<WKWebView>> {
+        for inner in view.subviews().iter() {
+            let found = match inner.downcast::<WKWebView>() {
+                Ok(page) => {
+                    // SAFETY: a live view on the main thread, and a selector
+                    // with this signature.
+                    let url: Option<Retained<objc2_foundation::NSURL>> =
+                        unsafe { msg_send![&*page, URL] };
+                    let host = url.and_then(|url| url.host()).map(|host| host.to_string());
+                    (matches!(
+                        host.as_deref(),
+                        Some("consent.google.com" | "www.google.com")
+                    ) && !page.isHiddenOrHasHiddenAncestor())
+                    .then_some(page)
+                }
+                Err(inner) => asking(&inner),
+            };
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+
+    let Some(main) = MainThreadMarker::new() else {
+        return false;
+    };
+    let windows = NSApplication::sharedApplication(main).windows();
+    let mut views = windows.iter().filter_map(|window| window.contentView());
+    let Some(page) = views.find_map(|view| asking(&view)) else {
+        return false;
+    };
+    let none: Option<&objc2::runtime::AnyObject> = None;
+    // SAFETY: as above. The answer is not waited for.
+    unsafe {
+        let () = msg_send![&*page, evaluateJavaScript: &*NSString::from_str(PRESS), completionHandler: none];
+    }
+    true
+}
+
+#[cfg(not(target_os = "macos"))]
+fn reject_all() -> bool {
+    false
+}
+
+#[test]
+fn a_page_of_the_engine_is_told_by_its_address() {
+    for (url, want) in [
+        ("https://consent.google.com/ml?continue=x", Met::Consent),
+        (
+            "https://www.google.com/sorry/index?continue=x",
+            Met::Challenge,
+        ),
+        ("https://www.google.com/search?q=x", Met::OwnPage),
+        ("no address", Met::Nothing),
+    ] {
+        assert_eq!(met(url), want, "{url}");
+    }
+}

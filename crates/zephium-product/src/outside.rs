@@ -7,9 +7,7 @@ use connected::{Grant, WorkspaceControl};
 use std::collections::{BTreeMap, HashMap};
 use std::{sync::Arc, time::Duration};
 use zephium_agents::{self as agent, AgentHost, HostEvent, SessionEvent, SessionId, TurnInput};
-use zephium_control::grants::{
-    GrantId, GrantIssuer, ScopeSet, ScopedMcpEndpoint, SessionGrantRequest,
-};
+use zephium_control::grants::{GrantId, GrantIssuer, ScopedMcpEndpoint, SessionGrantRequest};
 use zephium_core::{resources::ResourceContent, work::context::*};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -50,6 +48,7 @@ pub struct SessionRecord {
     pub steps: Vec<String>,
     pub session: Session,
     pub provider: agent::Provider,
+    pub(super) client: Option<ResourceId>,
     pub(super) log: BTreeMap<u64, (agent::Item, usize)>,
     pub(super) log_bytes: usize,
 }
@@ -136,7 +135,7 @@ struct Lease {
 }
 impl Drop for Lease {
     fn drop(&mut self) {
-        let _ = self.control.revoke(self.grant.0.clone(), self.space);
+        let _ = self.control.revoke(&self.grant.0, self.space);
         self.issuer.revoke(&self.grant);
     }
 }
@@ -146,17 +145,12 @@ impl Connection {
         if self.control.profile() != key.scope.profile {
             return Err(Error::Missing);
         }
-        let session = key.run.to_string();
-        let scopes = ScopeSet::agent_session(self.change.then_some(session.as_str()))
-            .with_browser_access(self.pages);
         let request = SessionGrantRequest {
             profile: key.scope.profile.to_string(),
             space: key.scope.space.to_string(),
-            task: Some(session.clone()),
-            session,
+            session: key.run.to_string(),
             label: "Workspace agent".into(),
-            scopes,
-            permission_tool: false,
+            work: self.change,
         };
         let (lease, endpoint) = tokio::task::spawn_blocking(move || {
             let endpoint = self.issuer.issue(request).map_err(|_| Error::Unavailable)?;
@@ -179,6 +173,7 @@ impl Connection {
                 change: self.change,
                 pages: self.pages,
                 workflows: self.workflows,
+                sites: vec![],
             })
             .await
             .map_err(|_| Error::Unavailable)?;
@@ -193,6 +188,15 @@ struct Live {
     paused: bool,
     pending: Vec<agent::RequestId>,
     turns_due: usize,
+}
+
+/// Bind an installed agent choice without exposing an executable path to a proposal.
+pub fn coding(agent: &agent::Provider, folder: std::path::PathBuf) -> Result<Doer, Error> {
+    let agent = serde_json::to_string(agent).map_err(|_| Error::Invalid)?;
+    if !safe(&agent, 256) || !folder.is_absolute() {
+        return Err(Error::Invalid);
+    }
+    Ok(Doer::Coding { agent, folder })
 }
 
 pub struct Sessions {
@@ -285,26 +289,42 @@ impl Worker<'_> {
         selected: Vec<Selected>,
         provider: agent::Provider,
         offered: Option<Vec<ResourceId>>,
+        token: Option<ResourceId>,
     ) -> Result<(Session, TurnInput), Error> {
+        let title = words.chars().take(128).collect::<String>();
+        let input = self.input(scope, words, &selected, offered.as_deref())?;
+        let cards = selected.iter().map(|s| s.card).collect();
+        Ok((
+            self.open_session(scope, title, cards, provider, token)?,
+            input,
+        ))
+    }
+
+    /// One run and its card for an agent from outside.
+    pub(super) fn open_session(
+        &mut self,
+        scope: Scope,
+        title: String,
+        cards: Vec<CardId>,
+        provider: agent::Provider,
+        token: Option<ResourceId>,
+    ) -> Result<Session, Error> {
         if self.records.sessions.len() >= 512 {
             return Err(Error::Capacity);
         }
         let base = self.snapshot(scope)?.revision;
-        let title = words.chars().take(128).collect::<String>();
-        let input = self.input(scope, words, &selected, offered.as_deref())?;
-        let cards = selected.iter().map(|s| s.card).collect::<Vec<_>>();
         let origin = cards.first().copied().map_or(Origin::Field, Origin::Card);
         // The store only admits registered 1.x sessions as outside owners.
         // Project the new run's own ID through Records, without a second task.
-        let op = self.apply(
-            scope,
-            base,
-            Intent::StartRun {
+        let edit = match token {
+            Some(id) => CanvasEdit::Drive(Drive::Start(id, Owner::Agent, title.clone(), cards)),
+            None => CanvasEdit::Intent(Intent::StartRun {
                 owner: Owner::Agent,
                 title: title.clone(),
                 cards,
-            },
-        )?;
+            }),
+        };
+        let op = self.edit(scope, base, edit)?;
         let run = op
             .changes
             .iter()
@@ -349,13 +369,14 @@ impl Worker<'_> {
             SessionRecord {
                 session,
                 provider,
+                client: None,
                 log: BTreeMap::new(),
                 log_bytes: 0,
                 results: vec![],
                 steps: vec!["Started work".into()],
             },
         );
-        Ok((session, input))
+        Ok(session)
     }
 }
 
@@ -405,11 +426,20 @@ impl ProductService {
         .await
     }
 
-    async fn status(
+    pub(super) async fn status(
         &self,
         key: Session,
         state: TaskState,
-        step: &'static str,
+        step: impl Into<String>,
+    ) -> Result<(), Error> {
+        self.session_status(key, state, Some(step.into())).await
+    }
+
+    async fn session_status(
+        &self,
+        key: Session,
+        state: TaskState,
+        line: Option<String>,
     ) -> Result<(), Error> {
         self.on_worker(move |w| {
             let View::Task(task) = w.read(key.scope, Query::Task(key.run))? else {
@@ -424,9 +454,26 @@ impl ProductService {
                 return Ok(());
             }
             let base = w.snapshot(key.scope)?.revision;
+            let step = line.unwrap_or_else(|| {
+                match w
+                    .records
+                    .sessions
+                    .get(&key.run)
+                    .and_then(|r| r.results.last())
+                {
+                    Some(ResultItem::File { name, .. } | ResultItem::Preview { name, .. })
+                        if safe(name, 255)
+                            && !name.chars().any(char::is_control)
+                            && !name.contains("://") =>
+                    {
+                        format!("See {name}")
+                    }
+                    _ => "See the agent’s reply".to_owned(),
+                }
+            });
             let result = (state == TaskState::Done).then(|| ResultBoard {
                 picture: None,
-                summary: step.into(),
+                summary: step.clone(),
                 pieces: vec![],
             });
             w.apply(
@@ -438,6 +485,22 @@ impl ProductService {
                     result,
                 },
             )?;
+            if matches!(
+                state,
+                TaskState::Cancelled | TaskState::NeedsYou | TaskState::Running
+            ) && safe(&step, 512)
+            {
+                let phase = match state {
+                    TaskState::Cancelled => WorkState::Failed,
+                    TaskState::NeedsYou => WorkState::NeedsYou,
+                    _ => WorkState::Working,
+                };
+                w.edit(
+                    key.scope,
+                    w.store.current_revision()?,
+                    CanvasEdit::Drive(Drive::Report(key.run, phase, step.clone())),
+                )?;
+            }
             w.records
                 .sessions
                 .get_mut(&key.run)
@@ -446,6 +509,22 @@ impl ProductService {
             Ok(())
         })
         .await
+    }
+}
+
+fn failure_line(reason: &agent::Failure) -> &'static str {
+    use agent::Failure::*;
+    match reason {
+        NotInstalled => "Install the selected coding agent",
+        BelowFloor => "Update the coding agent to continue",
+        SignedOut => "Sign in to the coding agent",
+        UsageLimit { .. } => "The usage limit was reached",
+        FolderMissing => "The working folder could not be found",
+        Exited { .. } => "The agent quit before finishing",
+        Protocol => "The agent sent an unreadable reply",
+        Spawn => "The agent could not start",
+        SpawnTimeout | HandshakeTimeout | FirstMessageTimeout => "The agent didn’t respond in time",
+        Overloaded => "The agent is busy. Try again later.",
     }
 }
 
@@ -476,11 +555,60 @@ impl Sessions {
     pub async fn launch(
         &mut self,
         scope: Scope,
-        mut spec: agent::StartSpec,
+        spec: agent::StartSpec,
         words: String,
         selected: Vec<Selected>,
         share_library: bool,
         access: Option<Connection>,
+    ) -> Result<Session, Error> {
+        self.launch_for(scope, spec, words, selected, share_library, (access, None))
+            .await
+    }
+    pub async fn assigned(&mut self, job: Dispatch) -> Result<Session, Error> {
+        let Doer::Coding { agent, folder } = job.item.assignment.doer else {
+            return Err(Error::Invalid);
+        };
+        let provider = serde_json::from_str(&agent).map_err(|_| Error::Invalid)?;
+        let spec = agent::StartSpec {
+            id: session_id(&job.token.to_string())?,
+            provider,
+            folder,
+            launch: agent::Launch::New { prompt: None },
+            model: None,
+            effort: None,
+            mode: agent::ModeId("ask".into()),
+            mcp: None,
+            attachments_dir: Default::default(),
+            #[cfg(target_os = "macos")]
+            group_record: None,
+        };
+        self.launch_for(
+            job.scope,
+            spec,
+            job.item.title,
+            vec![],
+            false,
+            (None, Some(job.token)),
+        )
+        .await
+    }
+    pub async fn stop_run(&mut self, run: ResourceId) -> Result<(), Error> {
+        let key = self
+            .live
+            .values()
+            .find(|r| r.key.run == run)
+            .ok_or(Error::Missing)?
+            .key;
+        self.stop(key).await
+    }
+    async fn launch_for(
+        &mut self,
+        scope: Scope,
+        mut spec: agent::StartSpec,
+        words: String,
+        selected: Vec<Selected>,
+        share_library: bool,
+        (access, token): (Option<Connection>, Option<ResourceId>),
     ) -> Result<Session, Error> {
         if self.live.len() >= agent::bounds::LIVE {
             return Err(Error::Capacity);
@@ -504,7 +632,7 @@ impl Sessions {
         let provider = spec.provider.clone();
         let (key, input) = self
             .product
-            .on_worker(move |w| w.start_session(scope, words, selected, provider, offered))
+            .on_worker(move |w| w.start_session(scope, words, selected, provider, offered, token))
             .await?;
         let id = session_id(&key.run.to_string()).map_err(|_| Error::Invalid)?;
         spec.id = id.clone();
@@ -814,6 +942,7 @@ impl Sessions {
             };
             let key = live.key;
             let mut end = false;
+            let mut question = None;
             let status = match &event {
                 SessionEvent::TurnStarted { turn } => {
                     live.turn = Some(turn.clone());
@@ -835,18 +964,34 @@ impl Sessions {
                             live.paused = true;
                             Some((TaskState::Waiting, "Paused for corrections"))
                         }
-                        agent::TurnOutcome::Failed(_) => {
-                            live.paused = true;
-                            Some((TaskState::NeedsYou, "Could not finish"))
+                        agent::TurnOutcome::Failed(reason) => {
+                            end = true;
+                            Some((TaskState::Cancelled, failure_line(reason)))
                         }
                     }
                 }
-                SessionEvent::State(agent::State::Failed(_) | agent::State::Stopped(_)) => {
+                SessionEvent::State(agent::State::Failed(reason)) => {
+                    end = true;
+                    Some((TaskState::Cancelled, failure_line(reason)))
+                }
+                SessionEvent::State(agent::State::Stopped(_)) => {
                     end = true;
                     Some((TaskState::Cancelled, "Session ended"))
                 }
                 SessionEvent::RequestOpened(request) => {
                     live.pending.push(request.id.clone());
+                    question = match &request.kind {
+                        agent::RequestKind::Question { questions } => {
+                            questions.first().map(|q| q.text.as_str())
+                        }
+                        agent::RequestKind::Elicitation { message } => Some(message.as_str()),
+                        agent::RequestKind::Permission { summary } => Some(summary.as_str()),
+                        agent::RequestKind::Command { .. } => Some("Allow this command?"),
+                        agent::RequestKind::Edit { .. } => Some("Allow these file changes?"),
+                        agent::RequestKind::Plan { .. } => Some("Approve this plan?"),
+                        agent::RequestKind::Tool { .. } => Some("Allow this action?"),
+                    }
+                    .filter(|s| safe(s, 512) && !s.contains("://"));
                     Some((TaskState::NeedsYou, "Waiting for your decision"))
                 }
                 SessionEvent::RequestSettled { id, .. } => {
@@ -910,7 +1055,8 @@ impl Sessions {
                 self.host.stop(&id).await;
             }
             if let Some((state, step)) = status {
-                self.product.status(key, state, step).await?;
+                let line = (state != TaskState::Done).then(|| question.unwrap_or(step).to_owned());
+                self.product.session_status(key, state, line).await?;
             }
             return Ok(Ok((key, event)));
         }

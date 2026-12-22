@@ -357,6 +357,13 @@ impl CardPages {
         }
         page.tools.ask(&self.engine, ask)
     }
+    pub fn may_notify(&self, origin: &PageOrigin) -> bool {
+        cfg!(windows)
+            || self.permissions.borrow().as_ref().is_some_and(|catalog| {
+                catalog.decision(origin, PagePermissionKind::Notifications)
+                    != Some(RememberedPagePermission::Deny)
+            })
+    }
     pub fn engine(&self) -> Arc<WebviewEngine> {
         self.engine.clone()
     }

@@ -66,6 +66,27 @@ class Log(unittest.TestCase):
                     check.os.environ["ZEPHIUM_MODEL_ORIGIN"] = "configured"
                     self.assertEqual(verdict(log.replace("PASS not set up\n", "")), 0)
 
+    def test_every_part_is_judged_by_its_own_steps_alone(self):
+        for part, own in check.PARTS.items():
+            with self.subTest(part=part), tempfile.TemporaryDirectory() as out, patch.dict(
+                    check.os.environ, {"ZEPHIUM_CHECK_ONLY": part}, clear=True), patch("builtins.print"):
+                for name in ("migration-retry", "migration-imported", "voice-listening", "voice-words",
+                             "voice-device", "voice-settings", "voice-asked"):
+                    for theme in ("light", "dark"):
+                        picture = b"\x89PNG\r\n\x1a\n" + bytes(8) + (1500).to_bytes(4, "big") * 2
+                        (Path(out) / f"{name}-{theme}.png").write_bytes(picture)
+                steps = check.required_steps(part)
+                self.assertLessEqual({"clean quit", "journey complete", *own}, set(steps))
+                self.assertNotIn("knowledge corrected", steps)
+                log = "PAGE_MS 500\n" + "".join(f"PASS {step}\n" for step in steps)
+                self.assertEqual(check.report(Path(out), log, 0, {}, None, camera=False), 0)
+                missing = log.replace(f"PASS {steps[-1]}\n", "")
+                self.assertEqual(check.report(Path(out), missing, 0, {}, None, camera=False), 1)
+        with tempfile.TemporaryDirectory() as out, patch.dict(
+                check.os.environ, {"ZEPHIUM_CHECK_ONLY": "plcaes"}, clear=True), patch("builtins.print"):
+            log = "PASS clean quit\nPASS journey complete\n"
+            self.assertEqual(check.report(Path(out), log, 0, {}, None, camera=False), 1)
+
     def test_a_long_line_leaves_the_next_one_whole(self):
         for length in (0, 505, 506, 507, 600, 5000):
             for end in (b"\n", b"\r\n", b""):
@@ -360,12 +381,16 @@ print("PASS clean quit")
                   "controllers 20ms engine processes 11000ms handles 25ms cleanup 30ms downloads 0ms "
                   "product 1ms protection 0ms store 20ms marker 1ms updates 0ms diagnostics 0ms "
                   "temporary 0ms release 2ms listener 0ms")
-        lines = ["PASS journey complete", timing, timing.replace("writers", "private"),
+        failure = "Download staging remove directory failed (errno 66)"
+        lines = ["PASS journey complete", failure, failure + " /private/name",
+                 failure.replace("remove directory", "private"), timing, timing.replace("writers", "private"),
                  timing.replace("25ms", "25ms extra"), timing + " https://private.invalid/"]
         command = [sys.executable, "-S", "-c", f"print({chr(10).join(lines)!r}); raise SystemExit(1)"]
         with subprocess.Popen(command, stdout=subprocess.PIPE) as app:
             result = quit_check.supervise(app, self.root, "page", 5)
         self.assertEqual(result.summary().count(timing), 1)
+        self.assertEqual(result.log.count("Download staging"), 1)
+        self.assertIn(failure + "\n", result.log)
         self.assertEqual(result.log.count("Browser shutdown"), 1)
         self.assertIn("exit 1", result.summary())
 

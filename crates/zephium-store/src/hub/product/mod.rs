@@ -19,6 +19,7 @@ mod tasks;
 #[cfg(test)]
 mod tests;
 mod window;
+mod work;
 mod workflows;
 pub use window::CanvasEdit;
 
@@ -173,7 +174,7 @@ impl ProductStore {
         let version = db
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .map_err(error)?;
-        if version < 68 {
+        if version < 69 {
             let backup = existing
                 .then(|| migrate::verified_copy(&db, root, profile))
                 .transpose()
@@ -389,11 +390,20 @@ impl ProductEdit<'_> {
             workspace: None,
             changes: vec![],
         };
+        let typing = matches!(intent, CanvasEdit::TypedNote(..) | CanvasEdit::FileNote(..));
         let metadata = intent.metadata(scope);
         let scroll = matches!(intent, CanvasEdit::SidebarScroll(_));
         edit.record_window_edit(intent).map_err(error)?;
+        edit.remember_work().map_err(error)?;
         // Scrolling changes the home projection but never edits the space's name.
-        if !scroll {
+        if !scroll && !edit.changes.is_empty() {
+            if typing && let Some(key) = &metadata {
+                tx.execute(
+                    "INSERT OR REPLACE INTO edit_revisions VALUES(?1,?2)",
+                    params![format!("typing:{key}"), next],
+                )
+                .map_err(error)?;
+            }
             edits::record(tx, next, metadata, &edit.changes).map_err(error)?;
         }
         let workspace = edit.workspace;

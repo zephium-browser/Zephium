@@ -513,13 +513,27 @@ mod tests {
 
     #[test]
     fn startup_recovery_finds_orphans_without_a_history_read_and_preserves_active_owners() {
-        let (mut hub, profile) = registered_hub();
+        let temp = tempfile::tempdir().unwrap();
+        let open = || Hub::open(temp.path().canonicalize().unwrap()).unwrap();
+        let mut hub = open();
+        let profile = ProfileId::from(1);
+        hub.save(&SessionState {
+            profiles: vec![PersistedProfile {
+                id: profile,
+                name: "Personal".into(),
+                kind: ProfileKind::Named,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
         let record = staged_record();
         assert!(matches!(
             hub.download_call(profile, DownloadStoreCall::Save(Box::new(record.clone()))),
             DownloadStoreReply::Saved
         ));
         assert!(recovery(&mut hub, profile, record.session, vec![record.id]).is_empty());
+        drop(hub);
+        let mut hub = open();
         let recovered = recovery(&mut hub, profile, DownloadId::generate(), vec![]);
         assert_eq!(recovered.len(), 1);
         assert_eq!(recovered[0].state, DownloadState::Interrupted);
@@ -536,6 +550,26 @@ mod tests {
         let foreign = ProfileId::from(2);
         hub.registry.insert(foreign);
         assert!(recovery(&mut hub, foreign, DownloadId::generate(), vec![]).is_empty());
+
+        // Losing the cleanup acknowledgement must leave the exact receipt
+        // available on the next launch, even after history became terminal.
+        drop(hub);
+        let mut hub = open();
+        let retry = recovery(&mut hub, profile, DownloadId::generate(), vec![]);
+        assert_eq!(retry.len(), 1);
+        assert_eq!(retry[0].staging_identity, record.staging_identity);
+        assert!(matches!(
+            hub.download_call(
+                profile,
+                DownloadStoreCall::ClearStaging {
+                    id: record.id,
+                    expected: record.staging_identity.unwrap(),
+                }
+            ),
+            DownloadStoreReply::Saved
+        ));
+        drop(hub);
+        assert!(recovery(&mut open(), profile, DownloadId::generate(), vec![]).is_empty());
     }
 
     #[test]

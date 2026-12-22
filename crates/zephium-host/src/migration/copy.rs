@@ -148,6 +148,11 @@ impl<'a> Copy<'a> {
                     .and_then(ProfileId::parse)
                     .is_some()
             {
+                // Opening a truncated database as a fresh profile would
+                // publish an empty history and permanently consume the retry.
+                if base == name && path.symlink_metadata().map_err(|_| FAILED)?.len() == 0 {
+                    return Err(FAILED);
+                }
                 if self.total.is_some() && base != name {
                     let main = source.join(base).symlink_metadata().map_err(|_| FAILED)?;
                     if !main.is_file() || main.len() == 0 {
@@ -518,7 +523,10 @@ fn import_notes(
                 rev = op.revision;
                 report.notes += 1
             }
-            Err(Error::Invalid | Error::Capacity) => report.skipped_notes += 1,
+            Err(Error::Invalid) => report.skipped_notes += 1,
+            // Capacity includes SQLITE_FULL. Never commit a partial import
+            // and then refuse a second attempt after space is freed.
+            Err(Error::Capacity) => return Err(SPACE),
             _ => return Err(FAILED),
         }
     }
@@ -566,4 +574,39 @@ fn the_locked_snapshot_refuses_a_source_that_grew_or_shrank_after_preflight() {
         );
         assert_eq!(fs::read(&meta).unwrap(), changed);
     }
+}
+
+#[test]
+fn a_full_destination_does_not_turn_into_a_skipped_note() {
+    let (dir, _keep) = ProfileDirectory::throwaway().unwrap();
+    let notes = dir.path.join("notes");
+    fs::create_dir(&notes).unwrap();
+    fs::write(notes.join("one.md"), "bring me over").unwrap();
+    let id = ProfileId::generate();
+    let mut store = ProductStore::open(&dir.path, id, None).unwrap();
+    let db = rusqlite::Connection::open(dir.path.join(format!("product-{id}.sqlite"))).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER full BEFORE INSERT ON user_resources
+        BEGIN SELECT RAISE(ABORT,'capacity'); END;",
+    )
+    .unwrap();
+    let progress = Progress {
+        admission: Arc::new(Admission::default()),
+        publish: watch::channel(Arc::new(MigrationState::Available)).0,
+        last: Mutex::new(Instant::now()),
+    };
+    progress.admission.phase.store(COPYING, Ordering::Release);
+    let mut report = Migration::default();
+    assert_eq!(
+        import_notes(
+            &mut store,
+            &SessionState::default(),
+            id,
+            &notes,
+            &mut report,
+            &progress
+        ),
+        Err(SPACE)
+    );
+    assert_eq!((report.notes, report.skipped_notes), (0, 0));
 }

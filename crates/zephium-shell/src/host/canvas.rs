@@ -23,6 +23,7 @@ impl Shell {
         }) {
             return;
         }
+        self.prune_notices(cx);
         self.link_search(cx);
         self.keep_answer_clear(cx);
         let mut removed = Vec::new();
@@ -231,6 +232,11 @@ impl Shell {
             .retain(|id, _| self.visible.contains(id) || self.focus_note == Some(*id));
         // An editor owns its subscriptions. Keep drafts until the writer confirms them.
         let mut board = self.board.borrow_mut();
+        for id in &previous {
+            if !self.visible.contains(id) && self.place.card() != Some(*id) {
+                board.media.out_of_view(*id, window, cx);
+            }
+        }
         self.notes.retain(|id, _| {
             if self.visible.contains(id)
                 || self.focus_note == Some(*id)
@@ -258,17 +264,32 @@ impl Shell {
         }
     }
 
+    fn picture_side(&self, card: &m::Card, window: &Window, cx: &gpui::App) -> u32 {
+        if self.place.card() == Some(card.id) {
+            return 1600;
+        }
+        let edge = f32::from(card.bounds.width.max(card.bounds.height));
+        let pixels = edge * self.canvas.read(cx).camera().zoom() * window.scale_factor();
+        (pixels.ceil() as u32)
+            .min(1600)
+            .next_multiple_of(64)
+            .max(media::PREVIEW)
+    }
+
     pub(super) fn read_card(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
         if self.reads.contains_key(&id) {
             return;
         }
         let Some(card) = self.card(id) else { return };
         let revision = card.changed;
+        let mut side = media::PREVIEW;
         let note = match card.kind {
             CardKind::Note(n) => Some(n),
-            CardKind::Image(_) | CardKind::Piece(_)
-                if self.board.borrow().media.picture(id).is_none() =>
-            {
+            CardKind::Image(_) | CardKind::Piece(_) => {
+                side = self.picture_side(card, window, cx);
+                if !self.board.borrow().media.needs_picture(id, side) {
+                    return;
+                }
                 None
             }
             _ => return,
@@ -276,14 +297,14 @@ impl Shell {
         let read = self.store.link.content(id);
         enum Loaded {
             Note(Arc<str>),
-            Picture(gpui::RenderImage),
+            Picture(media::Snapshot),
         }
         let limit = self.read_limit.clone();
         let task = cx.background_executor().spawn(async move {
             let _permit = limit.acquire().await.ok()?;
             match read.await {
                 Ok(Content::Note(text)) => Some(Loaded::Note(text)),
-                Ok(Content::Media(bytes)) => media::decode(&bytes, 1600).map(Loaded::Picture),
+                Ok(Content::Media(bytes)) => media::card_image(&bytes, side).map(Loaded::Picture),
                 Err(_) => None,
             }
         });
@@ -301,8 +322,15 @@ impl Shell {
                             this.board
                                 .borrow_mut()
                                 .media
-                                .set_picture(id, Arc::new(picture), cx);
+                                .card_ready(id, picture, side, cx);
                             this.project_pieces(cx);
+                            // The camera may have settled while this decode held the slot.
+                            if this
+                                .card(id)
+                                .is_some_and(|c| this.picture_side(c, window, cx) != side)
+                            {
+                                this.read_card(id, window, cx);
+                            }
                             cx.notify()
                         }
                         Some(Loaded::Note(text)) => {

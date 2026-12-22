@@ -56,7 +56,7 @@ impl<H: Capture> Check<'_, H> {
         );
         self.picture("places-notes", None).await?;
         let note = "# Coastal journal\nA walking guide to the northern shore.\n\n## In the field\n- Photograph the pier at low tide\n- Mark the path to the lighthouse\n\n> Follow the old steps down to the sea.\n\n## Next edition";
-        self.update(|s, w, cx| s.places.write_paragraph(note, w, cx))?;
+        self.update(|s, w, cx| s.write_paragraph(note, w, cx))?;
         ensure!(
             self.wait("formatted note", |s| s.places.shows_text(note))
                 .await?
@@ -80,7 +80,9 @@ impl<H: Capture> Check<'_, H> {
             self.wait("saved board task", |s| state(s).is_some())
                 .await?
         );
-        self.pause(200).await;
+        // The board needs the middle of the window.
+        self.update(|s, _, cx| s.split_panel(cx))?;
+        self.pause(500).await;
         let board = self
             .update(|s, _, _| s.places.control.take())?
             .context("missing board button")?;
@@ -120,6 +122,15 @@ impl<H: Capture> Check<'_, H> {
         let [first, next] = self
             .update(|s, _, _| s.places.first_pair())?
             .context("missing tasks")?;
+        // Tasks change places within a group: both are being done for this.
+        let doing = |s: &Shell| {
+            let tasks = s.store.state.attention.tasks.values();
+            tasks.filter(|(t, _)| t.state == TaskState::Running).count()
+        };
+        let to = zephium_core::product::TaskChange::MoveTo;
+        self.update(|s, _, cx| s.drop_task(next, to(TaskState::Running), cx))?;
+        ensure!(self.wait("two being done", |s| doing(s) == 2).await?);
+        self.pause(300).await;
         self.key("down")?;
         self.key(if cfg!(windows) {
             "ctrl-alt-down"
@@ -132,6 +143,8 @@ impl<H: Capture> Check<'_, H> {
                 .await?
         );
         self.picture("places-order", None).await?;
+        self.update(|s, _, cx| s.drop_task(next, to(TaskState::Ready), cx))?;
+        ensure!(self.wait("one being done", |s| doing(s) == 1).await?);
         ensure!(
             self.wait("matching task count", |s| s.task_count().as_deref()
                 == Some("2"))
@@ -195,7 +208,10 @@ impl<H: Capture> Check<'_, H> {
                 .await?
         );
         self.pause(450).await;
-        self.update(|s, _, cx| s.show_panel(Some(Panel::Time), cx))?;
+        self.update(|s, _, cx| {
+            s.show_panel(Some(Panel::Time), cx);
+            s.show_time_spent(true, cx);
+        })?;
         ensure!(
             self.wait("time recorded today", Shell::recorded_today)
                 .await?

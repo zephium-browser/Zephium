@@ -1438,6 +1438,7 @@ fn render(
                     date: day.add_days(d),
                     time: time.map(String::from),
                     minutes: Some(if i == 2 { 45 } else { 30 }),
+                    done: false,
                 })
                 .collect();
                 s.present_calendar(
@@ -2136,7 +2137,7 @@ fn render(
         act(&mut cx, &|s, w, cx| {
             s.show_settings(group, cx);
             if adjust && group == places::SettingsGroup::Look {
-                s.edit_theme(false, w, cx);
+                s.name_theme(w, cx);
             }
         })?;
         if adjust && group == places::SettingsGroup::Account {
@@ -2924,6 +2925,7 @@ fn stop_view(k: u8) -> flow::StopView {
         site: site.into(),
         kind,
         target: target.map(Into::into),
+        always: None,
     }
 }
 
@@ -3183,15 +3185,17 @@ fn tasks(trip: Option<WorkspaceId>, home: Option<WorkspaceId>, much: Much) -> pl
             Outside {
                 id: 1.into(),
                 name: s("Inbox Sorter"),
-                may: vec![s("Read this space"), s("Use browser pages")],
+                may: vec![s("Looks at this space")],
                 seen: s("Connected"),
+                works: Some(false),
                 cut: false,
             },
             Outside {
                 id: 2.into(),
                 name: s("Trip Planner"),
-                may: vec![s("Read this space"), s("Change this space")],
+                may: vec![s("Works in this space"), s("reads example.org as you")],
                 seen: s("Connected"),
+                works: Some(true),
                 cut: false,
             },
         ],

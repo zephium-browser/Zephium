@@ -11,14 +11,24 @@ use crate::tokens::{line, radius, size, space, ActiveLook, Look};
 /// The canvas inside a window, beside as much of the sidebar as shows, from 0
 /// to 1.
 pub fn well(window: Size<Pixels>, sidebar: f32) -> Bounds<Pixels> {
-    well_with_width(window, sidebar, size::sidebar())
+    well_between(window, sidebar, size::sidebar(), Pixels::ZERO)
 }
 
-pub fn well_with_width(window: Size<Pixels>, sidebar: f32, width: Pixels) -> Bounds<Pixels> {
+/// The same with a sidebar of its own width, and `aside` left free at the
+/// other end for a tool that stands beside the page.
+pub fn well_between(
+    window: Size<Pixels>,
+    sidebar: f32,
+    width: Pixels,
+    aside: Pixels,
+) -> Bounds<Pixels> {
     let left = size::rim() + (width - size::rim()) * sidebar;
     Bounds::from_corners(
         point(left.round(), size::rim()),
-        point(window.width - size::rim(), window.height - size::rim()),
+        point(
+            (window.width - size::rim().max(aside)).round(),
+            window.height - size::rim(),
+        ),
     )
 }
 

@@ -12,6 +12,7 @@ mod captions;
 #[path = "../host/canvas.rs"]
 mod cards;
 mod connect;
+pub mod creature;
 mod day;
 pub mod downloads;
 mod extension_bar;
@@ -27,6 +28,7 @@ mod navigation;
 mod note;
 mod notices;
 mod page;
+mod page_notices;
 mod paint;
 #[cfg(test)]
 mod pictures;
@@ -203,6 +205,7 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new(key!("z"), Undo, at),
         KeyBinding::new(key!("shift-z"), Redo, at),
         KeyBinding::new("escape", Escape, at),
+        KeyBinding::new(key!("c"), gpui_component::input::Copy, at),
         KeyBinding::new("tab", NextSlot, Some("Calendar")),
         KeyBinding::new("shift-tab", PreviousSlot, Some("Calendar")),
     ]);
@@ -422,6 +425,8 @@ pub struct Shell {
     field_bounds: gpui::Bounds<gpui::Pixels>,
     island_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     sidebar: Spring,
+    /// Room for a tool beside the page.
+    aside: Spring,
     dock: Spring,
     menu: Option<menu::Pointed>,
     /// The window is too narrow for the sidebar beside the canvas.
@@ -455,6 +460,8 @@ pub struct Shell {
     question_serial: u64,
     search: Entity<search::SearchLayer>,
     flow: flow::FlowState,
+    page_notices: Vec<page_notices::Row>,
+    silenced: Vec<zephium_core::permissions::PageOrigin>,
     downloads: Vec<downloads::Downloading>,
     downloads_place: downloads::DownloadsPlace,
     notices: notices::Notices,
@@ -481,6 +488,7 @@ impl EventEmitter<ask::Answered> for Shell {}
 impl EventEmitter<SearchAsked> for Shell {}
 
 /// Someone searched from the field while searches are drawn on the canvas.
+#[derive(Clone)]
 pub struct SearchAsked {
     pub depth: zephium_search::Depth,
     pub query: String,
@@ -656,11 +664,33 @@ impl Shell {
         let owner = cx.weak_entity();
         let window_layer = cx.new(|_| view::WindowLayer(owner));
         let side = SideState::new(cx, settings.value(Preference::SidebarRows));
-        subs.push(cx.observe(&canvas, |this: &mut Self, canvas, cx| {
-            if this.side.follow_selection(&canvas.read(cx).selection) {
-                gpui::App::notify(cx, this.side.layer.entity_id());
-            }
-        }));
+        let mut resolution = None;
+        subs.push(cx.observe_in(
+            &canvas,
+            window,
+            move |this: &mut Self, canvas, window, cx| {
+                let view = canvas.read(cx);
+                if !view.manipulating() && !view.travelling() {
+                    let next = (
+                        view.camera().zoom(),
+                        window.scale_factor(),
+                        this.place.card(),
+                    );
+                    if resolution.replace(next) != Some(next) {
+                        for id in this.visible.clone() {
+                            if this.card(id).is_some_and(|c| {
+                                matches!(c.kind, CardKind::Image(_) | CardKind::Piece(_))
+                            }) {
+                                this.read_card(id, window, cx);
+                            }
+                        }
+                    }
+                }
+                if this.side.follow_selection(&canvas.read(cx).selection) {
+                    gpui::App::notify(cx, this.side.layer.entity_id());
+                }
+            },
+        ));
         let empty = store.state.canvas.cards.is_empty();
         let mut shell = Self {
             hiding: None,
@@ -688,6 +718,7 @@ impl Shell {
             field,
             side,
             sidebar: Spring::new(if hidden { 0. } else { 1. }),
+            aside: Spring::new(0.),
             dock: Spring::new(if empty { 0. } else { 1. }),
             menu: None,
             narrow: false,
@@ -722,6 +753,8 @@ impl Shell {
             question_serial: 0,
             search,
             flow: Default::default(),
+            page_notices: Vec::new(),
+            silenced: Vec::new(),
             downloads: Vec::new(),
             downloads_place: Default::default(),
             notices: Default::default(),
@@ -824,6 +857,9 @@ impl Shell {
     }
 
     fn begin_map(&mut self, s: search::Search, card: Option<CardId>, cx: &mut Context<Self>) {
+        if let Some(here) = self.workspace() {
+            self.connected.left_open.remove(&here);
+        }
         let rate = self.field.rate.as_ref();
         let rate = rate.filter(|(words, _)| words.trim() == s.query.trim());
         let said = rate.map(|(words, answer)| zephium_search::Said::of(answer, words));
@@ -855,6 +891,7 @@ impl Shell {
         }
         let below = stored
             .iter()
+            .filter(|c| !self.navigation.closing.contains(&c.id))
             .map(|c| c.bounds.rect())
             .chain(self.answer_room(cx))
             .chain(self.connected.workflow.rect)
@@ -900,11 +937,12 @@ impl Shell {
     /// Tells the searches which pages were opened from them, and what else
     /// lies on the canvas for their column to go around.
     fn link_search(&mut self, cx: &mut Context<Self>) {
+        self.search_came();
         let view = &self.store.state.canvas;
         let mut opened: HashMap<CardId, Vec<search::Opened>> = HashMap::new();
         let mut taken: Vec<Rect> = self.connected.workflow.rect.into_iter().collect();
         for c in self.cards() {
-            if matches!(c.kind, CardKind::Search(_)) {
+            if matches!(c.kind, CardKind::Search(_)) || self.navigation.closing.contains(&c.id) {
                 continue;
             }
             let placed = c.placed_by == m::PlacedBy::Person
@@ -930,7 +968,7 @@ impl Shell {
         for pages in opened.values_mut() {
             pages.sort_unstable_by_key(|p| std::cmp::Reverse(p.card.bytes()));
         }
-        let there = |id: &CardId| view.bindings.cards.contains_key(id);
+        let there = |id: &CardId| self.keeps_search(*id);
         self.search.update(cx, |l, cx| {
             l.keep_only(there, cx);
             l.set_cards(opened, taken, cx)
@@ -1439,6 +1477,8 @@ impl Shell {
             }
             None => {
                 let left = self.place.card();
+                let page = left.and_then(|id| self.page_state(id));
+                let page = page.map(|page| page.url.clone());
                 if let Some(id) = left {
                     self.submit(Intent::SetOpen(id, false), window, cx);
                 }
@@ -1458,6 +1498,13 @@ impl Shell {
                 };
                 if !held {
                     self.focus_canvas(window, cx);
+                }
+                if let Some((id, page)) = left.zip(page)
+                    && let Some(asked) = self.answered_engine(&page)
+                {
+                    // It was only there to be answered.
+                    self.remove(vec![id], window, cx);
+                    self.ask_again(&asked, cx);
                 }
             }
         }
@@ -1674,6 +1721,7 @@ impl Shell {
                 .then(m::Ask::ReorderRows(ids, before), move |s, done, _, _| {
                     s.answer_extension_request(request, done.is_some())
                 }),
+            event @ PageEvent::Notification { .. } => self.take_notice(event, window, cx),
             PageEvent::StorePressed(card, id) => self.store_pressed(card, id, window, cx),
             PageEvent::ExtensionShortcut(install) => self.extension_shortcut(install, window, cx),
             PageEvent::ExtensionFailed => {

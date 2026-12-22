@@ -49,6 +49,11 @@ pub(in crate::shell) struct Agent {
     pub(in crate::shell) edit: Option<Ticket>,
     pub(in crate::shell) load: Option<Ticket>,
     pub(in crate::shell) projected: Option<Arc<runs::RunView>>,
+    /// They asked here and have not been shown yet what came of it. A quick
+    /// run may be done before anything else is heard of it.
+    waits: bool,
+    /// The view is to go to the answer as soon as it is drawn.
+    faces: bool,
     /// The page of the run the view last went to.
     shown: Option<CardId>,
     requested: std::collections::HashSet<p::ResourceId>,
@@ -60,6 +65,8 @@ pub(in crate::shell) struct Agent {
     /// Sites whose icons were asked for.
     icons: std::collections::HashSet<String>,
     pub(in crate::shell) done: bool,
+    /// They just let another program read a page. It is read from the screen.
+    pub(in crate::shell) let_read: bool,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) script: Option<runs::replay::Scripted>,
 }
@@ -72,14 +79,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.begin_agent(words, resume, vec![], window, cx);
+        self.begin_agent(words, resume, (vec![], false), window, cx);
     }
 
     pub(in crate::shell) fn begin_agent(
         &mut self,
         words: String,
         resume: Option<runs::Key>,
-        selected: Vec<runs::Selection>,
+        (selected, typed): (Vec<runs::Selection>, bool),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -144,6 +151,7 @@ impl Shell {
         }
         let request = runs::Request {
             words: words.clone(),
+            typed,
             selected,
             beside: page.is_some(),
             workspace: false,
@@ -156,6 +164,7 @@ impl Shell {
                 RunAsk::Start(r) => r,
                 _ => runs::Request {
                     words: words.clone(),
+                    typed: false,
                     selected: vec![],
                     beside: false,
                     workspace: false,
@@ -176,6 +185,7 @@ impl Shell {
         a.key = resume;
         a.stop_after_start = None;
         a.projected = None;
+        (a.waits, a.faces) = (true, false);
         a.shown = None;
         a.requested.clear();
         self.set_run(
@@ -440,6 +450,7 @@ impl Shell {
         agent.page = page;
         agent.key = Some(key);
         agent.projected = None;
+        (agent.waits, agent.faces) = (false, false);
         agent.shown = None;
         agent.requested.clear();
         agent.document = None;
@@ -493,7 +504,14 @@ impl Shell {
                 })
             });
         drop(pages);
-        if self.board.borrow().needed != needed {
+        let previous = self.board.borrow().needed;
+        if previous != needed {
+            if let Some(id) = previous
+                && state.canvas.bindings.anonymous.contains(&id)
+                && self.pages.borrow().presented(id)
+            {
+                self.pages.borrow().capture(id);
+            }
             self.board.borrow_mut().needed = needed;
             self.canvas.update(cx, |_, cx| cx.notify());
             cx.notify();
@@ -540,6 +558,18 @@ impl Shell {
         else {
             return;
         };
+        // A program from outside that went away and came back works in a new
+        // run. The person sees that one, and it is the one they stop.
+        if !row.live
+            && row.client.is_some()
+            && let Some(next) = state
+                .runs
+                .entries
+                .values()
+                .find(|r| r.live && r.client == row.client && r.key.scope() == key.scope())
+        {
+            return self.select_agent(next.key.run, w, cx);
+        }
         if self.connected.agent.page.is_none() && self.connected.agent.projected.is_none() {
             self.connected.agent.page = self.thread_page(key.run);
         }
@@ -549,10 +579,12 @@ impl Shell {
             .as_ref()
             .is_none_or(|old| !Arc::ptr_eq(old, row));
         // One that was there before is left as the person last saw it.
-        let frame_answer = changed
-            && (row.live || agent.live)
-            && row.document.is_some()
-            && (agent.document.is_none() || (!agent.done && row.state == p::TaskState::Done));
+        if changed && row.document.is_some() {
+            let live = row.live || agent.live;
+            let ends = !agent.done && row.state == p::TaskState::Done;
+            agent.faces |= live && agent.document.is_none() || ends && (live || agent.waits);
+            agent.waits &= !ends;
+        }
         if changed {
             agent.projected.replace(row.clone());
             agent.words = row.words.clone();
@@ -566,7 +598,7 @@ impl Shell {
             if agent.permission != permission {
                 agent.permission = permission;
                 self.connected.workflow.waiting = false;
-                let view = row.permission.as_ref().and_then(|q| {
+                let view = row.permission.as_ref().map(|q| {
                     use flow::Consequence as C;
                     use runs::Effect as E;
                     let kind = match q.effect {
@@ -576,36 +608,66 @@ impl Shell {
                         E::Delete => C::Delete,
                         E::Irreversible => C::Irreversible,
                         E::Enter => C::Enter,
-                        E::Local => return None,
+                        E::Local => C::Irreversible,
                     };
                     let site = media::site_name(&q.target).unwrap_or_else(|| "this site".into());
+                    if kind == C::Enter
+                        && let Some(by) = &row.by
+                    {
+                        return flow::StopView {
+                            command: "".into(),
+                            step: format!("Let {by} read {site} as you?").into(),
+                            site: "".into(),
+                            target: None,
+                            always: None,
+                            kind: C::LetRead,
+                        };
+                    }
                     if kind == C::Enter {
                         let pages = q.preview.lines();
                         let pages = pages.map(|p| p.trim_start_matches("https://"));
-                        return Some(flow::StopView {
+                        return flow::StopView {
                             command: "".into(),
                             step: format!("Open {site} signed in as you?").into(),
                             site: "".into(),
                             target: Some(pages.collect::<Vec<_>>().join("\n").into()),
+                            always: q
+                                .target
+                                .strip_prefix("https://")
+                                .filter(|_| self.store.link.persistent())
+                                .map(|s| s.to_owned().into()),
                             kind,
-                        });
+                        };
                     }
-                    Some(flow::StopView {
+                    flow::StopView {
                         command: "".into(),
                         site: site.into(),
                         target: None,
+                        always: None,
                         kind,
-                        step: q.preview.clone().into(),
-                    })
+                        step: match &row.by {
+                            Some(by) => format!("{by}: {}", q.preview).into(),
+                            None => q.preview.clone().into(),
+                        },
+                    }
                 });
                 self.stop_before(view, cx);
             }
             let now = if let Some(e) = row.error {
                 self.stopped_at_limit(e).unwrap_or_else(|| failure(e))
             } else if let Some(id) = row.needs_page {
+                if std::mem::take(&mut self.connected.agent.let_read) && self.place == Place::Canvas
+                {
+                    cx.defer_in(w, move |this, w, cx| this.open_card(id, w, cx));
+                }
                 Now::NeedsPage(id)
             } else if row.live {
-                Now::Working(doing(row))
+                Now::Working(match &row.by {
+                    Some(by) => format!("{by} · {}", doing(row, &self.store)).into(),
+                    None => doing(row, &self.store),
+                })
+            } else if let Some(by) = row.by.as_ref().filter(|_| row.state == p::TaskState::Done) {
+                Now::Done(format!("{by} · {}", row.status).into())
             } else if row.state == p::TaskState::Done {
                 Now::Done(match self.pages_read() {
                     0 if self.connected.agent.page.is_some() => "Answer ready".into(),
@@ -828,8 +890,16 @@ impl Shell {
             self.canvas.update(cx, |_, cx| cx.notify());
         }
         if answer.is_some() && answer == row.answer {
+            let wide = |this: &Self, cx: &gpui::App| Some(this.answer_bounds(cx)?.size.x);
+            let was = wide(self, cx);
             self.draw_answer(cx);
-            if frame_answer && !self.canvas.read(cx).touched() && self.place == Place::Canvas {
+            // One that turned out wider than it began needs more of the view.
+            let grew = was.is_some() && was < wide(self, cx);
+            let agent = &mut self.connected.agent;
+            if (std::mem::take(&mut agent.faces) || agent.live && grew)
+                && !self.canvas.read(cx).touched()
+                && self.place == Place::Canvas
+            {
                 self.face_answer(cx);
                 if self.connected.place.review == Some(key.run) && self.connected.agent.done {
                     self.connected.place.review = None;
@@ -880,7 +950,7 @@ impl Shell {
             .filter_map(|s| s.url.as_ref().map(|u| u.to_string()))
             .collect();
         let next = match &agent.projected {
-            Some(row) => doing(row),
+            Some(row) => doing(row, &self.store),
             None => "Working on it".into(),
         };
         view.next = agent.live.then_some(next);
@@ -984,6 +1054,12 @@ impl Shell {
             AnswerIntent::OpenLink(card, url) => {
                 return self.open_page(url.clone(), Origin::Card(*card))
             }
+            // Their words are theirs to send, so they go along to be pasted.
+            AnswerIntent::Reply { card, url, words } => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(words.clone()));
+                self.open_page(url.clone(), Origin::Card(*card));
+                return self.notice("Your answer is copied. Paste it there.", cx);
+            }
             AnswerIntent::Tasks(card, block) => return self.make_tasks(*card, *block),
             AnswerIntent::Task(card, name) => {
                 let title = name.chars().take(200).collect();
@@ -1000,7 +1076,7 @@ impl Shell {
                 });
             }
             AnswerIntent::Keep(words) => return self.new_note(words.clone()),
-            AnswerIntent::Further(card, words) => {
+            AnswerIntent::Further { card, words, typed } => {
                 let Some(&changed) =
                     self.store
                         .state
@@ -1019,7 +1095,7 @@ impl Shell {
                     changed,
                     quote: None,
                 };
-                return self.begin_agent(words.clone(), None, vec![selected], w, cx);
+                return self.begin_agent(words.clone(), None, (vec![selected], *typed), w, cx);
             }
             AnswerIntent::Look(_) | AnswerIntent::Run(_) => return,
             AnswerIntent::OpenSource(id) => return self.open_card(*id, w, cx),
@@ -1176,8 +1252,31 @@ fn failure(error: runs::Error) -> Now {
     }
 }
 
+/// What a run waits for the person to allow.
+pub(in crate::shell) fn asks(row: &runs::RunView) -> Option<gpui::SharedString> {
+    use runs::Effect as E;
+    let q = row.permission.as_ref()?;
+    let site = media::site_name(&q.target);
+    let on = site
+        .as_ref()
+        .map(|s| format!(" on {s}"))
+        .unwrap_or_default();
+    Some(match q.effect {
+        E::Send => format!("Needs your OK to send{on}").into(),
+        E::Pay => format!("Needs your OK to pay{on}").into(),
+        E::Publish => format!("Needs your OK to publish{on}").into(),
+        E::Delete => format!("Needs your OK to delete{on}").into(),
+        E::Enter => match site {
+            Some(site) => format!("Needs your OK to open {site} as you").into(),
+            None => "Needs your OK to open a page as you".into(),
+        },
+        E::Local | E::Irreversible if q.preview.is_empty() => "Needs your OK".into(),
+        E::Local | E::Irreversible => format!("Needs your OK: {}", q.preview).into(),
+    })
+}
+
 /// What a run is at, in a few words: what goes on, not what was logged last.
-pub(in crate::shell) fn doing(row: &runs::RunView) -> gpui::SharedString {
+pub(in crate::shell) fn doing(row: &runs::RunView, store: &Product) -> gpui::SharedString {
     let results = row.results.values().flatten();
     match results.filter(|r| r.1 == answer::Fate::Reading).count() {
         0 => {}
@@ -1185,6 +1284,18 @@ pub(in crate::shell) fn doing(row: &runs::RunView) -> gpui::SharedString {
         n => return format!("Reading {n} pages").into(),
     }
     let written = row.answer.is_some();
+    // Whose eyes it reads with is said as long as it reads.
+    let site = row.activity.iter().rev().find_map(|a| match a {
+        Activity::Visited(card) => store.address(*card).and_then(media::site_name),
+        _ => None,
+    });
+    let reads = matches!(
+        row.activity.last(),
+        Some(Activity::Visited(_) | Activity::Read(..) | Activity::Reading)
+    );
+    if let Some(site) = site.filter(|_| reads) {
+        return format!("Reading {site} as you").into();
+    }
     match row.activity.last() {
         None | Some(Activity::Started(_)) => "Making a plan".into(),
         Some(Activity::Search(_)) => "Looking for pages".into(),

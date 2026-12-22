@@ -8,18 +8,21 @@ mod formula;
 mod model;
 mod money;
 mod run;
+#[cfg(test)]
+mod shared;
 mod skills;
 use crate::*;
 pub use answer::*;
 pub use call::LeadModel;
 pub use evidence::{access_challenge, page_passages, Passage};
 pub(crate) use money::prices;
-pub use money::regional;
-pub use run::{Control, Document, Listing, Run, RunService, ATTACHED_PAGE, MOST_WORDS};
+pub use money::{currency, regional};
+pub use run::{Command, Control, Document, Listing, Run, RunService, ATTACHED_PAGE, MOST_WORDS};
 use serde::{Deserialize, Serialize};
 pub use skills::{describe, SkillInfo};
 use std::future::Future;
 use tokio::sync::watch;
+use zephium_control::catalog::Reach;
 use zephium_core::work::{
     artifact::{WorkEvidenceLink, WorkEvidencePreviewV1, WorkEvidenceSourceV1},
     model::WorkModelError,
@@ -123,6 +126,10 @@ pub struct Selection {
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub words: String,
+    /// The person typed these words themselves, for this request. What was
+    /// spoken, offered by an answer, scheduled or sent by a program was not.
+    #[serde(default)]
+    pub typed: bool,
     pub selected: Vec<Selection>,
     /// The first card is the live page. Read it and the cards named with it before answering.
     #[serde(default)]
@@ -143,6 +150,19 @@ pub enum Effect {
     Pay,
     Delete,
     Irreversible,
+}
+
+impl Effect {
+    /// How far it goes, by the list that every agent shares.
+    pub fn reach(self) -> Reach {
+        match self {
+            Self::Local => Reach::Changes,
+            Self::Enter => Reach::AsThem,
+            Self::Send | Self::Publish | Self::Pay | Self::Delete | Self::Irreversible => {
+                Reach::Leaves
+            }
+        }
+    }
 }
 
 /// The host derives this from its own policy and a fresh semantic observation.
@@ -245,6 +265,11 @@ pub trait Host: Send + Sync {
     }
     fn allows_page(&self, _url: &str) -> bool {
         true
+    }
+    /// Whether the person once said that this site is opened as them
+    /// whenever they name it.
+    fn enters(&self, _site: &str) -> bool {
+        false
     }
     /// Profile rules can only strengthen the product's decision.
     fn restrict(
@@ -530,4 +555,54 @@ pub enum Event {
     Learned(Learned),
     Permission(Permission),
     Step(Activity),
+}
+
+impl LeadModel {
+    /// A guest question has no implicit access to the person's pages,
+    /// workflows, history or memories. Use one answer turn with no tools.
+    pub async fn guest_answer(&self, words: String) -> Result<String> {
+        use zephium_core::work::model::{WorkModelMessage, WorkModelPart};
+        let messages = vec![WorkModelMessage::User(vec![WorkModelPart::Text(
+            words.clone(),
+        )])];
+        let request = Request {
+            words,
+            selected: vec![],
+            beside: false,
+            typed: false,
+            workspace: false,
+            workflows: vec![],
+        };
+        request.validate()?;
+        let offered = model::Offered {
+            pages: 0,
+            results: false,
+            unnamed: false,
+            memories: false,
+            acts: false,
+            last: true,
+            stronger: false,
+        };
+        let (lead, request) = model::turn(self, messages, &offered, &request);
+        let mut turn = model::start(&lead, request, || {});
+        let end = turn
+            .end
+            .join_next()
+            .await
+            .ok_or(Error::Unavailable)?
+            .map_err(|_| Error::Unavailable)??;
+        require(!end.cut && turn.calls.try_recv().is_err())?;
+        let mut text = String::new();
+        for part in end.assistant {
+            if let WorkModelPart::Text(words) = part {
+                require(text.len() + words.len() <= 32768)?;
+                text.push_str(&words);
+            }
+        }
+        if text.is_empty() {
+            text = turn.text.borrow().clone();
+        }
+        require(safe(&text, 32768))?;
+        Ok(text)
+    }
 }

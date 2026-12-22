@@ -11,7 +11,7 @@ use zephium_core::{
 
 const MAX_PAGES_PER_SITE: usize = 3;
 /// Pages of a site one run opens as the person.
-const MAX_VISITS: usize = 6;
+const MAX_VISITS: usize = 10;
 
 /// An address of a public site that can be opened as the person: it does
 /// nothing by being opened and names no one.
@@ -550,6 +550,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 Tool::Note { .. }
                 | Tool::Arrange { .. }
                 | Tool::Learned { .. }
+                | Tool::ProposePlan { .. }
                 | Tool::ProposeWatch { .. }
                 | Tool::NameWorkspace { .. }
                 | Tool::Workflow { .. } => return Err(Error::Invalid),
@@ -884,6 +885,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     }
                 }
             }
+            Tool::ProposePlan { steps } => {
+                require(steps.iter().all(|s| match s.assignment.doer {
+                    Doer::Person | Doer::Zephium => true,
+                    Doer::Workflow(id) => self.state.request.workflows.contains(&id),
+                    _ => false,
+                }))?;
+                self.product
+                    .propose(key.scope(), Proposal::Plan(steps))
+                    .await?;
+            }
             Tool::ProposeWatch {
                 source,
                 below,
@@ -1111,13 +1122,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     /// Asks to open pages of one site as the person: only a site they named
     /// or gave the run themselves, never a bank, a password manager or a
     /// health record, and only addresses that carry nothing out. Nothing is
-    /// opened before their yes, which is for exactly these pages.
+    /// opened before their yes, which is for exactly these pages, or for the
+    /// site whenever they name it in words they typed.
     async fn visit(&mut self, urls: Vec<String>) -> Result<()> {
         use crate::sites;
         let refused = |words: &str| Err(why(words.to_owned()));
         require(!self.state.request.beside && !urls.is_empty())?;
-        if urls.len() > 4 {
-            return refused("Four pages at a time. Ask for the ones that matter most.");
+        if urls.len() > 6 {
+            return refused("Six pages at a time. Ask for the ones that matter most.");
         }
         if self.pending.is_some() {
             return refused("One question at a time. Ask for the pages of a site together.");
@@ -1183,6 +1195,17 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             .count();
         if visited + pages.len() > MAX_VISITS {
             return refused("Enough pages of this site were opened. Answer from them.");
+        }
+        // Only this request's own typed words count, and only short ones: a
+        // page of text put into the field was written by somebody else.
+        let asked = &self.state.request;
+        let typed = asked.typed && asked.words.len() <= 600 && !asked.words.contains('\n');
+        if typed
+            && (sites::named_services(&asked.words).contains(&site)
+                || sites::gives_address(&asked.words, &site))
+            && self.host.enters(&site)
+        {
+            return self.enter(pages).await;
         }
         let id = ResourceId::generate();
         let card = self.state.agent;
@@ -1384,22 +1407,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     ) -> Result<()> {
         if self.state.card.is_none() {
             let title = truncate(&self.state.request.words, 160).0;
-            let draft = ResourceDraft {
-                title: title.clone(),
-                pinned: false,
-                related: vec![],
-                content: ResourceContent::Object {
-                    object: WorkObjectV1 {
-                        version: 1,
-                        provenance: None,
-                        evidence: vec![],
-                        data: WorkArtifactDataV1::Document {
-                            paragraphs: vec![title.clone()],
-                            formatted: None,
-                        },
-                    },
-                },
-            };
+            let draft = answer_resource(&title);
             // The product resource gives the card its stable identity. The
             // revisioned document is resolved through RunService::document.
             let op = self.submit(Intent::CreateObject(Box::new(draft))).await?;
@@ -1437,5 +1445,24 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         self.log(Activity::Part(changed));
         Ok(())
+    }
+}
+
+pub(super) fn answer_resource(title: &str) -> ResourceDraft {
+    ResourceDraft {
+        title: title.to_owned(),
+        pinned: false,
+        related: vec![],
+        content: ResourceContent::Object {
+            object: WorkObjectV1 {
+                version: 1,
+                provenance: None,
+                evidence: vec![],
+                data: WorkArtifactDataV1::Document {
+                    paragraphs: vec![title.to_owned()],
+                    formatted: None,
+                },
+            },
+        },
     }
 }

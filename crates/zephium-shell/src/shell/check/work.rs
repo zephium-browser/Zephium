@@ -74,7 +74,7 @@ impl<H: Capture> Check<'_, H> {
         })?);
         Ok(())
     }
-    fn flow(&mut self, intent: FlowIntent) -> Result<()> {
+    pub(super) fn flow(&mut self, intent: FlowIntent) -> Result<()> {
         self.update(|s, _, cx| s.flow_intent(intent, cx))
     }
     pub(super) fn run_button(&mut self, make: impl FnOnce(u64) -> RunIntent) -> Result<()> {
@@ -353,6 +353,7 @@ impl<H: Capture> Check<'_, H> {
             })
             .await?
         );
+        self.answer_shown("finished answer in sight").await?;
         self.picture("13-agent", None).await?;
         self.check_answer()?;
         let (runs, key, id) = self
@@ -403,6 +404,18 @@ impl<H: Capture> Check<'_, H> {
         );
         self.asked_again(id, &script).await
     }
+
+    /// Someone who asked and touched nothing sees the whole width of the
+    /// answer at a size that can be read, without asking for it.
+    async fn answer_shown(&mut self, name: &str) -> Result<()> {
+        self.pause(1200).await;
+        let shown = self.update(|s, _, cx| {
+            s.answer_in_sight(cx) && s.canvas.read(cx).camera().zoom() >= 0.99
+        })?;
+        ensure!(record(name, shown), "{name}");
+        Ok(())
+    }
+
     /// Presses "Write them again" on the page a changed budget has outdated:
     /// it asks anew for that budget, and the new page joins the first.
     async fn asked_again(&mut self, first: CardId, script: &Scripted) -> Result<()> {
@@ -436,6 +449,7 @@ impl<H: Capture> Check<'_, H> {
             let before = s.answer_layer.read(cx).history.last()?;
             Some(before.read(cx).doc.as_ref()?.0.card)
         })?;
+        self.answer_shown("new answer in sight").await?;
         self.picture("15-again", None).await?;
         ensure!(record(
             "asked again for the new budget",
@@ -1054,6 +1068,15 @@ impl<H: Capture> Check<'_, H> {
             self.wait("leave search", |s| s.workspace() == Some(away))
                 .await?
         );
+        // It may end while nobody looks, or only once they are back.
+        let ended = self.update(|s, _, _| {
+            let rows = s.store.link.feeds().searches.borrow();
+            let here = |r: &&zephium_host::cards::SearchProgress| r.scope.workspace == Some(source);
+            rows.iter()
+                .rfind(here)
+                .is_some_and(|r| matches!(r.state, zephium_host::cards::SearchState::Finished(_)))
+        })?;
+        println!("SEEN search ended while away {ended}");
         self.update(|s, w, cx| s.switch_workspace(source, w, cx))?;
         ensure!(
             self.wait("search map", |s| s.cards().iter().any(|c| s
@@ -1064,8 +1087,8 @@ impl<H: Capture> Check<'_, H> {
                     .is_some())))
                 .await?
         );
-        ensure!(
-            self.until(8, |s, cx| {
+        let in_sight = self
+            .until(8, |s, cx| {
                 let layer = s.search.read(cx);
                 let canvas = s.canvas.read(cx);
                 layer.card().is_some()
@@ -1076,8 +1099,26 @@ impl<H: Capture> Check<'_, H> {
                         .open_bounds()
                         .is_some_and(|r| crate::shell::camera::shows(canvas.camera(), r, s.area()))
             })
-            .await
-        );
+            .await;
+        if !in_sight {
+            let why = self.update(|s, _, cx| {
+                let (layer, canvas) = (s.search.read(cx), s.canvas.read(cx));
+                format!(
+                    "open {} unseen {} travelling {} touched {} at {:?} in {:?}",
+                    layer.card().is_some(),
+                    layer.unseen(),
+                    canvas.travelling(),
+                    canvas.touched(),
+                    layer
+                        .open_bounds()
+                        .map(|r| canvas.camera().project(r, s.area().view)),
+                    s.area().free
+                )
+            })?;
+            self.picture("21-map-back", None).await?;
+            anyhow::bail!("the search is not in sight: {why}");
+        }
+        ensure!(record("searches come back", in_sight));
         ensure!(record(
             "search stays on the canvas and out of the sidebar",
             self.update(|s, w, cx| {

@@ -12,19 +12,6 @@ const BLOCKS: &[(&str, &str, &str)] = &[
     ("Divider", "---", "hr rule line separator"),
     ("Table", "| Name | Value |\n| --- | --- |\n|  |  |", "grid"),
 ];
-pub(super) fn number(line: &str) -> Option<&str> {
-    let (n, _) = line.split_once(". ")?;
-    (!n.is_empty() && n.len() <= 9 && n.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| &line[..n.len() + 2])
-}
-pub(super) fn marker(text: &str) -> &str {
-    ["- [x] ", "- [ ] ", "### ", "## ", "# ", "- ", "* ", "> "]
-        .into_iter()
-        .find(|p| text.starts_with(p))
-        .or_else(|| number(text))
-        .unwrap_or("")
-}
-
 pub(super) fn slash(s: &str, at: usize) -> Option<&str> {
     s.get(..at)?
         .strip_prefix('/')
@@ -54,6 +41,7 @@ pub(super) fn shortcut(k: &gpui::Keystroke) -> Option<&'static str> {
     }
 }
 impl Shell {
+    /// Turns the line one writes in into another kind of line.
     pub(super) fn apply_block(
         &mut self,
         mark: &str,
@@ -61,77 +49,83 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let at = self.caret(cx);
         let Some(d) = &mut self.places.books.doc else {
             return;
         };
-        let Some((field, _)) = &d.input else { return };
-        let field = field.read(cx);
-        let raw = field.value();
-        let text = if slash {
-            raw.get(field.cursor()..).unwrap_or_default()
-        } else {
-            raw.as_ref()
-        };
-        let old = marker(text);
-        if mark == "- [x] " && !matches!(old, "- [ ] " | "- [x] ") {
+        let row = d.row;
+        if mark == "- [x] " {
+            let kind = words::lead(&d.writing.before).kind;
+            if let words::Kind::Check(done) = kind {
+                self.tick_line(row, !done, cx)
+            }
             return;
         }
-        let body = &text[old.len()..];
-        let prefix = match mark {
-            "- [x] " if old == mark => "- [ ] ",
-            "- [ ] " if old == "- [x] " => "",
-            "1. " if number(old).is_some() => "",
-            m if m == old => "",
-            _ => mark,
-        };
-        let row = d.row;
-        let mut range = d.body.line_start_offset(row)..d.body.line_end_offset(row);
+        if slash {
+            d.writing.words.replace(0..at, Default::default());
+        } else if d.anchor.is_some() && mark != "```" {
+            return self.set_block(mark, w, cx);
+        }
+        d.anchor = None;
+        d.caret = at;
+        let at = if slash { 0 } else { at };
+        let words = d.writing.words.clone();
+        let before = d.writing.before.clone();
+        let range = d.body.line_start_offset(row)..d.body.line_end_offset(row);
         let fence = d.fences.partition_point(|&i| i < row);
-        let (replacement, next, at) = match prefix {
-            "" | "```" if d.in_code(row) && fence < d.fences.len() && row < d.fences[fence] => {
-                let (open, close) = (d.fences[fence - 1], d.fences[fence]);
-                range = d.body.line_start_offset(open)..d.body.line_end_offset(close);
-                let inner = d
-                    .body
-                    .slice(d.body.line_start_offset(open + 1)..d.body.line_end_offset(close - 1));
-                (inner.to_string(), row - 1, field.cursor())
+        let (range, new, next) = if d.in_code(row) {
+            if !matches!(mark, "" | "```") {
+                return;
             }
-            "```" => (format!("```\n{text}\n```"), row + 1, text.len()),
-            "---" => (format!("---\n{text}"), row + 1, 0),
-            m if m.starts_with('|') => (format!("{m}{text}"), row + 2, 2),
-            _ => (
-                format!("{prefix}{body}"),
-                row,
-                prefix.len()
-                    + if slash {
-                        0
-                    } else {
-                        field.cursor().saturating_sub(old.len())
-                    },
-            ),
+            let Some(&close) = d.fences.get(fence) else {
+                return;
+            };
+            let open = d.fences[fence - 1];
+            // What stood in the code stays as it reads.
+            let inner: Vec<_> = (open + 1..close)
+                .map(|row| words::line("", &words::Words::plain(d.line(row))))
+                .collect();
+            let range = d.body.line_start_offset(open)..d.body.line_end_offset(close);
+            (range, inner.join("\n"), row - 1)
+        } else if d.writing.cell.is_some() {
+            return;
+        } else if mark == "```" {
+            (range, format!("```\n{}\n```", words.text()), row + 1)
+        } else if mark == "---" {
+            (
+                range,
+                format!("---\n{}", words::line(&before, &words)),
+                row + 1,
+            )
+        } else if mark.starts_with('|') {
+            let own = words::line(&before, &words);
+            let first = if own.is_empty() {
+                String::new()
+            } else {
+                format!("{own}\n")
+            };
+            let next = row + usize::from(!own.is_empty());
+            if !d.change(range, &format!("{first}{mark}"), false) {
+                return self.notice("This note is too long", cx);
+            }
+            self.write_in(next, 0, 0..usize::MAX, false, w, cx);
+            return self.save_note(cx);
+        } else if slash {
+            d.writing.before = write::remark(&before, mark);
+            d.store(false);
+            d.renumber(row);
+            self.paragraph(row, 0, w, cx);
+            if let Some(d) = &mut self.places.books.doc {
+                d.growing = mark.starts_with('#');
+            }
+            return self.save_note(cx);
+        } else {
+            return self.set_block(mark, w, cx);
         };
-        if !d.change(range, &replacement, false) {
+        if !d.change(range, &new, false) {
             return self.notice("This note is too long", cx);
         }
         self.paragraph(next, at, w, cx);
         self.save_note(cx);
-    }
-    pub(super) fn redo_paragraph(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        w.prevent_default();
-        cx.stop_propagation();
-        let Some(d) = &mut self.places.books.doc else {
-            return;
-        };
-        if let Some((after, row)) = d.redo.pop() {
-            d.undo.push((std::mem::replace(&mut d.body, after), d.row));
-            d.restore_fences();
-            d.row = row;
-            d.list.reset(d.body.lines_len());
-            d.images.clear();
-            d.prose.clear();
-            d.dirty = true;
-            self.paragraph(row, usize::MAX, w, cx);
-            self.save_note(cx);
-        }
     }
 }
