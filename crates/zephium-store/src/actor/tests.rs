@@ -1450,6 +1450,8 @@ fn actor_boundary_admits_browser_length_session_urls() {
 
     store.save_session(session.clone());
     assert!(store.flush());
+    // The database admits one owner, so read it back after the actor is gone.
+    drop(store);
     let mut observer = Hub::open(dir.path().to_path_buf()).unwrap();
     assert_eq!(observer.load().unwrap().as_ref(), Some(&session));
 
