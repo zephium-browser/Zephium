@@ -655,6 +655,9 @@ impl App {
     }
 
     fn deliver(&mut self, events: Vec<PageEvent>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shell.read(cx).has_page_notices() {
+            self.shell.update(cx, |s, cx| s.prune_notices(cx));
+        }
         for e in events {
             self.shell.update(cx, |s, cx| s.page_event(e, window, cx));
         }

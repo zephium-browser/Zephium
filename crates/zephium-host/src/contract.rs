@@ -17,9 +17,15 @@ pub struct Prompts {
     pub entries: Vec<crate::cards::Prompt>,
 }
 mod pages;
+#[cfg(target_os = "macos")]
+pub use zephium_webext_macos::SystemNotice;
+#[cfg(windows)]
+mod toast;
 pub(crate) use pages::AppViews;
 pub use pages::{Child, MainThread, PageEvent, PageHandle, PageState, PagesView, PictureBytes};
 pub use runs::{RunAsk, RunsView};
+#[cfg(windows)]
+pub use toast::SystemNotice;
 mod saves;
 mod worker;
 use saves::{Command, Queue};

@@ -27,6 +27,7 @@ mod navigation;
 mod note;
 mod notices;
 mod page;
+mod page_notices;
 mod paint;
 #[cfg(test)]
 mod pictures;
@@ -459,6 +460,8 @@ pub struct Shell {
     question_serial: u64,
     search: Entity<search::SearchLayer>,
     flow: flow::FlowState,
+    page_notices: Vec<page_notices::Row>,
+    silenced: Vec<zephium_core::permissions::PageOrigin>,
     downloads: Vec<downloads::Downloading>,
     downloads_place: downloads::DownloadsPlace,
     notices: notices::Notices,
@@ -751,6 +754,8 @@ impl Shell {
             question_serial: 0,
             search,
             flow: Default::default(),
+            page_notices: Vec::new(),
+            silenced: Vec::new(),
             downloads: Vec::new(),
             downloads_place: Default::default(),
             notices: Default::default(),
@@ -1716,6 +1721,7 @@ impl Shell {
                 .then(m::Ask::ReorderRows(ids, before), move |s, done, _, _| {
                     s.answer_extension_request(request, done.is_some())
                 }),
+            event @ PageEvent::Notification { .. } => self.take_notice(event, window, cx),
             PageEvent::StorePressed(card, id) => self.store_pressed(card, id, window, cx),
             PageEvent::ExtensionShortcut(install) => self.extension_shortcut(install, window, cx),
             PageEvent::ExtensionPage(request) => {
