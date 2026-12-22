@@ -2,7 +2,7 @@
 
 ## Status and release scope
 
-The desktop implements network blocking, static cosmetic hiding, per-site pause,
+The desktop implements network blocking, static and procedural hiding, per-site pause,
 and personal element hiding on macOS and Windows. The quick menu exposes site
 controls and the picker; Privacy settings owns the live profile toggle, source
 refresh, and retry. Rust owns durable state and exact operation settlement.
@@ -22,7 +22,7 @@ describes the empty policy as active protection. Updates retain the installed
 policy throughout.
 Already issued requests cannot be blocked retroactively.
 
-Procedural cosmetics, resource replacement, response-CSP mutation and
+Resource replacement, response-CSP mutation and
 URL-parameter rewriting are out of scope. On macOS 15.4+ and Windows,
 `##+js(...)` rules run scriptlets from a library built into the app, never
 fetched; lists only choose the scriptlet and its arguments, and only uBlock
@@ -39,6 +39,51 @@ There is no proxy, TLS interception, local root certificate, or replacement
 HTTP stack. Supported syntax and losses are reported, not advertised as complete
 uBlock/Safari parity. The pinned adblock-rust fork is documented in
 [`vendor/adblock/UPSTREAM.md`](../vendor/adblock/UPSTREAM.md).
+
+### Component hiding
+
+On 2026-12-22 the MSN comparison found three 100 × 70 sponsored shortcuts,
+a 112 px banner wrapper and a 300 × 304 ad component inside open shadow
+trees. The document sheet cannot reach them. On www.msn.com only, the
+matching shortcut, banner and display ad selectors left after exceptions
+also go into one shared sheet. The idle walker discovers nested roots,
+observing at most 1024 per pass. Pausing empties the sheet even for detached
+roots. Closed trees, personal hides and unrelated selectors stay out.
+
+The Le Monde trace on the same day showed three 20 px labels in 56 px
+slot wrappers after the placements collapsed. With the site's banner hide
+active, the text filter hides the parent only when both the label and its
+immediate parent have slot identifiers and the ad notice matches.
+
+### Scriptlet provenance and limits
+
+The node-text, listener, timer prevention, fetch prevention, popup and
+property-access functions added on 2026-12-22 are original MPL-2.0 code.
+The behavioural reference was the [Resources Library](https://github.com/gorhill/uBlock/wiki/Resources-Library)
+entries for remove-node-text, trusted-replace-node-text, addEventListener-defuser,
+prevent-setTimeout, prevent-setInterval, prevent-fetch, prevent-window-open,
+abort-current-script and abort-on-property-read/write. No implementation or
+resource files were imported. List licences and attribution remain with the seed.
+
+The short name `rpnt` also requires the trusted-list permission. Scripts allow
+only deletion, fixed boolean, null or numeric values, and commenting out a
+matched literal. A replacement carrying a JavaScript program, including the
+current watch-page rule, is refused. No eval or executable template is provided.
+Node edits share one observer per matching frame during parsing, ending on
+DOMContentLoaded, pagehide, 32,768 additions or 15 seconds. Only direct text
+nodes up to 262,144 UTF-16 code units are considered. An observer cannot
+guarantee that an inline script has not already executed. Long-lived observers
+and popup decoy windows are unsupported. Fetch resource stand-ins use an empty
+body. These hooks refuse patterns with repetitions, groups or backreferences.
+
+The seed regression `cargo test --locked -j 3 -p zephium-blocker --lib seed_coverage`
+compares compiler admission with [the reviewed counts](../crates/zephium-blocker/src/cosmetics/coverage.txt).
+It includes exceptions, rejected scope syntax and both sides of conditional
+list directives. Each lab entry counts matching named host and entity scopes,
+with exclusions applied. These are input counts before deduplication,
+permissions and exception resolution. They cannot establish that a page
+ran a call or that an ad disappeared. Review changes alongside every seed
+refresh and regenerate the compile report through the normal seed process.
 
 ## Ownership and startup
 
@@ -133,7 +178,7 @@ uBlock filters, whose `filters.txt` copy lacked its includes, have no copy and
 must all download in one refresh; until they do, as when offline, the seed
 stays in use and the refresh backs off from 15 minutes to a day.
 
-The current bundled seed is **202611172316**, 6,236,712 uncompressed bytes.
+The current bundled seed is **202612221918**, 6,412,039 uncompressed bytes.
 `assets/blocker-seed/v1/` contains exact compressed/raw identities, upstream
 attribution, both license texts (`LICENSE-CC-BY-SA-3.0.txt`,
 `LICENSE-GPL-3.0.txt`), and a deterministic quality report. The seed is dated by
@@ -218,11 +263,24 @@ Physical Windows qualification must still establish CSP behavior and rendering.
 
 ## Cosmetics, site controls and picker
 
-Static selectors are parsed/validated, with procedural syntax rejected. The
-compiler uses adblock-rust's URL-specific resources, generic class/ID lookup,
-selector exceptions and generic-hide controls. For the current seed the initial
-CSS is about 25.8 KB. A shared 487 KB serialized class/ID lookup table travels to
-the main document once per policy/document; it does not become a blanket sheet.
+A scoped index matches literal hosts separately from entities using the
+embedded public suffix list, including private suffixes. A bad positive
+scope cannot turn a rule into a generic one. adblock-rust parses selectors
+and handles generic class/ID lookup and generic-hide controls. The main
+document sends observed tokens to the worker in bounded batches.
+
+Scoped `:style` accepts flat declarations without URLs, escapes or functions.
+Exceptions match the action as well as its selector. An unsupported style or
+removal paired with a hide exception at the same scope preserves the original
+hide. Removal takes effect in the DOM and a reload is needed to undo it.
+The document plan also carries up to 64 actions in 64 KiB of JSON. Text tests
+allow literals and simple anchored alternatives, including case-insensitive
+matching. They use string comparisons. Supported chains include a final
+descendant text test, upward traversal up to 16 parents, literal path tests
+and computed style predicates. Each text search inspects at most 128 nodes
+and 8,192 UTF-16 units. Procedural styles belong to the same adopted sheet as
+ordinary hides and disappear on pause.
+
 Unchanged same-document navigation and personal edits reuse the installed
 subscription identity instead of resending this payload. Removing the page copy
 altogether remains performance work, not a completed optimization.
@@ -247,7 +305,8 @@ Completion returns through the existing main-thread dispatcher before native
 script evaluation. Heavy Rust preparation never runs on the UI thread.
 
 The document installs generic CSS only for observed classes/IDs. Mutation work
-is limited to added elements and id/class changes, with at most 256 queued roots,
+covers added elements and id/class changes. Text rules also queue up to eight
+ancestors on text or child changes. Work is capped at 256 queued roots,
 200 elements / 2 ms per idle batch, and 2,048 discovered selectors. Attribute
 changes inspect only that element. Quiet pages schedule no timer, hidden pages
 and pagehide disconnect observation, and there are no child-frame deliveries.
@@ -396,6 +455,12 @@ reported upstream when it applies there.
   about 1.5 s before the poll acted, and on none of the 8 loads that played;
   the other 2 were raised before the listener attached. No global function is
   wrapped: a wrapped `Map.prototype.has` would show in its `toString`.
+  On macOS on 2026-12-22, a direct load signalled a hold at 599 ms,
+  before DOMContentLoaded at 664 ms. Reload came at 2783 ms and content at
+  3529 ms. Another signalled at 720 ms and reloaded at 721 ms. Discovery
+  now also runs on captured media startup events (emptied, play, waiting),
+  as the probe attached in time there. Only the player's announcement and
+  checked hold state can accelerate a retry. The poll remains as fallback.
   With it (macOS, 2026-11-06, 5 videos x 5 runs and two in-page clicks per
   run): no in-page video was held 1 s or more (0 of 10, against 10 of 10
   before), and the event ended 10 of 25 direct-load holds, with a stall of

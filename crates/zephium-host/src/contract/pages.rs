@@ -61,6 +61,13 @@ impl From<Vec<u8>> for PictureBytes {
 /// What pages report.
 #[derive(Clone, Debug)]
 pub enum PageEvent {
+    Notification {
+        card: CardId,
+        item: ItemId,
+        navigation: NavigationPresentationId,
+        serial: u64,
+        notice: Option<zephium_core::ports::engine::PageNotice>,
+    },
     ExtensionAccess(Box<zephium_core::ports::engine::WebExtensionAccessRequest>),
     ExtensionFailed,
     ExtensionOpen {
@@ -503,6 +510,20 @@ impl MainThread {
     pub fn holds(&self, id: CardId, stage: WindowId) -> bool {
         self.pages.get(&id).is_some_and(|p| p.stage == stage)
     }
+    /// A notification may follow a tab across workspaces within this window.
+    pub fn owns_notice(
+        &self,
+        card: CardId,
+        item: ItemId,
+        navigation: NavigationPresentationId,
+    ) -> bool {
+        self.pages.get(&card).is_some_and(|page| {
+            page.item == item
+                && page.scope.profile == self.canvas.scope.profile
+                && page.state.navigation == Some(navigation)
+        })
+    }
+
     /// Where a live page belongs, whichever space is on screen.
     pub fn page_location(
         &self,

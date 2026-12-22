@@ -578,17 +578,25 @@ async fn sleeping_process_releases_slot_and_resumes_native_id() {
     assert_eq!(old.seq, 1);
     tokio::time::pause();
     tokio::time::advance(bounds::IDLE + Duration::from_secs(1)).await;
-    // The idle and termination deadlines are driven by the paused clock.
-    loop {
-        if let Some(HostEvent::Session {
-            event: SessionEvent::State(State::Ready { awake: false }),
-            ..
-        }) = f.events.recv().await
-        {
-            break;
-        }
-    }
+    // The idle deadline is simulated. Socket discovery and process exit
+    // use real OS I/O, so their deadlines must advance in real time.
     tokio::time::resume();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(event) = f.events.recv().await {
+            if matches!(
+                event,
+                HostEvent::Session {
+                    event: SessionEvent::State(State::Ready { awake: false }),
+                    ..
+                }
+            ) {
+                return;
+            }
+        }
+        panic!("session ended before idle")
+    })
+    .await
+    .unwrap();
     assert!(f.host.items(&f.id, None, 100).is_empty());
     struct Archived(Item);
     impl ItemArchive for Archived {
@@ -1480,7 +1488,15 @@ async fn resume_and_fork_import_the_latest_items_in_chronological_order() {
 #[tokio::test]
 async fn preview_tracks_only_this_process_and_expires_on_stop() {
     let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let script = format!("{}\n{}", codex_init(), r#"{"listen":true}"#);
+    let script = format!(
+        "{}\n{}",
+        codex_init(),
+        r#"{"serve":true}
+{"read":{"/method":"turn/start"},"reply":{"turn":{"id":"turn"}}}
+{"kill_server":true}
+{"listen":true}
+{"emit":{"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"native","turn":{"id":"turn","status":"completed"}}}}"#
+    );
     let f = Fixture::new(Provider::Codex, &script);
     f.start().await;
     let endpoints = f.host.listeners(&f.id).unwrap();
@@ -1501,6 +1517,24 @@ async fn preview_tracks_only_this_process_and_expires_on_stop() {
     let ports = endpoints.addresses().await.unwrap();
     assert!(ports.contains(&address));
     assert!(!ports.contains(&other.local_addr().unwrap()));
+    f.send();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(new) = fs::read_to_string(&path)
+                .ok()
+                .and_then(|v| v.parse::<std::net::SocketAddr>().ok())
+                && new != address
+            {
+                let ports = endpoints.addresses().await.unwrap();
+                if ports.contains(&new) && !ports.contains(&address) {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
     f.host.stop(&f.id).await;
     assert!(endpoints.addresses().await.is_err());
 }
@@ -1624,4 +1658,54 @@ async fn negotiated_effort_uses_the_advertised_config_id() {
         }
     }
     f.host.stop(&f.id).await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn killing_the_owner_also_closes_a_live_descendant_listener() {
+    const CHILD: &str = "ZEPHIUM_OWNER_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let f = Fixture::new(
+            Provider::Codex,
+            &format!("{}\n{}", codex_init(), r#"{"serve":true,"sleep":true}"#),
+        );
+        f.start().await;
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut owner = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "killing_the_owner_also_closes_a_live_descendant_listener",
+        ])
+        .env(CHILD, "1")
+        .env("TMPDIR", dir.path())
+        .spawn()
+        .unwrap();
+    let opened = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            for entry in fs::read_dir(dir.path()).unwrap().flatten() {
+                if let Ok(text) = fs::read_to_string(entry.path().join("codex.address"))
+                    && let Ok(addr) = text.parse::<std::net::SocketAddr>()
+                    && addr.ip().is_loopback()
+                    && std::net::TcpListener::bind(addr).is_err()
+                {
+                    return addr;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    let _ = owner.kill();
+    owner.wait().unwrap();
+    let addr = opened.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while std::net::TcpListener::bind(addr).is_err() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
 }

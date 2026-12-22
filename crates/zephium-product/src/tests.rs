@@ -673,7 +673,7 @@ async fn conversation(
         .await
         .unwrap()
 }
-async fn drain_turns(driver: &mut outside::Sessions, goal: usize) {
+pub(super) async fn drain_turns(driver: &mut outside::Sessions, goal: usize) {
     use zephium_agents::{SessionEvent, State};
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         let mut ended = 0;
@@ -809,5 +809,85 @@ async fn conversation_stages_only_the_selected_picture_and_pages_large_entries()
     assert!(
         matches!(p.entry(key,5).await.unwrap().detail,Some(a::ItemBody::Agent{markdown}) if markdown.len()==90_000)
     );
+    p.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn conversation_survives_killing_the_writer_with_a_queued_request() {
+    use std::{fs, time::Duration};
+    const CHILD: &str = "ZEPHIUM_WRITER_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let (dir, p, s) = setup().await;
+        let mut driver = outside::Sessions::new(p, zephium_agents::HostConfig::Fake);
+        let key = conversation(&mut driver, s, dir.path()).await;
+        drain_turns(&mut driver, 1).await;
+        for words in ["Second draft", "Check facts"] {
+            driver
+                .message(
+                    key,
+                    outside::Message {
+                        words: words.into(),
+                        queue: true,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        fs::write(
+            dir.path().join("ready.json"),
+            serde_json::to_vec(&key).unwrap(),
+        )
+        .unwrap();
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        panic!("writer was not killed")
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::conversation_survives_killing_the_writer_with_a_queued_request",
+        ])
+        .env(CHILD, "1")
+        .env("TMPDIR", scratch.path())
+        .env("TEMP", scratch.path())
+        .env("TMP", scratch.path())
+        .spawn()
+        .unwrap();
+    let saved = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            for entry in fs::read_dir(scratch.path()).unwrap().flatten() {
+                let folder = entry.path();
+                if let Ok(data) = fs::read(folder.join("ready.json"))
+                    && let Ok(key) = serde_json::from_slice::<outside::Session>(&data)
+                {
+                    return (folder, key);
+                }
+            }
+            assert!(child.try_wait().unwrap().is_none());
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let (path, key) = saved.unwrap();
+    let p = ProductService::open(
+        path,
+        PersistedProfile {
+            id: key.scope.profile,
+            name: "Example".into(),
+            kind: ProfileKind::Named,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(!p.session_log(key, None).await.unwrap().is_empty());
+    assert!(p.conversations(key.scope).await.unwrap()[0]
+        .2
+        .unsent
+        .iter()
+        .any(|q| q == "Check facts"));
     p.close().await.unwrap();
 }

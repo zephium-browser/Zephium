@@ -1,3 +1,4 @@
+pub mod terminal;
 use crate::{bounds, Failure};
 use std::{ffi::OsString, path::PathBuf, process::ExitStatus};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, BufReader};

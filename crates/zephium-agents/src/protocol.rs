@@ -264,12 +264,18 @@ impl Link {
             cmd.group_record.clone_from(&spec.group_record);
         }
         cmd.args.extend(args.into_iter().map(Into::into));
-        if let Some((_, v)) = spec
-            .mcp
-            .as_ref()
-            .and_then(|m| m.env.iter().find(|(k, _)| k == "ZEPHIUM_GRANT"))
-        {
-            cmd.env.push(("ZEPHIUM_GRANT".into(), v.into()));
+        if let Some(endpoint) = &spec.mcp {
+            for (name, value) in &endpoint.env {
+                if matches!(name.as_str(), "ZEPHIUM_GRANT" | "ZEPHIUM_CONTROL_CHANNEL") {
+                    if name == "ZEPHIUM_CONTROL_CHANNEL" {
+                        cmd.env.push((
+                            "ZEPHIUM_CLI".into(),
+                            endpoint.program.clone().into_os_string(),
+                        ));
+                    }
+                    cmd.env.push((name.into(), value.into()));
+                }
+            }
         }
         let (process, input, output, error) = cmd.spawn_bounded().await?;
         let stderr = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR)));

@@ -53,6 +53,9 @@ pub(super) enum Tool {
     Publish {
         block: Block,
     },
+    ProposePlan {
+        steps: Vec<PlanStep>,
+    },
     ProposeWatch {
         source: Citation,
         below: Option<i64>,
@@ -82,6 +85,7 @@ impl Tool {
             Self::Note { .. } => "note",
             Self::Workflow { .. } => "workflow",
             Self::Publish { .. } => "publish",
+            Self::ProposePlan { .. } => "propose_plan",
             Self::ProposeWatch { .. } => "propose_watch",
             Self::Learned { .. } => "learned",
             Self::Finish {} => "finish",
@@ -143,6 +147,12 @@ fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
         json!({"url":string}),
     );
     if !request.beside {
+        let mut doers = vec![json!("Person"), json!("Zephium")];
+        doers.extend(request.workflows.iter().map(|id| json!({"Workflow":id})));
+        add("propose_plan","When asked to plan work, offer one ordered list for approval. Use earlier zero-based indices for prerequisites. Set start_ms to null unless given a time. Nothing starts until accepted.",
+            json!({"steps":{"type":"array","maxItems":32,"items":{"type":"object","required":["title","assignment","after"],"properties":{
+                "title":string,"assignment":{"type":"object","properties":{"doer":{"enum":doers},"review":{"type":"boolean"},"start_ms":{"type":["integer","null"]}},"required":["doer","review","start_ms"]},
+                "after":{"type":"array","items":integer}}}}}));
         add(
             "visit_site",
             "Open up to six pages of one site the person named or attached, in their own session and where they can watch: what is new for them, their orders, their lists. First, together in one call, the lists the site itself keeps for them: what is new, what others ask of them, what they were given to do, what of their own is not finished. Then once more, if a list leaves open what it is about, the few pages whose insides decide. Read only.",

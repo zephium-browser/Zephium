@@ -8,18 +8,6 @@ license.workspace = true
 migration-check = ["zephium-store/migration-check"]
 watch-check = ["zephium-product/watch-check"]
 
-[target.'cfg(target_os = "macos")'.build-dependencies]
-zephium-engine.workspace = true
-tempfile.workspace = true
-objc2 = "0.6"
-objc2-foundation = "0.3"
-
-[build-dependencies]
-zephium-core.workspace = true
-zephium-blocker = { workspace = true, features = ["webkit", "runtime", "runtime-exact"] }
-zephium-blocker-service.workspace = true
-flate2 = "=1.1.9"
-
 [dependencies]
 flate2 = "=1.1.9"
 indexmap = "2"
@@ -38,7 +26,6 @@ zephium-core.workspace = true
 zephium-import = { version = "=0.1.0", path = "../zephium-import" }
 html5ever = "=0.39.0"
 zephium-credentials.workspace = true
-zephium-update-transport.workspace = true
 zephium-updater.workspace = true
 zephium-search.workspace = true
 zephium-control.workspace = true
@@ -63,6 +50,7 @@ zephium-webext = { path = "../zephium-webext", version = "=0.1.0" }
 [target.'cfg(target_os = "windows")'.dependencies]
 zephium-blocker = { workspace = true, features = ["runtime", "runtime-exact"] }
 windows = { version = "0.61", features = [
+    "UI_Notifications", "Data_Xml_Dom", "Foundation",
     "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem",
     "Win32_System_DataExchange", "Win32_System_Ole", "Win32_UI_Input_KeyboardAndMouse",
     "Win32_System_Console", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_RemoteDesktop",
@@ -82,6 +70,5 @@ objc2-service-management = { version = "0.3", default-features = false, features
 
 [dev-dependencies]
 zephium-store = { workspace = true, features = ["migration-check"] }
-zephium-blocker-service = { workspace = true, features = ["test-official-store"] }
 rusqlite.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

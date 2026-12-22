@@ -1,5 +1,6 @@
 //! Before and after images of text files the person selected. No path or
 //! replacement text comes from the protocol. Call on the blocking pool.
+pub mod repository;
 use crate::bounds;
 use std::{
     fs::OpenOptions,
@@ -21,7 +22,7 @@ pub struct Change {
     after: String,
 }
 
-fn read(path: &Path, limit: usize) -> io::Result<String> {
+fn open(path: &Path, limit: usize) -> io::Result<std::fs::File> {
     if !crate::process::local(path)
         || path.canonicalize()? != path
         || !path.symlink_metadata()?.is_file()
@@ -52,6 +53,10 @@ fn read(path: &Path, limit: usize) -> io::Result<String> {
             return Err(io::ErrorKind::InvalidInput.into());
         }
     }
+    Ok(file)
+}
+fn read(path: &Path, limit: usize) -> io::Result<String> {
+    let file = open(path, limit)?;
     let mut text = String::new();
     file.take((limit + 1) as u64).read_to_string(&mut text)?;
     if text.len() > limit || text.contains('\0') || path.canonicalize()? != path {

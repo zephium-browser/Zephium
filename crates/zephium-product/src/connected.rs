@@ -20,6 +20,7 @@ mod pages;
 #[cfg(test)]
 mod tests;
 mod visit;
+mod work;
 use names::{pick, short};
 use workspace::Key;
 
@@ -583,6 +584,9 @@ impl ActionHost for WorkspaceControl {
                 Action::Use(p) => self.press(place, p).await,
                 Action::Put(p) => self.put(place, p).await,
                 Action::Arrange(p) => self.arrange(place, p).await,
+                Action::Plan(_) => self.plan(place).await,
+                Action::Take(p) => self.take_offered(place, p).await,
+                Action::Report(p) => self.report_work(place, p).await,
                 Action::Task(p) => self.task(place, p).await,
                 Action::Time(_) => self.time(place).await,
                 Action::Ask(p) => self.question(place, p).await,

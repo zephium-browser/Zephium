@@ -292,7 +292,6 @@ function zephiumPlayerMarker(markers, hold, excuse, holdMs, premium, blockText, 
         if (typeof player.getPlayerState !== 'function' || typeof player.addEventListener !== 'function') {
             return false;
         }
-        listened.add(player);
         try {
             player.addEventListener(announced, () => {
                 if (timer === undefined && navigating === undefined) {
@@ -302,7 +301,10 @@ function zephiumPlayerMarker(markers, hold, excuse, holdMs, premium, blockText, 
                     sample(true);
                 }
             });
-        } catch (e) {}
+            listened.add(player);
+        } catch (e) {
+            return false;
+        }
         return true;
     };
     let finding;
@@ -352,6 +354,14 @@ function zephiumPlayerMarker(markers, hold, excuse, holdMs, premium, blockText, 
         navigating = undefined;
         watch();
     });
+    // A hold can be announced within a millisecond of the initial media
+    // events, before DOMContentLoaded or the next 50 ms discovery tick.
+    // These events only attach the listener. They are not evidence of a hold.
+    const mediaReady = () => {
+        if (active && finding !== undefined) find();
+    };
+    document.addEventListener('emptied', mediaReady, true);
+    document.addEventListener('waiting', mediaReady, true);
     // Playback asked for after watching ended, as after a long dialog, or
     // after a navigation that never finished.
     document.addEventListener('play', () => {
@@ -359,6 +369,7 @@ function zephiumPlayerMarker(markers, hold, excuse, holdMs, premium, blockText, 
         if (timer === undefined) {
             watch();
         }
+        mediaReady();
     }, true);
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {

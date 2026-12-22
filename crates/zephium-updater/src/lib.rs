@@ -5,6 +5,7 @@ mod install;
 #[cfg(test)]
 mod local_feed;
 pub use install::{State, Updates};
+pub use zephium_update_transport::chrome_store::ChromeStoreTransport as ExtensionPackages;
 #[cfg(any(windows, test))]
 mod recovery;
 

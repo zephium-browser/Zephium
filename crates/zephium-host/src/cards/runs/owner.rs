@@ -240,6 +240,15 @@ impl Book {
         base: Option<p::Revision>,
         ask: RunAsk,
     ) -> Admission<Option<Key>> {
+        self.apply_for(scope, base, ask, None).await
+    }
+    pub(in crate::cards) async fn apply_for(
+        self: Arc<Self>,
+        scope: Scope,
+        base: Option<p::Revision>,
+        ask: RunAsk,
+        token: Option<ResourceId>,
+    ) -> Admission<Option<Key>> {
         use RunAsk::*;
         let (template, ready) = self.services.get().ok_or(Refusal::Busy)?;
         if scope.profile != template.partition.profile()
@@ -249,6 +258,9 @@ impl Book {
         }
         let mut runs = template.clone();
         runs.scope = scope;
+        if let Some(token) = token {
+            runs.product = runs.product.assigned(token);
+        }
         let workspace = scope.workspace.ok_or(Refusal::Scope)?;
         match ask {
             Workflow(WorkflowAsk::Start(flow)) => {
@@ -450,6 +462,43 @@ impl Book {
                 .recv()
                 .await
                 .unwrap_or(Update::End(Err(Error::Unavailable)));
+            let progress = match &update {
+                Update::End(Err(error)) => {
+                    use zephium_core::work::model::WorkModelError as Model;
+                    let why = match error {
+                        Error::Model(Model::Network) => "The connection was lost",
+                        Error::Model(Model::Unauthorized | Model::MissingKey) => {
+                            "Sign in to continue"
+                        }
+                        Error::Model(Model::RateLimited { .. } | Model::Overloaded) => {
+                            "The service is busy. Try again later."
+                        }
+                        Error::Model(Model::OverBudget) => "The spending limit was reached",
+                        Error::Capacity => "There was no room to finish this run",
+                        Error::Stale => "The workspace changed during the run",
+                        Error::Missing => "A required item is no longer available",
+                        _ => "The agent stopped before it could finish",
+                    };
+                    Some((p::WorkState::Failed, why.into()))
+                }
+                Update::Agent(Event::Permission(q)) => Some((
+                    p::WorkState::NeedsYou,
+                    format!("Allow {}?", q.preview.chars().take(100).collect::<String>()),
+                )),
+                Update::Agent(Event::Step(step)) if !matches!(step, Activity::Model(_)) => {
+                    Some((p::WorkState::Working, step.words().to_string()))
+                }
+                _ => None,
+            };
+            if let Some((state, line)) = progress
+                && !line.contains("://")
+                && !zephium_agents::contains_recognized_secret(&line)
+            {
+                let _ = runs
+                    .product
+                    .report(row.key.scope(), p::Drive::Report(row.key.run, state, line))
+                    .await;
+            }
             let refresh = matches!(update, Update::Agent(Event::Part(..)) | Update::End(_));
             match update {
                 Update::Workflow(workflows::Progress::Waiting(q)) => {

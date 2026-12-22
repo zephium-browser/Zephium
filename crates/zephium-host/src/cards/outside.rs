@@ -10,7 +10,7 @@ use zephium_agents::{self as agent, SessionEvent};
 use zephium_engine::WebviewEngine;
 use zephium_product::{
     connected::WorkspaceControl,
-    outside::{Connection, PreviewPage, Sessions},
+    outside::{Connection, PreviewPage, Sessions, TerminalStart},
     CardId, Error, ResourceId, Scope, Step,
 };
 
@@ -94,7 +94,13 @@ fn track_port(
 }
 
 enum Command {
+    Terminal(Session, bool, oneshot::Sender<Result<TerminalStart, Error>>),
     Register(Registration, oneshot::Sender<Result<(), Error>>),
+    Assigned(
+        Box<zephium_product::Dispatch>,
+        oneshot::Sender<Result<Session, Error>>,
+    ),
+    Reclaim(ResourceId, oneshot::Sender<Result<(), Error>>),
     Grants(oneshot::Sender<Vec<Granted>>),
     Cut(
         String,
@@ -118,8 +124,7 @@ enum Command {
         oneshot::Sender<Result<ResultItem, Error>>,
     ),
     Launch(
-        bool,
-        Vec<Attachment>,
+        Option<Box<Message>>,
         Box<Launch>,
         oneshot::Sender<Result<Session, Error>>,
     ),
@@ -144,6 +149,18 @@ pub struct Outside {
 
 mod listener;
 impl Outside {
+    pub async fn terminal(
+        &self,
+        key: Session,
+        size: agent::terminal::Size,
+        keep_after_session: bool,
+    ) -> Result<agent::terminal::Terminal, Error> {
+        self.call(|tx| Command::Terminal(key, keep_after_session, tx))
+            .await?
+            .open(size)
+            .await
+    }
+
     pub async fn conversations(
         &self,
         scope: Scope,
@@ -258,7 +275,20 @@ impl Outside {
         launch: Launch,
         attachments: Vec<Attachment>,
     ) -> Result<Session, Error> {
-        self.call(|tx| Command::Launch(true, attachments, Box::new(launch), tx))
+        self.converse_reviewed(launch, attachments, None).await
+    }
+    pub async fn converse_reviewed(
+        &self,
+        launch: Launch,
+        attachments: Vec<Attachment>,
+        review: Option<Review>,
+    ) -> Result<Session, Error> {
+        let initial = Message {
+            attachments,
+            review,
+            ..Default::default()
+        };
+        self.call(|tx| Command::Launch(Some(Box::new(initial)), Box::new(launch), tx))
             .await
     }
     pub fn changes(&self) -> watch::Receiver<u64> {
@@ -302,6 +332,22 @@ impl Outside {
             .map_err(|_| Error::Unavailable)?;
         rx.await.map_err(|_| Error::Unavailable)?
     }
+    pub(super) async fn assigned(&self, job: zephium_product::Dispatch) -> Result<Session, Error> {
+        let (send, recv) = oneshot::channel();
+        self.commands
+            .send(Command::Assigned(Box::new(job), send))
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        recv.await.map_err(|_| Error::Unavailable)?
+    }
+    pub(super) async fn reclaim(&self, run: ResourceId) -> Result<(), Error> {
+        let (send, recv) = oneshot::channel();
+        self.commands
+            .send(Command::Reclaim(run, send))
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        recv.await.map_err(|_| Error::Unavailable)?
+    }
     /// The person picks the folder. Speech can name an installed built-in
     /// agent but cannot specify an executable, switch modes or grant access.
     pub async fn start_named(
@@ -338,7 +384,7 @@ impl Outside {
             #[cfg(target_os = "macos")]
             group_record: None,
         };
-        self.launch(Launch {
+        self.converse(Launch {
             scope,
             spec,
             words,
@@ -352,7 +398,7 @@ impl Outside {
     pub async fn launch(&self, launch: Launch) -> Result<Session, Error> {
         let (send, recv) = oneshot::channel();
         self.commands
-            .send(Command::Launch(false, vec![], Box::new(launch), send))
+            .send(Command::Launch(None, Box::new(launch), send))
             .await
             .map_err(|_| Error::Unavailable)?;
         recv.await.map_err(|_| Error::Unavailable)?
@@ -752,6 +798,29 @@ async fn pump(
             Ok(Err(Input::Command(Command::Cut(client, space, reply)))) => {
                 let _ = reply.send(sessions.cut(&client, space));
             }
+            Ok(Err(Input::Command(Command::Assigned(job, tx)))) => {
+                if let Err(Ok(key)) = tx.send(sessions.assigned(*job).await) {
+                    let _ = sessions.stop(key).await;
+                }
+            }
+            Ok(Err(Input::Command(Command::Reclaim(run, tx)))) => {
+                let _ = tx.send(sessions.stop_run(run).await);
+                pending.retain(|(s, _, task)| {
+                    if s.run == run {
+                        task.abort();
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+            Ok(Err(Input::Command(Command::Terminal(key, keep, tx)))) => {
+                let _ = tx.send(if visible.active_scope(key.scope) {
+                    sessions.terminal(key, keep)
+                } else {
+                    Err(Error::Invalid)
+                });
+            }
             Ok(Err(Input::Command(Command::OpenPreview(key, page, tx)))) => {
                 let result = if visible.active_scope(key.scope) {
                     sessions.open_preview(key, page).await
@@ -794,7 +863,7 @@ async fn pump(
                 };
                 let _ = tx.send(result);
             }
-            Ok(Err(Input::Command(Command::Launch(interactive, attachments, launch, tx)))) => {
+            Ok(Err(Input::Command(Command::Launch(initial, launch, tx)))) => {
                 let Launch {
                     scope,
                     spec,
@@ -822,7 +891,7 @@ async fn pump(
                 } else {
                     None
                 };
-                let result = if interactive {
+                let result = if let Some(initial) = initial {
                     sessions
                         .converse(
                             scope,
@@ -830,8 +899,7 @@ async fn pump(
                             Message {
                                 words,
                                 selected,
-                                attachments,
-                                ..Default::default()
+                                ..*initial
                             },
                             share_library,
                             access,

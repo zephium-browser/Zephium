@@ -33,15 +33,22 @@ impl PreviewPage {
         })
     }
 }
+use agent::changes::repository::{Refusal, Repository, Undo};
+enum Snapshot {
+    Selected(agent::changes::Checkpoint),
+    Folder(Repository),
+}
 pub struct Review {
-    folder: PathBuf,
-    key: Session,
-    checkpoint: agent::changes::Checkpoint,
+    pub(super) folder: PathBuf,
+    pub(super) key: Option<Session>,
+    checkpoint: Snapshot,
+    pub(super) reported: agent::changes::repository::Reports,
     result: oneshot::Sender<Result<TurnChanges, Error>>,
 }
 pub struct TurnChanges {
     pub turn: agent::TurnId,
     pub files: Vec<agent::changes::Change>,
+    pub repository: Option<Result<Undo, Refusal>>,
 }
 
 impl Review {
@@ -63,9 +70,34 @@ impl Review {
         let (result, rx) = oneshot::channel();
         Ok((
             Self {
+                key: Some(key),
+                folder,
+                checkpoint: Snapshot::Selected(checkpoint),
+                reported: Default::default(),
+                result,
+            },
+            rx,
+        ))
+    }
+    /// Use None for the first message of a new conversation.
+    pub async fn repository(
+        key: Option<Session>,
+        folder: PathBuf,
+    ) -> Result<(Self, oneshot::Receiver<Result<TurnChanges, Error>>), Refusal> {
+        let (folder, snapshot) = tokio::task::spawn_blocking(move || {
+            let folder = admission::folder(&folder).map_err(|_| Refusal::Unsupported)?;
+            let capture = Repository::capture(&folder)?;
+            Ok::<_, Refusal>((folder, capture))
+        })
+        .await
+        .map_err(|_| Refusal::Unsupported)??;
+        let (result, rx) = oneshot::channel();
+        Ok((
+            Self {
                 key,
                 folder,
-                checkpoint,
+                checkpoint: Snapshot::Folder(snapshot),
+                reported: Default::default(),
                 result,
             },
             rx,
@@ -75,13 +107,22 @@ impl Review {
         if self.result.is_closed() {
             return;
         }
-        let files = tokio::task::spawn_blocking(move || self.checkpoint.finish())
-            .await
-            .map_err(|_| Error::Unavailable)
-            .and_then(|r| r.map_err(|_| Error::Conflict));
-        let _ = self
-            .result
-            .send(files.map(|files| TurnChanges { turn, files }));
+        let result = tokio::task::spawn_blocking(move || {
+            let (files, repository) = match self.checkpoint {
+                Snapshot::Selected(snapshot) => {
+                    (snapshot.finish().map_err(|_| Error::Conflict)?, None)
+                }
+                Snapshot::Folder(snapshot) => (vec![], Some(snapshot.finish(&self.reported))),
+            };
+            Ok(TurnChanges {
+                turn,
+                files,
+                repository,
+            })
+        })
+        .await
+        .unwrap_or(Err(Error::Unavailable));
+        let _ = self.result.send(result);
     }
 }
 
@@ -307,7 +348,40 @@ impl Registration {
         self.host.discover(query).await
     }
 }
+pub struct TerminalStart {
+    folder: PathBuf,
+    owner: tokio::sync::watch::Receiver<()>,
+}
+impl TerminalStart {
+    pub async fn open(
+        self,
+        size: agent::terminal::Size,
+    ) -> Result<agent::terminal::Terminal, Error> {
+        if self.owner.has_changed().is_err() {
+            return Err(Error::Missing);
+        }
+        agent::terminal::Terminal::open(self.folder, size, self.owner)
+            .await
+            .map_err(|e| match e {
+                agent::Failure::Overloaded => Error::Capacity,
+                _ => Error::Unavailable,
+            })
+    }
+}
 impl Sessions {
+    pub fn terminal(&self, key: Session, keep_after_session: bool) -> Result<TerminalStart, Error> {
+        let row = self.live.get(&self.id(key)?).ok_or(Error::Missing)?;
+        let owner = if keep_after_session {
+            &self.terminals
+        } else {
+            &row.terminals
+        };
+        Ok(TerminalStart {
+            folder: row.folder.clone(),
+            owner: owner.subscribe(),
+        })
+    }
+
     pub fn register(&mut self, registration: Registration) -> Result<(), Error> {
         if !self.host.same_runtime(&registration.host) {
             return Err(Error::Invalid);
@@ -425,7 +499,7 @@ impl Sessions {
             return Err(Error::Conflict);
         }
         if review.as_ref().is_some_and(|r| {
-            r.key != key
+            r.key != Some(key)
                 || r.folder != live.folder
                 || live.turns_due > 0
                 || live.turn.is_some()
@@ -494,8 +568,8 @@ impl Sessions {
         self.product
             .status(key, TaskState::Done, "Finished work")
             .await?;
-        self.live.remove(&id);
-        self.host.stop(&id).await;
+        self.release(&id, Some(agent::State::Stopped(agent::StopReason::Person)))
+            .await;
         Ok(())
     }
 }

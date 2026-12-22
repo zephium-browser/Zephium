@@ -517,7 +517,9 @@ fn valid_spec(spec: &StartSpec) -> bool {
         && spec.mcp.as_ref().is_none_or(|m| {
             m.program.is_absolute()
                 && m.args.len() <= 64
-                && m.env.iter().all(|(k, _)| k == "ZEPHIUM_GRANT")
+                && m.env
+                    .iter()
+                    .all(|(k, _)| matches!(k.as_str(), "ZEPHIUM_GRANT" | "ZEPHIUM_CONTROL_CHANNEL"))
         })
         && match &spec.launch {
             Launch::New { prompt } => prompt.as_ref().is_none_or(crate::attachments::valid),
@@ -1114,6 +1116,12 @@ async fn drive(
                 return Err(failure)
             }
             _=async{if let Some(end)=deadline{sleep_until(end).await}},if idle=>{
+                // A server belongs to the live process tree. Never sleep
+                // through a listener (or an inconclusive ownership check).
+                if !link.process.listeners().addresses().await.is_ok_and(|a|a.is_empty()){
+                    idle_since=None;
+                    continue
+                }
                 let mut v=env.entry.view.lock().expect("view");
                 if !v.busy{v.ready=false;return Ok(false)}
                 continue

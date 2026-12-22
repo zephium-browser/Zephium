@@ -1,18 +1,18 @@
 mod activity;
 pub mod changes;
-pub use activity::Activity;
+pub use activity::{grouped, Activity, ActivityLine};
 pub mod bounds;
 pub use zephium_agentic::contains_recognized_secret;
 mod locate;
 mod login;
 mod process;
 pub use locate::{installed, AcpProgram, NativeConfig};
-pub use process::Listeners;
 #[cfg(target_os = "macos")]
 pub use process::{
     groups::{install as install_process_groups, shutdown_helpers},
     responsibility_disclaimed,
 };
+pub use process::{terminal, Listeners};
 mod acp;
 mod attachments;
 pub use attachments::{

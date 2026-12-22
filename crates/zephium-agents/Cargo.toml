@@ -13,6 +13,9 @@ ipc-types = ["dep:specta", "zephium-session-records/ipc-types"]
 zephium-session-records.workspace = true
 tempfile.workspace = true
 similar = "=2.7.0"
+portable-pty = "=0.9.0"
+# Keep unterminated OSC sequences in the fixed-size parser buffer.
+vt100 = { version = "=0.18.1", default-features = false }
 ulid = { workspace = true, features = ["serde"] }
 serde.workspace = true
 specta = { workspace = true, optional = true }

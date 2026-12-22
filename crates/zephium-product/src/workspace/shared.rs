@@ -26,6 +26,7 @@ const SAME: &[(&str, Name)] = &[
     ("visit_site", Name::Read),
     ("use", Name::Use),
     ("note", Name::Put),
+    ("propose_plan", Name::Task),
     ("learned", Name::Put),
     ("arrange", Name::Arrange),
     ("name_workspace", Name::Arrange),
@@ -51,7 +52,15 @@ const ONLY_THEIRS: &[(Name, &str)] = &[
         Name::Time,
         "only explicitly connected programs request time",
     ),
-    (Name::Task, "our agent has no tool for tasks yet"),
+    (
+        Name::Plan,
+        "only a granted caller can read the accepted workspace plan through the control channel",
+    ),
+    (Name::Take, "a person offers a task to one connected client"),
+    (
+        Name::Report,
+        "the native run driver already reports our agent’s state",
+    ),
 ];
 
 #[test]
