@@ -1525,6 +1525,67 @@ fn camera_motion_reuses_the_field_and_sidebar() -> anyhow::Result<()> {
 }
 
 #[test]
+fn answer_zoom_does_not_trigger_a_second_draw() -> anyhow::Result<()> {
+    run(|b| {
+        use answer::{AnswerView, Block, Part, Source};
+        let doc = AnswerView {
+            card: CardId::from(1u128),
+            asked: "Which route has the shortest travel time?".into(),
+            blocks: vec![Block {
+                id: 1,
+                part: Part::Text {
+                    title: "Route 1".into(),
+                    text: "The direct train saves twenty minutes each way.".into(),
+                    sources: vec![1],
+                    live: false,
+                },
+            }],
+            sources: vec![Source {
+                card: None,
+                site: "Timetable".into(),
+                icon: None,
+                title: "Service 1".into(),
+                url: Some("https://example.invalid/1".into()),
+                live: false,
+                picture: None,
+            }],
+            next: None,
+        };
+        b.update(|s, w, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            s.show_answer(Some(doc), cx);
+            s.canvas.update(cx, |c, cx| {
+                c.set_camera(Camera::new(Point::default(), 1.), cx)
+            });
+            s.focus_canvas(w, cx);
+        })?;
+        for _ in 0..10 {
+            b.cx.advance_clock(zephium_ui::motion::FADE);
+            draw(b)?;
+        }
+        b.update(|s, _, cx| {
+            assert!(s.answer_bounds(cx).is_some());
+            assert!(s.has_tools(cx));
+        })?;
+        let before_shell = bench::SHELL.get();
+        let before_counts = (bench::SIDE.get(), bench::FIELD.get());
+        let steps = 8u32;
+        for i in 1..=steps {
+            let zoom = 1. + 0.1 * (i as f32 * 0.4).sin();
+            b.update(|s, _, cx| {
+                s.canvas.update(cx, |c, cx| {
+                    c.set_camera(Camera::new(Point::default(), zoom), cx)
+                });
+            })?;
+            draw(b)?;
+        }
+        assert_eq!(bench::SHELL.get() - before_shell, steps);
+        assert_eq!((bench::SIDE.get(), bench::FIELD.get()), before_counts);
+        Ok(())
+    })
+}
+
+#[test]
 fn closing_a_place_leaves_no_animation_running() -> anyhow::Result<()> {
     run(|b| {
         b.update(|s, _, cx| s.show_panel(Some(places::Panel::Tasks), cx))?;
