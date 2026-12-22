@@ -385,7 +385,8 @@ PARTS = {
         "hidden by key", "comes for the pointer", "stays under the pointer", "goes with the pointer",
         "tool by a press", "words in the card", "words hold it", "goes by escape",
         "the page has the keyboard again", "tool by key", "by key it waits for the pointer",
-        "goes by its key", "comes again", "kept by key", "lists beside their tasks",
+        "goes by its key", "comes again", "kept by the button", "hidden by the button",
+        "kept by key", "card-whole-notes", "card-whole-time", "card-whole", "back over the page",
         "page before", "page while it makes room", "page at rest", "page under the card",
     ),
     "morning": (
