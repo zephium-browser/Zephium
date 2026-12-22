@@ -1025,7 +1025,7 @@ impl<H: Capture> Check<'_, H> {
         for target in [0., 1.] {
             self.update(|s, w, cx| s.command(Command::Sidebar, w, cx))?;
             self.wait("sidebar", |s| {
-                s.sidebar.value() == target && !s.sidebar.moving()
+                s.tools.kept.part() == target && !s.tools.kept.moving()
             })
             .await?;
             if target == 0. {

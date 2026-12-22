@@ -9,10 +9,65 @@ use gpui::{
 
 use super::slip::Place;
 use super::{held, Handler, Held, Lead, Name, Pointer, RunState, Touch, Typed, Warm};
-use crate::material::focus_ring;
+use crate::material::{focus_ring, stem, Branch};
 use crate::movement::{arrival, Spring};
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{opacity, radius, size, space, text, ActiveLook, Look};
+use crate::tokens::{line, opacity, radius, size, space, text, ActiveLook, Look};
+
+/// How a row hangs on those above it: whether each stem goes on past it, and
+/// whether that is the way to where you are.
+#[derive(Clone, Default)]
+pub(super) struct Twig {
+    /// The stems of the rows further out, outermost first.
+    pub passes: Vec<Option<bool>>,
+    /// The stem it hangs on, as far as here.
+    pub above: bool,
+    pub branch: bool,
+    pub below: Option<bool>,
+}
+
+impl Twig {
+    pub fn depth(&self) -> usize {
+        self.passes.len() + 1
+    }
+
+    fn draw(self) -> impl IntoElement {
+        let left = size::indent() * self.depth() as f32;
+        gpui::canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                let look = cx.look();
+                let ink = |lit: bool| if lit { look.stem_lit } else { look.stem };
+                let x = |depth: usize| bounds.left() + TabRow::inset(depth) + size::icon_m() / 2.;
+                let (top, end) = (bounds.top(), bounds.bottom());
+                let width = line::link();
+                for (depth, lit) in self.passes.iter().enumerate() {
+                    if let Some(lit) = lit {
+                        stem(x(depth), top, end, width, ink(*lit), window);
+                    }
+                }
+                let depth = self.passes.len();
+                Branch {
+                    x: x(depth),
+                    top,
+                    middle: bounds.center().y,
+                    to: bounds.left() + TabRow::inset(depth + 1) - space::s4(),
+                    bend: space::s6(),
+                    width,
+                    above: ink(self.above),
+                    branch: ink(self.branch),
+                    below: self.below.map(|lit| (ink(lit), end)),
+                }
+                .paint(window);
+            },
+        )
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(-left)
+        .w_full()
+    }
+}
 
 /// A row of the sidebar: a workspace, or a card in the outline.
 #[derive(IntoElement)]
@@ -30,14 +85,13 @@ pub struct TabRow {
     /// Where a group's arrow points; `None` for a row that holds nothing.
     open: Option<bool>,
     fold: Option<Handler>,
-    depth: usize,
+    hangs: Option<Twig>,
     strong: bool,
     /// The name only describes it.
     described: bool,
     editor: Option<AnyElement>,
     /// The list it is in has the keyboard for all its rows.
     in_list: bool,
-    icons_only: bool,
     actions: Vec<AnyElement>,
     /// The list slides one slip under its rows, and this is where to tell it.
     place: Option<(Place, u128)>,
@@ -59,12 +113,11 @@ impl TabRow {
             chosen: false,
             open: None,
             fold: None,
-            depth: 0,
+            hangs: None,
             strong: false,
             described: false,
             editor: None,
             in_list: false,
-            icons_only: false,
             actions: Vec::new(),
             place: None,
             held: Held::default(),
@@ -105,13 +158,14 @@ impl TabRow {
         self.fold = Some(Rc::new(fold));
         self
     }
-    /// Lies in a group, tied to it by a thin line.
+    /// Where what is in it begins.
     pub(super) fn inset(depth: usize) -> Pixels {
         space::s8() + size::indent() * depth as f32
     }
 
-    pub fn inside(mut self, depth: usize) -> Self {
-        self.depth = depth;
+    /// Lies in another row, tied to it by a branch.
+    pub(super) fn hangs(mut self, twig: Option<Twig>) -> Self {
+        self.hangs = twig;
         self
     }
     /// The name at full strength while not chosen.
@@ -130,10 +184,6 @@ impl TabRow {
     }
     pub fn in_list(mut self) -> Self {
         self.in_list = true;
-        self
-    }
-    pub fn icons_only(mut self, icons: bool) -> Self {
-        self.icons_only = icons;
         self
     }
     /// Small buttons that take the place of the end while the pointer is here.
@@ -235,6 +285,7 @@ impl RenderOnce for TabRow {
         let tone = ground(slip, self.chosen, warm, &look);
         // With the pointer here, the state of its agent is said in words.
         let no_actions = self.actions.is_empty();
+        let depth = self.hangs.as_ref().map_or(0, Twig::depth);
         let end = match (self.run, here) {
             (Some(run), true) if self.actions.is_empty() => Some(run.word().into()),
             (_, true) => None,
@@ -243,12 +294,8 @@ impl RenderOnce for TabRow {
         let el = div()
             .id(self.id.clone())
             .role(Role::TreeItem)
-            .when(self.icons_only, |el| {
-                let name = self.spoken.clone().unwrap_or_else(|| self.name.clone());
-                el.tooltip(move |_, cx| super::Tooltip::new(name.clone()).view(cx))
-            })
             .aria_label(self.spoken.unwrap_or_else(|| self.name.clone()))
-            .aria_level(self.depth + 1)
+            .aria_level(depth + 1)
             .aria_selected(self.chosen)
             .relative()
             .flex()
@@ -256,10 +303,8 @@ impl RenderOnce for TabRow {
             .items_center()
             .gap(space::s8())
             .h(size::row())
-            .when(!self.icons_only, |el| {
-                el.pl(Self::inset(self.depth)).pr(space::s8())
-            })
-            .when(self.icons_only, |el| el.justify_center())
+            .ml(size::indent() * depth as f32)
+            .px(space::s8())
             .rounded(radius::groove())
             .bg(tone)
             .step(if self.chosen {
@@ -273,51 +318,35 @@ impl RenderOnce for TabRow {
                 el.child(place.here(row))
             })
             .when(self.held.disabled, |el| el.opacity(opacity::disabled()))
-            .when(self.depth > 0 && !self.icons_only, |el| {
+            .children(self.hangs.map(Twig::draw))
+            .when_some(self.lead, |el, lead| el.child(lead.draw(sign_ink, &look)))
+            .child(Self::words(self.editor, self.name, &look))
+            .when(here && !self.actions.is_empty(), |el| {
                 el.child(
                     div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left(
-                            space::s8()
-                                + size::icon_m() / 2.
-                                + size::indent() * (self.depth - 1) as f32,
-                        )
-                        .w(px(1.))
-                        .bg(look.guide),
+                        .flex()
+                        .flex_none()
+                        .mr(-space::s4())
+                        .children(self.actions),
                 )
             })
-            .when_some(self.lead, |el, lead| el.child(lead.draw(sign_ink, &look)))
-            .when(!self.icons_only, |el| {
-                el.child(Self::words(self.editor, self.name, &look))
-                    .when(here && !self.actions.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .flex()
-                                .flex_none()
-                                .mr(-space::s4())
-                                .children(self.actions),
-                        )
-                    })
-                    .when_some(end, |el, end| {
-                        el.child(
-                            div()
-                                .flex_none()
-                                .step(text::caption())
-                                .figures()
-                                .max_w(size::sidebar() / 3.)
-                                .one_line()
-                                .text_color(look.ink.tertiary)
-                                .child(end),
-                        )
-                    })
-                    .when_some(self.run.filter(|_| !here || no_actions), |el, run| {
-                        el.child(Lead::Run(run).draw(sign_ink, &look))
-                    })
-                    .when_some(self.open, |el, open| {
-                        el.child(Self::arrow(&self.id, open, self.fold, &look))
-                    })
+            .when_some(end, |el, end| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .step(text::caption())
+                        .figures()
+                        .max_w(size::card() / 3.)
+                        .one_line()
+                        .text_color(look.ink.tertiary)
+                        .child(end),
+                )
+            })
+            .when_some(self.run.filter(|_| !here || no_actions), |el, run| {
+                el.child(Lead::Run(run).draw(sign_ink, &look))
+            })
+            .when_some(self.open, |el, open| {
+                el.child(Self::arrow(&self.id, open, self.fold, &look))
             })
             .when(touch.shows_focus(window), |el| {
                 el.child(focus_ring(radius::groove(), &look))

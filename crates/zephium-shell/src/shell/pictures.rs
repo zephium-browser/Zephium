@@ -19,6 +19,7 @@ mod field;
 mod first;
 mod search;
 mod settings;
+mod window;
 
 type Play = fn(&mut Shots) -> anyhow::Result<()>;
 
@@ -38,6 +39,7 @@ const SCENES: &[(&str, Play)] = &[
     ("arrival", search::arrival),
     ("first", first::scenes),
     ("settings", settings::scenes),
+    ("window", window::scenes),
     ("extensions", extensions::scenes),
 ];
 

@@ -1,6 +1,7 @@
 //! The shell: one view holding the sidebar, the canvas, the open card and the field.
 
 pub mod answer;
+mod aside;
 pub mod ask;
 #[cfg(any(test, feature = "measure"))]
 mod bench;
@@ -40,6 +41,7 @@ mod store_page;
 mod switcher;
 #[cfg(test)]
 mod tests;
+mod tools;
 mod view;
 mod watch;
 
@@ -421,7 +423,7 @@ pub struct Shell {
     // The controls themselves, without the extra clearance for native pages.
     field_bounds: gpui::Bounds<gpui::Pixels>,
     island_bounds: Option<gpui::Bounds<gpui::Pixels>>,
-    sidebar: Spring,
+    tools: tools::Tools,
     dock: Spring,
     menu: Option<menu::Pointed>,
     /// The window is too narrow for the sidebar beside the canvas.
@@ -656,6 +658,7 @@ impl Shell {
         let owner = cx.weak_entity();
         let window_layer = cx.new(|_| view::WindowLayer(owner));
         let side = SideState::new(cx, settings.value(Preference::SidebarRows));
+        let pins = settings.value(Preference::Tools);
         subs.push(cx.observe(&canvas, |this: &mut Self, canvas, cx| {
             if this.side.follow_selection(&canvas.read(cx).selection) {
                 gpui::App::notify(cx, this.side.layer.entity_id());
@@ -688,7 +691,7 @@ impl Shell {
             focus: cx.focus_handle(),
             field,
             side,
-            sidebar: Spring::new(if hidden { 0. } else { 1. }),
+            tools: tools::Tools::new(hidden, &pins),
             dock: Spring::new(if empty { 0. } else { 1. }),
             menu: None,
             narrow: false,
@@ -1422,7 +1425,7 @@ impl Shell {
                 self.board.borrow_mut().open = Some(id);
                 self.top.set(1., self.reduce());
                 if self.open_page_id() == Some(id)
-                    && self.front.talk.is_none()
+                    && !self.writes_aside(window, cx)
                     && !self.field.open
                     && !self.asking.iter().any(|a| a.card == id)
                 {
@@ -1629,7 +1632,7 @@ impl Shell {
             matches!(self.place, Place::Open(_))
                 && self.screen.card().is_none_or(|shown| shown == *id)
                 && !self.side.focus.is_focused(w)
-                && self.front.talk.is_none()
+                && !self.writes_aside(w, cx)
                 && !self.page_state(*id).is_some_and(|p| p.gone || p.failed)
                 && !self.asking.iter().any(|a| a.card == *id)
                 && !self.field.open
@@ -1912,6 +1915,9 @@ impl Shell {
             cx.notify();
             return;
         }
+        if self.side.renaming.is_none() && self.go_in(cx) {
+            return;
+        }
         if self.leave_screen(cx) {
             return;
         }
@@ -1963,7 +1969,7 @@ impl Shell {
         if self.end_find(window, cx) || self.end_reading(cx) {
             return;
         }
-        if self.front.talk.is_some() {
+        if self.writes_aside(window, cx) {
             return self.toggle_talk(window, cx);
         }
         if self.side.focus.is_focused(window) {
@@ -1990,34 +1996,21 @@ impl Shell {
         }
     }
 
-    /// Opens the person's menu by key, with the sidebar it stands in.
+    /// Opens the person's menu by key.
     pub(in crate::shell) fn ask_person(&mut self, cx: &mut Context<Self>) {
-        if self.side_aside || self.sidebar.target() < 0.5 {
-            self.toggle_sidebar(cx);
-        }
-        self.side.person_asked += 1;
+        self.tools.person_asked += 1;
         cx.notify();
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.side.floating = false;
         self.leave_screen(cx);
-        if self.side_aside {
-            self.side_aside = false;
-            self.sidebar.set(1., self.reduce());
-            cx.notify();
+        let keep = !self.keeps_card();
+        self.keep_card(keep, cx);
+        // Where the window took it away for room, it only comes back.
+        if std::mem::take(&mut self.side_aside) {
             return;
         }
-        let mode = if self.sidebar.target() < 0.5 {
-            if self.side.was_narrow {
-                "compact"
-            } else {
-                "default"
-            }
-        } else {
-            self.side.was_narrow = self.narrow_side();
-            "hidden"
-        };
+        let mode = if keep { "default" } else { "hidden" };
         self.enqueue(m::Ask::Set(SettingChange::Set(
             Preference::Sidebar,
             PreferenceValue::Text(mode.into()),

@@ -76,7 +76,7 @@ colours! {
     Ink { primary, secondary, tertiary, faint, on_ink, }
     /// Fills laid over whatever is below, so a control keeps its panel's tone.
     Fills {
-        quiet, quiet_hover, quiet_pressed, quiet_on, slip,
+        quiet, quiet_hover, quiet_pressed, quiet_on, slip, card, plate,
         rest, hover, pressed, on,
         paper, groove, slab, slab_hover, slab_off, slab_on,
     }
@@ -250,6 +250,10 @@ pub struct Look {
     pub chosen_row: Pieces,
     #[serde(deserialize_with = "colour")]
     pub guide: Hsla,
+    #[serde(deserialize_with = "colour")]
+    pub stem: Hsla,
+    #[serde(deserialize_with = "colour")]
+    pub stem_lit: Hsla,
     #[serde(deserialize_with = "colour")]
     pub grid: Hsla,
     #[serde(deserialize_with = "colour")]
@@ -619,6 +623,7 @@ numbers! {
         row: Pixels,
         table_row: Pixels,
         menu_row: Pixels,
+        menu_tall: Pixels,
         menu_pad: Pixels,
         menu_choices: Pixels,
         menu_wide: Pixels,
@@ -649,6 +654,13 @@ numbers! {
         window_button: Pixels,
         window_buttons: Pixels,
         caption_button: Pixels,
+        tools: Pixels,
+        tool: Pixels,
+        tool_step: Pixels,
+        tool_icon: Pixels,
+        card: Pixels,
+        agent: Pixels,
+        corner: Pixels,
         rim: Pixels,
         app: Pixels,
         app_icon: Pixels,

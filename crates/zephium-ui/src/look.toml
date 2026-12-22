@@ -21,6 +21,9 @@ sidebar_pieces = "raised"
 chosen_row = "quiet"
 # The line that ties the rows of a group together.
 guide = "white 0.07"
+# The branches of a tree, and the way along them to where you are.
+stem = "white 0.24"
+stem_lit = "white 0.6"
 # The canvas's dots.
 grid = "white 0.1"
 # The line between two cards, and the dot it ends in.
@@ -64,6 +67,10 @@ quiet_pressed = "white 0.04"
 quiet_on = "white 0.15"
 # The chosen row of a list.
 slip = "white 0.085"
+# The card beside the line of tools, on the window's material.
+card = "white 0.07"
+# The plate under the chosen tool of the line.
+plate = "white 0.13"
 # What is lit, at rest. Solid, for it lies over other things.
 rest = "grey 34"
 hover = "grey 44"
@@ -133,6 +140,8 @@ buttons = "lit"
 sidebar_pieces = "raised"
 chosen_row = "quiet"
 guide = "black 0.08"
+stem = "black 0.2"
+stem_lit = "black 0.5"
 grid = "black 0.1"
 link = "black 0.2"
 link_end = "grey 150"
@@ -162,6 +171,8 @@ quiet_hover = "black 0.09"
 quiet_pressed = "black 0.13"
 quiet_on = "black 0.12"
 slip = "black 0.065"
+card = "white 0.62"
+plate = "white 0.88"
 rest = "grey 253"
 hover = "grey 255"
 pressed = "grey 238"
@@ -309,6 +320,7 @@ row = 30
 # A row of a table, which carries a picture.
 table_row = 44
 menu_row = 30
+menu_tall = 34
 # Between a menu's edge and its rows.
 menu_pad = 5
 # How wide a menu is: of a few choices, and of things to do with their keys.
@@ -316,7 +328,7 @@ menu_choices = 200
 menu_wide = 220
 # A workspace at a glance.
 peek = 296
-indent = 18
+indent = 26
 # The room at a button's end: beside an icon, then beside words, which
 # need more of it in a round end.
 pad_s = [7, 10]
@@ -356,6 +368,17 @@ window_button = 12
 window_buttons = 68
 # One of the window's own buttons where the program draws them.
 caption_button = 46
+# The line of tools at the left edge, and a tool in it: how much of the line
+# its card reaches for, and how far it is to the next.
+tools = 56
+tool = 40
+tool_step = 46
+tool_icon = 23
+# The card a tool opens, and the one of the agent at the other side.
+card = 262
+agent = 364
+# How far the corner with the window's own buttons reaches along the top.
+corner = 124
 # The rim of material around the canvas.
 rim = 8
 # An app's tile where apps are chosen, and the icon in it.

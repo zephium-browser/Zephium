@@ -500,7 +500,7 @@ fn parting(
 /// The field, opened and turned back.
 fn opening(studio: &mut Studio, pictures: &Pictures, tag: &str) -> anyhow::Result<()> {
     const SCALE: f32 = 0.5;
-    let well = well(window::SIZE, 1.);
+    let well = well(window::SIZE, 1., 0.);
     let part = Bounds::centered_at(
         gpui::point(well.center().x, (field::open_height() + space::s32()) / 2.),
         area(

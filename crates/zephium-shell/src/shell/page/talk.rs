@@ -4,20 +4,18 @@ use super::*;
 use crate::{
     model as m,
     pages::runs,
-    shell::{
-        answer::{self, AnswerIntent, Now},
-        head,
-    },
+    shell::answer::{self, AnswerIntent, Now},
 };
 use gpui::{
-    div, point, AppContext as _, Bounds, Entity, InteractiveElement, KeyDownEvent, Pixels,
-    ScrollHandle, StatefulInteractiveElement as _, Window,
+    div, AppContext as _, Entity, InteractiveElement, KeyDownEvent, Pixels, ScrollHandle,
+    StatefulInteractiveElement as _, Window,
 };
 use std::rc::Rc;
 use zephium_ui::{
     parts::{
         answer::{citation, Trace},
         inline::{self, InputEvent, TextareaState},
+        tools::CardHead,
         ButtonKind, Lead, ListRow,
     },
     tokens::radius,
@@ -83,18 +81,22 @@ impl Shell {
     }
 
     pub(in crate::shell) fn toggle_talk(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.front.talk.take().is_some() {
+        if self.aside_out() {
+            let written = self.writes_aside(w, cx);
+            self.show_aside(false, cx);
             if self.front.tools.presented
                 && !self.store.link.private
                 && let Some(id) = self.front.card
             {
                 let _ = self.pages.borrow().ask_page(id, PageAsk::EndAbout);
             }
-            self.canvas.update(cx, |_, cx| cx.notify());
-            self.return_focus(w, cx);
-            cx.notify();
-        } else {
+            if written {
+                self.return_focus(w, cx);
+            }
+        } else if self.open_page_id().is_some() {
             self.open_talk(w, cx)
+        } else {
+            self.show_aside(true, cx);
         }
     }
 
@@ -104,30 +106,45 @@ impl Shell {
         let Some(id) = self.open_page_id() else {
             return self.notice("Open a page first.", cx);
         };
-        if self.front.beside.is_some() {
-            self.end_beside(w, cx);
-            if self.place.card() != Some(id) {
-                self.show_page(id, w, cx);
-            }
-        }
         self.end_reading(cx);
         self.follow_page(cx);
         self.pages.borrow_mut().blur(id, &self.focus, w, cx);
+        self.show_aside(true, cx);
+        self.begin_talk(true, w, cx);
+    }
+
+    /// Turns the agent's card to the page in front. It takes the keyboard
+    /// only from a person who asked for it.
+    pub(in crate::shell) fn begin_talk(
+        &mut self,
+        writes: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.open_page_id().is_none() {
+            return;
+        }
         if let Some(talk) = &self.front.talk {
-            talk.input.update(cx, |input, cx| input.focus(w, cx));
+            if writes {
+                talk.input.update(cx, |input, cx| input.focus(w, cx));
+            }
             if self.front.tools.presented && !self.store.link.private {
                 self.ask_page(PageAsk::About, cx);
             }
             return;
         }
-        let input = cx.new(|cx| {
-            let state = TextareaState::new(w, cx)
-                .auto_grow(1, 6)
-                .submit_on_enter(true)
-                .placeholder("Ask about this page");
-            state.focus(w, cx);
-            state
+        // What was being written goes along to the next page.
+        let input = self.front.draft.take().unwrap_or_else(|| {
+            cx.new(|cx| {
+                TextareaState::new(w, cx)
+                    .auto_grow(1, 6)
+                    .submit_on_enter(true)
+                    .placeholder("Ask about this page")
+            })
         });
+        if writes {
+            input.update(cx, |input, cx| input.focus(w, cx));
+        }
         let sub = cx.subscribe_in(&input, w, |this, editor, event: &InputEvent, w, cx| {
             if !this.front.talk.as_ref().is_some_and(|t| t.input == *editor) {
                 return;
@@ -738,15 +755,9 @@ impl Shell {
         &self,
         area: gpui::Size<Pixels>,
         cx: &mut Context<Self>,
-    ) -> Option<(AnyElement, Bounds<Pixels>)> {
+    ) -> Option<AnyElement> {
         let t = self.front.talk.as_ref()?;
         let page = self.open_page_id()?;
-        let width = Self::task_width().min(area.width);
-        let top = head::bar();
-        let at = Bounds::new(
-            point(area.width - width, top),
-            gpui::size(width, area.height - top),
-        );
         let look = cx.look();
         let title = &self.card(page)?.title;
         let title = if title.trim().is_empty() {
@@ -760,10 +771,13 @@ impl Shell {
             .icon(page, site)
             .map_or(Lead::Sign(Sign::Page), Lead::Picture);
         drop(board);
+        // The face stands at its end.
         let header = div()
             .flex()
             .flex_none()
             .items_center()
+            .h(CardHead::height())
+            .pr(size::control_m() + space::s8())
             .gap(space::s8())
             .child(mark.draw(look.ink.secondary, &look))
             .child(
@@ -773,10 +787,6 @@ impl Shell {
                     .truncate()
                     .step(text::title())
                     .child(title),
-            )
-            .child(
-                Button::icon("end-talk", Sign::Close, "Close page questions")
-                    .on_press(self.on_shell(cx, |s, w, cx| s.toggle_talk(w, cx))),
             );
         let mut body = div().flex().flex_col().gap(space::s16()).py(space::s16());
         let turns = self.turns(page);
@@ -815,7 +825,7 @@ impl Shell {
             None
         };
         let pad = space::s16();
-        let wide = width - pad * 2.;
+        let wide = area.width - pad * 2.;
         #[cfg(debug_assertions)]
         if let Some((view, quote)) = &t.sample {
             body = body.child(self.talk_answer(
@@ -972,15 +982,10 @@ impl Shell {
         }
         let mut panel = div()
             .id("page-talk")
-            .absolute()
-            .right_0()
-            .top(top)
-            .bottom_0()
-            .w(width)
-            .occlude()
-            .rounded(radius::well())
-            .bg(look.tone.well)
-            .p(pad)
+            .size_full()
+            .px(pad)
+            .pt(space::s6())
+            .pb(pad)
             .flex()
             .flex_col()
             .gap(space::s8())
@@ -1028,6 +1033,6 @@ impl Shell {
                         .child(send),
                 );
         }
-        Some((panel.into_any_element(), at))
+        Some(panel.into_any_element())
     }
 }

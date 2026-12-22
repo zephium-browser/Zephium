@@ -1,0 +1,744 @@
+//! The line of tools at the left edge and the card beside it, which shows
+//! what is in the chosen one. Kept open it stands beside the page; hidden it
+//! comes out over the page while the pointer is there.
+//!
+//! A tool gets into the card with a place in [`Tool::in_card`] and its
+//! content in [`Shell::card_of`]. Until then its button opens it whole.
+
+mod bell;
+mod near;
+
+use std::time::Instant;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    canvas, div, point, px, AnyElement, Bounds, Context, DispatchPhase, InteractiveElement,
+    IntoElement, MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, Size,
+    StatefulInteractiveElement as _, Styled, Window,
+};
+use zephium_core::preferences::{Preference, PreferenceValue};
+use zephium_host::contract::SettingChange;
+use zephium_ui::movement::{between, Opening};
+use zephium_ui::parts::tools::{self as kit, ToolButton};
+use zephium_ui::parts::{
+    covers, menus_open, Avatar, Body, Button, Ground, Menu, Opens, Place, Slip,
+};
+use zephium_ui::sign::Sign;
+use zephium_ui::tokens::{radius, size, space};
+
+use super::places::{settings::Group, Panel};
+use super::side::drag_area;
+use super::{Chrome, Shell};
+use crate::model as m;
+use near::{Near, Turn, Zone};
+
+/// Something the line of tools opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::shell) enum Tool {
+    Home,
+    Tasks,
+    Notes,
+    Time,
+    History,
+    Bookmarks,
+    Downloads,
+    Extensions,
+    Passwords,
+    Bell,
+}
+
+impl Tool {
+    /// Always in the line.
+    const FIRST: [Self; 4] = [Self::Home, Self::Tasks, Self::Notes, Self::Time];
+    /// Behind "More", and in the line once pinned.
+    const MORE: [Self; 5] = [
+        Self::History,
+        Self::Downloads,
+        Self::Bookmarks,
+        Self::Extensions,
+        Self::Passwords,
+    ];
+
+    /// Whether it has something to show in the card.
+    fn in_card(self) -> bool {
+        matches!(self, Self::Home | Self::Bell)
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Home => "Home",
+            Self::Tasks => "Tasks",
+            Self::Notes => "Notes",
+            Self::Time => "Time",
+            Self::History => "History",
+            Self::Bookmarks => "Bookmarks",
+            Self::Downloads => "Downloads",
+            Self::Extensions => "Extensions",
+            Self::Passwords => "Passwords",
+            Self::Bell => "Notifications",
+        }
+    }
+
+    fn sign(self) -> Sign {
+        match self {
+            Self::Home => Sign::HomeFull,
+            Self::Tasks => Sign::TasksFull,
+            Self::Notes => Sign::NotesFull,
+            Self::Time => Sign::TimeFull,
+            Self::History => Sign::HistoryFull,
+            Self::Bookmarks => Sign::BookmarksFull,
+            Self::Downloads => Sign::DownloadsFull,
+            Self::Extensions => Sign::ExtensionsFull,
+            Self::Passwords => Sign::PasswordsFull,
+            Self::Bell => Sign::BellFull,
+        }
+    }
+
+    fn command(self) -> &'static str {
+        match self {
+            Self::Tasks => "tool.tasks",
+            Self::Notes => "tool.notes",
+            Self::Time => "tool.time",
+            Self::History => "tool.history",
+            Self::Bookmarks => "tool.bookmarks",
+            Self::Downloads => "tool.downloads",
+            Self::Home | Self::Extensions | Self::Passwords | Self::Bell => "",
+        }
+    }
+
+    /// The word it is remembered by.
+    fn word(self) -> &'static str {
+        match self {
+            Self::History => "history",
+            Self::Bookmarks => "bookmarks",
+            Self::Downloads => "downloads",
+            Self::Extensions => "extensions",
+            Self::Passwords => "passwords",
+            _ => "",
+        }
+    }
+
+    /// The part of the settings that is its place.
+    fn settings(self) -> Option<Group> {
+        match self {
+            Self::Extensions => Some(Group::Extensions),
+            Self::Passwords => Some(Group::Passwords),
+            _ => None,
+        }
+    }
+
+    /// What of it can stand whole in the middle of the window.
+    fn whole(self) -> Option<Panel> {
+        Some(match self {
+            Self::Home | Self::Extensions | Self::Passwords => return None,
+            Self::Tasks => Panel::Tasks,
+            Self::Notes => Panel::Notes,
+            Self::Time => Panel::Time,
+            Self::History => Panel::History,
+            Self::Bookmarks => Panel::Bookmarks,
+            Self::Downloads => Panel::Downloads,
+            Self::Bell => Panel::Needs,
+        })
+    }
+}
+
+pub(in crate::shell) struct Tools {
+    /// What the card shows.
+    tool: Tool,
+    /// How far the card has come out of the line.
+    pub(super) out: Opening,
+    /// How much of the window it keeps for itself.
+    pub(super) kept: Opening,
+    /// The same of the agent's card at the right.
+    pub(super) aside: Opening,
+    /// It is out over the page and goes again.
+    over: bool,
+    near: Near,
+    wake: Option<(Instant, gpui::Task<()>)>,
+    pins: Vec<Tool>,
+    slip: Place,
+    /// The moment the window was drawn for while the page makes room, so the
+    /// card and the page move as one.
+    pub(super) now: Option<Instant>,
+    /// How often the person's menu was asked for by key.
+    pub(super) person_asked: usize,
+    /// How far the system's buttons reach into the window from the left.
+    pub(super) corner: Pixels,
+}
+
+impl Tools {
+    pub(super) fn new(hidden: bool, pins: &PreferenceValue) -> Self {
+        let way = |there: bool| {
+            let way = Opening::sidebar();
+            if there {
+                way.opened()
+            } else {
+                way
+            }
+        };
+        Self {
+            tool: Tool::Home,
+            out: way(!hidden),
+            kept: way(!hidden),
+            aside: way(false),
+            over: false,
+            near: Near::default(),
+            wake: None,
+            pins: pinned(pins),
+            slip: Place::default(),
+            now: None,
+            person_asked: 0,
+            corner: px(0.),
+        }
+    }
+}
+
+/// The tools a person pinned, in the order they did.
+fn pinned(kept: &PreferenceValue) -> Vec<Tool> {
+    let PreferenceValue::Text(kept) = kept else {
+        return Vec::new();
+    };
+    let mut pins = Vec::new();
+    for tool in kept
+        .lines()
+        .filter_map(|word| Tool::MORE.into_iter().find(|t| t.word() == word))
+    {
+        if !pins.contains(&tool) {
+            pins.push(tool);
+        }
+    }
+    pins
+}
+
+/// Where the line's first tool and the card begin.
+fn top() -> Pixels {
+    size::rim() + size::field_bar()
+}
+
+/// Where the card lies in a window, whether it is kept or only came out.
+pub(super) fn card(window: Size<Pixels>) -> Bounds<Pixels> {
+    Bounds::from_corners(
+        point(size::tools(), top()),
+        point(size::tools() + size::card(), window.height - size::rim()),
+    )
+}
+
+/// The side of the window: the line of tools and the card.
+pub(in crate::shell) struct SideLayer(pub(super) gpui::WeakEntity<Shell>);
+
+impl Render for SideLayer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.0
+            .update(cx, |s, cx| s.render_side(window, cx))
+            .unwrap_or_else(|_| div().into_any_element())
+    }
+}
+
+impl Shell {
+    /// Whether the card stands beside the page.
+    pub(super) fn keeps_card(&self) -> bool {
+        self.tools.kept.heads_open()
+    }
+
+    /// Whether the card is to be seen, over the page or beside it.
+    pub(super) fn card_out(&self) -> bool {
+        self.tools.out.heads_open()
+    }
+
+    /// How far to the right the side reaches now.
+    pub(super) fn side_end(&self) -> Pixels {
+        if self.card_out() {
+            size::tools() + size::card()
+        } else {
+            size::tools()
+        }
+    }
+
+    /// Whether Home is what the card shows.
+    pub(super) fn shows_home(&self) -> bool {
+        self.card_out() && self.tools.tool == Tool::Home
+    }
+
+    fn side_changed(&self, cx: &mut Context<Self>) {
+        gpui::App::notify(cx, self.side.layer.entity_id());
+    }
+
+    /// What stands in the card, as a column of the card's width and height.
+    fn card_of(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        match tool {
+            Tool::Home => return self.home_card(window, cx),
+            Tool::Bell => self.bell_card(cx),
+            _ => return div().into_any_element(),
+        }
+        .size_full()
+        .p(space::s8())
+        .into_any_element()
+    }
+
+    // How it comes and goes ---------------------------------------------------
+
+    /// Keeps the card beside the page, or hides it.
+    pub(super) fn keep_card(&mut self, keep: bool, cx: &mut Context<Self>) {
+        let reduce = self.reduce();
+        self.tools.kept.turn(keep, reduce);
+        self.tools.out.turn(keep, reduce);
+        self.tools.over = false;
+        self.tools.near.send_away();
+        cx.notify();
+    }
+
+    /// Slides the hidden card out over the page.
+    fn come_out(&mut self, cx: &mut Context<Self>) {
+        if self.keeps_card() || self.tools.over {
+            return;
+        }
+        self.tools.over = true;
+        let reduce = self.reduce();
+        self.tools.out.turn(true, reduce);
+        self.side_changed(cx);
+    }
+
+    /// Slides it away again. Whether it was out.
+    pub(super) fn go_in(&mut self, cx: &mut Context<Self>) -> bool {
+        if !std::mem::take(&mut self.tools.over) {
+            return false;
+        }
+        let reduce = self.reduce();
+        self.tools.out.turn(false, reduce);
+        self.tools.near.send_away();
+        self.side_changed(cx);
+        true
+    }
+
+    /// Something in the card is being used, wherever the pointer is.
+    fn card_held(&self, window: &Window, cx: &Context<Self>) -> bool {
+        menus_open()
+            || self.menu_subject(cx).is_some()
+            || self.side.renaming.is_some()
+            || self.side.dragging()
+            || cx.has_active_drag()
+            || self.writes_in_card(window, cx)
+    }
+
+    /// The keyboard is in a field of the card.
+    fn writes_in_card(&self, window: &Window, cx: &Context<Self>) -> bool {
+        self.side.card_focus.contains_focused(window, cx)
+            && window
+                .context_stack()
+                .iter()
+                .any(|part| part.contains("Input") || part.contains("Textarea"))
+    }
+
+    fn zone(&self, at: Point<Pixels>, window: &Window) -> Zone {
+        let whole = window.viewport_size();
+        let inside = Bounds::new(Point::default(), whole).contains(&at);
+        if !inside {
+            return Zone::Away;
+        }
+        let card = card(whole);
+        if self.tools.over {
+            // The button that keeps it lies above it.
+            let on = at.x < card.right() + space::s12() && at.y >= card.top() - space::s12()
+                || at.x < size::corner() + space::s8();
+            return if on { Zone::Card } else { Zone::Away };
+        }
+        // Who goes for the bell or their own picture wants a press there.
+        let foot = whole.height - size::rim() - size::tool_step() * 2.;
+        let on = at.x < size::tools() && at.y >= top() && (at.y < foot || at.x <= px(1.));
+        if on {
+            Zone::Line
+        } else {
+            Zone::Away
+        }
+    }
+
+    fn pointer_moved(
+        &mut self,
+        at: Option<Point<Pixels>>,
+        pressed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.keeps_card() {
+            return;
+        }
+        let over = self.tools.over;
+        // A press that goes on belongs to whatever it began on, unless it
+        // brings something along.
+        let busy = !over
+            && (pressed && !cx.has_active_drag() && !self.canvas.read(cx).carries()
+                || menus_open()
+                || !window.is_window_active());
+        let zone = match at {
+            Some(at) if !busy => self.zone(at, window),
+            _ => Zone::Away,
+        };
+        let held = over && zone == Zone::Away && self.card_held(window, cx);
+        let now = cx.background_executor().now();
+        let at = at.unwrap_or_default();
+        let turn = self.tools.near.moved(zone, at, over, held, now);
+        self.turn_card(turn, window, cx);
+    }
+
+    fn turn_card(&mut self, turn: Turn, window: &mut Window, cx: &mut Context<Self>) {
+        match turn {
+            Turn::Nothing => self.tools.wake = None,
+            Turn::Come => self.come_out(cx),
+            Turn::Go => {
+                self.go_in(cx);
+            }
+            Turn::Later(wait) => {
+                let due = cx.background_executor().now() + wait;
+                // A timer that rings early asks again.
+                if self.tools.wake.as_ref().is_some_and(|(at, _)| *at <= due) {
+                    return;
+                }
+                let task = cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(wait).await;
+                    let _ = this.update_in(cx, |s, window, cx| {
+                        s.tools.wake = None;
+                        if s.keeps_card() {
+                            return;
+                        }
+                        let (over, now) = (s.tools.over, cx.background_executor().now());
+                        let held = over && s.card_held(window, cx);
+                        let turn = s.tools.near.turn(over, held, now);
+                        s.turn_card(turn, window, cx);
+                    });
+                });
+                self.tools.wake = Some((due, task));
+            }
+        }
+    }
+
+    /// Hears where the pointer goes, over the pages too.
+    fn follow_pointer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let owner = cx.weak_entity();
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let moved = owner.clone();
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let pressed = e.pressed_button.is_some();
+                        let _ = moved.update(cx, |s, cx| {
+                            s.pointer_moved(Some(e.position), pressed, window, cx)
+                        });
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseExitEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = owner.update(cx, |s, cx| s.pointer_moved(None, false, window, cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+    }
+
+    // What a press does -------------------------------------------------------
+
+    /// The tool the line marks: what is whole in the middle where the card
+    /// can't show it, else what is in the card.
+    fn chosen_tool(&self) -> Tool {
+        let open = self.places.open;
+        let group = (open == Some(Panel::Settings)).then(|| self.settings_group());
+        Tool::FIRST
+            .into_iter()
+            .chain(Tool::MORE)
+            .filter(|tool| !tool.in_card())
+            .find(|tool| {
+                open.is_some() && tool.whole() == open
+                    || group.is_some() && tool.settings() == group
+            })
+            .unwrap_or(self.tools.tool)
+    }
+
+    pub(super) fn show_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
+        if !tool.in_card() {
+            if let Some(panel) = tool.whole() {
+                self.show_panel(Some(panel), cx);
+            } else if let Some(group) = tool.settings() {
+                self.show_settings(group, cx);
+            }
+            return;
+        }
+        // Home is also the way back from what stands whole in the middle.
+        if tool == Tool::Home {
+            self.show_panel(None, cx);
+        }
+        self.tools.tool = tool;
+        self.come_out(cx);
+        if !self.keeps_card() && window.last_input_was_keyboard() {
+            self.tools.near.called();
+        }
+        cx.notify();
+    }
+
+    /// Another window changed what is pinned.
+    pub(crate) fn read_pins(&mut self, kept: &PreferenceValue, cx: &mut Context<Self>) {
+        self.tools.pins = pinned(kept);
+        self.side_changed(cx);
+    }
+
+    pub(super) fn pin_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        let pins = &mut self.tools.pins;
+        if pins.contains(&tool) {
+            pins.retain(|pin| *pin != tool);
+        } else {
+            pins.push(tool);
+        }
+        let words: Vec<_> = pins.iter().map(|tool| tool.word()).collect();
+        self.enqueue(m::Ask::Set(SettingChange::Set(
+            Preference::Tools,
+            PreferenceValue::Text(words.join("\n")),
+        )));
+        self.side_changed(cx);
+    }
+
+    // Drawing -----------------------------------------------------------------
+
+    /// The button that keeps or hides the card, in the corner beside the
+    /// system's buttons, or over the line where those stand elsewhere.
+    fn corner_button(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        let side = size::control_m();
+        let middle = if self.corner(window) > px(0.) {
+            size::corner() - space::s6() - side / 2.
+        } else {
+            size::tools() / 2.
+        };
+        let name = if self.keeps_card() {
+            "Hide the sidebar"
+        } else {
+            "Keep the sidebar open"
+        };
+        div()
+            .absolute()
+            .left((middle - side / 2.).round())
+            .top(size::rim() + (size::field_bar() - side) / 2.)
+            .child(
+                Button::icon("toggle-sidebar", Sign::Sidebar, name)
+                    .help_keys(self.shortcut("sidebar.toggleCompact"))
+                    .on_press(self.on_shell(cx, |s, _, cx| s.toggle_sidebar(cx))),
+            )
+    }
+
+    /// How far the system's buttons reach into the window from the left, when
+    /// they stand there.
+    pub(super) fn corner(&self, window: &Window) -> Pixels {
+        if self.chrome == Chrome::Mac && !window.is_fullscreen() {
+            size::corner()
+        } else {
+            px(0.)
+        }
+    }
+
+    fn tool_button(&self, tool: Tool, chosen: bool, cx: &Context<Self>) -> ToolButton {
+        ToolButton::new(tool.name(), tool.sign())
+            .keys(self.keys_of(tool.command()))
+            .chosen(chosen)
+            .place(&self.tools.slip, tool as u128)
+            .on_press(self.on_shell(cx, move |s, window, cx| s.show_tool(tool, window, cx)))
+    }
+
+    fn more_menu(&self, cx: &Context<Self>) -> Menu {
+        let rows = Tool::MORE.into_iter().map(|tool| {
+            let pinned = self.tools.pins.contains(&tool);
+            let pin = if pinned {
+                format!("Take {} out of the toolbar", tool.name())
+            } else {
+                format!("Keep {} in the toolbar", tool.name())
+            };
+            self.menu_command(tool.word(), tool.name(), tool.sign(), tool.command())
+                .also(
+                    Sign::Pushpin,
+                    pin,
+                    pinned,
+                    self.on_shell(cx, move |s, _, cx| s.pin_tool(tool, cx)),
+                )
+                .on_press(self.on_shell(cx, move |s, window, cx| s.show_tool(tool, window, cx)))
+        });
+        Menu::new("more-tools", size::menu_wide() + space::s24())
+            .tall_lines()
+            .group(rows.collect())
+    }
+
+    fn tool_line(&self, out: f32, cx: &Context<Self>) -> impl IntoElement {
+        let private = self.store.link.private;
+        let chosen = self.chosen_tool();
+        // What would be kept is not offered where nothing is.
+        let tools = if private {
+            vec![Tool::Home, Tool::Downloads]
+        } else {
+            let pins = self.tools.pins.iter().copied();
+            Tool::FIRST.into_iter().chain(pins).collect()
+        };
+        let more = (!private).then(|| {
+            let within = Tool::MORE.contains(&chosen) && !tools.contains(&chosen);
+            let slip = self.tools.slip.clone();
+            Opens::new(
+                "more",
+                move |open, press| {
+                    ToolButton::new("More", Sign::MoreFull)
+                        .chosen(within)
+                        .place(&slip, u128::MAX)
+                        .open(open)
+                        .on_press(move |window, cx| press(window, cx))
+                },
+                Body::Menu(self.more_menu(cx)),
+            )
+            .beside(false)
+        });
+        let (name, face) = self.whose();
+        let person = Opens::new(
+            "person",
+            move |open, press| {
+                ToolButton::person(name.clone(), Avatar::new(name).face(face))
+                    .open(open)
+                    .on_press(move |window, cx| press(window, cx))
+            },
+            Body::Menu(self.person_menu(cx)),
+        )
+        .beside(true)
+        .asked(self.tools.person_asked);
+        let bell = (!private).then(|| {
+            self.tool_button(Tool::Bell, chosen == Tool::Bell, cx)
+                .waits(self.waiting() > 0)
+        });
+        let rest = div().id("side-rest").flex_1().w_full();
+        div()
+            .id("tools")
+            .role(gpui::Role::TabList)
+            .aria_label("Tools")
+            .key_context("Tools")
+            .absolute()
+            .left_0()
+            .top(top())
+            .bottom(size::rim() - (size::tool_step() - size::tool()))
+            .w(size::tools())
+            .flex()
+            .flex_col()
+            .child(
+                // The plate says that something is open, so it goes with the
+                // card. What stands whole in the middle keeps it.
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(if chosen.in_card() { out } else { 1. })
+                    .child(
+                        Slip::new("tool", &self.tools.slip, radius::card()).ground(Ground::Tools),
+                    ),
+            )
+            .children(
+                tools
+                    .into_iter()
+                    .map(|tool| self.tool_button(tool, tool == chosen, cx)),
+            )
+            .children(more)
+            .child(drag_area(rest, self.chrome))
+            .children(bell)
+            .child(person)
+    }
+
+    pub(super) fn render_side(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        #[cfg(any(test, feature = "measure"))]
+        crate::shell::bench::SIDE.with(|n| n.set(n.get() + 1));
+
+        let now = self.tools.now.take();
+        let now = now.unwrap_or_else(|| cx.background_executor().now());
+        if self.tools.out.step(now) {
+            let layer = self.side.layer.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(layer));
+            window.request_animation_frame();
+        }
+        let out = self.tools.out.part();
+        let well = self.well();
+        let whole = window.viewport_size();
+        let band = div()
+            .id("side-band")
+            .absolute()
+            .left_0()
+            .top_0()
+            .h(top())
+            .w(well.left());
+        let mut side = div()
+            .absolute()
+            .inset_0()
+            .child(drag_area(band, self.chrome));
+        if out > 0. {
+            side = side.children(self.render_card(card(whole), well.left(), out, window, cx));
+        } else {
+            self.side.put_away();
+        }
+        side.child(self.tool_line(out, cx))
+            .child(self.corner_button(window, cx))
+            .child(self.follow_pointer(cx))
+            .into_any_element()
+    }
+
+    fn render_card(
+        &mut self,
+        card: Bounds<Pixels>,
+        page: Pixels,
+        out: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let seen = Bounds::new(
+            card.origin,
+            gpui::size((card.size.width * out).round(), card.size.height),
+        );
+        let over = (seen.right() - page).max(px(0.)) / seen.size.width.max(px(1.));
+        let over = over.min(1.);
+        let tool = self.tools.tool;
+        let content = self.card_of(tool, window, cx);
+        // It comes out of the line, its far side first.
+        let content = div()
+            .id(("card", tool as usize))
+            .absolute()
+            .top_0()
+            .right_0()
+            .w(card.size.width)
+            .h(card.size.height)
+            .opacity(between(out, 0.1, 0.7))
+            .child(content);
+        let slot = div()
+            .id("side-card")
+            .track_focus(&self.side.card_focus)
+            .absolute()
+            .left(seen.left())
+            .top(seen.top())
+            .w(seen.size.width)
+            .h(seen.size.height)
+            .rounded(radius::well().min(seen.size.width / 2.))
+            .overflow_hidden()
+            .occlude()
+            .when(tool == Tool::Home, |el| {
+                el.on_scroll(cx.listener(Self::swipe_space))
+            })
+            .when(over > 0., |el| {
+                el.child(covers("card-over-page", window, cx))
+            })
+            .when(self.tools.over, |el| {
+                el.on_mouse_down_out(cx.listener(|s, e: &gpui::MouseDownEvent, _, cx| {
+                    // A press on the line or in a menu is still about it.
+                    if e.position.x >= size::tools() && !menus_open() {
+                        s.go_in(cx);
+                    }
+                }))
+            })
+            .child(content);
+        let mut parts = vec![
+            kit::ground(seen, 1. - over, page).into_any_element(),
+            slot.into_any_element(),
+        ];
+        if tool == Tool::Home {
+            parts.extend(self.beside_home(card, cx));
+        }
+        parts
+    }
+}

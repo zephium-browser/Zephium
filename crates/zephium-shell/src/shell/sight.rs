@@ -17,7 +17,7 @@ const AIR: f32 = 24.;
 impl Shell {
     /// The canvas and the part of it nothing covers, as the layout is heading.
     pub(super) fn area(&self) -> camera::Area {
-        let well = self.well_at(self.sidebar.target());
+        let well = self.settled_well();
         let side = |v: gpui::Pixels| f32::from(v);
         let (x, y) = (side(well.left()), side(well.top()));
         let (w, h) = (
@@ -39,18 +39,20 @@ impl Shell {
         }
     }
 
-    /// The canvas in the window, beside as much of the sidebar as shows.
+    /// The canvas in the window, beside as much of the cards as is kept.
     pub(super) fn well(&self) -> gpui::Bounds<gpui::Pixels> {
-        self.well_at(self.sidebar.value())
+        self.well_with(self.tools.kept.part(), self.aside_part())
     }
 
-    pub(super) fn well_at(&self, sidebar: f32) -> gpui::Bounds<gpui::Pixels> {
+    /// The same once everything lies still.
+    pub(super) fn settled_well(&self) -> gpui::Bounds<gpui::Pixels> {
+        self.well_with(self.tools.kept.goal(), self.aside_goal())
+    }
+
+    fn well_with(&self, card: f32, aside: f32) -> gpui::Bounds<gpui::Pixels> {
         let (w, h) = self.size;
-        zephium_ui::parts::ground::well_with_width(
-            gpui::size(gpui::px(w), gpui::px(h)),
-            sidebar,
-            self.side_width(),
-        )
+        let window = gpui::size(gpui::px(w), gpui::px(h));
+        zephium_ui::parts::ground::well(window, card, aside)
     }
 
     /// Goes along to a page an agent opened, as near as it takes to see what

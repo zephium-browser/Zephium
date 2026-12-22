@@ -1105,7 +1105,7 @@ impl Shell {
         div()
             .id(("start-step", step as usize))
             .absolute()
-            .top(size::sidebar_top())
+            .top(size::rim() + size::field_bar())
             .bottom(foot())
             .left(apart() * off)
             .w_full()
@@ -1299,7 +1299,7 @@ impl Shell {
                         .top_0()
                         .left_0()
                         .w_full()
-                        .h(size::sidebar_top()),
+                        .h(size::rim() + size::field_bar()),
                     chrome,
                 ))
                 .children(field)

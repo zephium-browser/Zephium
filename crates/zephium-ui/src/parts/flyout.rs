@@ -42,6 +42,17 @@ thread_local! {
     static CLOSED: RefCell<Option<(Instant, Lent)>> = const { RefCell::new(None) };
     /// Where every panel that is out was placed last.
     static PANELS: RefCell<Vec<Weak<Cell<Bounds<Pixels>>>>> = const { RefCell::new(Vec::new()) };
+    /// Of those, the ones that come out of a button.
+    static MENUS: RefCell<Vec<Lent>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Whether a menu or a small panel is out of its button.
+pub fn menus_open() -> bool {
+    MENUS.with_borrow_mut(|menus| {
+        menus.retain(|menu| menu.strong_count() > 0);
+        let mut there = menus.iter().filter_map(Weak::upgrade);
+        there.any(|menu| !menu.get().is_empty())
+    })
 }
 
 /// Remembers where something that lies over the window stands, for as long as
@@ -120,6 +131,7 @@ impl Flyout {
         let (submenu, out) = (Spot::default(), Spot::default());
         stands(&submenu);
         stands(&out);
+        MENUS.with_borrow_mut(|menus| menus.push(Rc::downgrade(&out)));
         Self {
             opening: Arrival::new(),
             open: false,
@@ -279,6 +291,8 @@ pub(super) fn panel(
 pub(super) struct Line {
     pub press: Option<Handler>,
     pub disabled: bool,
+    /// The second thing it does.
+    pub also: Option<Handler>,
     /// The lines of its submenu.
     pub inside: Vec<Line>,
 }
@@ -388,6 +402,8 @@ fn keys(
             } else if key != "right" {
                 let inner = inner.to_vec();
                 pick(flyout, &inner, at, window, cx);
+            } else if let Some(also) = inner[at].also.clone() {
+                also(window, cx);
             }
             return;
         }
@@ -610,6 +626,7 @@ pub struct Opens {
     trigger: Trigger,
     body: Body,
     asked: usize,
+    beside: Option<Align>,
 }
 
 impl Opens {
@@ -626,7 +643,14 @@ impl Opens {
             trigger: Box::new(move |open, press| trigger(open, press).into_any_element()),
             body,
             asked: 0,
+            beside: None,
         }
+    }
+    /// Stands to the right of the button, their tops in one line, or their
+    /// feet when the button is at the foot of the window.
+    pub fn beside(mut self, foot: bool) -> Self {
+        self.beside = Some(if foot { Align::End } else { Align::Start });
+        self
     }
     /// How often it was asked for from elsewhere, like a key: it opens each
     /// time this has grown.
@@ -683,14 +707,36 @@ impl RenderOnce for Opens {
                 cx.stop_propagation();
                 toggle(&press, window, cx)
             });
+        if let Some(align) = self.beside {
+            let at = place.get();
+            let content = surface(&flyout, self.body, From::Beside, window, cx);
+            return div()
+                .relative()
+                .child(trigger)
+                .child(
+                    canvas(move |bounds, _, _| place.set(bounds), |_, _, _, _| ())
+                        .absolute()
+                        .size_full(),
+                )
+                .children(content.map(|content| {
+                    let beside = Positioner::side(at)
+                        .placement(Placement::Right)
+                        .align(align)
+                        .offset(space::s4())
+                        .margin(space::s8())
+                        .occlude();
+                    deferred(beside.child(content)).with_priority(POPUP_PRIORITY)
+                }))
+                .into_any_element();
+        }
         let content = surface(&flyout, self.body, From::of(self.anchor), window, cx);
         let popup = Popup::new(self.id, trigger)
             .anchor(self.anchor)
             .offset(space::s4())
             .on_position(move |_, trigger| place.set(trigger));
         match content {
-            Some(content) => popup.content(content),
-            None => popup,
+            Some(content) => popup.content(content).into_any_element(),
+            None => popup.into_any_element(),
         }
     }
 }

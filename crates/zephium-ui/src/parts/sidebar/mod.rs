@@ -1,5 +1,5 @@
-//! The sidebar: your apps, a space with its workspaces, what the open one
-//! holds, and what is always there.
+//! Home, as it stands in the card: a space, who is at work, its workspaces as
+//! a tree with what the open one holds, and your apps.
 //!
 //! It draws plain values. Its owner keeps what is chosen, folded, renamed and
 //! scrolled, and hears every press.
@@ -13,37 +13,25 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, Anchor, AnyElement, App, FocusHandle, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, RenderOnce, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window, WindowControlArea,
+    StatefulInteractiveElement, StyleRefinement, Styled, Window,
 };
 use gpui_component::hover_card::HoverCard;
 
+use super::row::Twig;
+use super::tools::CardHead;
 use super::{
-    AppTile, Badge, Body, Button, ButtonSize, Fold, Ground, Held, Menu, Opens, Place, Pointer,
-    Slip, TabRow, Tone,
+    AppTile, Body, Button, ButtonSize, Fold, Ground, Held, Menu, Opens, Place, Pointer, Slip,
+    TabRow,
 };
 use crate::parts::{Lead, Private};
 use crate::sign::Sign;
-use crate::tokens::{motion, radius, size, space, ActiveLook, Look};
+use crate::tokens::{motion, radius, size, space, ActiveLook};
 pub use ends::Ghost;
-use ends::{PersonRow, SpaceName};
-
-/// Which window controls share the top band.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Band {
-    /// The system's buttons sit in it; a drag moves the window.
-    Mac,
-    /// The window's buttons are elsewhere; the band moves the window.
-    Windows,
-    /// A picture of a window, with its buttons drawn.
-    #[default]
-    Still,
-}
+use ends::SpaceName;
 
 #[derive(IntoElement)]
 pub struct Sidebar {
     model: SidebarModel,
-    width: gpui::Pixels,
-    narrow: bool,
     offset: gpui::Pixels,
     next: Option<SidebarModel>,
     fade: bool,
@@ -52,20 +40,16 @@ pub struct Sidebar {
     space_editor: Option<AnyElement>,
     space_menu: Option<Menu>,
     space_mark: Option<(Sign, u8)>,
-    person_menu: Option<Menu>,
-    person_asked: usize,
-    over_foot: Option<AnyElement>,
+    doing: Vec<AnyElement>,
+    over_apps: Option<AnyElement>,
     list: ScrollHandle,
     focus: Option<FocusHandle>,
-    band: Band,
 }
 
 impl Sidebar {
     pub fn new(model: SidebarModel, actions: SidebarActions) -> Self {
         Self {
             model,
-            width: size::sidebar(),
-            narrow: false,
             offset: gpui::px(0.),
             next: None,
             fade: false,
@@ -74,18 +58,11 @@ impl Sidebar {
             space_editor: None,
             space_menu: None,
             space_mark: None,
-            person_menu: None,
-            person_asked: 0,
-            over_foot: None,
+            doing: Vec::new(),
+            over_apps: None,
             list: ScrollHandle::default(),
             focus: None,
-            band: Band::default(),
         }
-    }
-    pub fn width(mut self, width: gpui::Pixels, narrow: bool) -> Self {
-        self.width = width;
-        self.narrow = narrow;
-        self
     }
     pub fn slide(mut self, offset: gpui::Pixels, next: Option<SidebarModel>, fade: bool) -> Self {
         self.offset = offset;
@@ -112,19 +89,14 @@ impl Sidebar {
         self.space_menu = menu;
         self
     }
-    /// What comes out of the person's row.
-    pub fn person_menu(mut self, menu: Menu) -> Self {
-        self.person_menu = Some(menu);
+    /// Who is at work and what waits, in any space.
+    pub fn doing(mut self, doing: Vec<AnyElement>) -> Self {
+        self.doing = doing;
         self
     }
-    /// How often that menu was asked for by key.
-    pub fn person_asked(mut self, asked: usize) -> Self {
-        self.person_asked = asked;
-        self
-    }
-    /// Something under way that has to do with no workspace, like a download.
-    pub fn over_foot(mut self, line: Option<AnyElement>) -> Self {
-        self.over_foot = line;
+    /// What stands between the tree and the apps, like a download under way.
+    pub fn over_apps(mut self, line: Option<AnyElement>) -> Self {
+        self.over_apps = line;
         self
     }
     /// The list's scroll position, kept by the owner.
@@ -135,48 +107,6 @@ impl Sidebar {
     pub fn focus(mut self, focus: &FocusHandle) -> Self {
         self.focus = Some(focus.clone());
         self
-    }
-    pub fn band(mut self, band: Band) -> Self {
-        self.band = band;
-        self
-    }
-
-    fn top(&self, look: &Look) -> impl IntoElement {
-        let lights = div().flex().items_center().gap(space::s8()).children(
-            look.window_buttons
-                .map(|color| div().size(size::window_button()).rounded_full().bg(color)),
-        );
-        let hold = div().id("sidebar-band").flex_1().h_full();
-        let hold = match self.band {
-            Band::Still => hold,
-            Band::Windows => hold.window_control_area(WindowControlArea::Drag),
-            Band::Mac => hold.on_mouse_down(MouseButton::Left, |event, window, _| {
-                if event.click_count >= 2 {
-                    window.titlebar_double_click();
-                } else {
-                    window.start_window_move();
-                }
-            }),
-        };
-        let hide = Button::icon("hide-sidebar", Sign::Sidebar, "Hide the sidebar")
-            .help_keys(self.model.hide_keys.clone());
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(size::sidebar_top())
-            .when(self.narrow, |el| {
-                el.flex_col()
-                    .pb(space::s4())
-                    .h(size::sidebar_top() + size::control_m())
-            })
-            .when(!self.narrow, |el| el.pl(space::s8()))
-            .when(self.band == Band::Still, |el| el.child(lights))
-            .child(hold)
-            .child(match self.actions.on_hide.clone() {
-                Some(press) => hide.on_press(move |window, cx| press(window, cx)),
-                None => hide,
-            })
     }
 
     fn tiles(&self, cx: &App) -> Option<AnyElement> {
@@ -219,12 +149,8 @@ impl Sidebar {
         }
         let gap = space::s6();
         let side = space::s8();
-        let room = self.width - side * 2.;
-        let limit = if self.narrow {
-            1
-        } else {
-            ((room / size::control_l()) as usize).clamp(3, 5)
-        };
+        let room = size::card() - side * 2.;
+        let limit = ((room / size::control_l()) as usize).clamp(3, 5);
         let n = self.model.apps.len();
         let lines = n.div_ceil(limit);
         let tile = |(i, app): (usize, &SidebarApp), wide| {
@@ -320,7 +246,7 @@ impl Sidebar {
             let spare = n % lines;
             let from = base * row + row.min(spare);
             let count = base + usize::from(row < spare);
-            let columns = if self.narrow { 1 } else { count.max(3) };
+            let columns = count.max(3);
             let wide = (room - gap * (columns - 1) as f32) / columns as f32;
             let tiles = (from..from + count).map(|i| tile((i, &self.model.apps[i]), wide));
             div().flex().flex_none().gap(gap).children(tiles)
@@ -331,9 +257,7 @@ impl Sidebar {
                 .role(Role::Toolbar)
                 .aria_label("Apps")
                 // Keep the shadows inside the scroll mask on all four sides.
-                .mx(-side)
-                .mt(-side)
-                .mb(space::s12() - side)
+                .m(-side)
                 .p(side)
                 .min_h(size::control_l() + side * 2.)
                 .max_h(size::sidebar_top() * 3. + side * 2.)
@@ -352,14 +276,20 @@ impl Sidebar {
         let name = SpaceName {
             mark: self.space_mark,
             name: self.model.space.clone(),
-            narrow: self.narrow,
             open: false,
             press: None,
         };
         let menu = self.space_menu.take().filter(|_| !self.model.private);
         let name = match (self.space_editor.take(), menu) {
-            _ if self.model.private => Private::new().into_any_element(),
-            (Some(editor), _) => div().flex_1().child(editor).into_any_element(),
+            _ if self.model.private => div()
+                .pl(space::s8())
+                .child(Private::new())
+                .into_any_element(),
+            (Some(editor), _) => div()
+                .flex_1()
+                .pl(space::s8())
+                .child(editor)
+                .into_any_element(),
             (None, Some(menu)) => Opens::new(
                 "space-opens",
                 move |open, press| SpaceName {
@@ -372,8 +302,7 @@ impl Sidebar {
             .into_any_element(),
             (None, None) => name.into_any_element(),
         };
-        let mut add =
-            Button::icon("new-workspace", Sign::Add, "New workspace").size(ButtonSize::Small);
+        let mut add = Button::icon("new-workspace", Sign::Add, "New workspace");
         if let Some(keys) = self.model.new_keys.clone() {
             add = add.help_keys(keys);
         }
@@ -384,12 +313,7 @@ impl Sidebar {
             .flex()
             .flex_none()
             .items_center()
-            .h(size::row())
-            .when(!self.narrow, |el| {
-                el.pl(space::s8())
-                    .pr((size::control_m() - size::control_s()) / 2.)
-            })
-            .when(self.narrow, |el| el.flex_col().h(size::row() * 2.))
+            .h(CardHead::height())
             .child(name)
             .child(div().flex_1())
             .child(add)
@@ -408,6 +332,8 @@ impl Sidebar {
         let names = names(siblings.iter().map(|r| (r.name.as_ref(), r.kind)));
         let mut out = Vec::new();
         let mut skipped = 0;
+        let here = siblings.iter().position(SidebarRow::leads);
+        let last = siblings.len().saturating_sub(1);
         let spacer = |n: usize| {
             div()
                 .flex_none()
@@ -418,6 +344,15 @@ impl Sidebar {
             if depth == 0 {
                 walk.workspace = i;
             }
+            // The stem goes on below for the next of them, lit as far as the
+            // way to where you are.
+            let goes_on = (i < last).then(|| here.is_some_and(|here| here > i));
+            let twig = (depth > 0).then(|| Twig {
+                passes: walk.stems.clone(),
+                above: here.is_some_and(|here| here >= i),
+                branch: here == Some(i),
+                below: goes_on,
+            });
             let key = row.key;
             let at = walk.at;
             walk.at += 1;
@@ -433,14 +368,20 @@ impl Sidebar {
                 skipped = 0;
             }
             if visible {
-                out.push(self.line(row, spoken, depth, at, walk, cx));
+                out.push(self.line(row, spoken, twig, at, walk, cx));
             }
             if row.inside.is_empty() {
                 continue;
             }
             let open = row.is_open(self.model.current);
             let from = walk.at;
+            if depth > 0 {
+                walk.stems.push(goes_on);
+            }
             let rows = self.rows(&row.inside, depth + 1, walk, cx);
+            if depth > 0 {
+                walk.stems.pop();
+            }
             let count = walk.at - from;
             if !open {
                 walk.at = from;
@@ -479,12 +420,13 @@ impl Sidebar {
         &mut self,
         row: &SidebarRow,
         spoken: SharedString,
-        depth: usize,
+        twig: Option<Twig>,
         at: usize,
         walk: &Walk,
         cx: &App,
     ) -> AnyElement {
         let key = row.key;
+        let depth = twig.as_ref().map_or(0, Twig::depth);
         let renaming = self.model.renaming == Some(key);
         let mut held = Held {
             focused: self.model.cursor == Some(key),
@@ -505,8 +447,7 @@ impl Sidebar {
             .lead(row.lead.clone())
             .chosen(row.selected || (row.chosen && !walk.selection))
             .when(!row.selected, |el| el.place(&walk.place, key.number()))
-            .icons_only(self.narrow)
-            .inside(depth)
+            .hangs(twig)
             .in_list()
             .held(held);
         if let Some(end) = row.end.clone() {
@@ -530,8 +471,7 @@ impl Sidebar {
         if let Some(editor) = self.editor.take_if(|_| renaming) {
             el = el.editor(editor);
         }
-        if !self.narrow
-            && !renaming
+        if !renaming
             && self.actions.moving.is_none()
             && !matches!(key, RowKey::Item(OutlineKey::Slot(_)))
         {
@@ -627,11 +567,7 @@ impl Sidebar {
         };
         let wrapped = wrapped.child(el).when(insert, |row| {
             // Keep the gap inside the drop area as the following rows move down.
-            let left = if self.narrow {
-                space::s8()
-            } else {
-                TabRow::inset(depth) + size::icon_m() + space::s8()
-            };
+            let left = TabRow::inset(depth) + size::icon_m() + space::s8();
             let gap = div().relative().flex_none().h(size::row()).child(
                 div()
                     .absolute()
@@ -700,91 +636,6 @@ impl Sidebar {
             _ => wrapped.into_any_element(),
         }
     }
-
-    fn foot(&mut self, place: &Place) -> Vec<AnyElement> {
-        let foot = self.model.foot.clone();
-        let there = FootPlace::ALL.into_iter().filter(|_| !foot.alone);
-        let rows: Vec<_> = there
-            .map(|at| {
-                let (name, sign) = at.about();
-                let chosen = foot.open == Some(at);
-                let mut row = TabRow::new(name, name)
-                    .icons_only(self.narrow)
-                    .sign(sign)
-                    .chosen(chosen)
-                    .place(place, u128::MAX - at as u128);
-                let mut badge = None;
-                match at {
-                    FootPlace::NeedsYou if foot.needs_you > 0 => {
-                        row = row
-                            .strong()
-                            .spoken(format!("{name}, {} waiting", foot.needs_you));
-                        badge = Some(Badge::new(foot.needs_you.to_string(), Tone::Wait));
-                    }
-                    FootPlace::Tasks => {
-                        if let Some(count) = &foot.tasks {
-                            row = row
-                                .end(count.clone())
-                                .spoken(format!("{name}, {count} today"));
-                        }
-                    }
-                    _ => {}
-                }
-                if let Some(press) = self.actions.on_foot.clone() {
-                    row = row.on_press(move |window, cx| press(at, window, cx));
-                }
-                div()
-                    .relative()
-                    .flex_none()
-                    .child(row)
-                    .when_some(badge, |el, badge| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .right(space::s8())
-                                .top((size::row() - size::badge()) / 2.)
-                                .child(badge),
-                        )
-                    })
-                    .into_any_element()
-            })
-            .collect();
-        let narrow = self.narrow;
-        let (name, face) = (foot.person, foot.face);
-        let person = match self.person_menu.take() {
-            Some(menu) => Opens::new(
-                "person-opens",
-                move |open, press| PersonRow {
-                    narrow,
-                    name,
-                    face,
-                    open,
-                    press: Some(press),
-                },
-                Body::Menu(menu),
-            )
-            .anchor(Anchor::BottomLeft)
-            .asked(self.person_asked)
-            .into_any_element(),
-            None => PersonRow {
-                narrow,
-                name,
-                face,
-                open: false,
-                press: None,
-            }
-            .into_any_element(),
-        };
-        rows.into_iter()
-            .chain([div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .mt(space::s8())
-                .child(person)
-                .into_any_element()])
-            .collect()
-    }
 }
 
 /// Where the drawing of the list has come to, and what of it is in sight.
@@ -792,6 +643,8 @@ struct Walk {
     workspace: usize,
     selection: bool,
     place: Place,
+    /// The stems of the rows it is in, and whether each goes on below.
+    stems: Vec<Option<bool>>,
     /// The row it is at.
     at: usize,
     count: usize,
@@ -854,6 +707,7 @@ impl Sidebar {
                 .flat_map(|r| &r.inside)
                 .any(|r| r.selected),
             place: place.clone(),
+            stems: Vec::new(),
             at: 0,
             count: rows.iter().map(|row| row.count(current)).sum(),
             offset: -self.list.offset().y / size::row(),
@@ -881,76 +735,65 @@ impl Sidebar {
 
 impl RenderOnce for Sidebar {
     fn render(mut self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
         let place = Place::default();
-        let top = self.top(&look).into_any_element();
         let tiles = self.tiles(cx);
         let space = self.space();
-        let margin = self.over_foot.is_none();
-        // Let the app grid scroll before it crowds out the workspace list.
-        let header = if self.narrow {
-            size::row() * 2.
-        } else {
-            size::row()
-        };
-        let minimum = header
-            + if margin {
-                size::row() * 2. + space::s8()
-            } else {
-                size::row()
-            };
+        let margin = self.over_apps.is_none();
         // While sliding, the sheet cannot accept a press, drop or hover.
         let actions = (self.offset != gpui::px(0.)).then(|| std::mem::take(&mut self.actions));
         let list = self.tree(&place, margin, cx);
         if let Some(actions) = actions {
             self.actions = actions;
         }
-        let foot = self.foot(&place);
-        let width = self.width;
-        let offset = self.offset;
-        let fade = self.fade;
+        let (width, offset, fade) = (size::card(), self.offset, self.fade);
         let part = (offset.abs() / width).min(1.);
-        let sheet = |x, opacity| {
+        // The ring around a row and its slip reach past the list's sides.
+        let side = space::s8();
+        let sheet = |x, opacity: f32| {
             div()
                 .absolute()
                 .top_0()
                 .bottom_0()
                 .left(x)
                 .w(width)
-                .px(crate::tokens::space::s8())
+                .px(side)
                 .flex()
                 .flex_col()
                 .opacity(opacity)
         };
-        let current = sheet(
-            if fade { gpui::px(0.) } else { offset },
-            if fade { 1. - part } else { 1. },
-        )
-        .child(space)
-        .child(list);
+        let still = gpui::px(0.);
+        let here = || {
+            sheet(
+                if fade { still } else { offset },
+                if fade { 1. - part } else { 1. },
+            )
+        };
         let next = self.next.take().map(|model| {
-            let mut other =
-                Sidebar::new(model, SidebarActions::default()).width(width, self.narrow);
+            let mut other = Sidebar::new(model, SidebarActions::default());
             let name = other.space();
             let list = other.tree(&Place::default(), margin, cx);
             let x = if fade {
-                gpui::px(0.)
-            } else if offset < gpui::px(0.) {
+                still
+            } else if offset < still {
                 offset + width
             } else {
                 offset - width
             };
-            sheet(x, if fade { part } else { 1. })
-                .id("adjacent-space")
-                .child(name)
-                .child(list)
+            let there = || sheet(x, if fade { part } else { 1. });
+            (there().child(name), there().child(list))
         });
-        // The ring around a row and its slip reach past the list's sides.
-        let side = space::s8();
+        let (next_name, next_list) = match next {
+            Some((name, list)) => (Some(name), Some(list.id("adjacent-space"))),
+            None => (None, None),
+        };
+        // Who is at work is the same in every space, so it stays while they
+        // slide.
+        let doing = std::mem::take(&mut self.doing);
+        let busy = !doing.is_empty();
         div()
             .id("sidebar")
             .role(Role::Navigation)
-            .aria_label("Sidebar")
+            .aria_label("Home")
             .key_context("Sidebar")
             .when_some(self.focus, |el, focus| el.track_focus(&focus))
             .when_some(self.actions.on_key, |el, hear| {
@@ -958,29 +801,36 @@ impl RenderOnce for Sidebar {
             })
             .flex()
             .flex_col()
-            .flex_none()
-            .w(self.width)
-            .h_full()
-            .px(side)
-            .pb(side)
+            .size_full()
+            .p(side)
             .relative()
             .child(Slip::new("places", &place, radius::groove()).ground(Ground::Sidebar))
-            .child(top)
-            .children(tiles)
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .h(CardHead::height())
+                    .mx(-side)
+                    .overflow_hidden()
+                    .child(here().child(space))
+                    .children(next_name),
+            )
+            .children(doing)
             .child(
                 div()
                     .relative()
                     .flex_1()
-                    .min_h(minimum)
+                    .min_h(size::row() * 2.)
+                    .when(busy, |el| el.mt(space::s12()))
                     .mx(-side)
                     .overflow_hidden()
-                    .child(current)
-                    .children(next),
+                    .child(here().child(list))
+                    .children(next_list),
             )
             .children(
-                self.over_foot
+                self.over_apps
                     .map(|line| div().flex_none().py(space::s8()).child(line)),
             )
-            .children(foot)
+            .children(tiles)
     }
 }

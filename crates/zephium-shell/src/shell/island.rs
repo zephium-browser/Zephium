@@ -248,12 +248,7 @@ impl Shell {
         }
         let beside = self.beside_card(cx);
         let has_tools = self.island.voice.is_none() && self.has_tools(cx);
-        let room = if self.front.talk.is_some() {
-            self.first_width(well.width)
-        } else {
-            well.width
-        };
-        let most = room - space::s16() * 2.;
+        let most = well.width - space::s16() * 2.;
         let wide = size::ask().min(most - Island::pad() * 2.);
         let (over, held) = self.with_focus(wide, window, cx);
         let reduce = self.reduce();
@@ -315,7 +310,10 @@ impl Shell {
                 }));
             (el.into_any_element(), px(over_w), island.words.part())
         });
-        let at = point((room - now_w) / 2., well.height - space::s16() - now_h);
+        let at = point(
+            (well.width - now_w) / 2.,
+            well.height - space::s16() - now_h,
+        );
         let covers = Bounds::new(at, area(now_w, now_h));
         let seen = match (over, self.place) {
             (Over::Voice, _) => 1.,

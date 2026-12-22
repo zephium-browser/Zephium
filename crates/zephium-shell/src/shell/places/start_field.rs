@@ -272,6 +272,7 @@ impl Shell {
             well,
             open,
             beside: px(0.),
+            corners: (None, None),
             over: None,
             tall: tall(size::control_l() * rows),
         };

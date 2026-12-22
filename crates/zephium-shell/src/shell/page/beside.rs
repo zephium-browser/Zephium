@@ -200,23 +200,22 @@ impl Shell {
         let id = self.front.talk.as_ref()?.compare?;
         (self.card(id).is_some()
             && self.place.card() != Some(id)
-            && wide >= Self::task_width() + size::find())
-        .then_some(id)
+            && self.front.sides.card.is_none()
+            && wide >= size::find() * 2.)
+            .then_some(id)
     }
 
     /// How wide the canvas is, which the first page fills.
     pub(in crate::shell) fn first_width(&self, wide: Pixels) -> Pixels {
-        if (self.panel_beside() || self.front.talk.is_some())
+        if self.panel_beside()
             && matches!(self.place, Place::Open(_))
             && self.front.sides.card.is_none()
             && wide >= Self::task_width() + size::find()
         {
-            let room = wide - Self::task_width();
-            return if self.comparison_page(wide).is_some() {
-                ((room - gap()) / 2.).round()
-            } else {
-                room
-            };
+            return wide - Self::task_width();
+        }
+        if self.comparison_page(wide).is_some() {
+            return ((wide - gap()) / 2.).round();
         }
         let way = self.front.sides.way();
         (wide + (self.first_settled(wide) - wide) * way).round()
@@ -242,13 +241,8 @@ impl Shell {
         let mut sides = vec![(id, Bounds::new(point(px(0.), top), gpui::size(first, high)))];
         if let Some(second) = self.comparison_page(wide) {
             let at = first + gap();
-            sides.push((
-                second,
-                Bounds::new(
-                    point(at, top),
-                    gpui::size(wide - Self::task_width() - at, high),
-                ),
-            ));
+            let room = Bounds::new(point(at, top), gpui::size(wide - at, high));
+            sides.push((second, room));
         } else if let Some(second) = self.front.sides.card.filter(|_| first < wide) {
             let room = (wide - gap() - self.first_settled(wide)).max(px(1.));
             let room = Bounds::new(point(first + gap(), top), gpui::size(room, high));
@@ -320,7 +314,6 @@ impl Shell {
         {
             self.pages.borrow_mut().blur(was, &self.focus, window, cx);
         }
-        self.front.talk = None;
         self.touch(card);
         self.pages.borrow_mut().focus_beside(card, window, cx);
         self.front.beside = Some(Beside {

@@ -501,21 +501,16 @@ impl Shell {
         let mut rows = Vec::new();
         let mode = self.word(P::Sidebar, "default");
         rows.push((
-            "sidebar show hide collapse expanded narrow icons".into(),
+            "sidebar show hide collapse expanded".into(),
             self.choice(
                 P::Sidebar,
                 "Sidebar",
-                "How much of it stays in view.".into(),
+                "Hidden, it comes out while the pointer is at the left edge.".into(),
                 vec![
                     ("Show".into(), V::Text("default".into())),
-                    ("Narrow".into(), V::Text("compact".into())),
                     ("Hide".into(), V::Text("hidden".into())),
                 ],
-                match mode.as_str() {
-                    "compact" => 1,
-                    "hidden" => 2,
-                    _ => 0,
-                },
+                usize::from(mode == "hidden"),
                 cx,
             ),
         ));

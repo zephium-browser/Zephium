@@ -324,15 +324,7 @@ pub(in crate::shell) fn wire(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stat
         s.show_panel(None, cx);
         s.new_note(String::new());
     }))
-    .on_action(cx.listener(|s, _: &AskField, w, cx| {
-        if !s.store.link.private {
-            s.show_panel(None, cx);
-            s.new_field(w, cx);
-            s.field.agent = Some(true);
-            s.suggest(cx);
-            cx.notify();
-        }
-    }))
+    .on_action(cx.listener(|s, _: &AskField, w, cx| s.ask_in_field(w, cx)))
     .on_action(cx.listener(|s, _: &HardReload, _, _| {
         if let Some(id) = s.open_page_id() {
             s.pages.borrow_mut().hard_reload(id);
@@ -378,6 +370,18 @@ pub(in crate::shell) fn wire(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stat
 }
 
 impl Shell {
+    /// Opens the field for the agent.
+    pub(in crate::shell) fn ask_in_field(&mut self, w: &mut gpui::Window, cx: &mut Context<Self>) {
+        if self.store.link.private {
+            return;
+        }
+        self.show_panel(None, cx);
+        self.new_field(w, cx);
+        self.field.agent = Some(true);
+        self.suggest(cx);
+        cx.notify();
+    }
+
     /// Goes to a place, or back from it when it is there already.
     pub(super) fn turn_to(&mut self, panel: Panel, cx: &mut Context<Self>) {
         if self.places.open == Some(panel) {

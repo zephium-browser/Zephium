@@ -29,10 +29,10 @@ impl Shell {
         if !matches!(self.card(id)?.kind, CardKind::Page(_)) {
             return None;
         }
-        let mut at = ground::well_with_width(
+        let mut at = ground::well(
             window.viewport_size(),
-            self.sidebar.target(),
-            self.side_width(),
+            self.tools.kept.goal(),
+            self.aside_goal(),
         );
         if self.front.beside.is_some() {
             at.size.width = self.first_settled(at.size.width);
@@ -42,16 +42,19 @@ impl Shell {
 
     /// Everything in the window, from the back to the front.
     fn parts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut moving = false;
         let now = cx.background_executor().now();
-        for spring in [&mut self.sidebar, &mut self.dock, &mut self.top] {
+        let mut moving = self.tools.kept.step(now);
+        self.tools.now = moving.then_some(now);
+        moving |= self.tools.aside.step(now);
+        for spring in [&mut self.dock, &mut self.top] {
             moving |= spring.step(now);
         }
         if moving {
-            let sidebar = self.side.layer.entity_id();
-            window.on_next_frame(move |_, cx| cx.notify(sidebar));
+            let side = self.side.layer.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(side));
             window.request_animation_frame();
         }
+        self.tools.corner = self.corner(window);
         let look = cx.look();
         let whole = window.viewport_size();
         let vw = f32::from(whole.width);
@@ -59,14 +62,14 @@ impl Shell {
         let resized = std::mem::replace(&mut self.size, size) != size;
         // A narrow window gives the canvas the room; the sidebar comes back
         // when the window widens, unless the person moved it themselves.
-        let narrow = vw < NARROW;
+        let narrow = whole.width < px(NARROW) + self.asks_width();
         if narrow != self.narrow {
             self.narrow = narrow;
-            if narrow && self.sidebar.target() > 0.5 {
-                self.sidebar.set(0., self.reduce());
+            if narrow && self.keeps_card() {
+                self.keep_card(false, cx);
                 self.side_aside = true;
             } else if !narrow && self.side_aside {
-                self.sidebar.set(1., self.reduce());
+                self.keep_card(true, cx);
                 self.side_aside = false;
             }
             window.request_animation_frame();
@@ -80,7 +83,7 @@ impl Shell {
         let (cw, ch) = (f32::from(well.size.width), f32::from(well.size.height));
         {
             let mut b = self.board.borrow_mut();
-            let settled = ground::well_with_width(whole, self.sidebar.target(), self.side_width());
+            let settled = self.settled_well();
             b.doc_width = f32::from(settled.size.width).max(320.);
             b.center = well.center();
         }
@@ -91,6 +94,7 @@ impl Shell {
             window.request_animation_frame();
         }
         self.follow_page(cx);
+        self.keep_aside(window, cx);
         let drawn = self.render_field(well, self.beside(), window, cx);
         self.keep_clear(cx);
         let mut overlays = Vec::new();
@@ -147,8 +151,8 @@ impl Shell {
                     seen: (*at + well.origin).intersect(&well),
                 })
                 .collect();
-            let resizing = self.side.resize.is_some()
-                || self.sidebar.moving()
+            let resizing = self.tools.kept.moving()
+                || self.tools.aside.moving()
                 || self.front.beside.as_ref().is_some_and(|b| b.held.is_some());
             let ended =
                 std::mem::replace(&mut self.pages.borrow_mut().resizing, resizing) && !resizing;
@@ -217,10 +221,6 @@ impl Shell {
                 overlays.push(b);
                 el
             });
-        let talk = self.render_talk(well.size, cx).map(|(el, b)| {
-            overlays.push(b);
-            el
-        });
         let panel = self.render_panel(cw, ch, window, cx).map(|(el, b)| {
             overlays.push(b);
             el
@@ -246,6 +246,10 @@ impl Shell {
             bottom: tokens::space::s24(),
             ..Default::default()
         }));
+        let aside = self.render_aside(whole, well.right(), cx).map(|(el, b)| {
+            overlays.extend(b);
+            el
+        });
         self.page_overlays = overlays;
 
         // Everything in the canvas counts from its corner.
@@ -397,7 +401,6 @@ impl Shell {
                     .into_any_element()
             })
             .children(offers)
-            .children(talk)
             .children(panel)
             .children(stopped)
             .child(head);
@@ -421,8 +424,10 @@ impl Shell {
         parts.push(drawn.outline.into_any_element());
         parts.push(drawn.field.into_any_element());
         parts.push(head::rim(self.chrome).into_any_element());
-        parts.extend(caption);
         parts.push(over.into_any_element());
+        parts.extend(aside);
+        parts.extend(caption);
+        parts.extend(self.render_face(whole.width, cx));
         parts
     }
 }

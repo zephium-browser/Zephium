@@ -396,6 +396,11 @@ impl Shell {
         self.follow_keys(cx);
     }
 
+    /// Which group of the settings was opened last.
+    pub(in crate::shell) fn settings_group(&self) -> Group {
+        self.everyday.settings.group
+    }
+
     /// Opens settings at one of their groups.
     pub fn show_settings(&mut self, group: Group, cx: &mut Context<Self>) {
         self.show_panel(Some(Panel::Settings), cx);
