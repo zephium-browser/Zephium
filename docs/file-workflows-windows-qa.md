@@ -7,20 +7,17 @@ floor and a current stable WebView2 runtime.
 
 ## Build an isolated candidate
 
-From a checkout of this repository, with the Rust/MSVC, Node, pnpm and
-WebView2 prerequisites installed. Install locked frontend/desktop dependencies
-using the normal repository setup, then run in PowerShell:
+Follow the [Windows setup](../CONTRIBUTING.md#setup). From the repository
+root, run the shell with a fresh temporary profile in PowerShell.
 
 ```powershell
-./scripts/qualification/build_file_workflows_windows.ps1
+cargo run --locked -p zephium-shell --bin zephium-shell -- --temporary
 ```
 
-The script runs native library/desktop tests, Chromium component tests, frontend
-checks/build/CSS gate, then builds a debug executable without an installer. It
-uses `app.zephium.files-integration-qa` and the explicit Windows QA configuration.
-The default output is `target/debug/zephium-desktop.exe`; respect
-`CARGO_TARGET_DIR` if configured. The script does not launch it. The QA feature
-cannot be used in release builds or combined with another QA identity. 
+Cargo builds and runs the debug executable at `target/debug/zephium-shell.exe`
+unless `CARGO_TARGET_DIR` overrides the target directory. Each launch creates
+a new profile. Record restart and recovery cases as untested unless the check
+can reopen the same isolated data. Keep installed profiles out of these checks.
 
 Start the generated-only fixture in a separate terminal:
 
@@ -170,7 +167,3 @@ lifecycle, as implemented.
   after profile changes, then follows events without history or idle polling.
 - Extended generated-only loopback fixtures cover empty, unknown-length and
   deliberately truncated responses plus a large data URL.
-- Added an isolated Windows debug QA configuration and
-  `scripts/qualification/build_file_workflows_windows.ps1`. The QA feature still
-  rejects release builds and mixed QA identities. Windows instructions and the
-  native acceptance matrix are in [file-workflows-windows-qa.md](file-workflows-windows-qa.md).
