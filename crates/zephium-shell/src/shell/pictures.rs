@@ -14,6 +14,7 @@ use super::*;
 use zephium_ui::Appearance;
 
 mod answers;
+mod extensions;
 mod field;
 mod first;
 mod search;
@@ -37,6 +38,7 @@ const SCENES: &[(&str, Play)] = &[
     ("arrival", search::arrival),
     ("first", first::scenes),
     ("settings", settings::scenes),
+    ("extensions", extensions::scenes),
 ];
 
 /// The time between two pictures of something that moves.
