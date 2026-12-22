@@ -92,8 +92,10 @@ impl SearchLayer {
         }
     }
 
-    /// What is drawn at `spot`, and what it is called.
-    fn face(&self, spot: Spot, sight: &Sight) -> Option<(AnyElement, SharedString)> {
+    /// What is drawn at `spot` in a place this wide, and what it is called.
+    fn face(&self, spot: Spot, wide: f32, sight: &Sight) -> Option<(AnyElement, SharedString)> {
+        // The ground of a row reaches past its words.
+        let words = wide - 2. * zephium_canvas::model::search::PAD;
         let shelf = self.shelf(spot);
         let scale = sight.scale;
         let dark = sight.look.is_dark();
@@ -139,11 +141,13 @@ impl SearchLayer {
                         let told = self.teller(page, icon, shelf, scale);
                         return Some((told.into_any_element(), name));
                     }
-                    let card = self.page_card(page, icon, shelf, scale);
+                    let mut card = self.page_card(page, icon, shelf, scale);
+                    card.wide = wide;
                     return Some((card.into_any_element(), name));
                 }
                 let picture = self.picture(page.picture.as_ref());
-                let row = self.page_row(i, page, icon, picture, shelf, scale);
+                let mut row = self.page_row(i, page, icon, picture, shelf, scale);
+                row.wide = words;
                 let name = row.title.clone();
                 (row.into_any_element(), name)
             }
@@ -166,19 +170,22 @@ impl SearchLayer {
             }
             Spot::Side(g, i) => match self.laid.sides.get(g)?.0 {
                 Beside::Voices => {
-                    let row = Self::voice_row(sheet.voices.get(i)?, shelf, scale);
+                    let mut row = Self::voice_row(sheet.voices.get(i)?, shelf, scale);
+                    row.wide = words;
                     let name = row.title.clone();
                     (row.into_any_element(), name)
                 }
                 Beside::Clips => {
                     let clip = sheet.clips.get(i)?;
                     let picture = self.picture(clip.picture.as_ref());
-                    let row = Self::clip_row(clip, picture, shelf, scale);
+                    let mut row = Self::clip_row(clip, picture, shelf, scale);
+                    row.wide = words;
                     let name = row.title.clone();
                     (row.into_any_element(), name)
                 }
                 kind => {
-                    let row = Self::short(sheet, kind, i, shelf, scale)?;
+                    let mut row = Self::short(sheet, kind, i, shelf, scale)?;
+                    row.wide = words;
                     let name = row.words.clone();
                     (row.into_any_element(), name)
                 }
@@ -223,7 +230,7 @@ impl SearchLayer {
             if !sight.seen.overlaps(rect.expand(Point::new(48., 0.))) {
                 continue;
             }
-            let Some((face, name)) = self.face(spot, sight) else {
+            let Some((face, name)) = self.face(spot, to.size.x, sight) else {
                 continue;
             };
             let seen = match spot {

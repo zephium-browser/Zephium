@@ -1,0 +1,192 @@
+//! Words that end where a person would end them. A line that is full never
+//! breaks a word in two: prose ends with its last whole sentence where that
+//! says enough, and anything else after its last whole word.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+
+use gpui::{App, SharedString};
+
+use super::shaped;
+use crate::tokens::Step;
+
+/// A sentence that fills less of the place than this leaves too much out.
+const ENOUGH: f32 = 1. / 3.;
+/// Zoomed out, letters stand a little wider than they were measured.
+const SPARE: f32 = 0.985;
+const KEPT: usize = 512;
+
+type Key = (u64, u32, u32, usize, bool);
+
+thread_local! {
+    static FITTED: RefCell<HashMap<Key, SharedString>> = RefCell::default();
+}
+
+/// `words` as far as they fit on `most` lines this wide.
+pub fn fit(words: &SharedString, step: Step, wide: f32, most: usize, cx: &App) -> SharedString {
+    fitted(words, step, wide, most, false, cx)
+}
+
+/// The same of prose, which may end with a sentence.
+pub fn fit_told(
+    words: &SharedString,
+    step: Step,
+    wide: f32,
+    most: usize,
+    cx: &App,
+) -> SharedString {
+    fitted(words, step, wide, most, true, cx)
+}
+
+fn fitted(
+    words: &SharedString,
+    step: Step,
+    wide: f32,
+    most: usize,
+    prose: bool,
+    cx: &App,
+) -> SharedString {
+    if words.is_empty() || wide <= 0. || most == 0 {
+        return words.clone();
+    }
+    let mut hasher = DefaultHasher::new();
+    (words.as_ref(), step.weight.to_bits()).hash(&mut hasher);
+    let size = f32::from(step.size).to_bits();
+    let key = (hasher.finish(), size, wide.to_bits(), most, prose);
+    if let Some(there) = FITTED.with_borrow(|all| all.get(&key).cloned()) {
+        return there;
+    }
+    // Where the line after the last one would begin.
+    let end = |text: &str| shaped(text, step, wide * SPARE, cx).get(most - 1).copied();
+    let out: SharedString = match cut(words, end(words), prose) {
+        None => words.clone(),
+        Some(mut out) => {
+            // What tells that it goes on needs room as well.
+            while end(&out).is_some() && shorten(&mut out) {}
+            out.into()
+        }
+    };
+    FITTED.with_borrow_mut(|all| {
+        if all.len() >= KEPT {
+            all.clear();
+        }
+        all.insert(key, out.clone());
+    });
+    out
+}
+
+const GOES_ON: char = '…';
+const LOOSE: [char; 12] = [' ', ',', ';', ':', '-', '–', '—', '(', '·', '•', '&', '.'];
+
+/// One word less. False when only one is left.
+fn shorten(text: &mut String) -> bool {
+    let kept = text.trim_end_matches(GOES_ON);
+    let Some(at) = kept.rfind(char::is_whitespace) else {
+        return false;
+    };
+    let kept = kept[..at].trim_end_matches(LOOSE).len();
+    if kept == 0 {
+        return false;
+    }
+    text.truncate(kept);
+    text.push(GOES_ON);
+    true
+}
+
+/// `text` as far as `end`, or all of it. `None` when it can stay as it is.
+fn cut(text: &str, end: Option<usize>, prose: bool) -> Option<String> {
+    // Prose that ends without a stop was cut before it came here.
+    let open = !text.ends_with(['.', '!', '?', '"', '”', '»', '’', ')', ':']);
+    if end.is_none() && !(open && prose) {
+        return None;
+    }
+    let room = &text[..end.unwrap_or(text.len())];
+    if prose
+        && let Some(at) = sentence(text, room.len())
+        && at as f32 >= room.len() as f32 * ENOUGH
+    {
+        return Some(text[..at].to_owned());
+    }
+    end?;
+    let whole =
+        text[room.len()..].starts_with(char::is_whitespace) || room.ends_with(char::is_whitespace);
+    let mut out = room.trim_end_matches(LOOSE).to_owned();
+    out.push(GOES_ON);
+    if !whole {
+        // A single word longer than the place is all there is to show.
+        shorten(&mut out);
+    }
+    Some(out)
+}
+
+/// Where the last sentence that ends within `most` bytes ends.
+fn sentence(text: &str, most: usize) -> Option<usize> {
+    // "e.g.", "St.", "J. Doe": a short word before the stop is no end.
+    let ends = |at: usize| {
+        let word = text[..at].rsplit(char::is_whitespace).next()?;
+        let letters = word.chars().filter(|c| c.is_alphanumeric()).count();
+        (letters > 2 && !word.contains('.')).then_some(())
+    };
+    let stops = text[..most].char_indices().rev();
+    stops
+        .filter(|(at, c)| match c {
+            '.' => ends(*at).is_some(),
+            '!' | '?' => true,
+            _ => false,
+        })
+        .map(|(at, _)| {
+            // A closing quote or bracket belongs to it.
+            let rest = &text[at + 1..];
+            let close = rest.chars().take_while(|c| "\"”»’)".contains(*c));
+            at + 1 + close.map(char::len_utf8).sum::<usize>()
+        })
+        .find(|end| {
+            let rest = &text[*end..];
+            let next = rest.trim_start().chars().next();
+            *end <= most
+                && rest.starts_with(char::is_whitespace)
+                && next.is_some_and(|c| !c.is_lowercase() && c != GOES_ON)
+        })
+}
+
+#[test]
+fn a_text_ends_with_a_sentence_or_a_whole_word() {
+    let end = |text: &str, at: &str| text.find(at).map(|i| i + at.len());
+    let two = "A thief steals secrets from dreams. He is given one last job to do.";
+    let first = "A thief steals secrets from dreams.";
+    assert_eq!(
+        cut(two, end(two, "He is giv"), true).as_deref(),
+        Some(first)
+    );
+    // A title has no sentences.
+    let want = Some("A thief steals secrets from dreams. He is…");
+    assert_eq!(cut(two, end(two, "He is giv"), false).as_deref(), want);
+    assert_eq!(cut(two, None, true), None);
+    // So little is not enough.
+    let short = "Yes. The tower is open every day of the year, holidays too";
+    let want = Some("Yes. The tower is open every day of…");
+    assert_eq!(
+        cut(short, end(short, "every day of"), true).as_deref(),
+        want
+    );
+    // The engine stopped in the middle of the next one.
+    let stopped = "The tower is open every day. Its last lift leaves at…";
+    let want = Some("The tower is open every day.");
+    assert_eq!(cut(stopped, None, true).as_deref(), want);
+    let stopped = "The tower is open every day. Its last lift leaves at";
+    assert_eq!(cut(stopped, None, true).as_deref(), want);
+    let one = "Its last lift leaves at half past ten, and…";
+    assert_eq!(cut(one, None, true), None);
+    // None of these ends anything.
+    let names = "It was built by G. Eiffel for St. Denis, e.g. Paris, in two years and more";
+    let want = Some("It was built by G. Eiffel for St. Denis, e.g. Paris, in two…");
+    assert_eq!(cut(names, end(names, "two ye"), true).as_deref(), want);
+    let said = "He called it “the basis of all progress.” Later he went home again";
+    let want = Some("He called it “the basis of all progress.”");
+    assert_eq!(cut(said, end(said, "Later he"), true).as_deref(), want);
+    assert_eq!(
+        cut("Donaudampfschiff", Some(5), true).as_deref(),
+        Some("Donau…")
+    );
+}

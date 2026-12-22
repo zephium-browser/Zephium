@@ -335,6 +335,7 @@ impl SearchLayer {
             self.first_results = None;
             self.finished_map = None;
         }
+        crate::person::read();
         let before = self.here();
         self.fold_now(cx);
         self.origin = origin;

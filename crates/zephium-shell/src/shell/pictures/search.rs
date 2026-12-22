@@ -336,7 +336,9 @@ fn told(name: &str) -> anyhow::Result<zephium_search::Known> {
             text: None,
             when: text(&v["when"]),
             price: None,
+            offers: None,
             picture: None,
+            good: zephium_search::Good::default(),
         })
     };
     let figure = |f: &serde_json::Value| {

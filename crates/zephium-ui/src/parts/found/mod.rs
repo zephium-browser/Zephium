@@ -6,12 +6,14 @@
 
 mod cable;
 mod facts;
+mod fit;
 mod picture;
 mod sheet;
 mod things;
 
 pub use cable::{cables, paint_cable, Cable};
 pub use facts::{Fact, Facts, Source};
+pub use fit::{fit, fit_told};
 pub use picture::{ground_for, Pane, Still};
 pub use sheet::{
     heading, width, ClipRow, Foot, Head, PageRow, Shelf, Short, Shot, Strip, Told, MARGIN,
@@ -95,7 +97,12 @@ pub fn lines(words: &str, step: Step, width: f32, most: usize, cx: &App) -> usiz
     {
         return 1;
     }
-    // Shaped as it is drawn, so a line that just fits is not counted as two.
+    (shaped(words, step, width, cx).len() + 1).min(most)
+}
+
+/// Where each line of `words` after the first begins, shaped as it is drawn,
+/// so a line that just fits is not counted as two.
+fn shaped(words: &str, step: Step, width: f32, cx: &App) -> Vec<usize> {
     let run = TextRun {
         len: words.len(),
         font: step.font(),
@@ -111,10 +118,18 @@ pub fn lines(words: &str, step: Step, width: f32, most: usize, cx: &App) -> usiz
         Some(px(width)),
         None,
     );
-    let count = shaped.map_or(1, |lines| {
-        lines.iter().map(|l| l.wrap_boundaries().len() + 1).sum()
-    });
-    count.min(most)
+    let mut out = Vec::new();
+    let mut from = 0;
+    for line in shaped.iter().flatten() {
+        if from > 0 {
+            out.push(from);
+        }
+        let runs = &line.unwrapped_layout.runs;
+        let begins = line.wrap_boundaries().iter();
+        out.extend(begins.map(|at| from + runs[at.run_ix].glyphs[at.glyph_ix].index));
+        from += line.len() + 1;
+    }
+    out
 }
 
 fn high(step: Step, lines: usize) -> f32 {

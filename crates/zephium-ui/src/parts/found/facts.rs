@@ -44,6 +44,8 @@ pub struct Facts {
 impl Facts {
     const HEIGHT: f32 = 36.;
     const LABEL: f32 = 116.;
+    /// As wide as a label may be before the value.
+    const NAME: f32 = Self::LABEL - 12.;
     /// A few names or a school with its city need a second line.
     const LINES: usize = 2;
     const SIGN: f32 = 14.;
@@ -56,7 +58,9 @@ impl Facts {
         let high = |fact: &Fact| {
             let mark = fact.page.as_ref().map_or(0., |_| Self::SIGN + Self::NEAR);
             let wide = wide - Self::LABEL - mark;
-            let more = lines(&fact.value, text::label(), wide, Self::LINES, cx) - 1;
+            let value = lines(&fact.value, text::label(), wide, Self::LINES, cx);
+            let name = lines(&fact.name, text::body(), Self::NAME, Self::LINES, cx);
+            let more = value.max(name) - 1;
             f32::from(text::reading().line) + more as f32 * f32::from(text::label().line)
         };
         self.facts.iter().map(high).sum()
@@ -138,9 +142,10 @@ impl RenderOnce for Facts {
                     .flex()
                     .py(air)
                     .child(
-                        say(fact.name, text::body(), 1, look.ink.tertiary, s)
+                        say(fact.name, text::body(), Self::LINES, look.ink.tertiary, s)
                             .flex_none()
-                            .w(s.at(Self::LABEL)),
+                            .w(s.at(Self::NAME))
+                            .mr(s.at(Self::LABEL - Self::NAME)),
                     )
                     .child(div().flex_1().min_w_0().flex().child(sourced(
                         value,
