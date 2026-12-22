@@ -2,38 +2,69 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use zephium_blocker::{
+    CompiledArtifactCacheConfig, PolicyCatalog, PolicySource, SourceFormat, SourceId,
+    StaticPolicyCatalog, WorkerBlocker,
+};
 use zephium_core::blocker::*;
+use zephium_core::ports::blocker::{BlockerCompileOutcome, BlockerCompiler, BlockerDispatch};
 
 pub const OBSERVE: &str = include_str!("../../../../scripts/blocker-lab/observe.js");
+pub const REJECT: &str = include_str!("../../../../scripts/blocker-lab/reject.js");
 pub const STYLE: &str = include_str!("../../src/host/content_style.js");
 pub const LITE: &str = "ddkjiahejlhfcafbddmgiahcphecmpfh";
 const SITES: &str = include_str!("../../../../scripts/blocker-lab/sites.txt");
 const HOSTS: &str = include_str!("../../../../scripts/blocker-corpus/hosts-allowed.txt");
+/// Rules for the local control page alone, so that hiding and scriptlets can
+/// be seen to act. They name no public host.
+const CONTROL_RULES: &str = "zlab.localhost##.zlab-specific\n\
+    zlab.localhost##+js(set-constant, zlabScriptlet, true)\n";
 
 pub struct Run {
     pub mode: String,
     pub output: PathBuf,
+    /// Where the lists were compiled ahead, by a process of their own.
+    pub prepared: PathBuf,
     pub rules: Option<Arc<ContentRules>>,
+    _worker: Option<Arc<WorkerBlocker>>,
 }
 
 impl Run {
     pub fn new() -> Self {
         let mode = std::env::var("LAB_MODE").unwrap();
-        assert!(matches!(mode.as_str(), "off" | "on" | "lite"));
-        let output = PathBuf::from(std::env::var_os("LAB_OUT").unwrap()).join(&mode);
-        std::fs::create_dir(&output).unwrap();
+        assert!(matches!(mode.as_str(), "prepare" | "off" | "on" | "lite"));
+        let root = PathBuf::from(std::env::var_os("LAB_OUT").unwrap());
+        let prepared = root.join("prepared");
+        let output = if mode == "prepare" {
+            prepared.clone()
+        } else {
+            root.join(&mode)
+        };
+        create(&output);
         let start = Instant::now();
-        let rules = (mode == "on").then(compile);
+        let (worker, rules) = match mode.as_str() {
+            "prepare" => (None, Some(compile(&prepared))),
+            // As the app does from its second start: the compiled policy is
+            // read back, and no list is parsed in the process being measured.
+            "on" => {
+                let (worker, rules) = load(&prepared);
+                (Some(worker), Some(rules))
+            }
+            _ => (None, None),
+        };
         if let Some(policy) = &rules {
             assert!(policy.coverage().has_blocking_entries());
             assert!(policy.navigation_policy().is_some());
             assert!(policy.cosmetics().unwrap().scriptlet_program().is_some());
-            println!("COMPILE {}", start.elapsed().as_millis());
+            let key = if mode == "prepare" { "COMPILE" } else { "LOAD" };
+            println!("{key} {}", start.elapsed().as_millis());
         }
         Self {
             mode,
             output,
+            prepared,
             rules,
+            _worker: worker,
         }
     }
 
@@ -58,20 +89,123 @@ impl Run {
         package
     }
 
-    pub fn visits(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+    /// Cases are site names, with `.2` and up for a repeated visit.
+    pub fn visits(&self) -> impl Iterator<Item = (String, &'static str)> {
         let ids = std::env::var("LAB_CASES").unwrap();
         ids.split(',')
             .map(|id| {
                 let pair = SITES
                     .lines()
                     .filter_map(|s| s.split_once(' '))
-                    .find(|(name, _)| *name == id)
+                    .find(|(name, _)| *name == site(id))
                     .unwrap();
-                assert!(admit(pair.1, None, self.rules.as_deref()));
-                pair
+                (id.to_owned(), pair.1)
             })
             .collect::<Vec<_>>()
             .into_iter()
+    }
+}
+
+fn site(id: &str) -> &str {
+    id.split('.').next().unwrap_or(id)
+}
+
+fn create(dir: &Path) {
+    let mut builder = std::fs::DirBuilder::new();
+    // A process started again after a failed visit finds its directory.
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir).unwrap();
+}
+
+fn seed() -> (PathBuf, Value) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/blocker-seed/v1");
+    let catalog: Value = serde_json::from_str(include_str!(
+        "../../../../assets/blocker-seed/v1/catalog.json"
+    ))
+    .unwrap();
+    assert_eq!(catalog["sources"].as_array().unwrap().len(), 9);
+    (dir, catalog)
+}
+
+fn identity() -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    let (_, catalog) = seed();
+    hash.update(catalog.to_string());
+    hash.update(CONTROL_RULES);
+    hash.finalize().into()
+}
+
+fn sources() -> StaticPolicyCatalog {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let (dir, catalog) = seed();
+    let mut sources: Vec<_> = catalog["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|source| {
+            let id = SourceId::new(source["id"].as_str().unwrap()).unwrap();
+            let file = std::fs::File::open(dir.join(format!("{}.txt.gz", id.as_str()))).unwrap();
+            let mut text = String::new();
+            flate2::read::GzDecoder::new(file)
+                .take(4 * 1024 * 1024 + 1)
+                .read_to_string(&mut text)
+                .unwrap();
+            assert_eq!(source["length"], text.len());
+            assert_eq!(
+                source["sha256"],
+                format!("{:x}", Sha256::digest(text.as_bytes()))
+            );
+            let trusted = zephium_blocker::official_source_trusts_scriptlets(&id);
+            let source = PolicySource::new(id, SourceFormat::Standard, Arc::from(text));
+            if trusted {
+                source.trusting_scriptlets()
+            } else {
+                source
+            }
+        })
+        .collect();
+    sources.push(PolicySource::new(
+        SourceId::new("lab-control").unwrap(),
+        SourceFormat::Standard,
+        Arc::from(CONTROL_RULES),
+    ));
+    StaticPolicyCatalog::new(sources).unwrap()
+}
+
+fn cache(prepared: &Path) -> CompiledArtifactCacheConfig {
+    CompiledArtifactCacheConfig::new(prepared.join("cache")).unwrap()
+}
+
+fn compile(prepared: &Path) -> Arc<ContentRules> {
+    zephium_blocker::compile_into_cache(&sources().encode(Some(identity())), cache(prepared))
+        .expect("compiled lists")
+}
+
+fn load(prepared: &Path) -> (Arc<WorkerBlocker>, Arc<ContentRules>) {
+    let catalog = PolicyCatalog::deferred_reloadable(identity(), || {
+        Err(zephium_blocker::BlockerCompileFailure::SourceUnavailable)
+    });
+    let worker = WorkerBlocker::start_with_policy_catalog(catalog, cache(prepared)).unwrap();
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    let accepted = worker.compile(
+        zephium_core::ids::ProfileId::generate(),
+        ContentPolicyGeneration::new(1).unwrap(),
+        BlockerConfig { enabled: true },
+        Box::new(move |outcome| {
+            let _ = send.send(outcome);
+        }),
+    );
+    assert_eq!(accepted, BlockerDispatch::Scheduled);
+    match receive.recv_timeout(Duration::from_secs(60)) {
+        Ok(BlockerCompileOutcome::Compiled(rules)) => (worker, rules),
+        _ => panic!("the prepared policy did not load"),
     }
 }
 
@@ -81,28 +215,67 @@ thread_local! {
 
 fn control_url() -> String {
     let port: u16 = std::env::var("LAB_PORT").unwrap().parse().unwrap();
-    format!("http://127.0.0.1:{port}/control")
+    format!("http://zlab.localhost:{port}/control")
 }
 
-// One useful and one filtered script on a fresh document. A loaded
-// extension alone is insufficient proof that its rules are running.
-pub fn control(run: &Run, page: &impl Page, load: impl FnOnce(&str)) {
+const PROBE: &str = "(()=>{if(document.readyState!=='complete'||window.useful!==1)return null;
+const gone=s=>{const e=document.querySelector(s);return e?getComputedStyle(e).display==='none':null};
+return {ad:window.ad===1,generic:gone('.ad-slot'),specific:gone('.zlab-specific'),late:gone('.ad-unit'),
+scriptlet:window.zlabScriptlet===true,hidden:document.hidden,frames:window.zlabFrames||0,
+choice:window.zlabChoice||null}})()";
+
+/// A local page with something for every layer to act on. No public page is
+/// opened unless the mode's protection is seen to work on it, and the page
+/// believes it is on screen. An extension's rules are compiled after it
+/// loads, so its page is asked again until they act.
+pub fn control(run: &Run, page: &impl Page, load: impl Fn(&str)) {
     CONTROL.set(true);
-    load(&control_url());
-    let start = Instant::now();
-    loop {
-        page.pump(100);
-        let value = page.eval(
-            "document.readyState==='complete' && window.useful===1 ? Number(window.ad===1) : null",
-        );
-        if let Some(ad) = value.as_u64() {
-            assert_eq!(ad, u64::from(run.mode == "off"), "network control mismatch");
-            break;
+    let begun = Instant::now();
+    let proof = loop {
+        load(&control_url());
+        let proof = prove(run, page);
+        if run.mode != "lite" || proof["ad"] == false || begun.elapsed().as_secs() >= 120 {
+            break proof;
         }
-        assert!(start.elapsed().as_secs() < 10, "useful script did not load");
-    }
+        page.pump(2_000);
+    };
     CONTROL.set(false);
-    println!("\nCONTROL ok");
+    println!("PROOF {proof}");
+    println!("READY {}", begun.elapsed().as_millis());
+    assert_eq!(proof["hidden"], false, "the page believes it is hidden");
+    assert!(
+        proof["frames"].as_u64().unwrap() >= 10,
+        "no rendering updates"
+    );
+    assert_eq!(proof["choice"], "reject", "the rejection was not pressed");
+    assert_eq!(proof["ad"], run.mode == "off", "network control mismatch");
+    if run.mode != "lite" {
+        for key in ["generic", "specific", "late", "scriptlet"] {
+            assert_eq!(proof[key], run.mode == "on", "{key} control mismatch");
+        }
+    }
+    println!("CONTROL ok");
+}
+
+fn prove(run: &Run, page: &impl Page) -> Value {
+    let start = Instant::now();
+    let mut delivery = Delivery::default();
+    // The address is the same on every attempt, so wait for the new document.
+    page.pump(500);
+    loop {
+        page.pump(50);
+        if let Some(provider) = run.rules.as_ref().and_then(|r| r.cosmetics()) {
+            delivery.update(page, provider.as_ref());
+        }
+        let value = page.eval(PROBE);
+        if value.is_object()
+            && start.elapsed().as_secs() >= 2
+            && (value["frames"].as_u64().unwrap_or(0) >= 30 || start.elapsed().as_secs() >= 10)
+        {
+            return value;
+        }
+        assert!(start.elapsed().as_secs() < 15, "useful script did not load");
+    }
 }
 
 pub fn checkpoint(line: &str) {
@@ -114,8 +287,113 @@ pub fn checkpoint(line: &str) {
     assert_eq!(go, [1]);
 }
 
-// Top-level redirects stay within the corpus or an explicit first-party destination.
-// Frames can additionally reach the hosts reviewed for the native recorder.
+/// Domains that belong to the listed sites themselves. A page may move within
+/// them, as to a consent page or a country's edition.
+const FIRST_PARTY: &[&str] = &[
+    "accuweather.com",
+    "allrecipes.com",
+    "amazon.com",
+    "bbc.co.uk",
+    "bbc.com",
+    "bild.de",
+    "bing.com",
+    "cnet.com",
+    "cnn.com",
+    "dailymail.co.uk",
+    "dailymail.com",
+    "ebay.com",
+    "espn.com",
+    "fandom.com",
+    "forbes.com",
+    "foxnews.com",
+    "github.com",
+    "gmail.com",
+    "google.com",
+    "google.pl",
+    "ign.com",
+    "imdb.com",
+    "lemonde.fr",
+    "marca.com",
+    "merriam-webster.com",
+    "netflix.com",
+    "onet.pl",
+    "openstreetmap.org",
+    "proton.me",
+    "reddit.com",
+    "simplyrecipes.com",
+    "spiegel.de",
+    "spotify.com",
+    "stackoverflow.com",
+    "theguardian.com",
+    "theverge.com",
+    "twitch.tv",
+    "weather.com",
+    "wikipedia.org",
+    "wp.pl",
+    "yahoo.com",
+    "youtube.com",
+    // Stand-ins where a listed site offers no plain rejection.
+    "apnews.com",
+    "independent.co.uk",
+    "euronews.com",
+    "sky.com",
+    "cbsnews.com",
+    "usatoday.com",
+    "aol.com",
+    "msn.com",
+];
+
+/// Major ad and consent vendors. Only frames may load these: without them a
+/// page shows neither the notice it asks with nor the ads it would sell.
+const VENDORS: &[&str] = &[
+    "2mdn.net",
+    "adnxs.com",
+    "adtrafficquality.google",
+    "cleankettle.com",
+    "adsafeprotected.com",
+    "adsrvr.org",
+    "amazon-adsystem.com",
+    "casalemedia.com",
+    "consensu.org",
+    "cookielaw.org",
+    "criteo.com",
+    "criteo.net",
+    "didomi.io",
+    "doubleclick.net",
+    "doubleverify.com",
+    "googleadservices.com",
+    "googlesyndication.com",
+    "googletagmanager.com",
+    "googletagservices.com",
+    "onetrust.com",
+    "openx.net",
+    "outbrain.com",
+    "piano.io",
+    "privacy-center.org",
+    "privacy-mgmt.com",
+    "pubmatic.com",
+    "quantcast.com",
+    "rubiconproject.com",
+    "taboola.com",
+    "usercentrics.eu",
+    "teads.tv",
+    "teads-xo.com",
+    "btloader.com",
+    "adsdk.microsoft.com",
+    // Where publishers' block-recovery frames are served from.
+    "error-report.com",
+    "rabbitplant.com",
+];
+
+fn within(host: &str, domains: &[&str]) -> bool {
+    domains.iter().any(|domain| {
+        host.strip_suffix(domain)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+    })
+}
+
+// Pages stay on the listed sites. Frames can additionally reach the hosts
+// reviewed for the native recorder and the vendors above.
 pub fn admit(address: &str, parent: Option<&str>, policy: Option<&ContentRules>) -> bool {
     if CONTROL.get() && parent.is_none() && address == control_url() {
         return true;
@@ -139,24 +417,8 @@ pub fn admit(address: &str, parent: Option<&str>, policy: Option<&ContentRules>)
     {
         return false;
     }
-    let known = SITES
-        .lines()
-        .filter_map(|s| s.split_once("https://"))
-        .any(|(_, s)| s.split('/').next() == Some(host))
-        || matches!(
-            host,
-            "consent.google.com"
-                | "consent.youtube.com"
-                | "accounts.google.com"
-                | "mail.google.com"
-                | "workspace.google.com"
-                | "open.spotify.com"
-                | "www.accuweather.com"
-                | "consent.yahoo.com"
-                | "www.google.pl"
-                | "weather.com"
-        )
-        || (parent.is_some() && HOSTS.lines().any(|s| s == host));
+    let known = within(host, FIRST_PARTY)
+        || (parent.is_some() && (within(host, VENDORS) || HOSTS.lines().any(|s| s == host)));
     if !known {
         return false;
     }
@@ -185,20 +447,24 @@ pub trait Page {
     fn eval(&self, expression: &str) -> Value;
     fn url(&self) -> Option<String>;
     fn picture(&self, path: &Path) -> bool;
+    /// Whether a rejection button has been pressed on this page.
+    fn rejected(&self) -> bool;
 }
 
 // A document can be replaced during any evaluation. The style bootstrap
-// checks both the exact URL and its document token on every delivery.
+// checks both the exact URL and its document token on every delivery. The
+// arguments have the shape the engine's own delivery uses.
 #[derive(Default)]
 struct Delivery {
-    current: Option<(String, String)>,
+    current: Option<(String, String, String)>,
+    sequence: u64,
     batches: u32,
 }
 
 impl Delivery {
     fn update(&mut self, page: &impl Page, provider: &dyn DocumentStyleProvider) -> Option<()> {
         let url = page.url()?;
-        if url.len() > 32768 || !url.starts_with("https://") {
+        if url.len() > 32768 || !(url.starts_with("https://") || url.starts_with("http://zlab.")) {
             return None;
         }
         let state = page.eval("(()=>{const a=globalThis.__zephium_content_style_v1__;if(!a)return null;return [a.inspect().token,globalThis.__labBatch]})()");
@@ -206,87 +472,157 @@ impl Delivery {
         if token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
         }
-        let key = (url, token.to_owned());
-        let installed = self.current.as_ref() == Some(&key);
-        let args = json!([token, key.0, 1, "lab"]);
-        let action = if !installed {
-            let plan = provider.document_plan(&key.0).ok()?;
-            let css = json!(plan.css.as_ref());
-            let generic = plan.generic_index.as_ref() != "[]";
-            format!("a.subscription(...p,{css},{generic},'')")
-        } else {
-            let Some(batch) = state[1].as_str() else {
-                return Some(());
-            };
-            if batch.len() > 131072 || self.batches >= 256 {
-                return None;
+        let installed = self
+            .current
+            .as_ref()
+            .filter(|(u, t, _)| *u == url && t == token);
+        let (fingerprint, action) = match installed {
+            None => {
+                let plan = provider.document_plan(&url).ok()?;
+                let fingerprint: String = plan
+                    .fingerprint()
+                    .as_bytes()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                self.sequence += 1;
+                let args = json!([
+                    token,
+                    url,
+                    format!("{:016x}", self.sequence),
+                    fingerprint,
+                    plan.css.as_ref(),
+                    plan.generic_index.as_ref() != "[]",
+                    ""
+                ]);
+                let action = format!("((p)=>{{const a=globalThis.__zephium_content_style_v1__;if(!a||!a.subscription(...p))return false;
+                    globalThis.__labBatch=null; a.pullGeneric(p[0],p[1],p[3])?.then(b=>globalThis.__labBatch=b);return true;}})({args})");
+                (fingerprint, action)
             }
-            let batch: Value = serde_json::from_str(batch).ok()?;
-            if batch["token"] != token || batch["url"] != key.0 || batch["subscription"] != "lab" {
-                return None;
+            Some((_, _, fingerprint)) => {
+                let Some(batch) = state[1].as_str() else {
+                    return Some(());
+                };
+                if batch.len() > 131072 || self.batches >= 256 {
+                    return None;
+                }
+                let batch: Value = serde_json::from_str(batch).ok()?;
+                if batch["token"] != token
+                    || batch["url"] != url
+                    || batch["subscription"] != *fingerprint
+                {
+                    return None;
+                }
+                let serial = batch["serial"].as_u64()?;
+                let tokens: Vec<String> = serde_json::from_value(batch["tokens"].clone()).ok()?;
+                let selectors = provider.generic_selectors(&url, &tokens).ok()?;
+                self.batches += 1;
+                let args = json!([token, url, fingerprint, serial, selectors]);
+                let action = format!("((p)=>{{const a=globalThis.__zephium_content_style_v1__;if(!a)return false;const ok=a.applyGeneric(...p);
+                    globalThis.__labBatch=null; a.pullGeneric(p[0],p[1],p[2])?.then(b=>globalThis.__labBatch=b);return ok;}})({args})");
+                (fingerprint.clone(), action)
             }
-            let serial = batch["serial"].as_u64()?;
-            let tokens: Vec<String> = serde_json::from_value(batch["tokens"].clone()).ok()?;
-            let selectors = json!(provider.generic_selectors(&key.0, &tokens).ok()?);
-            self.batches += 1;
-            format!("a.applyGeneric(p[0],p[1],p[3],{serial},{selectors})")
         };
-        let script = format!("((p)=>{{const a=globalThis.__zephium_content_style_v1__;if(!a||!{action})return false;
-            globalThis.__labBatch=null; a.pullGeneric(p[0],p[1],p[3])?.then(b=>globalThis.__labBatch=b);return true;}})({args})");
-        if page.eval(&script) != true {
+        if page.eval(&action) != true {
             return None;
         }
-        self.current = Some(key);
+        self.current = Some((url, token.to_owned(), fingerprint));
         Some(())
+    }
+}
+
+struct Visit<'a, P: Page> {
+    run: &'a Run,
+    page: &'a P,
+    delivery: Delivery,
+    started: Instant,
+    rejected: Option<Instant>,
+}
+
+impl<P: Page> Visit<'_, P> {
+    fn elapsed(&self) -> u128 {
+        self.started.elapsed().as_millis()
+    }
+
+    fn step(&mut self) {
+        self.page
+            .pump(if self.elapsed() < 2_500 { 40 } else { 120 });
+        if let Some(provider) = self.run.rules.as_ref().and_then(|r| r.cosmetics()) {
+            self.delivery.update(self.page, provider.as_ref());
+        }
+        if self.rejected.is_none() && self.page.rejected() {
+            self.rejected = Some(Instant::now());
+        }
+    }
+
+    fn until(&mut self, at: u128) {
+        while self.elapsed() < at {
+            self.step();
+        }
+    }
+
+    /// Waits for the page to be loaded and quiet, and for what an answered
+    /// notice sets off, between `least` and `most` milliseconds.
+    fn settle(&mut self, least: u128, most: u128, quiet: u64) {
+        while self.elapsed() < most {
+            self.step();
+            if self.elapsed() < least
+                || self
+                    .rejected
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(2_000))
+            {
+                continue;
+            }
+            let status = self.page.eval("window.__measurePage?.(false)");
+            if status["ready"] == 1 && status["quiet"].as_u64().is_some_and(|q| q >= quiet) {
+                break;
+            }
+        }
+    }
+
+    fn picture(&self, id: &str, n: u32) -> u32 {
+        u32::from(
+            self.page
+                .picture(&self.run.output.join(format!("{id}-{n}.png"))),
+        )
     }
 }
 
 pub fn measure(run: &Run, page: &impl Page, id: &str) {
     let watch = id.starts_with("watch-");
-    let start = Instant::now();
-    let mut delivery = Delivery::default();
-    let mut styled = false;
-    let mut ready_at = None;
-    let mut first = false;
-    let mut attempted = false;
-    let mut second = false;
-    while start.elapsed() < Duration::from_secs(if watch { 40 } else { 10 }) {
-        page.pump(150);
-        if let Some(provider) = run.rules.as_ref().and_then(|r| r.cosmetics()) {
-            styled = delivery.update(page, provider.as_ref()).is_some();
+    let mut visit = Visit {
+        run,
+        page,
+        delivery: Delivery::default(),
+        started: Instant::now(),
+        rejected: None,
+    };
+    let mut pictures = 0;
+    if watch {
+        for (n, at) in [(1, 5_000), (2, 15_000), (3, 36_000)] {
+            visit.until(at);
+            pictures += visit.picture(id, n);
         }
-        let status = page.eval("window.__measurePage?.(false)");
-        if status["ready"] == 1 {
-            ready_at.get_or_insert_with(Instant::now);
-        }
-        if !attempted
-            && ((ready_at.is_some() && start.elapsed().as_millis() >= 2250)
-                || start.elapsed().as_secs() >= 6)
-        {
-            attempted = true;
-            first = page.picture(&run.output.join(format!("{id}.png")));
-            if !watch {
-                page.eval("scrollBy(0,innerHeight*.85)");
+    } else {
+        visit.settle(4_000, 8_000, 900);
+        pictures += visit.picture(id, 1);
+        for n in 2..=3 {
+            for _ in 0..6 {
+                page.eval("(scrollBy(0,innerHeight*.15),1)");
+                visit.step();
             }
-            ready_at = Some(Instant::now());
-        }
-        if attempted
-            && !watch
-            && ready_at.is_some_and(|t| t.elapsed().as_millis() >= 1250)
-            && (!status["idle"].is_null() || start.elapsed().as_secs() >= 7)
-        {
-            break;
+            let now = visit.elapsed();
+            visit.settle(now + 700, now + 1_600, 600);
+            pictures += visit.picture(id, n);
         }
     }
     let result = page.eval("window.__measurePage?.(true)");
-    if attempted {
-        second = page.picture(&run.output.join(format!("{id}-end.png")));
-    }
     // Never pass through page strings, object keys, addresses or console messages.
-    let mut row = json!({"first":first,"second":second,"styled":styled,"batches":delivery.batches});
+    let mut row = json!({"pictures":pictures,"styled":visit.delivery.current.is_some(),
+        "batches":visit.delivery.batches,"pressed":u8::from(visit.rejected.is_some())});
     let fields = "errors rejected consoleErrors resourceErrors overflow pre mid motion content seek
-        resumed seconds idle paint fcp load status bytes ads unknownAds opaque resources boxes
-        empty hidden scrollWidth height frames images dialogs wall watch consentHost";
+        resumed seconds idle fcp load bytes ads unknownAds opaque resources boxes
+        empty hidden scrollWidth height frames images dialogs wall watch consentHost scrolled";
     for field in fields.split_whitespace() {
         row[field] = json!(result[field].as_u64().filter(|n| *n <= 1 << 42));
     }
@@ -299,49 +635,6 @@ pub fn measure(run: &Run, page: &impl Page, id: &str) {
     checkpoint(&format!("RESULT {id} {row}"));
 }
 
-fn compile() -> Arc<ContentRules> {
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
-    use zephium_blocker::{PolicySource, SourceFormat, SourceId, StaticPolicyCatalog};
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/blocker-seed/v1");
-    let catalog: Value = serde_json::from_str(include_str!(
-        "../../../../assets/blocker-seed/v1/catalog.json"
-    ))
-    .unwrap();
-    let entries = catalog["sources"].as_array().unwrap();
-    assert_eq!(entries.len(), 9);
-    let sources = entries
-        .iter()
-        .map(|source| {
-            let id = SourceId::new(source["id"].as_str().unwrap()).unwrap();
-            let file = std::fs::File::open(dir.join(format!("{}.txt.gz", id.as_str()))).unwrap();
-            let mut text = String::new();
-            flate2::read::GzDecoder::new(file)
-                .take(4 * 1024 * 1024 + 1)
-                .read_to_string(&mut text)
-                .unwrap();
-            assert_eq!(source["length"], text.len());
-            assert_eq!(
-                source["sha256"],
-                format!("{:x}", Sha256::digest(text.as_bytes()))
-            );
-            let trusted = zephium_blocker::official_source_trusts_scriptlets(&id);
-            let source = PolicySource::new(id, SourceFormat::Standard, Arc::from(text));
-            if trusted {
-                source.trusting_scriptlets()
-            } else {
-                source
-            }
-        })
-        .collect();
-    let (record, rules) =
-        zephium_blocker::PolicyCatalog::eager(StaticPolicyCatalog::new(sources).unwrap())
-            .compiled_record()
-            .unwrap();
-    println!("RECORD {}", record.len());
-    rules
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,12 +644,15 @@ mod tests {
         for line in SITES.lines() {
             assert!(admit(line.split_once(' ').unwrap().1, None, None));
         }
+        assert!(admit("https://www.dailymail.com/", None, None));
+        assert!(!admit("https://notcnn.com/", None, None));
         let top = "https://www.bbc.com/news";
         for url in [
             "https://www.bbc.com.example.org/",
             "https://www.bbc.com@unreviewed.example/",
             "https://user@www.bbc.com/",
             "https://www.bbc.com:9999/",
+            "http://zlab.localhost:8080/control",
             "http://127.0.0.1:8080/control",
             "file:///etc/hosts",
             "mailto:person@example.org",

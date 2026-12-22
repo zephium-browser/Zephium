@@ -1,14 +1,14 @@
-// Exercise refusal and attribution without opening a browser or sending a request.
+// Exercise attribution without opening a browser or sending a request.
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const source = require('node:fs').readFileSync(require.resolve('./observe.js'), 'utf8');
 
-function probe(host, resources = [], buttons = []) {
+function probe(host, resources = []) {
   const events = {};
   const page = {
     document: {
       documentElement: {scrollWidth: 1280, scrollHeight: 900}, images: [],
-      querySelector: () => null, querySelectorAll: s => s === 'form button' ? buttons : [],
+      querySelector: () => null, querySelectorAll: () => [],
     },
     performance: {
       getEntriesByType: type => type === 'resource' ? resources : [{loadEventEnd: 400}],
@@ -16,27 +16,12 @@ function probe(host, resources = [], buttons = []) {
     },
     addEventListener: (key, fn) => events[key] = fn,
     console: {error() {}}, location: new URL('https://' + host + '/watch'),
-    innerWidth: 1280, innerHeight: 900, URL, HTMLScriptElement: class {}, HTMLImageElement: class {},
+    innerWidth: 1280, innerHeight: 900, scrollY: 0, URL, HTMLScriptElement: class {}, HTMLImageElement: class {},
     setTimeout() {}, setInterval(fn) { events.tick = fn; },
   };
   page.top = page.window = page;
   vm.runInNewContext(source, page);
   return {page, events, read: () => page.__measurePage(true)};
-}
-
-for (const host of ['consent.google.com', 'consent.youtube.com', 'consent.google.com.example', 'www.youtube.com']) {
-  const clicks = [];
-  const button = (text, action) => ({
-    form: {action: 'https://' + action}, hasAttribute: () => false,
-    textContent: text, click: () => clicks.push([text, action]),
-  });
-  const {events} = probe(host, [], [
-    button('Accept all', host + '/save'), button('Reject all', 'wrong.example/save'),
-    button('Reject all', host + '/another'), button('Reject all', host + '/save'),
-  ]);
-  events.DOMContentLoaded?.();
-  const allowed = host === 'consent.google.com' || host === 'consent.youtube.com';
-  assert.deepEqual(clicks, allowed ? [['Reject all', host + '/save']] : []);
 }
 
 {
@@ -73,4 +58,14 @@ for (const host of ['consent.google.com', 'consent.youtube.com', 'consent.google
   assert.equal(row.mid, 1);
   assert.equal(row.motion, 200);
   assert.equal(row.content, 600);
+}
+
+{
+  const {page, read} = probe('www.youtube.com');
+  let shown = 0;
+  page.document.querySelectorAll = s => s.startsWith('ytd-enforcement')
+    ? [{getClientRects: () => ({length: shown})}] : [];
+  assert.equal(read().wall, 0);
+  shown = 1;
+  assert.equal(read().wall, 1);
 }

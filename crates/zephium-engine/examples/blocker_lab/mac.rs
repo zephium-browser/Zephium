@@ -6,11 +6,13 @@ use objc2::{
     define_class, msg_send, sel, AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBitmapImageFileType, NSBitmapImageRep, NSImage,
+    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSBitmapImageFileType,
+    NSBitmapImageRep, NSImage, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{
-    NSDate, NSDictionary, NSError, NSObject, NSObjectProtocol, NSPoint, NSRect, NSRunLoop, NSSize,
-    NSString, NSURLRequest, NSURL,
+    ns_string, NSActivityOptions, NSDate, NSDictionary, NSError, NSNumber, NSObject,
+    NSObjectProtocol, NSPoint, NSProcessInfo, NSRect, NSRunLoop, NSSize, NSString, NSURLRequest,
+    NSURL,
 };
 use objc2_web_kit::*;
 use serde_json::Value;
@@ -20,6 +22,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use zephium_core::blocker::{ContentRules, ContentRulesPayload};
+
 use zephium_webext_macos::{
     compat, ExtensionSpec, Grants, Host, LogLevel, PageScript, Runtime, TabRequest, TabRequestDone,
     TabSnapshot, WindowSnapshot,
@@ -43,12 +46,27 @@ impl Host for Closed {
 struct Gate {
     policy: Option<Arc<ContentRules>>,
     refused: Cell<u32>,
+    rejected: Cell<bool>,
+    crashed: Cell<bool>,
 }
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[ivars = Gate]
     struct Delegate;
+    impl Delegate {
+        // Not in the public protocol, so declared on the class itself.
+        #[unsafe(method(_webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:))]
+        unsafe fn location(
+            &self,
+            _view: &WKWebView,
+            _origin: &WKSecurityOrigin,
+            _frame: &WKFrameInfo,
+            done: &DynBlock<dyn Fn(WKPermissionDecision)>,
+        ) {
+            done.call((WKPermissionDecision::Deny,));
+        }
+    }
     unsafe impl NSObjectProtocol for Delegate {}
     unsafe impl WKNavigationDelegate for Delegate {
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
@@ -62,24 +80,50 @@ define_class!(
                 .URL()
                 .and_then(|u| u.absoluteString());
             let frame = unsafe { action.targetFrame() };
-            let top = view.url().unwrap_or_default();
+            let top = unsafe { view.URL() }
+                .and_then(|u| u.absoluteString())
+                .map(|u| u.to_string())
+                .unwrap_or_default();
             let parent = frame
                 .as_ref()
                 .filter(|f| !unsafe { f.isMainFrame() })
                 .map(|_| top.as_str());
-            let ok = frame.is_some()
-                && address
-                    .is_some_and(|s| admit(&s.to_string(), parent, self.ivars().policy.as_deref()));
+            let address = address.map(|s| s.to_string()).unwrap_or_default();
+            let ok = frame.is_some() && admit(&address, parent, self.ivars().policy.as_deref());
             if !ok {
+                // The host alone, kept in the run's error log for review.
+                let host = url::Url::parse(&address).ok();
+                eprintln!(
+                    "refused {} {}",
+                    if parent.is_some() { "frame" } else { "page" },
+                    host.as_ref().and_then(url::Url::host_str).unwrap_or("-")
+                );
                 self.ivars()
                     .refused
                     .set(self.ivars().refused.get().saturating_add(1));
             }
+            // Allow, without trying an app link: no other app may be opened.
             done.call((if ok {
-                WKNavigationActionPolicy::Allow
+                WKNavigationActionPolicy(WKNavigationActionPolicy::Allow.0 + 2)
             } else {
                 WKNavigationActionPolicy::Cancel
             },));
+        }
+        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+        unsafe fn terminated(&self, _view: &WKWebView) {
+            self.ivars().crashed.set(true);
+        }
+    }
+    unsafe impl WKScriptMessageHandlerWithReply for Delegate {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:replyHandler:))]
+        unsafe fn pressed(
+            &self,
+            _controller: &WKUserContentController,
+            _message: &WKScriptMessage,
+            reply: &DynBlock<dyn Fn(*mut AnyObject, *mut NSString)>,
+        ) {
+            self.ivars().rejected.set(true);
+            reply.call((std::ptr::null_mut(), std::ptr::null_mut()));
         }
     }
     unsafe impl WKUIDelegate for Delegate {
@@ -117,15 +161,22 @@ fn wait<T>(seconds: u64, start: impl FnOnce(Rc<Cell<Option<T>>>)) -> Option<T> {
     None
 }
 
-fn native(mtm: MainThreadMarker, dir: &Path, rules: &ContentRules) -> Retained<WKContentRuleList> {
+fn rule_store(mtm: MainThreadMarker, dir: &Path) -> Retained<WKContentRuleListStore> {
+    let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(dir.to_str().unwrap()), true);
+    unsafe { WKContentRuleListStore::storeWithURL(Some(&url), mtm) }.unwrap()
+}
+
+fn prepare(mtm: MainThreadMarker, dir: &Path, rules: &ContentRules) {
     let ContentRulesPayload::Declarative { encoded, .. } = rules.payload() else {
         panic!("missing rules")
     };
     let text = NSString::from_str(&encoded.load().unwrap());
-    let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(dir.to_str().unwrap()), true);
-    let store = unsafe { WKContentRuleListStore::storeWithURL(Some(&url), mtm) }.unwrap();
+    println!("RECORD {}", text.length());
+    let native = dir.join("native");
+    std::fs::create_dir(&native).unwrap();
+    let store = rule_store(mtm, &native);
     let start = Instant::now();
-    let list = wait(60, |done| {
+    wait(120, |done| {
         let block = RcBlock::new(move |list: *mut WKContentRuleList, _: *mut NSError| {
             done.set(Some(unsafe { Retained::retain(list) }));
         });
@@ -140,15 +191,44 @@ fn native(mtm: MainThreadMarker, dir: &Path, rules: &ContentRules) -> Retained<W
     .flatten()
     .expect("native rules");
     println!("NATIVE {}", start.elapsed().as_millis());
-    list
+    PageScript::write(
+        &dir.join("script"),
+        &rules.cosmetics().unwrap().scriptlet_program().unwrap(),
+    )
+    .unwrap();
 }
 
-impl Page for WKWebView {
+fn look_up(mtm: MainThreadMarker, dir: &Path) -> Retained<WKContentRuleList> {
+    let store = rule_store(mtm, &dir.join("native"));
+    wait(60, |done| {
+        let block = RcBlock::new(move |list: *mut WKContentRuleList, _: *mut NSError| {
+            done.set(Some(unsafe { Retained::retain(list) }));
+        });
+        unsafe {
+            store.lookUpContentRuleListForIdentifier_completionHandler(
+                Some(&NSString::from_str("seed")),
+                Some(&block),
+            )
+        };
+    })
+    .flatten()
+    .expect("prepared native rules")
+}
+
+struct Tab {
+    view: Retained<WKWebView>,
+    delegate: Retained<Delegate>,
+}
+
+impl Page for Tab {
     fn pump(&self, ms: u64) {
         spin(ms)
     }
+    fn rejected(&self) -> bool {
+        self.delegate.ivars().rejected.get()
+    }
     fn url(&self) -> Option<String> {
-        unsafe { self.URL() }?
+        unsafe { self.view.URL() }?
             .absoluteString()
             .map(|s| s.to_string())
     }
@@ -164,7 +244,15 @@ impl Page for WKWebView {
                     .and_then(|s| serde_json::from_str(&s.to_string()).ok());
                 done.set(Some(result));
             });
-            unsafe { self.evaluateJavaScript_completionHandler(&script, Some(&block)) };
+            // A measurement must not count as the person's gesture: that
+            // would let a page play, open windows or take the clipboard.
+            let quiet = sel!(_evaluateJavaScriptWithoutUserGesture:completionHandler:);
+            assert!(self.view.respondsToSelector(quiet));
+            let _: () = unsafe {
+                msg_send![&*self.view,
+                    _evaluateJavaScriptWithoutUserGesture: &*script,
+                    completionHandler: &*block]
+            };
         })
         .flatten()
         .unwrap_or(Value::Null)
@@ -189,9 +277,11 @@ impl Page for WKWebView {
                 ));
             });
             unsafe {
-                let config = WKSnapshotConfiguration::new(self.mtm());
+                let config = WKSnapshotConfiguration::new(self.view.mtm());
                 config.setAfterScreenUpdates(false);
-                self.takeSnapshotWithConfiguration_completionHandler(Some(&config), &block);
+                config.setSnapshotWidth(Some(&NSNumber::new_f64(640.)));
+                self.view
+                    .takeSnapshotWithConfiguration_completionHandler(Some(&config), &block);
             }
         })
         .unwrap_or(false)
@@ -200,24 +290,49 @@ impl Page for WKWebView {
 
 pub fn run() {
     let run = Run::new();
-    if std::env::var_os("LAB_COMPILE_ONLY").is_some() {
-        return;
-    }
     let mtm = MainThreadMarker::new().unwrap();
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
+    if run.mode == "prepare" {
+        prepare(mtm, &run.prepared, run.rules.as_ref().unwrap());
+        return;
+    }
+    let _awake = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+        NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+        ns_string!("measurement"),
+    );
+    // Pages must believe they are seen. Their window is ordered in, but far
+    // off every screen, fully transparent, behind all others, and can neither
+    // be clicked nor take the keyboard.
+    let window = unsafe {
+        NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(mtm),
+            NSRect::new(NSPoint::new(-30000., -30000.), NSSize::new(1280., 900.)),
+            NSWindowStyleMask::Borderless,
+            NSBackingStoreType::Buffered,
+            false,
+        )
+    };
+    unsafe { window.setReleasedWhenClosed(false) };
+    window.setAlphaValue(0.);
+    window.setIgnoresMouseEvents(true);
+    window.setHasShadow(false);
+    window.setExcludedFromWindowsMenu(true);
+    window.setCollectionBehavior(
+        NSWindowCollectionBehavior::Transient | NSWindowCollectionBehavior::IgnoresCycle,
+    );
+    window.orderBack(None);
     let scratch = tempfile::tempdir().unwrap();
-    let list = run.rules.as_ref().map(|r| native(mtm, scratch.path(), r));
+    let list = (run.mode == "on").then(|| look_up(mtm, &run.prepared));
     let store = unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) };
     let runtime = Runtime::new(mtm, &store, None, Rc::new(Closed));
     let script = PageScript::new(runtime.controller(), true);
     if let Some(rules) = &run.rules {
-        let path = scratch.path().join("script");
-        PageScript::write(
+        let path = run.prepared.join("script");
+        assert!(PageScript::holds(
             &path,
-            &rules.cosmetics().unwrap().scriptlet_program().unwrap(),
-        )
-        .unwrap();
+            &rules.cosmetics().unwrap().scriptlet_program().unwrap()
+        ));
         assert_eq!(
             wait(15, |done| {
                 script.set(Some(&path), move |r| done.set(Some(r.is_ok())));
@@ -265,6 +380,8 @@ pub fn run() {
             let delegate = Delegate::alloc(mtm).set_ivars(Gate {
                 policy: run.rules.clone(),
                 refused: Cell::new(0),
+                rejected: Cell::new(false),
+                crashed: Cell::new(false),
             });
             let delegate: Retained<Delegate> = unsafe { msg_send![super(delegate), init] };
             let config = unsafe { WKWebViewConfiguration::new(mtm) };
@@ -285,6 +402,21 @@ pub fn run() {
                     );
                     content.addUserScript(&init);
                 }
+                let apart = WKContentWorld::worldWithName(ns_string!("lab"), mtm);
+                content.addScriptMessageHandlerWithReply_contentWorld_name(
+                    ProtocolObject::from_ref(&*delegate),
+                    &apart,
+                    ns_string!("labConsent"),
+                );
+                content.addUserScript(
+                    &WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+                        WKUserScript::alloc(mtm),
+                        &NSString::from_str(REJECT),
+                        WKUserScriptInjectionTime::AtDocumentEnd,
+                        false,
+                        &apart,
+                    ),
+                );
                 let view = WKWebView::initWithFrame_configuration(
                     WKWebView::alloc(mtm),
                     NSRect::new(NSPoint::default(), NSSize::new(1280., 900.)),
@@ -299,36 +431,45 @@ pub fn run() {
                 }
                 view
             };
-            let tab = n as u64 + 1;
+            window.contentView().unwrap().addSubview(&view);
+            let number = n as u64 + 1;
             runtime.publish(
                 &[WindowSnapshot {
                     id: 1,
                     tabs: vec![TabSnapshot {
-                        id: tab,
+                        id: number,
                         title: String::new(),
                         url: Some(address.into()),
                         loading: true,
                         pinned: false,
                     }],
-                    active: Some(tab),
+                    active: Some(number),
                     frame: (0., 0., 1280., 900.),
                 }],
                 Some(1),
             );
-            runtime.bind_view(tab, Some(&view));
+            runtime.bind_view(number, Some(&view));
+            let tab = Tab { view, delegate };
+            let open = |address: &str| {
+                let url = NSURL::URLWithString(&NSString::from_str(address)).unwrap();
+                unsafe { tab.view.loadRequest(&NSURLRequest::requestWithURL(&url)) };
+            };
             if n == 0 {
-                control(&run, &*view, |address| {
-                    let url = NSURL::URLWithString(&NSString::from_str(address)).unwrap();
-                    unsafe { view.loadRequest(&NSURLRequest::requestWithURL(&url)) };
-                });
+                control(&run, &tab, open);
+                tab.delegate.ivars().rejected.set(false);
             }
-            let url = NSURL::URLWithString(&NSString::from_str(address)).unwrap();
             checkpoint(&format!("START {id}"));
-            unsafe { view.loadRequest(&NSURLRequest::requestWithURL(&url)) };
-            measure(&run, &*view, id);
-            println!("REFUSED {id} {}", delegate.ivars().refused.get());
-            unsafe { view.stopLoading() };
-            runtime.bind_view(tab, None);
+            eprintln!("VISIT {id}");
+            open(address);
+            measure(&run, &tab, &id);
+            println!(
+                "REFUSED {id} {} {}",
+                tab.delegate.ivars().refused.get(),
+                u8::from(tab.delegate.ivars().crashed.get())
+            );
+            unsafe { tab.view.stopLoading() };
+            tab.view.removeFromSuperview();
+            runtime.bind_view(number, None);
             runtime.publish(&[], None);
         });
     }

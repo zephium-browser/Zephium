@@ -55,20 +55,6 @@
     setTimeout(() => clearInterval(tick), 45000);
     event('pagehide', () => clearInterval(tick), {once:true});
   }
-  // Restrict rejection to the first-party consent form. Never guess by position.
-  if (['consent.google.com','consent.youtube.com'].includes(location.host)) {
-    event('DOMContentLoaded', () => {
-      for (const b of document.querySelectorAll('form button')) {
-        if (!b.form || b.disabled) continue;
-        const action = new URL(b.hasAttribute('formaction') ? b.formAction : b.form.action);
-        if (action.origin === location.origin && action.pathname === '/save' &&
-            /^(Reject all|Odrzuć wszystko|Alle ablehnen|Tout refuser)$/i.test(b.textContent.trim())) {
-          b.click(); break;
-        }
-      }
-    }, {once:true});
-  }
-
   const hosts = /(^|\.)(doubleclick\.net|googlesyndication\.com|googleadservices\.com|amazon-adsystem\.com|adnxs\.com|criteo\.com|pubmatic\.com|rubiconproject\.com|taboola\.com|outbrain\.com|adsrvr\.org|openx\.net|casalemedia\.com|adsafeprotected\.com)$/;
   // Cross-origin timing is usually opaque. Count a matching native load
   // event as evidence for one entry, never count a failed request as an ad.
@@ -103,7 +89,8 @@
       }
     }
     if (nav?.loadEventEnd && start() - last >= 500) idle ??= Math.round(last + 500);
-    if (!final) return {idle, ready: document.readyState === 'complete' ? 1 : 0};
+    if (!final) return {idle, ready: document.readyState === 'complete' ? 1 : 0,
+      quiet: Math.max(0, Math.round(start() - last))};
     const root = document.documentElement;
     const visible = e => {
       const r = e.getBoundingClientRect();
@@ -124,7 +111,10 @@
       scrollWidth:Math.max(0,root.scrollWidth-innerWidth), height:root.scrollHeight,
       frames:document.querySelectorAll('iframe').length, images:document.images.length,
       dialogs:document.querySelectorAll('[role=dialog],dialog[open]').length,
-      wall:+!!document.querySelector('ytd-enforcement-message-view-model,yt-playability-error-supported-renderers'),
-      watch:+watch, consentHost:+location.hostname.startsWith('consent.')};
+      // YouTube keeps the empty error renderer in every watch page.
+      wall:+Array.from(document.querySelectorAll('ytd-enforcement-message-view-model,yt-playability-error-supported-renderers'))
+        .some(e => e.getClientRects().length > 0),
+      watch:+watch, consentHost:+location.hostname.startsWith('consent.'),
+      scrolled:Math.round(scrollY)};
   }});
 })();

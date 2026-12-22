@@ -11,7 +11,7 @@ use windows_core::HSTRING;
 
 #[path = "common.rs"]
 mod common;
-use common::{admit, Page, Run, LITE, OBSERVE, STYLE};
+use common::{admit, Page, Run, LITE, OBSERVE, REJECT, STYLE};
 
 struct Browser(WebView);
 impl Page for Browser {
@@ -29,6 +29,9 @@ impl Page for Browser {
     }
     fn url(&self) -> Option<String> {
         self.0.url().ok()
+    }
+    fn rejected(&self) -> bool {
+        self.eval("!!window.__labRejected") == true
     }
     fn picture(&self, path: &Path) -> bool {
         let (tx, rx) = mpsc::channel();
@@ -101,6 +104,9 @@ fn blocker_comparison() {
         .is_none()
     );
     let run = Run::new();
+    if run.mode == "prepare" {
+        return;
+    }
     let scratch = tempfile::tempdir().unwrap();
     let profile = scratch.path().join("store");
     std::fs::create_dir(&profile).unwrap();
@@ -137,7 +143,8 @@ fn blocker_comparison() {
             }
         })
         .with_initialization_script_for_main_only(STYLE, true)
-        .with_initialization_script_for_main_only(OBSERVE, true);
+        .with_initialization_script_for_main_only(OBSERVE, true)
+        .with_initialization_script_for_main_only(REJECT, false);
     if let Some(policy) = &run.rules {
         builder = builder.with_initialization_script(
             policy
@@ -222,8 +229,8 @@ fn blocker_comparison() {
         refused.set(0);
         common::checkpoint(&format!("START {id}"));
         browser.0.load_url(address).unwrap();
-        common::measure(&run, &browser, id);
-        println!("REFUSED {id} {}", refused.get());
+        common::measure(&run, &browser, &id);
+        println!("REFUSED {id} {} 0", refused.get());
         browser.0.load_url("about:blank").unwrap();
         until(
             || {
