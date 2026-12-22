@@ -25,6 +25,8 @@ const PAGE: &str = "# Take the A7C II\n\nIts 33 MP leave more to crop than the 2
 pub const LEFT: [&str; 2] = ["$201", "$901"];
 /// With a budget of 1600.
 pub const LEFT_LESS: [&str; 2] = ["−$599", "$101"];
+/// What the page comes to when it is asked for again with that budget.
+pub const ANEW: &str = "Take the A7 III";
 
 struct Script(AtomicUsize, Replay);
 impl WorkModelClient for Script {
@@ -98,6 +100,35 @@ impl WorkModelClient for Script {
                     )
                 }
                 (_, 5) => return say(PAGE),
+                (_, 6) => {
+                    // Asked anew, with the budget it is set to and the first
+                    // answer beside it.
+                    let parts = request.messages.iter().filter_map(|m| match m {
+                        WorkModelMessage::User(parts) => Some(parts),
+                        _ => None,
+                    });
+                    let told: Vec<&str> = parts
+                        .flatten()
+                        .filter_map(|p| match p {
+                            WorkModelPart::Text(t) => Some(t.as_str()),
+                            _ => None,
+                        })
+                        .collect();
+                    let digits =
+                        |t: &str| -> String { t.chars().filter(char::is_ascii_digit).collect() };
+                    let asked = told
+                        .last()
+                        .is_some_and(|t| t.contains("same for") && digits(t) == "1600");
+                    let earlier = told
+                        .iter()
+                        .any(|t| t.contains("earlier_answer") && t.contains("A7C II"));
+                    if !asked || !earlier {
+                        return Err(WorkModelError::BadRequest);
+                    }
+                    return say(&format!(
+                        "# {ANEW}\n\nThe A7C II costs more than the budget."
+                    ));
+                }
                 (_, USE_SECOND) => ("use", json!({"source":2,"index":0})),
                 _ => return Err(WorkModelError::Protocol),
             };

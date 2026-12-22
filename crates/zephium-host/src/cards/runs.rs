@@ -399,17 +399,6 @@ impl Runs {
         }
         self.at_rest().resume(key).await?.adjust(id, value).await
     }
-    async fn rewrite(&self, key: Key) -> Result<()> {
-        self.check(key)?;
-        let _owner = self.claim(key.run)?;
-        let View::Task(task) = self.product.read(self.scope, Query::Task(key.run)).await? else {
-            return Err(Error::Missing);
-        };
-        if task.state != p::TaskState::Done {
-            return Err(Error::Stale);
-        }
-        self.at_rest().resume(key).await?.rewrite().await
-    }
     async fn launch(
         &self,
         input: std::result::Result<(Request, p::Revision), Key>,

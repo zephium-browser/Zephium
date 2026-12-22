@@ -1068,48 +1068,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 
     /// Return only changed projections. A failed operation leaves the prior
     /// controls, ordering and results intact. This path has no model client.
-    pub async fn rewrite(&mut self) -> Result<()> {
-        require(self.state.status == TaskState::Done && !self.failed)?;
-        let output = self.outputs()?;
-        let (text, sources) = output
-            .values()
-            .find_map(|value| {
-                let Output::Comparison { rows, recommended } = value else {
-                    return None;
-                };
-                let text =
-                    match recommended.and_then(|id| rows.iter().find(|r| r.name.source == id)) {
-                        Some(row) => {
-                            format!("With these settings, {} is the top choice.", row.name.text)
-                        }
-                        None => "There is no clear recommendation with these settings.".into(),
-                    };
-                Some((text, rows.iter().take(16).map(|r| r.name.source).collect()))
-            })
-            .ok_or(Error::Missing)?;
-        let (id, title) = self
-            .answer()
-            .blocks()
-            .iter()
-            .find_map(|b| match &b.part {
-                Part::Text { title, .. } => Some((b.id, title.clone())),
-                _ => None,
-            })
-            .ok_or(Error::Missing)?;
-        self.publish(Block {
-            id,
-            part: Part::Text {
-                title,
-                text,
-                sources,
-                cases: vec![],
-                values: vec![],
-            },
-        })
-        .await?;
-        self.save().await
-    }
-
     pub async fn adjust(&mut self, id: u16, n: i64) -> Result<Vec<Event>> {
         require(!self.failed && !self.state.dispatching)?;
         let mut answer = self.state.answer.clone();

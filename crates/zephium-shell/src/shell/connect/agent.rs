@@ -1014,7 +1014,7 @@ impl Shell {
             }
             AnswerIntent::Look(_) | AnswerIntent::Run(_) => return,
             AnswerIntent::OpenSource(id) => return self.open_card(*id, w, cx),
-            AnswerIntent::Set { card, .. } | AnswerIntent::Rewrite(card) => *card,
+            AnswerIntent::Set { card, .. } => *card,
         };
         if self
             .connected
@@ -1040,7 +1040,6 @@ impl Shell {
         let Some(key) = a.key else { return };
         let ask = match i {
             AnswerIntent::Set { block, value, .. } => RunAsk::Adjust(key, *block, *value),
-            AnswerIntent::Rewrite(_) => RunAsk::Rewrite(key),
             _ => return,
         };
         self.connected.agent.edit =

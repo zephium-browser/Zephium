@@ -401,6 +401,46 @@ impl<H: Capture> Check<'_, H> {
                 && log.contains(&Activity::Continued)
                 && log.contains(&Activity::Adjusted(2)),
         );
+        self.asked_again(id, &script).await
+    }
+    /// Presses "Write them again" on the page a changed budget has outdated:
+    /// it asks anew for that budget, and the new page joins the first.
+    async fn asked_again(&mut self, first: CardId, script: &Scripted) -> Result<()> {
+        self.update(|s, _, cx| {
+            if let Some(answer) = s.answer_bounds(cx) {
+                s.look_near(answer, 0.1, cx)
+            }
+        })?;
+        self.pause(900).await;
+        let at = self
+            .update(|s, _, cx| s.answer_layer.read(cx).anew.get())?
+            .context("nothing asks for the page again")?;
+        let calls = script.calls();
+        self.click(at).await?;
+        let came = self
+            .wait("answer for the new budget", |s| {
+                let a = &s.connected.agent;
+                a.done
+                    && a.load.is_none()
+                    && a.answer.is_some_and(|id| id != first)
+                    && a.document.as_ref().is_some_and(|d| {
+                        d.answer.blocks().iter().any(|b| {
+                            matches!(&b.part, core::Part::Written {
+                                section: core::Section::Title { text },
+                            } if text == replay::ANEW)
+                        })
+                    })
+            })
+            .await?;
+        let joined = self.update(|s, _, cx| {
+            let before = s.answer_layer.read(cx).history.last()?;
+            Some(before.read(cx).doc.as_ref()?.0.card)
+        })?;
+        self.picture("15-again", None).await?;
+        ensure!(record(
+            "asked again for the new budget",
+            came && joined == Some(first) && script.calls() == calls + 1,
+        ));
         Ok(())
     }
     /// A real question through the local service, pictured at every stage.

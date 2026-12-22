@@ -152,6 +152,39 @@ async fn camera_replays_keep_publishing_after_a_page_action() {
         assert_eq!(run.answer().written_for()[&2], 2400);
         // Nothing reads it again: the run was asked to act.
         assert_eq!(script.calls(), if check { 8 } else { 6 });
+        if !check {
+            continue;
+        }
+        // Asked anew for what is set now, with the first answer beside it.
+        let canvas = product.snapshot(scope).await.unwrap().canvas.unwrap();
+        let first = canvas
+            .cards
+            .iter()
+            .find(|c| matches!(c.kind, p::CardKind::Answer(_)))
+            .unwrap();
+        let request = Request {
+            words: "The same for body budget $1,600".into(),
+            selected: vec![Selection {
+                card: first.id,
+                changed: first.changed,
+                quote: None,
+            }],
+            beside: false,
+            workspace: false,
+            workflows: vec![],
+        };
+        let mut next = service.start(scope, request).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while next.status_now() == p::TaskState::Running {
+                next.advance(&lead).await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(next.status_now(), p::TaskState::Done);
+        assert!(next.answer().blocks().iter().any(|b| matches!(&b.part,
+            w::Part::Written { section: w::Section::Title { text } } if text == ANEW)));
+        assert_eq!(script.calls(), 9);
     }
     drop(link);
     assert!(writer.finish().await);

@@ -304,7 +304,7 @@ def report(out, log, status, samples, windows, *, camera=True):
         failures.append(f"process exit {status}")
     only = os.getenv("ZEPHIUM_CHECK_ONLY")
     agent = ("agent refused", "agent allowed", "agent paused", "agent replay", "budget changed",
-             "opening rewritten", "agent page runs on Today", "agent page released on Today")
+             "asked again for the new budget", "agent page runs on Today", "agent page released on Today")
     if "ZEPHIUM_MODEL_ORIGIN" not in os.environ:
         agent += ("not set up",)
     elif only != "agent":
