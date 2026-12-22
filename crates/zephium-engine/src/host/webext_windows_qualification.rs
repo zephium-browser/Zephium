@@ -933,9 +933,12 @@ fn native_windows_extension_window_remove_closes_only_its_tab() {
         h.begin_content_policy_shutdown();
     });
     let (tx, rx) = mpsc::channel();
-    super::super::dispatch::shutdown(Box::new(move |clean| {
-        let _ = tx.send(clean);
-    }));
+    super::super::dispatch::shutdown(
+        Box::new(move |clean| {
+            let _ = tx.send(clean);
+        }),
+        |_| {},
+    );
     let deadline = Instant::now() + Duration::from_secs(25);
     let clean = loop {
         if let Ok(clean) = rx.try_recv() {
