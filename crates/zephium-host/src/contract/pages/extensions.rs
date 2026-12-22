@@ -20,6 +20,8 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 /// this thread bring theirs together here.
 #[derive(Default)]
 struct Seen {
+    /// The window last in front comes first: a page without a named window
+    /// opens in that one.
     hosts: Vec<Host>,
     /// The window last in front. A private window leaves none.
     front: Option<(ProfileId, WindowId)>,
@@ -38,6 +40,21 @@ thread_local! {
 }
 
 impl Seen {
+    /// Puts a window in front, and answers with the profiles this changes.
+    fn lead(&mut self, front: Option<(ProfileId, WindowId)>) -> Vec<ProfileId> {
+        let before = std::mem::replace(&mut self.front, front);
+        if before == front {
+            return Vec::new();
+        }
+        if let Some(at) = front.and_then(|f| self.hosts.iter().position(|h| h.id == f.1)) {
+            self.hosts[..=at].rotate_right(1);
+        }
+        let mut profiles: Vec<_> = before.iter().chain(&front).map(|f| f.0).collect();
+        profiles.dedup();
+        profiles.retain(|p| self.hosts.iter().any(|h| h.profile == *p));
+        profiles
+    }
+
     fn surface(
         &self,
         profile: ProfileId,
@@ -56,7 +73,8 @@ impl Seen {
 
     /// A page that moved belongs to the window that names it last.
     fn put(&mut self, host: Host) {
-        self.hosts.retain(|h| h.id != host.id);
+        let known = self.hosts.iter().position(|h| h.id == host.id);
+        known.map(|at| self.hosts.remove(at));
         let taken: HashSet<_> = host
             .windows
             .iter()
@@ -76,7 +94,10 @@ impl Seen {
                 }
             }
         }
-        self.hosts.push(host);
+        let in_front = self.front.is_some_and(|f| f.1 == host.id);
+        let last = self.hosts.len();
+        let at = if in_front { 0 } else { known.unwrap_or(last) };
+        self.hosts.insert(at.min(last), host);
     }
 }
 
@@ -95,16 +116,7 @@ fn publish(
 
 /// Extensions act in the window last in front, also while another app is.
 fn bring_to_front(engine: &WebviewEngine, front: Option<(ProfileId, WindowId)>) {
-    let changed = SEEN.with_borrow_mut(|seen| {
-        let before = std::mem::replace(&mut seen.front, front);
-        if before == front {
-            return Vec::new();
-        }
-        let mut profiles: Vec<_> = before.iter().chain(&front).map(|f| f.0).collect();
-        profiles.dedup();
-        profiles.retain(|p| seen.hosts.iter().any(|h| h.profile == *p));
-        profiles
-    });
+    let changed = SEEN.with_borrow_mut(|seen| seen.lead(front));
     for profile in changed {
         publish(engine, profile);
     }
@@ -840,4 +852,28 @@ fn an_extension_opens_sites_and_extension_pages_and_nothing_else() {
         assert!(!shows(target));
     }
     assert!(safe_page_address("https://example.org/"));
+}
+
+#[test]
+fn the_window_last_in_front_is_the_first_an_extension_sees() {
+    let profile = ProfileId::generate();
+    let [a, b] = [WindowId::from(1u64), WindowId::from(2u64)];
+    let host = |id| Host {
+        id,
+        profile,
+        windows: Vec::new(),
+    };
+    let order = |seen: &Seen| seen.hosts.iter().map(|h| h.id).collect::<Vec<_>>();
+    let mut seen = Seen::default();
+    seen.lead(Some((profile, a)));
+    seen.put(host(a));
+    seen.put(host(b));
+    assert_eq!(order(&seen), [a, b]);
+    // A change in the window behind leaves it behind.
+    seen.put(host(a));
+    seen.put(host(b));
+    assert_eq!(order(&seen), [a, b]);
+    seen.lead(Some((profile, b)));
+    seen.put(host(a));
+    assert_eq!(order(&seen), [b, a]);
 }

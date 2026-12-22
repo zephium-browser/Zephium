@@ -57,6 +57,8 @@ impl Shell {
         for e in installed.iter().filter(|e| e.running) {
             own.started.entry(e.install).or_insert_with(|| {
                 woken.push(e.id.clone());
+                // A press before this start asked for nothing it opens now.
+                own.asked = own.asked.filter(|(id, _)| *id != e.install);
                 Some(now)
             });
         }
@@ -171,7 +173,11 @@ impl Shell {
         // In a page of its own the person is with it, unless it only greets.
         let with = self.own_page().as_deref() == Some(by);
         let pressed = zephium_page_surface::last_press().is_some_and(|ago| ago < PRESSED);
-        if greets { with && pressed } else { with || pressed }
+        if greets {
+            with && pressed
+        } else {
+            with || pressed
+        }
     }
 
     pub(super) fn stays_behind(&self, id: CardId) -> bool {
