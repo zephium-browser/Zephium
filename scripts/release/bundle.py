@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build a native bundle. No installation, system registration or launch."""
 import argparse
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import plistlib
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -20,10 +22,19 @@ def run(*args, **kwargs):
     subprocess.run(args, cwd=ROOT, check=True, **kwargs)
 
 
-def version():
+@cache
+def metadata():
     data = subprocess.check_output(["cargo", "metadata", "--locked", "--format-version",
                                     "1", "--no-deps"], cwd=ROOT)
-    return next(p["version"] for p in json.loads(data)["packages"] if p["name"] == EXE)
+    return json.loads(data)
+
+
+def version():
+    return next(p["version"] for p in metadata()["packages"] if p["name"] == EXE)
+
+
+def target_dir():
+    return Path(metadata()["target_directory"])
 
 
 def info(release, dev=False):
@@ -88,6 +99,34 @@ def mac(build, release, dev=False):
     return parent / name
 
 
+def update_archive(app, output):
+    run("/usr/bin/tar", "-czf", output, "-C", app.parent, app.name)
+
+
+def unsigned_archive(app):
+    app = app.absolute()
+    destination = app.parent.parent / "unsigned"
+    destination.mkdir(exist_ok=True)
+    output = destination / "Zephium.app.tar.gz"
+    with tempfile.TemporaryDirectory(dir=destination) as work:
+        archive = Path(work) / output.name
+        update_archive(app, archive)
+        required = {
+            "Zephium.app/Contents/Info.plist",
+            f"Zephium.app/Contents/MacOS/{EXE}",
+            "Zephium.app/Contents/MacOS/zephium-cli",
+            "Zephium.app/Contents/Resources/licenses/THIRD_PARTY_NOTICES.txt",
+        }
+        with tarfile.open(archive, "r|gz") as payload:
+            for entry in payload:
+                if entry.isfile() and entry.size:
+                    required.discard(entry.name)
+        if required:
+            raise RuntimeError(f"Missing update files: {sorted(required)}")
+        archive.replace(output)
+    return output
+
+
 def image(app, release):
     bundle = app.parent.parent
     dest = bundle / "dmg" / f"Zephium_{release}_aarch64.dmg"
@@ -128,7 +167,7 @@ def main():
     parser.add_argument("--app-only", action="store_true")
     args = parser.parse_args()
     release = version()
-    build = ROOT / "target"
+    build = target_dir()
     command = ["cargo", "build", "--locked", "-j", "4", "-p", EXE]
     if args.target:
         command.extend(["--target", args.target])
@@ -144,6 +183,7 @@ def main():
         app = mac(build, release, args.dev)
         if not args.app_only and not args.dev:
             print(image(app, release))
+            print(unsigned_archive(app))
         print(app)
     elif sys.platform == "win32" and not args.dev:
         print(windows(build, release))

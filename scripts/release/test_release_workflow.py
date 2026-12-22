@@ -201,6 +201,45 @@ class NativePackagingTests(unittest.TestCase):
         ci = job((ROOT / '.github/workflows/ci.yml').read_text(), 'bundle')
         self.assertLess(ci.index('scripts/release/bundle.py'), ci.index('scripts/release/smoke.py'))
 
+    def test_unsigned_archive_is_separate_and_requires_a_complete_app(self):
+        import bundle
+        import tarfile
+        from unittest.mock import patch
+
+        def native_tar(tool, *args):
+            self.assertEqual(tool, '/usr/bin/tar')
+            subprocess.run(['tar', *args], cwd=bundle.ROOT, check=True, timeout=30)
+
+        with tempfile.TemporaryDirectory() as work, patch.object(bundle, 'run', native_tar):
+            root = Path(work)
+            app = root / 'macos/Zephium.app'
+            for name in ['Info.plist', 'MacOS/zephium-shell', 'MacOS/zephium-cli',
+                         'Resources/licenses/THIRD_PARTY_NOTICES.txt']:
+                file = app / 'Contents' / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(b'local fixture')
+
+            shipping = app.with_suffix('.app.tar.gz')
+            shipping.write_bytes(b'release fixture')
+            output = bundle.unsigned_archive(app)
+            self.assertEqual(output, root / 'unsigned/Zephium.app.tar.gz')
+            with tarfile.open(output) as payload:
+                shell = payload.extractfile('Zephium.app/Contents/MacOS/zephium-shell')
+                self.assertEqual(shell.read(), b'local fixture')
+            caller = Path.cwd()
+            try:
+                os.chdir(root)
+                self.assertEqual(bundle.unsigned_archive(app.relative_to(root)), output)
+            finally:
+                os.chdir(caller)
+            self.assertEqual(shipping.read_bytes(), b'release fixture')
+
+            previous = output.read_bytes()
+            (app / 'Contents/MacOS/zephium-shell').write_bytes(b'')
+            with self.assertRaisesRegex(RuntimeError, 'zephium-shell'):
+                bundle.unsigned_archive(app)
+            self.assertEqual(output.read_bytes(), previous)
+
     def test_profile_identity_and_usage_keys(self):
         import bundle
         import plistlib
