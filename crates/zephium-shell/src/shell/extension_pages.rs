@@ -26,9 +26,9 @@ const GREETS: Duration = Duration::from_secs(30);
 /// What an extension opens this soon after its button was pressed was wanted.
 const WANTED: Duration = Duration::from_secs(30);
 /// How long a press on a page can take to become a new page.
-const PRESSED: Duration = Duration::from_millis(1500);
+const PRESSED: Duration = Duration::from_secs(2);
 /// A start this short needs no words.
-const STARTS: Duration = Duration::from_millis(800);
+const STARTS: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub(super) struct Known {
