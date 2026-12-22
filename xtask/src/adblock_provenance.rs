@@ -847,7 +847,14 @@ fn validate_zephium_feature_manifests(repository: &Path, root: &toml::Table) -> 
     )?;
     for kind in ["dependencies", "build-dependencies", "dev-dependencies"] {
         if let Some(dependencies) = desktop.get(kind).and_then(toml::Value::as_table) {
-            let allowed = if kind == "dependencies" {
+            let allowed = if kind == "dev-dependencies" {
+                require_workspace_dependency(
+                    dependencies,
+                    "zephium-blocker-service",
+                    &["test-official-store"],
+                )?;
+                ["zephium-blocker-service"].as_slice()
+            } else if kind == "dependencies" {
                 ["zephium-blocker-service"].as_slice()
             } else {
                 [].as_slice()
@@ -947,9 +954,10 @@ fn validate_blocker_update_manifest(repository: &Path) -> Result<(), String> {
     let features = require_table(&update, "features")?;
     require_key_set(
         features,
-        &["default", "official-https", "tuf"],
+        &["default", "official-https", "test-official-store", "tuf"],
         "zephium-blocker-update feature table",
     )?;
+    require_string_array(features, "test-official-store", &["official-https"])?;
     require_string_array(features, "default", &[])?;
     require_string_array(
         features,
@@ -1212,8 +1220,13 @@ fn validate_blocker_service_manifest(repository: &Path) -> Result<(), String> {
     let features = require_table(&service, "features")?;
     require_key_set(
         features,
-        &["default", "official-https", "tuf"],
+        &["default", "official-https", "test-official-store", "tuf"],
         "zephium-blocker-service feature table",
+    )?;
+    require_string_array(
+        features,
+        "test-official-store",
+        &["zephium-blocker-update/test-official-store"],
     )?;
     require_string_array(features, "default", &[])?;
     require_string_array(features, "tuf", &["zephium-blocker-update/tuf"])?;
@@ -2795,6 +2808,21 @@ mod tests {
         validate_blocker_fuzz_deny_source(strict).unwrap();
         let weakened = strict.replace("unknown-git = \"deny\"", "unknown-git = \"allow\"");
         assert!(validate_blocker_fuzz_deny_source(&weakened).is_err());
+    }
+
+    #[test]
+    fn desktop_rejects_the_update_fixture_in_the_shipped_graph() {
+        let tree = parse_feature_tree(
+            "0zephium-blocker-update v0.1.0 (/workspace/update)|official-https,test-official-store\n",
+        ).unwrap();
+        assert!(super::require_package_features(
+            &tree,
+            "desktop",
+            "zephium-blocker-update",
+            "0.1.0",
+            &["official-https"]
+        )
+        .is_err());
     }
 
     #[test]

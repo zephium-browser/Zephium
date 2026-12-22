@@ -1,4 +1,4 @@
-"""Run once, on an idle lab host. Four cold visits with the same signed reference."""
+"""Run once, on an idle lab host. Five cold visits with the same signed reference."""
 import json
 import os
 from pathlib import Path
@@ -18,9 +18,11 @@ def visit(mode, trial=None):
         ["cargo", "xtask", "blocker-lab", "--only", "foxnews", "--jobs", "1",
          "--modes", mode], env=env, text=True, timeout=1200)
     root = Path(next(line[12:] for line in log.splitlines() if line.startswith("Evidence in ")))
-    rows = json.loads((root / (mode + ".jsonl")).read_text())["trace"]
-    print(trial or mode, root, flush=True)
-    if not rows or any(row[0] == "cut" for row in rows):
+    result = json.loads((root / (mode + ".jsonl")).read_text())
+    rows = result["trace"]
+    print(trial or mode, root, "inspect all three pictures for the wall", flush=True)
+    if (result["crashed"] or result["pictures"] != 3
+            or not rows or any(row[0] == "cut" for row in rows)):
         raise ValueError("incomplete trace")
     return rows
 
@@ -47,6 +49,6 @@ def compare(ours, other):
 
 if __name__ == "__main__":
     baseline = visit("on")
-    for mode, trial in [("lite", None), ("on", "disabled"), ("on", "unshift")]:
+    for mode, trial in [("lite", None), ("on", "disabled"), ("on", "unshift"), ("on", "timer")]:
         time.sleep(15)
         compare(baseline, visit(mode, trial))
