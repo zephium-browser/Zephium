@@ -9,7 +9,7 @@ use gpui::{
     RenderOnce, SharedString, Styled, StyledImage as _, Window,
 };
 
-use super::{lifted, rule, site_mark, words, Hears, Prose, Run, Scale, Trace};
+use super::{lifted, rule, site_mark, under, words, Hears, Prose, Run, Scale, Trace};
 use crate::material::edge_layer;
 use crate::parts::card::pane_edge;
 use crate::parts::found::{Pane, Still};
@@ -74,11 +74,7 @@ impl RenderOnce for Offer {
                     .flex()
                     .flex_col()
                     .when(!is.figure.is_empty(), |el| {
-                        el.child(
-                            trace
-                                .words(is.figure, figure(), 1, look.ink.primary, s)
-                                .figures(),
-                        )
+                        el.child(trace.words(is.figure, figure(), 1, look.ink.primary, s))
                     })
                     .child(trace.words(is.name, text::title(), 2, look.ink.primary, s))
                     .when(sold && !is.site.is_empty(), |el| {
@@ -218,7 +214,8 @@ impl Against {
                         .flex()
                         .items_end()
                         .h(s.at(f32::from(text::display().line)))
-                        .child(words(is.figure, price, 1, look.ink.primary, s).figures()),
+                        .pb(s.at(under(text::display()) - under(price)))
+                        .child(words(is.figure, price, 1, look.ink.primary, s)),
                 )
             })
             .when(!is.site.is_empty(), |el| {

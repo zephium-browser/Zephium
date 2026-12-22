@@ -243,7 +243,8 @@ impl AnswerLayer {
                 let asks = Self::asks_back(on)
                     .map_or(0., |words| said(&zephium_host::cards::runs::spoken(&words)));
                 let next = on.doc.next_asks().len().min(NEXT) as f32;
-                asks + ROW * (2. + next)
+                let foot = if self.has_way(on.doc) { 1. } else { 0. };
+                asks + ROW * (1. + next + foot)
             }
         };
         own + IN * 2.
@@ -299,25 +300,40 @@ impl AnswerLayer {
                         .gap(s.of(space::s8()))
                         .child(el)
                 };
+                // With nothing to tell of the way, what one does with the
+                // answer stands in the line itself.
+                let way = self.how(on, cx);
+                let (acts, own) = match way.is_some() {
+                    true => (acts, Vec::new()),
+                    false => (Vec::new(), acts),
+                };
+                let field = div().flex_1().min_w_0().child(field).into_any_element();
                 let (first, second) = match asks {
                     Some(asks) => {
                         let asks = div().flex_1().min_w_0().py(s.at(5.)).child(asks);
                         let asks = row(self.face(on).into_any_element())
                             .items_start()
                             .child(asks);
-                        (asks, Some(row(field).pl(beside)))
+                        (asks, Some(row(field).children(own).pl(beside)))
                     }
-                    None => (row(self.face(on).into_any_element()).child(field), None),
+                    None => (
+                        row(self.face(on).into_any_element())
+                            .child(field)
+                            .children(own),
+                        None,
+                    ),
                 };
-                let foot = div()
-                    .flex()
-                    .items_center()
-                    .h(s.at(ROW))
-                    .pl(beside)
-                    .gap(s.of(space::s4()))
-                    .children(self.how(on, cx))
-                    .child(div().flex_1())
-                    .children(acts);
+                let foot = way.map(|way| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .h(s.at(ROW))
+                        .pl(beside)
+                        .gap(s.of(space::s4()))
+                        .child(way)
+                        .child(div().flex_1())
+                        .children(acts)
+                });
                 let card_id = doc.card;
                 card.cursor_text()
                     .on_mouse_down(
@@ -336,7 +352,7 @@ impl AnswerLayer {
                                 .children(self.nexts(on, cx)),
                         ),
                     )
-                    .child(foot)
+                    .children(foot)
             }
         };
         card.child(Self::own_edge(on))
@@ -431,9 +447,14 @@ impl AnswerLayer {
         .collect()
     }
 
+    /// Whether there is something to tell of how it came to this.
+    fn has_way(&self, doc: &AnswerView) -> bool {
+        let hits = self.question.as_ref().map(|q| q.hits.is_empty());
+        hits.is_some_and(|none| !none || doc.pages() > 0)
+    }
+
     pub(super) fn how(&self, on: On, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let q = self.question.as_ref()?;
-        if q.hits.is_empty() && on.doc.pages() == 0 {
+        if !self.has_way(on.doc) {
             return None;
         }
         let (s, look) = (on.sight.scale, on.sight.look);
