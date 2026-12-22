@@ -323,9 +323,14 @@ pub fn bookmarks(
     profile: &str,
 ) -> Result<(Vec<ImportNode>, bool), ImportError> {
     let mut budget = MAX_NODES;
+    let mut partial = false;
     let nodes = match browser {
         Browser::Safari => safari::bookmarks(locations)?,
-        Browser::Arc => arc::bookmarks(locations, profile)?,
+        Browser::Arc => {
+            let (nodes, truncated) = arc::bookmarks(locations, profile)?;
+            partial = truncated;
+            nodes
+        }
         Browser::Zen => {
             let dir = profile_dir(locations, browser, profile)?;
             // The library first, then what each space keeps pinned.
@@ -340,7 +345,6 @@ pub fn bookmarks(
         }
         browser => chromium::bookmarks(&profile_dir(locations, browser, profile)?)?,
     };
-    let mut partial = false;
     let nodes = bound(nodes, 0, &mut budget, &mut partial);
     Ok((nodes, partial))
 }
@@ -387,11 +391,13 @@ pub fn essentials(
     locations: &Locations,
     browser: Browser,
     profile: &str,
-) -> Result<Vec<Essential>, ImportError> {
+) -> Result<(Vec<Essential>, bool), ImportError> {
     match browser {
         Browser::Arc => arc::essentials(locations, profile),
-        Browser::Zen => zen::essentials(&profile_dir(locations, browser, profile)?),
-        _ => Ok(Vec::new()),
+        Browser::Zen => {
+            zen::essentials(&profile_dir(locations, browser, profile)?).map(|sites| (sites, false))
+        }
+        _ => Ok((Vec::new(), false)),
     }
 }
 
