@@ -62,7 +62,10 @@ fn time(text: &str) -> Option<(&str, &str)> {
 }
 
 fn stop(at: &str, text: &str, pages: &Pages) -> Option<Stop> {
-    let (name, why) = named(text).unwrap_or((text, ""));
+    // Without a name of its own, the first sentence is it.
+    let (name, why) = named(text)
+        .or_else(|| text.split_once(". "))
+        .unwrap_or((text, ""));
     let (name, place) = name.rsplit_once(" @ ").unwrap_or((name, ""));
     let words = line(name, pages);
     let url = words.iter().find_map(|s| match s {
@@ -84,13 +87,15 @@ fn stop(at: &str, text: &str, pages: &Pages) -> Option<Stop> {
 }
 
 /// Each day on a line of its own, and under it its stops, which begin with a
-/// time or a dash.
+/// time or a dash, or stand further in.
 pub(super) fn read(body: &str, pages: &Pages) -> Vec<Day> {
     let mut days: Vec<Day> = vec![];
-    for raw in body.lines().map(str::trim).filter(|l| !l.is_empty()) {
+    for given in body.lines().filter(|l| !l.trim().is_empty()) {
+        let (raw, inside) = (given.trim(), given.starts_with([' ', '\t']));
         let text = unmarked(raw);
         let own = match time(text) {
             Some((at, rest)) => stop(at, rest, pages),
+            None if inside && !days.is_empty() => stop("", text, pages),
             None if text.len() < raw.len() && !raw.starts_with("**") => stop("", text, pages),
             None => {
                 let text = raw.trim_start_matches('#').trim().replace("**", "");
@@ -290,6 +295,13 @@ mod tests {
         // Nobody gave that hour.
         assert!(days[1].note.is_empty() && days[1].stops[0].at.is_empty());
         assert!(hold(&days, &of));
+        let told = read(
+            "Friday 12 March: Berlin to Lisbon\n  Walk to the river. Have dinner nearby.\n  Stay in Baixa\nSaturday\n  Alfama",
+            &of,
+        );
+        let stops: Vec<_> = told.iter().map(|d| d.stops.len()).collect();
+        assert_eq!(stops, [2, 1]);
+        assert_eq!(told[0].stops[0].name, "Walk to the river");
 
         let costs = Costs::read(
             "€900",

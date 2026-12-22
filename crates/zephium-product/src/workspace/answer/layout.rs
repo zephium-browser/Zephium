@@ -527,7 +527,7 @@ fn theirs(section: &Section, pages: &Pages) -> bool {
         return false;
     };
     let entered = |n: Citation| pages.get(n).is_some_and(|s| s.entered && s.page.is_some());
-    columns.len() == 2 && rows.iter().all(|r| !r.picked && entered(r.source))
+    columns.len() == 2 && rows.iter().all(|r| entered(r.source))
 }
 
 /// Whether a table says several things of one, and not one of several.

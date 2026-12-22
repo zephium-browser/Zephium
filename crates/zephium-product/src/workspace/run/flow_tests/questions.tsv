@@ -68,3 +68,4 @@ buy	gpu	I want a GPU for running AI models at home. Which one?	Memory first, mea
 visit	github	Check my GitHub	GitHub only; what waits for them, in order
 visit	github	Go to my GitHub, show me what we have and what I should do today	GitHub only; the state, then today
 attached	phones	Compare the two iPhones I have open. I mostly take photos of my kids	Decides for photos of children, from the two pages
+idea	-	How does attention in a language model work? I am not an engineer.	One example carried through, a drawing of it, three steps, no jargon.

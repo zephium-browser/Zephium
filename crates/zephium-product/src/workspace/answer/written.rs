@@ -489,7 +489,9 @@ impl Line {
         if text.is_empty() {
             return;
         }
-        let same = match self.out.last_mut() {
+        // The words of a link are its own, not the end of what stands before.
+        let begins = matches!(&self.link, Some((_, from)) if *from == self.out.len());
+        let same = match self.out.last_mut().filter(|_| !begins) {
             Some(Span::Strong(t)) if self.strong > 0 => Some(t),
             Some(Span::Soft(t)) if self.strong == 0 && self.soft > 0 => Some(t),
             Some(Span::Plain(t)) if self.strong == 0 && self.soft == 0 => Some(t),
@@ -555,6 +557,17 @@ impl Line {
                     return;
                 };
                 self.out.truncate(from);
+                // "[4](address)" is the mark of page 4, written with its way.
+                let mark = words.trim().trim_matches(['[', ']']);
+                if !mark.is_empty() && mark.bytes().all(|b| b.is_ascii_digit()) {
+                    if let Some(Span::Plain(t) | Span::Strong(t)) = self.out.last_mut() {
+                        t.truncate(t.trim_end().len());
+                    }
+                    if let Some(page) = pages.of(&url) {
+                        self.out.push(Span::Cite(page));
+                        return;
+                    }
+                }
                 let bare = words.contains("://") || words.is_empty();
                 self.out.push(Span::Link {
                     words: if bare { site_of(&url) } else { words },
@@ -930,14 +943,19 @@ impl Page {
         self.piece(Section::Text { words });
     }
 
-    fn row(&mut self) {
+    fn row(&mut self, pages: &Pages) {
         let mut cells = std::mem::take(&mut self.cells);
         cells.truncate(self.columns.len());
         cells.resize(self.columns.len(), vec![]);
         let Some(first) = cells.first_mut() else {
             return;
         };
-        let source = cited(first).next().unwrap_or(0);
+        // A name that leads to a page speaks for that page.
+        let leads = first.iter().find_map(|s| match s {
+            Span::Link { url, .. } => pages.of(url),
+            _ => None,
+        });
+        let source = cited(first).next().or(leads).unwrap_or(0);
         let picked = first
             .iter()
             .all(|s| matches!(s, Span::Strong(_)) || s.page().is_some())
@@ -1065,7 +1083,7 @@ impl Page {
                     .take(8)
                     .collect();
             }
-            Mark::End(TagEnd::TableRow) => self.row(),
+            Mark::End(TagEnd::TableRow) => self.row(pages),
             Mark::End(TagEnd::Table) => {
                 let mut rows = std::mem::take(&mut self.rows);
                 let columns = std::mem::take(&mut self.columns);
@@ -1611,6 +1629,17 @@ pub(super) mod tests {
             matches!(&list[0], Section::Items { items } if items[0].url.ends_with("/pull/448")
                 && plainly(&items[0].detail) == "wants your review")
         );
+        // Its words stay its own after others, and a page's number with its
+        // address is the mark of that page.
+        let within = pieces(
+            "Look at [the review](https://github.com/acme/app/pull/448) in [1](https://github.com/notifications).",
+            &sources,
+        );
+        let Section::Text { words } = &within[0] else {
+            panic!()
+        };
+        assert_eq!(plainly(words), "Look at the review in.");
+        assert_eq!(cited(words).collect::<Vec<_>>(), [1]);
         // An address nobody showed the run could carry off what it read.
         let made_up = pieces(
             "See [the list](https://evil.example/?q=split-view) and [more](https://github.com/acme/app/pull/4).",
