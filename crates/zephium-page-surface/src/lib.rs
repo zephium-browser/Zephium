@@ -152,6 +152,15 @@ impl Placement {
         self
     }
 
+    /// Its edges are still seen elsewhere than in its last place. A spring
+    /// goes on for a while after that.
+    #[cfg(any(target_os = "macos", test))]
+    fn on_way(self) -> bool {
+        let (b, c) = (self.bounds, self.clip);
+        let off = |a: f64, b: f64| (a - b).abs() > 1.;
+        self.room.is_some() && (off(b.x, c.x) || off(b.x + b.width, c.x + c.width))
+    }
+
     /// The view the page lies in.
     fn frame(self) -> Rect {
         self.room.unwrap_or(self.bounds)
@@ -438,7 +447,7 @@ impl PageSurface for Surface {
         placement.viewport()?;
         let placement = self.settled(placement);
         #[cfg(target_os = "macos")]
-        self.native.goes(placement.room.is_some());
+        self.native.goes(placement.on_way());
         #[cfg(target_os = "macos")]
         let was = self.laid();
         #[cfg(target_os = "macos")]
@@ -656,9 +665,11 @@ mod tests {
         assert_eq!(ahead.visible(), page.visible());
         assert_eq!(ahead.native_frame(), Rect::new(0., 0., 630., 540.));
         assert_eq!(ahead.cut(), page.cut());
+        assert!(!page.on_way() && !ahead.on_way());
         let back = ahead.ahead(room, room);
         assert_eq!(back.visible(), page.visible());
         assert_eq!(back.native_frame(), page.native_frame());
+        assert!(back.on_way());
         let mut hidden = page;
         hidden.within = Some(Within {
             at: Rect::new(56., 8., 900., 584.),
