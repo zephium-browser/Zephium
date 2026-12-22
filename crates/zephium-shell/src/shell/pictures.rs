@@ -19,6 +19,7 @@ mod field;
 mod first;
 mod search;
 mod settings;
+mod tools;
 mod window;
 
 type Play = fn(&mut Shots) -> anyhow::Result<()>;
@@ -26,18 +27,41 @@ type Play = fn(&mut Shots) -> anyhow::Result<()>;
 /// Each scene starts from an empty profile.
 const SCENES: &[(&str, Play)] = &[
     ("start", |s| s.take("")),
+    ("outside", |shots| {
+        shots.bench.update(|s, _, cx| {
+            s.stop_before(
+                Some(flow::StopView {
+                    command: "".into(),
+                    step: "Research helper wants to press “Register”".into(),
+                    site: "example.org".into(),
+                    target: None,
+                    kind: flow::Consequence::Irreversible,
+                }),
+                cx,
+            );
+        })?;
+        shots.take("press")
+    }),
     ("notes", notes),
     ("answers", |s| match std::env::var_os("ZEPHIUM_ANSWERS") {
         Some(_) => answers::answers(s),
         None => Ok(()),
     }),
     ("field", field::scenes),
+    ("tasks", tools::tasks),
+    ("empty-tasks", tools::empty),
+    ("notebook", tools::notebook),
+    ("writing", tools::writing),
+    ("empty-notes", tools::empty_notes),
     ("search", search::ordinary),
     ("day", search::day),
     ("steps", search::steps),
     ("known", search::known),
     ("arrival", search::arrival),
     ("first", first::scenes),
+    ("faces", settings::faces),
+    ("looks", settings::looks),
+    ("moves", settings::moves),
     ("settings", settings::scenes),
     ("window", window::scenes),
     ("extensions", extensions::scenes),
@@ -81,6 +105,10 @@ impl Shots<'_> {
 
     /// Saves the frames of something that moves.
     fn film(&mut self, step: &str, frames: usize) -> anyhow::Result<()> {
+        self.film_every(step, frames, frame())
+    }
+
+    fn film_every(&mut self, step: &str, frames: usize, every: Duration) -> anyhow::Result<()> {
         for n in 0..frames {
             let b = &mut *self.bench;
             b.cx.run_until_parked();
@@ -91,7 +119,7 @@ impl Shots<'_> {
                 println!("{step} {n}: {:?}", began.elapsed());
             })?;
             self.save(&format!("{step}-{n:02}"))?;
-            self.bench.cx.advance_clock(frame());
+            self.bench.cx.advance_clock(every);
         }
         Ok(())
     }

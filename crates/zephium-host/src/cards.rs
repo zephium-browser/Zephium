@@ -1155,16 +1155,8 @@ impl CardHost {
             template.ready.clone(),
             admission.subscribe(),
         );
-        let outside = (primary && !profile.dir.temporary).then(|| {
-            outside::Owner::start(
-                &profile,
-                engine.clone(),
-                visible,
-                search.clone(),
-                public,
-                tx.clone(),
-            )
-        });
+        let outside = (primary && !profile.private)
+            .then(|| outside::Owner::start(&profile, engine.clone(), visible, tx.clone()));
         let schedules = (!profile.private)
             .then(|| schedules::start(&profile, engine.clone(), template.ready.clone()));
         let updates = (!profile.private && !profile.dir.temporary)

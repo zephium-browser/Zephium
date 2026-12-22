@@ -408,6 +408,9 @@ site = 340
 reading = 660
 # How much of the cards stays in sight however far the canvas is moved.
 kept = 120
+# A character where it is chosen: half its picture's own size, so that
+# nothing of it is lost.
+creature = 196
 
 # Lines.
 [line]
@@ -444,6 +447,8 @@ close = 200
 # How long the way takes, and how long until it is seen.
 menu_open = 230
 menu_seen = 100
+# How long a character takes back to rest.
+to_rest = 340
 # Leaving is faster than coming.
 menu_close = 110
 # How far it travels, in points.

@@ -19,6 +19,7 @@ use zephium_core::{
 use zephium_engine::WebviewEngine;
 use zephium_store::SqliteStore;
 
+#[derive(Clone)]
 pub struct Settings {
     rules: Arc<rules::Rules>,
     pub values: BTreeMap<Preference, PreferenceValue>,
@@ -39,7 +40,7 @@ impl Settings {
                 | ThemeContrast | Tint | Font | FontSize | CodeFont | Sidebar | Width | Engine
                 | Map | Shortcuts | CustomSearch | Zoom | Position | External | Close
                 | CloseButton | SwitchOpen | Proxy | ProxyAddress | Protection | Sleep | After
-                | Memory | Exceptions | Blocked => {
+                | Memory | Exceptions | Blocked | Character | CharacterName => {
                     if let Some(value) = self.values.get(&key) {
                         values.insert(key, value.clone());
                     }

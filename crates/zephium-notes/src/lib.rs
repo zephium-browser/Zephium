@@ -8,6 +8,7 @@ mod library;
 mod markdown;
 mod names;
 mod service;
+pub mod words;
 
 pub use library::Library;
 pub use markdown::paragraph;

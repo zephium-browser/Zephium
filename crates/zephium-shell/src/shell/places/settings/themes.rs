@@ -87,6 +87,8 @@ impl Shell {
             place.edit_generation = place.edit_generation.wrapping_add(1);
             let generation = place.edit_generation;
             place.preview = Some(book);
+            // It is asked again what is worn now.
+            place.typed.remove("accent-code");
             self.wear_theme(cx);
             let here = cx.active_window();
             self.browse_then(
@@ -110,7 +112,7 @@ impl Shell {
         }
     }
 
-    fn adjust(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Recipe)) {
+    pub(super) fn adjust(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Recipe)) {
         self.change_library(cx, |book, id| book.adjust(id, edit));
     }
 
@@ -225,17 +227,17 @@ impl Shell {
     }
 
     fn choose_theme(&mut self, name: &str, theme: Recipe, cx: &mut Context<Self>) {
-        self.everyday.settings.custom = false;
         self.everyday.settings.naming = false;
-        self.everyday.settings.typed.remove("accent-code");
+        self.everyday.settings.own_accent = false;
         self.everyday.settings.typed.remove("theme-name");
         self.change_library(cx, |book, id| book.select(id, theme, Some(name.into())));
     }
 
-    pub fn edit_theme(&mut self, naming: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks how the look worn now is to be called.
+    pub fn name_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.turn_group(Group::Look, window, cx);
-        self.everyday.settings.adjusting = true;
-        self.everyday.settings.naming = naming;
+        self.everyday.settings.naming = true;
+        self.everyday.settings.typed.remove("theme-name");
         cx.notify();
     }
 
@@ -259,7 +261,7 @@ impl Shell {
                 cx,
                 move |this, w, cx| {
                     this.choose_theme(&label, recipe, cx);
-                    this.edit_theme(true, w, cx);
+                    this.name_theme(w, cx);
                 },
             )),
             MenuItem::new(("export-theme", i), "Export…").on_press(act(cx, move |this, _, cx| {
@@ -371,7 +373,7 @@ impl Shell {
         let changed = current != base;
         let local = book.spaces.contains_key(&id);
         let mut words = String::from(
-            "theme font size text size type warmth corners spacing contrast canvas pattern colour accent material choose preset colours adjust save name copy import export share file remove ",
+            "theme choose preset save name copy import export share file remove random surprise ",
         );
         let mut picks = div().grid().grid_cols(columns).gap(space::s12());
         for (i, (n, r)) in THEMES
@@ -381,24 +383,20 @@ impl Shell {
         {
             words.push_str(n);
             words.push(' ');
-            picks = picks.child(self.tile(i, n, r, name == n, cx).min_w_0());
+            // The one that is worn shows what has been made of it.
+            let chosen = name == n;
+            let r = if chosen { current } else { r };
+            picks = picks.child(self.tile(i, n, r, chosen, cx).min_w_0());
         }
-        let adjust = Button::new("adjust-theme", "Adjust")
-            .sign(Sign::Tune)
-            .size(ButtonSize::Small)
-            .on_press(act(cx, |this, w, cx| {
-                this.turn_group(Group::Look, w, cx);
-                this.edit_theme(false, w, cx)
-            }));
         let mut heading = SettingRow::new(
             "themes",
-            if changed && !self.everyday.settings.adjusting {
+            if changed {
                 format!("{name}, changed")
             } else {
                 "Theme".into()
             },
         );
-        if !self.everyday.settings.adjusting {
+        {
             let mut controls = div().flex().items_center().gap(space::s6());
             if changed {
                 let back = name.to_owned();
@@ -414,12 +412,14 @@ impl Shell {
                     .child(
                         Button::new("keep", "Save as…")
                             .size(ButtonSize::Small)
-                            .on_press(act(cx, |this, w, cx| this.edit_theme(true, w, cx))),
+                            .on_press(act(cx, |this, w, cx| this.name_theme(w, cx))),
                     );
             }
             let new = Menu::new("new-theme-menu", size::kept() * 1.5).group(vec![
-                MenuItem::new("new-theme", "From this one…")
-                    .on_press(act(cx, |this, w, cx| this.edit_theme(true, w, cx))),
+                MenuItem::new("surprise", "Surprise me")
+                    .on_press(act(cx, |this, _, cx| this.surprise(cx))),
+                MenuItem::new("new-theme", "Save this one…")
+                    .on_press(act(cx, |this, w, cx| this.name_theme(w, cx))),
                 MenuItem::new("import-theme", "From a file…")
                     .on_press(act(cx, |this, _, cx| this.import_theme(cx))),
             ]);
@@ -435,8 +435,19 @@ impl Shell {
                 Body::Menu(new),
             )
             .anchor(gpui::Anchor::TopRight);
-            heading = heading.control(controls.child(new).child(adjust));
+            heading = heading.control(controls.child(new));
         }
+        let picks = div()
+            .flex()
+            .flex_col()
+            .gap(space::s12())
+            .children(
+                self.everyday
+                    .settings
+                    .naming
+                    .then(|| self.keep_theme(window, cx)),
+            )
+            .child(picks);
         let themes = vec![(words, heading.under(picks).into_any_element())];
         let mut rows = Vec::new();
         let places = &self.store.state.places;
@@ -469,18 +480,14 @@ impl Shell {
                 ))
                 .into_any_element(),
         ));
-        let appearance = SettingRow::new("appearance", self.tr("Appearance")).control(segments(
-            "appearance-choice",
-            Light::ALL.iter().map(|v| v.label()),
-            current.appearance as usize,
-            cx,
-            |r, i| r.appearance = Light::ALL[i],
-        ));
         rows.insert(
             0,
-            (
-                "appearance dark light system mode".into(),
-                appearance.into_any_element(),
+            self.among(
+                ["Appearance", "", "dark light system mode"],
+                Light::ALL.iter().map(|v| v.label()),
+                current.appearance as usize,
+                cx,
+                |recipe, i| recipe.appearance = Light::ALL[i],
             ),
         );
         rows.push((
@@ -498,9 +505,9 @@ impl Shell {
             ),
         ));
         let light = rows;
-        let mut rows = Vec::new();
+        let mut window_rows = self.canvas_rows(current, cx);
         let mode = self.word(P::Sidebar, "default");
-        rows.push((
+        window_rows.push((
             "sidebar show hide collapse expanded".into(),
             self.choice(
                 P::Sidebar,
@@ -514,300 +521,12 @@ impl Shell {
                 cx,
             ),
         ));
-        if self
-            .everyday
-            .settings
-            .find
-            .as_ref()
-            .is_some_and(|find| !find.read(cx).value().trim().is_empty())
-        {
-            rows.extend(self.tuning(current, base, window, cx));
-        }
         vec![
             Part::new("", themes).bare(),
             Part::new("", light),
-            Part::new("Window", rows),
+            Part::new("Colour", self.colour_rows(current, window, cx)),
+            Part::new("Shape and letters", self.shape_rows(current, cx)),
+            Part::new("Window", window_rows),
         ]
     }
-
-    pub(super) fn adjustments(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
-        let (book, id) = self.library();
-        let (name, base) = book.source(&id);
-        let current = book.current(&id).recipe;
-        let changed = current != base;
-        let mut head = SettingRow::new(
-            "edit-theme",
-            if changed {
-                format!("{name}, changed")
-            } else {
-                name.into()
-            },
-        )
-        .control(
-            Button::new("finish-theme", "Done")
-                .size(ButtonSize::Small)
-                .on_press(act(cx, |this, _, cx| {
-                    this.settings_escape(cx);
-                    this.places.scroll = Default::default();
-                })),
-        );
-        if self.everyday.settings.naming {
-            head = head.under(self.keep_theme(window, cx));
-        } else {
-            let name = name.to_owned();
-            head = head.under(
-                div()
-                    .flex()
-                    .gap(space::s8())
-                    .child(
-                        Button::new("save-as", "Save as…").on_press(act(cx, |this, _, cx| {
-                            this.everyday.settings.naming = true;
-                            cx.notify();
-                        })),
-                    )
-                    .when(changed, |el| {
-                        el.child(
-                            Button::new("undo-theme", "Put back")
-                                .kind(ButtonKind::Bare)
-                                .on_press(act(cx, move |this, _, cx| {
-                                    this.choose_theme(&name, base, cx)
-                                })),
-                        )
-                    }),
-            );
-        }
-        div()
-            .flex()
-            .flex_col()
-            .gap(space::s16())
-            .pt(space::s4())
-            .child(head)
-            .children(
-                self.tuning(current, base, window, cx)
-                    .into_iter()
-                    .map(|(_, el)| el),
-            )
-    }
-
-    fn tuning(
-        &mut self,
-        current: Recipe,
-        base: Recipe,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<(String, AnyElement)> {
-        use zephium_ui::parts::{Slider, Swatch};
-        let swatches = Accent::ALL.iter().map(|&a| {
-            Swatch::new(
-                a,
-                current.accent == a && current.custom.is_none(),
-                act(cx, move |this, _, cx| {
-                    this.everyday.settings.custom = false;
-                    this.everyday.settings.typed.remove("accent-code");
-                    this.adjust(cx, |r| {
-                        r.accent = a;
-                        r.custom = None;
-                    });
-                }),
-            )
-        });
-        let mut colors = div()
-            .flex()
-            .items_center()
-            .flex_wrap()
-            .gap(space::s8())
-            .children(swatches)
-            .child(
-                Button::new("free-accent", "Other…")
-                    .when(current.custom.is_some(), |b| b.sign(Sign::Tick).on(true))
-                    .kind(ButtonKind::Bare)
-                    .size(ButtonSize::Small)
-                    .on_press(act(cx, |this, _, cx| {
-                        this.everyday.settings.custom = true;
-                        cx.notify();
-                    })),
-            );
-        if self.everyday.settings.custom || current.custom.is_some() {
-            let initial = current
-                .custom
-                .map(|[r, g, b]| format!("#{r:02X}{g:02X}{b:02X}"))
-                .unwrap_or_default();
-            let input = self.typed(
-                "accent-code",
-                "Hex colour",
-                initial,
-                |this, words, cx| {
-                    if words.is_empty() {
-                        return false;
-                    }
-                    let hex = words.strip_prefix('#').unwrap_or(&words);
-                    if hex.len() == 6
-                        && hex.bytes().all(|c| c.is_ascii_hexdigit())
-                        && let Ok(value) = u32::from_str_radix(hex, 16)
-                    {
-                        let [_, r, g, b] = value.to_be_bytes();
-                        this.adjust(cx, |theme| theme.custom = Some([r, g, b]));
-                    } else {
-                        this.notice("Use six digits, like #54806A.", cx);
-                    }
-                    false
-                },
-                window,
-                cx,
-            );
-            colors = colors.child(
-                div()
-                    .flex()
-                    .gap(space::s8())
-                    .items_center()
-                    .child(TextField::new(&input, "Hex colour", size::kept()))
-                    .when(current.custom.is_some(), |el| {
-                        el.child(
-                            div()
-                                .size(size::control_s())
-                                .rounded_full()
-                                .bg(cx.look().accent.solid),
-                        )
-                    }),
-            );
-        }
-        let mut accent = SettingRow::new("accent", "Accent").under(colors);
-        if (current.accent, current.custom) != (base.accent, base.custom) {
-            accent = accent.control(
-                Button::new("accent-reset", "Reset")
-                    .kind(ButtonKind::Bare)
-                    .size(ButtonSize::Small)
-                    .on_press(act(cx, move |this, _, cx| {
-                        this.everyday.settings.custom = false;
-                        this.everyday.settings.typed.remove("accent-code");
-                        this.adjust(cx, |r| {
-                            r.accent = base.accent;
-                            r.custom = base.custom;
-                        });
-                    })),
-            );
-        }
-        let mut rows = vec![(
-            "accent color colour link hex blue moss rust ocean honey graphite".into(),
-            accent.into_any_element(),
-        )];
-        macro_rules! option {
-            ($field:ident,$ty:ident,$title:literal,$terms:literal,$control:expr) => {{
-                let mut row = SettingRow::new(concat!("edit-", $title), $title).under($control);
-                if current.$field != base.$field {
-                    row = row.control(reset($title, cx, move |r| r.$field = base.$field));
-                }
-                let mut words = String::from(concat!($title, " ", $terms));
-                for v in $ty::ALL {
-                    words.push(' ');
-                    words.push_str(v.label());
-                }
-                rows.push((words, row.into_any_element()));
-            }};
-        }
-        macro_rules! slider {
-            ($field:ident,$ty:ident,$title:literal,$terms:literal) => {{
-                let shell = cx.weak_entity();
-                let stops = $ty::ALL;
-                let last = (stops.len() - 1) as f32;
-                let selected = current.$field;
-                let slider = Slider::new(
-                    $title,
-                    format!("{}, {}", $title, selected.label()),
-                    selected as usize as f32 / last,
-                )
-                .stops(stops.len())
-                .width(size::kept() * 1.5)
-                .on_change(move |v, _, cx| {
-                    let next = stops[(v * last).round() as usize];
-                    if next != selected {
-                        let _ = shell.update(cx, |this, cx| this.adjust(cx, |r| r.$field = next));
-                    }
-                });
-                option!(
-                    $field,
-                    $ty,
-                    $title,
-                    $terms,
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(space::s8())
-                        .items_center()
-                        .justify_between()
-                        .child(slider)
-                        .child(
-                            div()
-                                .step(text::small())
-                                .text_color(cx.look().ink.secondary)
-                                .child(selected.label())
-                        )
-                );
-            }};
-        }
-        slider!(warmth, Warmth, "Warmth", "tone neutrals");
-        slider!(contrast, Contrast, "Contrast", "accessibility");
-        slider!(corners, Corners, "Corners", "round radius");
-        slider!(density, Density, "Spacing", "density");
-        slider!(text, Type, "Text size", "type font larger");
-        option!(
-            pattern,
-            Pattern,
-            "Canvas pattern",
-            "background none",
-            div()
-                .flex()
-                .gap(space::s8())
-                .children(Pattern::ALL.iter().map(|&v| {
-                    SceneCard::new(
-                        v.label(),
-                        Scene::Pattern(v),
-                        v.label(),
-                        v == current.pattern,
-                    )
-                    .on_press(act(cx, move |this, _, cx| {
-                        this.adjust(cx, |r| r.pattern = v)
-                    }))
-                }))
-        );
-        option!(
-            material,
-            Material,
-            "Sidebar material",
-            "transparency blur solid",
-            segments(
-                "material-choice",
-                Material::ALL.iter().map(|v| v.label()),
-                current.material as usize,
-                cx,
-                |r, i| r.material = Material::ALL[i]
-            )
-        );
-        rows
-    }
-}
-
-fn reset(id: &'static str, cx: &Context<Shell>, edit: impl Fn(&mut Recipe) + 'static) -> Button {
-    Button::new(format!("reset-{id}"), "Reset")
-        .kind(ButtonKind::Bare)
-        .size(ButtonSize::Small)
-        .on_press(act(cx, move |this, _, cx| this.adjust(cx, &edit)))
-}
-
-fn segments(
-    id: &'static str,
-    names: impl Iterator<Item = &'static str>,
-    index: usize,
-    cx: &Context<Shell>,
-    edit: fn(&mut Recipe, usize),
-) -> impl IntoElement {
-    use zephium_ui::parts::{Segment, Segmented};
-    let shell = cx.weak_entity();
-    div().flex().child(
-        Segmented::new(id, id, names.map(Segment::new).collect(), index).on_change(
-            move |i, _, cx| {
-                let _ = shell.update(cx, |this, cx| this.adjust(cx, |r| edit(r, i)));
-            },
-        ),
-    )
 }

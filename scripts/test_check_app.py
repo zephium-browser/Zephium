@@ -66,6 +66,27 @@ class Log(unittest.TestCase):
                     check.os.environ["ZEPHIUM_MODEL_ORIGIN"] = "configured"
                     self.assertEqual(verdict(log.replace("PASS not set up\n", "")), 0)
 
+    def test_every_part_is_judged_by_its_own_steps_alone(self):
+        for part, own in check.PARTS.items():
+            with self.subTest(part=part), tempfile.TemporaryDirectory() as out, patch.dict(
+                    check.os.environ, {"ZEPHIUM_CHECK_ONLY": part}, clear=True), patch("builtins.print"):
+                for name in ("migration-retry", "migration-imported", "voice-listening", "voice-words",
+                             "voice-device", "voice-settings", "voice-asked"):
+                    for theme in ("light", "dark"):
+                        picture = b"\x89PNG\r\n\x1a\n" + bytes(8) + (1500).to_bytes(4, "big") * 2
+                        (Path(out) / f"{name}-{theme}.png").write_bytes(picture)
+                steps = check.required_steps(part)
+                self.assertLessEqual({"clean quit", "journey complete", *own}, set(steps))
+                self.assertNotIn("knowledge corrected", steps)
+                log = "PAGE_MS 500\n" + "".join(f"PASS {step}\n" for step in steps)
+                self.assertEqual(check.report(Path(out), log, 0, {}, None, camera=False), 0)
+                missing = log.replace(f"PASS {steps[-1]}\n", "")
+                self.assertEqual(check.report(Path(out), missing, 0, {}, None, camera=False), 1)
+        with tempfile.TemporaryDirectory() as out, patch.dict(
+                check.os.environ, {"ZEPHIUM_CHECK_ONLY": "plcaes"}, clear=True), patch("builtins.print"):
+            log = "PASS clean quit\nPASS journey complete\n"
+            self.assertEqual(check.report(Path(out), log, 0, {}, None, camera=False), 1)
+
     def test_a_long_line_leaves_the_next_one_whole(self):
         for length in (0, 505, 506, 507, 600, 5000):
             for end in (b"\n", b"\r\n", b""):

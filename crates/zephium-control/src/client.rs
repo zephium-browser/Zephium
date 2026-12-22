@@ -1,7 +1,8 @@
 use crate::{
     catalog::Name,
     files::ControlFiles,
-    ports::{ClientKind, Event},
+    ports::ClientKind,
+    reply::Reply,
     transport::{self, BoxStream, Identity},
     wire::*,
 };
@@ -10,7 +11,7 @@ use serde_json::{json, Value};
 use std::{collections::HashMap, fmt, io, path::PathBuf, sync::Arc, task::Poll, time::Duration};
 use tokio::{
     io::BufReader,
-    sync::{broadcast, mpsc, oneshot, watch},
+    sync::{mpsc, oneshot, watch},
     time::timeout,
 };
 
@@ -23,7 +24,9 @@ pub enum ConnectError {
 impl fmt::Display for ConnectError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotRunning => f.write_str("Zephium isn't running. `zephium open` starts it."),
+            Self::NotRunning => f.write_str(
+                "Zephium isn't open, or the person hasn't turned on other agents in its Settings, under Connections. Ask them to.",
+            ),
             Self::Untrusted => f.write_str("Something else is listening where Zephium should be."),
             Self::Control(e) => e.fmt(f),
         }
@@ -49,18 +52,18 @@ pub struct ConnectOptions {
     pub profile: Option<String>,
     pub grant: Option<PathBuf>,
     pub client: ClientInfo,
+    /// Ask the person if this program is new to them. Otherwise it is refused.
+    pub ask: bool,
 }
 type Answer = oneshot::Sender<Result<Value, Error>>;
 struct Pending {
-    method: &'static str,
     params: Value,
     reply: Answer,
 }
 #[derive(Clone)]
 pub struct Client {
     requests: mpsc::Sender<Pending>,
-    access: watch::Receiver<Option<HelloResult>>,
-    events: broadcast::WeakSender<Event>,
+    access: watch::Receiver<Option<Welcome>>,
     reconnect: Option<Arc<Reconnect>>,
 }
 pub(crate) type OpenStream =
@@ -73,10 +76,7 @@ struct Reconnect {
     client: String,
 }
 impl Client {
-    pub async fn connect(opts: ConnectOptions) -> Result<Self, ConnectError> {
-        Self::connect_with_pairing(opts, || {}).await
-    }
-    pub async fn connect_with_pairing(
+    pub async fn connect(
         opts: ConnectOptions,
         on_pairing: impl FnOnce(),
     ) -> Result<Self, ConnectError> {
@@ -111,14 +111,9 @@ impl Client {
                     .filter(|p| p.id == key || p.name == key);
                 let first = matches.next().ok_or(Error::NotFound)?;
                 if matches.next().is_some() {
-                    return Err(Error::Ambiguous {
-                        candidates: discovery
-                            .profiles
-                            .iter()
-                            .filter(|p| p.id == key || p.name == key)
-                            .map(|p| p.id.clone())
-                            .collect(),
-                    }
+                    return Err(Error::say(
+                        "Two profiles have that name. Use the id of the one you mean.",
+                    )
                     .into());
                 }
                 first
@@ -131,21 +126,20 @@ impl Client {
             };
             expected_profile = Some(profile.id.clone());
             files.paired_token(&ControlFiles::key(
-                (opts.client.kind == ClientKind::Mcp).then_some(opts.client.name.as_str()),
+                opts.client.kind,
+                &opts.client.name,
                 &profile.id,
             ))?
         };
         let mut notify = Some(on_pairing);
         let mut pair = || {
+            if !opts.ask || opts.client.kind == ClientKind::Session {
+                return Err(Error::Unauthorized);
+            }
             if let Some(notify) = notify.take() {
                 notify();
             }
-            Ok::<_, Error>(Pair {
-                kind: match opts.client.kind {
-                    ClientKind::Cli => PairKind::Cli,
-                    ClientKind::Mcp => PairKind::Mcp,
-                    ClientKind::Session => return Err(Error::Unauthorized),
-                },
+            Ok(Pair {
                 name: opts.client.name.clone(),
             })
         };
@@ -185,7 +179,7 @@ impl Client {
         open: OpenStream,
         token: crate::auth::Token,
         info: ClientInfo,
-        access: &HelloResult,
+        access: &Welcome,
     ) {
         self.reconnect = Some(Arc::new(Reconnect {
             open,
@@ -238,16 +232,14 @@ impl Client {
             if msg["id"] != 1 || msg["jsonrpc"] != "2.0" {
                 return Err(Error::Invalid);
             }
-            decode::<HelloResult>(response(msg)?)
+            decode::<Welcome>(response(msg)?)
         })
         .await
         .map_err(|_| Error::Unavailable)??;
         let (send_requests, mut requests) = mpsc::channel::<Pending>(8);
         let (access_tx, access) = watch::channel(Some(first));
-        let (output, _) = broadcast::channel(32);
-        let events = output.downgrade();
         tokio::spawn(async move {
-            struct LiveAccess(watch::Sender<Option<HelloResult>>);
+            struct LiveAccess(watch::Sender<Option<Welcome>>);
             impl Drop for LiveAccess {
                 fn drop(&mut self) {
                     self.0.send_replace(None);
@@ -279,7 +271,7 @@ impl Client {
                         }
                         let Some(next) = id.checked_add(1) else { break; };
                         id = next;
-                        let packet = json!({"jsonrpc":"2.0","id":id,"method":cmd.method,"params":cmd.params});
+                        let packet = json!({"jsonrpc":"2.0","id":id,"method":"call","params":cmd.params});
                         match timeout(Duration::from_secs(5), send(&mut w, &packet, REQUEST_BYTES)).await {
                             Ok(Ok(())) => { pending.insert(id, (cmd.reply,false)); }
                             Ok(Err(Error::TooLarge)) => { let _ = cmd.reply.send(Err(Error::TooLarge)); }
@@ -290,10 +282,6 @@ impl Client {
                         let Ok(Some(mut v)) = message else { break; };
                         if v["jsonrpc"] != "2.0" { break; }
                         match v.get("method").and_then(Value::as_str) {
-                            Some("event") => {
-                                let Ok(event) = decode(v["params"].take()) else { break; };
-                                let _ = output.send(event);
-                            }
                             Some("access") => {
                                 let Ok(next) = decode(v["params"].take()) else { break; };
                                 live.0.send_replace(next);
@@ -314,51 +302,30 @@ impl Client {
         Ok(Self {
             requests: send_requests,
             access,
-            events,
             reconnect: None,
         })
     }
-    pub fn access(&self) -> watch::Receiver<Option<HelloResult>> {
+    pub fn access(&self) -> watch::Receiver<Option<Welcome>> {
         self.access.clone()
     }
-    pub async fn call(&self, action: Name, params: Value) -> Result<Value, Error> {
-        self.request("call", json!({"action":action,"params":params}))
-            .await
-    }
-    pub async fn subscribe(&self, topics: &[Topic]) -> Result<broadcast::Receiver<Event>, Error> {
-        let events = self.events.upgrade().ok_or(Error::Unavailable)?.subscribe();
-        self.request("subscribe", json!({"topics":topics})).await?;
-        Ok(events)
-    }
-    pub(crate) async fn permission(&self, params: Value) -> Result<Value, Error> {
-        self.request("permission", params).await
-    }
-    async fn request(&self, method: &'static str, params: Value) -> Result<Value, Error> {
+    pub async fn call(&self, action: Name, params: Value) -> Result<Reply, Error> {
         let (reply, rx) = oneshot::channel();
         self.requests
             .try_send(Pending {
-                method,
-                params,
+                params: json!({"action":action,"params":params}),
                 reply,
             })
             .map_err(|e| match e {
                 mpsc::error::TrySendError::Full(_) => Error::Busy,
                 _ => Error::Unavailable,
             })?;
-        rx.await.unwrap_or(Err(Error::Unavailable))
+        decode(rx.await.unwrap_or(Err(Error::Unavailable))?)
     }
 }
 fn response(mut v: Value) -> Result<Value, Error> {
     match (v.get("result").is_some(), v.get("error").is_some()) {
         (true, false) => Ok(v["result"].take()),
-        (false, true) => {
-            let reason: Error = decode(v["error"]["data"].take())?;
-            if reason == Error::Bound && v["error"]["message"] == Error::TaskDone.message() {
-                Err(Error::TaskDone)
-            } else {
-                Err(reason)
-            }
-        }
+        (false, true) => Err(decode(v["error"]["data"].take())?),
         _ => Err(Error::Invalid),
     }
 }

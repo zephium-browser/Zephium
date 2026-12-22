@@ -2035,7 +2035,7 @@ fn planner_upgrades_65_and_rolls_back_whole_selections() {
     change(&mut store, PlannerEdit::Undo).unwrap();
     assert_eq!(list(&store, TaskList::Someday), order);
     let id = order[0];
-    assert!(list(&store, TaskList::Board).contains(&id));
+    assert!(list(&store, TaskList::All).contains(&id));
     change(
         &mut store,
         PlannerEdit::Change(vec![id], TaskChange::MoveTo(TaskState::Running)),
@@ -2055,14 +2055,34 @@ fn planner_upgrades_65_and_rolls_back_whole_selections() {
     let trash = list(&store, TaskList::Trash);
     assert_eq!(trash.len(), 2);
     assert!(trash.contains(&id) && trash.contains(&inserted.id));
-    assert!(!list(&store, TaskList::Board).contains(&id));
+    assert!(!list(&store, TaskList::All).contains(&id));
     change(
         &mut store,
         PlannerEdit::Change(vec![id], TaskChange::Restore),
     )
     .unwrap();
     assert_eq!(list(&store, TaskList::Trash), vec![inserted.id]);
+    // It comes back as it was, and giving up on it is not removing it.
+    assert_eq!(
+        planner::detail(&store.db, s.space, id).unwrap().state,
+        TaskState::Running
+    );
+    change(
+        &mut store,
+        PlannerEdit::Change(vec![id], TaskChange::MoveTo(TaskState::Cancelled)),
+    )
+    .unwrap();
+    assert_eq!(list(&store, TaskList::Done), vec![id]);
+    assert!(list(&store, TaskList::All).contains(&id));
+    change(&mut store, PlannerEdit::Undo).unwrap();
     assert_eq!(list(&store, TaskList::Someday), order);
+    // It is the end of what has no day.
+    let free = personal(ResourceId::generate());
+    change(&mut store, PlannerEdit::Add(vec![free.clone()], None)).unwrap();
+    assert_eq!(
+        list(&store, TaskList::Anytime),
+        [&[free.id], &order[..]].concat()
+    );
 }
 
 #[test]
@@ -2231,6 +2251,25 @@ fn from_66_notes_keep_their_identity_and_hours_follow_the_workspace() {
         (w.to_string(), task.to_string())
     );
     assert_eq!(report.workspaces[0].1, report.report.sites[0].spent_ms);
+    store
+        .edit_with_records(|tx| {
+            let own = tx.today_by_workspace(s, 4 * HOUR_MS)?;
+            assert_eq!(own.len(), 1);
+            assert_eq!(own[0].1, 5000);
+            let other = Scope {
+                space: SpaceId::generate(),
+                ..s
+            };
+            assert!(tx.today_by_workspace(other, 4 * HOUR_MS)?.is_empty());
+            let foreign = Scope {
+                profile: ProfileId::generate(),
+                ..s
+            };
+            assert!(tx.today_by_workspace(foreign, 4 * HOUR_MS).is_err());
+            assert!(tx.today_by_workspace(s, 24 * HOUR_MS)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
     assert!(store
         .overview(q.clone(), Some(4), 4 * HOUR_MS)
         .unwrap()
@@ -2278,12 +2317,12 @@ fn calendar_edits_keep_the_deadline_and_the_week_is_half_open() {
     .unwrap();
     edit(
         &mut store,
-        PlannerEdit::Change(vec![id], TaskChange::Duration(45)),
+        PlannerEdit::Change(vec![id], TaskChange::Duration(Some(45))),
     )
     .unwrap();
     assert!(edit(
         &mut store,
-        PlannerEdit::Change(vec![id], TaskChange::Duration(0))
+        PlannerEdit::Change(vec![id], TaskChange::Duration(Some(0)))
     )
     .is_err());
     let midnight = i64::from(day().epoch_days()) * 86_400_000;

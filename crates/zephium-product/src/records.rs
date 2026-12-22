@@ -127,22 +127,6 @@ impl Records {
         }
     }
 
-    pub(super) fn revision(
-        &self,
-        scope: Scope,
-        granted: &[ResourceId],
-        canvas: Revision,
-    ) -> Revision {
-        let knowledge = self
-            .knowledge_changes
-            .iter()
-            .filter_map(|(a, r)| a.includes(scope).then_some(*r));
-        let workflows = granted
-            .iter()
-            .filter_map(|id| self.workflow_changes.get(id).copied());
-        knowledge.chain(workflows).fold(canvas, Revision::max)
-    }
-
     pub(super) fn project(&self, view: &mut View) {
         let owner = |id, current: &mut Owner| {
             if *current == Owner::Agent

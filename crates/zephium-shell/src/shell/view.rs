@@ -81,9 +81,9 @@ impl Shell {
         }
         let well = self.well();
         let (cw, ch) = (f32::from(well.size.width), f32::from(well.size.height));
+        let settled = self.settled_well();
         {
             let mut b = self.board.borrow_mut();
-            let settled = self.settled_well();
             b.doc_width = f32::from(settled.size.width).max(320.);
             b.center = well.center();
         }

@@ -190,3 +190,116 @@ fn account(shots: &mut Shots) -> anyhow::Result<()> {
         s.show_settings(Group::Agent, cx)
     })
 }
+
+/// Who does the work, in each of its states and on the way between them.
+pub(super) fn faces(shots: &mut Shots) -> anyhow::Result<()> {
+    use crate::shell::creature::{Kin, State};
+    use zephium_core::preferences::{Preference as P, PreferenceValue as V};
+    shots.bench.update(|s, _, cx| {
+        s.set_travel(Duration::ZERO, cx);
+        s.show_settings(Group::Agent, cx)
+    })?;
+    shots.take("wakes")?;
+    for kin in Kin::all() {
+        shots.bench.update(|s, _, cx| {
+            s.pretend(
+                |frame| {
+                    let mut settings = frame.settings.value.as_ref().clone();
+                    settings
+                        .values
+                        .insert(P::Character, V::Text(kin.id().into()));
+                    frame.settings = std::sync::Arc::new(zephium_host::owner::State {
+                        revision: frame.settings.revision,
+                        value: std::sync::Arc::new(settings),
+                        error: None,
+                    });
+                },
+                cx,
+            )
+        })?;
+        for state in State::ALL {
+            shots.bench.update(|s, _, cx| s.pose(state, true, cx))?;
+            shots.take(&format!("{}-{state:?}", kin.id()).to_lowercase())?;
+        }
+    }
+    Ok(())
+}
+
+/// One of them going through all it can do, as often as a screen draws.
+pub(super) fn moves(shots: &mut Shots) -> anyhow::Result<()> {
+    use crate::shell::creature::State;
+    shots.bench.update(|s, _, cx| {
+        s.set_travel(Duration::ZERO, cx);
+        s.show_settings(Group::Agent, cx)
+    })?;
+    shots.rest()?;
+    let all = [
+        State::Reads,
+        State::Asks,
+        State::Found,
+        State::Sleeps,
+        State::Rests,
+    ];
+    for (n, state) in all.into_iter().enumerate() {
+        shots.bench.update(|s, _, cx| s.pose(state, false, cx))?;
+        shots.film_every(&format!("{n}"), 110, Duration::from_secs(1) / 60)?;
+    }
+    Ok(())
+}
+
+/// The same window in looks a person might make, light and dark.
+pub(super) fn looks(shots: &mut Shots) -> anyhow::Result<()> {
+    use zephium_ui::recipe::*;
+    let plain = ORIGINAL;
+    shots
+        .bench
+        .update(|s, _, cx| s.set_travel(Duration::ZERO, cx))?;
+    let made = [
+        ("plain", plain),
+        (
+            "warm",
+            Recipe {
+                tint: Some([28, 60]),
+                custom: Some([0xC2, 0x5A, 0x3C]),
+                face: Face::Serif,
+                ..plain
+            },
+        ),
+        (
+            "sea",
+            Recipe {
+                tint: Some([205, 100]),
+                accent: Accent::Honey,
+                corners: Corners::ALL[0],
+                density: Density::ALL[0],
+                ..plain
+            },
+        ),
+        (
+            "rose",
+            Recipe {
+                tint: Some([340, 72]),
+                accent: Accent::Moss,
+                text: *Type::ALL.last().unwrap_or(&plain.text),
+                ..plain
+            },
+        ),
+    ];
+    for (name, recipe) in made {
+        shots.bench.update(|s, _, cx| {
+            s.show_settings(Group::Look, cx);
+            s.try_look(recipe, cx)
+        })?;
+        shots.take(&format!("made-{name}"))?;
+        shots.bench.update(|s, w, cx| {
+            s.land_setting(
+                Group::Look,
+                "font font typeface type serif mono system geist geist system serif mono",
+                w,
+                cx,
+            )
+        })?;
+        shots.take(&format!("made-{name}-low"))?;
+    }
+    shots.bench.update(|s, _, cx| s.try_look(plain, cx))
+}
