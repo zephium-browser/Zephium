@@ -15,8 +15,11 @@ use gpui::canvas;
 
 mod choice;
 mod comes;
+mod days;
+mod fact;
 mod foot;
 pub(super) mod glide;
+mod idea;
 mod see;
 mod waits;
 
@@ -60,11 +63,16 @@ impl On<'_> {
 /// The way it stands. What comes to nothing that could be said above it is a
 /// small sheet.
 pub(in crate::shell) fn stands_as(layout: Layout) -> Option<Arc<Layout>> {
-    let own = matches!(
-        layout.stands,
-        Stands::Choice { .. } | Stands::Work { .. } | Stands::Waits { .. } | Stands::Coming
-    );
+    let own = !matches!(layout.stands, Stands::Page);
     (own || layout.head.is_some()).then(|| Arc::new(layout))
+}
+
+/// How wide it stands where there is room for all of it.
+pub(super) fn wide(layout: &Layout) -> f32 {
+    match layout.stands {
+        Stands::Fact(_) | Stands::Said => fact::NARROW,
+        _ => BROAD,
+    }
 }
 
 /// What a thing is known by from one frame to the next.
@@ -191,7 +199,10 @@ impl AnswerLayer {
             let again = div().w(wide).child(again);
             div().pt(sight.scale.at(NEAR)).child(again)
         });
-        let foot = self.foot_of(small, on, window, cx);
+        let foot = match layout.stands {
+            Stands::Fact(_) | Stands::Said => self.small_foot(on, window, cx),
+            _ => self.foot_of(small, on, window, cx),
+        };
         self.stand(layout, on, large, cx)
             .children(again)
             .child(div().pt(sight.scale.at(APART)).child(foot))
@@ -220,11 +231,24 @@ impl AnswerLayer {
                 let main = self.waits(layout, on, cx);
                 (self.verdict(layout, on, cx), Some(main))
             }
-            _ => (self.verdict(layout, on, cx), coming),
+            Stands::Days { days, costs } => {
+                let main = self.days((days, costs.as_ref()), on, cx);
+                (self.verdict(layout, on, cx), Some(main))
+            }
+            Stands::Idea { .. } => {
+                let main = self.idea(layout, on, cx);
+                (self.verdict(layout, on, cx), Some(main))
+            }
+            Stands::Fact(id) => match self.fact(*id, layout, on, cx) {
+                Some(fact) => (fact, None),
+                None => (self.verdict(layout, on, cx), None),
+            },
+            Stands::Said => (self.sentence(&layout.words, on, cx), None),
+            Stands::Coming | Stands::Page => (self.verdict(layout, on, cx), coming),
         };
         let below = match layout.stands {
-            Stands::Choice { .. } | Stands::Work { .. } | Stands::Waits { .. } => &layout.rest,
-            _ => &layout.plain,
+            Stands::Coming | Stands::Page => &layout.plain,
+            _ => &layout.rest,
         };
         let rest = self.others(below, on, cx);
         let below = |el: AnyElement| div().pt(s.at(APART)).child(el);
@@ -250,7 +274,7 @@ impl AnswerLayer {
             .clone()
             .unwrap_or_else(|| on.doc.asked.to_string());
         let wide = self.even(&head, step, on.width.min(BROAD), cx);
-        let head = look::words(head, step, 4, ink.primary, s).max_w(s.at(wide));
+        let head = (on.trace.words(head, step, 4, ink.primary, s)).max_w(s.at(wide));
         let head = self.coming("head", head, on.sight);
         let words = self.told(&layout.words, on, cx);
         div()

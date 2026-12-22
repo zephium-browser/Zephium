@@ -97,8 +97,8 @@ fn fact(view: &AnswerView) -> bool {
 
 /// How wide the sheet is for what it holds.
 pub(super) fn wide(view: &AnswerView) -> f32 {
-    if view.stands.is_some() {
-        return super::stands::BROAD;
+    if let Some(layout) = &view.stands {
+        return super::stands::wide(layout);
     }
     if fact(view) {
         return FACT;
@@ -254,6 +254,7 @@ impl AnswerLayer {
         cx: &mut Context<Self>,
     ) {
         let Some(paper) = self.paper() else { return };
+        self.marks.anew(self.by_hand(cx));
         self.earlier(paper, sight, lines, kids, cx);
         let doc = self.doc.clone().map(|d| d.0);
         self.cables_in(doc.as_deref(), paper, sight, lines);
@@ -288,7 +289,7 @@ impl AnswerLayer {
         let bare = doc.as_ref().is_none_or(|doc| doc.stands.is_some());
         let sheet = self.laid(paper.origin, width, bare, sheet, sight);
         kids.push(
-            sheet
+            self.holds(sheet, cx)
                 .id("answer")
                 .role(gpui::Role::Article)
                 .aria_label(name)
@@ -362,12 +363,14 @@ impl AnswerLayer {
             let known = turn.read(cx).extent.get().is_some();
             turn.update(cx, |turn, cx| {
                 turn.looks.frame();
+                turn.marks.anew(turn.by_hand(cx));
                 if (!known || sight.sees(place))
                     && let Some((doc, at)) = turn.doc.clone()
                 {
                     let width = turn.width(sight.wide());
                     let page = turn.answered(&doc, width, None, sight, None, cx);
                     let page = turn.laid(at, width, doc.stands.is_some(), page, sight);
+                    let page = turn.holds(page, cx);
                     kids.push(page.id(("earlier-turn", i)).into_any_element());
                 }
                 turn.looks.trim(cx);

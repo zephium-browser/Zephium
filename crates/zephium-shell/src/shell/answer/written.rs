@@ -126,6 +126,13 @@ pub(super) fn cites(section: &Section) -> Vec<Cite> {
             };
             items.iter().flat_map(each).collect()
         }
+        Section::Days { days } => {
+            let stops = days.iter().flat_map(|d| &d.stops);
+            let stops = stops.flat_map(|s| of(&s.why).into_iter().chain([s.page]));
+            let notes = days.iter().flat_map(|d| of(&d.note));
+            stops.chain(notes).collect()
+        }
+        Section::Costs { costs } => costs.items.iter().map(|i| i.page).collect(),
         Section::Pictures { items } => items.iter().map(|f| f.source).collect(),
         Section::Chart { points, .. } => points.iter().map(|p| p.source).collect(),
         Section::Quote { source, .. } => vec![*source],
@@ -171,6 +178,8 @@ pub(super) fn high(section: &Section) -> f32 {
         Section::Grid { rows, .. } => 40. + rows.len() as f32 * 82.,
         Section::Items { items } => items.len() as f32 * 60.,
         Section::Waits { items } => items.len() as f32 * 60.,
+        Section::Days { days } => days.iter().map(|d| 40. + d.stops.len() as f32 * 44.).sum(),
+        Section::Costs { .. } => 52.,
         Section::Pictures { .. } | Section::Video { .. } => 250.,
         Section::Chart { points, course, .. } => match course {
             true => 180.,
@@ -232,6 +241,24 @@ pub(super) fn kept(section: &Section) -> Option<String> {
                 format!("{}: {}\n{}", from.join(", "), spoken(&i.why), i.url)
             })
             .collect(),
+        Section::Days { days } => {
+            let mut lines = Vec::new();
+            for day in days {
+                lines.push(format!("{} {}", day.name, spoken(&day.note)));
+                lines.extend(day.stops.iter().map(|stop| {
+                    let said = [stop.at.clone(), stop.name.clone(), spoken(&stop.why)];
+                    let said: Vec<_> = said.into_iter().filter(|s| !s.is_empty()).collect();
+                    said.join("  ")
+                }));
+            }
+            lines
+        }
+        Section::Costs { costs } => {
+            let each = costs.items.iter();
+            let each = each.map(|i| format!("{}: {}", i.name, costs.say(i.value)));
+            each.chain([format!("Together: {}", costs.say(costs.sum()))])
+                .collect()
+        }
         Section::Video { url, title } => vec![format!("{title}\n{url}")],
         Section::Chart { unit, points, .. } => points
             .iter()
@@ -396,6 +423,7 @@ impl AnswerLayer {
                 rows: true,
                 lines: 6,
                 open: Some(open.clone()),
+                trace: Some(trace.clone()),
                 scale: sight.scale,
             })
         });
@@ -552,6 +580,10 @@ impl AnswerLayer {
                 scale: s,
             }
             .into_any_element(),
+            Section::Days { days } => self.days_in((days, None), doc, width, (sight, trace), cx),
+            Section::Costs { costs } => {
+                self.days_in((&[], Some(costs)), doc, width, (sight, trace), cx)
+            }
             Section::Pictures { .. } | Section::Video { .. } => {
                 self.strip(doc, id, std::iter::once(block), width, sight, cx)?
             }
@@ -608,6 +640,7 @@ impl AnswerLayer {
                     .gap(s.of(space::s4()))
                     .child(Quote {
                         words: said.clone().into(),
+                        trace: trace.clone(),
                         scale: s,
                     })
                     .children(site.filter(|_| !who.is_empty()).map(|_| {
@@ -896,7 +929,7 @@ impl AnswerLayer {
             let (layer, ask) = (cx.weak_entity(), words.to_string());
             let press: zephium_ui::parts::Handler = std::rc::Rc::new(move |_, cx| {
                 let _ = layer.update(cx, |_, cx| {
-                    cx.emit(AnswerIntent::Further(card, ask.clone()));
+                    cx.emit(AnswerIntent::further(card, ask.clone()));
                 });
             });
             (words, press)

@@ -231,7 +231,7 @@ impl AnswerLayer {
         Some(asks)
     }
 
-    fn own_high(&self, on: On, wide: f32, live: bool, cx: &gpui::App) -> f32 {
+    pub(super) fn own_high(&self, on: On, wide: f32, live: bool, cx: &gpui::App) -> f32 {
         let inner = wide - IN * 2. - ROW - f32::from(space::s8());
         let line = f32::from(text::reading().line);
         let said = |words: &str| lines(words, text::reading(), inner, ASKS, cx) as f32 * line + 10.;
@@ -343,7 +343,7 @@ impl AnswerLayer {
     }
 
     /// Where they asked on from an earlier answer, their words stay.
-    fn went_on(&mut self, words: SharedString, on: On, cx: &mut Context<Self>) -> Div {
+    pub(super) fn went_on(&mut self, words: SharedString, on: On, cx: &mut Context<Self>) -> Div {
         let (s, look) = (on.sight.scale, on.sight.look);
         self.own_card(on)
             .child(
@@ -412,12 +412,12 @@ impl AnswerLayer {
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.stop_propagation();
-                    cx.emit(AnswerIntent::Further(card, press.clone()));
+                    cx.emit(AnswerIntent::further(card, press.clone()));
                 }))
                 .on_key_down(cx.listener(move |_, e: &gpui::KeyDownEvent, _, cx| {
                     if matches!(e.keystroke.key.as_str(), "enter" | "space") {
                         cx.stop_propagation();
-                        cx.emit(AnswerIntent::Further(card, key.clone()));
+                        cx.emit(AnswerIntent::further(card, key.clone()));
                     }
                 }))
                 .child(
@@ -431,7 +431,7 @@ impl AnswerLayer {
         .collect()
     }
 
-    fn how(&self, on: On, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn how(&self, on: On, cx: &mut Context<Self>) -> Option<AnyElement> {
         let q = self.question.as_ref()?;
         if q.hits.is_empty() && on.doc.pages() == 0 {
             return None;
@@ -480,7 +480,7 @@ impl AnswerLayer {
     }
 
     /// Every page it opened and what each gave, under the foot.
-    fn way_open(&mut self, on: On, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn way_open(&mut self, on: On, cx: &mut Context<Self>) -> Option<AnyElement> {
         let part = self.fold.part();
         if part <= 0. {
             return None;

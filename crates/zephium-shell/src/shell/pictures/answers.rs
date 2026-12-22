@@ -109,6 +109,21 @@ fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
                 .filter_map(|b| {
                     let out = match &b.part {
                         Part::Control { value, .. } => Output::Control(*value, Default::default()),
+                        Part::Time { at, from, to, .. } => {
+                            let (origin, destination, day_change) =
+                                zephium_search::calculation::time(at, from, to).ok()?;
+                            Output::Time {
+                                origin,
+                                destination,
+                                day_change,
+                            }
+                        }
+                        Part::Conversion {
+                            value, from, to, ..
+                        } => Output::Conversion(zephium_search::calculation::convert(
+                            value, from, to,
+                        )?),
+                        Part::Figures { items } => Output::Figures(vec![None; items.len()]),
                         _ => Output::Static,
                     };
                     answer::read::shown(b, &out)
@@ -189,6 +204,7 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
     s.set_run(Some(run), w, cx);
     s.stop_before(
         (at == At::Asking).then(|| flow::StopView {
+            always: Some("github.com".into()),
             command: "".into(),
             step: "Open GitHub signed in as you?".into(),
             site: "".into(),
@@ -297,7 +313,7 @@ pub(super) fn answers(shots: &mut Shots) -> anyhow::Result<()> {
         .filter(|p| p.join("answer.json").exists())
         .filter(|p| {
             p.file_name()
-                .is_some_and(|n| n.to_string_lossy().contains(only))
+                .is_some_and(|n| only.split(',').any(|o| n.to_string_lossy().contains(o)))
         })
         .collect();
     dirs.sort();

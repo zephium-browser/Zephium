@@ -115,6 +115,14 @@ pub enum Section {
     Waits {
         items: Vec<Wait>,
     },
+    /// Days one after the other, stop by stop.
+    Days {
+        days: Vec<Day>,
+    },
+    /// What it comes to in money, part by part.
+    Costs {
+        costs: Costs,
+    },
     /// The pictures of pages that were read, side by side.
     Pictures {
         items: Vec<Fact>,
@@ -252,6 +260,11 @@ impl<'a> Pages<'a> {
             .filter(|s| {
                 s.page.is_some() || !matches!(s.kind, CardKind::Search(_) | CardKind::Answer(_))
             })
+    }
+
+    /// The page that was read at an address.
+    pub(super) fn of(&self, address: &str) -> Option<Citation> {
+        self.at(&url::Url::parse(address).ok()?)
     }
 
     /// The page at an address, when it was read.
@@ -682,6 +695,14 @@ fn fenced(info: &str, body: &str, pages: &Pages) -> Vec<Part> {
             let items = waits::read(body, pages);
             (!items.is_empty()).then_some(Section::Waits { items })
         }
+        "days" => {
+            let days = days::read(body, pages);
+            (!days.is_empty()).then_some(Section::Days { days })
+        }
+        "costs" => match Costs::read(rest, body, pages) {
+            Some(costs) => Some(Section::Costs { costs }),
+            None => return fenced("facts", body, pages),
+        },
         "message" => return message(body),
         "day" => return day(rest, body, pages),
         "diagram" => return diagram(rest, body),
@@ -1332,6 +1353,8 @@ impl Section {
                     })
             }
             Self::Waits { items } => waits::hold(items, pages),
+            Self::Days { days } => days::hold(days, pages),
+            Self::Costs { costs } => costs.hold(pages),
             Self::Pictures { items } => {
                 (1..=6).contains(&items.len())
                     && items
@@ -1399,6 +1422,11 @@ impl Section {
                 let lines: Vec<_> = items.iter().map(Wait::plain).collect();
                 lines.join("\n")
             }
+            Self::Days { days } => {
+                let lines: Vec<_> = days.iter().map(Day::plain).collect();
+                lines.join("\n")
+            }
+            Self::Costs { costs } => costs.plain(),
             Self::Pictures { items } => items
                 .iter()
                 .map(|p| p.text.as_str())
@@ -1425,13 +1453,15 @@ impl Section {
 pub(crate) fn doubtful(words: &str, pages: &Pages) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     // What could be done next says nothing about the world yet.
-    let mut next = false;
+    let mut within = "";
     let lines = words.lines().filter(|l| {
         let fence = l.trim_start().strip_prefix("```");
         if let Some(kind) = fence {
-            next = kind.trim() == "next";
+            within = kind.split_whitespace().next().unwrap_or_default();
         }
-        fence.is_none() && !next
+        // What is set aside is a plan and no page has to know of it.
+        let aside = within == "costs" && !l.contains('[');
+        fence.is_none() && within != "next" && !aside
     });
     for sentence in lines.flat_map(|l| l.split('|')).flat_map(|l| l.split(". ")) {
         if out.len() >= 12 {
@@ -1535,7 +1565,8 @@ pub(super) mod tests {
 
     /// Reads answers that were written for recorded pages, so that they can
     /// be drawn: `asked.txt`, `page.md` and `pages.json` of every directory
-    /// in `ZEPHIUM_ANSWERS` become its `answer.json`.
+    /// in `ZEPHIUM_ANSWERS` become its `answer.json`, after what `tools.json`
+    /// holds, where there is one.
     #[test]
     #[ignore = "prepares recorded answers for pictures"]
     fn recorded() {
@@ -1557,10 +1588,9 @@ pub(super) mod tests {
             for line in pages.missing() {
                 println!("  stays empty: {line}");
             }
-            let blocks: Vec<Block> = (100..)
-                .zip(parts)
-                .map(|(id, part)| Block { id, part })
-                .collect();
+            let tools = file("tools.json").unwrap_or_else(|_| "[]".into());
+            let mut blocks: Vec<Block> = serde_json::from_str(&tools).expect("blocks");
+            blocks.extend((100..).zip(parts).map(|(id, part)| Block { id, part }));
             let answer = serde_json::to_string(&blocks).expect("json");
             std::fs::write(at.join("answer.json"), answer).expect("written");
         }

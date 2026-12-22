@@ -39,8 +39,8 @@ pub use zephium_product::workspace::{
     Event, Fetch, Input, Key, Op, Output, Part, Permission, Request, Result, Selection, Source,
 };
 pub use zephium_product::workspace::{
-    spoken, Item, Known, Layout, Place, Row, Section, Shows, Span, Stands, Style, Thing, Wait,
-    Words, MOST_WORDS,
+    spoken, Cost, Costs, Day, Item, Known, Layout, Place, Row, Section, Shows, Span, Stands, Stop,
+    Style, Thing, Wait, Words, MOST_WORDS,
 };
 use zephium_product::{
     self as p,

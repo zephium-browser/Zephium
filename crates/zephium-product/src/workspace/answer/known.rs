@@ -145,15 +145,15 @@ impl Figures {
 
 /// The one amount a value comes to.
 #[derive(Clone, PartialEq, Debug)]
-struct Amount {
-    value: i128,
+pub(super) struct Amount {
+    pub(super) value: i128,
     decimals: u32,
     /// A currency, or the word after the number.
-    unit: String,
+    pub(super) unit: String,
 }
 
 impl Amount {
-    fn of(text: &str) -> Option<Self> {
+    pub(super) fn of(text: &str) -> Option<Self> {
         let value = formula::amount(text)?;
         let at = text.find(|c: char| c.is_ascii_digit())?;
         let rest = text[at..].trim_start_matches(|c: char| {
