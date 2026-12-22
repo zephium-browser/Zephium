@@ -69,6 +69,9 @@ impl Shell {
             self.first_note(w, cx);
         }
         let only_list = side && whole;
+        if !only_list {
+            self.places.books.narrow = folded && !apart;
+        }
         let list = only_list || !apart && (!folded || self.places.books.lists());
         let mut folder = self.folder_line(w, cx).filter(|_| list || !apart);
         // The list has the keyboard where both are to be seen apart.
@@ -168,11 +171,6 @@ impl Shell {
                 let k = &e.keystroke;
                 let link = s.places.books.doc.as_mut().and_then(|d| d.linking.take());
                 match k.key.as_str() {
-                    "escape" if link.is_some() => {
-                        if let Some((_, range, _)) = link {
-                            s.end_link(range, w, cx)
-                        }
-                    }
                     "f" if k.modifiers.secondary(cx) => {
                         let b = &mut s.places.books;
                         b.menu = true;
@@ -185,14 +183,6 @@ impl Shell {
                             cx,
                         );
                         s.focus_line(At::Notes, w, cx)
-                    }
-                    "escape" if s.places.books.folder.is_some() => {
-                        s.places.books.end_folder(&mut s.places.hands.notes.line);
-                        s.focus_at(At::Notes, w, cx)
-                    }
-                    "escape" if folded && !apart && !lists => s.show_notes(w, cx),
-                    "escape" if s.places.books.trash || s.places.books.mentions.is_some() => {
-                        s.show_notes(w, cx)
                     }
                     "f10" if k.modifiers.shift => {
                         if let Some(id) = s.places.books.current_note() {

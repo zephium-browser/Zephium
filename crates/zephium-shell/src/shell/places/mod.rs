@@ -390,6 +390,9 @@ impl Shell {
         let Some(at) = self.places.open.map(At::of) else {
             return;
         };
+        if at == At::Notes && self.leave_note(window, cx) {
+            return;
+        }
         if self.step_back(at, cx) || self.places.editing.take().is_some() {
             self.focus_at(at, window, cx);
         } else if let Some((line, _)) = &self.places.hands.at(at).line

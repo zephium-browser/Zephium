@@ -32,6 +32,8 @@ pub(super) struct Books {
     loaded: bool,
     opened: bool,
     menu: bool,
+    /// There is room for the list or for a note, not for both.
+    narrow: bool,
     pub(super) from: Option<zephium_canvas::model::Rect>,
     /// The note that gets a folder of its own.
     folder: Option<String>,
@@ -496,6 +498,7 @@ impl Shell {
         );
     }
     fn read_note(&mut self, call: Call, w: &mut Window, cx: &mut Context<Self>) {
+        use gpui::Focusable as _;
         // A note that isn't written yet has no file to read.
         if matches!(&call, Call::Get { id } if id.is_empty()) {
             return;
@@ -514,6 +517,10 @@ impl Shell {
             let answer = load_note(&weak, cx, scope, call).await;
             let _ = weak.update_in(cx, |s, w, cx| {
                 let seen = s.in_sight(Panel::Notes);
+                // The line goes with the list where there is room for one.
+                let line = s.places.hands.notes.line.as_ref();
+                let from_line = line.is_some_and(|(l, _)| l.focus_handle(cx).is_focused(w));
+                let made = created.is_some();
                 let b = &mut s.places.books;
                 b.opening = None;
                 if s.store.scope().0 != scope {
@@ -586,6 +593,12 @@ impl Shell {
                         s.paragraph(row, at, w, cx)
                     } else if empty {
                         s.paragraph(0, 0, w, cx)
+                    } else if made {
+                        // Under its name.
+                        let rows = s.places.books.doc.as_ref().map(|d| d.body.lines_len());
+                        s.paragraph(rows.unwrap_or(1) - 1, usize::MAX, w, cx)
+                    } else if from_line && s.places.books.narrow {
+                        s.focus_at(At::Notes, w, cx)
                     }
                 }
                 cx.notify()

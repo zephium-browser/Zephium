@@ -226,7 +226,7 @@ pub(super) fn tasks(shots: &mut Shots) -> anyhow::Result<()> {
             }
         })?;
         shots.take(n)?;
-        shots.bench.update(|s, _, _| s.menu = None)?;
+        press(shots, keys("escape", 1))?;
     }
     shots.bench.update(|s, w, cx| s.escape(w, cx))?;
     shots.take("11-folded")?;

@@ -1635,6 +1635,38 @@ mod tests {
             // Leaving the tasks leaves it open.
             b.update(|s, _, cx| s.show_panel(None, cx))?;
             assert!(b.read(|s| s.places.planner.is_opened(At::Time)));
+
+            // Escape closes one thing at a time and leaves the card.
+            b.cx.update(crate::shell::bind_keys);
+            let escape = |b: &mut crate::shell::bench::Bench| -> anyhow::Result<()> {
+                let key = gpui::Keystroke::parse("escape")?;
+                b.cx.update_window(b.window, |_, w, cx| {
+                    w.draw(cx).clear(cx);
+                    w.dispatch_keystroke(key, cx);
+                    w.draw(cx).clear(cx);
+                })?;
+                b.cx.run_until_parked();
+                Ok(())
+            };
+            b.update(|s, w, cx| {
+                let id = s.planned("Swim").expect("planned");
+                s.focus_at(At::Time, w, cx);
+                s.task_menu(TaskMenu::Priority(id), w, cx);
+            })?;
+            escape(b)?;
+            let open = |s: &Shell| s.places.planner.is_opened(At::Time);
+            assert!(b.read(|s| s.card_shows(Panel::Time)) && b.read(open));
+            escape(b)?;
+            assert!(b.read(|s| s.card_shows(Panel::Time)) && !b.read(open));
+
+            // A note in the card goes back to the list first.
+            b.update(|s, w, cx| {
+                s.bring(Panel::Notes, cx);
+                s.start_note("Paper", w, cx);
+            })?;
+            b.settle(|_| true, |s| !s.places.books.lists())?;
+            escape(b)?;
+            assert!(b.read(|s| s.card_shows(Panel::Notes) && s.places.books.lists()));
             Ok(())
         })
     }

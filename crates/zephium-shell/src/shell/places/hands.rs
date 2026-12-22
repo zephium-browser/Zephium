@@ -180,6 +180,7 @@ impl Shell {
         let left = match at {
             At::Tasks => self.step_back(at, cx),
             At::Time => self.cancel_slot(window, cx) || self.step_back(at, cx),
+            At::Notes if self.leave_note(window, cx) => return true,
             At::Notes => {
                 let line = self.places.hands.notes.line.as_ref();
                 let some = line.is_some_and(|(line, _)| !line.read(cx).value().is_empty());

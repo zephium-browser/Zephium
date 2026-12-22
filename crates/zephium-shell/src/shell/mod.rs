@@ -205,6 +205,8 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new(key!("z"), Undo, at),
         KeyBinding::new(key!("shift-z"), Redo, at),
         KeyBinding::new("escape", Escape, at),
+        // An open menu closes itself.
+        KeyBinding::new("escape", gpui::NoAction {}, Some("Flyout")),
         KeyBinding::new(key!("c"), gpui_component::input::Copy, at),
         KeyBinding::new("tab", NextSlot, Some("Calendar")),
         KeyBinding::new("shift-tab", PreviousSlot, Some("Calendar")),
@@ -1942,6 +1944,9 @@ impl Shell {
         if self.places.open.is_none() && !self.shows_home() && self.card_writes(window, cx) {
             self.return_focus(window, cx);
             return;
+        }
+        if self.choosing(window, cx) {
+            return self.close_models(window, cx);
         }
         if self.places.open.is_some() {
             if self.field.open || self.field.focused(window, cx) {

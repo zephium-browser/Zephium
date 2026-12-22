@@ -92,6 +92,28 @@ impl Shell {
         self.places.books.items = items;
     }
 
+    /// Leaves what stands over the list, one thing at a time. Whether there
+    /// was something to leave.
+    pub(in crate::shell::places) fn leave_note(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let b = &mut self.places.books;
+        if let Some((_, range, _)) = b.doc.as_mut().and_then(|d| d.linking.take()) {
+            self.end_link(range, w, cx);
+        } else if b.folder.is_some() {
+            b.end_folder(&mut self.places.hands.notes.line);
+            self.focus_at(At::Notes, w, cx);
+        } else if b.trash || b.mentions.is_some() || b.narrow && !b.lists() {
+            self.show_notes(w, cx);
+        } else {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
     /// Goes from an open note back to all of them.
     pub(super) fn show_notes(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let b = &mut self.places.books;

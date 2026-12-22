@@ -276,7 +276,8 @@ impl Shell {
                 scroll,
                 cx.processor(move |s, i, window, cx| {
                     div()
-                        .w(wide)
+                        .w(wide + space::s8() * 2.)
+                        .px(space::s8())
                         .child(s.line_at(i, two_lines, window, cx))
                         .into_any_element()
                 }),
@@ -302,6 +303,8 @@ impl Shell {
                     .aria_label("Tasks")
                     .flex_1()
                     .min_h_0()
+                    // The room the shadow of an open task needs.
+                    .when(!on_board, |el| el.mx(-space::s8()))
                     .child(body),
             )
             .children(self.list_foot(cx))
