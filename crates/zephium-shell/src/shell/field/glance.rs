@@ -188,10 +188,10 @@ impl Shell {
             return None;
         }
         let board = self.board.borrow();
-        let marks = added.iter().take(3).filter_map(|id| {
+        let marks = added.iter().take(3).map(|id| {
             let Some(face) = board.faces.get(id) else {
                 let sign = Glyph::new(Sign::Search).size(size::mark());
-                return Some(sign.color(look.ink.secondary).into_any_element());
+                return sign.color(look.ink.secondary).into_any_element();
             };
             let site = Site {
                 name: face
@@ -201,7 +201,7 @@ impl Shell {
                     .into(),
                 mark: board.icon(*id, face.site.as_deref()),
             };
-            Some(site.draw(size::mark(), &look))
+            site.draw(size::mark(), &look)
         });
         Some(
             div()
