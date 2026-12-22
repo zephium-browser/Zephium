@@ -64,6 +64,8 @@ pub(super) struct Services {
     /// Where a popup hangs: each pinned button, and the list for the others.
     anchors: Vec<(Option<zephium_core::ids::ExtensionInstallId>, Mark)>,
     closing: Vec<(ExtensionBrowserRequestId, CardId)>,
+    /// How many pages an extension closed, until the person was told.
+    put_away: usize,
     consent: Option<Consent>,
     actions: Option<Arc<ExtensionActionSnapshot>>,
     pub(super) store: super::store_page::StorePage,
@@ -394,16 +396,31 @@ impl Shell {
                     return;
                 }
                 this.remove(ids, window, cx);
-                if many > 1 {
-                    this.say_once(
-                        format!("An extension closed {many} pages. Undo brings them back.").into(),
-                        Sign::Info,
-                        cx,
-                    )
-                }
+                this.services.put_away = many;
+                this.tell_put_away(cx);
             });
         })
         .detach();
+    }
+
+    /// Says that pages went and takes it back. An extension's own page covers
+    /// the window, so this waits until that is closed.
+    pub(super) fn tell_put_away(&mut self, cx: &mut Context<Self>) {
+        if self.guest.is_some() {
+            return;
+        }
+        let many = std::mem::take(&mut self.services.put_away);
+        if many > 1 {
+            let undo = |s: &mut Self, _: &mut Window, _: &mut Context<Self>| {
+                s.enqueue(crate::model::Ask::Undo);
+            };
+            self.say(
+                Sign::Case,
+                format!("An extension closed {many} pages."),
+                Some(("Undo", std::rc::Rc::new(undo))),
+                cx,
+            )
+        }
     }
 
     /// The extension's own shortcut acts as a press on its button.
