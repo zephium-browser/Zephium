@@ -340,6 +340,16 @@ pub struct Listing<'a> {
 impl Document {
     pub fn listing(&self, id: u16) -> Option<Listing<'_>> {
         let block = self.answer.blocks().iter().find(|b| b.id == id)?;
+    /// How it stands on the canvas.
+    pub fn layout(&self) -> super::answer::Layout {
+        super::answer::Layout::of(self.answer.blocks(), &self.sources, &self.request)
+    }
+
+    /// How it stands while more of it is written.
+    pub fn layout_so_far(&self) -> super::answer::Layout {
+        super::answer::Layout::so_far(self.answer.blocks(), &self.sources, &self.request)
+    }
+
         let (Part::Product { source, .. } | Part::Stay { source, .. }) = block.part else {
             return None;
         };

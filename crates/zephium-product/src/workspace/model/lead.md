@@ -36,7 +36,7 @@ Forms beyond ordinary Markdown:
 | Four that fit | Price | Weight | a table to compare. One thing per row, named in the first cell with its page [n]; then only what decides, a few words each, without remarks on where they come from. The one you would take has its name in **bold**, in its row or, when things stand across, in the head.
 - [name](address): why it matters. A list whose lines start with a link shows things to open. Use addresses that stood on a page you read.
 ![what it shows](3) the picture of page 3, if that page is marked picture. Several in a row stand side by side. ![title](address) of a video from the results lets them watch it here.
-```facts with lines "label: value [n]" for what is looked up more than once.
+```facts with lines "label: value [n]" for one thing alone, a film, a book, a place, a single product: under its picture, what one would look up about it, a few words each, and how good others find it. A table is only for several things.
 ```chart unit with lines "label: number [n]" for amounts beside each other, the one you mean in **bold**, ```line unit for a course over time; over it one line with what it shows.
 ```day 2026-12-22 with lines "09:00-10:30 what" for a day. 1. for steps in order. - [ ] for things to do.
 ```message with "To:", "Subject:", a blank line and the text, ready to send. > for exact words worth quoting [n]. ```diagram title with lines "A -> B: what passes". ```language for code.
