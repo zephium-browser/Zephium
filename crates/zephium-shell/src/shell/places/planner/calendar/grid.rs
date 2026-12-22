@@ -9,12 +9,12 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent,
 };
 use zephium_ui::{
-    material::{edge_layer, Reach, Relief},
+    material::{edge_layer, Edge, Reach, Relief},
     parts::{
         inline, sidebar::Carry, Body, Button, ButtonSize, DialMark, Menu, MenuItem, Opens, Stand,
         StandButton, Typed as _,
     },
-    tokens::{line, opacity, radius, text, ActiveLook as _, Depth},
+    tokens::{line, opacity, radius, text, ActiveLook as _, Depth, Look},
 };
 
 /// The room above the first hour, for half of its name.
@@ -69,6 +69,11 @@ impl Calendar {
         let next = (was + by * 0.3).clamp(-most, Pixels::ZERO);
         (next != was).then_some(next)
     }
+}
+
+/// The edge of what lies over something of the same colour.
+fn lies_over(look: &Look) -> impl IntoElement {
+    edge_layer(radius::row(), Edge::closed(look.guide, line::edge()))
 }
 
 impl Shell {
@@ -403,9 +408,10 @@ impl Shell {
                     .when(chosen || open, |el| el.bg(look.fill.quiet_on))
                     .group_hover(group.clone(), |el| el.bg(look.fill.quiet_hover)),
             )
-            .when(held || lies.over, |el| {
+            .when(held, |el| {
                 el.child(edge_layer(r, look.edge(Relief::Raised, Reach::Panel)))
             })
+            .when(lies.over && !held, |el| el.child(lies_over(&look)))
             .children(mark.map(|el| {
                 el.when(two || lies.under, |el| {
                     el.h(text::label().line).flex().items_center()
@@ -466,9 +472,7 @@ impl Shell {
                 el.bg(ground)
                     .child(div().absolute().inset_0().rounded(r).bg(look.fill.quiet))
             })
-            .when(lies.over, |el| {
-                el.child(edge_layer(r, look.edge(Relief::Raised, Reach::Panel)))
-            })
+            .when(lies.over, |el| el.child(lies_over(&look)))
             .child(if focus {
                 DialMark::new(60.).side(size::icon_s()).into_any_element()
             } else {
@@ -631,8 +635,8 @@ impl Shell {
                 }
             }
             blocks.extend(last);
-            for (top, hidden) in more {
-                let tasks = hidden.into_iter().filter_map(|i| match items[i].1 {
+            for More { top, which } in more {
+                let tasks = which.into_iter().filter_map(|i| match items[i].1 {
                     Entry::Task(t) => Some(t),
                     Entry::Event(_) => None,
                 });

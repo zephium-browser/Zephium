@@ -252,9 +252,15 @@ fn at(pos: Pixels) -> u16 {
 fn snap(pos: Pixels) -> u16 {
     nearest(at(pos))
 }
-fn now() -> u16 {
+pub(in crate::shell::places) fn now() -> u16 {
     let t = jiff::Zoned::now();
     t.hour() as u16 * 60 + t.minute() as u16
+}
+
+/// An hour from now at the next five minutes, while that is still today.
+pub(in crate::shell::places) fn hour_from_now() -> Option<u16> {
+    let m = (now() + HOUR).next_multiple_of(5);
+    (m < DAY).then_some(m)
 }
 
 #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -740,15 +746,18 @@ struct Lies {
     under: bool,
 }
 
+/// What has no room there, and where that is said.
+struct More {
+    top: Pixels,
+    which: Vec<usize>,
+}
+
 /// Lays what overlaps over each other, each one's first line left free. More
 /// than two at once are not shown: they are said together, at the height that
 /// is left for it.
-fn stack(
-    spans: &[(Pixels, Pixels)],
-    first: Pixels,
-) -> (Vec<Option<Lies>>, Vec<(Pixels, Vec<usize>)>) {
+fn stack(spans: &[(Pixels, Pixels)], first: Pixels) -> (Vec<Option<Lies>>, Vec<More>) {
     let mut laid: Vec<Option<Lies>> = Vec::with_capacity(spans.len());
-    let mut more: Vec<(Pixels, Vec<usize>)> = Vec::new();
+    let mut more: Vec<More> = Vec::new();
     for (i, &(start, end)) in spans.iter().enumerate() {
         let live = laid.iter_mut().zip(spans).filter(|(_, s)| s.1 > start);
         let mut live: Vec<_> = live.filter_map(|(l, _)| l.as_mut()).collect();
@@ -756,13 +765,20 @@ fn stack(
         if live.len() >= 2 {
             // Under the last one where that is too short to lie on it.
             let low = live.last().map_or(free, |l| l.bottom);
-            let free = if low - free < first { free.max(low) } else { free };
+            let free = if low - free < first {
+                free.max(low)
+            } else {
+                free
+            };
             match more
                 .last_mut()
-                .filter(|m| m.1.iter().any(|&j| spans[j].1 > start))
+                .filter(|m| m.which.iter().any(|&j| spans[j].1 > start))
             {
-                Some(more) => more.1.push(i),
-                None => more.push((free, vec![i])),
+                Some(more) => more.which.push(i),
+                None => more.push(More {
+                    top: free,
+                    which: vec![i],
+                }),
             }
             laid.push(None);
             continue;
@@ -806,8 +822,8 @@ mod tests {
         let (laid, more) = stack(&crowd, line);
         assert_eq!(laid.iter().filter(|l| l.is_some()).count(), 2);
         assert_eq!(more.len(), 1);
-        assert_eq!(more[0].1, [2, 3]);
-        assert!(more[0].0 >= laid[1].unwrap().top + line);
+        assert_eq!(more[0].which, [2, 3]);
+        assert!(more[0].top >= laid[1].unwrap().top + line);
         assert_eq!(snap(y(517)), 510);
         assert_eq!(snap(y(518)), 525);
     }
