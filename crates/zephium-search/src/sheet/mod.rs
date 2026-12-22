@@ -14,7 +14,7 @@ pub fn same(a: &str, b: &str) -> bool {
     joined(a) == joined(b)
 }
 
-use crate::answers::{Answer, ConversionKind, TemperatureUnit};
+use crate::answers::{Answer, ConversionKind, PanelKind, TemperatureUnit};
 use crate::calculation::Clock;
 use crate::words::{self, joined};
 use crate::{Evidence, Hit, InstantAnswer, Kind, Picture, Subject};
@@ -126,6 +126,8 @@ pub struct Page {
     pub text: Option<String>,
     pub when: Option<String>,
     pub price: Option<String>,
+    /// How people rate the thing there, and how many of them.
+    pub rating: Option<(String, u64)>,
     pub picture: Option<Picture>,
 }
 
@@ -134,6 +136,8 @@ pub struct Page {
 pub struct Jump {
     pub id: String,
     pub name: String,
+    /// What it costs there, where that is told.
+    pub note: Option<String>,
     pub url: Url,
     /// The other site it leads to, where it is not a part of this one.
     pub at: Option<Url>,
@@ -185,6 +189,8 @@ pub struct Sheet {
     pub pages: Vec<Page>,
     /// The first page is the place that was searched for.
     pub official: bool,
+    /// The words are those of the page after it, which stands with them.
+    pub tells: bool,
     pub jumps: Vec<Jump>,
     pub shots: Vec<Shot>,
     pub clips: Vec<Clip>,
@@ -196,10 +202,14 @@ pub struct Sheet {
 
 /// Pages shown before the rest is asked for.
 pub const FIRST_PAGES: usize = 5;
+/// The same of a thing, where they are cards in a row.
+const FIRST_CARDS: usize = 4;
 const MOST_PAGES: usize = 40;
 /// Fewer pictures than this are chance, not what a search is about.
 const LEAST_SHOTS: usize = 4;
 const MOST_JUMPS: usize = 6;
+/// What a handful of people think is no figure.
+const LEAST_VOTES: u64 = 25;
 
 fn picture(url: &Url) -> Picture {
     Picture {
@@ -218,8 +228,13 @@ fn told(fact: &crate::Fact) -> Option<Url> {
     };
     let line = line.trim().strip_prefix("https://").unwrap_or(line.trim());
     let host = line.split([' ', '/']).next().filter(|h| h.contains('.'))?;
+    // "15.8M+ followers" can stand there as well.
+    let named = |c: char| c.is_alphanumeric() || matches!(c, '.' | '-' | ':');
+    if fact.name != "address" || !host.chars().all(named) {
+        return None;
+    }
     let url = Url::parse(&format!("https://{host}/")).ok()?;
-    (fact.name == "address" && crate::address(&url)).then_some(url)
+    crate::address(&url).then_some(url)
 }
 
 /// What a picture shows: "Image of Inception - Wikipedia" is of that page.
@@ -266,7 +281,19 @@ impl Sheet {
             });
             sheet.read_hit(hit, query, shown, &mut nameless);
         }
-        sheet.lead_with_official(query, official);
+        // A person or a film whose page the engine does not know has none, and
+        // one that only bears the name is not it.
+        let homeless = subject.answers().iter().any(|answer| match answer {
+            Answer::Panel(p) => {
+                p.official_site.is_none()
+                    && !matches!(p.kind, PanelKind::Company | PanelKind::Other)
+            }
+            _ => false,
+        });
+        if !homeless {
+            sheet.lead_with_official(query, official);
+        }
+        sheet.jumps.truncate(MOST_JUMPS);
         sheet.read_shown(subject, &mut nameless);
         // Rows without a site are posts and shorts. They only stand in where
         // there is nothing else.
@@ -295,6 +322,8 @@ impl Sheet {
         if sheet.thing {
             sheet.tell_of_it();
         }
+        // Where people talk, more is said than where they show themselves.
+        sheet.voices.sort_by_key(|p| names::is_posts(&p.site));
         sheet
     }
 
@@ -306,19 +335,57 @@ impl Sheet {
             .into_iter()
             .enumerate()
             .partition::<Vec<_>, _>(|(i, p)| *i >= own && names::is_talk(&p.site));
-        let pages_of = |all: Vec<(usize, Page)>| all.into_iter().map(|(_, p)| p).collect();
-        self.pages = pages_of(pages);
-        let voices = pages_of(voices);
-        let told = match self.official {
-            true => self.pages.first(),
-            false => self.pages.iter().find(|p| p.site == "Wikipedia"),
+        let pages_of = |all: Vec<(usize, Page)>| all.into_iter().map(|(_, p)| p);
+        self.pages = pages_of(pages).collect();
+        self.voices.splice(0..0, pages_of(voices));
+        // A page of which nothing is known but its name comes after those
+        // that say what they are good for.
+        let name = &self.name;
+        let own = own.min(self.pages.len());
+        self.pages[own..].sort_by_key(|page| {
+            page.text.is_none()
+                && page.picture.is_none()
+                && names::more(&page.title, name).is_none()
+        });
+        // What an encyclopedia says of it stands with its name, and is not
+        // told again among the pages.
+        let book = |p: &Page| names::is_book(&p.site) && p.text.is_some();
+        let at = self.pages[own..].iter().position(book).map(|at| at + own);
+        let at = at.filter(|at| {
+            let text = self.pages[*at].text.as_deref().unwrap_or_default();
+            self.words.as_deref().is_none_or(|w| names::alike(w, text))
+        });
+        self.tells = at.is_some();
+        let words = match at {
+            Some(at) => {
+                let page = self.pages.remove(at);
+                self.pages.insert(own, page);
+                self.pages[own].text.clone()
+            }
+            None => self.pages[..own].first().and_then(|p| p.text.clone()),
         };
-        let words = told.and_then(|p| p.text.clone());
+        // How people rate it is worth more than any page about it.
+        let figures = self.pages.iter().filter_map(|page| {
+            let (value, by) = page.rating.clone()?;
+            (by >= LEAST_VOTES).then(|| Figure {
+                value,
+                note: page.site.clone(),
+                of: Some(page.url.clone()),
+            })
+        });
         self.know(Known {
             words,
-            voices,
+            figures: figures.collect(),
             ..Known::default()
         });
+    }
+
+    /// What a page about the thing is good for, where its title says more
+    /// than the name everything here has.
+    pub fn headline(&self, page: &Page) -> Option<String> {
+        let more = names::more(&page.title, &self.name)?;
+        // Its site is named beside it already.
+        (joined(&more) != joined(&page.site)).then_some(more)
     }
 
     /// The same with what the app knew by itself, which stays as it was said
@@ -344,7 +411,7 @@ impl Sheet {
             Some(said) if said.meanings.is_empty() => 0,
             // Its own page is the way to it, and the others stand in a row.
             _ if self.thing => {
-                let first = FIRST_PAGES + usize::from(self.official);
+                let first = FIRST_CARDS + self.apart();
                 return first.min(self.pages.len());
             }
             _ => FIRST_PAGES,
@@ -355,6 +422,12 @@ impl Sheet {
         } else {
             first.min(self.pages.len())
         }
+    }
+
+    /// How many of the first pages do not stand among the others: its own,
+    /// and the one that tells of it.
+    pub fn apart(&self) -> usize {
+        usize::from(self.official) + usize::from(self.tells)
     }
 
     /// The answer in one line, for a search that is folded.
@@ -414,7 +487,12 @@ impl Sheet {
                         .collect();
                     Said {
                         said: format!("{}{sign}", w.temperature),
-                        note: format!("{}, {}", w.condition, w.place),
+                        note: [&w.condition, &w.place]
+                            .into_iter()
+                            .filter(|part| !part.is_empty())
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", "),
                         ..Said::default()
                     }
                 }
@@ -425,23 +503,45 @@ impl Sheet {
                 },
                 Answer::Panel(p) => {
                     self.name.clone_from(&p.name);
-                    let jumps = p.watch.iter().enumerate().map(|(n, watch)| Jump {
+                    // Those who speak for themselves have a voice worth going
+                    // to. A tower has none.
+                    let speaks = matches!(
+                        p.kind,
+                        PanelKind::Person | PanelKind::Company | PanelKind::Music
+                    );
+                    let profiles = p.profiles.iter().filter(|_| speaks);
+                    let places = p.watch.iter().chain(profiles).enumerate();
+                    let jumps = places.map(|(n, watch)| Jump {
                         id: format!("{id}-{n}"),
-                        name: watch.service.clone(),
+                        name: names::service(&watch.service).to_owned(),
+                        // "Subscription (needs an add-on)" is a subscription.
+                        note: watch
+                            .terms
+                            .as_deref()
+                            .and_then(|t| t.split(" (").next())
+                            .map(str::to_owned),
                         url: watch.url.clone(),
                         at: crate::catalog::home(&watch.service),
                     });
                     let rating = p.rating.iter().map(|value| Figure {
                         value: value.clone(),
-                        note: "Rating".to_owned(),
+                        note: p.raters.clone().unwrap_or_else(|| "Rating".to_owned()),
                         of: None,
                     });
                     let facts = p.facts.iter().map(|f| (f.label.clone(), f.value.clone()));
+                    let mut facts: Vec<_> = facts.collect();
+                    let people = p.people.iter().take(3).map(|one| one.name.as_str());
+                    let people = people.collect::<Vec<_>>().join(", ");
+                    if !people.is_empty() {
+                        let label = names::playing(facts.iter().map(|(label, _)| &**label));
+                        facts.insert(facts.len().min(1), (label.to_owned(), people));
+                    }
                     self.know(Known {
                         home: p.official_site.clone(),
                         about: p.subtitle.clone().or(Some(String::new())),
+                        words: p.text.clone().map(names::unsigned),
                         figures: rating.collect(),
-                        facts: facts.collect(),
+                        facts,
                         jumps: jumps.collect(),
                         ..Known::default()
                     });
@@ -488,6 +588,7 @@ impl Sheet {
                         text: None,
                         when: s.published.as_deref().and_then(words::when),
                         price: None,
+                        rating: None,
                         picture: s.picture.as_ref().map(picture),
                     });
                     continue;
@@ -539,13 +640,21 @@ impl Sheet {
             }
             return;
         }
-        let glued = names::glued(&item.title);
-        if item.kind == Kind::Video || site == "YouTube" || !known && glued.is_some() {
-            let length = item.facts.iter().find(|f| f.name == "duration");
-            let length = length.and_then(|f| match &f.value {
-                crate::Value::Text(t) => Some(t.clone()),
+        let said = |name: &str| {
+            let fact = item.facts.iter().find(|f| f.name == name)?;
+            match &fact.value {
+                crate::Value::Text(text) => Some(text.clone()),
                 _ => None,
-            });
+            }
+        };
+        let glued = names::glued(&item.title);
+        let post = item.kind == Kind::Discussion;
+        // A channel is a page, not something to watch.
+        let is_channel = by.as_deref().is_some_and(|by| same(&item.title, by));
+        if (item.kind == Kind::Video || site == "YouTube" || !known && glued.is_some())
+            && !is_channel
+        {
+            let length = said("duration");
             let (title, by, when) = match glued {
                 Some(g) => (g.title, g.by, Some(g.when)),
                 None => (
@@ -554,25 +663,22 @@ impl Sheet {
                     when,
                 ),
             };
-            // A channel is a page, not something to watch.
-            if joined(&title) != joined(&by) {
-                self.add_clip(Clip {
-                    id: item.id.clone(),
-                    url: item.url.clone(),
-                    title,
-                    by,
-                    when,
-                    length,
-                    picture: item.picture.clone(),
-                });
-                return;
-            }
+            self.add_clip(Clip {
+                id: item.id.clone(),
+                url: item.url.clone(),
+                title,
+                by,
+                when,
+                length,
+                picture: item.picture.clone(),
+            });
             return;
         }
         if record.evidence == Evidence::SiteLink {
             self.jumps.push(Jump {
                 id: item.id.clone(),
                 name: names::title(&item.title, &site),
+                note: None,
                 url: item.url.clone(),
                 at: None,
             });
@@ -580,6 +686,7 @@ impl Sheet {
         }
         // Where the one searched for writes itself.
         if known
+            && !post
             && names::is_posts(&site)
             && by.as_deref().is_some_and(|by| {
                 let (by, query) = (joined(by), joined(query));
@@ -591,6 +698,7 @@ impl Sheet {
                     id: item.id.clone(),
                     at: crate::catalog::home(&site),
                     name: site,
+                    note: None,
                     url: item.url.clone(),
                 });
             }
@@ -598,6 +706,7 @@ impl Sheet {
         }
         let title = names::title(&item.title, &site);
         let text = item.text.as_deref().and_then(names::passage);
+        let text = text.map(|text| names::untailed(text, &title));
         let page = Page {
             id: item.id.clone(),
             url: item.url.clone(),
@@ -608,15 +717,32 @@ impl Sheet {
             },
             by,
             icon: item.site.icon.clone(),
-            text: text.filter(|t| joined(t) != joined(&title)),
+            // With no words of its own, what the engine notes of it.
+            text: text
+                .filter(|t| joined(t) != joined(&title))
+                .or_else(|| said("offers")),
             when,
             price: hit
                 .price()
                 .map(|(money, _)| crate::price(money))
+                .or_else(|| said("costs"))
                 .or_else(|| {
                     let text = item.text.as_deref().filter(|_| alike::costs(query))?;
                     crate::price::told(text)
                 }),
+            rating: said("rating").map(|value| {
+                let votes = said("votes").unwrap_or_default();
+                let count = votes
+                    .chars()
+                    .filter(char::is_ascii_digit)
+                    .collect::<String>();
+                let of = match votes.ends_with(['K', 'k']) {
+                    true if votes.contains(['.', ',']) => 100,
+                    true => 1000,
+                    false => 1,
+                };
+                (value, count.parse().unwrap_or(0) * of)
+            }),
             picture: item.picture.clone(),
             title,
             site,
@@ -625,6 +751,10 @@ impl Sheet {
         if !known {
             if !words::junk(&page.title) && !nameless.iter().any(twice) {
                 nameless.push(page);
+            }
+        } else if post {
+            if !page.title.is_empty() && !self.voices.iter().any(twice) {
+                self.voices.push(page);
             }
         } else if !page.title.is_empty()
             && !self.pages.iter().any(twice)
@@ -689,7 +819,8 @@ impl Sheet {
         let mut loose = Vec::new();
         for (i, shown) in subject.shown().iter().enumerate() {
             if let Some(of) = &shown.of {
-                let mut pages = self.pages.iter_mut().chain(&mut *nameless);
+                let mut pages = self.pages.iter_mut().chain(&mut self.voices);
+                let mut pages = pages.by_ref().chain(&mut *nameless);
                 if let Some(page) = pages.find(|p| p.url == *of) {
                     page.picture.get_or_insert_with(|| picture(&shown.picture));
                 } else if let Some(clip) = self.clips.iter_mut().find(|c| c.url == *of) {
@@ -724,6 +855,9 @@ fn what_the_app_works_out_needs_no_page() {
     let at: jiff::Zoned = "2026-12-22T11:00:00+01:00[Europe/Warsaw]".parse().unwrap();
     for (query, asked, said) in [
         ("17*23", "17 × 23 =", "391"),
+        ("2(3+4)", "2(3 + 4) =", "14"),
+        ("(1+2) (3+4)", "(1 + 2) (3 + 4) =", "21"),
+        ("(1+2)3", "(1 + 2)3 =", "9"),
         ("15% of 80", "15% of 80 =", "12"),
         ("5 miles in km", "5 miles =", "8.05 km"),
         ("100 f to c", "100 °F =", "37.78 °C"),
@@ -732,6 +866,9 @@ fn what_the_app_works_out_needs_no_page() {
     ] {
         let answer = Said::at_once(query, &at).unwrap_or_default();
         assert_eq!((&*answer.asked, &*answer.said), (asked, said), "{query}");
+    }
+    for number in ["(555)123-4567", "1(800)555-1234", "(555) 123-4567"] {
+        assert!(Said::at_once(number, &at).is_none(), "{number}");
     }
     let note = |query| Said::at_once(query, &at).map(|said| said.note);
     assert_eq!(

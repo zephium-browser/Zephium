@@ -32,6 +32,66 @@ pub fn is_posts(site: &str) -> bool {
     POSTS.contains(&site)
 }
 
+/// An encyclopedia says what something is before anything else.
+pub fn is_book(site: &str) -> bool {
+    matches!(site, "Wikipedia" | "Wikipédia" | "Britannica")
+}
+
+/// Whether two passages begin with much the same words, as one text does
+/// that was cut in two ways.
+pub fn alike(a: &str, b: &str) -> bool {
+    let first = |text: &str| -> Vec<String> {
+        let words = text.split_whitespace().map(joined);
+        words.filter(|w| !w.is_empty()).take(12).collect()
+    };
+    let (a, b) = (first(a), first(b));
+    let shared = a.iter().filter(|word| b.contains(word)).count();
+    shared * 2 > a.len()
+}
+
+/// A service by the name people use for it.
+pub fn service(name: &str) -> &str {
+    if name == "X (Twitter)" {
+        return "X";
+    }
+    if name.starts_with("Google Play ") {
+        return "Google Play";
+    }
+    name.strip_prefix("Amazon ")
+        .filter(|rest| rest.starts_with("Prime "))
+        .unwrap_or(name)
+}
+
+/// What stands before those who play in it, in the language of the other
+/// labels.
+pub fn playing<'a>(mut labels: impl Iterator<Item = &'a str>) -> &'static str {
+    let told = labels.find_map(|label| match label {
+        "Réalisateur" | "Réalisateurs" | "Réalisatrice" | "Date de sortie" => Some("Avec"),
+        "Créateurs du programme" | "Premier épisode" | "Diffuseur" => Some("Avec"),
+        "Regisseur" | "Regisseurin" | "Erscheinungsdatum" => Some("Mit"),
+        "Reżyser" | "Reżyseria" | "Data premiery" => Some("Występują"),
+        _ => None,
+    });
+    told.unwrap_or("With")
+}
+
+/// The passage without the name of its page, which some end with.
+pub fn untailed(text: String, title: &str) -> String {
+    let tail = text.trim_end_matches('.').rsplit_once(". ");
+    match tail {
+        Some((said, tail)) if joined(tail) == joined(title) => format!("{said}."),
+        _ => text,
+    }
+}
+
+/// The words without the name of the encyclopedia they were taken from.
+pub fn unsigned(text: String) -> String {
+    match text.rsplit_once(". ") {
+        Some((said, book)) if is_book(book.trim_end_matches('.')) => format!("{said}."),
+        _ => text,
+    }
+}
+
 fn emoji(c: char) -> bool {
     matches!(c, '\u{1F000}'..='\u{1FAFF}' | '\u{2600}'..='\u{27BF}' | '\u{FE0E}' | '\u{FE0F}' | '\u{200D}' | '\u{20E3}')
 }
@@ -85,6 +145,10 @@ pub fn site(raw: &str) -> (String, Option<String>) {
     if let Some(name) = of_host(raw) {
         return (name, None);
     }
+    // One of many like it, and then where they all are.
+    if let Some((wiki, _)) = raw.split_once(" | ").filter(|(w, _)| w.ends_with(" Wiki")) {
+        return (wiki.into(), None);
+    }
     if raw.chars().count() <= SITE {
         return (raw.into(), None);
     }
@@ -112,12 +176,17 @@ pub fn title(raw: &str, site: &str) -> String {
         }
         title.truncate(at);
     }
+    // Whoever wrote it stands beside it anyway.
+    if let Some(at) = title.find(" | by ").filter(|at| *at > 3) {
+        title.truncate(at);
+    }
     let own = joined(site);
     let says_site = |part: &str| {
         let part_joined = joined(part);
         let (words, of_site) = (part.split(' ').count(), site.split(' ').count());
         !part_joined.is_empty()
             && (part_joined == own
+                || part == "Fandom" && site.ends_with(" Wiki")
                 || part_joined.len() > 3 && own.contains(&part_joined)
                 || own.len() > 3 && part_joined.contains(&own) && words <= of_site + 3)
     };
@@ -150,6 +219,39 @@ pub fn title(raw: &str, site: &str) -> String {
     }
 }
 
+/// What a title says beyond the `name` of what it is about: of "Inception
+/// (2010) | Cast, reviews and more" that is the second half.
+pub fn more(title: &str, name: &str) -> Option<String> {
+    static PARTS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\s[|–—•·:-]\s|:\s|,\s").expect("a pattern")
+    });
+    static ASIDE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\([^)]*\)|\b(?:19|20)[0-9]{2}\b").expect("a pattern")
+    });
+    let wanted = joined(name);
+    let bare = |part: &str| joined(&ASIDE.replace_all(part, " "));
+    let is_name = |part: &str| joined(part) == wanted || bare(part) == wanted;
+    // "Apple iPhone 16" is the iPhone 16.
+    let is_made = |part: &str| part.split_once(' ').is_some_and(|(_, rest)| is_name(rest));
+    let address = |part: &str| part.contains('.') && !part.contains(' ');
+    let mut rest = title.trim();
+    while let Some(cut) = PARTS.find(rest) {
+        let part = &rest[..cut.start()];
+        if !is_name(part) && !is_made(part) && !address(part) {
+            break;
+        }
+        rest = &rest[cut.end()..];
+    }
+    let whole = rest.len() == title.trim().len();
+    // "Inception - Film 2010" says nothing that is not known.
+    if is_name(rest) || !whole && rest.split_whitespace().count() <= 2 {
+        return None;
+    }
+    let mut letters = rest.chars();
+    let first = letters.next()?;
+    Some(first.to_uppercase().chain(letters).collect())
+}
+
 /// What a page says of itself, where it says something: a list of codes or
 /// figures is nothing to read.
 pub fn passage(raw: &str) -> Option<String> {
@@ -168,8 +270,9 @@ pub fn passage(raw: &str) -> Option<String> {
     let ends = text.matches(". ").count();
     let cells = ends >= 4 && all < 5 * ends;
     (all >= 5 && read * 2 >= all && !cells && !TABLE.is_match(text)).then(|| {
-        if clipped(text) {
-            format!("{}…", text.trim_end_matches(['…', '.', ' ', ',']))
+        // It may break off without saying so.
+        if clipped(text) || text.ends_with([',', ';', ':']) {
+            format!("{}…", text.trim_end_matches(['…', '.', ' ', ',', ';', ':']))
         } else {
             text.to_owned()
         }
@@ -313,6 +416,89 @@ fn a_title_does_not_repeat_its_site() {
 }
 
 #[test]
+fn a_page_says_what_it_is_good_for() {
+    let film = |title| more(title, "Inception");
+    for (title, want) in [
+        ("Inception", None),
+        ("Inception (2010)", None),
+        ("Inception - Film 2010", None),
+        ("Inception (2010) - Christopher Nolan", None),
+        ("Watch Inception", Some("Watch Inception")),
+        (
+            "Inception : explication de la fin, durée et analyse du film",
+            Some("Explication de la fin, durée et analyse du film"),
+        ),
+        (
+            "Inception review – the virtual reinvention",
+            Some("Inception review – the virtual reinvention"),
+        ),
+    ] {
+        assert_eq!(film(title).as_deref(), want, "{title}");
+    }
+    let phone = |title| more(title, "iPhone 16");
+    assert_eq!(
+        phone("Apple iPhone 16: Deals, Prices, Colors, Sizes & Specs").as_deref(),
+        Some("Deals, Prices, Colors, Sizes & Specs")
+    );
+    assert_eq!(phone("Buy iPhone 16").as_deref(), Some("Buy iPhone 16"));
+    let person = |title| more(title, "Marie Curie");
+    assert_eq!(
+        person("Marie Curie | Biography, Nobel Prize, Accomplishments…").as_deref(),
+        Some("Biography, Nobel Prize, Accomplishments…")
+    );
+    assert_eq!(
+        person("Marie Curie: Lighting the Way for Women in Science").as_deref(),
+        Some("Lighting the Way for Women in Science")
+    );
+    assert_eq!(
+        person("Marie Curie the scientist | Bio, facts & quotes").as_deref(),
+        Some("Marie Curie the scientist | Bio, facts & quotes")
+    );
+    assert_eq!(person("").as_deref(), None);
+}
+
+#[test]
+fn a_text_is_known_again_and_ends_where_it_ends() {
+    let long = "Marie Curie, née le 7 novembre 1867 à Varsovie et morte le 4 juillet 1934";
+    let short = "Marie Curie (ou Marie Skłodowska-Curie), née le 7 novembre 1867 à Varsovie";
+    assert!(alike(long, short));
+    assert!(!alike(
+        long,
+        "The official site, with tickets and opening hours"
+    ));
+    let ends = |text: &str| untailed(text.into(), "IKEA");
+    assert_eq!(ends("It sells furniture. IKEA."), "It sells furniture.");
+    assert_eq!(ends("It sells furniture."), "It sells furniture.");
+    assert_eq!(ends("IKEA."), "IKEA.");
+    assert_eq!(service("Google Play Movies & TV"), "Google Play");
+    assert_eq!(service("Google Play Films et TV"), "Google Play");
+    assert_eq!(
+        unsigned("Elle est née à Varsovie. Wikipédia".into()),
+        "Elle est née à Varsovie."
+    );
+    assert_eq!(
+        unsigned("It runs on Wikipedia".into()),
+        "It runs on Wikipedia"
+    );
+    assert_eq!(service("Amazon Prime Video"), "Prime Video");
+    assert_eq!(service("Amazon Music"), "Amazon Music");
+    assert_eq!(service("X (Twitter)"), "X");
+    assert_eq!(
+        title(
+            "The Long Shore: why it stays | by A Name | Pages | Dec, 2026",
+            "Medium"
+        ),
+        "The Long Shore: why it stays"
+    );
+    assert_eq!(
+        title("Harbour Lights Wiki - Fandom", "Harbour Lights Wiki"),
+        "Harbour Lights Wiki"
+    );
+    assert_eq!(playing(["Height", "Réalisateur"].into_iter()), "Avec");
+    assert_eq!(playing(std::iter::empty()), "With");
+}
+
+#[test]
 fn an_address_gets_its_name() {
     let name = |raw| site(raw).0;
     assert_eq!(name("stackoverflow.com"), "Stack Overflow");
@@ -331,6 +517,7 @@ fn a_motto_is_not_a_name() {
         ("Futura, le média qui explore le monde", "Futura"),
         ("Paris Je t'aime - Office de Tourisme", "Paris Je t'aime"),
         ("NASA (.gov)", "NASA"),
+        ("Harbour Lights Wiki | Fandom", "Harbour Lights Wiki"),
         ("Académie française |", "Académie française"),
     ] {
         assert_eq!(site(raw).0, want);
@@ -348,6 +535,10 @@ fn codes_and_figures_are_not_a_passage() {
     let cells =
         "for 36 months at a rate of 8.16%. Price to buy. Fixed rate. Rate. Interest in all.";
     assert!(passage(cells).is_none());
+    assert_eq!(
+        passage("The film follows a teacher from a small town,").as_deref(),
+        Some("The film follows a teacher from a small town…")
+    );
     assert_eq!(
         passage("E0502 means you changed a value while a reference to it was still in use.")
             .as_deref(),

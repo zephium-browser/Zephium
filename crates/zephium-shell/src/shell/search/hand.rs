@@ -105,7 +105,7 @@ impl SearchLayer {
         let Spot::Shot(i) = spot else {
             return None;
         };
-        let shot = self.sheet()?.shots.get(*self.shots().get(i)?)?;
+        let shot = self.sheet()?.shots.get(*self.laid.band.get(i)?)?;
         let still = self.picture(Some(&shot.picture));
         let Still::Ready { image, .. } = &still else {
             return None;

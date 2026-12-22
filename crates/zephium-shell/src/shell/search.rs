@@ -196,6 +196,10 @@ struct Now {
     shown: Option<Instant>,
     /// All the pages, not only the first few.
     more: bool,
+    /// The person has begun to use it. From then on nothing moves by itself.
+    touched: bool,
+    /// How the canvas lay when it was shown.
+    sight: Option<Camera>,
 }
 
 impl Now {
@@ -239,8 +243,6 @@ pub struct SearchLayer {
     over: Option<Spot>,
     cursor: Option<Spot>,
     slow: Option<Task<()>>,
-    /// Waits for the pictures, but not for long.
-    wait: Option<Task<()>>,
     icons: super::icons::Icons,
     /// The pages opened from each search.
     opened: HashMap<CardId, Vec<Opened>>,
@@ -283,7 +285,6 @@ impl SearchLayer {
             over: None,
             cursor: None,
             slow: None,
-            wait: None,
             icons: Default::default(),
             opened: HashMap::new(),
             front: None,
@@ -343,6 +344,8 @@ impl SearchLayer {
             run: false,
             state: State::Looking,
             more: false,
+            touched: false,
+            sight: None,
         });
         self.slow = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SLOW).await;
@@ -366,7 +369,6 @@ impl SearchLayer {
         self.over = None;
         self.cursor = None;
         self.slow = None;
-        self.wait = None;
         let marks = self.marks_of_now();
         self.reads.leave(self.card(), cx);
         self.reads.clear(&marks, cx);
@@ -442,6 +444,8 @@ impl SearchLayer {
             state: State::Done,
             shown: None,
             more: false,
+            touched: false,
+            sight: None,
         });
         self.arrive(cx);
     }
@@ -488,8 +492,8 @@ impl SearchLayer {
         self.reads.reader = reader.map(Arc::new);
     }
 
-    /// Takes what has been found so far. It is shown once the search is at
-    /// its end, all of it at once.
+    /// Takes what has been found so far. An engine's page has all of it, and
+    /// that is shown at once. Other searches are shown at their end.
     pub fn fill(&mut self, card: Option<CardId>, subject: Arc<Subject>, cx: &mut Context<Self>) {
         let Some(now) = &mut self.now else { return };
         if now
@@ -506,9 +510,13 @@ impl SearchLayer {
         }
         now.row.sheet = Arc::new(Sheet::new(&subject).answered(now.row.said.clone()));
         self.reads.only_captured(&subject);
+        let whole = subject.engine().is_some() && now.found();
         now.row.subject = Some(subject);
+        if whole {
+            self.arrive(cx);
+        }
         // Late results of a slow search come under what is there already.
-        if now.shown.is_some() {
+        if self.now.as_ref().is_some_and(|now| now.shown.is_some()) {
             self.lay(cx);
         }
         cx.notify();
@@ -542,25 +550,10 @@ impl SearchLayer {
         self.lay(cx);
     }
 
-    /// Starts the pictures and shows everything once they are there. What
-    /// takes longer than a moment stays out: nothing comes in later.
+    /// Shows what was found and asks for its pictures. The words wait for
+    /// nothing, and each picture comes into the place that is kept for it.
     fn arrive(&mut self, cx: &mut Context<Self>) {
         self.ask_for_pictures(cx);
-        if !self.reads.reading() {
-            self.show(cx);
-            return;
-        }
-        self.wait = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(zephium_ui::tokens::motion::together())
-                .await;
-            let _ = this.update(cx, |this, cx| this.show(cx));
-        }));
-    }
-
-    fn show(&mut self, cx: &mut Context<Self>) {
-        self.wait = None;
-        self.reads.stop();
         if let Some(now) = &mut self.now
             && now.shown.is_none()
             && now.found()
@@ -592,7 +585,6 @@ impl SearchLayer {
         self.cursor = None;
         self.now = None;
         self.slow = None;
-        self.wait = None;
         self.earlier = false;
         self.laid = Default::default();
         self.opened.clear();
@@ -669,7 +661,6 @@ impl SearchLayer {
             self.reads.clear(&[], cx);
             self.now = None;
             self.slow = None;
-            self.wait = None;
         }
         for row in self.trail.extract_if(.., |row| gone(row)) {
             for mark in row.marks {

@@ -50,6 +50,20 @@ pub struct Image {
     pub destination: Url,
 }
 pub const MAX_RESULT_ICON_CHARS: usize = 16 * 1024;
+/// A small picture that came with the page itself, still encoded.
+pub const MAX_RESULT_STILL_CHARS: usize = 24 * 1024;
+
+/// What a row of a results page is, as far as the page sets it apart.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row {
+    #[default]
+    Page,
+    /// Something that was published, in a list of the newest.
+    Story,
+    Video,
+    /// What one person wrote.
+    Post,
+}
 
 #[derive(Default, Clone)]
 pub struct ResultBrand {
@@ -63,6 +77,14 @@ pub struct ResultBrand {
     pub shown_address: Option<String>,
     pub(crate) direct: Option<Url>,
     pub icon: ResultIcon,
+    pub row: Row,
+    /// What stands beside its title, apart by dots: who made it, where and
+    /// when.
+    pub beside: Option<String>,
+    /// What stands under its passage: how it is rated, what it costs.
+    pub note: Option<String>,
+    /// Its own picture as a `data:` address.
+    pub still: Option<std::sync::Arc<str>>,
 }
 
 #[derive(Default, Debug, PartialEq, Eq, Clone)]
@@ -242,7 +264,11 @@ fn engine_icon(engine: SearchEngine, page: &Url, icon: &Url) -> bool {
     }
     match (engine, icon.host_str()) {
         (SearchEngine::Brave, Some("imgs.search.brave.com")) => true,
-        (SearchEngine::DuckDuckGo, Some("icons.duckduckgo.com")) => {
+        // Both serve the mark of a site by its name, and nothing else here.
+        (
+            SearchEngine::DuckDuckGo,
+            Some("icons.duckduckgo.com" | "external-content.duckduckgo.com"),
+        ) => {
             icon.query().is_none()
                 && icon
                     .path()

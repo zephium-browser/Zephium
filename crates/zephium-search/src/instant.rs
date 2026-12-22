@@ -165,6 +165,40 @@ fn ambiguous(n: &str) -> bool {
         .is_some_and(|(a, b)| b.len() == 3 && a != "0")
 }
 
+/// Writes out the multiplication in `2(3+4)`. Only a group that is a sum
+/// itself counts, as a telephone number has brackets too.
+fn multiplied(expr: &str) -> String {
+    let mut out = String::with_capacity(expr.len() + 4);
+    let mut groups = Vec::new();
+    let mut last = None;
+    let mut gap = false;
+    for (i, c) in expr.char_indices() {
+        if c == ' ' {
+            gap = true;
+            out.push(c);
+            continue;
+        }
+        let close = expr[i..].find(')').unwrap_or(0);
+        let sums = c == '(' && expr[i..i + close].contains(['+', '-', '*', '/']);
+        let after = match last {
+            Some((')', summed)) => summed && (sums || c.is_ascii_digit() && !gap),
+            Some((before, _)) => before.is_ascii_digit() && sums,
+            None => false,
+        };
+        if after {
+            out.push('*');
+        }
+        if c == '(' {
+            groups.push(sums);
+        }
+        let summed = c == ')' && groups.pop().unwrap_or(false);
+        last = Some((c, summed));
+        gap = false;
+        out.push(c);
+    }
+    out
+}
+
 pub(super) fn sum(s: &str) -> Option<String> {
     // ISO dates are never a subtraction, even while typing the next word.
     if s.as_bytes().get(4) == Some(&b'-') && s.as_bytes().get(7) == Some(&b'-') {
@@ -217,7 +251,7 @@ pub(super) fn sum(s: &str) -> Option<String> {
     {
         return None;
     }
-    let ops = formula::parse(&expr.replace(',', ".")).ok()?;
+    let ops = formula::parse(&multiplied(&expr).replace(',', ".")).ok()?;
     if !ops
         .iter()
         .any(|op| matches!(op, Op::Add | Op::Sub | Op::Mul | Op::Div))

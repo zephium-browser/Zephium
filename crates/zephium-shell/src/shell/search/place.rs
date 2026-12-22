@@ -3,6 +3,7 @@
 
 use super::*;
 use gpui::App;
+use url::Url;
 use zephium_canvas::model::search::{
     self as model, Breadth, Cards, Group, Line, SheetPlace, SheetPlan,
 };
@@ -101,6 +102,14 @@ pub(super) struct Laid {
     pub open: Option<(Point, SheetPlace)>,
     pub sides: Vec<(Beside, usize)>,
     pub below: Vec<Below>,
+    /// The pictures of the band by their place in the sheet, and after them
+    /// those that can stand in for one that does not come.
+    pub band: Vec<usize>,
+    /// The addresses of the same and the shape each place was given, so that
+    /// all of it stays as it was when more becomes known.
+    order: Vec<(Url, f32)>,
+    /// The pictures that have a place, there or not.
+    pub kept: HashSet<Url>,
     pub spots: Arc<[(Spot, u64, Rect)]>,
     /// Where the cards of the searches and the pages opened from them lie.
     seats: Vec<(CardId, Rect)>,
@@ -203,12 +212,103 @@ impl SearchLayer {
         )
     }
 
-    /// The pictures that are there to be shown, by their place in the sheet.
-    pub(super) fn shots(&self) -> Vec<usize> {
-        self.sheet().map_or_else(Vec::new, |sheet| {
-            let there = |i: &usize| self.reads.still(&sheet.shots[*i].picture.url).is_some();
-            (0..sheet.shots.len()).filter(there).collect()
-        })
+    /// Decides which pictures get a place: those that are there or coming.
+    fn keep_places(&mut self) {
+        let Some(sheet) = self.sheet().cloned() else {
+            self.laid.band.clear();
+            self.laid.order.clear();
+            self.laid.kept.clear();
+            return;
+        };
+        let awaits = |p: &zephium_search::Picture| self.reads.awaits(&p.url);
+        let band = (0..sheet.shots.len()).filter(|i| awaits(&sheet.shots[*i].picture));
+        let mut band: Vec<usize> = band.collect();
+        let stood = |i: &usize| {
+            let url = &sheet.shots[*i].picture.url;
+            self.laid.order.iter().position(|(u, _)| u == url)
+        };
+        band.sort_by_key(|i| stood(i).unwrap_or(usize::MAX));
+        let shape = |i: &usize| {
+            let picture = &sheet.shots[*i].picture;
+            match (stood(i), picture.width, picture.height) {
+                (Some(at), ..) => self.laid.order[at].1,
+                (_, Some(w), Some(h)) if w > 0 && h > 0 => w as f32 / h as f32,
+                // One that is there tells it itself. An engine's own small
+                // pictures are square.
+                _ => self
+                    .reads
+                    .still(&picture.url)
+                    .map_or(1., |image| crate::media::aspect(&image)),
+            }
+        };
+        let order = band
+            .iter()
+            .map(|i| (sheet.shots[*i].picture.url.clone(), shape(i)))
+            .collect();
+        let shots = sheet.shots.iter().map(|s| &s.picture);
+        let pages = sheet.pages.iter().filter_map(|p| p.picture.as_ref());
+        let clips = sheet.clips.iter().filter_map(|c| c.picture.as_ref());
+        let all = shots.chain(pages).chain(clips).filter(|p| awaits(p));
+        let kept = all.map(|p| p.url.clone()).collect();
+        self.laid.order = order;
+        self.laid.band = band;
+        self.laid.kept = kept;
+    }
+
+    /// The picture at `url` does not come. Another one takes its place in the
+    /// band, where there is another. Its place closes only while nobody has
+    /// begun to look around.
+    pub(super) fn lacks(&mut self, url: &Url, cx: &mut Context<Self>) {
+        let Some(sheet) = self.sheet().cloned() else {
+            return;
+        };
+        let is = |i: &usize| sheet.shots[*i].picture.url == *url;
+        let shown = self.laid.open.as_ref().map_or(0, |(_, p)| p.shots.len());
+        if let Some(at) = self.laid.band.iter().position(is) {
+            let spare = self.laid.band.len() > shown.max(at + 1);
+            if at >= shown || spare {
+                // The next one behind the row stands in.
+                let last = if at < shown { shown } else { at };
+                self.laid.band.swap(at, last);
+                self.laid.band.remove(last);
+                let (other, _) = self.laid.order.remove(last);
+                if let Some((stood, _)) = self.laid.order.get_mut(at).filter(|_| at < last) {
+                    *stood = other;
+                }
+                self.laid.kept.remove(url);
+                self.name_spots();
+                cx.notify();
+                return;
+            }
+        }
+        if self.laid.kept.contains(url) && self.now.as_ref().is_some_and(|now| !now.touched) {
+            if let Some(at) = self.laid.band.iter().position(is) {
+                self.close(at);
+            }
+            self.lay(cx);
+        }
+        cx.notify();
+    }
+
+    /// The others in its row share the place of a picture that does not come,
+    /// so the row is as high and as wide as it was and nothing under it moves.
+    fn close(&mut self, at: usize) {
+        let Some((_, place)) = &self.laid.open else {
+            return;
+        };
+        let Some(lost) = place.shots.get(at).copied() else {
+            return;
+        };
+        let row = |r: &Rect| r.origin.y == lost.origin.y;
+        let ends = place.shots.iter().filter(|r| row(r)).map(|r| r.end().x);
+        if ends.fold(0., f32::max) < self.breadth.whole - 1. {
+            return;
+        }
+        let others = || (0..place.shots.len()).filter(|i| *i != at && row(&place.shots[*i]));
+        let wide: f32 = others().map(|i| place.shots[i].size.x).sum();
+        for i in others() {
+            self.laid.order[i].1 *= (wide + lost.size.x + model::NEAR) / wide;
+        }
     }
 
     fn plan(&self, beside: bool, cx: &App) -> SheetPlan {
@@ -235,16 +335,15 @@ impl SearchLayer {
         let Some(sheet) = self.sheet() else {
             return plan;
         };
-        plan.facts = self.facts(one).map_or(0., |facts| facts.height());
         let told = if beside { model::SLIM } else { list };
+        let known = if beside || self.breadth.is_one() {
+            told
+        } else {
+            side
+        };
+        plan.facts = self.facts(one).map_or(0., |f| f.height(known, cx));
         plan.words = self.told(one).map_or(0., |words| words.height(told, cx));
-        let icon = |url| self.reads.still(url);
-        plan.shots = self
-            .shots()
-            .into_iter()
-            .filter_map(|i| icon(&sheet.shots[i].picture.url))
-            .map(|image| crate::media::aspect(&image))
-            .collect();
+        plan.shots = self.laid.order.iter().map(|(_, shape)| *shape).collect();
         plan.wall = self
             .now
             .as_ref()
@@ -256,13 +355,20 @@ impl SearchLayer {
         // Beside an open page there is only room for a list.
         if sheet.thing && !beside {
             let own = self.own_way(sheet, still, one);
-            let first = sheet.first_pages() - usize::from(own.is_some());
-            let (_, card) = self.breadth.cards(first);
-            let card = |page| self.page_card(page, None, still, one).height(card, cx);
-            plan.pages = shown.iter().map(card).collect();
+            let first = sheet.first_pages().saturating_sub(sheet.apart());
+            let (_, wide) = self.breadth.cards(first);
+            let card = |(i, page): (usize, &zephium_search::Page)| {
+                if self.tells(sheet, i) {
+                    self.teller(page, None, still, one).height(list, cx)
+                } else {
+                    self.page_card(page, None, still, one).height(wide, cx)
+                }
+            };
+            plan.pages = shown.iter().enumerate().map(card).collect();
             plan.cards = Some(Cards {
                 first,
                 own: own.map_or(0., |way| way.width(cx)),
+                tells: sheet.tells,
             });
             let mark = |m: Mark| m.width(cx);
             plan.marks = self.marks(one).into_iter().map(mark).collect();
@@ -366,6 +472,7 @@ impl SearchLayer {
         let sheet = self.sheet().filter(|s| more || s.first_pages() > 0);
         self.laid.sides = sheet.map_or_else(Vec::new, |sheet| Beside::all(sheet));
         self.laid.below = self.below();
+        self.keep_places();
         let main = self
             .now
             .as_ref()
@@ -596,7 +703,7 @@ impl SearchLayer {
             let here = |r: &Rect| within(*corner, *r);
             let sheet = &now.row.sheet;
             out.push((Spot::Name, row_key(&now.row), here(&place.name)));
-            for ((n, i), r) in self.shots().into_iter().enumerate().zip(&place.shots) {
+            for ((n, &i), r) in self.laid.band.iter().enumerate().zip(&place.shots) {
                 out.push((Spot::Shot(n), salted("shot", &sheet.shots[i].id), here(r)));
             }
             for (i, (page, r)) in sheet.pages.iter().zip(&place.pages).enumerate() {

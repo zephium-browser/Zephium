@@ -1,6 +1,7 @@
 mod date;
 mod languages;
 mod page;
+mod row;
 mod server;
 mod shown;
 mod stream;
@@ -8,7 +9,7 @@ mod stream;
 use crate::*;
 pub use page::*;
 pub use server::*;
-pub use shown::Shown;
+pub use shown::{Shown, Still};
 pub use stream::replay;
 
 /// Private authorization applies to this request and its continuations only.

@@ -34,6 +34,7 @@ const SCENES: &[(&str, Play)] = &[
     ("day", search::day),
     ("steps", search::steps),
     ("known", search::known),
+    ("arrival", search::arrival),
     ("first", first::scenes),
     ("settings", settings::scenes),
 ];
