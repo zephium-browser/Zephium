@@ -117,7 +117,11 @@ impl RenderOnce for Leaf {
                 )
                 .into_any_element(),
             };
-            let frame = div().h(s.at(high)).child(seen);
+            let frame = match pictured || !beside {
+                true => div().h(s.at(high)),
+                false => div().min_h(s.of(size::control_l() * 2.)).flex(),
+            };
+            let frame = frame.child(seen);
             match beside {
                 // The frame grows with the words where nothing has a shape.
                 true => div()
