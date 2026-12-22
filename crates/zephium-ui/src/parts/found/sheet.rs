@@ -11,7 +11,7 @@ use gpui::{
 
 use super::{fit, fit_line, fit_told, high, lines, say, site_mark, Pane, Scale, Still, Whose};
 use crate::material::focus_ring;
-use crate::parts::Typed as _;
+use crate::parts::{tabular, Typed as _};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{radius, size, space, text, ActiveLook, Look, Step};
 
@@ -43,9 +43,20 @@ pub(super) fn ground(shelf: Shelf, look: &Look, scale: Scale) -> Div {
 
 /// How wide `words` are in one line.
 pub fn width(words: &str, step: Step, cx: &App) -> f32 {
+    wide(words, step, step.font(), cx)
+}
+
+/// The same with figures that are all as wide as each other.
+pub(super) fn width_of_figures(words: &str, step: Step, cx: &App) -> f32 {
+    let mut font = step.font();
+    font.features = tabular();
+    wide(words, step, font, cx)
+}
+
+fn wide(words: &str, step: Step, font: gpui::Font, cx: &App) -> f32 {
     let run = TextRun {
         len: words.len(),
-        font: step.font(),
+        font,
         color: gpui::black(),
         background_color: None,
         underline: None,

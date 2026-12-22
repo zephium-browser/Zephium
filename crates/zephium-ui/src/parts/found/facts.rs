@@ -8,6 +8,7 @@ use gpui::{
     Role, SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 
+use super::sheet::width_of_figures;
 use super::{fit, lines, say, site_mark, width, Scale, Whose};
 use crate::parts::answer::Trace;
 use crate::parts::{Tooltip, Typed as _};
@@ -239,7 +240,7 @@ impl RenderOnce for Facts {
             .overflow_hidden()
             .children(facts.map(|(i, fact)| {
                 // Only where they do not all fit is a long one cut.
-                let least = width(&fact.value, text::title(), cx).min(Self::LEAST);
+                let least = width_of_figures(&fact.value, text::title(), cx).min(Self::LEAST);
                 let value = say(fact.value, text::title(), 1, look.ink.primary, s).figures();
                 div()
                     .flex()
