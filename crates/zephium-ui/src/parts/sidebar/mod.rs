@@ -437,7 +437,7 @@ impl Sidebar {
         }
         let spoken = match (&row.lead, row.run, row.end.as_ref()) {
             (Lead::Sign(Sign::Sound), _, _) => format!("{spoken}, playing sound").into(),
-            (Lead::Run(run), _, _) => format!("{spoken}, {}", run.word()).into(),
+            (Lead::Run(run) | Lead::By(run, _), _, _) => format!("{spoken}, {}", run.word()).into(),
             (_, Some(run), _) => format!("{spoken}, {}", run.word()).into(),
             (_, _, Some(end)) => format!("{spoken}, {end}").into(),
             _ => spoken,

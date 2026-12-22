@@ -13,6 +13,7 @@ use gpui::{
     img, App, Context, ImageSource, IntoElement, ParentElement, Pixels, Render, RenderImage,
     Styled, Task, Window,
 };
+use zephium_ui::parts::{Lead, RunMark, RunState};
 use zephium_ui::tokens::motion;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -203,15 +204,19 @@ fn unpack(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     Some(Arc::new(crate::media::render(pixels)))
 }
 
-fn kept(kin: Kin, state: State, what: u16, side: Pixels) -> gpui::Div {
+fn picture(kin: Kin, state: State, what: u16) -> Option<Arc<RenderImage>> {
     let key = (kin, state, what);
     let ready = KEPT.with_borrow(|kept| kept.get(&key).cloned());
-    let picture = ready.or_else(|| {
+    ready.or_else(|| {
         let shot = *kin.shots(what).iter().find(|s| s.at == state as u16)?;
         let picture = unpack(shot.bytes)?;
         KEPT.with_borrow_mut(|kept| kept.insert(key, picture.clone()));
         Some(picture)
-    });
+    })
+}
+
+fn kept(kin: Kin, state: State, what: u16, side: Pixels) -> gpui::Div {
+    let picture = picture(kin, state, what);
     gpui::div()
         .flex_none()
         .size(side)
@@ -225,17 +230,34 @@ pub fn small(state: State, side: Pixels) -> gpui::Div {
 
 /// Who does a piece of work, as it stands in a row. What failed keeps the
 /// mark that says so.
-pub fn at_work(state: zephium_ui::parts::RunState) -> gpui::AnyElement {
-    use zephium_ui::parts::{RunMark, RunState as At};
-    let does = match state {
-        At::Failed => return RunMark::new(state).into_any_element(),
-        At::Starting => State::Rests,
-        At::Working(_) => State::Reads,
-        At::Waiting => State::Asks,
-        At::Stopped => State::Sleeps,
-        At::Done => State::Found,
-    };
-    small(does, zephium_ui::tokens::size::icon_l()).into_any_element()
+pub fn at_work(state: RunState) -> gpui::AnyElement {
+    works(state, zephium_ui::tokens::size::icon_l())
+}
+
+/// The same in a size of its own, for what grows with the canvas.
+pub fn works(state: RunState, side: Pixels) -> gpui::AnyElement {
+    match does(state) {
+        Some(does) => small(does, side).into_any_element(),
+        None => RunMark::new(state).size(side).into_any_element(),
+    }
+}
+
+/// The same at the start of a row of the tree.
+pub fn leads(state: RunState) -> Lead {
+    does(state)
+        .and_then(|does| picture(chosen(), does, SMALL))
+        .map_or(Lead::Run(state), |picture| Lead::By(state, picture))
+}
+
+fn does(state: RunState) -> Option<State> {
+    Some(match state {
+        RunState::Failed => return None,
+        RunState::Starting => State::Rests,
+        RunState::Working(_) => State::Reads,
+        RunState::Waiting => State::Asks,
+        RunState::Stopped => State::Sleeps,
+        RunState::Done => State::Found,
+    })
 }
 
 /// One to choose from.

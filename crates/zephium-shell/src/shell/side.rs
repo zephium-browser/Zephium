@@ -37,7 +37,7 @@ use super::field::card_sign;
 use super::menu::Subject;
 use super::places::{PlaceIntent, TaskRow, TaskState};
 use super::tools::SideLayer;
-use super::{Chrome, Place, Shell};
+use super::{creature, Chrome, Place, Shell};
 use crate::model::{self as m, CardId, CardKind, ResourceId, WorkspaceId};
 use zephium_host::contract::WorkspaceRow;
 
@@ -285,7 +285,7 @@ impl Shell {
                         .as_ref()
                         .filter(|_| self.connected.agent.key.is_some_and(|k| k.run == run))
                         .map_or(RunState::Done, |r| run_state(&r.view.now));
-                    row.lead = Lead::Run(state);
+                    row.lead = creature::leads(state);
                 }
                 Some(row)
             })
@@ -320,7 +320,7 @@ impl Shell {
         // An agent at work leads with its state; once done, the card is
         // itself again.
         let lead = match run.filter(|run| *run != RunState::Done) {
-            Some(run) => Lead::Run(run),
+            Some(run) => creature::leads(run),
             None => board
                 .icon(id, site.as_deref())
                 .map_or(Lead::Sign(card_sign(&card.kind)), Lead::Picture),
@@ -444,7 +444,6 @@ impl Shell {
         task: &TaskRow,
         cx: &Context<Self>,
     ) -> DoingRow {
-        let look = cx.look();
         let id = task.id;
         let (mark, otherwise) = match task.state {
             TaskState::Waiting => (RunState::Waiting, "Needs you"),
@@ -459,7 +458,7 @@ impl Shell {
         };
         DoingRow::new(
             zephium_ui::element_id(role, u128::from_be_bytes(id.bytes())),
-            Lead::Run(mark).draw(look.ink.secondary, &look),
+            creature::at_work(mark),
             task.title.clone(),
             about,
         )

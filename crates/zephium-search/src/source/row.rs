@@ -46,7 +46,17 @@ fn when(piece: &str) -> Option<String> {
 pub(super) fn beside(row: Row, line: &str) -> Told {
     let mut told = Told::default();
     let mut names = Vec::new();
-    for piece in line.split(" · ").map(str::trim).filter(|p| !p.is_empty()) {
+    let said = |c: char| c.is_alphanumeric();
+    // A dot with nothing after it is left over from what was hidden there.
+    let whole = |piece: &'_ str| -> usize {
+        let at = piece.rfind('·').filter(|at| !piece[*at..].contains(said));
+        at.unwrap_or(piece.len())
+    };
+    for piece in line
+        .split(" · ")
+        .map(|p| p[..whole(p)].trim())
+        .filter(|p| p.contains(said))
+    {
         if let Some(date) = when(piece) {
             told.when.get_or_insert(date);
         } else if !count(piece) && !address(piece) {
@@ -72,6 +82,16 @@ pub(super) struct Noted {
     pub answer: Option<String>,
     /// The rest in a few words: "In stock · Free delivery".
     pub rest: Option<String>,
+}
+
+/// A price without its empty cents, and with its thousands held together.
+fn whole(price: &str) -> String {
+    static CENTS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[.,]00(\D|$)").expect("a pattern"));
+    static GROUP: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(\d) (\d{3})\b").expect("a pattern"));
+    let price = CENTS.replace_all(price, "$1");
+    GROUP.replace_all(&price, "$1\u{a0}$2").into_owned()
 }
 
 /// Reads "$829.00 · In stock · 4.7 (36,565) · Free delivery". How a shop is
@@ -108,8 +128,7 @@ pub(super) fn under(note: &str) -> Noted {
             let part = |i: usize| found[i].trim().to_owned();
             noted.rating.get_or_insert((part(1), part(2)));
         } else if PRICE.is_match(piece) {
-            let price = piece.replace(".00", "");
-            noted.price.get_or_insert(price);
+            noted.price.get_or_insert(whole(piece));
         } else {
             rest.push(piece.replace("(s)", "s"));
         }
@@ -179,6 +198,10 @@ fn a_line_says_where_who_and_when() {
     ] {
         assert_eq!(beside(row, line), want, "{line}");
     }
+    assert_eq!(
+        beside(Row::Post, "r/space ·. · 2 days ago").site.as_deref(),
+        Some("r/space")
+    );
     // A name can begin with a number.
     assert_eq!(
         beside(Row::Post, "2 days ago · 3 Quarters Today · YouTube").by,
@@ -204,6 +227,9 @@ fn a_note_is_only_believed_where_its_form_is_known() {
         price("3,99 € à 40,78 €").as_deref(),
         Some("3,99 € à 40,78 €")
     );
+    assert_eq!(price("1 019,00 €").as_deref(), Some("1\u{a0}019 €"));
+    assert_eq!(price("1.000,00 €").as_deref(), Some("1.000 €"));
+    assert_eq!(price("1.000 €").as_deref(), Some("1.000 €"));
     assert_eq!(price("Save up to $480 with new line"), None);
     assert_eq!(price("10 € de livraison"), None);
     let rest = |note| under(note).rest;

@@ -49,6 +49,7 @@ async fn load<T, F: Future<Output = Result<T, crate::model::Error>>>(
     }
 }
 
+pub(super) mod bell;
 mod bookmarks;
 pub(super) mod books;
 mod downloads;
@@ -241,6 +242,13 @@ pub struct PlacesState {
     books: books::Books,
     hours: hours::Hours,
     ticks: Vec<planner::Tick>,
+    /// Tasks whose hour came and that nobody has dealt with.
+    due: Vec<zephium_core::product::Due>,
+    rung: zephium_core::product::Revision,
+    lines: bell::Lines,
+    /// The bell shows what is watched.
+    watching: bool,
+    watching_high: std::rc::Rc<std::cell::Cell<gpui::Pixels>>,
     pub(super) open: Option<Panel>,
     pub(super) today: Option<Date>,
     pub(super) tasks: TasksView,
@@ -298,6 +306,7 @@ impl PlacesState {
             self.planner = Default::default();
             self.books = Default::default();
             self.hours = Default::default();
+            self.due.clear();
             self.hands = Default::default();
         } else if old.space != scope.space {
             let tasks = &mut self.hands.tasks;
@@ -507,11 +516,6 @@ impl Shell {
         cx.notify();
     }
 
-    /// How many things wait for the person, for the sidebar.
-    pub(super) fn waiting(&self) -> usize {
-        self.needs().len() + self.findings().len()
-    }
-
     /// Work that ended and has not been looked at, the newest first.
     pub(super) fn finished(&self) -> Vec<TaskRow> {
         let tasks = self.places.tasks.tasks.iter();
@@ -663,7 +667,7 @@ impl Shell {
             _ if self.store.link.private && panel != Panel::Downloads => {
                 self.render_not_here(panel, wide, cx)
             }
-            Panel::Needs => self.render_needs(wide, window, cx),
+            Panel::Needs => self.render_bell(width, side, window, cx),
             Panel::Tasks => self.render_tasks(width, side, window, cx),
             Panel::Notes => self.render_books(width, side, window, cx),
             Panel::Time => self.render_hours(width, side, window, cx),

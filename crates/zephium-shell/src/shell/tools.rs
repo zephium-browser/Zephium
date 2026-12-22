@@ -5,7 +5,6 @@
 //! A tool gets into the card with a place in [`Tool::in_card`] and its
 //! content in [`Shell::card_of`]. Until then its button opens it whole.
 
-mod bell;
 mod near;
 #[cfg(test)]
 mod tests;
@@ -314,11 +313,7 @@ impl Shell {
     fn card_of(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match tool {
             Tool::Home => self.home_card(window, cx),
-            Tool::Bell => {
-                let bell = self.bell_card(cx);
-                bell.size_full().p(space::s8()).into_any_element()
-            }
-            Tool::Tasks | Tool::Notes | Tool::Time => {
+            Tool::Bell | Tool::Tasks | Tool::Notes | Tool::Time => {
                 let Some(panel) = tool.whole() else {
                     return div().into_any_element();
                 };
@@ -723,8 +718,10 @@ impl Shell {
         .beside(true)
         .asked(self.tools.person_asked);
         let bell = (!private).then(|| {
+            let (waits, happened) = self.bell(cx);
             self.tool_button(Tool::Bell, chosen == Tool::Bell, cx)
-                .waits(self.waiting() > 0)
+                .waits(waits > 0)
+                .news(happened > 0)
         });
         let rest = div().id("side-rest").flex_1().w_full();
         div()

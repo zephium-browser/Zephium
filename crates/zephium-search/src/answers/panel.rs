@@ -129,15 +129,15 @@ fn places(row: &Value, key: &str) -> Vec<Watch> {
 }
 
 pub(super) fn read(row: &Value) -> Option<Panel> {
-    let mut kind = None;
+    let mut kinds: Vec<(PanelKind, usize)> = Vec::new();
     let mut facts: Vec<(usize, Fact)> = Vec::new();
     for item in row.get("facts")?.as_array()?.iter().take(24) {
         let id = item.get("id")?.as_str()?;
         if let Some(sort) = sort(id) {
-            if kind.is_some_and(|k| k != sort) {
-                return None;
+            match kinds.iter_mut().find(|(kind, _)| *kind == sort) {
+                Some((_, count)) => *count += 1,
+                None => kinds.push((sort, 1)),
             }
-            kind = Some(sort);
         } else if !id.starts_with("kc:/") && !id.starts_with("lab/fact/") {
             continue;
         }
@@ -150,6 +150,13 @@ pub(super) fn read(row: &Value) -> Option<Panel> {
             facts.push((place(id), Fact { label, value }));
         }
     }
+    // A church is a place, also with people buried in it. What is told of it
+    // most says what it is, and of two alike the first.
+    let kind = kinds
+        .iter()
+        .rev()
+        .max_by_key(|(_, count)| *count)
+        .map(|(kind, _)| *kind);
     let scores = kind == Some(PanelKind::Sport);
     if !scores {
         facts.sort_by_key(|(place, _)| *place);

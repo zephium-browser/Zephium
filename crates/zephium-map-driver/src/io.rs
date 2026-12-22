@@ -32,6 +32,9 @@ pub trait ResultsSource: Send + Sync {
         Box::pin(async move { Ok((page.await?, vec![])) })
     }
     fn load(&self, url: Url) -> Reading<Result<ResultsPage, Failure>>;
+    /// A page that was there could not be read as it is. `what` is one of a
+    /// few fixed words, never a part of the page.
+    fn misread(&self, _what: &'static str) {}
 }
 
 pub struct FetchRequest {

@@ -757,20 +757,61 @@ impl ProductEdit<'_> {
         &self,
         day: Date,
         minute: u16,
-    ) -> std::result::Result<Option<String>, Error> {
+        heard: Option<ResourceId>,
+    ) -> std::result::Result<Reminders, Error> {
         if minute >= 1440 {
             return Err(Error::Invalid);
         }
-        reminders(self.tx, day, minute).map_err(error)
+        reminders(self.tx, day, minute, heard).map_err(error)
     }
 }
 
-pub(super) fn reminders(db: &Connection, day: Date, minute: u16) -> Result<Option<String>> {
+// Seen is 0 before its hour was said, 1 after, and 2 once the person dealt
+// with it.
+pub(super) fn reminders(
+    db: &Connection,
+    day: Date,
+    minute: u16,
+    heard: Option<ResourceId>,
+) -> Result<Reminders> {
     let now = format!("{day} {:02}:{:02}", minute / 60, minute % 60);
+    if let Some(task) = heard {
+        db.prepare_cached("UPDATE task_alerts SET seen=2 WHERE task=?1 AND at<=?2")?
+            .execute([&task.to_string(), &now])?;
+    }
+    let say = say(db, &now)?;
+    let since = day.add_days(-1).unwrap_or(day).to_string();
+    let due = db
+        .prepare_cached(
+            "SELECT u.id,u.title,u.task_area,max(a.at),NOT u.task_has_reminders
+            AND u.body->>'$.content.repeat' IS NULL
+        FROM task_alerts a JOIN user_resources u ON u.id=a.task
+        WHERE a.seen=1 AND a.at<=?1 AND a.at>=?2
+        AND u.trashed=0 AND u.completed=0 AND u.task_unreadable=0
+        AND (u.task_area IS NULL OR EXISTS (SELECT 1 FROM spaces s WHERE s.id=u.task_area AND s.removed=0))
+        GROUP BY u.id ORDER BY max(a.at) DESC,u.id LIMIT 50",
+        )?
+        .query_map([&now, &since], |r| {
+            let at: String = r.get(3)?;
+            let (date, time) = at.split_once(' ').ok_or(DbError::InvalidQuery)?;
+            Ok(Due {
+                task: parse(r.get(0)?)?,
+                title: r.get(1)?,
+                space: r.get::<_, Option<String>>(2)?.map(parse).transpose()?,
+                date: parse(date.to_owned())?,
+                time: time.to_owned(),
+                moves: r.get(4)?,
+            })
+        })?
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Reminders { say, due })
+}
+
+fn say(db: &Connection, now: &str) -> Result<Option<String>> {
     let (n,title)=db.query_row("SELECT count(DISTINCT a.task),min(u.title) FROM task_alerts a INDEXED BY planner_alerts
     JOIN user_resources u ON u.id=a.task WHERE a.seen=0 AND a.at<=?1 AND u.trashed=0 AND u.completed=0 AND u.task_unreadable=0
     AND (u.task_area IS NULL OR EXISTS (SELECT 1 FROM spaces s WHERE s.id=u.task_area AND s.removed=0))",
-    [&now],|r|Ok((r.get::<_,usize>(0)?,r.get::<_,Option<String>>(1)?)))?;
+    [now],|r|Ok((r.get::<_,usize>(0)?,r.get::<_,Option<String>>(1)?)))?;
     if n == 0 {
         return Ok(None);
     }

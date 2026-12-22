@@ -14,14 +14,14 @@ use gpui::{
 use zephium_ui::movement::{Opening, Spring};
 use zephium_ui::parts::island::{apart, Island, Spoken};
 use zephium_ui::parts::{
-    Button, ButtonKind, ButtonSize, ListRow, RunMark, RunState, TextField, Turning, Typed as _,
+    Button, ButtonKind, ButtonSize, ListRow, RunState, TextField, Turning, Typed as _,
 };
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{motion, size, space, text, ActiveLook as _};
 
 use super::answer::{Remedy, RunIntent};
 use super::status::RunLine;
-use super::{Place, Shell};
+use super::{creature, Place, Shell};
 
 mod focus;
 mod tools;
@@ -365,7 +365,7 @@ impl Shell {
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| this.open_run(true, cx)))
             })
-            .child(RunMark::new(mark).size(size::icon_s()))
+            .child(creature::at_work(mark))
             .child(
                 div()
                     .max_w(size::ask() - space::s32() * 2.)
@@ -461,7 +461,7 @@ impl Shell {
                 runs.into_iter()
                     .enumerate()
                     .map(|(i, (run, mark, asked, does))| {
-                        let mark = RunMark::new(mark).size(size::icon_s());
+                        let mark = creature::at_work(mark);
                         let here = run.scope() == self.store.state.canvas.scope;
                         let pick = ListRow::new(("island-agent", i), asked)
                             .lead(mark)
@@ -563,7 +563,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(space::s8())
-                    .child(RunMark::new(line.mark()).size(size::icon_s()))
+                    .child(creature::at_work(line.mark()))
                     .child(
                         div()
                             .flex_1()

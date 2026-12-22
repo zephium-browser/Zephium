@@ -32,6 +32,7 @@ pub struct ToolButton {
     keys: Option<SharedString>,
     chosen: bool,
     waits: bool,
+    news: bool,
     open: bool,
     place: Option<(Place, u128)>,
     avatar: Option<Avatar>,
@@ -51,6 +52,7 @@ impl ToolButton {
             keys: None,
             chosen: false,
             waits: false,
+            news: false,
             open: false,
             place: None,
             avatar: None,
@@ -75,6 +77,11 @@ impl ToolButton {
     /// Something in it waits for the person.
     pub fn waits(mut self, waits: bool) -> Self {
         self.waits = waits;
+        self
+    }
+    /// Something happened in it that nobody has to answer.
+    pub fn news(mut self, news: bool) -> Self {
+        self.news = news;
         self
     }
     /// What comes out of it is out.
@@ -110,6 +117,8 @@ impl RenderOnce for ToolButton {
         };
         let label = if self.waits {
             SharedString::from(format!("{}, something waits for you", self.name))
+        } else if self.news {
+            SharedString::from(format!("{}, something new", self.name))
         } else {
             self.name.clone()
         };
@@ -166,7 +175,7 @@ impl RenderOnce for ToolButton {
                         Some(avatar) => el.child(avatar),
                         None => el.child(Glyph::new(self.sign).size(size::tool_icon()).color(ink)),
                     })
-                    .when(self.waits, |el| {
+                    .when(self.waits || self.news, |el| {
                         let dot = size::waits();
                         el.child(
                             div()
@@ -175,7 +184,11 @@ impl RenderOnce for ToolButton {
                                 .right(space::s6())
                                 .size(dot)
                                 .rounded(dot / 2.)
-                                .bg(look.status.wait.solid),
+                                .bg(if self.waits {
+                                    look.status.wait.solid
+                                } else {
+                                    look.ink.tertiary
+                                }),
                         )
                     })
                     .when(touch.shows_focus(window), |el| {

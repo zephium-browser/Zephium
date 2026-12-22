@@ -647,14 +647,15 @@ impl Window {
         &self,
         day: Date,
         minute: u16,
-    ) -> impl Future<Output = Option<String>> + Send + 'static + use<> {
+        heard: Option<ResourceId>,
+    ) -> impl Future<Output = Result<Reminders>> + Send + 'static + use<> {
         let service = self.service.clone();
-        let private = self.private;
+        let allowed = crate::door::window_scope(self.queue.id, self.issued.window, !self.private);
         async move {
-            if private {
-                return None;
+            if !allowed {
+                return Err(Error::Missing);
             }
-            service.take_reminders(day, minute).await.ok().flatten()
+            service.take_reminders(day, minute, heard).await
         }
     }
 

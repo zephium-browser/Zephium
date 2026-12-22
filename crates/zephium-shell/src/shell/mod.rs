@@ -487,6 +487,7 @@ impl EventEmitter<ask::Answered> for Shell {}
 impl EventEmitter<SearchAsked> for Shell {}
 
 /// Someone searched from the field while searches are drawn on the canvas.
+#[derive(Clone)]
 pub struct SearchAsked {
     pub depth: zephium_search::Depth,
     pub query: String,
@@ -832,6 +833,9 @@ impl Shell {
     }
 
     fn begin_map(&mut self, s: search::Search, card: Option<CardId>, cx: &mut Context<Self>) {
+        if let Some(here) = self.workspace() {
+            self.connected.left_open.remove(&here);
+        }
         let rate = self.field.rate.as_ref();
         let rate = rate.filter(|(words, _)| words.trim() == s.query.trim());
         let said = rate.map(|(words, answer)| zephium_search::Said::of(answer, words));
@@ -863,6 +867,7 @@ impl Shell {
         }
         let below = stored
             .iter()
+            .filter(|c| !self.navigation.closing.contains(&c.id))
             .map(|c| c.bounds.rect())
             .chain(self.answer_room(cx))
             .chain(self.connected.workflow.rect)
@@ -908,11 +913,12 @@ impl Shell {
     /// Tells the searches which pages were opened from them, and what else
     /// lies on the canvas for their column to go around.
     fn link_search(&mut self, cx: &mut Context<Self>) {
+        self.search_came();
         let view = &self.store.state.canvas;
         let mut opened: HashMap<CardId, Vec<search::Opened>> = HashMap::new();
         let mut taken: Vec<Rect> = self.connected.workflow.rect.into_iter().collect();
         for c in self.cards() {
-            if matches!(c.kind, CardKind::Search(_)) {
+            if matches!(c.kind, CardKind::Search(_)) || self.navigation.closing.contains(&c.id) {
                 continue;
             }
             let placed = c.placed_by == m::PlacedBy::Person
@@ -938,7 +944,7 @@ impl Shell {
         for pages in opened.values_mut() {
             pages.sort_unstable_by_key(|p| std::cmp::Reverse(p.card.bytes()));
         }
-        let there = |id: &CardId| view.bindings.cards.contains_key(id);
+        let there = |id: &CardId| self.keeps_search(*id);
         self.search.update(cx, |l, cx| {
             l.keep_only(there, cx);
             l.set_cards(opened, taken, cx)
@@ -1447,6 +1453,8 @@ impl Shell {
             }
             None => {
                 let left = self.place.card();
+                let page = left.and_then(|id| self.page_state(id));
+                let page = page.map(|page| page.url.clone());
                 if let Some(id) = left {
                     self.submit(Intent::SetOpen(id, false), window, cx);
                 }
@@ -1466,6 +1474,13 @@ impl Shell {
                 };
                 if !held {
                     self.focus_canvas(window, cx);
+                }
+                if let Some((id, page)) = left.zip(page)
+                    && let Some(asked) = self.answered_engine(&page)
+                {
+                    // It was only there to be answered.
+                    self.remove(vec![id], window, cx);
+                    self.ask_again(&asked, cx);
                 }
             }
         }

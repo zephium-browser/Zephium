@@ -649,6 +649,9 @@ impl Shell {
             self.drop_sides();
             self.board.borrow_mut().open = None;
             self.top.set(0., true);
+            if let Some(from) = old.scope.workspace {
+                self.leave_open_search(from, cx);
+            }
             self.disconnect_workspace(window, cx);
         }
         let entered = self.place.card();

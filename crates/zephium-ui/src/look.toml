@@ -35,6 +35,8 @@ check_line = 0.4
 picture_line = 0.08
 # Links, and nothing else.
 accent = { solid = "#4d9ff5", text = "#78b7fa", wash = 0.16 }
+# What falls from the sky, and nothing else.
+water = { solid = "#4b82ad", text = "#7fb2d8", wash = 0.16 }
 # The ring of keyboard focus, and the ground of marked words.
 focus = "grey 120"
 marked = "white 0.2"
@@ -148,6 +150,7 @@ link_end = "grey 150"
 check_line = 0.52
 picture_line = 0.08
 accent = { solid = "#1670d6", text = "#0f5fb8", wash = 0.1 }
+water = { solid = "#7fb0d6", text = "#2f6f9f", wash = 0.1 }
 focus = "grey 92"
 marked = "black 0.13"
 main_edge = { near = 0.4, far = 0, base = 0 }

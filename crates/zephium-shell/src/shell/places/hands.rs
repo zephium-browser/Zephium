@@ -17,18 +17,20 @@ pub(in crate::shell) enum At {
     Tasks,
     Notes,
     Time,
+    Bell,
     /// Every other place, of which one is open at a time.
     Middle,
 }
 
 impl At {
-    pub(super) const TOOLS: [Self; 3] = [Self::Tasks, Self::Notes, Self::Time];
+    pub(super) const TOOLS: [Self; 4] = [Self::Tasks, Self::Notes, Self::Time, Self::Bell];
 
     pub(super) fn of(panel: Panel) -> Self {
         match panel {
             Panel::Tasks => Self::Tasks,
             Panel::Notes => Self::Notes,
             Panel::Time => Self::Time,
+            Panel::Needs => Self::Bell,
             _ => Self::Middle,
         }
     }
@@ -38,6 +40,7 @@ impl At {
             Self::Tasks => Some(Panel::Tasks),
             Self::Notes => Some(Panel::Notes),
             Self::Time => Some(Panel::Time),
+            Self::Bell => Some(Panel::Needs),
             Self::Middle => None,
         }
     }
@@ -66,9 +69,10 @@ pub(super) struct Hands {
     pub tasks: Hand,
     pub notes: Hand,
     pub time: Hand,
+    pub bell: Hand,
     pub middle: Hand,
     /// Which of the tools are to be seen.
-    seen: [bool; 3],
+    seen: [bool; 4],
 }
 
 impl Hands {
@@ -77,6 +81,7 @@ impl Hands {
             At::Tasks => &self.tasks,
             At::Notes => &self.notes,
             At::Time => &self.time,
+            At::Bell => &self.bell,
             At::Middle => &self.middle,
         }
     }
@@ -86,12 +91,19 @@ impl Hands {
             At::Tasks => &mut self.tasks,
             At::Notes => &mut self.notes,
             At::Time => &mut self.time,
+            At::Bell => &mut self.bell,
             At::Middle => &mut self.middle,
         }
     }
 
-    pub fn all(&self) -> [&Hand; 4] {
-        [&self.tasks, &self.notes, &self.time, &self.middle]
+    pub fn all(&self) -> [&Hand; 5] {
+        [
+            &self.tasks,
+            &self.notes,
+            &self.time,
+            &self.bell,
+            &self.middle,
+        ]
     }
 }
 
@@ -132,6 +144,8 @@ impl Shell {
                 At::Notes => self.places.books.turn(seen),
                 At::Time if seen => self.places.hours.refresh(),
                 At::Time => self.places.planner.pause_calendar(),
+                // What left while nobody looked leaves no gap.
+                At::Bell => self.places.lines = Default::default(),
                 _ => {}
             }
         }
