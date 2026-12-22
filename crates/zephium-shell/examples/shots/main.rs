@@ -2136,7 +2136,7 @@ fn render(
         act(&mut cx, &|s, w, cx| {
             s.show_settings(group, cx);
             if adjust && group == places::SettingsGroup::Look {
-                s.edit_theme(false, w, cx);
+                s.name_theme(w, cx);
             }
         })?;
         if adjust && group == places::SettingsGroup::Account {

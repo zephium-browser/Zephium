@@ -16,7 +16,14 @@ use crate::{
 /// Microseconds between 1601-01-01 (Chromium's epoch) and 1970-01-01.
 const EPOCH_OFFSET_SECONDS: i64 = 11_644_473_600;
 /// The profile's own bookmarks, and those of the account it is signed in to.
-const BOOKMARK_FILES: [&str; 2] = ["Bookmarks", "AccountBookmarks"];
+/// Each file of bookmarks, and the sealed one that newer versions write beside
+/// it and will write alone.
+const BOOKMARK_FILES: [(&str, &str); 2] = [
+    ("Bookmarks", "EncryptedBookmarks2"),
+    ("AccountBookmarks", "EncryptedAccountBookmarks2"),
+];
+/// Files written this near to each other hold the same.
+const TOGETHER: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 /// The id of a profile kept in the user-data directory itself, as Opera does
 /// on macOS and Linux.
 const FLAT: &str = ".";
@@ -184,7 +191,9 @@ pub(crate) fn profiles(root: &Path) -> Vec<Profile> {
 }
 
 fn profile(dir: &Path, id: String, name: String) -> Option<Profile> {
-    let bookmarks = BOOKMARK_FILES.iter().any(|file| dir.join(file).is_file());
+    let bookmarks = BOOKMARK_FILES
+        .iter()
+        .any(|(open, sealed)| dir.join(open).is_file() || dir.join(sealed).is_file());
     let history = dir.join("History").is_file();
     (bookmarks || history).then_some(Profile {
         id,
@@ -217,8 +226,16 @@ pub(crate) fn profile_dir(
 /// cannot be read is a failure, not an empty one.
 pub(crate) fn bookmarks(profile: &Path) -> Result<Vec<ImportNode>, ImportError> {
     let mut files = Vec::new();
-    for name in BOOKMARK_FILES {
+    for (name, sealed) in BOOKMARK_FILES {
         let path = profile.join(name);
+        let written = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        // An old state is not handed over as what the person has now.
+        if let Some(sealed) = written(&profile.join(sealed)) {
+            let open = written(&path).and_then(|open| open.checked_add(TOGETHER));
+            if open.is_none_or(|open| sealed > open) {
+                return Err(ImportError::Sealed);
+            }
+        }
         match std::fs::metadata(&path) {
             Ok(metadata) if metadata.len() > 32 * 1024 * 1024 => {
                 return Err(ImportError::Unreadable)
@@ -344,6 +361,28 @@ pub(crate) fn history(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bookmarks_that_went_on_only_sealed_are_not_read_as_they_were() {
+        let profile = tempfile::tempdir().unwrap();
+        let open = profile.path().join("Bookmarks");
+        let sealed = profile.path().join("EncryptedBookmarks2");
+        std::fs::write(&open, br#"{"roots":{"bookmark_bar":{"children":[]}}}"#).unwrap();
+        std::fs::write(&sealed, b"sealed").unwrap();
+        assert!(super::bookmarks(profile.path()).is_ok());
+        let old = std::time::SystemTime::now() - super::TOGETHER * 2;
+        let file = std::fs::File::options().write(true).open(&open).unwrap();
+        file.set_modified(old).unwrap();
+        assert!(matches!(
+            super::bookmarks(profile.path()),
+            Err(crate::ImportError::Sealed)
+        ));
+        std::fs::remove_file(&open).unwrap();
+        assert!(matches!(
+            super::bookmarks(profile.path()),
+            Err(crate::ImportError::Sealed)
+        ));
+    }
+
     #[cfg(unix)]
     #[test]
     fn bookmark_stream_cannot_exceed_the_read_limit() {
