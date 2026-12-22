@@ -529,8 +529,8 @@ impl Page {
     fn local(&self, point: POINT) -> Option<POINT> {
         let (p, dpi) = self.geometry.get()?;
         Some(POINT {
-            x: (point.x as f64 - p.bounds.x * dpi).round() as i32,
-            y: (point.y as f64 - p.bounds.y * dpi).round() as i32,
+            x: ((point.x as f64 - p.bounds.x * dpi) / p.stretch()).round() as i32,
+            y: ((point.y as f64 - p.bounds.y * dpi) / p.stretch()).round() as i32,
         })
     }
 
@@ -966,7 +966,7 @@ impl Sent {
             self.binding.ptr_eq(&Rc::downgrade(&binding)) && self.paint.answer.get() == Some(true),
             "page changed before press"
         );
-        Page::click(&page, self.x, self.y)
+        Page::click(&page, self.x, self.y, true)
     }
 }
 
@@ -1030,13 +1030,21 @@ impl Host {
 
     pub(super) fn click(&self, x: f64, y: f64) -> Result<()> {
         let page = self.page.as_ref().context("missing page")?;
-        Page::click(page, x, y)
+        Page::click(page, x, y, true)
     }
 }
 
-#[cfg(all(debug_assertions, feature = "check-app"))]
+#[cfg(feature = "measure")]
+impl Host {
+    pub(super) fn measure_click(&self, x: f64, y: f64) -> Result<()> {
+        let page = self.page.as_ref().context("missing page")?;
+        Page::click(page, x, y, false)
+    }
+}
+
+#[cfg(any(feature = "measure", all(debug_assertions, feature = "check-app")))]
 impl Page {
-    fn click(page: &Rc<Self>, x: f64, y: f64) -> Result<()> {
+    fn click(page: &Rc<Self>, x: f64, y: f64, focus: bool) -> Result<()> {
         use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
         let (p, _) = page.geometry.get().context("missing placement")?;
         let position = point(px((p.bounds.x + x) as f32), px((p.bounds.y + y) as f32));
@@ -1055,7 +1063,7 @@ impl Page {
                 click_count: 1,
             }),
         ] {
-            ensure!(!input::mouse(&Rc::downgrade(page), &event).propagate);
+            ensure!(page.route(&event, focus)?);
         }
         Ok(())
     }

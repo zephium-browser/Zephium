@@ -1,0 +1,6 @@
+{
+  "links": "<main><article><h2><a href=\"https://city.example/\" data-result-site=\"\" data-result-icon=\"\">Kraków</a></h2><p>Plan miasta</p></article></main>",
+  "consent": "<main><p>Before you continue</p></main>",
+  "sport": "<main><p>\n  \n    Gdańsk\n    21\n    Kraków\n    Koniec\n  \n</p><p></p></main><!--answers:[{\"kind\":\"panel\",\"name\":\"Kraków – Gdańsk\",\"subtitle\":\"Koniec\",\"facts\":[{\"id\":\"kc:/sports/match:score\",\"label\":\"Kraków\",\"value\":\"2\"},{\"id\":\"kc:/sports/match:score\",\"label\":\"Gdańsk\",\"value\":\"1\"}]}]-->",
+  "music": "<main><p>\n  \n    Echo\n    WykonawcaFala\n  \n</p><p></p></main><!--answers:[{\"kind\":\"panel\",\"name\":\"Echo\",\"facts\":[{\"id\":\"kc:/music/album:artist\",\"label\":\"Wykonawca\",\"value\":\"Fala\"}],\"watch\":[]}]-->"
+}

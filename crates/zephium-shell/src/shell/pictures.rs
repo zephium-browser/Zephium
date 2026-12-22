@@ -35,7 +35,7 @@ impl Shots<'_> {
                 w.refresh();
                 w.draw(cx).clear(cx);
             })?;
-            std::thread::sleep(Duration::from_millis(16));
+            std::thread::sleep(Duration::from_secs(1) / 60);
         }
         let step = if step.is_empty() {
             String::new()
@@ -62,7 +62,16 @@ fn notes(shots: &mut Shots) -> anyhow::Result<()> {
     )?;
     shots.take("open")?;
     shots.bench.update(|s, w, cx| s.go_back(w, cx))?;
-    shots.take("canvas")
+    shots.take("canvas")?;
+    for (name, factor) in [("near", 1.18), ("closer", 1.025)] {
+        shots.bench.update(|s, _, cx| {
+            let at = s.area().free.center();
+            s.canvas
+                .update(cx, |canvas, cx| canvas.zoom_at(at, factor, true, cx));
+        })?;
+        shots.take(name)?;
+    }
+    Ok(())
 }
 
 #[test]

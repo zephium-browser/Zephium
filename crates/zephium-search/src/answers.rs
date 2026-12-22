@@ -153,6 +153,19 @@ fn text(row: &Value, key: &str, max: usize) -> Option<String> {
     (clean == raw.split_whitespace().collect::<Vec<_>>().join(" ")).then_some(clean)
 }
 
+// Session links are actions only, never pictures or official-site evidence.
+fn action(row: &Value) -> Option<Url> {
+    let raw = row.get("url")?.as_str()?;
+    if raw.len() <= 2048
+        && (raw.starts_with("/goto?") || raw.starts_with("https://www.google.com/goto?"))
+        && !raw.contains(|c: char| c.is_control() || c.is_whitespace())
+    {
+        let url = SearchEngine::Google.search("q")?.join(raw).ok()?;
+        return crate::is_result_redirect(&url).then_some(url);
+    }
+    link(row, "url")
+}
+
 fn link(row: &Value, key: &str) -> Option<Url> {
     let raw = row.get(key)?.as_str()?;
     if raw.len() > 2048
@@ -162,7 +175,8 @@ fn link(row: &Value, key: &str) -> Option<Url> {
     {
         return None;
     }
-    let url = Url::parse(raw).ok()?;
+    let source = Url::parse(raw).ok()?;
+    let url = zephium_map::results::result_link(SearchEngine::Google, &source)?;
     (url.scheme() == "https"
         && url.domain()?.contains('.')
         && url.username().is_empty()

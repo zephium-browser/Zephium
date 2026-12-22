@@ -21,6 +21,9 @@ paint order decides what covers a page on both platforms.
 
 `gpui-fast`:
 
+- `TextStyle::quantize_glyphs` keeps half-point raster sizes for zooming text
+  while retaining fractional line heights, advances and wrapping.
+
 - `src/platform.rs` and `src/fast/misc/reentrant_window.rs` let the platform
   supply the point of a window-control query. Check the last frame's clipped,
   visible controls at that point without moving the pointer. The frame records

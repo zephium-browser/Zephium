@@ -5,7 +5,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, Se
 pub(super) fn mouse(weak: &Weak<Page>, event: &PlatformInput) -> DispatchEventResult {
     let handled = weak
         .upgrade()
-        .is_some_and(|page| page.route(event).unwrap_or(false));
+        .is_some_and(|page| page.route(event, true).unwrap_or(false));
     DispatchEventResult {
         propagate: !handled,
         default_prevented: handled,
@@ -68,7 +68,7 @@ impl Page {
         }
     }
 
-    fn route(&self, event: &PlatformInput) -> Result<bool> {
+    pub(super) fn route(&self, event: &PlatformInput, focus: bool) -> Result<bool> {
         let Some(binding) = self.live() else {
             return Ok(false);
         };
@@ -117,12 +117,14 @@ impl Page {
         match event {
             PlatformInput::MouseDown(e) => {
                 let (kind, mask, data) = button(e.button, true, e.click_count == 2);
-                self.enter(&binding, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
-                if self.generation.get() != generation {
-                    return Ok(true);
-                }
-                unsafe {
-                    SetCapture(self.hwnd);
+                if focus {
+                    self.enter(&binding, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
+                    if self.generation.get() != generation {
+                        return Ok(true);
+                    }
+                    unsafe {
+                        SetCapture(self.hwnd);
+                    }
                 }
                 self.buttons.set(self.buttons.get() | mask);
                 send(kind, data)?;

@@ -17,7 +17,7 @@ html => {
       '<div id="search">' + sample.innerHTML + '</div>', 'text/html');
     const apply = Reflect.apply;
 """ + SCRIPTS + """
-    return [sample.id, results("google", 0).slice(1)];
+    return [sample.id, results("google", 0).slice(1).replace(/^<!--settled-->/, "")];
   }));
 }
 """

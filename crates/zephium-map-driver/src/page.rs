@@ -1,9 +1,7 @@
 use zephium_core::search::SearchEngine;
 use zephium_map::doc::{Truncation, Truncations};
 use zephium_map::key::KeyError;
-use zephium_map::{
-    read_query, read_results, session::Failure, Doc, DocError, DocLimits, ResultsRead, Wall,
-};
+use zephium_map::{read_query, session::Failure, Doc, DocError, DocLimits, ResultsRead, Wall};
 
 use crate::io::ResultsPage;
 
@@ -90,7 +88,7 @@ pub fn inspect_results(page: &ResultsPage, engine: SearchEngine, query: &str) ->
     if !doc.body_truncated()
         && let Ok(query) = read_query(query)
     {
-        match read_results(engine, None, &query, &doc) {
+        match zephium_map::results::read_browser_results(engine, None, &query, &doc) {
             ResultsRead::Wall { wall } => pending = wall == Wall::Unreadable,
             ResultsRead::FirstLayer { layer } => {
                 tiles.extend(
@@ -404,7 +402,7 @@ mod tests {
                 let doc = parse(&page).unwrap();
                 assert!(doc.truncations().contains(reason), "{reason:?}");
                 assert!(!awaits_results(&page, engine, "acme"), "{reason:?}");
-                match read_results(engine, None, &query, &doc) {
+                match zephium_map::read_results(engine, None, &query, &doc) {
                     ResultsRead::FirstLayer { layer } if !prefix.is_empty() => {
                         assert_eq!(layer.organic.len(), 1, "{reason:?}");
                         assert_eq!(layer.organic[0].url.as_str(), "https://acme.com/");

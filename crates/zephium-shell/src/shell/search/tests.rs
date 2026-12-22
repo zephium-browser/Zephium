@@ -376,7 +376,7 @@ fn shared_address_does_not_transfer_a_press_between_targets() -> anyhow::Result<
                 false,
                 cx,
             );
-            let story = &mut layer.now.as_mut().unwrap().story;
+            let story = Arc::make_mut(&mut layer.now.as_mut().unwrap().story);
             story.about.parts.push(link.clone());
             story.about.places.push(link.clone());
             story.branches.push(Branch {
@@ -404,10 +404,13 @@ fn shared_address_does_not_transfer_a_press_between_targets() -> anyhow::Result<
             }
             assert!(ids.values().all(|id| previous.insert(*id)));
             // A late local link shifts the account by one row.
-            layer.now.as_mut().unwrap().story.about.parts.push(Part {
-                name: "Docs".into(),
-                url: url.join("docs")?,
-            });
+            Arc::make_mut(&mut layer.now.as_mut().unwrap().story)
+                .about
+                .parts
+                .push(Part {
+                    name: "Docs".into(),
+                    url: url.join("docs")?,
+                });
             layer.lay(cx);
             let next: HashMap<_, _> = layer.laid.spots.iter().copied().collect();
             assert_eq!(ids[&Spot::Part(1)], next[&Spot::Part(2)]);

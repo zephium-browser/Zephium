@@ -1150,6 +1150,12 @@ impl DocBuilder {
                             .filter(|_| !n.clipped(key))
                             .and_then(|s| crate::shown(s, limit))
                     };
+                    let direct = n
+                        .attr("data-result-direct")
+                        .filter(|_| !n.clipped("data-result-direct"))
+                        .and_then(|s| Url::parse(s).ok())
+                        .filter(|u| u.scheme() == "https");
+                    let shown_address = fact("data-result-address", 240);
                     let duration = fact("data-result-duration", 12);
                     let age = fact("data-result-age", 64);
                     let views = fact("data-result-views", 48);
@@ -1170,6 +1176,8 @@ impl DocBuilder {
                     if views.is_some()
                         || size.is_some()
                         || clip.is_some()
+                        || direct.is_some()
+                        || shown_address.is_some()
                         || site.is_some()
                         || icon != ResultIcon::Missing
                         || duration.is_some()
@@ -1182,6 +1190,8 @@ impl DocBuilder {
                                 size,
                                 clip,
                                 site,
+                                shown_address,
+                                direct,
                                 icon,
                                 duration,
                                 age,

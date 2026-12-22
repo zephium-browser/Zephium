@@ -101,7 +101,10 @@ impl AnswerLayer {
                 .role(Role::Button)
                 .aria_label(FURTHER_LABEL)
                 .tab_index(0)
-                .focus_visible(|el| el.border_1().border_color(look.focus))
+                .focus_visible(|el| {
+                    el.border(zephium_ui::tokens::line::edge())
+                        .border_color(look.focus)
+                })
                 .flex_1()
                 .min_w_0()
                 .h(s.of(step.line))

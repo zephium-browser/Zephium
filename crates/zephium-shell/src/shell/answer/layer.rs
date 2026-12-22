@@ -673,7 +673,12 @@ pub(super) fn row_tops(order: &[(usize, bool)]) -> (Vec<(usize, f32)>, Option<f3
 
 impl Render for AnswerLayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = div().absolute().top_0().left_0().size_full();
+        let root = div()
+            .quantize_glyphs()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full();
         let (camera, view): (Camera, Rect) = *self.frame.read(cx);
         if view.size.x < 1. {
             return root;

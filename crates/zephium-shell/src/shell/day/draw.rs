@@ -339,7 +339,7 @@ impl DayLayer {
 
 impl Render for DayLayer {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = div().absolute().inset_0();
+        let root = div().quantize_glyphs().absolute().inset_0();
         // The shell supplies the sheet. Camera changes only reproject it.
         let _ = self.shell.read_with(cx, |_, _| ());
         let Some(sheet) = self.sheet.clone() else {
@@ -365,7 +365,7 @@ impl Render for DayLayer {
             look: cx.look(),
             near: Near(camera.zoom()),
             // Text stays sharp on whole points.
-            at: Point::new(at.x.round(), at.y.round()),
+            at,
         };
         let (look, near) = (sheet.look, sheet.near);
         let high = f32::from(text::heading().line + space::s4() + text::body().line);
