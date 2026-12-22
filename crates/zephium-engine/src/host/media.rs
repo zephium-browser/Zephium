@@ -61,6 +61,18 @@ const CHOOSE_JS: &str = r#"
     }
     return best;
   }
+  function standardPip(el) {
+    var current = el.ownerDocument.pictureInPictureElement;
+    if (!current || current === el) return current === el;
+    var node = el;
+    for (var depth = 0; node && depth < 32; depth++) {
+      var root = node.getRootNode();
+      var active = root.pictureInPictureElement;
+      if (active !== undefined) return active === node;
+      node = root.host;
+    }
+    return false;
+  }
 "#;
 
 /// Waits for the page's media to change and answers with a JSON report
@@ -100,8 +112,7 @@ pub(super) const MEDIA_WATCH_JS: &str = r#"(function(last){
     var duration = isFinite(el.duration) && el.duration > 0 ? Number(el.duration) : null;
     var playing = !el.paused && !el.ended;
     var video = el.localName === 'video', owner = el.ownerDocument;
-    var pip = video && (owner.pictureInPictureElement === el ||
-        el.getRootNode().pictureInPictureElement === el ||
+    var pip = video && (standardPip(el) ||
         el.webkitPresentationMode === 'picture-in-picture');
     var canPip = video && !el.disablePictureInPicture && el.videoWidth > 0 &&
         ((owner.pictureInPictureEnabled && typeof el.requestPictureInPicture === 'function') ||
@@ -195,7 +206,7 @@ pub(super) const MEDIA_ACTION_JS: &str = r#"(async (action, value) => {
     } else if (action === 'pip') {
       if (el.localName !== 'video') return false;
       const doc = el.ownerDocument;
-      if (doc.pictureInPictureElement === el || el.getRootNode().pictureInPictureElement === el)
+      if (standardPip(el))
         await doc.exitPictureInPicture();
       else if (el.webkitPresentationMode === 'picture-in-picture') el.webkitSetPresentationMode('inline');
       else if (doc.pictureInPictureEnabled && typeof el.requestPictureInPicture === 'function')
