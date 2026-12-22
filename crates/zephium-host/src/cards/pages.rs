@@ -820,13 +820,14 @@ impl CardPages {
     pub(crate) fn open_options(
         &self,
         item: ItemId,
-        url: &url::Url,
+        install: zephium_core::ids::ExtensionInstallId,
+        id: &str,
         bounds: zephium_core::geometry::Rect,
     ) -> bool {
         self.ready()
             && self.active_for_extensions()
             && self
                 .engine
-                .create_view(item, self.partition, url.as_str(), bounds)
+                .create_options_view(item, self.partition, install, id, bounds)
     }
 }
