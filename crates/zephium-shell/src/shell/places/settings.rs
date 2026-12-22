@@ -1099,16 +1099,21 @@ impl Shell {
         &mut self,
         command: &'static str,
         keys: Option<String>,
-        replace: Option<&'static str>,
+        mut replace: Option<&'static str>,
         cx: &mut Context<Self>,
     ) {
         self.settings_escape(cx);
         if replace.is_none()
             && let Some(clash) = keys.as_deref().and_then(|k| self.key_clash(command, k))
         {
-            self.everyday.settings.clash = Some(clash);
-            cx.notify();
-            return;
+            let runs = zephium_core::commands::runs_as(clash.owner);
+            if KNOWN.iter().any(|k| k.id == runs) {
+                self.everyday.settings.clash = Some(clash);
+                cx.notify();
+                return;
+            }
+            // A command that does nothing here gives its keys up unasked.
+            replace = Some(clash.owner);
         }
         let ticket = zephium_core::ids::ResourceId::generate();
         self.everyday.settings.key_save = Some(ticket);
@@ -1772,6 +1777,44 @@ fn replacing_an_alternate_rechecks_who_has_the_keys() -> anyhow::Result<()> {
             assert_eq!(draft.keys, keys);
             assert_eq!(s.key_clash("tab.new", &keys).unwrap().owner, "find.show");
         });
+        Ok(())
+    })
+}
+
+#[test]
+fn a_command_that_does_nothing_here_gives_up_its_keys_unasked() -> anyhow::Result<()> {
+    crate::shell::bench::run(|b| {
+        b.update(|s, _, cx| s.show_settings(Group::Keys, cx))?;
+        b.settle(|_| true, |s| s.everyday.view.is_some())?;
+        let (idle, keys) = b.update(|s, _, cx| {
+            let map = s.store.link.latest();
+            let (idle, keys) = map
+                .settings
+                .value
+                .keymap
+                .iter()
+                .find_map(|e| {
+                    let runs = zephium_core::commands::runs_as(&e.id);
+                    let here = KNOWN.iter().any(|k| k.id == runs);
+                    let keys = e.accelerator.clone()?;
+                    (e.customizable && !here).then(|| (e.id.clone(), keys))
+                })
+                .unwrap();
+            s.bind("tab.new", Some(keys.clone()), None, cx);
+            assert!(s.everyday.settings.clash.is_none());
+            (idle, keys)
+        })?;
+        b.settle(
+            |_| true,
+            |s| {
+                let map = s.store.link.latest();
+                let of = |id: &str| {
+                    let entry = map.settings.value.keymap.iter().find(|e| e.id == id);
+                    entry.and_then(|e| e.accelerator.clone())
+                };
+                of("tab.new").as_ref() == Some(&keys) && of(&idle).is_none()
+            },
+        )?;
         Ok(())
     })
 }
