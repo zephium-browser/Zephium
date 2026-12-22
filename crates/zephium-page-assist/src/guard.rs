@@ -3,6 +3,8 @@
 //! a background it cannot be read against. The validator stays the hard gate;
 //! this only removes or corrects what a model got wrong while following the
 //! instructions, so a small model's redesign still lands usable.
+use cssparser::{Parser, ParserInput, Token};
+
 use crate::css::{self, Validated};
 use crate::outline::{Outline, OutlineKind, OutlineNode, Rgb};
 
@@ -94,22 +96,39 @@ enum Line {
     },
 }
 
+fn split_css<'a>(input: &'a str, delimiter: Token<'_>) -> Vec<&'a str> {
+    let mut source = ParserInput::new(input);
+    let mut parser = Parser::new(&mut source);
+    let mut start = 0;
+    let mut fields = Vec::new();
+    while let Ok(token) = parser.next_including_whitespace() {
+        if *token == delimiter {
+            let end = parser.position().byte_index();
+            fields.push(&input[start..end - 1]);
+            start = end;
+        }
+    }
+    fields.push(&input[start..]);
+    fields
+}
+
 fn rewrite(line: &str, protected: &[&OutlineNode]) -> Line {
-    // Wrappers and anything quoted are left to the validator's own output.
-    if line.starts_with('@') || line == "}" || line.contains('"') {
+    if line.starts_with('@') || line == "}" {
         return Line::Keep;
     }
-    let Some((selectors, rest)) = line.split_once('{') else {
+    let parts = split_css(line, Token::CurlyBracketBlock);
+    let [selectors, rest] = parts.as_slice() else {
         return Line::Keep;
     };
     let Some(body) = rest.strip_suffix('}') else {
         return Line::Keep;
     };
-    let protects = selectors
-        .split(',')
-        .any(|selector| targets_protected(selector.trim(), protected));
-    let mut declarations: Vec<(String, String, bool)> = body
-        .split(';')
+    let (landmarks, others): (Vec<_>, Vec<_>) = split_css(selectors, Token::Comma)
+        .into_iter()
+        .map(str::trim)
+        .partition(|selector| targets_protected(selector, protected));
+    let mut declarations: Vec<(String, String, bool)> = split_css(body, Token::Semicolon)
+        .into_iter()
         .filter(|declaration| !declaration.is_empty())
         .filter_map(|declaration| {
             let (property, value) = declaration.split_once(':')?;
@@ -120,17 +139,6 @@ fn rewrite(line: &str, protected: &[&OutlineNode]) -> Line {
             Some((property.to_owned(), value.to_owned(), important))
         })
         .collect();
-    let before = declarations.len();
-    let mut hiding = 0u16;
-    if protects {
-        declarations.retain(|(property, value, _)| {
-            let hides = hides(property, value);
-            if hides {
-                hiding += 1;
-            }
-            !hides
-        });
-    }
     let mut contrast = 0u16;
     let background = declarations
         .iter()
@@ -153,26 +161,43 @@ fn rewrite(line: &str, protected: &[&OutlineNode]) -> Line {
             }
         }
     }
-    if hiding == 0 && contrast == 0 && declarations.len() == before {
+    let mut hiding = 0;
+    let mut rules = Vec::new();
+    if !landmarks.is_empty() && declarations.iter().any(|(key, value, _)| hides(key, value)) {
+        if !others.is_empty() {
+            rules.push(render(&others.join(", "), &declarations));
+        }
+        declarations.retain(|(key, value, _)| {
+            if hides(key, value) {
+                hiding += 1;
+                return false;
+            }
+            true
+        });
+        if !declarations.is_empty() {
+            rules.push(render(&landmarks.join(", "), &declarations));
+        }
+    } else if contrast > 0 {
+        rules.push(render(selectors, &declarations));
+    } else {
         return Line::Keep;
     }
-    let rule = (!declarations.is_empty()).then(|| {
-        let body: Vec<String> = declarations
-            .iter()
-            .map(|(property, value, important)| {
-                format!(
-                    "{property}:{value}{}",
-                    if *important { "!important" } else { "" }
-                )
-            })
-            .collect();
-        format!("{selectors}{{{}}}", body.join(";"))
-    });
     Line::Rewritten {
-        rule,
+        rule: (!rules.is_empty()).then(|| rules.join("\n")),
         hiding,
         contrast,
     }
+}
+
+fn render(selectors: &str, declarations: &[(String, String, bool)]) -> String {
+    let body: Vec<_> = declarations
+        .iter()
+        .map(|(property, value, important)| {
+            let suffix = if *important { "!important" } else { "" };
+            format!("{property}:{value}{suffix}")
+        })
+        .collect();
+    format!("{selectors}{{{}}}", body.join(";"))
 }
 
 fn hex(value: &str) -> Option<Rgb> {
@@ -217,16 +242,21 @@ fn hides(property: &str, value: &str) -> bool {
 /// Whether a (possibly compound) selector's rightmost compound reaches a
 /// protected landmark or any protected outline node.
 fn targets_protected(selector: &str, nodes: &[&OutlineNode]) -> bool {
-    let compound = selector
-        .rsplit([' ', '>', '+', '~'])
-        .find(|part| !part.is_empty())
-        .unwrap_or(selector);
-    let structural = compound.split([':', '[']).next().unwrap_or(compound);
+    let compounds = split_css(selector, Token::WhiteSpace(" "));
+    let compound = compounds.last().copied().unwrap_or(selector);
+    let pseudos = split_css(compound, Token::Colon);
+    if pseudos.iter().skip(1).any(|part| part.is_empty()) {
+        return false;
+    }
+    let structural = pseudos[0].split('[').next().unwrap_or(compound);
     if structural == "*" {
         return true;
     }
     let (tag, id, classes) = parts(structural);
-    if id.is_none() && classes.is_empty() && tag.is_some_and(|t| PROTECTED_TAGS.contains(&t)) {
+    if tag.is_some_and(|t| {
+        matches!(t, "html" | "body")
+            || id.is_none() && classes.is_empty() && PROTECTED_TAGS.contains(&t)
+    }) {
         return true;
     }
     if tag.is_none() && id.is_none() && classes.is_empty() {
@@ -323,6 +353,33 @@ mod tests {
         assert!(guarded.css.starts_with("h1{"));
         assert!(run("main{display:none}", None).is_none());
         assert!(run("*{opacity:0}", None).is_none());
+        assert!(run("body.dark{display:none}", None).is_none());
+        assert!(run("html#page{visibility:hidden}", None).is_none());
+    }
+
+    #[test]
+    fn quoted_values_do_not_hide_a_document_rule() {
+        assert!(run("body[lang=en]{display:none}", None).is_none());
+        let guarded = run(r#"body.dark{font-family:"A; B";display:none}"#, None).unwrap();
+        assert_eq!(guarded.css.trim(), r#"body.dark{font-family:"A; B"}"#);
+        assert_eq!(guarded.hiding_removed, 1);
+    }
+
+    #[test]
+    fn only_landmarks_lose_hiding_declarations_in_a_list() {
+        let guarded = run(
+            r#"body:not(.a,.b), html#page, body.dark::before, .ad[title="x, y"]{display:none;color:#000}"#,
+            None,
+        )
+        .unwrap();
+        assert_eq!(guarded.hiding_removed, 1);
+        assert_eq!(guarded.rules, 2);
+        assert!(guarded
+            .css
+            .contains("body:not(.a, .b), html#page{color:#000}"));
+        assert!(guarded
+            .css
+            .contains(r#"body.dark::before, .ad[title="x, y"]{display:none;color:#000}"#));
     }
 
     #[test]
