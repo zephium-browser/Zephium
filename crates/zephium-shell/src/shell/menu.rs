@@ -23,6 +23,8 @@ pub(super) enum Subject {
     Notes,
     /// Something of a task, or of its list.
     Task(super::places::planner::TaskMenu),
+    /// Who does a step on the way there.
+    Step(usize),
 }
 
 /// The menu and what it was opened for last.
@@ -125,6 +127,7 @@ impl Shell {
             Subject::Note(id) => self.render_note_menu(id, cx),
             Subject::Notes => self.render_notes_menu(cx),
             Subject::Task(menu) => self.render_task_menu(menu, cx),
+            Subject::Step(i) => self.doer_menu(i, cx),
         }?;
         let element = menu_at(&flyout, menu, window, cx);
         if element.is_none() {

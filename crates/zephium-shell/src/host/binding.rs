@@ -378,6 +378,9 @@ impl Shell {
     }
     pub(super) fn track(&self, asked: Asked, quiet: bool, resume: Option<Resume>) -> Ticket {
         let ticket = asked.ticket;
+        if !quiet {
+            self.connected.agent.latest.set(Some(ticket));
+        }
         self.waiting_edits.borrow_mut().push(Waiting {
             asked,
             resume,

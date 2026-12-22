@@ -553,6 +553,7 @@ pub fn canvas_cost() -> Result<()> {
                     sources,
                     next: None,
                     stands: None,
+                    road: None,
                 };
                 b.update(|s, _, cx| {
                     s.answer_layer

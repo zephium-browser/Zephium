@@ -22,10 +22,12 @@ use super::Shell;
 use crate::model::{CanvasBounds, CardId};
 
 mod after;
+mod hands;
 mod layer;
 mod parts;
 mod pictures;
 pub(super) mod read;
+pub(in crate::shell) mod road;
 mod run;
 mod sheet;
 mod stands;
@@ -195,6 +197,8 @@ pub struct AnswerView {
     pub next: Option<SharedString>,
     /// How it stands on the canvas, where it is more than a page.
     pub stands: Option<Arc<zephium_host::cards::runs::Layout>>,
+    /// The way there, where what they want takes more than the answer.
+    pub road: Option<Arc<road::RoadView>>,
 }
 
 impl Block {
@@ -350,6 +354,10 @@ pub enum AnswerIntent {
     },
     /// Keep these words as a card of their own.
     Keep(String),
+    /// Something of it is changed by hand.
+    Hand(CardId, zephium_host::cards::runs::Hand),
+    /// Something on the way there.
+    Road(CardId, road::OnRoad),
     /// Show this much of the canvas.
     Look(Rect),
     Run(RunIntent),

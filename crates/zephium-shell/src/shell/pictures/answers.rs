@@ -13,6 +13,10 @@ use std::sync::Arc;
 use zephium_canvas::model::Rect;
 use zephium_host::cards::runs::{Block, Fate, Layout, Output, Part, Section, Source};
 
+use zephium_ui::maker::Maker;
+use zephium_ui::parts::{RunState, Stand, Turning};
+
+use super::super::answer::road::{By, LegView, Made, RoadView};
 use super::super::answer::{self, AnswerView, Hit, Now, QuestionCard, RunView};
 use super::super::*;
 use super::Shots;
@@ -86,10 +90,12 @@ fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
         });
     }
     let mut threads = Vec::new();
+    let mut road = None;
     if let Ok(run) = read("run.json") {
         let run: serde_json::Value = serde_json::from_slice(&run)?;
         let said =
             |v: &serde_json::Value| SharedString::from(v.as_str().unwrap_or_default().to_owned());
+        road = way(&run["road"], s);
         threads.extend(run["threads"].as_array().into_iter().flatten().map(said));
         let was = std::mem::take(&mut hits);
         for page in run["pages"].as_array().into_iter().flatten() {
@@ -154,6 +160,7 @@ fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
             sources,
             next: None,
             stands: answer::stands_as(Layout::of(&blocks, &pages, &asked)),
+            road,
         },
         threads,
         hits,
@@ -161,6 +168,71 @@ fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
         blocks,
         pages,
     })
+}
+
+/// The steps after an answer, as if they had been started.
+fn way(road: &serde_json::Value, s: &Shell) -> Option<Arc<RoadView>> {
+    let said =
+        |v: &serde_json::Value| SharedString::from(v.as_str().unwrap_or_default().to_owned());
+    let legs: Vec<_> = road
+        .as_array()?
+        .iter()
+        .map(|leg| {
+            let (by, who) = match leg["by"].as_str().unwrap_or_default() {
+                "you" => (By::You(s.whose().0, s.whose().1), "You"),
+                "codex" => (By::Agent(Some(Maker::OpenAi)), "Codex"),
+                "claude code" => (By::Agent(Some(Maker::Anthropic)), "Claude Code"),
+                _ => (By::Zephium, "Zephium"),
+            };
+            let (stand, at) = match leg["at"].as_str().unwrap_or_default() {
+                "done" => (Stand::Done, RunState::Done),
+                "works" => (Stand::Doing, RunState::Working(Turning::Going)),
+                "asks" => (Stand::Waiting, RunState::Waiting),
+                _ => (Stand::Todo, RunState::Starting),
+            };
+            let made = &leg["made"];
+            LegView {
+                title: said(&leg["title"]),
+                line: said(&leg["line"]),
+                loud: at == RunState::Waiting,
+                stand,
+                at,
+                by,
+                who: who.into(),
+                ends: who == "You" && !stand.closed(),
+                opens: false,
+                makes: said(&leg["makes"]),
+                made: made.is_object().then(|| Made {
+                    head: said(&made["head"]),
+                    words: said(&made["words"]),
+                    picture: None,
+                }),
+            }
+        })
+        .collect();
+    Some(Arc::new(RoadView {
+        legs,
+        begun: true,
+        open: true,
+    }))
+}
+
+/// The same before the person has started it.
+fn offered(road: &RoadView) -> RoadView {
+    let mut road = road.clone();
+    road.begun = false;
+    for leg in &mut road.legs {
+        leg.stand = Stand::Todo;
+        leg.at = RunState::Starting;
+        leg.loud = false;
+        leg.ends = false;
+        leg.made = None;
+        leg.line = match leg.by {
+            By::Agent(_) => "In a folder you choose".into(),
+            _ => "".into(),
+        };
+    }
+    road
 }
 
 /// How far a run has come.
@@ -172,6 +244,8 @@ enum At {
     Asking,
     Writing,
     Done,
+    /// The way there has been started.
+    Works,
     Failed,
 }
 
@@ -197,7 +271,7 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
         words: kept.view.asked.clone(),
         plan: vec![],
         kept: "Kept what it read.".into(),
-        done: at == At::Done,
+        done: matches!(at, At::Done | At::Works),
     };
     let doing: SharedString = match at {
         At::Writing => "Writing the answer".into(),
@@ -205,7 +279,7 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
         _ => read.into(),
     };
     let now = match at {
-        At::Done => Now::Done("The answer is on the canvas".into()),
+        At::Done | At::Works => Now::Done("The answer is on the canvas".into()),
         At::Failed => Now::Failed {
             what: "The connection broke off".into(),
             remedies: vec![answer::Remedy::Continue],
@@ -213,6 +287,10 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
         _ => Now::Working(doing.clone()),
     };
     let mut view = kept.view.clone();
+    view.road = view.road.filter(|_| matches!(at, At::Done | At::Works));
+    if at == At::Done {
+        view.road = view.road.map(|road| Arc::new(offered(&road)));
+    }
     if at == At::Writing {
         view.blocks.truncate(WRITTEN);
         view.next = Some(doing);
@@ -242,7 +320,7 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
         }),
         cx,
     );
-    let said = matches!(at, At::Done | At::Writing);
+    let said = matches!(at, At::Done | At::Works | At::Writing);
     s.show_answer(said.then_some(view), cx);
     if !said {
         // As the product does with a question's first pages.
@@ -382,6 +460,7 @@ pub(super) fn answers(shots: &mut Shots) -> anyhow::Result<()> {
             (At::Asking, "asking"),
             (At::Writing, "writing"),
             (At::Failed, "failed"),
+            (At::Works, "works"),
             (At::Done, ""),
         ];
         for (at, word) in states {

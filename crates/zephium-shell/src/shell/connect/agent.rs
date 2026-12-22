@@ -1,5 +1,6 @@
 use super::*;
 mod conversation;
+mod road;
 use runs::{Activity, RunAsk};
 use std::sync::Arc;
 use zephium_host::cards::runs as core;
@@ -47,6 +48,10 @@ pub(in crate::shell) struct Agent {
     pub(in crate::shell) permission: Option<p::ResourceId>,
     pub(in crate::shell) start: Option<Ticket>,
     pub(in crate::shell) edit: Option<Ticket>,
+    /// The last thing they did was to change the answer by hand, where these
+    /// two are the same.
+    hand: Option<Ticket>,
+    pub(in crate::shell) latest: std::cell::Cell<Option<Ticket>>,
     pub(in crate::shell) load: Option<Ticket>,
     pub(in crate::shell) projected: Option<Arc<runs::RunView>>,
     /// They asked here and have not been shown yet what came of it. A quick
@@ -69,6 +74,7 @@ pub(in crate::shell) struct Agent {
     pub(in crate::shell) done: bool,
     /// They just let another program read a page. It is read from the screen.
     pub(in crate::shell) let_read: bool,
+    road: road::Road,
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) script: Option<runs::replay::Scripted>,
 }
@@ -158,6 +164,7 @@ impl Shell {
             beside: page.is_some(),
             workspace: false,
             workflows: vec![],
+            before: vec![],
         };
         let ask = resume.map_or(RunAsk::Start(request), RunAsk::Continue);
         #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -171,6 +178,7 @@ impl Shell {
                     beside: false,
                     workspace: false,
                     workflows: vec![],
+                    before: vec![],
                 },
             };
             RunAsk::Script(script, request, resume)
@@ -1039,6 +1047,7 @@ impl Shell {
             None => "Working on it".into(),
         };
         view.next = agent.live.then_some(next);
+        view.road = self.road_view(doc, agent.done);
         if agent.live {
             view.stands = answer::stands_as(doc.layout_so_far());
         }
@@ -1185,6 +1194,12 @@ impl Shell {
                     this.notice(says, cx)
                 });
             }
+            AnswerIntent::Road(card, does) => {
+                if self.connected.agent.answer == Some(*card) {
+                    self.on_road(*does, w, cx);
+                }
+                return;
+            }
             AnswerIntent::Keep(words) => return self.new_note(words.clone()),
             AnswerIntent::Further { card, words, typed } => {
                 let Some(&changed) =
@@ -1209,7 +1224,7 @@ impl Shell {
             }
             AnswerIntent::Look(_) | AnswerIntent::Run(_) => return,
             AnswerIntent::OpenSource(id) => return self.open_card(*id, w, cx),
-            AnswerIntent::Set { card, .. } => *card,
+            AnswerIntent::Set { card, .. } | AnswerIntent::Hand(card, _) => *card,
         };
         if self
             .connected
@@ -1232,14 +1247,43 @@ impl Shell {
         {
             return self.draw_answer(cx);
         }
+        if let AnswerIntent::Hand(_, hand) = i {
+            let document = a.document.as_mut();
+            if document.is_none_or(|doc| Arc::make_mut(doc).by_hand(hand).is_err()) {
+                self.draw_answer(cx);
+                return self.notice("That could not be changed", cx);
+            }
+        }
         let Some(key) = a.key else { return };
         let ask = match i {
+            AnswerIntent::Hand(_, hand) => RunAsk::Hand(key, hand.clone()),
             AnswerIntent::Set { block, value, .. } => RunAsk::Adjust(key, *block, *value),
             _ => return,
         };
-        self.connected.agent.edit =
-            Some(self.track(self.store.link.ask(m::Ask::Run(ask)), false, None));
+        let ticket = self.track(self.store.link.ask(m::Ask::Run(ask)), false, None);
+        self.connected.agent.edit = Some(ticket);
+        if matches!(i, AnswerIntent::Hand(..)) {
+            self.connected.agent.hand = Some(ticket);
+        }
         self.draw_answer(cx);
+    }
+    /// Takes back what they changed in the answer, where that was the last
+    /// thing they did.
+    pub(in crate::shell) fn undo_by_hand(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let agent = &self.connected.agent;
+        let (Some(card), Some(doc)) = (agent.answer, &agent.document) else {
+            return false;
+        };
+        let last = agent.hand.is_some() && agent.hand == agent.latest.get();
+        if !last || !doc.answer.goes_back() {
+            return false;
+        }
+        self.handle_answer(&AnswerIntent::Hand(card, runs::Hand::Back), w, cx);
+        true
     }
     /// A plan's steps, saved as the person's own tasks in this workspace.
     fn make_tasks(&mut self, card: CardId, block: u16) {

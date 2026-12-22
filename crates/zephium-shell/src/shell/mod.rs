@@ -1566,7 +1566,7 @@ impl Shell {
         }) {
             return self.restore_space(window, cx);
         }
-        if self.undo_in_sidebar(window, cx) {
+        if self.undo_in_sidebar(window, cx) || self.undo_by_hand(window, cx) {
             return;
         }
         if self.pages.borrow_mut().undo(false) {

@@ -10,6 +10,7 @@ mod citation;
 mod control;
 mod day;
 mod diagram;
+mod held;
 mod lead;
 mod letter;
 mod listing;
@@ -23,6 +24,7 @@ mod paper;
 mod plan;
 mod prose;
 mod quote;
+mod road;
 mod shelf;
 mod stop;
 mod strip;
@@ -35,12 +37,13 @@ pub use citation::{citation, cited_text};
 pub use control::{Dial, Setting};
 pub use day::{at, lasts, Agenda, Event as DayEvent};
 pub use diagram::{Diagram, Joint};
+pub use held::{Held, Measure};
 pub use lead::{Far, Figure, Figures, Lead, Told, PAD};
 pub use letter::Letter;
 pub use listing::{Listed, Listings};
 pub use marked::Marks;
 pub use money::{Money, Share};
-pub use offer::{figure, name, Against, Offer, Offered, Plate};
+pub use offer::{figure, Offer, Offered, Plate};
 pub use options::{Choice, Options};
 pub use page::{PageFace, PageTile};
 pub use pair::{Pair, Reading};
@@ -48,6 +51,7 @@ pub use paper::{Course, Lines, Listing as Opens, Mark, Onward, Snippet, Way};
 pub use plan::{Plan, Step as PlanStep};
 pub use prose::{Cited, Prose, Run};
 pub use quote::Quote;
+pub use road::{place, GiveAt, Leg, Made, Road, WHO};
 pub use shelf::{Shelf, Thing};
 pub use stop::{Led, Stop};
 pub use strip::{Shot, Strip};
@@ -222,7 +226,10 @@ impl Trace {
                 }])
             })
             .on_hover(move |inside, window, cx| over(inside.then_some(source), window, cx))
-            .on_click(move |_, window, cx| open(source, window, cx))
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                open(source, window, cx)
+            })
             .on_key_down(move |e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "enter" {
                     cx.stop_propagation();

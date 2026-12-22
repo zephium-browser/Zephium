@@ -99,6 +99,8 @@ pub struct AnswerLayer {
     /// The person has had the finished answer before them.
     seen: bool,
     pub(super) further: Option<(Entity<InputState>, gpui::Subscription)>,
+    /// The place in it that is written in.
+    pub(super) writing: Option<super::hands::Writing>,
     /// Where the light of a ring stands, for a still picture.
     pub(super) turning: zephium_ui::parts::Turning,
 }
@@ -302,6 +304,7 @@ impl AnswerLayer {
             reads: Default::default(),
             seen: false,
             further: None,
+            writing: None,
             turning: zephium_ui::parts::Turning::Going,
         }
     }
@@ -335,6 +338,7 @@ impl AnswerLayer {
     pub fn extend_answer(&mut self, asked: SharedString, at: Point, cx: &mut Context<Self>) {
         if let Some(doc) = self.doc.take() {
             self.further = None;
+            self.writing = None;
             let next = QuestionCard {
                 hits: vec![],
                 threads: vec![],
@@ -499,6 +503,7 @@ impl AnswerLayer {
         };
         if other {
             self.further = None;
+            self.writing = None;
             self.hover = None;
             self.over = None;
             self.arrived.clear();
@@ -590,6 +595,16 @@ impl AnswerLayer {
     /// Remembers where rows and bars were, so they travel to where they go,
     /// and which values are new.
     fn note_moves(&mut self, old: &AnswerView, new: &AnswerView, now: Instant) {
+        use zephium_host::cards::runs::Stands;
+        let pick = |view: &AnswerView| match &view.stands.as_ref()?.stands {
+            Stands::Choice { pick, table, .. } => Some((*table, (*pick)?)),
+            _ => None,
+        };
+        if let (Some((table, was)), Some((_, now_at))) = (pick(old), pick(new))
+            && was != now_at
+        {
+            self.left.insert(table, (was, now));
+        }
         for b in &new.blocks {
             let Some(before) = old.blocks.iter().find(|o| o.id == b.id) else {
                 continue;
@@ -907,6 +922,7 @@ pub(super) fn test_answer(card: u128) -> AnswerView {
         sources: vec![],
         next: None,
         stands: None,
+        road: None,
     }
 }
 

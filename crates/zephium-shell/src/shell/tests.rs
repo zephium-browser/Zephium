@@ -1376,6 +1376,7 @@ fn a_page_citation_tracks_the_end_of_the_last_line() -> anyhow::Result<()> {
                     asked: "What’s included?".into(),
                     next: None,
                     stands: None,
+                    road: None,
                     sources: vec![answer::Source {
                         card: Some(page),
                         title: "Camera".into(),
@@ -1725,6 +1726,7 @@ fn answer_zoom_does_not_trigger_a_second_draw() -> anyhow::Result<()> {
             }],
             next: None,
             stands: None,
+            road: None,
         };
         b.update(|s, w, cx| {
             s.set_travel(Duration::ZERO, cx);

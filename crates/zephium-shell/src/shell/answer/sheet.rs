@@ -931,6 +931,7 @@ mod tests {
             sources: vec![],
             next: None,
             stands: None,
+            road: None,
         }
     }
     fn text(letters: usize) -> Part {
