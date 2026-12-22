@@ -1123,9 +1123,17 @@ fn grounded(mut section: Section, pages: &Pages) -> Option<Section> {
             } else {
                 let mut kept = told.iter().enumerate().map(|(i, told)| i == 0 || *told);
                 columns.retain(|_| kept.next().unwrap_or(true));
-                for row in rows {
+                for row in rows.iter_mut() {
                     let mut kept = told.iter().enumerate().map(|(i, told)| i == 0 || *told);
                     row.cells.retain(|_| kept.next().unwrap_or(true));
+                }
+                // A line that is no thing says nothing without its value, and
+                // a sum nothing of its parts.
+                let before = rows.len();
+                let thing = |r: &Row| r.picked || r.source > 0;
+                rows.retain(|r| thing(r) || r.cells[1..].iter().any(|c| !c.is_empty()));
+                if rows.is_empty() || rows.len() == 1 && before > 1 && rows[0].source == 0 {
+                    return None;
                 }
             }
             Some(section)
@@ -1461,6 +1469,15 @@ pub(super) mod tests {
             panic!()
         };
         assert_eq!(cited(words).collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[test]
+    fn a_line_without_its_value_goes_and_a_thing_stays() {
+        let costs = "| For both | Limit |\n|---|---|\n| Flights | €300 |\n| Room | €250 |\n| **Total** | €900 |";
+        let pages = Pages::new(&[], "a weekend for 900 euros");
+        assert!(read(costs, &pages).is_empty());
+        let given = Pages::new(&[], "flights 300, room 250, 900 in all");
+        assert_eq!(read(costs, &given).len(), 1);
     }
 
     #[test]

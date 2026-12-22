@@ -124,10 +124,25 @@ impl Layout {
             plain: vec![],
         };
         let mut found = Found::default();
+        let next = |b: &Block| {
+            matches!(
+                b.part,
+                Part::Written {
+                    section: Section::Next { .. }
+                }
+            )
+        };
+        let last = blocks.iter().rev().find(|b| !next(b)).map(|b| b.id);
         for block in blocks {
             match &block.part {
                 Part::Written { section } => match section {
                     Section::Title { text } if out.head.is_none() => out.head = Some(text.clone()),
+                    // What it asks at its end is no part of what it says.
+                    Section::Text { words }
+                        if Some(block.id) == last && !out.words.is_empty() && asks(words) =>
+                    {
+                        out.asks = Some(words.clone());
+                    }
                     // Words after the first thing belong to what they follow.
                     Section::Text { words } if !found.any() => out.words.push(words.clone()),
                     Section::Text { words } if asks(words) && out.asks.is_none() => {
@@ -297,6 +312,12 @@ impl Found {
                 name.chars().count() <= 48 && !own.is_empty() && own.is_subset(&heard)
             })
             .map(|name| name.split('(').next().unwrap_or(name).trim().to_owned())
+            .or_else(|| asked_for(pages.request, head))
+            .or_else(|| {
+                self.facts
+                    .first()
+                    .and_then(|(_, known)| repeats(known, head))
+            })
     }
 
     /// The way that suits, and what it has no place for goes to `rest`.
@@ -344,6 +365,8 @@ impl Found {
             let about = self.facts.iter().position(|(label, _)| is(label));
             // A head that says only its name is not said twice.
             let known = name.as_deref().map(letters).unwrap_or_default();
+            self.facts
+                .retain(|(_, known)| repeats(known, head).is_none());
             let more = letters(head).difference(&known).count() > 4;
             Stands::Work {
                 about: about.map(|i| self.facts.remove(i).1),
@@ -371,6 +394,46 @@ impl Found {
         rest.sort_unstable();
         stands
     }
+}
+
+/// What they asked about, where that is a name and the head says it too:
+/// "Whiplash (film)".
+fn asked_for(request: &str, head: &str) -> Option<String> {
+    let asked = request.split('(').next().unwrap_or(request).trim();
+    if asked.is_empty() || asked.chars().count() > 48 {
+        return None;
+    }
+    let at = head
+        .char_indices()
+        .map(|(at, _)| at)
+        .find(|at| starts(&head[*at..], asked))?;
+    let end = head[at..]
+        .char_indices()
+        .nth(asked.chars().count())
+        .map_or(head.len(), |(i, _)| at + i);
+    let name = &head[at..end];
+    let whole = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+    let named = name
+        .split_whitespace()
+        .all(|w| w.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit()));
+    let whole = whole(head[..at].chars().next_back()) && whole(head[end..].chars().next());
+    (named && whole).then(|| name.to_owned())
+}
+
+fn starts(text: &str, with: &str) -> bool {
+    let mut text = text.chars().flat_map(char::to_lowercase);
+    with.chars()
+        .flat_map(char::to_lowercase)
+        .all(|c| text.next() == Some(c))
+}
+
+/// A name the head has said already, such as the model of the one to take.
+fn repeats(known: &Known, head: &str) -> Option<String> {
+    let said = spoken(known.words());
+    let said = said.trim();
+    let own = letters(said);
+    let named = said.starts_with(char::is_uppercase) && said.chars().count() >= 4;
+    (named && own.is_subset(&letters(head))).then(|| said.to_owned())
 }
 
 /// Whether words ask the person something, as the last thing they do.
@@ -571,15 +634,39 @@ mod tests {
             panic!("no table")
         };
         let told: Vec<String> = rows.iter().map(|r| spoken(&r.cells[1])).collect();
-        assert_eq!(told, ["110 €", "4 €", "", "114 €"]);
+        assert_eq!(told, ["110 €", "4 €", "114 €"]);
         let basis = |i: usize| match &Pages::new(&sources, "").places(rows, &[])[i][0] {
             Place::Known(known) => Some(known.basis()),
             _ => None,
         };
         assert_eq!(
-            (basis(1), basis(2), basis(3)),
-            (Some(Basis::Page(1)), None, Some(Basis::Worked))
+            (basis(1), basis(2)),
+            (Some(Basis::Page(1)), Some(Basis::Worked))
         );
+    }
+
+    #[test]
+    fn a_thing_is_called_what_it_was_asked_for() {
+        assert_eq!(
+            asked_for("whiplash (film)", "Watch Whiplash if you like it tense").as_deref(),
+            Some("Whiplash")
+        );
+        assert_eq!(asked_for("best cards", "The best cards for home"), None);
+        assert_eq!(asked_for("Whip", "Watch Whiplash tonight"), None);
+        let asked =
+            "# Go in March\n\nIt is quiet then.\n\n- **Friday:** the river\n\nWhich weekend?";
+        let asked = laid(asked, &[], "a weekend");
+        assert_eq!((asked.words.len(), asked.asks.is_some()), (1, true));
+        let sources = [page(
+            "https://a.example/one",
+            "Space One. ANC in steps",
+            false,
+        )];
+        let words = "# I would take the Space One, for the train\n\n```facts\nModel: Space One [1]\nANC: in steps [1]\n```";
+        let Stands::Work { facts, .. } = laid(words, &sources, "headphones?").stands else {
+            panic!("no work")
+        };
+        assert_eq!(facts.len(), 1);
     }
 
     #[test]

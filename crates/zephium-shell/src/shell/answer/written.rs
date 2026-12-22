@@ -331,6 +331,28 @@ impl AnswerLayer {
         page.into_any_element()
     }
 
+    /// Facts as they are drawn, each with the page it is from.
+    pub(super) fn facts(
+        &mut self,
+        doc: &AnswerView,
+        items: &[(&String, &[Span])],
+        sight: &Sight,
+    ) -> Vec<(SharedString, Vec<Run>)> {
+        let line = |(at, (label, value)): (usize, &(&String, &[Span]))| {
+            let mut runs = self.runs(doc, value, sight);
+            // Facts of one page in a row name it once.
+            let next = items.get(at + 1).and_then(|(_, next)| next.last());
+            if value.last().is_some() && value.last() == next {
+                runs.retain(|r| !matches!(r, Run::Mark(_)));
+            }
+            if let Some(Run::Plain(first)) = runs.first_mut() {
+                *first = capital(first).into();
+            }
+            ((*label).clone().into(), runs)
+        };
+        items.iter().enumerate().map(line).collect()
+    }
+
     /// One part of the page where it stands by itself.
     pub(super) fn said(
         &mut self,
@@ -408,22 +430,13 @@ impl AnswerLayer {
             .into_any_element(),
             Section::Facts { items } => Facts {
                 id,
-                items: items
-                    .iter()
-                    .enumerate()
-                    .map(|(at, i)| {
-                        let mut runs = self.runs(doc, &i.value, sight);
-                        // Facts of one page in a row name it once.
-                        let next = items.get(at + 1).and_then(|n| n.value.last());
-                        if i.value.last().is_some() && i.value.last() == next {
-                            runs.retain(|r| !matches!(r, Run::Mark(_)));
-                        }
-                        if let Some(Run::Plain(first)) = runs.first_mut() {
-                            *first = capital(first).into();
-                        }
-                        (i.label.clone().into(), runs)
-                    })
-                    .collect(),
+                items: {
+                    let items: Vec<_> = items
+                        .iter()
+                        .map(|i| (&i.label, i.value.as_slice()))
+                        .collect();
+                    self.facts(doc, &items, sight)
+                },
                 width,
                 trace: trace.clone(),
                 open: self.follows(cx),

@@ -258,7 +258,7 @@ impl AnswerLayer {
         }
         *self
             .evened
-            .entry(key((words, most.to_bits())))
+            .entry(key((words, most.to_bits(), f32::from(step.size).to_bits())))
             .or_insert_with(|| {
                 let lines = |wide: f32| lines(words, step, wide, 4, cx);
                 let full = lines(most);

@@ -141,15 +141,10 @@ impl AnswerLayer {
             .is_some()
             .then(|| self.said_beside(layout, on_right, cx));
         let facts = (!known.is_empty()).then(|| {
+            let known: Vec<_> = known.iter().map(|(l, v)| (l, v.words())).collect();
             let facts = Facts {
                 id: 0,
-                items: known
-                    .into_iter()
-                    .map(|(label, value)| {
-                        let runs = self.runs(on.doc, value.words(), on.sight);
-                        (label.clone().into(), runs)
-                    })
-                    .collect(),
+                items: self.facts(on.doc, &known, on.sight),
                 width: if under { left } else { right },
                 trace: on.trace.clone(),
                 open: self.follows(cx),
@@ -277,7 +272,8 @@ impl AnswerLayer {
     fn said_beside(&mut self, layout: &Layout, on: On, cx: &mut Context<Self>) -> Div {
         let (s, look) = (on.sight.scale, on.sight.look);
         let head = layout.head.clone().unwrap_or_default();
-        let head = look::words(head, figure(), 5, look.ink.primary, s);
+        let wide = self.even(&head, figure(), on.width, cx);
+        let head = look::words(head, figure(), 5, look.ink.primary, s).max_w(s.at(wide));
         let words: Vec<Prose> = layout
             .words
             .iter()

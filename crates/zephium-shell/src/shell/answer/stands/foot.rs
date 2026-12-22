@@ -2,6 +2,7 @@
 //! search has its engine, the one who answered, with the way on from here.
 
 use gpui::prelude::FluentBuilder as _;
+use zephium_host::cards::runs::Span;
 use zephium_ui::material::{edge_layer, Reach, Relief};
 use zephium_ui::parts::found::{lines, PageCard, Shelf, Whose};
 use zephium_ui::sign::{Glyph, Sign};
@@ -205,7 +206,14 @@ impl AnswerLayer {
 
     /// What the answer asks back, if it does.
     fn asks_back(on: On) -> Option<Words> {
-        on.doc.stands.as_ref()?.asks.clone()
+        let mut asks = on.doc.stands.as_ref()?.asks.clone()?;
+        // It stands alone, so nothing in it needs to be louder.
+        for span in &mut asks {
+            if let Span::Strong(words) = span {
+                *span = Span::Plain(std::mem::take(words));
+            }
+        }
+        Some(asks)
     }
 
     fn own_high(&self, on: On, wide: f32, live: bool, cx: &gpui::App) -> f32 {
