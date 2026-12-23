@@ -575,6 +575,7 @@ impl Book {
             }
             if refresh && let Some(id) = row.answer {
                 match runs.document(id).await {
+                    Ok(d) if d.answer.blocks().is_empty() => row.document = None,
                     Ok(d) => row.document = Some(Arc::new(d)),
                     Err(e) if !row.live => row.error = Some(e),
                     _ => {}
@@ -850,8 +851,14 @@ impl RunView {
                 self.findings.insert(url, (card, title, words));
             }
             Update::Agent(Event::Text(text)) => {
+                if !text.is_empty() {
+                    self.status = "Writing the answer".into();
+                }
                 self.streaming = text.into();
-                self.status = "Writing the answer".into();
+            }
+            Update::Agent(Event::Unwritten) => {
+                self.document = None;
+                self.streaming = Default::default();
             }
             Update::Agent(Event::Plan(plan)) => {
                 self.plan = plan;

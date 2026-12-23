@@ -63,7 +63,7 @@ pub(super) struct Turn {
     replies: Vec<Reply>,
     waiting: Vec<(usize, Block)>,
     alone: Option<Tool>,
-    received: usize,
+    pub(super) received: usize,
     /// It asked for something to answer from, so its words are not the answer.
     gathers: bool,
     /// A part it showed was refused.
@@ -936,6 +936,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     }
 
     async fn carry(&mut self, tool: Tool, r: &mut Reply) -> Result<()> {
+        let name = tool.name();
+        let done = self.carried(tool, r).await;
+        self.trace(|| match r.error {
+            true => format!("{name} refused: {}", r.body),
+            false => format!("{name} taken"),
+        });
+        done
+    }
+
+    async fn carried(&mut self, tool: Tool, r: &mut Reply) -> Result<()> {
         let at = self.state.record.len();
         let name = tool.name();
         let mut inspect = false;
@@ -943,6 +953,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         match &tool {
             Tool::Skill { .. } | Tool::Recall { .. } => inspect = true,
             Tool::WebSearch { query, .. } => {
+                self.trace(|| format!("looks for {query}"));
                 r.site = query
                     .split_whitespace()
                     .find_map(|s| s.strip_prefix("site:"))
@@ -1145,7 +1156,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         // Words beside a search announce it. The answer is what is written
         // once nothing more is asked for.
         let answers = !turn.gathers && !text.trim().is_empty();
-        if answers {
+        let bare = answers && !turn.last && self.unread() && speech::composes(text);
+        if answers && !bare {
             self.write(text).await?;
             self.state.chat.page = answer::written::whole(text, 32 * 1024).to_owned();
         }
@@ -1197,11 +1209,17 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.state.chat.conclude = true;
             return Ok(());
         }
+        if bare {
+            self.unwrite()?;
+            self.look_first();
+            return Ok(());
+        }
         if answers
             && !turn.last
             && !asked
             && let Some(ask) = self.too_little()
         {
+            self.unwrite()?;
             self.state.chat.thin = true;
             let ask = vec![WorkModelPart::Text(ask)];
             (self.state.chat.messages).push(WorkModelMessage::User(ask));

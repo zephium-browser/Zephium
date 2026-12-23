@@ -21,6 +21,9 @@ pub(super) struct Conversation {
     /// It was told once that what it had read carries no answer.
     #[serde(default)]
     pub thin: bool,
+    /// It was told once to look before it offers a way there.
+    #[serde(default)]
+    pub early: bool,
     /// The answer as it was written.
     #[serde(default)]
     pub page: String,

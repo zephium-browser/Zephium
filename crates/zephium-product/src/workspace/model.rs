@@ -131,7 +131,7 @@ fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
     };
     add(
         "web_search",
-        "Search the public web and read the best results. One question per search, a few plain words. pages is how many to read: 1 or 2 to settle a fact, up to 8 to know a field. step says in the person's language and in a few words what this is to find out; they see it while you work.",
+        "Search the public web and read the best results. One question per search, a few plain words. pages is how many to read: 1 or 2 to settle a fact, up to 8 to know a field. step is the heading over what this finds, in the person's language, two to five words and never a sentence: \"What each costs\", \"How long it lasts\", or the name of the thing it is about. They see it while you work.",
         json!({"query":string,"step":string,"pages":{"type":"integer","minimum":1,"maximum":8}}),
     );
     if offered.results {

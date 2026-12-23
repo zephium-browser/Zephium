@@ -579,6 +579,11 @@ impl Search {
             let found = self
                 .results_of(&reader, engine, request.clone(), &mut update)
                 .await;
+            #[cfg(debug_assertions)]
+            if std::env::var_os("ZEPHIUM_AGENT_TRACE").is_some() {
+                let said = found.as_ref().map(|(s, _)| s.hits().len());
+                eprintln!("TRACE {engine:?} found {said:?}");
+            }
             let error = match found {
                 Ok(found) => return Ok(found),
                 Err(e) => e,

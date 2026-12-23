@@ -3,6 +3,7 @@
 use super::*;
 use crate::workspace::answer::layout;
 use crate::workspace::answer::written::{self, Pages};
+use zephium_core::work::model::{WorkModelMessage, WorkModelPart};
 
 impl<H: Host + Checkpoints + 'static> Run<H> {
     fn paper(&self) -> Pages<'_> {
@@ -31,14 +32,49 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     /// Takes back what turned out to be a word on the way.
     pub(super) fn unwrite(&mut self) -> Result<()> {
         self.state.answer.write(vec![])?;
-        self.written = false;
+        if std::mem::take(&mut self.written) {
+            self.events.push(Event::Unwritten);
+        }
         self.events.push(Event::Text(String::new()));
         Ok(())
+    }
+
+    /// Whether there is nothing yet that an answer could rest on: no page, no
+    /// card, nothing from before. Only what was not told so already.
+    pub(super) fn unread(&self) -> bool {
+        let read = |s: &Source| !matches!(s.kind, CardKind::Search(_));
+        !(self.state.chat.thin
+            || self.state.request.beside
+            || self.state.acted()
+            || !self.state.request.before.is_empty()
+            || self.state.sources.iter().any(read))
+    }
+
+    /// Sends the writer to look before it lays out what only pages can carry.
+    pub(super) fn look_first(&mut self) {
+        self.state.chat.thin = true;
+        let ask = vec![WorkModelPart::Text(LOOK_FIRST.into())];
+        (self.state.chat.messages).push(WorkModelMessage::User(ask));
     }
 
     /// The finished pieces go on the page, the line being written is said
     /// as it comes.
     pub(super) async fn stream(&mut self, text: &str) -> Result<()> {
+        if self.unread() {
+            if composes(text) {
+                // Calls that came before it still want their replies.
+                if self.turn.as_ref().is_some_and(|t| t.received == 0) {
+                    self.turn = None;
+                    self.unwrite()?;
+                    self.look_first();
+                }
+                return Ok(());
+            }
+            // Not shown before it is clear what it becomes.
+            if text.starts_with('#') && text.len() < HELD {
+                return Ok(());
+            }
+        }
         let settled = written::settled(text);
         let (done, rest) = text.split_at(settled);
         // A first line on its own may still turn out to announce a search.
@@ -83,7 +119,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             (_, Some(false)) => "Nothing you read says anything about the one you would take.",
             _ => return None,
         };
-        Some(format!("{why} Go on looking before you answer: in other words, on the pages of those who make it, by their address, at others who write about it. Only if it cannot be found, write the answer again: say plainly what you could not find out, and settle on nothing that rests on it."))
+        Some(format!("{why} Go on looking before you answer: in other words, on the pages of those who make it, by their address, at others who write about it. Only if it cannot be found, write the answer again: say plainly what you could not find out, and settle on nothing that rests on it. They see only what you write then, so not a word about this one."))
     }
 
     /// Figures on the page that nothing read supports, or a choice someone
@@ -118,4 +154,21 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.log(Activity::Checked(count as u8));
         Ok(())
     }
+}
+
+/// How much is written before it shows, while it may still turn out to need
+/// pages nobody has read.
+const HELD: usize = 600;
+const LOOK_FIRST: &str = "Not yet. What you began rests on nothing you read, and nobody has seen it. Look first, as far as this needs: at those who make it, those who use it, those who measured it. Then write it whole. Only if they gave you all it takes, or it cannot be found, write it as it is, and say what you could not find out.";
+
+/// Whether this lays out what is on sale, on the way, due or to be shown:
+/// forms whose every value is a page's.
+pub(super) fn composes(text: &str) -> bool {
+    const FORMS: [&str; 5] = ["parts", "days", "costs", "facts", "waits"];
+    let form = |line: &str| {
+        let fence = line.strip_prefix("```");
+        let name = fence.and_then(|f| f.split_whitespace().next());
+        name.is_some_and(|name| FORMS.contains(&name))
+    };
+    text.lines().any(|line| line.starts_with('|') || form(line))
 }

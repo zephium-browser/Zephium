@@ -981,6 +981,35 @@ async fn an_answer_cut_off_is_written_once_more_whole_and_without_tools() {
 }
 
 #[tokio::test]
+async fn what_rests_on_pages_is_not_shown_before_any_was_read() {
+    let laid = "# A film\n\n```parts\n0:00-0:20 | Opening\nsaid: One frame.\n```\n";
+    let (_dir, service, mut run, lead, script) = run(vec![
+        (150, vec![("say", json!(laid)), ("say", json!("More."))]),
+        (0, vec![("say", json!(laid))]),
+    ])
+    .await;
+    let mut shown = 0;
+    while !run.state.status.closed() {
+        let events = tokio::time::timeout(Duration::from_secs(3), run.advance(&lead))
+            .await
+            .unwrap()
+            .unwrap();
+        if script.1.lock().unwrap().len() == 1 {
+            shown += events
+                .iter()
+                .filter(|e| {
+                    matches!(e, Event::Part(..)) || matches!(e, Event::Text(t) if !t.is_empty())
+                })
+                .count();
+        }
+    }
+    assert_eq!(shown, 0);
+    assert!(run.answer().blocks().len() > 1);
+    assert_eq!(script.1.lock().unwrap().len(), 2);
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn who_looked_and_read_nothing_is_sent_back_once() {
     let (_dir, service, mut run, lead, script) = run(vec![
         (0, vec![("say", json!("The one you want is A."))]),
