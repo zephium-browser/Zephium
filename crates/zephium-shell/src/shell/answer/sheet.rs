@@ -302,7 +302,7 @@ impl AnswerLayer {
         let bare = doc.as_ref().is_none_or(|doc| doc.stands.is_some());
         let bare = bare && self.clearing().is_none();
         self.settle_seats(window, cx);
-        let sheet = self.laid(paper.origin, width, bare, sheet, sight);
+        let sheet = self.laid(paper.origin, width, bare, sheet, sight, cx);
         kids.push(
             self.holds(sheet, cx)
                 .id("answer")
@@ -313,7 +313,15 @@ impl AnswerLayer {
     }
 
     /// An answer in its place on the canvas, which notes how large it is.
-    fn laid(&mut self, at: Point, width: f32, bare: bool, sheet: AnyElement, sight: &Sight) -> Div {
+    fn laid(
+        &mut self,
+        at: Point,
+        width: f32,
+        bare: bool,
+        sheet: AnyElement,
+        sight: &Sight,
+        cx: &Context<Self>,
+    ) -> Div {
         let s = sight.scale;
         let extent = self.extent.clone();
         let place: Probe = Probe::default();
@@ -321,12 +329,24 @@ impl AnswerLayer {
         {
             self.measured = Some(place.clone());
         }
+        let measured_at = self.measured_at.clone();
+        let layer = cx.weak_entity();
         let probe = canvas(
-            move |bounds, _, _| {
-                extent.set(Some(Point::new(
+            move |bounds, _, cx| {
+                let size = Point::new(
                     f32::from(bounds.size.width) / s.0,
                     f32::from(bounds.size.height) / s.0,
-                )));
+                );
+                let was = extent.replace(Some(size));
+                // Words break a little differently on the way to another
+                // nearness.
+                let is_still = measured_at.replace(s.0) == s.0;
+                if is_still && was.is_none_or(|was| (was.y - size.y).abs() > 1.) {
+                    // Whoever keeps it in view hears how high it came out.
+                    cx.defer(move |cx| {
+                        let _ = layer.update(cx, |_, cx| cx.notify());
+                    });
+                }
                 place.set(Some(bounds));
             },
             |_, _, _, _| (),
@@ -384,7 +404,7 @@ impl AnswerLayer {
                 {
                     let width = turn.width(sight.wide());
                     let page = turn.answered(&doc, width, None, sight, None, cx);
-                    let page = turn.laid(at, width, doc.stands.is_some(), page, sight);
+                    let page = turn.laid(at, width, doc.stands.is_some(), page, sight, cx);
                     let page = turn.holds(page, cx);
                     kids.push(page.id(("earlier-turn", i)).into_any_element());
                 }

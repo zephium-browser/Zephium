@@ -169,6 +169,8 @@ pub(super) struct Laid {
     pub open: Option<(Point, SheetPlace)>,
     pub sides: Vec<(Beside, usize)>,
     pub below: Vec<Below>,
+    /// How much of the open one has room in the window.
+    fit: Option<model::Fit>,
     /// Two that stand beside each other, where they do.
     pub halves: Option<super::pair::Halves>,
     /// The pictures of the band by their place in the sheet, and after them
@@ -229,8 +231,36 @@ impl SearchLayer {
         if self.now.as_ref().is_some_and(|n| n.more) {
             sheet.pages.len()
         } else {
-            sheet.first_pages()
+            let first = sheet.first_pages();
+            self.laid
+                .fit
+                .as_ref()
+                .map_or(first, |fit| first.min(fit.pages))
         }
+    }
+
+    /// The open search down to its last row, with as much of it as has room in
+    /// the window. Beside a page and once more was asked for all of it stands.
+    fn fitted(&mut self, beside: bool, cx: &App) -> SheetPlace {
+        /// What is over it at the least.
+        const AIR: f32 = 24.;
+        let mut plan = self.plan(beside, cx);
+        let more = self.now.as_ref().is_some_and(|now| now.more);
+        if beside || more || self.is_wall() || self.sheet().is_none() {
+            return model::sheet(&plan);
+        }
+        let fit = model::fit(&plan, self.room.y - AIR);
+        let had = std::mem::take(&mut self.laid.sides);
+        self.laid.sides = had
+            .into_iter()
+            .zip(&fit.side)
+            .map(|((kind, _), rows)| (kind, *rows))
+            .filter(|(_, rows)| *rows > 0)
+            .collect();
+        self.laid.fit = Some(fit);
+        self.laid.below = self.below();
+        plan = self.plan(beside, cx);
+        model::sheet(&plan)
     }
 
     fn below(&self) -> Vec<Below> {
@@ -242,10 +272,16 @@ impl SearchLayer {
         }
         let mut out = Vec::new();
         if let Some(sheet) = self.sheet() {
-            let hidden = sheet.pages.len() - self.pages_shown(sheet);
+            // What stands beside the pages is only told of with them.
+            let beside = |of: &[(Beside, usize)]| of.iter().map(|(_, rows)| rows).sum::<usize>();
+            let less = match sheet.first_pages() {
+                0 => 0,
+                _ => beside(&Beside::all(sheet)) - beside(&self.laid.sides),
+            };
+            let hidden = sheet.pages.len() - self.pages_shown(sheet) + less;
             if hidden > 0 {
                 out.push(Below::More(hidden));
-            } else if now.more && sheet.pages.len() > sheet.first_pages() {
+            } else if now.more {
                 out.push(Below::Fewer);
             }
         } else if matches!(now.state, State::Failed(_)) && self.wall().is_none() {
@@ -516,6 +552,7 @@ impl SearchLayer {
             plan.days = Group {
                 rows: vec![Span::HEIGHT; weather.days.len()],
             };
+            plan.short = true;
             if let Some(head) = self.head(still, one).filter(|_| !beside) {
                 let marks = self.marks(one).into_iter();
                 plan.marks = marks.map(|mark| mark.width(cx)).collect();
@@ -539,6 +576,7 @@ impl SearchLayer {
         plan.large = self.laid.band.iter().take_while(large).count();
         plan.wall = self.is_wall();
         plan.awaited = self.laid.awaited;
+        plan.low = self.laid.fit.as_ref().map_or(0., |fit| fit.low);
         plan.own = sheet.official;
         let way = |j| self.way(j, still, one).width(cx);
         plan.jumps = sheet.jumps.iter().map(way).collect();
@@ -576,7 +614,8 @@ impl SearchLayer {
             });
             let mark = |m: Mark| m.width(cx);
             plan.marks = self.marks(one).into_iter().map(mark).collect();
-            let icon = 60.;
+            // It may still come.
+            let icon = if sheet.official { 60. } else { 0. };
             plan.named = icon + width(&sheet.name, text::display(), cx);
         } else {
             let row = |(i, page): (usize, &zephium_search::Page)| {
@@ -680,6 +719,7 @@ impl SearchLayer {
         let more = self.now.as_ref().is_some_and(|n| n.more);
         let sheet = self.sheet().filter(|s| more || s.first_pages() > 0);
         self.laid.sides = sheet.map_or_else(Vec::new, |sheet| Beside::all(sheet));
+        self.laid.fit = None;
         let is_both = self.both().is_some();
         if is_both {
             self.laid.sides.clear();
@@ -705,10 +745,8 @@ impl SearchLayer {
         let main = main.map(|(card, _)| card);
         let mut place = match is_both {
             true => self.lay_both(cx),
-            false => self
-                .now
-                .as_ref()
-                .map(|_| model::sheet(&self.plan(main.is_some(), cx))),
+            false if self.now.is_none() => None,
+            false => Some(self.fitted(main.is_some(), cx)),
         };
         let open = self.now.iter().map(|now| &now.row);
         let open = open.chain(self.other_at().and_then(|i| self.trail.get(i)));
@@ -1127,9 +1165,8 @@ impl SearchLayer {
         Some(self.world(Rect::new(corner.x, corner.y, size.x, size.y)))
     }
 
-    /// What is looked at when a search opens: all of its width, and the line
-    /// before it, so it is clear that the last search is still there. With a
-    /// page beside it, the list and the page.
+    /// What is looked at when a search opens: all of its width, down to its
+    /// last row. With a page beside it, the list and the page.
     pub fn first_view(&self) -> Option<Rect> {
         let open = self.open_bounds()?;
         if let Some((_, place)) = self.laid.open.as_ref().filter(|_| self.is_beside()) {
@@ -1139,7 +1176,22 @@ impl SearchLayer {
             let corner = open.origin + Point::new(-around(), top);
             return Some(Rect::new(corner.x, corner.y, width, height));
         }
-        let top = open.origin.y - self.origin.y;
+        let over = Point::new(around(), 0.);
+        Some(Rect::new(
+            open.origin.x - over.x,
+            open.origin.y,
+            open.size.x + over.x,
+            open.size.y,
+        ))
+    }
+
+    /// How far over the open one the line before it begins, so it is clear
+    /// that the last search is still there.
+    pub(in crate::shell) fn line_before(&self) -> Option<f32> {
+        if self.is_beside() {
+            return None;
+        }
+        let top = self.open_bounds()?.origin.y - self.origin.y;
         let line = self
             .laid
             .folded
@@ -1147,12 +1199,14 @@ impl SearchLayer {
             .map(|f| f.rect)
             .filter(|r| r.end().y <= top)
             .map(|r| r.origin.y)
-            .reduce(f32::max);
-        let over = Point::new(around(), line.map_or(0., |line| (top - line).min(80.)));
-        Some(Rect {
-            origin: open.origin - over,
-            size: open.size + over,
-        })
+            .reduce(f32::max)?;
+        // One that lies further off is not of this day.
+        Some(top - line).filter(|over| *over <= 80.)
+    }
+
+    /// The person has begun to look around in it.
+    pub(in crate::shell) fn is_used(&self) -> bool {
+        self.now.as_ref().is_some_and(|now| now.touched)
     }
 
     /// What is looked at when none is open: the folded ones, down to the last

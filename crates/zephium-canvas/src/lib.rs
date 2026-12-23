@@ -564,6 +564,12 @@ impl Canvas {
         cx.notify();
     }
 
+    /// Where the view is, or is on its way to.
+    pub fn heading(&self) -> Camera {
+        let to = self.travel.map(|mut travel| travel.heading().camera);
+        self.home().or(to).unwrap_or(self.camera)
+    }
+
     /// Moves the view to `to`, unless a card is open.
     pub fn glide(&mut self, to: Camera, cx: &mut Context<Self>) {
         if self.opened.is_none() {

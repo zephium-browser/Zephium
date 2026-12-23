@@ -36,6 +36,7 @@ mod paint;
 mod pictures;
 pub mod places;
 mod private;
+mod rest;
 pub mod search;
 mod services;
 mod side;
@@ -78,6 +79,7 @@ use board::{Board, Face, Kind, Painter};
 pub use field::civil;
 use field::FieldState;
 use note::NoteView;
+use rest::Asked;
 use side::SideState;
 
 pub mod actions {
@@ -444,6 +446,10 @@ pub struct Shell {
     side_aside: bool,
     /// What the view went along to last, and from how near at least.
     followed: Option<(Rect, f32)>,
+    /// Where the view came to rest at what was asked last.
+    rests: Option<rest::Rests>,
+    /// Looks again once nothing in it moves any more.
+    looks_again: Option<Task<()>>,
     /// How far down the field reached when the view last kept clear of it.
     cleared: gpui::Pixels,
     /// How large the canvas was drawn last.
@@ -658,6 +664,8 @@ impl Shell {
                     && !this.canvas.read(cx).touched()
                 {
                     this.frame_map(cx);
+                } else {
+                    this.rest_again(false, cx);
                 }
                 this.keep_answer_clear(cx)
             },
@@ -703,6 +711,10 @@ impl Shell {
             let canvas = canvas.clone();
             cx.new(|cx| answer::AnswerLayer::new(canvas, cx))
         };
+        // Its last height is known once nothing in it moves any more.
+        subs.push(cx.observe(&answer_layer, |this: &mut Self, _, cx| {
+            this.rest_again(false, cx)
+        }));
         subs.push(cx.subscribe(
             &answer_layer,
             |this: &mut Self, _, e: &answer::AnswerIntent, cx| {
@@ -801,6 +813,8 @@ impl Shell {
             island_bounds: None,
             side_aside: false,
             followed: None,
+            rests: None,
+            looks_again: None,
             cleared: gpui::px(0.),
             held: Default::default(),
             island: Default::default(),
@@ -940,7 +954,7 @@ impl Shell {
         let rate = rate.filter(|(words, _)| words.trim() == s.query.trim());
         let said = rate.map(|(words, answer)| zephium_search::Said::of(answer, words));
         let origin = self.column_origin(cx);
-        let room = self.area().free.size;
+        let room = self.room();
         self.search
             .update(cx, |l, cx| l.resume(s, said, card, origin, room, cx));
         if self.search.read(cx).unseen() {
@@ -974,12 +988,6 @@ impl Shell {
             .map(|r| r.end().y + 48.)
             .fold(0., f32::max);
         Point::new(0., below)
-    }
-
-    /// The view a search opens in: all of its width, its top at the top.
-    fn map_camera(&self, cx: &gpui::App) -> Option<Camera> {
-        let first = self.search.read(cx).first_view()?;
-        Some(self.at_its_top(first))
     }
 
     /// The view that shows `first` from its first line, in all its width.
@@ -1018,30 +1026,17 @@ impl Shell {
     }
 
     fn frame_map(&mut self, cx: &mut Context<Self>) {
-        let Some(to) = self.map_camera(cx) else {
-            return;
-        };
-        if matches!(self.place, Place::Canvas | Place::Closing(_)) {
-            // The first engine results and their camera appear together.
-            let duration = if self
-                .search
-                .read(cx)
-                .subject()
-                .is_some_and(|subject| subject.engine().is_some() && !subject.hits().is_empty())
-            {
-                std::time::Duration::ZERO
-            } else {
-                motion::lead()
-            };
-            // It is there at once, and goes along with a side that still moves.
-            let to = match duration.is_zero() {
-                true => self.before_sides(to),
-                false => to,
-            };
-            self.canvas
-                .update(cx, |c, cx| c.frame_view(to, duration, cx));
+        if !matches!(self.place, Place::Canvas | Place::Closing(_)) {
+            return cx.notify();
         }
-        cx.notify();
+        // The first engine results and their camera appear together.
+        let subject = self.search.read(cx).subject();
+        let is_there = subject.is_some_and(|s| s.engine().is_some() && !s.hits().is_empty());
+        let within = match is_there {
+            true => std::time::Duration::ZERO,
+            false => motion::lead(),
+        };
+        self.come_to(Asked::Search, Some(within), cx);
     }
 
     /// Tells the searches which pages were opened from them, and what else
@@ -1160,9 +1155,7 @@ impl Shell {
         if self.place != Place::Canvas {
             return;
         }
-        if let Some(to) = self.map_camera(cx) {
-            self.canvas.update(cx, |canvas, cx| canvas.glide(to, cx));
-        }
+        self.come_to(Asked::Search, None, cx);
     }
 
     /// A free place on the canvas to the right of every card, for something

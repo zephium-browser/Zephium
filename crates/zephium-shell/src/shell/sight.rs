@@ -7,6 +7,7 @@ use zephium_ui::parts::ground::Layout;
 use zephium_ui::tokens::{motion, size, space};
 
 use super::board::{FOLLOWED, READABLE};
+use super::rest::Asked;
 use super::{camera, canvas_id, join, Place, Shell};
 use crate::model::{self as m, CanvasBounds as _, CardId};
 
@@ -18,6 +19,11 @@ const AIR: f32 = 24.;
 impl Shell {
     /// The canvas and the part of it nothing covers, as the layout is heading.
     pub(super) fn area(&self) -> camera::Area {
+        self.area_over(self.island.settled())
+    }
+
+    /// The same over a bar that is this high.
+    pub(super) fn area_over(&self, bar: gpui::Pixels) -> camera::Area {
         let well = self.settled_well();
         let side = |v: gpui::Pixels| f32::from(v);
         let (x, y) = (side(well.left()), side(well.top()));
@@ -27,7 +33,7 @@ impl Shell {
         );
         // Clear of the field hanging from the top edge and of the island.
         let (air, top) = (side(space::s32()), side(size::field_bar() + space::s24()));
-        let foot = air.max(side(self.island.settled() + space::s16() * 2.));
+        let foot = air.max(side(bar + space::s16() * 2.));
         let free = Rect::new(
             x + air,
             y + top,
@@ -77,11 +83,11 @@ impl Shell {
     /// A side takes room from the canvas or gives it back. What lies on it
     /// stays where it is beside the edge it is read from, and wherever the
     /// view is on its way to is found under the new middle.
-    pub(super) fn bear_sides(&self, before: gpui::Pixels, cx: &mut Context<Self>) {
+    pub(super) fn bear_sides(&mut self, before: gpui::Pixels, cx: &mut Context<Self>) {
         let by = f32::from(self.settled_well().size.width - before) / 2.;
         if by != 0. {
-            self.canvas
-                .update(cx, |c, _| c.bear(zephium_canvas::model::Point::new(by, 0.)));
+            let by = zephium_canvas::model::Point::new(by, 0.);
+            self.stay_at_rest(|this, cx| this.canvas.update(cx, |c, _| c.bear(by)), cx);
         }
     }
 
@@ -100,7 +106,10 @@ impl Shell {
             0.
         };
         let by = zephium_canvas::model::Point::new(half(now.width, was.width), high);
-        self.canvas.update(cx, |c, cx| c.lean(by, cx));
+        self.stay_at_rest(
+            |this, cx| this.canvas.update(cx, |c, cx| c.lean(by, cx)),
+            cx,
+        );
     }
 
     /// Whether the search that is open lies in the view from side to side.
@@ -149,17 +158,19 @@ impl Shell {
     }
 
     /// The island grows over a run, or goes back: what is followed moves
-    /// clear of it.
+    /// clear of it, and so does what was asked last.
     pub(super) fn keep_clear(&mut self, cx: &mut Context<Self>) {
         let island = self.island.settled();
-        if std::mem::replace(&mut self.cleared, island) != island
-            && let Some((newest, least)) = self.followed
-        {
-            let shell = cx.weak_entity();
-            cx.defer(move |cx| {
-                let _ = shell.update(cx, |this, cx| this.follow(newest, least, cx));
-            });
+        if std::mem::replace(&mut self.cleared, island) == island {
+            return;
         }
+        let shell = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = shell.update(cx, |this, cx| match this.followed {
+                Some((newest, least)) => this.follow(newest, least, cx),
+                None => this.rest_again(false, cx),
+            });
+        });
     }
 
     /// Lets the page on this card have the pointer and the keyboard where it
@@ -309,7 +320,7 @@ impl Shell {
             .search
             .read(cx)
             .unseen()
-            .then(|| self.map_camera(cx))
+            .then(|| self.stands(Asked::Search, cx))
             .flatten();
         let Some(from) = self.left.take().filter(|_| !self.reduce()) else {
             if let Some(to) = map {

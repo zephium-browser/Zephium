@@ -394,7 +394,7 @@ impl Shell {
         }
         let saved = search::Row::stored(id, asked(&subject), subject);
         let origin = self.column_origin(cx);
-        let room = self.area().free.size;
+        let room = self.room();
         self.search
             .update(cx, |l, cx| l.open_run(saved, origin, room, cx));
         self.map_reopened(Some(id), cx);
@@ -446,7 +446,7 @@ impl Shell {
             return;
         }
         let origin = self.column_origin(cx);
-        let room = self.area().free.size;
+        let room = self.room();
         let left = here.and_then(|here| self.connected.left_open.get(&here));
         let open = left.and_then(|left| left.among(&searches));
         let with = left.and_then(|left| left.with);

@@ -849,15 +849,11 @@ impl SearchLayer {
     /// Fits what was found to a canvas that became narrower or wider.
     pub fn set_room(&mut self, room: Point, cx: &mut Context<Self>) {
         if self.room != room {
-            let before = self.breadth;
             self.room_is(room);
-            // A page beside the list is as large as the window lets it be.
-            if self.breadth != before || !self.opened.is_empty() {
-                self.lay(cx);
-            }
+            self.lay(cx);
         }
     }
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

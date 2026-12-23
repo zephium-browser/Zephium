@@ -17,7 +17,7 @@ use zephium_core::search::SearchEngine;
 use zephium_search::{Access, HiddenPage, PageFailure, Reading, Request, ResultsPage, Source as _};
 
 /// A results page made of its rows: an address and a title each.
-fn found(query: &str, rows: &[(&str, &str)]) -> anyhow::Result<Arc<Subject>> {
+pub(in crate::shell) fn found(query: &str, rows: &[(&str, &str)]) -> anyhow::Result<Arc<Subject>> {
     struct Page(String);
     impl zephium_search::ResultsSource for Page {
         fn load(&self, url: url::Url) -> Reading<Result<ResultsPage, PageFailure>> {

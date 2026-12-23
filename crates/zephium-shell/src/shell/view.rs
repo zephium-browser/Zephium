@@ -76,10 +76,15 @@ impl Shell {
             }
             window.request_animation_frame();
         }
-        let room = self.area().free.size;
+        let room = self.room();
         if self.search.read(cx).room != room {
-            let search = self.search.clone();
-            cx.defer(move |cx| search.update(cx, |l, cx| l.set_room(room, cx)));
+            let shell = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = shell.update(cx, |this, cx| {
+                    this.search.update(cx, |l, cx| l.set_room(room, cx));
+                    this.rest_again(true, cx);
+                });
+            });
         }
         self.hold_sides(resized, cx);
         let well = self.well();

@@ -39,6 +39,12 @@ fn placed(el: Div, r: Rect) -> Div {
         .h(px(r.size.y))
 }
 
+/// How much of a line that goes under the field is still seen.
+fn clear_of_field(line: Rect) -> f32 {
+    let field = f32::from(zephium_ui::tokens::size::field_bar());
+    ((line.center().y - field) / (line.size.y / 2.)).clamp(0., 1.)
+}
+
 impl SearchLayer {
     /// The mark of the site at `url`, once it is there.
     pub(super) fn site_icon(&self, url: &Url, icon: Option<&Url>) -> Option<Arc<RenderImage>> {
@@ -317,6 +323,15 @@ impl SearchLayer {
             if !sight.seen.overlaps(rect.expand(Point::new(48., 0.))) {
                 continue;
             }
+            // What was read before stays where it is. None of its lines is cut
+            // by the field.
+            let clear = match spot {
+                Spot::Past(_) => clear_of_field(sight.at(rect)),
+                _ => 1.,
+            };
+            if clear <= 0. {
+                continue;
+            }
             let Some((face, name)) = self.face(spot, to.size, sight) else {
                 continue;
             };
@@ -324,8 +339,8 @@ impl SearchLayer {
                 self.sharpen(spot, cx);
             }
             let seen = match spot {
-                // What was read before stays where it is.
-                Spot::Past(_) | Spot::Name | Spot::Half(_) => 1.,
+                Spot::Past(_) => clear,
+                Spot::Name | Spot::Half(_) => 1.,
                 _ => come,
             };
             let acts = self.over == Some(spot) && sight.scale.0 > 0.7 && self.has_hold(spot, to);

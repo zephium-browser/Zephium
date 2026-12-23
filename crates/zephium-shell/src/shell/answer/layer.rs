@@ -68,6 +68,8 @@ pub struct AnswerLayer {
     pub(super) looks: Looks,
     /// The composition's size in canvas units, as last laid out.
     pub(super) extent: std::rc::Rc<std::cell::Cell<Option<Point>>>,
+    /// The nearness it was measured at.
+    pub(super) measured_at: std::rc::Rc<std::cell::Cell<f32>>,
     #[cfg(feature = "check-app")]
     pub(in crate::shell) measured: Option<super::sheet::Probe>,
     /// Where the button stands that asks again with what is set now.
@@ -292,6 +294,7 @@ impl AnswerLayer {
             icons: Default::default(),
             looks: Default::default(),
             extent: Default::default(),
+            measured_at: Default::default(),
             #[cfg(feature = "check-app")]
             measured: None,
             #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -428,6 +431,11 @@ impl AnswerLayer {
     pub fn span(&self, cx: &gpui::App) -> Option<Rect> {
         let earlier = self.history.iter().filter_map(|t| t.read(cx).bounds());
         earlier.chain(self.paper()).reduce(crate::model::union)
+    }
+
+    /// They said something to it, and it is gone through again.
+    pub(in crate::shell) fn has_reply(&self) -> bool {
+        self.doc.as_ref().is_some_and(|(doc, _)| doc.said.is_some())
     }
 
     /// Whether anything of it, now or earlier, is on its way.
@@ -744,7 +752,7 @@ impl AnswerLayer {
     }
 
     /// Whether anything still moves.
-    fn busy(&self) -> bool {
+    pub(in crate::shell) fn busy(&self) -> bool {
         let open = motion::open();
         self.moving.values().any(|m| m.1.elapsed() < open)
             || self.bars.values().any(|m| m.1.elapsed() < open)

@@ -1468,7 +1468,7 @@ fn a_search_keeps_its_first_words_in_a_window_that_narrows() -> anyhow::Result<(
             let mode = search::Mode::Everything;
             let query = "kyoto".into();
             s.begin_search(search::Search { query, mode }, cx);
-            let to = s.map_camera(cx).unwrap();
+            let to = s.stands(rest::Asked::Search, cx).unwrap();
             s.canvas.update(cx, |c, cx| c.set_camera(to, cx));
         })?;
         let stands = |b: &mut Bench| {
@@ -1488,6 +1488,143 @@ fn a_search_keeps_its_first_words_in_a_window_that_narrows() -> anyhow::Result<(
         }
         Ok(())
     })
+}
+
+/// An answer of a few paragraphs.
+fn an_answer(paragraphs: u16) -> answer::AnswerView {
+    use answer::{AnswerView, Block, Part};
+    let block = |id| Block {
+        id,
+        part: Part::Text {
+            title: format!("Route {id}").into(),
+            text: "The direct train saves twenty minutes each way.".into(),
+            sources: Vec::new(),
+            live: false,
+        },
+    };
+    AnswerView {
+        card: CardId::from(1u128),
+        asked: "Which route has the shortest travel time?".into(),
+        blocks: (1..=paragraphs).map(block).collect(),
+        sources: Vec::new(),
+        next: None,
+        said: None,
+        stands: None,
+        road: None,
+    }
+}
+
+/// What was asked last rests whole over the bar, until the person takes the
+/// view themselves.
+#[test]
+fn what_was_asked_last_rests_over_the_bar() -> anyhow::Result<()> {
+    fn rest(b: &mut Bench) -> anyhow::Result<()> {
+        for _ in 0..2 {
+            for _ in 0..40 {
+                draw(b)?;
+                b.cx.advance_clock(zephium_ui::motion::LOADER_FRAME);
+            }
+            // What is new in an answer is marked by the real clock.
+            std::thread::sleep(zephium_ui::tokens::motion::fresh());
+        }
+        for _ in 0..40 {
+            draw(b)?;
+            b.cx.advance_clock(zephium_ui::motion::LOADER_FRAME);
+        }
+        Ok(())
+    }
+    /// The room left over its first line and under its last one.
+    fn left(b: &mut Bench, of: rest::Asked) -> anyhow::Result<(f32, f32)> {
+        b.update(|s, _, cx| {
+            let rect = match of {
+                rest::Asked::Search => s.search.read(cx).first_view(),
+                rest::Asked::Answer => s.answer_bounds(cx),
+            };
+            let (area, camera) = (s.area(), s.canvas.read(cx).camera());
+            let seen = camera.project(rect.unwrap(), area.view);
+            let free = area.free;
+            (seen.origin.y - free.origin.y, free.end().y - seen.end().y)
+        })
+    }
+    let pages: Vec<(String, String)> = (0..9)
+        .map(|i| (format!("{i}.example/a"), format!("Descale it in {i} steps")))
+        .collect();
+    let rows: Vec<(&str, &str)> = pages.iter().map(|(a, b)| (&a[..], &b[..])).collect();
+    for (wide, high) in [(1280., 820.), (800., 700.)] {
+        run(|b| {
+            let subject = search::tests::found("descale a kettle", &rows)?;
+            b.update(|s, w, _| {
+                s.place = Place::Canvas;
+                w.resize(gpui::size(gpui::px(wide), gpui::px(high)));
+            })?;
+            rest(b)?;
+            let fill = |b: &mut Bench| {
+                b.update(|s, _, cx| {
+                    s.search.update(cx, |l, cx| {
+                        l.fill(None, subject.clone(), cx);
+                        l.finish(None, cx);
+                    });
+                })
+            };
+            b.update(|s, _, cx| {
+                let query = "descale a kettle".into();
+                let mode = search::Mode::Everything;
+                s.begin_search(search::Search { query, mode }, cx);
+            })?;
+            fill(b)?;
+            rest(b)?;
+            let (over, under) = left(b, rest::Asked::Search)?;
+            assert!(over >= 0. && under >= -0.5, "search {wide}: {over} {under}");
+
+            // The answer grows after the view went to it.
+            b.update(|s, _, cx| {
+                s.show_answer(Some(an_answer(1)), cx);
+                s.face_answer(cx);
+            })?;
+            rest(b)?;
+            b.update(|s, _, cx| s.show_answer(Some(an_answer(5)), cx))?;
+            rest(b)?;
+            let (over, under) = left(b, rest::Asked::Answer)?;
+            assert!(over >= 0. && under >= -0.5, "answer {wide}: {over} {under}");
+
+            // What they say to one that is too long stands at its end.
+            b.update(|s, _, cx| {
+                let said = Some("And by night?".into());
+                s.show_answer(
+                    Some(answer::AnswerView {
+                        said,
+                        ..an_answer(14)
+                    }),
+                    cx,
+                );
+                s.face_answer(cx);
+            })?;
+            rest(b)?;
+            let (over, under) = left(b, rest::Asked::Answer)?;
+            assert!(
+                over < 0. && under.abs() < 0.5,
+                "reply {wide}: {over} {under}"
+            );
+
+            // Once the person has moved the view it is theirs.
+            let mine = b.update(|s, _, cx| {
+                s.canvas.update(cx, |c, cx| {
+                    let mut camera = c.camera();
+                    camera.pan(Point::new(0., 60.));
+                    c.touch();
+                    c.set_camera(camera, cx);
+                    camera
+                })
+            })?;
+            b.update(|s, _, cx| s.show_answer(Some(an_answer(3)), cx))?;
+            fill(b)?;
+            rest(b)?;
+            let now = b.update(|s, _, cx| s.canvas.read(cx).camera())?;
+            assert_eq!(now, mine);
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 #[test]

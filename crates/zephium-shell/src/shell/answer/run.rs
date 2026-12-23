@@ -1,6 +1,7 @@
 //! A run at work, as the rest of the window knows it.
 
 use super::*;
+use crate::shell::rest::{Asked, Stand};
 
 /// Where a run stands, as the field says it.
 #[derive(Clone)]
@@ -273,54 +274,45 @@ impl Shell {
     /// Brings the answer before the person at its full size, or as near to
     /// it as its width allows. A small one stands a little over the middle.
     pub fn face_answer(&mut self, cx: &mut Context<Self>) {
-        if let Some(answer) = self.answer_bounds(cx) {
-            self.face(answer, cx);
-        }
+        self.come_to(Asked::Answer, None, cx);
     }
 
     /// The view at a question. What comes of it is no wider, so the view can
     /// stay as it is until the end.
     pub(in crate::shell) fn face_question(&mut self, at: Point, cx: &mut Context<Self>) {
         let wide = sheet::across(self.area().view.size.x);
-        self.face(Rect::new(at.x, at.y, wide, 420.), cx);
+        let to = self.view_of_answer(Rect::new(at.x, at.y, wide, 420.), cx);
+        self.followed = None;
+        self.canvas.update(cx, |c, cx| c.glide(to, cx));
+        cx.notify();
     }
 
     /// The view at an answer, or at the question it will stand in place of.
-    pub(in crate::shell) fn face(&mut self, answer: Rect, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn view_of_answer(&self, answer: Rect, cx: &gpui::App) -> Camera {
         const ABOVE: f32 = 0.4;
         // A longer one still grows, so it begins near the top at once.
         const MOST: f32 = 72.;
         // One that stands on the canvas began as its question, and stays.
         const OPEN: f32 = 40.;
-        self.followed = None;
-        // Its end rests over what lies at the foot of the canvas, where that
-        // takes no more than this.
-        const NEAR: f32 = 12.;
-        const LEAST: f32 = 0.88;
         let area = self.area();
-        let zoom = (area.free.size.x / answer.size.x).min(1.);
-        let whole = area.free.size.y / (answer.size.y + NEAR);
-        let zoom = match (zoom * LEAST..zoom).contains(&whole) {
-            true => whole,
-            false => zoom,
+        let stand = Stand {
+            whole: answer,
+            least: 0.88,
+            // What they said to it stands at its end.
+            ends: self.answer_layer.read(cx).has_reply(),
         };
-        let room = area.free.size.scaled(1. / zoom);
-        let free = Point::new(
-            (room.x - answer.size.x).max(0.) / 2.,
-            match (room.y - answer.size.y).max(0.) * ABOVE {
-                above if answer.size.x <= sheet::FACT => above,
-                _ if answer.size.x >= sheet::across(area.view.size.x) => {
-                    let left = room.y - answer.size.y;
-                    let near = if left > 0. { left } else { OPEN };
-                    near.clamp(NEAR, OPEN)
-                }
-                above => above.min(MOST),
-            },
-        );
-        let off = (area.view.center() - area.free.origin).scaled(1. / zoom);
-        let to = Camera::new(answer.origin - free + off, zoom);
-        self.canvas.update(cx, |c, cx| c.glide(to, cx));
-        cx.notify();
+        stand.view(area, |left| match answer.size.x {
+            wide if wide <= sheet::FACT => left * ABOVE,
+            wide if wide >= sheet::across(area.view.size.x) => OPEN,
+            _ => (left * ABOVE).min(MOST),
+        })
+    }
+
+    /// Whether the answer has all it comes to and nothing in it moves, or
+    /// waits as it is for what they said to it.
+    pub(in crate::shell) fn is_answer_whole(&self, cx: &gpui::App) -> bool {
+        let layer = self.answer_layer.read(cx);
+        !layer.busy() && (!self.connected.agent.live || layer.has_reply())
     }
 
     /// Whether what the answer comes to can be read where the person is.
