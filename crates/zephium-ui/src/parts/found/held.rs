@@ -3,16 +3,49 @@
 //! a bar is read as a judgement.
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{div, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window};
+use gpui::{div, App, Div, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window};
 
 use super::sheet::{ground, Shelf, PAD};
 use super::{fit, high, lines, say, site_mark, Scale, Whose};
 use crate::parts::answer::rule;
 use crate::parts::Typed as _;
-use crate::tokens::{line, text, ActiveLook, Step};
+use crate::tokens::{line, text, ActiveLook, Look, Step};
 
 /// The room over the words of a row, and under them.
 const ROOM: f32 = 11.;
+/// Between an amount and how long it is.
+const NEAR: f32 = 7.;
+const BAR: f32 = 4.;
+
+/// What a row says of one of them, over how long that is where it is an amount.
+pub fn cell(said: impl IntoElement, share: Option<f32>, look: &Look, s: Scale) -> Div {
+    let long = share.map(|share| length(share, look, s).mt(s.at(NEAR)));
+    div().py(s.at(ROOM)).child(said).children(long)
+}
+
+/// The same under a name that belongs to this value alone.
+pub fn below(said: impl IntoElement, share: Option<f32>, look: &Look, s: Scale) -> Div {
+    let long = share.map(|share| length(share, look, s).mt(s.at(NEAR)));
+    div().child(said).children(long)
+}
+
+/// How long an amount is, of all the room there is.
+fn length(share: f32, look: &Look, s: Scale) -> Div {
+    div()
+        .h(s.at(BAR))
+        .w_full()
+        .rounded_full()
+        .bg(look.fill.quiet)
+        .child(
+            div()
+                .h_full()
+                .w(gpui::relative(share.clamp(0., 1.)))
+                // The least of it is still seen.
+                .min_w(s.at(BAR))
+                .rounded_full()
+                .bg(look.ink.secondary),
+        )
+}
 
 /// What a row is about, over a line across both.
 #[derive(Clone, IntoElement)]
@@ -30,6 +63,17 @@ impl HeldName {
     pub fn height() -> f32 {
         ROOM + high(text::small(), 1)
     }
+
+    /// The least a row is high whose name stands before the values.
+    pub fn least(&self, cx: &App) -> f32 {
+        let step = text::body();
+        2. * ROOM + Self::level(step) + high(step, lines(&self.name, step, self.wide, 2, cx))
+    }
+
+    /// How far under the top of the values it is level with them.
+    fn level(step: Step) -> f32 {
+        f32::from(text::reading().line - step.line) / 2.
+    }
 }
 
 impl RenderOnce for HeldName {
@@ -41,7 +85,7 @@ impl RenderOnce for HeldName {
         } else {
             text::body()
         };
-        let level = f32::from(text::reading().line - step.line) / 2.;
+        let level = Self::level(step);
         let name = fit(&self.name, step, self.wide, 2, cx);
         div()
             .size_full()
@@ -72,9 +116,6 @@ pub struct Held {
 
 impl Held {
     const LINES: usize = 3;
-    const BAR: f32 = 4.;
-    /// Between an amount and how long it is.
-    const NEAR: f32 = 7.;
     const SIGN: f32 = 14.;
     const APART: f32 = 8.;
 
@@ -92,7 +133,7 @@ impl Held {
 
     pub fn height(&self, cx: &App) -> f32 {
         let words = lines(&self.value, self.step(), self.room(), Self::LINES, cx);
-        let bar = self.share.map_or(0., |_| Self::NEAR + Self::BAR);
+        let bar = self.share.map_or(0., |_| NEAR + BAR);
         2. * ROOM + high(self.step(), words) + bar
     }
 }
@@ -125,29 +166,16 @@ impl RenderOnce for Held {
             .when(near, |el| {
                 el.child(behind.child(ground(self.shelf, &look, s)))
             })
-            .child(
+            .child(cell(
                 div()
-                    .pt(s.at(ROOM))
                     .flex()
                     .items_start()
                     .gap(s.at(Self::APART))
                     .child(say(value, step, Self::LINES, ink, s).figures())
                     .children(mark),
-            )
-            .children(self.share.map(|share| {
-                let long = div()
-                    .h_full()
-                    .w(gpui::relative(share.clamp(0., 1.)))
-                    .min_w(s.at(Self::BAR))
-                    .rounded_full()
-                    .bg(look.ink.secondary);
-                div()
-                    .mt(s.at(Self::NEAR))
-                    .h(s.at(Self::BAR))
-                    .w_full()
-                    .rounded_full()
-                    .bg(look.fill.quiet)
-                    .child(long)
-            }))
+                self.share,
+                &look,
+                s,
+            ))
     }
 }

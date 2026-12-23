@@ -1166,6 +1166,7 @@ fn render(
                         picture: None,
                     };
                     let view = answer::AnswerView {
+                        said: None,
                         stands: None,
                         road: None,
                         card: id,
@@ -3063,6 +3064,7 @@ fn espresso_answer(
         ))))
     };
     answer::AnswerView {
+        said: None,
         stands: None,
         road: None,
         card: 0.into(),

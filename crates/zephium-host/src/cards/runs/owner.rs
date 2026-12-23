@@ -16,6 +16,8 @@ pub enum RunAsk {
     Continue(Key),
     Inspect(Key),
     Steer(Key, String),
+    /// They reply to what a finished answer asked. It changes in place.
+    Reply(Key, String),
     Pause(Key),
     Stop(Key),
     Allow(Key, ResourceId),
@@ -40,6 +42,7 @@ impl RunAsk {
             Self::Continue(k)
             | Self::Inspect(k)
             | Self::Steer(k, _)
+            | Self::Reply(k, _)
             | Self::Pause(k)
             | Self::Stop(k)
             | Self::Allow(k, _)
@@ -84,6 +87,11 @@ pub struct RunView {
     pub activity: Vec<Activity>,
     pub pages: Vec<String>,
     pub findings: IndexMap<String, (CardId, String, String)>,
+    /// What a result says outright, with its address and its name, until
+    /// the answer stands.
+    pub early: Option<(String, String, String)>,
+    /// What it asks them while it goes on.
+    pub asks: Option<String>,
     read: HashSet<String>,
     pub results: HashMap<CardId, Vec<(String, Fate)>>,
     /// The step of the plan each search serves, counted from 0.
@@ -300,7 +308,7 @@ impl Book {
                 let written = runs.answer_on(card, &url, &words).await;
                 return written.map(|()| None).map_err(refusal);
             }
-            Start(_) | Continue(_) => {}
+            Start(_) | Continue(_) | Reply(..) => {}
             #[cfg(debug_assertions)]
             Script(..) => {}
             Inspect(k) => {
@@ -412,7 +420,11 @@ impl Book {
             if let Some(error) = old.error {
                 return Err(refusal(error));
             }
-            if old.state.closed() {
+            let open = match ask {
+                Reply(..) => old.state == TaskState::Done,
+                _ => !old.state.closed(),
+            };
+            if !open {
                 return Err(Refusal::Stale);
             }
         }
@@ -432,7 +444,8 @@ impl Book {
                 runs.start_request(request, base.ok_or(Refusal::Scope)?)
                     .await,
             ),
-            Continue(k) => (String::new(), runs.continue_run(k).await),
+            Continue(k) => (String::new(), runs.continue_run(k, None).await),
+            Reply(k, words) => (String::new(), runs.continue_run(k, Some(words)).await),
             #[cfg(debug_assertions)]
             Script(script, request, resume) => (
                 request.words.clone(),
@@ -702,6 +715,8 @@ impl RunView {
             activity: vec![],
             pages: vec![],
             findings: IndexMap::new(),
+            early: None,
+            asks: None,
             read: HashSet::new(),
             results: HashMap::new(),
             serves: HashMap::new(),
@@ -862,6 +877,12 @@ impl RunView {
                 (self.findings).retain(|_, (_, _, said)| said.is_empty() || *said != words);
                 self.findings.insert(url, (card, title, words));
             }
+            Update::Agent(Event::Early(words, url, title)) => {
+                self.early = Some((words, url, title));
+            }
+            Update::Agent(Event::Asks(words)) => {
+                self.asks = Some(words).filter(|words| !words.is_empty());
+            }
             Update::Agent(Event::Text(text)) => {
                 if !text.is_empty() {
                     self.status = "Writing the answer".into();
@@ -955,6 +976,7 @@ impl RunView {
             Update::Agent(_) => {}
             Update::End(result) => {
                 self.streaming = "".into();
+                self.early = None;
                 self.live = false;
                 self.permission = None;
                 self.acts = false;

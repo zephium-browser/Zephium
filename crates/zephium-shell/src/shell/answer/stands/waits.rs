@@ -2,9 +2,8 @@
 //! stand in a row with the way between them, what somebody asks stands in
 //! their own words, and what can wait lies at the foot.
 
-use gpui::prelude::FluentBuilder as _;
 use zephium_host::cards::runs::{spoken, Wait};
-use zephium_ui::parts::answer::{Act, Offered, Passed, Run, Then, There, Waiting};
+use zephium_ui::parts::answer::{Act, Passed, Run, Then, There, Waiting};
 use zephium_ui::parts::found::{PageCard, Shelf, Still, Whose};
 use zephium_ui::tokens::space;
 
@@ -258,11 +257,7 @@ impl AnswerLayer {
             scale: s,
         };
         let one = One {
-            is: Offered {
-                name: item.name.clone().into(),
-                ..Offered::default()
-            },
-            told: vec![],
+            name: item.name.clone().into(),
             page,
             url: item.url.clone(),
             kept: [&item.name, &spoken(&item.why), &item.url]

@@ -117,6 +117,7 @@ pub(super) fn cites(section: &Section) -> Vec<Cite> {
         | Section::Heading { .. }
         | Section::Video { .. }
         | Section::Code { .. }
+        | Section::Note { .. }
         | Section::Next { .. } => vec![],
         Section::Text { words } => of(words),
         Section::List { items, .. } => items.iter().flat_map(of).collect(),
@@ -204,6 +205,14 @@ pub(super) fn high(section: &Section) -> f32 {
         },
         Section::Quote { text, .. } => lines(text.chars().count()) + 20.,
         Section::Code { text, .. } => 50. + text.lines().count() as f32 * 18.,
+        Section::Note { text, .. } => {
+            let each = |line: &str| lines(line.chars().count()) + 12.;
+            40. + text
+                .lines()
+                .filter(|l| !l.is_empty())
+                .map(each)
+                .sum::<f32>()
+        }
     }
 }
 
@@ -290,6 +299,7 @@ pub(super) fn kept(section: &Section) -> Option<String> {
             .collect(),
         Section::Quote { text, .. } => vec![format!("“{text}”")],
         Section::Code { text, .. } => vec![text.clone()],
+        Section::Note { title, text } => vec![title.clone(), text.clone()],
         Section::Pictures { .. } | Section::Next { .. } => return None,
     };
     (!lines.is_empty()).then(|| lines.join("\n"))
@@ -346,6 +356,7 @@ impl AnswerLayer {
                                 Span::Says { words, .. } => Some(words.clone().into()),
                                 _ => None,
                             },
+                            shy: false,
                         })
                     }
                 })
@@ -716,6 +727,9 @@ impl AnswerLayer {
                 scale: s,
             }
             .into_any_element(),
+            Section::Note { title, text } => {
+                self.note_in((title, text), doc, width, (sight, trace), cx)
+            }
             Section::Next { .. } => return None,
         };
         Some(div().opacity(came).child(drawn).into_any_element())

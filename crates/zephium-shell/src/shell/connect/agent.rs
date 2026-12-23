@@ -72,6 +72,8 @@ pub(in crate::shell) struct Agent {
     /// Sites whose icons were asked for.
     icons: std::collections::HashSet<String>,
     pub(in crate::shell) done: bool,
+    /// What they replied to the answer, which is gone through again with it.
+    said: Option<gpui::SharedString>,
     /// They just let another program read a page. It is read from the screen.
     pub(in crate::shell) let_read: bool,
     road: road::Road,
@@ -152,6 +154,7 @@ impl Shell {
             agent.permission = None;
             agent.live = false;
             agent.done = false;
+            agent.said = None;
             agent.load = None;
             agent.edit = None;
             agent.answer = None;
@@ -209,6 +212,76 @@ impl Shell {
             cx,
         );
     }
+    /// Asks on from a finished answer. What comes stands beside it.
+    fn ask_on(
+        &mut self,
+        card: CardId,
+        words: String,
+        typed: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let agent = &self.connected.agent;
+        let bindings = &self.store.state.canvas.bindings;
+        let changed = bindings.cards.get(&card);
+        let changed = changed.filter(|_| agent.answer == Some(card) && agent.done);
+        let Some(&changed) = changed else {
+            return self.notice("This answer has changed", cx);
+        };
+        let selected = runs::Selection {
+            card,
+            changed,
+            quote: None,
+        };
+        self.begin_agent(words, None, (vec![selected], typed), w, cx)
+    }
+
+    /// Whether this is the answer in front, and it asks them something.
+    fn waits_for_reply(&self, card: CardId, cx: &gpui::App) -> bool {
+        let agent = &self.connected.agent;
+        let layer = self.answer_layer.read(cx);
+        agent.answer == Some(card)
+            && agent.done
+            && agent.page.is_none()
+            && (layer.doc.as_ref()).is_some_and(|(doc, _)| doc.card == card && doc.asks_back())
+    }
+
+    /// Goes through the answer again with their reply to what it asks. It
+    /// stays where it is, and as it is until the new one is whole.
+    fn go_through_again(&mut self, words: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = self.connected.agent.key else {
+            return;
+        };
+        if self.connected.agent.start.is_some() || self.connected.workflow.busy() {
+            return self.notice("Finish the current run first", cx);
+        }
+        self.stop_before(None, cx);
+        let ask = RunAsk::Reply(key, words.clone());
+        let pending = Some((self.store.state.canvas.scope, ask.clone()));
+        let ticket = self.track(self.store.link.ask(m::Ask::Run(ask)), true, None);
+        self.question_serial += 1;
+        let a = &mut self.connected.agent;
+        (a.serial, a.start, a.pending) = (self.question_serial, Some(ticket), pending);
+        a.said = Some(words.into());
+        a.stop_after_start = None;
+        a.projected = None;
+        (a.live, a.done) = (true, false);
+        (a.waits, a.faces) = (true, false);
+        a.shown = None;
+        let asked = a.words.clone();
+        self.set_run(
+            Some(RunView {
+                id: self.question_serial,
+                asked: asked.into(),
+                now: Now::Starting,
+                pages: vec![],
+            }),
+            window,
+            cx,
+        );
+        self.draw_answer(cx);
+    }
+
     pub(in crate::shell) fn run_settled(
         &mut self,
         ticket: Ticket,
@@ -225,6 +298,20 @@ impl Shell {
                 && agent.stop_after_start.is_none()
                 && self.store.link.persistent();
             let ok = matches!(result, Outcome::Done(_));
+            if let Some((_, RunAsk::Reply(_, words))) = pending.as_ref().filter(|_| !ok) {
+                // The answer stands as it did.
+                (agent.live, agent.done, agent.said) = (false, true, None);
+                let full = matches!(
+                    result,
+                    Outcome::Refused(Refusal::Run(runs::Error::Capacity))
+                );
+                if let Some(card) = agent.answer.filter(|_| full) {
+                    let words = words.clone();
+                    return self.ask_on(card, words, true, w, cx);
+                }
+                self.draw_answer(cx);
+            }
+            let agent = &mut self.connected.agent;
             let draft = if agent.page.is_some() {
                 None
             } else if sign_in {
@@ -500,6 +587,7 @@ impl Shell {
         let agent = &mut self.connected.agent;
         agent.live = false;
         agent.done = false;
+        agent.said = None;
         agent.answer = None;
         agent.load = None;
         agent.permission = None;
@@ -635,10 +723,12 @@ impl Shell {
             .as_ref()
             .is_none_or(|old| !Arc::ptr_eq(old, row));
         // One that was there before is left as the person last saw it.
+        let mut ended = false;
         if changed && row.document.is_some() {
             let live = row.live || agent.live;
             let ends = !agent.done && row.state == p::TaskState::Done;
-            agent.faces |= live && agent.document.is_none() || ends && (live || agent.waits);
+            ended = ends && (live || agent.waits);
+            agent.faces |= live && agent.document.is_none() || ended;
             agent.waits &= !ends;
         }
         if changed {
@@ -646,6 +736,9 @@ impl Shell {
             agent.words = row.words.clone();
             agent.live = row.live;
             agent.done = row.state == p::TaskState::Done && row.error.is_none();
+            if agent.done {
+                agent.said = None;
+            }
             if agent.edit.is_none() {
                 agent.document = row.document.clone();
             }
@@ -975,8 +1068,15 @@ impl Shell {
             .filter(|h| h.fate != answer::Fate::Failed && h.icon.is_none())
             .map(|h| h.url.clone())
             .collect();
+        let early = row.early.as_ref().map(|(words, url, title)| answer::Early {
+            words: words.clone().into(),
+            url: url.clone(),
+            title: title.clone().into(),
+        });
         let question = answer::QuestionCard {
             hits,
+            early,
+            asks: row.asks.clone().map(Into::into),
             threads,
             pages: open.into_iter().map(|(id, url, _)| (id, url)).collect(),
             shows: row.show.filter(|_| row.live),
@@ -1067,7 +1167,13 @@ impl Shell {
                 if self.connected.place.review == Some(key.run) && self.connected.agent.done {
                     self.connected.place.review = None;
                     self.enqueue(m::Ask::Edit(p::Intent::Reviewed(key.run)));
+                    ended = false;
                 }
+            }
+            // One line they saw come leaves nothing to come back to, and no row
+            // that says so.
+            if ended && self.answer_in_sight(cx) && self.answer_layer.read(cx).is_a_line() {
+                self.enqueue(m::Ask::Edit(p::Intent::Reviewed(key.run)));
             }
         } else if self.answer_layer.read(cx).doc.is_some() {
             self.show_answer(None, cx)
@@ -1095,6 +1201,31 @@ impl Shell {
             }
         }
     }
+    /// Tells the answer which note holds what it wrote.
+    pub(in crate::shell) fn link_note(&mut self, cx: &mut Context<Self>) {
+        let note = self.connected.agent.answer.and_then(|a| self.kept_note(a));
+        let lies = |id: &CardId| {
+            let card = self.card(*id);
+            card.is_some_and(|c| c.placed_by != crate::model::PlacedBy::Person)
+        };
+        let note = note.filter(lies);
+        for (id, (view, _)) in &self.notes {
+            let whole = note == Some(*id);
+            if view.read(cx).whole != whole {
+                view.update(cx, |view, cx| {
+                    view.whole = whole;
+                    cx.notify();
+                });
+            }
+        }
+        let note = note.map(|id| {
+            let view = self.notes.get(&id);
+            let words = view.map(|(view, _)| view.read(cx).state.read(cx).text().to_string());
+            (id, words.map(SharedString::from))
+        });
+        self.answer_layer.update(cx, |l, cx| l.set_note(note, cx));
+    }
+
     fn draw_answer(&mut self, cx: &mut Context<Self>) {
         let agent = &self.connected.agent;
         let Some(card) = agent
@@ -1119,8 +1250,16 @@ impl Shell {
         };
         view.next = agent.live.then_some(next);
         view.road = self.road_view(doc, agent.done);
-        if agent.live {
+        view.said = agent.said.clone().filter(|_| agent.live);
+        // The one they replied to is whole, and so is the one after it.
+        if agent.live && agent.said.is_none() {
             view.stands = answer::stands_as(doc.layout_so_far());
+        }
+        // What they have not said yet is asked under the answer too.
+        let asked = agent.projected.as_ref().filter(|_| agent.done);
+        let asked = asked.and_then(|row| row.asks.clone());
+        if let (Some(asked), Some(layout)) = (asked, view.stands.as_mut().and_then(Arc::get_mut)) {
+            (layout.asks).get_or_insert_with(|| vec![runs::Span::Plain(asked)]);
         }
         let written = doc
             .answer
@@ -1141,6 +1280,7 @@ impl Shell {
         if agent.done {
             self.speak_answer(agent.serial, &view, cx);
         }
+        self.link_note(cx);
         self.ask_icons(missing);
         self.show_answer(Some(view), cx)
     }
@@ -1272,26 +1412,15 @@ impl Shell {
                 return;
             }
             AnswerIntent::Keep(words) => return self.new_note(words.clone()),
+            AnswerIntent::Said(text) => {
+                let (run, text) = (self.connected.agent.serial, text.clone());
+                return self.run_intent(RunIntent::Say { run, text }, w, cx);
+            }
             AnswerIntent::Further { card, words, typed } => {
-                let Some(&changed) =
-                    self.store
-                        .state
-                        .canvas
-                        .bindings
-                        .cards
-                        .get(card)
-                        .filter(|_| {
-                            self.connected.agent.answer == Some(*card) && self.connected.agent.done
-                        })
-                else {
-                    return self.notice("This answer has changed", cx);
-                };
-                let selected = runs::Selection {
-                    card: *card,
-                    changed,
-                    quote: None,
-                };
-                return self.begin_agent(words.clone(), None, (vec![selected], *typed), w, cx);
+                if *typed && self.waits_for_reply(*card, cx) {
+                    return self.go_through_again(words.clone(), w, cx);
+                }
+                return self.ask_on(*card, words.clone(), *typed, w, cx);
             }
             AnswerIntent::Look(_) | AnswerIntent::Run(_) => return,
             AnswerIntent::OpenSource(id) => return self.open_card(*id, w, cx),
@@ -1524,7 +1653,7 @@ pub(in crate::shell) fn doing(row: &runs::RunView, store: &Product) -> gpui::Sha
         return format!("Reading {site} as you").into();
     }
     match row.activity.last() {
-        None | Some(Activity::Started(_)) => "Thinking it through".into(),
+        None | Some(Activity::Started(_) | Activity::Corrected) => "Thinking it through".into(),
         Some(Activity::Search(_)) => "Looking for pages".into(),
         Some(Activity::Opened(_) | Activity::Read(..) | Activity::Reading) => {
             "Reading what it found".into()

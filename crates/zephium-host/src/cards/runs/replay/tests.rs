@@ -130,10 +130,11 @@ async fn camera_replays_keep_publishing_after_a_page_action() {
         let canvas = product.snapshot(scope).await.unwrap().canvas.unwrap();
         if replay == Replay::LeaveAtPermission {
             assert_eq!(script.calls(), 2);
-            assert_eq!(canvas.workspace.name, "A7C II and A7 III");
+            // It gets its name from what comes of the work.
+            assert_eq!(canvas.workspace.name, "");
             continue;
         }
-        assert_eq!(canvas.workspace.name, "Compare the A7C II and A7 III");
+        assert_eq!(canvas.workspace.name, "A7C II, A7 III");
         let history = service.history(run.key()).await.unwrap();
         for step in [Activity::Declined, Activity::Paused, Activity::Continued] {
             assert_eq!(history.contains(&step), check);

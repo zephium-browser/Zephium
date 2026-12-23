@@ -34,6 +34,8 @@ pub struct NoteView {
     typed: bool,
     /// Its words had room before that.
     fits: bool,
+    /// It lies where all of it is to be read, and not only how it begins.
+    pub whole: bool,
     _subs: Vec<gpui::Subscription>,
 }
 
@@ -96,6 +98,7 @@ impl NoteView {
             head,
             typed: false,
             fits: false,
+            whole: false,
             _subs: subs,
         }
     }
@@ -297,16 +300,17 @@ impl Render for NoteView {
         if words.len() == 0 || words == "# " {
             return note.text_color(look.ink.tertiary).child("Empty note");
         }
-        for i in 0..words.lines_len().min(16) {
+        let (rows, most) = if self.whole { (256, 64) } else { (16, 4) };
+        for i in 0..words.lines_len().min(rows) {
             let line = words.slice_line(i);
-            let line = line.chars().take(512).collect::<String>();
+            let line = line.chars().take(128 * most).collect::<String>();
             let step = note_step(&line);
             let mut row = div()
                 .w_full()
                 .lines(if i == 0 && line.starts_with("# ") {
                     2
                 } else {
-                    4
+                    most
                 })
                 .flex_none()
                 .text_size(step.size * near)

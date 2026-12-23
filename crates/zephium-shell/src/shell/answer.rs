@@ -195,6 +195,8 @@ pub struct AnswerView {
     pub sources: Vec<Source>,
     /// What the run is making next, while it works.
     pub next: Option<SharedString>,
+    /// What they replied to it. It stands as it was until it is written anew.
+    pub said: Option<SharedString>,
     /// How it stands on the canvas, where it is more than a page.
     pub stands: Option<Arc<zephium_host::cards::runs::Layout>>,
     /// The way there, where what they want takes more than the answer.
@@ -208,6 +210,11 @@ impl Block {
 }
 
 impl AnswerView {
+    /// Whether it asks them something at its end.
+    pub(in crate::shell) fn asks_back(&self) -> bool {
+        self.stands.as_ref().is_some_and(|s| s.asks.is_some())
+    }
+
     fn source(&self, n: Cite) -> Option<&Source> {
         self.sources.get(usize::from(n).checked_sub(1)?)
     }
@@ -328,6 +335,8 @@ pub enum AnswerIntent {
     OpenSource(CardId),
     /// The finished answer came before the person.
     Seen,
+    /// What they said to what it asked while it works.
+    Said(String),
     /// Show everything a search found.
     Search(CardId),
     Result(CardId, String),
@@ -403,9 +412,20 @@ impl Hit {
     }
 }
 
+#[derive(Clone)]
+pub struct Early {
+    pub words: SharedString,
+    pub url: String,
+    pub title: SharedString,
+}
+
 /// What was asked, and the lines of work that came out of it.
 pub struct QuestionCard {
     pub hits: Vec<Hit>,
+    /// What a page says outright, while it is still made sure of.
+    pub early: Option<Early>,
+    /// What it asks them while it goes on.
+    pub asks: Option<SharedString>,
     /// What is looked for, each in a search of its own.
     pub threads: Vec<SharedString>,
     /// Pages the run opened on the canvas, by their addresses.

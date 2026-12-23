@@ -5,13 +5,14 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, App, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _,
     IntoElement, ParentElement, Pixels, RenderImage, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled, StyledText, UnderlineStyle, Window,
 };
 
-use super::{reads, site_mark, words, Cite, Hears, Scale, Trace};
+use super::{reads, ringed, site_mark, words, Cite, Hears, Scale, Trace};
 use crate::look::text::mono;
 use crate::parts::Typed as _;
 use crate::tokens::{line, radius, space, text, ActiveLook, Step};
@@ -50,6 +51,14 @@ pub struct Cited {
     pub icon: Option<Arc<RenderImage>>,
     /// Its own words for it, where they are known.
     pub says: Option<SharedString>,
+    /// Seen only where one looks: under the pointer, or from the keys.
+    pub shy: bool,
+}
+
+impl Cited {
+    pub fn shy(self) -> Self {
+        Self { shy: true, ..self }
+    }
 }
 
 #[derive(IntoElement)]
@@ -229,7 +238,7 @@ impl Prose {
                     laid.links.push((at, url));
                 }
                 Run::Mark(cited) => {
-                    let at = put(ROOM);
+                    let at = put(if cited.shy { "" } else { ROOM });
                     laid.marks.push((at, cited));
                 }
             }
@@ -267,7 +276,9 @@ impl RenderOnce for Prose {
                 }
             },
         );
-        let side = f32::from(set.size) * MARK;
+        // Beside a large figure it is no larger than beside words.
+        let most = f32::from(s.step(text::reading()).size);
+        let side = f32::from(set.size).min(most) * MARK;
         let mut over = Vec::with_capacity(laid.marks.len());
         for (i, (at, cited)) in laid.marks.into_iter().enumerate() {
             let lit = self.trace.is(Some(cited.source));
@@ -285,21 +296,27 @@ impl RenderOnce for Prose {
                 } else {
                     gpui::transparent_black()
                 })
-                .hover(|el| el.bg(look.fill.quiet_on))
+                .hover(|el| el.opacity(1.).bg(look.fill.quiet_on))
                 .tooltip(move |_, cx| crate::parts::Tooltip::new(tip.clone()).wrapped().view(cx))
                 .child(site_mark(cited.icon, &cited.site, side, &look, Scale(1.)));
             let name = format!("Source: {}", cited.site).into();
             let el = self
                 .trace
                 .wire(el, Some(cited.source), name, radius::mark(), &look);
-            over.push((at, el.into_any_element()));
+            let ring = look.focus;
+            let el = el.when(cited.shy && !lit, |el| {
+                el.opacity(0.)
+                    .group_hover(self.id.clone(), |el| el.opacity(1.))
+                    .focus_visible(move |el| ringed(el.opacity(1.), ring))
+            });
+            over.push((at, cited.shy, el.into_any_element()));
         }
         let height = set.line;
         let half = gpui::px(side) / 2. + space::s2();
         let marks = canvas(
             move |bounds, window, cx| {
                 over.into_iter()
-                    .filter_map(|(at, mut el)| {
+                    .filter_map(|(at, shy, mut el)| {
                         let from = layout.position_for_index(at.start)?;
                         let to = layout.position_for_index(at.end)?;
                         // Room that wrapped has its end on the next line.
@@ -308,8 +325,15 @@ impl RenderOnce for Prose {
                         } else {
                             Pixels::ZERO
                         };
+                        // One that is shy stands behind the words, in no room
+                        // of its own.
+                        let left = if shy {
+                            half + space::s4()
+                        } else {
+                            Pixels::ZERO
+                        };
                         let place = gpui::point(
-                            from.x + wide / 2. - half + space::s2() / 2.,
+                            from.x + wide / 2. - half + space::s2() / 2. + left,
                             from.y + height / 2. - half,
                         );
                         if place.y > bounds.bottom() {
@@ -329,6 +353,7 @@ impl RenderOnce for Prose {
         .absolute()
         .inset_0();
         let el = div()
+            .group(self.id.clone())
             .relative()
             .min_w_0()
             .step(Step {
@@ -358,6 +383,7 @@ mod tests {
                 title: "".into(),
                 icon: None,
                 says: None,
+                shy: false,
             })
         };
         let runs = vec![

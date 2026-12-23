@@ -881,8 +881,7 @@ impl AnswerView {
         alone.unwrap_or(name)
     }
 
-    /// What each source gave the answer, in one line: the first value taken
-    /// from it, with its name.
+    /// What each source gave the answer, in one line.
     fn found(&self) -> HashMap<Cite, SharedString> {
         const SHORT: usize = 24;
         let mut out: HashMap<Cite, SharedString> = HashMap::new();
@@ -923,6 +922,13 @@ impl AnswerView {
                 _ => {}
             }
         }
+        let written = self.blocks.iter().filter_map(|b| match &b.part {
+            Part::Written(section) => Some(section),
+            _ => None,
+        });
+        for (n, line) in zephium_host::cards::runs::taken(written) {
+            out.entry(n).or_insert_with(|| line.into());
+        }
         out
     }
 }
@@ -941,6 +947,7 @@ mod tests {
                 .collect(),
             sources: vec![],
             next: None,
+            said: None,
             stands: None,
             road: None,
         }

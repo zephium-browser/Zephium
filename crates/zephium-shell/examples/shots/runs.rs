@@ -164,6 +164,8 @@ impl Run {
             }));
         }
         QuestionCard {
+            asks: None,
+            early: None,
             hits,
             threads: vec![],
             shows: None,
@@ -276,6 +278,7 @@ impl Run {
             })
             .collect();
         AnswerView {
+            said: None,
             stands: None,
             road: None,
             card: 2.into(),

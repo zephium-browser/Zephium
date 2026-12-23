@@ -230,6 +230,7 @@ pub fn view(kind: u8) -> AnswerView {
         })
         .collect();
     AnswerView {
+        said: None,
         stands: None,
         road: None,
         card: 0.into(),

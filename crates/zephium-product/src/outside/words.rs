@@ -256,6 +256,7 @@ impl Reader {
                         rows,
                         pick: None,
                         heads: vec![],
+                        told: None,
                     });
                 }
             }

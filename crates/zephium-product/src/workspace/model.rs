@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::{json, Value};
 use tokio::{sync::mpsc, task::JoinSet};
+pub(super) mod early;
 mod parts;
 pub(super) mod review;
 use zephium_core::work::{context::truncate, model::*};
@@ -56,6 +57,9 @@ pub(super) enum Tool {
     ProposePlan {
         steps: Vec<road::Proposed>,
     },
+    AskPerson {
+        question: String,
+    },
     ProposeWatch {
         source: Citation,
         below: Option<i64>,
@@ -86,6 +90,7 @@ impl Tool {
             Self::Workflow { .. } => "workflow",
             Self::Publish { .. } => "publish",
             Self::ProposePlan { .. } => "propose_plan",
+            Self::AskPerson { .. } => "ask_person",
             Self::ProposeWatch { .. } => "propose_watch",
             Self::Learned { .. } => "learned",
             Self::Finish {} => "finish",
@@ -104,6 +109,8 @@ pub(super) struct Offered {
     pub acts: bool,
     pub last: bool,
     pub stronger: bool,
+    /// They were not asked anything yet.
+    pub unasked: bool,
 }
 
 fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
@@ -146,12 +153,19 @@ fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
         "Open one public page whose address you know, such as a maker's own page or a test.",
         json!({"url":string}),
     );
+    if !request.beside && offered.unasked {
+        add(
+            "ask_person",
+            "Ask them the one thing that only they know and that changes what you make: the address of their site, whom it is for. With your very first calls, beside the searches, and go on with everything that does not hang on it. Not for what you can find, or can choose yourself and say so, and not for which of two things their words mean: take what most people mean by them, and let your first words name it. One short question, answered in a few words. What they answer comes to you as their words.",
+            json!({"question":string}),
+        );
+    }
     if !request.beside {
         let mut doers = vec![json!("person"), json!("zephium"), json!("code")];
         doers.extend(request.workflows.iter().map(|id| json!({ "workflow": id })));
         add(
             "propose_plan",
-            "Offer the way there, where what they want takes steps after your answer: something set up, made, sent, followed over days. Not for a question that the answer settles. Write the whole answer first and call it once in the same turn, right after its last word; the answer itself never lists these steps. Two to six steps, as few as it takes, each one outcome in two to six words, without its number; what one of you does in one sitting is one step. doer: zephium for what you can do in their browser (find, compare, read, watch, write, check that it works), code for work in files and programs on this computer, person for what only they can do: decide, make an account, sign in, pay, publish, send, be there. after: the earlier steps it needs, counted from 0. makes: the thing that will stand on their canvas once it is done, a table, a text, a page, a file, a film, by its name in two to five words; day: the day they named for it, YYYY-MM-DD, empty if they named none. makes is empty for a decision, an account, a sign-in, an approval, a check, a recommendation or a note. Only what is still to do: never what this answer already holds, and never a step for reading or writing what you read or wrote for it. They change it and start it themselves; nothing starts before.",
+            "Offer the way there, where what they want takes steps after your answer: something set up, made, sent, followed over days. Not for a question that the answer settles. Write the whole answer first and call it once in the same turn, right after its last word; the answer itself never lists these steps. Two to six steps, as few as it takes, each one outcome in two to six words, without its number; what one of you does in one sitting is one step. doer: zephium for what you can do in their browser (find, compare, read, watch, write, check that it works), code for work in files and programs on this computer, person for what only they can do: decide, make an account, sign in, pay, publish, send, be there. after: the earlier steps it needs, counted from 0. makes: the thing that will stand on their canvas once it is done, a table, a text, a page, a file, a film, by its name in two to five words; day: the day it is for, YYYY-MM-DD: the one they named, and for what has to be done before it a day early enough; empty if they named none. makes is empty for a decision, an account, a sign-in, an approval, a check, a recommendation or a note. Only what is still to do: never what this answer already holds, and never a step for reading or writing what you read or wrote for it. They change it and start it themselves; nothing starts before.",
             json!({"steps":{"type":"array","maxItems":12,"items":{"type":"object","required":["title","doer","after","makes","day"],"properties":{
                 "title":string,"doer":{"enum":doers},"after":{"type":"array","items":integer},"makes":string,"day":string}}}}),
         );
@@ -260,7 +274,7 @@ pub(super) fn turn(
         system,
         tools,
         messages,
-        max_output_tokens: model.entry.max_output.min(6144),
+        max_output_tokens: model.entry.max_output.min(8192),
         reasoning: model.entry.supports.reasoning.then_some(
             // Weighing several pages against each other takes thought; the
             // first look at a question should not.

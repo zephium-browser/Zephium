@@ -1,5 +1,6 @@
-//! Several things held against each other on one sheet: what decides down the
-//! side, each of them in a column, and the one that is taken lifted off it.
+//! Several things held against each other, as two searches are: each in a
+//! column of its own, what is known of all of them in rows across, and the one
+//! that is taken on ground of its own from its name to the last row.
 
 use std::sync::Arc;
 
@@ -9,8 +10,9 @@ use gpui::{
     Styled, Window,
 };
 
-use super::{lifted, rule, site_mark, words, Scale};
-use crate::tokens::{line, radius, space, text, ActiveLook, Look, Step};
+use super::{lifted, site_mark, words, Scale};
+use crate::parts::found::{below, cell, HeldName};
+use crate::tokens::{radius, space, text, ActiveLook, Look, Step};
 
 /// What is said of one of them, and how much that is of the most any of them
 /// has of it, where it can be measured.
@@ -19,113 +21,215 @@ pub struct Measure {
     pub part: Option<f32>,
 }
 
+/// Where the columns stand.
+#[derive(Clone, Copy)]
+pub struct Room {
+    /// Before the first of them, where the names of the rows are.
+    pub names: f32,
+    /// The names stand before the values, and not over them.
+    pub before: bool,
+    pub from: f32,
+    pub each: f32,
+    pub between: f32,
+}
+
+impl Room {
+    /// Too narrow for large words.
+    const CLOSE: f32 = 176.;
+
+    pub fn is_close(&self) -> bool {
+        self.each < Self::CLOSE
+    }
+
+    /// How far the ground of the one that is taken reaches past its words.
+    fn past(&self) -> f32 {
+        self.between / 2.
+    }
+}
+
 #[derive(IntoElement)]
 pub struct Held {
     /// What each is, drawn with `head`.
     pub heads: Vec<AnyElement>,
     pub rows: Vec<(SharedString, Vec<Measure>)>,
-    /// Which of them is lifted, or how far it is on its way to another.
+    /// Which of them is taken, or how far it is on its way to another.
     pub pick: Option<f32>,
     /// How far the measures have grown.
     pub grown: f32,
-    pub width: f32,
+    pub room: Room,
     pub scale: Scale,
 }
 
-/// The room inside the sheet.
-const IN: f32 = 20.;
-/// From here on the names of the rows have a column of their own.
-const BESIDE: f32 = 520.;
-/// A column narrower than this has smaller words, and less room around them.
-const CLOSE: f32 = 176.;
-/// No column is wider than this. A sheet with room left is narrower.
-const MOST: f32 = 292.;
-const MARK: f32 = 32.;
-const BAR: f32 = 4.;
-
-struct Columns {
-    names: f32,
-    each: f32,
+/// The same where they do not fit beside each other: each has a stretch of
+/// its own, with what is known of it under or behind its name.
+#[derive(IntoElement)]
+pub struct Below {
+    pub heads: Vec<AnyElement>,
+    pub rows: Vec<(SharedString, Vec<Measure>)>,
+    pub pick: Option<f32>,
+    pub grown: f32,
+    pub room: Room,
+    pub wide: f32,
+    pub scale: Scale,
 }
 
-impl Columns {
-    fn close(&self) -> bool {
-        self.each < CLOSE
-    }
-    /// The room inside a column.
-    fn cell(&self) -> f32 {
-        if self.close() {
-            12.
-        } else {
-            16.
+impl Below {
+    /// From here on the names stand before the values.
+    const BEFORE: f32 = 720.;
+    const NAMES: f32 = 232.;
+    const EACH: f32 = 128.;
+    const BETWEEN: f32 = 24.;
+
+    /// Where the values of each stand, so many of them.
+    pub fn room(wide: f32, values: usize) -> Room {
+        let before = wide >= Self::BEFORE;
+        let from = if before { IN + Self::NAMES } else { IN };
+        let left = wide - from - IN;
+        let fit = ((left + Self::BETWEEN) / (Self::EACH + Self::BETWEEN)).max(1.) as usize;
+        let across = fit.min(values.max(1)) as f32;
+        let each = ((left - Self::BETWEEN * (across - 1.)) / across).floor();
+        Room {
+            names: if before {
+                Self::NAMES - Self::BETWEEN
+            } else {
+                left
+            },
+            before,
+            from,
+            each,
+            between: Self::BETWEEN,
         }
     }
 }
 
-fn columns(things: usize, width: f32) -> Columns {
-    let names = if width >= BESIDE {
-        (width * 0.2).clamp(128., 220.).round()
-    } else {
-        0.
-    };
-    let each = ((width - IN * 2. - names) / things.max(1) as f32).min(MOST);
-    Columns {
-        names,
-        each: each.floor(),
+impl RenderOnce for Below {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let (s, room) = (self.scale, self.room);
+        let mut of_each: Vec<Vec<AnyElement>> = self.heads.iter().map(|_| vec![]).collect();
+        for (label, cells) in self.rows {
+            for (values, one) in of_each.iter_mut().zip(cells) {
+                let part = one.part.map(|part| part * self.grown);
+                let value = div()
+                    .flex_none()
+                    .w(s.at(room.each))
+                    .child(words(label.clone(), text::small(), 1, look.ink.tertiary, s))
+                    .child(below(one.said, part, &look, s));
+                values.push(value.into_any_element());
+            }
+        }
+        let corner = s.of(radius::card());
+        let pick = self.pick;
+        let each = self.heads.into_iter().zip(of_each).enumerate();
+        let each = each.map(|(i, (head, values))| {
+            let taken = pick.map_or(0., |at| (1. - (at - i as f32).abs()).max(0.));
+            let ground = (taken > 0.).then(|| {
+                lifted(corner, &look)
+                    .absolute()
+                    .size_full()
+                    .rounded(corner)
+                    .bg(look.tone.raised)
+                    .opacity(taken)
+            });
+            div().relative().children(ground).child(
+                div()
+                    .relative()
+                    .flex()
+                    .when(!room.before, |el| el.flex_col())
+                    .gap(s.at(if room.before { room.between } else { 12. }))
+                    .p(s.at(IN))
+                    .child(div().flex_none().w(s.at(room.names)).child(head))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_x(s.at(room.between))
+                            .gap_y(s.of(space::s12()))
+                            .children(values),
+                    ),
+            )
+        });
+        div()
+            .w(s.at(self.wide))
+            .flex()
+            .flex_col()
+            .gap(s.of(space::s4()))
+            .children(each)
     }
 }
+
+const MARK: f32 = 26.;
+/// Over the names, and under the last row.
+const IN: f32 = 16.;
 
 impl Held {
-    /// How wide the sheet is where it may take this much.
-    pub fn wide(things: usize, width: f32) -> f32 {
-        let columns = columns(things, width);
-        IN * 2. + columns.names + columns.each * things as f32
-    }
-
-    /// How a value is set in the column that is taken, and in the others.
-    pub fn step(taken: bool, things: usize, width: f32) -> Step {
-        let step = match columns(things, width).close() {
-            true => text::body(),
-            false => text::reading(),
-        };
-        Step {
-            weight: match taken {
-                true => text::title().weight,
-                false => step.weight,
-            },
-            ..step
+    /// How a value is set: a figure is seen before it is read.
+    pub fn step(figure: bool, room: &Room) -> Step {
+        match (figure, room.is_close()) {
+            (true, false) => text::heading(),
+            (true, true) => text::title(),
+            (false, false) => text::reading(),
+            (false, true) => text::body(),
         }
     }
 
-    /// What one of them is: its own mark, its name, and whose choice it is.
+    /// How high a photograph of one of them is.
+    pub fn shot(room: &Room) -> f32 {
+        (room.each * 0.62).clamp(72., 184.).round()
+    }
+
+    /// What one of them is: its mark where things like it have one, its name,
+    /// and under it whose choice it is or what more there is to its name.
     pub fn head(
-        name: SharedString,
-        icon: Option<Arc<RenderImage>>,
+        (name, more): (SharedString, SharedString),
+        mark: Option<Option<Arc<RenderImage>>>,
         choice: Option<SharedString>,
-        (things, width): (usize, f32),
+        room: &Room,
         look: &Look,
         s: Scale,
     ) -> Div {
-        let cell = columns(things, width).cell();
-        let mark = site_mark(icon, &name, MARK, look, s);
+        let step = match room.is_close() {
+            true => text::title(),
+            false => text::heading(),
+        };
+        let mark = mark.map(|icon| site_mark(icon, &name, MARK, look, s));
+        let taken = choice.is_some();
+        let says = taken || !more.is_empty();
+        let line = text::reading();
+        let under = div()
+            .flex()
+            .gap(s.of(space::s6()))
+            .h(s.of(line.line))
+            .children(choice.map(|says| {
+                let step = Step {
+                    weight: text::label().weight,
+                    ..line
+                };
+                words(says, step, 1, look.ink.primary, s).flex_none()
+            }))
+            .when(!more.is_empty(), |el| {
+                let more = match taken {
+                    true => format!("· {more}").into(),
+                    false => more,
+                };
+                el.child(words(more, line, 1, look.ink.secondary, s))
+            });
         div()
             .flex()
             .flex_col()
-            .px(s.at(cell))
-            .pt(s.of(space::s16()))
-            .pb(s.of(space::s12()))
-            .gap(s.of(space::s8()))
+            .gap(s.of(space::s4()))
             .child(
                 div()
                     .flex()
-                    .items_center()
+                    .when(room.is_close(), |el| el.flex_col())
+                    .when(!room.is_close(), |el| el.items_center())
                     .gap(s.of(space::s8()))
-                    .child(mark)
-                    .children(
-                        choice.map(|says| words(says, text::label(), 1, look.ink.secondary, s)),
-                    ),
+                    .children(mark)
+                    .child(words(name, step, 2, look.ink.primary, s)),
             )
-            .child(words(name, text::title(), 2, look.ink.primary, s))
+            .children(says.then_some(under))
     }
 }
 
@@ -133,122 +237,63 @@ impl RenderOnce for Held {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let s = self.scale;
-        let things = self.heads.len();
-        let room = columns(things, self.width);
-        let cell = room.cell();
-        let Columns { names, each } = room;
-        let beside = names > 0.;
-        let corner = s.of(radius::card());
-        let hair = rule(&look);
+        let room = self.room;
+        let past = room.past();
         let ground = self.pick.map(|at| {
-            let inner = s.of(radius::groove());
+            let corner = s.of(radius::card());
             div()
                 .absolute()
-                .top(s.of(space::s8()))
-                .bottom(s.of(space::s8()))
-                .left(s.at(IN + names + at * each))
-                .w(s.at(each))
+                .top_0()
+                .bottom_0()
+                .left(s.at(room.from + at * (room.each + room.between) - past))
+                .w(s.at(room.each + 2. * past))
                 .child(
-                    lifted(inner, &look)
+                    lifted(corner, &look)
                         .size_full()
-                        .rounded(inner)
-                        .bg(look.tone.overlay),
+                        .rounded(corner)
+                        .bg(look.tone.raised),
                 )
         });
-        let taken = self.pick.map(|at| at.round() as usize);
         let grown = self.grown;
-        let last = self.rows.len().saturating_sub(1);
-        let rows = self.rows.into_iter().enumerate().map(|(r, (name, cells))| {
-            let called = words(name, text::label(), 2, look.ink.secondary, s);
-            let inset = cell;
-            let cells = cells.into_iter().enumerate().map(|(i, cell)| {
-                let ink = match taken == Some(i) {
-                    true => look.ink.primary,
-                    false => look.ink.tertiary.opacity(look.ink.tertiary.a * 0.6),
-                };
-                div()
-                    .flex_none()
-                    .w(s.at(each))
-                    .px(s.at(inset))
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .gap(s.of(space::s6()))
-                    .py(s.of(space::s12()))
-                    .child(cell.said)
-                    .children(cell.part.map(|part| {
-                        let round = s.at(BAR / 2.);
-                        div()
-                            .w_full()
-                            .h(s.at(BAR))
-                            .rounded(round)
-                            .bg(look.fill.quiet_on)
-                            .child(
-                                div()
-                                    .h_full()
-                                    // The least of it is still seen.
-                                    .min_w(s.at(BAR))
-                                    .w(gpui::relative(part.clamp(0., 1.) * grown))
-                                    .rounded(round)
-                                    .bg(ink),
-                            )
-                    }))
+        let columns = |of: Vec<AnyElement>| {
+            div()
+                .flex()
+                .items_stretch()
+                .pl(s.at(room.from))
+                .gap(s.at(room.between))
+                .children(
+                    of.into_iter()
+                        .map(|el| div().flex_none().w(s.at(room.each)).child(el)),
+                )
+        };
+        let rows = self.rows.into_iter().map(|(name, cells)| {
+            let name = HeldName {
+                name,
+                wide: room.names,
+                over: !room.before,
+                scale: s,
+            };
+            let least = if room.before { name.least(cx) } else { 0. };
+            let cells = cells.into_iter().map(|one| {
+                cell(one.said, one.part.map(|part| part * grown), &look, s).into_any_element()
             });
-            let cells = div().flex().items_stretch().children(cells);
-            let row = div()
-                .border_t(line::edge())
-                .border_color(hair)
-                .when(r == last, |el| el.pb(s.of(space::s8())));
-            match beside {
-                true => row
-                    .flex()
-                    .items_stretch()
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(s.at(names))
-                            .flex()
-                            .items_center()
-                            .pr(s.of(space::s12()))
-                            .child(called),
-                    )
-                    .child(cells),
-                false => row
-                    .child(div().px(s.at(cell)).pt(s.of(space::s12())).child(called))
-                    .child(cells),
-            }
+            div()
+                .relative()
+                .min_h(s.at(least))
+                .when(!room.before, |el| el.pt(s.at(HeldName::height())))
+                .child(div().absolute().top_0().left_0().size_full().child(name))
+                .child(columns(cells.collect()))
         });
-        let heads = self.heads.into_iter();
-        let heads = heads.map(|head| div().flex_none().w(s.at(each)).child(head));
-        lifted(corner, &look)
-            .relative()
-            .w(s.at(Self::wide(things, self.width)))
-            .rounded(corner)
-            .bg(look.tone.raised)
-            .children(ground)
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .px(s.at(IN))
-                    .py(s.of(space::s8()))
-                    .child(div().flex().items_stretch().pl(s.at(names)).children(heads))
-                    .children(rows),
-            )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_sheet_is_no_wider_than_it_needs() {
-        assert!(Held::wide(2, 1108.) < 860.);
-        assert!(Held::wide(3, 1108.) <= 1108.);
-        assert!(Held::wide(6, 1108.) <= 1108.);
-        // In a column beside a page the names of the rows stand above them.
-        assert!(Held::wide(3, 380.) <= 380. && columns(3, 380.).names == 0.);
+        let rows: Vec<_> = rows.collect();
+        div().relative().w_full().children(ground).child(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .pt(s.at(IN))
+                .pb(s.of(space::s4()))
+                .child(columns(self.heads).pb(s.at(IN)))
+                .children(rows),
+        )
     }
 }

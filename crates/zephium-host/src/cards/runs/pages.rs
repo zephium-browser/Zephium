@@ -13,6 +13,8 @@ use zephium_public_fetch::{
     self as fetch, PageRefusal, PublicReader, ReadRefusal, RouteSource, StatusRefusal,
 };
 
+/// Fewer words than this on a page are nothing to look at.
+const SEEN: usize = 40;
 /// Words enough that nobody else has to be asked for the page.
 const ENOUGH: usize = 1200;
 /// Smaller pictures are marks and buttons, not pictures of a thing.
@@ -348,7 +350,7 @@ impl Runs {
             match self.visible.page(key.scope(), card, None) {
                 Some(page) if page.anonymous && page_reader::readable(page.item) => {
                     // Blank until it could be looked at once.
-                    let mut now = Shown::Blank;
+                    let mut now = if stays { Shown::Clear } else { Shown::Blank };
                     // The banner often comes a while after the page.
                     for _ in 0..7 {
                         tokio::time::sleep(Duration::from_millis(700)).await;
@@ -377,6 +379,8 @@ impl Runs {
                             {
                                 now = Shown::Blank
                             }
+                            // Its words are known, and it shows none of them.
+                            Ok(Banner::Empty) => now = Shown::Blank,
                             Ok(Banner::None) if !stays => return Some(Shown::Clear),
                             Ok(Banner::None) => now = Shown::Clear,
                             Ok(Banner::Shut) => now = Shown::Blank,
@@ -533,6 +537,8 @@ impl Runs {
                     // Its picture may still show the banner.
                     self.visible.outdate(card);
                     Ok(Banner::Refused)
+                } else if read.passages.iter().map(|p| p.text.len()).sum::<usize>() < SEEN {
+                    Ok(Banner::Empty)
                 } else {
                     Ok(Banner::None)
                 }
@@ -604,6 +610,8 @@ pub(super) enum Banner {
     Stays,
     /// No banner: the site shows a check or a refusal in place of the page.
     Shut,
+    /// No banner, and nothing else to see either, or not yet.
+    Empty,
 }
 
 #[cfg(test)]

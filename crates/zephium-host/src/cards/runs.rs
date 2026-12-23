@@ -41,8 +41,8 @@ pub use zephium_product::workspace::{
     Event, Fetch, Input, Key, Op, Output, Part, Permission, Request, Result, Selection, Source,
 };
 pub use zephium_product::workspace::{
-    spoken, Chapter, Cost, Costs, Day, Hand, Item, Known, Layout, Leg, Place, Road, Row, Section,
-    Shows, Span, Spot, Stands, Stop, Style, Thing, Travel, Wait, Words, MOST_WORDS,
+    spoken, taken, Basis, Chapter, Cost, Costs, Day, Hand, Item, Known, Layout, Leg, Place, Road,
+    Row, Section, Shows, Span, Spot, Stands, Stop, Style, Thing, Travel, Wait, Words, MOST_WORDS,
 };
 use zephium_product::{
     self as p,
@@ -353,7 +353,11 @@ impl Runs {
         }
         Ok(selected)
     }
-    async fn continue_run(&self, key: Key) -> std::result::Result<Session, StartError> {
+    async fn continue_run(
+        &self,
+        key: Key,
+        reply: Option<String>,
+    ) -> std::result::Result<Session, StartError> {
         self.allowed()?;
         self.check(key)?;
         let mut stop = self.jobs.stopping.subscribe();
@@ -361,7 +365,9 @@ impl Runs {
             _ = stop.wait_for(|b| *b) => return Err(Error::Stale.into()),
             result = self.model() => result?,
         };
-        Ok(self.launch(Err(key), model, HashMap::new()).await?)
+        Ok(self
+            .launch(Err((key, reply)), model, HashMap::new())
+            .await?)
     }
     fn check(&self, key: Key) -> Result<()> {
         self.current()?;
@@ -447,7 +453,7 @@ impl Runs {
     }
     async fn launch(
         &self,
-        input: std::result::Result<(Request, p::Revision), Key>,
+        input: std::result::Result<(Request, p::Revision), (Key, Option<String>)>,
         model: LeadModel,
         selected: HashMap<CardId, Page>,
     ) -> Result<Session> {
@@ -481,9 +487,13 @@ impl Runs {
                         let owner = runs.claim(run.key().run)?;
                         Ok((run, owner))
                     }
-                    Err(key) => {
+                    Err((key, reply)) => {
                         let owner = runs.claim(key.run)?;
-                        Ok((service.resume(key).await?, owner))
+                        let run = match reply {
+                            Some(words) => service.reply(key, words).await?,
+                            None => service.resume(key).await?,
+                        };
+                        Ok((run, owner))
                     }
                 }
             };

@@ -3,10 +3,12 @@
 //! looked for, the pages on it as they are read, and under each what is taken
 //! from it. Once the answer stands, the pages go to its foot.
 
+use gpui::Focusable as _;
+use gpui_component::input::{Input, InputEvent};
 use zephium_ui::parts::answer::Scale;
 use zephium_ui::parts::card;
 use zephium_ui::parts::found::{cables, say, Cable, PageSeen, Still, Taken, Whose};
-use zephium_ui::tokens::{line, size};
+use zephium_ui::tokens::{line, radius, size};
 
 use super::foot::Go;
 use super::*;
@@ -28,6 +30,8 @@ const NEXT: f32 = 16.;
 const MORE: usize = 3;
 const FIRST_LINES: usize = 3;
 const LINES: usize = 2;
+/// How wide the line is in which they answer.
+const REPLY: f32 = 420.;
 
 /// What is looked for in one place: its name, its pages, and how many more
 /// there are.
@@ -55,6 +59,9 @@ pub(in crate::shell::answer) struct Reads {
     /// has a place for each.
     open: Vec<(CardId, u64)>,
     seats: Vec<(CardId, Rect)>,
+    /// Those of them with nothing on them yet.
+    unread: HashSet<CardId>,
+    turned: bool,
     /// Those that lie there, so that nothing is drawn over them.
     seated: HashSet<CardId>,
 }
@@ -234,9 +241,21 @@ fn lanes(
         let lanes = out.into_iter().map(|pages| vec![lane(pages, MORE)]);
         return (columns, lanes.collect());
     }
+    // Where no page opened its name leads nowhere. It comes back with the
+    // first one that does.
+    let of = |t: usize| hits.iter().filter(move |h| h.thread == t);
+    let leads = |t: &usize| of(*t).next().is_none() || of(*t).any(|h| h.fate != Fate::Failed);
+    let mut threads: Vec<_> = (0..threads.len()).zip(threads).collect();
+    if threads
+        .iter()
+        .any(|(t, _)| of(*t).any(|h| h.fate != Fate::Failed))
+    {
+        threads.retain(|(t, _)| leads(t));
+    }
     let columns = threads.len().min(most);
     let mut out: Vec<Vec<Lane>> = (0..columns).map(|_| Vec::new()).collect();
-    for (t, name) in threads.iter().enumerate() {
+    for (at, (t, name)) in threads.iter().enumerate() {
+        let t = *t;
         let pages: Vec<usize> = shown
             .iter()
             .copied()
@@ -244,8 +263,8 @@ fn lanes(
             .collect();
         // With more to look for than there are columns, each says less.
         let room = 1 + if threads.len() > columns { 1 } else { MORE };
-        out[t % columns].push(Lane {
-            name: name.clone(),
+        out[at % columns].push(Lane {
+            name: (*name).clone(),
             more: pages.len().saturating_sub(room),
             pages: pages.into_iter().take(room).collect(),
         });
@@ -292,6 +311,10 @@ impl AnswerLayer {
         };
         let asked = look::words(asked, step, 4, look.ink.primary, s);
         let asked = self.coming("asked", asked, sight);
+        let early = q.early.as_ref().filter(|_| !q.done);
+        let early = early.map(|early| self.early(early, q, sight, cx));
+        let asks = q.asks.clone().filter(|_| !q.done);
+        let asks = asks.map(|asks| self.asks_first(asks, sight, cx));
         let state = self.state(q, sight).map(IntoElement::into_any_element);
         let ended = state.is_some();
         let now = state.or_else(|| {
@@ -320,9 +343,121 @@ impl AnswerLayer {
             .flex()
             .flex_col()
             .child(asked)
+            .children(early.map(|early| div().pt(s.of(space::s12())).child(early)))
+            .children(asks.map(|asks| div().pt(s.of(space::s12())).child(asks)))
             .children(now.map(|now| div().pt(s.of(space::s12())).child(now)))
             .children(reads.map(|reads| div().pt(s.of(over)).child(reads)))
             .into_any_element()
+    }
+
+    /// What a page says outright, with the page it stands on, while others
+    /// are read to be sure of it.
+    fn early(
+        &mut self,
+        early: &Early,
+        q: &QuestionCard,
+        sight: &Sight,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (s, look) = (sight.scale, sight.look);
+        let site = crate::media::site(&early.url).unwrap_or_default();
+        let icon = q.hits.iter().find(|h| h.url == early.url);
+        let icon = icon.and_then(|hit| hit.icon.clone());
+        let go = self.lead_to(early.url.clone(), cx);
+        let from = div()
+            .id("early-from")
+            .role(gpui::Role::Link)
+            .aria_label(format!("Open {}", early.title))
+            .flex()
+            .items_center()
+            .gap(s.of(space::s6()))
+            .cursor_pointer()
+            .child(look::site_mark(icon, &site, 16., &look, s))
+            .child(look::words(site, text::small(), 1, look.ink.tertiary, s))
+            .tab_index(0)
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                go(window, cx);
+            });
+        let said = look::words(early.words.clone(), text::heading(), 2, look.ink.primary, s);
+        let both = div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(s.of(space::s6()))
+            .child(said)
+            .child(from);
+        self.coming(("early", &early.words), both, sight)
+    }
+
+    /// What only they know, asked while the work goes on, and the line they
+    /// say it in.
+    fn asks_first(&mut self, asks: SharedString, sight: &Sight, cx: &mut Context<Self>) -> Div {
+        let (s, look) = (sight.scale, sight.look);
+        let step = text::reading();
+        let mark = creature::small(creature::State::Asks, s.of(size::control_s()));
+        let says = look::words(asks.clone(), text::lead(), 3, look.ink.primary, s);
+        let line = match &self.reply {
+            Some((state, _)) => gpui::Styled::h(Input::new(state), s.of(step.line))
+                .appearance(false)
+                .px_0()
+                .py_0()
+                .text_size(s.step(step).size)
+                .aria_label(asks.clone())
+                .into_any_element(),
+            None => look::words("Your answer", step, 1, look.ink.tertiary, s).into_any_element(),
+        };
+        let field = div()
+            .id("reply")
+            .w(s.at(REPLY))
+            .max_w_full()
+            .px(s.of(space::s12()))
+            .py(s.of(space::s6()))
+            .rounded(s.of(radius::row()))
+            .bg(look.fill.quiet)
+            .text_color(look.ink.primary)
+            .cursor_text()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.focus_reply(window, cx);
+            }))
+            .child(line);
+        let both = div()
+            .flex()
+            .items_start()
+            .gap(s.at(IN - TRUNK * 2.))
+            .child(mark)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(s.of(space::s8()))
+                    .child(says)
+                    .child(field),
+            );
+        self.coming(("asks", &asks), both, sight)
+    }
+
+    fn focus_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (state, _) = self.reply.get_or_insert_with(|| {
+            let state = cx.new(|cx| InputState::new(window, cx).placeholder("Your answer"));
+            let sub = cx.subscribe_in(&state, window, |_, state, e, window, cx| {
+                if !matches!(e, InputEvent::PressEnter { .. }) {
+                    return cx.notify();
+                }
+                let words = state.read(cx).value().trim().to_owned();
+                if !words.is_empty() && words.len() <= zephium_host::cards::runs::MOST_WORDS {
+                    state.update(cx, |state, cx| state.set_value("", window, cx));
+                    cx.emit(AnswerIntent::Said(words));
+                }
+            });
+            (state, sub)
+        });
+        state.focus_handle(cx).focus(window, cx);
+        cx.notify();
     }
 
     /// The same while the answer is being said over it.
@@ -582,6 +717,11 @@ impl AnswerLayer {
             return false;
         };
         self.reads.open.push((card, key));
+        // One that has loaded may still be all white. What was read is there.
+        self.reads.turned |= match hit.fate {
+            Fate::Read => self.reads.unread.remove(&card),
+            _ => self.reads.unread.insert(card),
+        };
         self.reads.seated.contains(&card)
     }
 
@@ -606,7 +746,13 @@ impl AnswerLayer {
     pub(in super::super) fn settle_seats(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.doc.is_some() {
             self.reads.open.clear();
+            self.reads.turned |= !std::mem::take(&mut self.reads.unread).is_empty();
         }
+        let noted = self.noted.iter().filter(|_| self.is_written_out());
+        let noted: Vec<_> = noted
+            .map(|(card, _)| (*card, super::note::note_key()))
+            .collect();
+        let most = self.reads.open.len() + noted.len();
         let seats: Vec<(CardId, Rect)> = {
             let spots = self.spots.borrow();
             let open = self.reads.open.iter();
@@ -617,17 +763,37 @@ impl AnswerLayer {
                     size: whole(r.size),
                 }
             };
-            open.filter_map(|(card, key)| Some((*card, rect(spots.of(*key)?))))
+            open.map(|(card, key)| (*card, *key))
+                .chain(noted)
+                .filter_map(|(card, key)| Some((card, rect(spots.of(key)?))))
                 .collect()
         };
-        if seats.len() < self.reads.open.len() {
+        if seats.len() < most {
             // Its place is known once it was laid out.
             window.request_animation_frame();
         }
-        if seats != self.reads.seats {
+        if seats != self.reads.seats || std::mem::take(&mut self.reads.turned) {
             self.reads.seats = seats;
             cx.emit(Seats);
         }
+    }
+
+    /// Whether what stands there is a text that is a note of theirs.
+    fn is_written_out(&self) -> bool {
+        let stands = self.doc.as_ref().and_then(|(doc, _)| doc.stands.as_ref());
+        stands.is_some_and(|layout| matches!(layout.stands, Stands::Note { .. }))
+    }
+
+    /// The open pages among what lies there.
+    pub(in crate::shell) fn seated_pages(&self) -> impl Iterator<Item = CardId> + '_ {
+        let read =
+            |(card, _): &&(CardId, Rect)| self.reads.open.iter().any(|(open, _)| open == card);
+        self.reads.seats.iter().filter(read).map(|(card, _)| *card)
+    }
+
+    /// Whether there is something to see on it already.
+    pub(in crate::shell) fn unread(&self) -> &HashSet<CardId> {
+        &self.reads.unread
     }
 
     /// Where open pages lie while they are read.
@@ -701,6 +867,12 @@ mod tests {
         assert_eq!(all[1][0].pages, vec![1]);
         let (columns, all) = lanes(&hits, &names, &order, 400.);
         assert_eq!((columns, all[0].len()), (1, 2));
+        // Nothing of the other opened, so its name isn't left alone.
+        let hits = [hit("a", 0, Fate::Read), hit("b", 1, Fate::Failed)];
+        let (columns, all) = lanes(&hits, &names, &order, 1108.);
+        assert_eq!((columns, all[0][0].name.as_ref()), (1, "Price"));
+        let (columns, _) = lanes(&hits[1..], &names, &order, 1108.);
+        assert_eq!(columns, 2);
     }
 
     #[test]
@@ -740,6 +912,8 @@ mod tests {
             shows: hits[2].card,
             threads: vec!["One".into(), "Two".into()],
             hits,
+            early: None,
+            asks: None,
             pages: vec![],
             at: Point::new(0., 0.),
             words: "".into(),
