@@ -497,7 +497,8 @@ def start(binary, part, env, limit, requests, world):
                     world.release.set()
                 if line == "QUITTING" and not quit_at:
                     quit_at.append(time.monotonic())
-                if line.startswith(("PASS ", "FAIL ", "SEEN ")) or check_quit.TIMING.fullmatch(line):
+                if line.startswith(("PASS ", "FAIL ", "SEEN ", "Browser shutdown incomplete")) \
+                        or check_quit.TIMING.fullmatch(line):
                     print(line, flush=True)
                 elif line == "view-create: provisional first-load navigation failed before commit":
                     print("SEEN view retired before first commit", flush=True)
@@ -624,7 +625,7 @@ NEEDED = (
     "no page without the proxy private address", "nothing sent directly", "nothing left on the disk",
     "nothing private after leaving", "own sign-ins", "original sign-ins intact", "own runs",
     "named profile lock held", "named page stopped", "named profile lock returned", "named profile removed",
-    "the plan names the workspace", "note unfinished at quit", "windows before leaving", "final edit durable", "private window stays gone",
+    "the work stands in the sidebar", "note unfinished at quit", "windows before leaving", "final edit durable", "private window stays gone",
     "first quit within eight seconds", "second quit within eight seconds", "windows walked",
     *(f"window {n} {field}" for n in range(3)
       for field in ("workspace", "page", "view", "place", "words", "cards")),
