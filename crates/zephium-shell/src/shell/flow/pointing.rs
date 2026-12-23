@@ -189,7 +189,7 @@ impl Shell {
     ) -> Option<(AnyElement, Bounds<Pixels>)> {
         let r = self.flow.recorder.clone()?;
         let look = cx.look();
-        let width = (size::sidebar() + space::s32() * 2.).min(px(cw) - space::s24());
+        let width = (size::card() + space::s32() * 2.).min(px(cw) - space::s24());
         let at = point(px(cw) - width - space::s12(), px(top) + space::s12());
         let n = r.steps.len();
         let first = n.saturating_sub(4);

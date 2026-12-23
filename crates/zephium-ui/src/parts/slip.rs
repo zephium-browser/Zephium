@@ -52,6 +52,8 @@ pub enum Ground {
     Menu,
     /// A line of a menu that takes something away.
     Danger,
+    /// The line of tools.
+    Tools,
 }
 
 impl Ground {
@@ -65,6 +67,7 @@ impl Ground {
             Self::Sidebar | Self::Window => look.fill.slip,
             Self::Menu => look.fill.quiet_hover,
             Self::Danger => look.status.bad.wash,
+            Self::Tools => look.fill.plate,
         }
     }
 }

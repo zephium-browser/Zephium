@@ -14,13 +14,16 @@ use super::*;
 use zephium_ui::Appearance;
 
 mod answers;
+mod evening;
 mod extensions;
 mod field;
 mod first;
+mod library;
 mod search;
 mod sessions;
 mod settings;
 mod tools;
+mod window;
 
 type Play = fn(&mut Shots) -> anyhow::Result<()>;
 
@@ -57,17 +60,25 @@ const SCENES: &[(&str, Play)] = &[
     ("writing", tools::writing),
     ("empty-notes", tools::empty_notes),
     ("bell", tools::bell),
+    ("evening", evening::evening),
+    ("morning", evening::morning),
+    ("given", evening::given),
+    ("library-history", library::history),
+    ("library-downloads", library::downloads),
+    ("library-bookmarks", library::bookmarks),
     ("search", search::ordinary),
     ("day", search::day),
     ("steps", search::steps),
     ("known", search::known),
     ("weather", search::weather),
+    ("handed", search::handed),
     ("arrival", search::arrival),
     ("first", first::scenes),
     ("faces", settings::faces),
     ("looks", settings::looks),
     ("moves", settings::moves),
     ("settings", settings::scenes),
+    ("window", window::scenes),
     ("extensions", extensions::scenes),
     ("sessions", sessions::scenes),
     ("added", extensions::places),
@@ -206,6 +217,7 @@ fn pictures() -> anyhow::Result<()> {
                 high,
                 look: appearance,
                 renderer: gpui_platform::current_headless_renderer,
+                kept: name.starts_with("library"),
             };
             run_on(stage, |bench| {
                 play(&mut Shots {

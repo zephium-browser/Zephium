@@ -204,9 +204,24 @@ impl Opening {
         };
         self.spring.aim(target, response, reduce);
     }
+    /// It is there at once.
+    pub fn jump(&mut self, open: bool) {
+        self.turn(open, true);
+    }
     /// It is open, or on its way there.
     pub fn heads_open(&self) -> bool {
         self.spring.target() > 0.
+    }
+    /// Where it goes: 0 or 1.
+    pub fn goal(&self) -> f32 {
+        if self.heads_open() {
+            1.
+        } else {
+            0.
+        }
+    }
+    pub fn moving(&self) -> bool {
+        self.spring.moving()
     }
     /// Moves on to `now` and says whether another frame is needed.
     pub fn step(&mut self, now: Instant) -> bool {

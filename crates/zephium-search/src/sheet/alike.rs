@@ -85,6 +85,83 @@ const COST: &[&str] = &[
     "preis", "comprar", "precio", "cena", "ціна",
 ];
 
+/// These ask when a place can be gone to.
+const HOURS: &[&str] = &[
+    "hours",
+    "open",
+    "opening",
+    "closing",
+    "horaires",
+    "ouverture",
+    "öffnungszeiten",
+    "geöffnet",
+    "horario",
+    "horarios",
+    "orari",
+    "openingstijden",
+    "godziny",
+    "otwarcia",
+    "otwarte",
+    "години",
+];
+
+/// These ask what happened.
+const NEWS: &[&str] = &[
+    "news",
+    "headlines",
+    "actualité",
+    "actualités",
+    "actu",
+    "nachrichten",
+    "neuigkeiten",
+    "noticias",
+    "notizie",
+    "nieuws",
+    "wiadomości",
+    "aktualności",
+    "новини",
+];
+
+/// These ask what a word says.
+const MEANING: &[&str] = &[
+    "define",
+    "definition",
+    "meaning",
+    "définition",
+    "signification",
+    "bedeutung",
+    "significado",
+    "significato",
+    "betekenis",
+    "znaczenie",
+    "definicja",
+    "значення",
+];
+
+/// What a search wants to know of what it names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asks {
+    Hours,
+    News,
+    Meaning,
+}
+
+pub(crate) fn asks(query: &str) -> Option<Asks> {
+    let all = tokens(query);
+    let asks = |words: &[&str]| all.iter().any(|w| words.contains(&w.as_str()));
+    // "open source" and "news" alone name nothing.
+    let hours = asks(HOURS) && !(all.len() < 3 && all.iter().any(|w| w == "open"));
+    if all.len() < 2 || !all.iter().any(|w| !is_aside(w)) {
+        None
+    } else if hours {
+        Some(Asks::Hours)
+    } else if asks(NEWS) {
+        Some(Asks::News)
+    } else {
+        asks(MEANING).then_some(Asks::Meaning)
+    }
+}
+
 /// A name without the word for its kind: "Inception movie" is Inception.
 pub(super) fn bare(name: &str) -> String {
     const KIND: &[&str] = &[
@@ -165,14 +242,15 @@ fn digits(word: &str) -> bool {
     word.bytes().all(|b| b.is_ascii_digit())
 }
 
+fn is_aside(w: &str) -> bool {
+    let lists = [SMALL, ASIDE, FIGURE, HOURS, NEWS, MEANING];
+    lists.iter().any(|list| list.contains(&w)) || is_year(w)
+}
+
 /// The words that name what is searched for, in their order.
 pub(super) fn thing(query: &str) -> Vec<String> {
     let all = tokens(query);
-    let aside = |w: &String| {
-        let w = w.as_str();
-        SMALL.contains(&w) || ASIDE.contains(&w) || FIGURE.contains(&w) || is_year(w)
-    };
-    let kept: Vec<String> = all.iter().filter(|w| !aside(w)).cloned().collect();
+    let kept: Vec<String> = all.iter().filter(|w| !is_aside(w)).cloned().collect();
     if kept.is_empty() {
         all
     } else {

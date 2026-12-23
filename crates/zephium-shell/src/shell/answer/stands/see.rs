@@ -229,6 +229,7 @@ impl AnswerLayer {
                         name: source.site.clone(),
                         icon: self.tuned(&source.icon, &on.sight.look),
                     }),
+                    shelf: Shelf::default(),
                     scale: s,
                 }
             })

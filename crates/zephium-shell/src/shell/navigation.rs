@@ -130,7 +130,7 @@ impl Shell {
             .canvas
             .closed
             .iter()
-            .map(|(id, r, _)| (*id, *r))
+            .map(|page| (page.card, page.revision))
             .find(|key| {
                 choice.is_none_or(|c| c == *key) && !self.navigation.reopening.contains(key)
             });

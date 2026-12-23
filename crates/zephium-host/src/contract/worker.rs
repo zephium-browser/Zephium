@@ -259,6 +259,7 @@ impl Window {
                 app_views: profile.app_views.clone(),
                 temporary: profile.temporary(),
                 export_store: Arc::downgrade(&profile.store),
+                downloaded: Arc::downgrade(&profile.downloads),
                 credentials: Arc::downgrade(&profile.credentials),
                 passwords: profile.passwords.line(),
                 system: profile.system.clone(),

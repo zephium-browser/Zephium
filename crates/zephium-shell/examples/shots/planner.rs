@@ -136,7 +136,7 @@ pub(super) fn interact(s: &mut Shell, n: u8, today: Date, w: &mut Window, cx: &m
             state:TaskState::Ready,run:false,review:false,plan:Box::new(TaskPlan{duration:Some(45),priority:TaskPriority::High,steps:["Choose a cover photograph","Check captions and credits","Export a print copy"].into_iter().enumerate().map(|(i,title)|TaskStep{id:i.to_string(),title:title.into(),completed:i==0}).collect(),..Default::default()})
         }),false,0,w,cx),
         6=>{s.plan_move(1,false,cx);s.plan_move(3,true,cx);}
-        7=>s.split_panel(cx),
+        7=>s.split_panel(zephium_shell::places::Panel::Tasks, cx),
         _=>{}
     }
 }

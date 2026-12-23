@@ -69,6 +69,32 @@ impl ProductEdit<'_> {
         })
     }
 
+    pub fn work_given(
+        &self,
+        scope: Scope,
+        since: i64,
+    ) -> std::result::Result<WorkPage<WorkItem>, Error> {
+        let revision = revision(self.tx, scope.profile).map_err(error)?;
+        let mut rows = self
+            .tx
+            .prepare_cached(&format!(
+                "{ITEM} AND w.space_id=?1 AND (a.state NOT IN ('done','cancelled') OR a.at_ms>?2)
+                 ORDER BY a.batch DESC,a.position LIMIT 201"
+            ))
+            .map_err(error)?
+            .query_map(params![scope.space.to_string(), since], item)
+            .map_err(error)?
+            .collect::<Result<Vec<_>>>()
+            .map_err(error)?;
+        let more = rows.len() > 200;
+        rows.truncate(200);
+        Ok(WorkPage {
+            rows,
+            more,
+            revision,
+        })
+    }
+
     pub fn dispatch(&self, now: i64) -> std::result::Result<Option<Dispatch>, Error> {
         if !room(self.tx).map_err(error)? {
             return Ok(None);

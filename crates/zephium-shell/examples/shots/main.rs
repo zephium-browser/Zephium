@@ -580,7 +580,7 @@ async fn prepare(
             .settings
             .ask(SettingChange::Set(
                 Preference::Sidebar,
-                PreferenceValue::Text("compact".into()),
+                PreferenceValue::Text("hidden".into()),
             ))
             .map_err(anyhow::Error::msg)?
             .await?
@@ -1630,6 +1630,7 @@ fn render(
                                     total,
                                     got,
                                     insecure: false,
+                                    at: 0,
                                 }
                             };
                         s.set_downloads(
@@ -2095,8 +2096,8 @@ fn render(
         use zephium_ui::tokens::{size, space};
         // The first page below the app tiles, space name and Today.
         let position = point(
-            size::sidebar() / 2.,
-            size::sidebar_top() + size::control_l() + space::s12() + size::row() * 2.5,
+            size::tools() + size::card() / 2.,
+            size::rim() + size::field_bar() + size::control_l() + space::s12() + size::row() * 2.5,
         );
         let send = |cx: &mut HeadlessAppContext, event| -> anyhow::Result<()> {
             cx.update_window(any, |_, w, cx| w.dispatch_event(event, cx))?;
@@ -2125,7 +2126,7 @@ fn render(
                 &mut cx,
                 PlatformInput::Scroll(ScrollEvent {
                     position,
-                    delta: ScrollDelta::Pixels(point(-size::sidebar() * 0.56, px(0.))),
+                    delta: ScrollDelta::Pixels(point(-size::card() * 0.56, px(0.))),
                     touch_phase: TouchPhase::Started,
                     ..Default::default()
                 }),
@@ -3289,6 +3290,7 @@ fn suggestions() -> Vec<places::Suggestion> {
         from: s("Read on flats.example"),
         holds: s("for “Trip to Lisbon” only"),
         watches: false,
+        steps: vec![],
     }]
 }
 

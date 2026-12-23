@@ -352,31 +352,68 @@ function results(engine, tileLimit) {
       return "";
     }
   }
-  // Pictures further down are told apart by a name in the lists of the page.
+  // What the page knows of its pictures stands in its last scripts.
+  let scripts;
+  const lately = () => {
+    if (scripts) return scripts;
+    scripts = [];
+    const found = apply(all, doc, ["script:not([src])"]);
+    let end = 0;
+    while (apply(item, found, [end]) && end < 2000) end++;
+    for (let i = end - 1; i >= 0 && scripts.length < 24; i--) {
+      const text = apply(first, apply(item, found, [i]), []);
+      scripts[scripts.length] = text ? apply(substring, text, [0, 600000]) : "";
+    }
+    return scripts;
+  };
+  // Pictures are told apart by a name in the lists of the page: what is in
+  // view, what is close and what is far down.
   let later;
   function listed(id) {
     if (later === undefined) {
       later = [];
-      const scripts = apply(all, doc, ["script:not([src])"]);
-      let end = 0;
-      while (apply(item, scripts, [end]) && end < 2000) end++;
-      // They stand near the end of the page, one with what is close and one
-      // with what is far down.
-      for (let i = end - 1; later.length < 2 && i >= 0; i--) {
-        const script = apply(item, scripts, [i]);
-        const text = apply(first, script, []);
-        const all = text ? apply(substring, text, [0, 400000]) : "";
-        for (const list of [/google\.ldi=(\{[^{}]*\})/, /google\.ldilf=(\{[^{}]*\})/]) {
-          const own = all && apply(test, list, [all]);
+      const all = lately();
+      for (let i = 0; later.length < 3 && i < all.length; i++)
+        for (const list of [/google\.pim=(\{[^{}]*\})/, /google\.ldi=(\{[^{}]*\})/, /google\.ldilf=(\{[^{}]*\})/]) {
+          const own = apply(test, list, [all[i]]);
           try { if (own) later[later.length] = apply(parseJson, null, [own[1]]); } catch {}
         }
-      }
     }
     for (let i = 0; id && i < later.length; i++) {
       const url = later[i] && apply(owns, later[i], [id]) ? later[i][id] : "";
       if (url && typeof url === "string") return url;
     }
     return "";
+  }
+  // How large the pictures of the thing itself are, by their own names.
+  let large, whence;
+  function sized(name) {
+    if (large === undefined) {
+      large = [];
+      whence = [];
+      const all = lately();
+      for (let i = 0; i < all.length; i++) {
+        const one = /"([\w-]{8,24}:?)",\["https:\/\/encrypted-tbn(\d)\.gstatic\.com\/images\?q\\{1,2}u003dtbn:([\w-]{20,400})(?:\\{1,2}u0026s(?:\\{1,2}u003d(\d{1,2}))?)?",(\d{2,4}),(\d{2,4})\]/g;
+        for (let found; large.length < 200 && (found = apply(test, one, [all[i]]));)
+          large[large.length] = found;
+        const from = /"((?:[^"\\]|\\.){1,300})",\["([\w-]{8,24}:?)","(https:\/\/[^"\\]{8,1000})","[\w-]{8,24}:?",\d/g;
+        for (let found; whence.length < 200 && (found = apply(test, from, [all[i]]));)
+          whence[whence.length] = found;
+      }
+    }
+    let page, title;
+    for (let i = 0; name && !page && i < whence.length; i++)
+      if (whence[i][2] === name) {
+        page = whence[i][3];
+        try { title = apply(parseJson, null, ['"' + whence[i][1] + '"']); } catch {}
+      }
+    for (let i = 0; name && i < large.length; i++) {
+      const [, of, host, key, step, high, wide] = large[i];
+      if (of === name) return {
+        url: "https://encrypted-tbn" + host + ".gstatic.com/images?q=tbn:" + key + (step ? "&s=" + step : ""),
+        width: +wide, height: +high, page, title,
+      };
+    }
   }
   const far = /^(?:https:)?\/\/(?!.*\/faviconV2\?)/, near = /^data:image\/(?:jpeg|png|webp);base64,/;
   // The picture a row shows of its page, never the mark of the site.
@@ -389,10 +426,10 @@ function results(engine, tileLimit) {
           apply(test, /(?:^|[\s;])(?:width|height):\s*[1-4]?\dpx/, [attribute(img, "style")])) continue;
       // What is drawn lags behind what the page just gave it.
       const told = [attribute(img, "src"), apply(currentSrc, img, []), attribute(img, "data-src"),
-        listed(attribute(img, "id"))];
-      for (let j = 0; j < 4; j++)
+        listed(attribute(img, "id")), listed(attribute(img, "data-iid"))];
+      for (let j = 0; j < 5; j++)
         if (told[j].length <= 2048 && apply(test, far, [told[j]])) return told[j];
-      for (let j = 0; j < 4; j++)
+      for (let j = 0; j < 5; j++)
         if (told[j].length <= 24576 && apply(test, near, [told[j]])) return told[j];
       return "";
     }
@@ -404,7 +441,7 @@ function results(engine, tileLimit) {
     // Only a separate, complete target may replace an opaque navigation.
     const deferred = apply(test, /^(?:https:\/\/www\.google\.com)?\/goto\?url=CAES/, [href]);
     const page = kind === "page";
-    const img = select(link, page ? "img" : ".XNo5Ab,.eqA2re img") || select(card, layout.icon);
+    const img = select(link, ".MgUUmf img") || select(link, page ? "img" : ".XNo5Ab,.eqA2re img") || select(card, layout.icon);
     const icon = deferred ? siteMark(img) : page &&
       (attribute(img, "data-src") || (img && apply(currentSrc, img, [])) || attribute(img, "src")) || "";
     const cite = deferred && page && select(link, "cite,[itemprop=url],[data-attrid=breadcrumb]");
@@ -727,16 +764,16 @@ function results(engine, tileLimit) {
       '"></form>';
   let answers = "";
   if (engine === "google" && !images && !videos) {
-    try { answers = answerSnapshot(find); } catch {}
+    try { answers = answerSnapshot(find, listed, sized); } catch {}
   }
   if (answers) pending = 0;
   if (engine === "google" && !images && !videos) {
     const state = apply(ready, doc, []);
     // Pictures and prices come after their rows, and so do the hours of the
-    // weather. A first visit gets a page with nothing on it,
+    // weather and of a shop. A first visit gets a page with nothing on it,
     // which then loads the real one.
     if (kept || answers) {
-      if (state === "loading" || undrawn || apply(test, /"hourly":\[\]/, [answers])) return "0<!--filling-->" + html + "</main>" + answers;
+      if (state === "loading" || undrawn || apply(test, /"(?:hourly|week)":\[\]/, [answers])) return "0<!--filling-->" + html + "</main>" + answers;
     } else if (state === "loading" || !told) pending = 1;
     else if (!pending && state === "complete") return "0<!--settled-->" + html + "</main>";
   }

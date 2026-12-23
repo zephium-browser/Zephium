@@ -35,6 +35,43 @@ pub struct Launch {
     pub access: Option<Access>,
 }
 
+/// A coding agent that is on this machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Coder {
+    /// As people know it.
+    pub name: String,
+    /// As a task names it.
+    pub agent: String,
+}
+impl Coder {
+    /// The one a task was given to, whether or not it is still here.
+    pub fn named(agent: &str) -> Option<Self> {
+        let provider = serde_json::from_str(agent).ok()?;
+        let name = match &provider {
+            agent::Provider::Claude => "Claude Code".into(),
+            agent::Provider::Codex => "Codex".into(),
+            agent::Provider::Acp { preset_or_custom } => {
+                let mut name = preset_or_custom.clone();
+                if let Some(first) = name.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                name
+            }
+        };
+        Some(Self {
+            name,
+            agent: agent.into(),
+        })
+    }
+    /// Looks for them on disk and starts none of them. It blocks.
+    pub fn installed() -> Vec<Self> {
+        agent::installed(&Default::default())
+            .iter()
+            .filter_map(|p| Self::named(&serde_json::to_string(p).ok()?))
+            .collect()
+    }
+}
+
 #[derive(Clone)]
 pub struct Granted {
     pub id: ResourceId,

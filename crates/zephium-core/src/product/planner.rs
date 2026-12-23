@@ -311,6 +311,8 @@ pub struct WorkSpan {
     pub workspace: Option<WorkspaceId>,
     pub source: Proof,
     pub title: String,
+    /// What it does, asks for or came to, in one line.
+    pub line: String,
     pub state: WorkState,
     pub all_day: bool,
     pub start_ms: i64,
@@ -363,6 +365,9 @@ pub struct WorkQueue {
 #[derive(Clone, Copy, Debug)]
 pub enum WorkRead {
     Plan,
+    /// Every task of the space that was given to somebody and is open, or
+    /// was finished after that moment.
+    Given(i64),
     Standing,
     Away(i64),
     Time(i64, i64),

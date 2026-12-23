@@ -206,6 +206,12 @@ impl Subject {
     pub fn hits(&self) -> &[Hit] {
         &self.hits
     }
+    /// It wants to know what happened, and not everything there is.
+    pub fn asks_for_news(&self) -> bool {
+        self.request.parts.is_empty()
+            && crate::sheet::asks(&self.request.query) == Some(crate::sheet::Asks::News)
+    }
+
     pub fn expected(&self) -> &[Kind] {
         &self.expected
     }

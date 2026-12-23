@@ -7,7 +7,10 @@ impl<H: Capture> Check<'_, H> {
     async fn place_control(&mut self, panel: Panel) -> Result<()> {
         self.update(|s, _, cx| {
             s.places.control.set(None);
-            s.show_panel(Some(panel), cx);
+            // Opened again it would leave the report it shows.
+            if s.places.open != Some(panel) {
+                s.show_panel(Some(panel), cx);
+            }
             cx.notify();
         })?;
         self.pause(300).await;
@@ -80,8 +83,6 @@ impl<H: Capture> Check<'_, H> {
             self.wait("saved board task", |s| state(s).is_some())
                 .await?
         );
-        // The board needs the middle of the window.
-        self.update(|s, _, cx| s.split_panel(cx))?;
         self.pause(500).await;
         let board = self
             .update(|s, _, _| s.places.control.take())?

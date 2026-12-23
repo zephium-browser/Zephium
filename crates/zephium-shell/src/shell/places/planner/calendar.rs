@@ -9,6 +9,7 @@ use zephium_ui::tokens::{size, space};
 
 mod draw;
 mod grid;
+mod threads;
 
 /// How long a thing is that nobody gave a length.
 const HOUR: u16 = 60;
@@ -127,6 +128,8 @@ struct Grid {
     gutter: Pixels,
     column: Pixels,
     days: i32,
+    /// Beside the person's own hours: what others do in them.
+    others: Pixels,
 }
 
 pub(super) struct Calendar {
@@ -146,6 +149,8 @@ pub(super) struct Calendar {
     /// Goes on while something is held at an end of what is seen.
     drifting: bool,
     pub(super) agenda: Option<p::Agenda>,
+    key: Option<(p::Scope, p::Revision, Date)>,
+    loading: Option<gpui::Task<()>>,
     /// It has been brought to the hours that matter.
     placed: bool,
     selected: Option<ResourceId>,
@@ -174,12 +179,20 @@ impl Calendar {
             pulse: None,
             drifting: false,
             agenda: None,
+            key: None,
+            loading: None,
             placed: false,
             selected: None,
             scroll: ScrollHandle::new(),
             across: ScrollHandle::new(),
             grid: Grid::default(),
         }
+    }
+    pub(super) fn pause(&mut self) {
+        self.pulse = None;
+        self.loading = None;
+        self.key = None;
+        self.hold = None;
     }
     /// Seven days stand side by side only in the middle of the window.
     fn weeks(&self) -> bool {
@@ -265,6 +278,11 @@ pub(in crate::shell::places) fn hour_from_now() -> Option<u16> {
 
 #[cfg(all(debug_assertions, feature = "check-app"))]
 impl Shell {
+    pub(in crate::shell) fn bring_hour(&mut self, m: u16, cx: &mut Context<Self>) {
+        self.calendar().reveal(m);
+        cx.notify();
+    }
+
     /// Where a minute of the first day stands in the window, and where the
     /// hours begin.
     pub(in crate::shell) fn hour_spot(&self, m: u16) -> Option<(Point<Pixels>, Pixels)> {
@@ -308,8 +326,8 @@ impl Shell {
     }
 
     pub(in crate::shell::places) fn refresh_calendar(&mut self, cx: &mut Context<Self>) {
-        if self.places.planner.calendar.is_some() {
-            self.places.planner.key = None;
+        if let Some(cal) = &mut self.places.planner.calendar {
+            cal.key = None;
             cx.notify();
         }
     }
@@ -337,20 +355,20 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.places.open != Some(Panel::Time) {
+        let whole = self.places.open == Some(Panel::Time);
+        if week && !whole {
             self.show_panel(Some(Panel::Time), cx);
+        } else if !whole && !self.card_shows(Panel::Time) {
+            self.bring(Panel::Time, cx);
         }
-        if self.places.open != Some(Panel::Time) {
+        if !self.in_sight(Panel::Time) {
             return;
         }
         self.places.hours.show_report(false);
         let calendar = self.calendar();
         calendar.day = day;
         calendar.week = week;
-        if week && self.panel_beside() {
-            self.split_panel(cx);
-        }
-        self.focus_place(w, cx);
+        self.focus_at(At::Time, w, cx);
         cx.notify();
     }
 
@@ -388,18 +406,22 @@ impl Shell {
         };
         let start = cal.first_of_week();
         let key = (scope, rev, start);
-        if plan.key == Some(key) || cal.hold.is_some() {
+        if cal.key == Some(key) || cal.hold.is_some() {
             return;
         }
-        if plan
+        if cal
             .key
             .is_some_and(|(old, _, d)| old != scope || d != start)
         {
             cal.agenda = None;
             cal.selected = None;
         }
-        plan.key = Some(key);
-        plan.loading = Some(cx.spawn(async move |weak, cx| {
+        cal.key = Some(key);
+        self.refresh_work(cx);
+        let Some(cal) = &mut self.places.planner.calendar else {
+            return;
+        };
+        cal.loading = Some(cx.spawn(async move |weak, cx| {
             let (agenda, projects) = futures_util::future::join(
                 super::super::load(&weak, cx, scope, |link| {
                     link.read(p::Query::Calendar(start))
@@ -408,9 +430,12 @@ impl Shell {
             )
             .await;
             let _ = weak.update(cx, |s, cx| {
-                s.places.planner.loading = None;
-                if s.store.scope() != (scope, rev) || s.places.planner.key != Some(key) {
-                    s.places.planner.key = None;
+                let Some(cal) = &mut s.places.planner.calendar else {
+                    return;
+                };
+                cal.loading = None;
+                if s.store.scope() != (scope, rev) || cal.key != Some(key) {
+                    cal.key = None;
                     return cx.notify();
                 }
                 if let Ok(p::View::TaskProjects(projects)) = projects {
@@ -426,17 +451,23 @@ impl Shell {
         }));
     }
 
+    /// The day whose hours are open.
+    pub(in crate::shell) fn shown_day(&self) -> Option<Date> {
+        self.places.planner.calendar.as_ref().map(|cal| cal.day)
+    }
+
     pub fn present_calendar(&mut self, agenda: p::Agenda, cx: &mut Context<Self>) {
         let (today, (scope, rev)) = (self.today(), self.store.scope());
+        let current = self.minute_now();
         let plan = &mut self.places.planner;
         let Some(cal) = &mut plan.calendar else {
             return;
         };
-        plan.key = Some((scope, rev, cal.first_of_week()));
-        plan.loading = None;
+        cal.key = Some((scope, rev, cal.first_of_week()));
+        cal.loading = None;
         if !std::mem::replace(&mut cal.placed, true) {
             let first = if cal.shows(today) {
-                Some(now())
+                Some(current)
             } else {
                 let tasks = agenda.tasks.iter().filter_map(Slot::of);
                 tasks.filter(|s| cal.shows(s.day)).map(|s| s.from).min()
@@ -452,6 +483,7 @@ impl Shell {
     /// The day the person picked.
     fn go_to_day(&mut self, day: Date, cx: &mut Context<Self>) {
         self.fold_task(cx);
+        self.places.hours.show_report(false);
         let calendar = self.calendar();
         calendar.day = day;
         calendar.month = None;
@@ -473,8 +505,8 @@ impl Shell {
 
     fn calendar_weeks(&mut self, week: bool, cx: &mut Context<Self>) {
         self.calendar().week = week;
-        if week && self.panel_beside() {
-            self.split_panel(cx);
+        if week {
+            self.show_panel(Some(Panel::Time), cx);
         }
         cx.notify();
     }
@@ -534,7 +566,8 @@ impl Shell {
 
     fn calendar_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
-        let ours = self.places.focus.as_ref().is_some_and(|f| f.is_focused(w));
+        let focus = self.places.hands.time.focus.as_ref();
+        let ours = focus.is_some_and(|f| f.is_focused(w));
         if !ours || k.modifiers.platform || k.modifiers.control || k.modifiers.alt {
             return;
         }
@@ -565,7 +598,7 @@ impl Shell {
             ("p", _) => self.pin_calendar(cx),
             ("t", _) => self.calendar_today(cx),
             ("space", Some(t)) => self.tick_task(t.id, t.done, cx),
-            ("enter", Some(t)) => self.unfold(t.id, false, w, cx),
+            ("enter", Some(t)) => self.unfold_at(At::Time, t.id, w, cx),
             ("backspace" | "delete", Some(t)) => {
                 self.commit_plan(Edit::Change(vec![t.id], Change::Remove), cx)
             }
@@ -631,9 +664,9 @@ impl Shell {
         if cal.writing.take().is_none() {
             return false;
         }
-        self.places.line = None;
-        self.places.written = None;
-        self.focus_place(w, cx);
+        self.places.hands.time.line = None;
+        self.places.hands.time.written = None;
+        self.focus_at(At::Time, w, cx);
         cx.notify();
         true
     }
@@ -643,7 +676,7 @@ impl Shell {
         let Some(slot) = writing.and_then(|c| c.writing) else {
             return;
         };
-        let written = self.places.written.clone();
+        let written = self.places.hands.time.written.clone();
         let Some(mut written) = written.filter(|w| !w.title.is_empty()) else {
             self.cancel_slot(w, cx);
             return;
@@ -653,7 +686,9 @@ impl Shell {
         written.time = Some(clock(slot.from));
         written.duration = Some(slot.long());
         written.later = false;
-        let task = self.places.planner.capture(written, self.today());
+        let mut task = self.places.planner.capture(written, self.today());
+        // The list that is open among the tasks has no part in it.
+        task.project = None;
         self.cancel_slot(w, cx);
         if let Some(agenda) = &mut self.calendar().agenda {
             agenda.tasks.push(p::Planned {
@@ -674,9 +709,9 @@ impl Shell {
         cal.hold = None;
         cal.writing = Some(slot);
         cal.reveal(slot.from);
-        self.places.line = None;
-        self.line("What is it?", Self::save_slot, w, cx);
-        self.focus_line(w, cx);
+        self.places.hands.time.line = None;
+        self.line(At::Time, "What is it?", Self::save_slot, w, cx);
+        self.focus_line(At::Time, w, cx);
         cx.notify();
     }
 }
@@ -699,6 +734,14 @@ impl Shell {
         hold.moved = true;
         self.calendar().hold = Some(hold);
         cx.notify();
+    }
+    /// Enter in the line of a time that was drawn.
+    pub(in crate::shell::places) fn calendar_slot_saved(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_slot(false, w, cx);
     }
     /// Has a task under the pointer, on its way to another time.
     pub(in crate::shell) fn hold_slot(&mut self, title: &str, from: u16, cx: &mut Context<Self>) {

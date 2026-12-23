@@ -91,8 +91,8 @@ pub fn apply(conn: &mut Connection, migrations: &[Migration]) -> rusqlite::Resul
 
 #[path = "product_schema.rs"]
 mod product_schema;
-pub(crate) use product_schema::PRODUCT_STEPS;
-use product_schema::{EMPTY_PROFILE, LATEST};
+use product_schema::EMPTY_PROFILE;
+pub(crate) use product_schema::{LATEST, PRODUCT_STEPS};
 const PROFILE_PREFIX: usize = 55;
 
 fn full_profile(migrations: &[Migration], version: i64) -> bool {
@@ -418,6 +418,7 @@ fn schema_manifest(conn: &Connection) -> rusqlite::Result<Vec<SchemaObject>> {
         67 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 89,
         68 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 90,
         69 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 113,
+        70 => MAX_PROFILE_V54_SCHEMA_OBJECTS + 115,
         _ => MAX_SCHEMA_OBJECTS,
     };
     if !(0..=max_objects).contains(&count) {

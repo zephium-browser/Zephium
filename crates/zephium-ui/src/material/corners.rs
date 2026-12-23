@@ -46,6 +46,11 @@ enum Key {
         turn: Turn,
         tone: u32,
     },
+    Branch {
+        bend: u16,
+        width: u32,
+        inks: [u32; 2],
+    },
 }
 
 /// More than a window ever shows at once. Past it the corners are worked out
@@ -137,5 +142,43 @@ pub fn fill(turn: Turn, tone: Hsla) -> Arc<RenderImage> {
                 ..tone
             }
         })
+    })
+}
+
+/// Where a branch leaves its stem toward the lower right. The stem runs down
+/// at the left side, only as far as it is needed below. Both are one drawing,
+/// so where they part nothing is laid over the other.
+pub fn branch(bend: u16, width: f32, branch: Hsla, below: Option<Hsla>) -> Arc<RenderImage> {
+    let ink = Rgba::from(branch);
+    let stem = below.map(Rgba::from);
+    let key = Key::Branch {
+        bend,
+        width: width.to_bits(),
+        inks: [ink.into(), stem.map_or(0, u32::from)],
+    };
+    kept(key, || {
+        let (r, half) = (f32::from(bend), width / 2.);
+        let side = (r + width).ceil() as u32;
+        // The line the branch ends in starts on a whole pixel.
+        let sunk = half - half.floor();
+        let mut picture = RgbaImage::new(side, side);
+        for (px, py, pixel) in picture.enumerate_pixels_mut() {
+            let (x, y) = (px as f32 + 0.5, py as f32 + 0.5);
+            let away = (x - half - r).hypot((y - sunk).max(0.));
+            let at = if x > half + r {
+                (y - r - sunk).abs()
+            } else {
+                (away - r).abs()
+            };
+            let on = (half - at + 0.5).clamp(0., 1.) * ink.a;
+            let down = stem.map_or(0., |s| (width - x + 0.5).clamp(0., 1.) * s.a);
+            let c = match stem {
+                Some(stem) if down > on => Rgba { a: down, ..stem },
+                _ => Rgba { a: on, ..ink },
+            };
+            let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+            pixel.0 = [byte(c.b), byte(c.g), byte(c.r), byte(c.a)];
+        }
+        Arc::new(RenderImage::new(vec![Frame::new(picture)]))
     })
 }

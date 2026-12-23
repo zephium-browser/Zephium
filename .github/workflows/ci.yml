@@ -161,14 +161,16 @@ jobs:
           scripts/test-content-style-picker.mjs
           crates/zephium-webext-macos/tests/compat.test.mjs
           crates/zephium-webext/src/windows/*.test.mjs
+      # The boundary checks also run if an earlier script failed.
       - run: cargo build --locked -p xtask
-      - run: cargo xtask check-layers
+        if: ${{ !cancelled() }}
+      - run: target/debug/xtask check-layers
         env:
           ZEPHIUM_LAYER_PARENT: "1"
       - name: Security review deadlines (warn only)
         run: |
-          cargo xtask check-engine-floors
-          cargo xtask check-advisory-exceptions
+          target/debug/xtask check-engine-floors
+          target/debug/xtask check-advisory-exceptions
       # The fork-lock gate inspects the Windows graph offline, so every target's
       # crates must be downloaded first.
       - run: |
@@ -176,12 +178,12 @@ jobs:
           for fork in adblock wry gpui-fast-windows; do
             cargo fetch --locked --manifest-path "vendor/${fork}/Cargo.toml"
           done
-      - run: cargo xtask check-security-fork-locks
-      - run: cargo xtask check-agentic-probe-boundary
+      - run: target/debug/xtask check-security-fork-locks
+      - run: target/debug/xtask check-agentic-probe-boundary
         if: ${{ !cancelled() }}
-      - run: cargo xtask check-page-reader-boundary
+      - run: target/debug/xtask check-page-reader-boundary
         if: ${{ !cancelled() }}
-      - run: cargo xtask check-page-assist-boundary
+      - run: target/debug/xtask check-page-assist-boundary
         if: ${{ !cancelled() }}
       - name: Check both shipping graphs and all workspace advisories
         if: ${{ !cancelled() }}

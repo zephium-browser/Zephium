@@ -1,0 +1,457 @@
+//! Where a workspace stands: what waits for the person, what is ready, who is
+//! at it and what comes next. A few words of it stand beside the workspace's
+//! name, and the rest comes out of them.
+
+use std::ops::Range;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    div, AnyElement, Context, Div, FontWeight, HighlightStyle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledText,
+};
+use zephium_ui::parts::{Body, Button, ButtonSize, Opens, Stand, StandMark, Typed as _};
+use zephium_ui::tokens::{line, radius, size, space, text, ActiveLook as _, Look};
+
+use super::places::{Act, Need, TaskRow, TaskState};
+use super::work::{self, At, Job};
+use super::Shell;
+
+/// How many lines of each it shows.
+const LINES: usize = 4;
+/// How much of its size a letter is wide, on the whole.
+const LETTER: f32 = 0.52;
+
+#[derive(Default)]
+struct Standing {
+    /// Which of the waiting are somebody's question.
+    asks: Vec<SharedString>,
+    moves: Vec<Job>,
+    waits: Vec<Need>,
+    ready: Vec<Job>,
+    next: Vec<TaskRow>,
+    /// Of the person's own: how many are done, and how many there are.
+    done: (usize, usize),
+}
+
+/// One sentence after the other, and where in them names stand.
+#[derive(Default)]
+struct Told {
+    words: String,
+    names: Vec<Range<usize>>,
+}
+
+impl Told {
+    fn name(&mut self, name: &str) {
+        let from = self.words.len();
+        self.words.push_str(name.trim());
+        self.names.push(from..self.words.len());
+    }
+
+    /// "Search, Voice and 2 more are at work."
+    fn say<'a>(&mut self, names: impl ExactSizeIterator<Item = &'a str>, one: &str, many: &str) {
+        let all = names.len();
+        if all == 0 {
+            return;
+        }
+        if !self.words.is_empty() {
+            self.words.push(' ');
+        }
+        let shown = if all > 3 { 2 } else { all };
+        for (i, name) in names.take(shown).enumerate() {
+            if i > 0 {
+                let last = i + 1 == all;
+                self.words.push_str(if last { " and " } else { ", " });
+            }
+            self.name(name);
+        }
+        if all > shown {
+            self.words.push_str(&format!(" and {} more", all - shown));
+        }
+        self.words.push(' ');
+        self.words.push_str(if all == 1 { one } else { many });
+        self.words.push('.');
+    }
+}
+
+impl Standing {
+    fn is_empty(&self) -> bool {
+        self.moves.is_empty()
+            && self.waits.is_empty()
+            && self.ready.is_empty()
+            && self.next.is_empty()
+    }
+
+    /// Who it is about, by name: what the person has to know first.
+    fn say(&self) -> Told {
+        let mut told = Told::default();
+        let names = |jobs: &'_ [Job], failed: bool| {
+            let jobs = jobs.iter().filter(|job| failed == (job.at == At::Failed));
+            jobs.map(|job| job.title.clone()).collect::<Vec<_>>()
+        };
+        let (needs, need) = ("needs an answer from you", "need an answer from you");
+        told.say(self.asks.iter().map(AsRef::as_ref), needs, need);
+        let ready = names(&self.ready, false);
+        let ready = ready.iter().map(AsRef::as_ref);
+        told.say(ready, "is ready to look at", "are ready to look at");
+        let failed = names(&self.ready, true);
+        let failed = failed.iter().map(AsRef::as_ref);
+        told.say(failed, "couldn’t be finished", "couldn’t be finished");
+        if told.words.is_empty() {
+            let moves = self.moves.iter().map(|job| job.title.as_ref());
+            told.say(moves, "is at work", "are at work");
+        }
+        if told.words.is_empty()
+            && let Some(task) = self.next.first()
+        {
+            told.words.push_str("Next is ");
+            told.name(&task.title);
+            if let Some(time) = &task.time {
+                told.words.push_str(&format!(" at {time}"));
+            }
+            told.words.push('.');
+        }
+        told
+    }
+
+    /// The one thing that is said beside the name.
+    fn short(&self) -> (bool, String) {
+        let waits = self.waits.len();
+        if let ([name], 1) = (&*self.asks, waits) {
+            let words = match brief(name) {
+                true => format!("{name} asks you"),
+                false => "A question for you".into(),
+            };
+            (true, words)
+        } else if waits > 0 {
+            let waits = match waits {
+                1 => "1 waits for you".into(),
+                n => format!("{n} wait for you"),
+            };
+            (true, waits)
+        } else if let [job] = &*self.ready {
+            let words = match brief(&job.title) {
+                true => format!("{} is ready", job.title),
+                false => "Ready to look at".into(),
+            };
+            (false, words)
+        } else if !self.ready.is_empty() {
+            (false, format!("{} are ready", self.ready.len()))
+        } else if !self.moves.is_empty() {
+            (false, format!("{} at work", self.moves.len()))
+        } else if self.done.0 == 0 {
+            (false, format!("{} to do", self.done.1))
+        } else {
+            (false, format!("{} of {} done", self.done.0, self.done.1))
+        }
+    }
+}
+
+/// Whether a name can be said beside the workspace's own.
+fn brief(name: &str) -> bool {
+    name.chars().count() <= 14
+}
+
+/// How wide it is, once it is open.
+fn wide() -> Pixels {
+    size::peek() * 1.5
+}
+
+fn lines(words: &str, size: Pixels, wide: Pixels) -> f32 {
+    let a_line = (wide / (size * LETTER)).max(8.);
+    (words.chars().count() as f32 / a_line).ceil().max(1.)
+}
+
+impl Shell {
+    fn standing(&self) -> Option<Standing> {
+        let here = self.workspace()?;
+        let mut standing = Standing {
+            waits: self.waits_in(here),
+            ..Default::default()
+        };
+        for job in self.jobs() {
+            if job.place.as_ref().is_none_or(|(id, _)| *id != here) {
+                continue;
+            }
+            match job.at {
+                At::Asks => standing.asks.push(job.title),
+                At::Working => standing.moves.push(job),
+                At::Ready | At::Failed => standing.ready.push(job),
+                _ => {}
+            }
+        }
+        let tasks = self.places.tasks.tasks.iter();
+        let own: Vec<_> = tasks
+            .filter(|t| !t.agent && t.workspace.as_ref().is_some_and(|(id, _)| *id == here))
+            .collect();
+        let done = own.iter().filter(|t| t.state == TaskState::Done).count();
+        standing.done = (done, own.len());
+        standing.next = own.into_iter().filter(|t| !t.is_over()).cloned().collect();
+        let next = &mut standing.next;
+        next.sort_by_key(|t| (t.due.is_none(), t.due, t.time.is_none(), t.time.clone()));
+        (!standing.is_empty()).then_some(standing)
+    }
+
+    /// The few words beside the name of the workspace.
+    pub(super) fn standing_short(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.is_today() || self.store.link.private {
+            return None;
+        }
+        let standing = self.standing()?;
+        let (waits, short) = standing.short();
+        let look = cx.look();
+        let (high, body) = self.standing_body(&standing, &look, cx);
+        let pill = move |open: bool, press: zephium_ui::parts::Handler| {
+            div()
+                .id("standing")
+                .role(gpui::Role::Button)
+                .aria_label(short.clone())
+                .aria_expanded(open)
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(space::s6())
+                .h(size::control_s())
+                .max_w(size::peek())
+                .px(space::s8())
+                .rounded_full()
+                .cursor_pointer()
+                .hover(|el| el.bg(look.fill.quiet_hover))
+                .when(open, |el| el.bg(look.fill.quiet))
+                .when(waits, |el| el.child(dot(&look)))
+                .step(text::small())
+                .text_color(look.ink.secondary)
+                .child(div().min_w_0().one_line().child(short))
+                .on_click(move |_, w, cx| press(w, cx))
+        };
+        let opens = Opens::new(
+            "standing-opens",
+            pill,
+            Body::Panel(gpui::size(wide(), high), body),
+        );
+        #[cfg(any(test, all(debug_assertions, feature = "check-app")))]
+        let opens = opens.asked(self.work.unfolds);
+        Some(opens.into_any_element())
+    }
+
+    fn standing_body(
+        &self,
+        standing: &Standing,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> (Pixels, AnyElement) {
+        let inner = wide() - space::s16() * 2.;
+        let told = standing.say();
+        let mut high = space::s16() + space::s12();
+        let mut parts: Vec<AnyElement> = Vec::new();
+        if !told.words.is_empty() {
+            let step = text::reading();
+            high += step.line * lines(&told.words, step.size, inner);
+            let name = HighlightStyle {
+                font_weight: Some(FontWeight::SEMIBOLD),
+                ..Default::default()
+            };
+            let names = told.names.into_iter().map(|at| (at, name));
+            let words = StyledText::new(told.words).with_highlights(names);
+            let sentence = div().step(step).text_color(look.ink.primary);
+            parts.push(sentence.child(words).into_any_element());
+        }
+        for (i, need) in standing.waits.iter().take(2).enumerate() {
+            let asks = text::label();
+            high += space::s12() * 3. + text::small().line + size::control_m() + space::s8();
+            high += asks.line * lines(&need.asks, asks.size, inner).min(2.);
+            parts.push(self.standing_need(i, need, look, cx).into_any_element());
+        }
+        let (failed, ready): (Vec<_>, Vec<_>) =
+            (standing.ready.iter()).partition(|job| job.at == At::Failed);
+        let [ready, failed] = [ready, failed].map(|jobs| {
+            let jobs = jobs.into_iter().take(LINES);
+            jobs.map(|job| self.standing_job(job, look, cx))
+                .collect::<Vec<_>>()
+        });
+        let moves = standing.moves.iter().take(LINES);
+        let moves: Vec<_> = moves.map(|job| self.standing_job(job, look, cx)).collect();
+        let next = standing.next.iter().take(LINES);
+        let next: Vec<_> = next.map(|t| self.standing_task(t, look, cx)).collect();
+        let lists = [
+            ("Ready to look at", ready),
+            ("Couldn’t be finished", failed),
+            ("At work", moves),
+            ("Next for you", next),
+        ];
+        for (name, rows) in lists {
+            if rows.is_empty() {
+                continue;
+            }
+            high += space::s12() + text::small().line + space::s4();
+            high += size::control_m() * rows.len() as f32;
+            let head = div()
+                .step(text::small())
+                .text_color(look.ink.tertiary)
+                .pb(space::s4())
+                .child(name);
+            parts.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .pt(space::s12())
+                    .child(head)
+                    .children(rows)
+                    .into_any_element(),
+            );
+        }
+        let body = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .px(space::s16())
+            .pt(space::s16())
+            .pb(space::s12())
+            .children(parts);
+        (high, body.into_any_element())
+    }
+
+    fn standing_need(&self, i: usize, need: &Need, look: &Look, cx: &mut Context<Self>) -> Div {
+        let answers = need.answers.iter().enumerate().rev();
+        let answers: Vec<_> = answers
+            .map(|(j, (name, kind, act))| {
+                let (shell, act) = (cx.weak_entity(), act.clone());
+                Button::new(("standing-answer", i * 8 + j), name.clone())
+                    .kind(*kind)
+                    .size(ButtonSize::Medium)
+                    .on_press(move |w, cx| {
+                        let _ = shell.update(cx, |s, cx| s.need_act(&act, w, cx));
+                    })
+            })
+            .collect();
+        let words = |words: SharedString, step, ink| {
+            div().step(step).text_color(ink).line_clamp(2).child(words)
+        };
+        let about = if need.about.is_empty() {
+            "Waits for you".into()
+        } else {
+            need.about.clone()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .mt(space::s12())
+            .pt(space::s12())
+            .pb(space::s4())
+            .border_t(line::edge())
+            .border_color(look.guide)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::s6())
+                    .child(dot(look))
+                    .child(words(about, text::small(), look.ink.secondary)),
+            )
+            .child(words(need.asks.clone(), text::label(), look.ink.primary))
+            .child(
+                div()
+                    .flex()
+                    .pt(space::s8())
+                    .gap(space::s8())
+                    .children(answers),
+            )
+    }
+
+    fn standing_job(&self, job: &Job, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let id = job.id;
+        let mark = work::mark(&self.doer_face(&job.doer), job.at, size::icon_m(), look);
+        self.standing_row(mark, job.title.clone(), job.line.clone(), look)
+            .id(SharedString::from(format!("standing-job-{id}")))
+            .on_click(cx.listener(move |s, _, w, cx| s.open_work(id, w, cx)))
+            .into_any_element()
+    }
+
+    fn standing_task(&self, task: &TaskRow, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let id = task.id;
+        let mark = StandMark::new(Stand::Todo).size(size::icon_s());
+        let when = task.time.clone().or_else(|| {
+            let day = super::places::words::say_day(task.due?, self.today());
+            Some(day.into())
+        });
+        self.standing_row(mark.into_any_element(), task.title.clone(), "".into(), look)
+            .children(when.map(|when: SharedString| {
+                div()
+                    .flex_none()
+                    .step(text::small())
+                    .figures()
+                    .text_color(look.ink.tertiary)
+                    .child(when)
+            }))
+            .id(SharedString::from(format!("standing-task-{id}")))
+            .on_click(cx.listener(move |s, _, w, cx| s.need_act(&Act::Task(id), w, cx)))
+            .into_any_element()
+    }
+
+    fn standing_row(
+        &self,
+        mark: AnyElement,
+        name: SharedString,
+        about: SharedString,
+        look: &Look,
+    ) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap(space::s8())
+            .h(size::control_m())
+            .mx(-space::s8())
+            .px(space::s8())
+            .rounded(radius::row())
+            .cursor_pointer()
+            .hover(|el| el.bg(look.fill.quiet))
+            .child(mark)
+            .child(
+                div()
+                    .one_line()
+                    .step(text::label())
+                    .text_color(look.ink.primary)
+                    .child(name),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .when(!about.is_empty(), |el| el.min_w(gpui::relative(0.4)))
+                    .one_line()
+                    .step(text::body())
+                    .text_color(look.ink.tertiary)
+                    .child(about),
+            )
+    }
+}
+
+fn dot(look: &Look) -> Div {
+    div()
+        .flex_none()
+        .size(size::dot())
+        .rounded_full()
+        .bg(look.status.wait.solid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_tells_names_and_not_numbers() {
+        let mut told = Told::default();
+        told.say(["Window"].into_iter(), "asks", "ask");
+        told.say(["A", "B", "C", "D"].into_iter(), "is ready", "are ready");
+        told.say([].into_iter(), "x", "x");
+        assert_eq!(told.words, "Window asks. A, B and 2 more are ready.");
+        let names: Vec<_> = told
+            .names
+            .iter()
+            .map(|at| &told.words[at.clone()])
+            .collect();
+        assert_eq!(names, ["Window", "A", "B"]);
+        let mut two = Told::default();
+        two.say(["A", "B"].into_iter(), "is", "are");
+        assert_eq!(two.words, "A and B are.");
+    }
+}

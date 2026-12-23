@@ -1,6 +1,6 @@
 use super::*;
 impl Worker {
-    async fn closed_pages(&self, scope: Scope) -> Result<Arc<[(CardId, Revision, String)]>> {
+    async fn closed_pages(&self, scope: Scope) -> Result<Arc<[p::ClosedPage]>> {
         if self.private {
             return Ok(Arc::default());
         }
@@ -398,6 +398,11 @@ impl Worker {
         changes.extend(refresh);
         for change in changes {
             match change {
+                Change::Closed => {
+                    let v = Arc::make_mut(&mut state.canvas);
+                    v.closed = self.closed_pages(scope).await?;
+                    v.revision = op.revision;
+                }
                 Change::Task(_) => {
                     attention = true;
                     outline = true;

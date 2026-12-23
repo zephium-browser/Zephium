@@ -191,7 +191,7 @@ impl Shell {
         room: Bounds<Pixels>,
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, Bounds<Pixels>)> {
-        if self.places.open.is_some() && !self.panel_beside() || self.top.value() < 0.99 {
+        if self.places.open.is_some() || self.top.value() < 0.99 {
             return None;
         }
         let page = self.store.state.pages.cards.get(&id).cloned();

@@ -23,6 +23,10 @@ pub(super) enum Subject {
     Note(crate::model::ResourceId),
     /// All of the notes.
     Notes,
+    /// A page of the history.
+    Visit(i64),
+    /// A bookmark or a folder of them.
+    Kept(i64),
     /// Something of a task, or of its list.
     Task(super::places::planner::TaskMenu),
 }
@@ -127,6 +131,8 @@ impl Shell {
             Subject::Extension(id) => self.extension_menu(id, cx),
             Subject::Note(id) => self.render_note_menu(id, cx),
             Subject::Notes => self.render_notes_menu(cx),
+            Subject::Visit(id) => self.render_visit_menu(id, cx),
+            Subject::Kept(id) => self.render_kept_menu(id, cx),
             Subject::Task(menu) => self.render_task_menu(menu, cx),
         }?;
         let element = menu_at(&flyout, menu, window, cx);

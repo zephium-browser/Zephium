@@ -20,6 +20,7 @@ use zephium_ui::parts::{Body, Button, ButtonSize, Menu, MenuItem, Opens, Typed a
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{motion, size, space, text, ActiveLook as _};
 
+use super::flow::FlowIntent;
 use super::Shell;
 use crate::model::{CardId, CardKind};
 
@@ -40,6 +41,8 @@ pub(super) struct Front {
     site: site::Site,
     read: reading::Read,
     pub talk: Option<talk::Talk>,
+    /// What was being written to the agent beside the page before this one.
+    draft: Option<gpui::Entity<zephium_ui::parts::inline::TextareaState>>,
     pub beside: Option<beside::Beside>,
     sides: beside::Sides,
     /// The field's way to the side it belongs to.
@@ -102,6 +105,7 @@ impl Shell {
                 beside: was.beside,
                 sides: was.sides,
                 field: was.field,
+                draft: was.talk.map(|talk| talk.input).or(was.draft),
                 ..Default::default()
             };
         }
@@ -349,6 +353,20 @@ impl Shell {
             item("page-print", "Print…", Sign::Print, "page.print")
                 .on_press(ask(|| PageAsk::Print)),
         ];
+        let pointing = self.flow.grab.is_some() || self.connected.workflow.pointing;
+        let flow = |intent: FlowIntent| {
+            self.on_shell(cx, move |s, _, cx| s.flow_intent(intent.clone(), cx))
+        };
+        let take = vec![
+            MenuItem::new("page-grab", "Take a piece of this page")
+                .sign(Sign::Crop)
+                .disabled(pointing)
+                .on_press(flow(FlowIntent::Grab)),
+            MenuItem::new("page-record", "Record a workflow here")
+                .sign(Sign::Record)
+                .disabled(pointing || self.flow.recorder.is_some())
+                .on_press(flow(FlowIntent::Record)),
+        ];
         let under = vec![
             item("page-inspect", "Inspector", Sign::Code, "page.devtools").on_press(self.on_shell(
                 cx,
@@ -380,6 +398,7 @@ impl Shell {
         }
         let menu = Menu::new("page-menu", size::menu_wide())
             .group(read)
+            .group(take)
             .group(keep)
             .group(under);
         let more = Opens::new(

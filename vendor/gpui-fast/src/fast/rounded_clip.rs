@@ -18,6 +18,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Shape {
     pub(crate) bounds: Bounds<ScaledPixels>,
+    /// A negative one hollows its corner: a quarter disc around it is left out.
     pub(crate) radii: Corners<Size<ScaledPixels>>,
 }
 
@@ -125,6 +126,9 @@ impl Shape {
             }
             let x = (position.x.0 - corner.x.0) * dx;
             let y = (position.y.0 - corner.y.0) * dy;
+            if rx < 0. {
+                return x.hypot(y) >= -rx;
+            }
             x >= rx || y >= ry || ((x - rx) / rx).powi(2) + ((y - ry) / ry).powi(2) <= 1.
         })
     }
@@ -223,6 +227,53 @@ pub(crate) fn paint_children(
     record(&mut window.next_frame.scene, ClipOperation::Begin(shape));
     paint(window, cx);
     record(&mut window.next_frame.scene, ClipOperation::End);
+}
+
+impl Window {
+    /// Opens the window's content: what was painted so far within `bounds` is
+    /// erased, and what stands behind the window's content shows there, as its
+    /// material does. What is painted later covers it. `key` tells apart the
+    /// openings of one frame. A negative radius hollows its corner instead of
+    /// rounding it: a quarter disc around the corner stays.
+    ///
+    /// Renderers that cannot erase draw nothing for it.
+    pub fn paint_opening(&mut self, key: u32, bounds: Bounds<Pixels>, radii: Corners<Pixels>) {
+        self.invalidator.debug_assert_paint();
+        let scale = self.scale_factor();
+        let bounds = self.snap_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        if bounds.intersect(&content_mask.bounds).is_empty() {
+            return;
+        }
+        let round = |radius: Pixels| {
+            let radius = ScaledPixels(f32::from(radius) * scale);
+            size(radius, radius)
+        };
+        let shape = (radii != Corners::default()).then(|| Shape {
+            bounds,
+            radii: Corners {
+                top_left: round(radii.top_left),
+                top_right: round(radii.top_right),
+                bottom_right: round(radii.bottom_right),
+                bottom_left: round(radii.bottom_left),
+            },
+        });
+        let scene = &mut self.next_frame.scene;
+        if let Some(shape) = shape {
+            record(scene, ClipOperation::Begin(shape));
+        }
+        scene.insert_primitive(crate::PaintNativeView {
+            order: 0,
+            id: crate::NativeViewId::for_opening(key),
+            hitbox_id: crate::HitboxId::NOWHERE,
+            bounds,
+            content_mask,
+            background: crate::Hsla::transparent_black(),
+        });
+        if shape.is_some() {
+            record(scene, ClipOperation::End);
+        }
+    }
 }
 
 /// Explicit operation markers distinguish scope ownership even when a parent

@@ -1,16 +1,20 @@
 //! Tells what saved results pages hold: `captured FILE...`, each a `url` and
-//! the `snapshot` the reader made of it.
+//! the `snapshot` the reader made of it. `FILE.news.json` beside one is the
+//! page of news to the same words.
 use zephium_core::search::SearchEngine;
 use zephium_search::*;
 
-struct Page(String);
+struct Page(String, Option<String>);
 impl ResultsSource for Page {
     fn load(&self, url: url::Url) -> Reading<std::result::Result<ResultsPage, PageFailure>> {
-        let html = self.0.clone();
+        let html = match url.query_pairs().any(|(k, v)| k == "tbm" && v == "nws") {
+            true => self.1.clone(),
+            false => Some(self.0.clone()),
+        };
         Box::pin(async move {
             Ok(ResultsPage {
                 url,
-                html,
+                html: html.ok_or(PageFailure::External)?,
                 truncated: false,
             })
         })
@@ -41,18 +45,21 @@ async fn main() {
             .expect("words")
             .1
             .to_string();
-        let html = page["snapshot"]
-            .as_str()
-            .expect("snapshot")
-            .trim_start_matches(|c: char| c.is_ascii_digit())
-            .to_owned();
+        let snapshot = |page: &serde_json::Value| {
+            let html = page["snapshot"].as_str().expect("snapshot");
+            html.trim_start_matches(|c: char| c.is_ascii_digit())
+                .to_owned()
+        };
+        let html = snapshot(&page);
+        let news = std::fs::read(file.replace(".json", ".news.json")).ok();
+        let news = news.map(|news| snapshot(&serde_json::from_slice(&news).expect("json")));
         let engine = if url.host_str().is_some_and(|h| h.contains("google")) {
             SearchEngine::Google
         } else {
             SearchEngine::DuckDuckGo
         };
         println!("\n=== {file}  \"{query}\"");
-        let reader = Page(html);
+        let reader = Page(html, news);
         let found = HiddenPage {
             engine,
             reader: &reader,
@@ -75,7 +82,25 @@ async fn main() {
             "  [{}] official {} about {:?} facts {:?} said {:?}",
             sheet.name, sheet.official, sheet.about, sheet.facts, sheet.said
         );
+        println!(
+            "  thing {} word {} town {} behind {}",
+            sheet.thing, sheet.is_word, sheet.wants_town, sheet.behind
+        );
+        for meet in &sheet.meets {
+            let [a, b] = &meet.sides;
+            let told = (&meet.state, &meet.day, &meet.time, &meet.cup);
+            println!(
+                "  meet {} {:?} : {:?} {} {told:?}",
+                a.name, a.score, b.score, b.name
+            );
+        }
+        for p in &sheet.about_it {
+            println!("  about it {} | {}", short(&p.title), p.site);
+        }
         for (i, p) in sheet.pages.iter().enumerate() {
+            if let Some(open) = &p.open {
+                print!("  <{open}>");
+            }
             println!(
                 "  {}. {} | {} {:?} | {:?} {:?} {:?} | picture {} | {:?}",
                 i + 1,
@@ -120,8 +145,10 @@ async fn main() {
         }
         for s in &sheet.shots {
             println!(
-                "  picture {} of {:?}",
+                "  picture {} {:?}x{:?} of {:?}",
                 short(&s.name),
+                s.picture.width.unwrap_or_default(),
+                s.picture.height.unwrap_or_default(),
                 s.page.as_ref().map(|p| &p.1)
             );
         }

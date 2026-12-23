@@ -78,7 +78,6 @@ impl Shell {
             return None;
         };
         if self.places.open.is_some()
-            || self.front.talk.is_some()
             || self.open_page_id().is_none()
             || !matches!(self.card(id)?.kind, CardKind::Page(_))
             || self.store.state.canvas.bindings.anonymous.contains(&id)

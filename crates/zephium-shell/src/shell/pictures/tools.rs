@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::model::ResourceId;
+use crate::shell::places::hands::At;
 use crate::shell::places::planner::TaskMenu;
 use crate::shell::places::Panel;
 use zephium_core::product::{
@@ -10,7 +11,7 @@ use zephium_core::product::{
 };
 use zephium_core::tasks::{Date, TaskPriority as Weight, TaskStep};
 
-fn task(title: &str, due: Option<Date>) -> Task {
+pub(super) fn task(title: &str, due: Option<Date>) -> Task {
     Task {
         plan: Box::default(),
         id: ResourceId::generate(),
@@ -34,7 +35,7 @@ fn task(title: &str, due: Option<Date>) -> Task {
     }
 }
 
-fn steps(done: usize, names: &[&str]) -> Vec<TaskStep> {
+pub(super) fn steps(done: usize, names: &[&str]) -> Vec<TaskStep> {
     let steps = names.iter().enumerate();
     steps
         .map(|(i, name)| TaskStep {
@@ -195,9 +196,7 @@ pub(super) fn tasks(shots: &mut Shots) -> anyhow::Result<()> {
     field::pages(shots)?;
     seed(shots)?;
     page(shots)?;
-    shots
-        .bench
-        .update(|s, _, cx| s.show_panel(Some(Panel::Tasks), cx))?;
+    shots.bench.update(|s, _, cx| s.bring(Panel::Tasks, cx))?;
     shots.film("01-comes", 8)?;
     shots.take("02-beside")?;
     shots.bench.update(|s, _, cx| {
@@ -227,9 +226,9 @@ pub(super) fn tasks(shots: &mut Shots) -> anyhow::Result<()> {
             }
         })?;
         shots.take(n)?;
-        shots.bench.update(|s, _, _| s.menu = None)?;
+        press(shots, keys("escape", 1))?;
     }
-    shots.bench.update(|s, w, cx| s.places_escape(w, cx))?;
+    shots.bench.update(|s, w, cx| s.escape(w, cx))?;
     shots.take("11-folded")?;
     shots
         .bench
@@ -247,15 +246,15 @@ pub(super) fn tasks(shots: &mut Shots) -> anyhow::Result<()> {
     })?;
     shots.take("14-found")?;
     shots.bench.update(|s, w, cx| {
-        s.places_escape(w, cx);
-        s.split_panel(cx);
+        s.escape(w, cx);
+        s.split_panel(Panel::Tasks, cx);
     })?;
     shots.film("15-grows", 8)?;
     shots.take("16-whole")?;
     open(shots, "Prepare the winter catalogue")?;
     shots.take("17-whole-open")?;
     shots.bench.update(|s, w, cx| {
-        s.places_escape(w, cx);
+        s.escape(w, cx);
         s.tasks_on_board(cx);
     })?;
     shots.rest()?;
@@ -272,7 +271,7 @@ pub(super) fn tasks(shots: &mut Shots) -> anyhow::Result<()> {
     open(shots, "Prepare the winter catalogue")?;
     shots.take("19-board-open")?;
     shots.bench.update(|s, w, cx| {
-        s.places_escape(w, cx);
+        s.escape(w, cx);
         s.tasks_in_list(TaskList::Anytime, w, cx);
     })?;
     shots.take("20-anytime")?;
@@ -284,7 +283,7 @@ pub(super) fn tasks(shots: &mut Shots) -> anyhow::Result<()> {
             agent: true,
             ..TaskRow::new(ResourceId::generate(), title.to_owned(), at)
         };
-        s.split_panel(cx);
+        s.split_panel(Panel::Tasks, cx);
         s.set_tasks(
             TasksView {
                 tasks: vec![
@@ -310,11 +309,11 @@ pub(super) fn tasks(shots: &mut Shots) -> anyhow::Result<()> {
 pub(super) fn empty(shots: &mut Shots) -> anyhow::Result<()> {
     field::pages(shots)?;
     page(shots)?;
+    shots.bench.update(|s, _, cx| s.bring(Panel::Tasks, cx))?;
+    shots.take("beside")?;
     shots
         .bench
-        .update(|s, _, cx| s.show_panel(Some(Panel::Tasks), cx))?;
-    shots.take("beside")?;
-    shots.bench.update(|s, _, cx| s.split_panel(cx))?;
+        .update(|s, _, cx| s.split_panel(Panel::Tasks, cx))?;
     shots.take("whole")
 }
 
@@ -359,9 +358,7 @@ pub(super) fn time(shots: &mut Shots) -> anyhow::Result<()> {
     })?;
     shots.bench.settle(|_| true, |s| s.settled_tasks())?;
     page(shots)?;
-    shots
-        .bench
-        .update(|s, _, cx| s.show_panel(Some(Panel::Time), cx))?;
+    shots.bench.update(|s, _, cx| s.bring(Panel::Time, cx))?;
     shots.rest()?;
     shots.take("01-beside")?;
     shots.bench.update(|s, w, cx| {
@@ -393,9 +390,9 @@ pub(super) fn time(shots: &mut Shots) -> anyhow::Result<()> {
         .update(|s, _, cx| s.hold_slot("Swim", 17 * 60, cx))?;
     shots.take("05-moves")?;
     shots.bench.update(|s, w, cx| {
-        s.places_escape(w, cx);
+        s.escape(w, cx);
         if let Some(id) = s.planned("Swim") {
-            s.unfold(id, false, w, cx);
+            s.unfold_at(At::Time, id, w, cx);
         }
     })?;
     shots.take("06-open")?;
@@ -431,12 +428,12 @@ pub(super) fn time(shots: &mut Shots) -> anyhow::Result<()> {
     shots.take("13-week")?;
     shots.bench.update(|s, w, cx| {
         if let Some(id) = s.planned("Print the captions") {
-            s.unfold(id, false, w, cx);
+            s.unfold_at(At::Time, id, w, cx);
         }
     })?;
     shots.take("14-week-open")?;
     shots.bench.update(|s, w, cx| {
-        s.places_escape(w, cx);
+        s.escape(w, cx);
         let today = s.today();
         s.open_calendar_on(today, false, w, cx);
     })?;
@@ -475,7 +472,9 @@ pub(super) fn time(shots: &mut Shots) -> anyhow::Result<()> {
         s.present_time(data, cx);
     })?;
     shots.take("17-spent")?;
-    shots.bench.update(|s, _, cx| s.split_panel(cx))?;
+    shots
+        .bench
+        .update(|s, _, cx| s.split_panel(Panel::Time, cx))?;
     shots.take("18-spent-beside")
 }
 
@@ -483,11 +482,11 @@ pub(super) fn time(shots: &mut Shots) -> anyhow::Result<()> {
 pub(super) fn empty_time(shots: &mut Shots) -> anyhow::Result<()> {
     field::pages(shots)?;
     page(shots)?;
+    shots.bench.update(|s, _, cx| s.bring(Panel::Time, cx))?;
+    shots.take("beside")?;
     shots
         .bench
-        .update(|s, _, cx| s.show_panel(Some(Panel::Time), cx))?;
-    shots.take("beside")?;
-    shots.bench.update(|s, _, cx| s.split_panel(cx))?;
+        .update(|s, _, cx| s.split_panel(Panel::Time, cx))?;
     shots.take("whole")
 }
 
@@ -535,9 +534,7 @@ fn write_notes(shots: &mut Shots) -> anyhow::Result<()> {
             })));
         }
     })?;
-    shots
-        .bench
-        .update(|s, _, cx| s.show_panel(Some(Panel::Notes), cx))?;
+    shots.bench.update(|s, _, cx| s.bring(Panel::Notes, cx))?;
     for _ in 0..20 {
         shots.rest()?;
         let there = shots.bench.read(|s| s.notes_listed());
@@ -582,7 +579,9 @@ pub(super) fn notebook(shots: &mut Shots) -> anyhow::Result<()> {
         .bench
         .update(|s, w, cx| s.mark_line(1, 22..27, w, cx))?;
     shots.take("07-marked")?;
-    shots.bench.update(|s, _, cx| s.split_panel(cx))?;
+    shots
+        .bench
+        .update(|s, _, cx| s.split_panel(Panel::Notes, cx))?;
     shots.film("08-grows", 8)?;
     shots.take("09-whole")?;
     shots
@@ -595,7 +594,10 @@ pub(super) fn notebook(shots: &mut Shots) -> anyhow::Result<()> {
 }
 
 /// Presses each key as a person does, and lets the window follow.
-fn press(shots: &mut Shots, keys: impl Iterator<Item = gpui::Keystroke>) -> anyhow::Result<()> {
+pub(super) fn press(
+    shots: &mut Shots,
+    keys: impl Iterator<Item = gpui::Keystroke>,
+) -> anyhow::Result<()> {
     let bench = &mut *shots.bench;
     for key in keys {
         bench.cx.update_window(bench.window, |_, w, cx| {
@@ -607,7 +609,7 @@ fn press(shots: &mut Shots, keys: impl Iterator<Item = gpui::Keystroke>) -> anyh
     Ok(())
 }
 
-fn keys(key: &'static str, times: usize) -> impl Iterator<Item = gpui::Keystroke> {
+pub(super) fn keys(key: &'static str, times: usize) -> impl Iterator<Item = gpui::Keystroke> {
     (0..times).filter_map(move |_| gpui::Keystroke::parse(key).ok())
 }
 
@@ -630,9 +632,7 @@ fn types(shots: &mut Shots, lines: &str) -> anyhow::Result<()> {
 pub(super) fn writing(shots: &mut Shots) -> anyhow::Result<()> {
     field::pages(shots)?;
     page(shots)?;
-    shots
-        .bench
-        .update(|s, _, cx| s.show_panel(Some(Panel::Notes), cx))?;
+    shots.bench.update(|s, _, cx| s.bring(Panel::Notes, cx))?;
     shots.rest()?;
     shots.bench.update(|s, w, cx| s.start_note("", w, cx))?;
     shots.rest()?;
@@ -661,20 +661,22 @@ pub(super) fn writing(shots: &mut Shots) -> anyhow::Result<()> {
         "\n\n1. One\nTwo\n\n> Start with the palest ink.\n\n```\nlet ink = 3;",
     )?;
     shots.take("06-more")?;
-    shots.bench.update(|s, _, cx| s.split_panel(cx))?;
+    shots
+        .bench
+        .update(|s, _, cx| s.split_panel(Panel::Notes, cx))?;
     shots.take("07-whole")
 }
 
 pub(super) fn empty_notes(shots: &mut Shots) -> anyhow::Result<()> {
     field::pages(shots)?;
     page(shots)?;
-    shots
-        .bench
-        .update(|s, _, cx| s.show_panel(Some(Panel::Notes), cx))?;
+    shots.bench.update(|s, _, cx| s.bring(Panel::Notes, cx))?;
     shots.take("beside")?;
     shots.bench.update(|s, w, cx| s.show_all_notes(w, cx))?;
     shots.take("list")?;
-    shots.bench.update(|s, _, cx| s.split_panel(cx))?;
+    shots
+        .bench
+        .update(|s, _, cx| s.split_panel(Panel::Notes, cx))?;
     shots.take("whole")
 }
 
@@ -684,9 +686,7 @@ pub(super) fn bell(shots: &mut Shots) -> anyhow::Result<()> {
     use zephium_core::product::{Due, Reminders};
     field::pages(shots)?;
     page(shots)?;
-    shots
-        .bench
-        .update(|s, _, cx| s.show_panel(Some(Panel::Needs), cx))?;
+    shots.bench.update(|s, _, cx| s.bring(Panel::Needs, cx))?;
     shots.take("00-nothing")?;
     shots.bench.update(|s, w, cx| {
         let row = |title: &str, state, detail: &str| TaskRow {
@@ -730,6 +730,7 @@ pub(super) fn bell(shots: &mut Shots) -> anyhow::Result<()> {
             text: "You like to sit at the window".into(),
             from: "Read on osteria.it".into(),
             holds: "for this space".into(),
+            steps: vec![],
             watches: false,
         }], cx);
         let today = s.today();
@@ -759,6 +760,7 @@ pub(super) fn bell(shots: &mut Shots) -> anyhow::Result<()> {
             total: Some(4_200_000),
             got,
             insecure: false,
+            at: jiff::Timestamp::now().as_second(),
         };
         let coming = vec![
             file("3", "Catalogue proofs.pdf", "ateliernord.com", Got::Coming),
@@ -787,7 +789,7 @@ pub(super) fn bell(shots: &mut Shots) -> anyhow::Result<()> {
     shots.take("03-watching")?;
     shots.bench.update(|s, _, cx| {
         s.fold_watches(false, cx);
-        s.split_panel(cx);
+        s.split_panel(Panel::Needs, cx);
     })?;
     shots.take("04-whole")
 }

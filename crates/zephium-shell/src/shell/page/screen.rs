@@ -247,6 +247,7 @@ impl Shell {
                         Live {
                             bounds,
                             clip: bounds.intersect(&whole),
+                            within: (!fullscreen).then_some(board.seen),
                             radius: if fullscreen {
                                 0.
                             } else {

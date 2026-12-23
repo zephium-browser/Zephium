@@ -411,6 +411,7 @@ fn put(shots: &mut Shots, content: Open, at: Bounds) -> anyhow::Result<CardId> {
 fn session(shots: &mut Shots, title: &str, x: i32, y: i32) -> anyhow::Result<CardId> {
     use zephium_core::product::{CardKind, Owner};
     let product = shots.bench.product.clone();
+    let product = product.ok_or_else(|| anyhow::anyhow!("no product"))?;
     let (scope, before) = shots.bench.read(|s| {
         (
             s.store.scope().0,

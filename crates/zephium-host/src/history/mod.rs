@@ -1,9 +1,14 @@
+mod visits;
 use crate::door::Product;
 use crate::owner::{Feed, Line, Owner, Receipt, Result};
-use std::sync::{
-    atomic::{AtomicI64, Ordering},
-    Arc,
+use std::{
+    collections::HashSet,
+    sync::{
+        atomic::{AtomicI64, Ordering},
+        Arc,
+    },
 };
+pub use visits::Visits;
 use zephium_core::{
     ports::{
         engine::Partition,
@@ -13,11 +18,19 @@ use zephium_core::{
 };
 use zephium_store::{SqliteStore, VisitEdit, VisitSpan};
 
+/// What is looked for: words, one site, some days, or all of these together.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Find {
+    pub words: String,
+    pub site: Option<String>,
+    /// Unix seconds, end exclusive.
+    pub span: Option<(i64, i64)>,
+}
+
 #[derive(Default, Clone)]
 pub struct HistoryPage {
-    pub query: String,
-    /// Newest first, by when they happened.
-    pub visits: Arc<[HistoryVisit]>,
+    pub find: Find,
+    pub visits: Visits,
     pub more: bool,
     pub removed: u32,
     /// How many of them `Restore` can bring back.
@@ -27,7 +40,7 @@ pub struct HistoryPage {
 }
 #[derive(Clone)]
 pub enum HistoryAsk {
-    Search(String),
+    Find(Find),
     /// The next visits after those read so far.
     More,
     /// Every visit of one page between two moments, Unix seconds, end
@@ -70,9 +83,54 @@ impl HistoryLine {
 const WRITE: &str = "Couldn’t save the change to history.";
 const READ: &str = "Couldn’t refresh history. Try again.";
 const CHOOSE: &str = "Choose a visit, a site or a valid time range.";
+/// What is read first fills any window; what follows is read ahead of it.
 const PAGE: usize = 100;
-/// A list no one scrolls past, and the most one removal keeps to bring back.
+const NEXT: usize = 400;
+/// The most one removal keeps to bring back.
 const MOST: usize = 5000;
+
+/// The next `count` visits that were looked for, and whether there are more.
+fn read_next(
+    read: &impl Fn(&str, i64, i64, Option<(i64, i64)>, usize) -> Result<Vec<HistoryVisit>>,
+    find: &Find,
+    since: i64,
+    mut before: Option<(i64, i64)>,
+    count: usize,
+) -> Result<(Vec<HistoryVisit>, bool)> {
+    let (start, end) = find.span.unwrap_or((i64::MIN, i64::MAX));
+    let words = match &find.site {
+        Some(site) => format!("{} {site}", find.words),
+        None => find.words.clone(),
+    };
+    // Other sites can have its words too, and are passed over.
+    let batch = if find.site.is_some() {
+        count.max(1000)
+    } else {
+        count
+    } + 1;
+    let mut found = Vec::new();
+    loop {
+        let visits = read(&words, start.max(since), end, before, batch)?;
+        let last = visits.len() < batch;
+        before = visits.last().map(|v| (v.visited_at, v.id));
+        found.extend(visits.into_iter().filter(|v| match &find.site {
+            Some(site) => of_site(site, &v.url),
+            None => true,
+        }));
+        if found.len() > count || last {
+            let more = found.len() > count;
+            found.truncate(count);
+            return Ok((found, more));
+        }
+    }
+}
+
+fn of_site(site: &str, url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|url| {
+        url.host_str()
+            .is_some_and(|host| zephium_core::time::site_covers(site, host))
+    })
+}
 impl History {
     pub(crate) fn line(&self) -> HistoryLine {
         HistoryLine(self.0.line())
@@ -102,6 +160,7 @@ impl History {
     ) -> Self {
         // Only what the last removal took, and only until the next one.
         let mut taken: Vec<ImportedVisit> = Vec::new();
+        let mut closed: Vec<ClosedStep> = Vec::new();
         Self(Owner::new(HistoryPage::default(), move |work, old| {
             if matches!(partition, Partition::Ephemeral(_)) {
                 return Err("Private pages don’t keep history.");
@@ -128,8 +187,24 @@ impl History {
             let mut page = old.clone();
             page.removed = 0;
             page.imported = None;
-            // How many to show again after a change.
-            let mut wanted = page.visits.len().max(PAGE);
+            // How many to read again after a change; what is known of the
+            // others still holds.
+            let mut again = None;
+            // A page closed lately is in the history too.
+            let forget = |which| {
+                tokio::runtime::Handle::current()
+                    .block_on(product.forget_closed(which))
+                    .map_err(|_| WRITE)
+            };
+            let fresh = |page: &mut HistoryPage| {
+                let newest = page.visits.newest();
+                let since = newest.map_or(i64::MIN, |n| n.0);
+                let (mut visits, more) = read_next(&read, &page.find, since, None, PAGE)?;
+                visits.retain(|v| newest.is_none_or(|n| (v.visited_at, v.id) > n));
+                page.more |= more && newest.is_none();
+                page.visits.put_first(visits);
+                Result::Ok(())
+            };
             match work {
                 Work::Record(scope, card, url, visit) => {
                     if scope.profile != id || !personal_page(&product, scope, card) {
@@ -137,6 +212,9 @@ impl History {
                     }
                     let row = store.edit_visit(id, VisitEdit::Record(url)).ok_or(WRITE)?;
                     visit.0.store(row, Ordering::Release);
+                    if page.loaded {
+                        fresh(&mut page)?;
+                    }
                 }
                 Work::Title(visit, title) => {
                     let row = visit.0.load(Ordering::Acquire);
@@ -144,42 +222,54 @@ impl History {
                         return Ok(page);
                     }
                     store
-                        .edit_visit(id, VisitEdit::Title(row, title))
+                        .edit_visit(id, VisitEdit::Title(row, title.clone()))
                         .ok_or(WRITE)?;
+                    // Its name can be what is looked for.
+                    if page.loaded && !page.visits.name(row, &title) {
+                        fresh(&mut page)?;
+                    }
                 }
-                Work::Ask(HistoryAsk::Search(query)) => {
-                    if query.len() > 4096 {
+                Work::Ask(HistoryAsk::Find(find)) => {
+                    if find.words.len() > 4096 {
                         return Err("Use a shorter history search.");
                     }
-                    page.query = query;
+                    page.find = find;
                     page.loaded = true;
-                    wanted = PAGE;
+                    again = Some(PAGE);
                 }
                 Work::Ask(HistoryAsk::More) => {
-                    let (true, Some(last)) = (page.loaded && page.more, page.visits.last()) else {
+                    let (true, Some(last)) = (page.loaded && page.more, page.visits.oldest())
+                    else {
                         return Ok(page);
                     };
-                    let before = Some((last.visited_at, last.id));
-                    let mut next = read(&page.query, i64::MIN, i64::MAX, before, PAGE + 1)?;
-                    page.more = next.len() > PAGE && page.visits.len() + PAGE < MOST;
-                    next.truncate(PAGE);
-                    page.visits = page.visits.iter().cloned().chain(next).collect();
+                    let (next, more) = read_next(&read, &page.find, i64::MIN, Some(last), NEXT)?;
+                    page.more = more;
+                    page.visits.append(next);
                     return Ok(page);
                 }
                 Work::Ask(HistoryAsk::Close) => {
                     taken.clear();
+                    closed.clear();
                     return Ok(HistoryPage::default());
                 }
                 Work::Ask(HistoryAsk::Clear) => {
                     taken.clear();
                     page.kept = 0;
-                    page.removed = store.clear_history_checked(id, None).ok_or(WRITE)?
+                    forget(Forgotten::All)?;
+                    closed.clear();
+                    page.removed = store.clear_history_checked(id, None).ok_or(WRITE)?;
+                    page.visits = Visits::default();
+                    page.more = false;
                 }
                 Work::Ask(HistoryAsk::Restore) => {
                     if taken.is_empty() {
                         return Err("There’s nothing to bring back.");
                     }
                     store.import_history(id, taken.clone()).ok_or(WRITE)?;
+                    tokio::runtime::Handle::current()
+                        .block_on(product.restore_closed(std::mem::take(&mut closed)))
+                        .map_err(|_| WRITE)?;
+                    again = Some((page.visits.len() + taken.len()).clamp(PAGE, MOST));
                     taken.clear();
                     page.kept = 0;
                 }
@@ -196,6 +286,7 @@ impl History {
                     )
                     .map_err(crate::bookmarks::unread)?;
                     page.imported = Some(store.import_history(id, visits).ok_or(WRITE)?);
+                    again = Some(page.visits.len().clamp(PAGE, MOST));
                 }
                 Work::Ask(HistoryAsk::RemovePage { url, start, end }) => {
                     if start < 0 || start >= end {
@@ -208,31 +299,31 @@ impl History {
                     gone.retain(|v| v.url == url);
                     taken.clear();
                     page.kept = 0;
+                    closed = forget(Forgotten::Page { url, start })?;
+                    let mut ids = HashSet::new();
                     for visit in gone {
                         let edit = VisitEdit::Remove(visit.id);
                         if store.edit_visit(id, edit).ok_or(WRITE)? > 0 {
                             page.removed += 1;
                             page.kept += 1;
+                            ids.insert(visit.id);
                             taken.push(brought_back(visit));
                         }
                     }
+                    page.visits.without(&ids);
                 }
                 Work::Ask(ask) => {
-                    let (edit, gone) = match ask {
+                    let (which, edit, gone) = match ask {
                         HistoryAsk::ForgetSite(site)
                             if zephium_core::browsing_data::is_site_name(&site) =>
                         {
                             let mut gone = read(&site, i64::MIN, i64::MAX, None, MOST + 1)?;
-                            gone.retain(|v| {
-                                url::Url::parse(&v.url).is_ok_and(|url| {
-                                    url.host_str().is_some_and(|host| {
-                                        zephium_core::time::site_covers(&site, host)
-                                    })
-                                })
-                            });
-                            (VisitEdit::Site(site), gone)
+                            gone.retain(|v| of_site(&site, &v.url));
+                            let which = Forgotten::Site(site.clone());
+                            (which, VisitEdit::Site(site), gone)
                         }
                         HistoryAsk::Range { start, end } if start >= 0 && start < end => (
+                            Forgotten::Between(start, end),
                             VisitEdit::Range { start, end },
                             read("", start, end, None, MOST + 1)?,
                         ),
@@ -240,7 +331,15 @@ impl History {
                     };
                     taken.clear();
                     page.kept = 0;
+                    closed = forget(which.clone())?;
                     page.removed = store.edit_visit(id, edit).ok_or(WRITE)? as u32;
+                    page.visits.keep(|v| match &which {
+                        Forgotten::Site(site) => !of_site(site, &v.url),
+                        Forgotten::Between(start, end) => {
+                            v.visited_at < *start || v.visited_at >= *end
+                        }
+                        _ => true,
+                    });
                     // Offer to bring back all of it or nothing.
                     if gone.len() == page.removed as usize && gone.len() <= MOST {
                         page.kept = page.removed;
@@ -251,11 +350,10 @@ impl History {
             if reload_zoom && let Some(levels) = zoom.upgrade() {
                 drop(levels.ask(crate::page_tools::ZoomChange::Reload)?);
             }
-            if page.loaded {
-                let mut visits = read(&page.query, i64::MIN, i64::MAX, None, wanted + 1)?;
-                page.more = visits.len() > wanted && wanted < MOST;
-                visits.truncate(wanted);
-                page.visits = visits.into();
+            if let Some(count) = again.filter(|_| page.loaded) {
+                let (visits, more) = read_next(&read, &page.find, i64::MIN, None, count)?;
+                page.more = more;
+                page.visits = Visits::of(visits);
             }
             Ok(page)
         }))
@@ -356,7 +454,7 @@ mod tests {
             let page = history.feed().borrow().value.clone();
             page.visits.iter().map(|v| v.visited_at).collect()
         };
-        ask(HistoryAsk::Search(String::new())).await;
+        ask(HistoryAsk::Find(Find::default())).await;
         assert_eq!(seen(), [300, 200, 100]);
         ask(HistoryAsk::ForgetSite("a.example".into())).await;
         assert_eq!(seen(), [300]);
@@ -393,6 +491,44 @@ mod tests {
             .await
             .unwrap()
             .is_err());
+        drop(history);
+        assert!(profile.close().await);
+    }
+    #[tokio::test]
+    async fn a_site_is_found_behind_many_that_only_name_it_and_long_lists_end_at_their_end() {
+        let (dir, temp) = crate::ProfileDirectory::throwaway().unwrap();
+        let root = temp.path().to_owned();
+        drop(dir);
+        let profile = crate::cards::Profile::prepare(crate::ProfileDirectory::open(root).unwrap())
+            .await
+            .unwrap();
+        let history = profile.history.clone();
+        let visit = |url: String, visited_at| ImportedVisit {
+            url,
+            title: "On a.example".into(),
+            visited_at,
+        };
+        let others = (0..6000).map(|n| visit(format!("https://b.example/{n}"), 1000 + n));
+        let own = (0..3).map(|n| visit(format!("https://sub.a.example/{n}"), n + 1));
+        profile
+            .fixture_store()
+            .import_history(profile.id(), others.chain(own).collect());
+        let ask = async |ask| history.ask(ask).unwrap().await.unwrap().unwrap();
+        let page = || history.feed().borrow().value.clone();
+        ask(HistoryAsk::Find(Find {
+            site: Some("a.example".into()),
+            ..Default::default()
+        }))
+        .await;
+        assert_eq!((page().visits.len(), page().more), (3, false));
+        ask(HistoryAsk::Find(Find::default())).await;
+        let first = page().visits.parts()[0].clone();
+        while page().more {
+            ask(HistoryAsk::More).await;
+        }
+        assert_eq!(page().visits.len(), 6003);
+        assert!(Arc::ptr_eq(&first, &page().visits.parts()[0]));
+        assert!(page().visits.iter().is_sorted_by_key(|v| -v.visited_at));
         drop(history);
         assert!(profile.close().await);
     }

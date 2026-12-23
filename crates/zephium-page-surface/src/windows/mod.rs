@@ -118,13 +118,33 @@ impl Target {
         let stretch = p.stretch();
         // The cut is made before the page is drawn larger.
         let cut = dpi / stretch;
-        let radius = (p.radius.min(p.bounds.width.min(p.bounds.height) / 2.) * cut) as f32;
+        let own = p.radius.min(p.bounds.width.min(p.bounds.height) / 2.);
         let top = match p.round {
-            Round::All => radius,
+            Round::All => own,
             Round::Foot => 0.,
         };
-        // The GPUI portal clips to the visible intersection. Round the full
-        // document inside it, so panning never rounds a freshly cut edge.
+        // What is seen ends at the canvas, whose corners cut it too.
+        let (b, near) = (p.bounds, |a: f64, b: f64| (a - b).abs() < 0.01);
+        let (left, upper) = (near(b.x, c.x), near(b.y, c.y));
+        let right = near(b.x + b.width, c.x + c.width);
+        let foot = near(b.y + b.height, c.y + c.height);
+        let around = p.cut();
+        let round = |i: usize, reaches: bool, own: f64| {
+            (around[i].max(if reaches { own } else { 0. }) * cut) as f32
+        };
+        let round = [
+            round(0, left && upper, top),
+            round(1, right && upper, top),
+            round(2, right && foot, own),
+            round(3, left && foot, own),
+        ];
+        let sides = [
+            c.x - b.x,
+            c.y - b.y,
+            c.x + c.width - b.x,
+            c.y + c.height - b.y,
+        ]
+        .map(|v| (v * cut) as f32);
         unsafe {
             if old.is_none_or(|(q, scale)| {
                 scale != dpi
@@ -145,25 +165,26 @@ impl Target {
                 q.visible().is_some()
                     && scale == dpi
                     && q.stretch() == stretch
-                    && q.bounds.width == p.bounds.width
-                    && q.bounds.height == p.bounds.height
+                    && q.bounds == p.bounds
+                    && q.visible() == p.visible()
+                    && q.cut() == p.cut()
                     && q.radius == p.radius
                     && q.round == p.round
             }) {
                 return Ok(());
             }
-            self.clip.SetLeft2(0.)?;
-            self.clip.SetTop2(0.)?;
-            self.clip.SetRight2((p.bounds.width * cut) as f32)?;
-            self.clip.SetBottom2((p.bounds.height * cut) as f32)?;
-            self.clip.SetTopLeftRadiusX2(top)?;
-            self.clip.SetTopLeftRadiusY2(top)?;
-            self.clip.SetTopRightRadiusX2(top)?;
-            self.clip.SetTopRightRadiusY2(top)?;
-            self.clip.SetBottomLeftRadiusX2(radius)?;
-            self.clip.SetBottomLeftRadiusY2(radius)?;
-            self.clip.SetBottomRightRadiusX2(radius)?;
-            self.clip.SetBottomRightRadiusY2(radius)?;
+            self.clip.SetLeft2(sides[0])?;
+            self.clip.SetTop2(sides[1])?;
+            self.clip.SetRight2(sides[2])?;
+            self.clip.SetBottom2(sides[3])?;
+            self.clip.SetTopLeftRadiusX2(round[0])?;
+            self.clip.SetTopLeftRadiusY2(round[0])?;
+            self.clip.SetTopRightRadiusX2(round[1])?;
+            self.clip.SetTopRightRadiusY2(round[1])?;
+            self.clip.SetBottomRightRadiusX2(round[2])?;
+            self.clip.SetBottomRightRadiusY2(round[2])?;
+            self.clip.SetBottomLeftRadiusX2(round[3])?;
+            self.clip.SetBottomLeftRadiusY2(round[3])?;
         }
         Ok(())
     }

@@ -8,8 +8,7 @@ use gpui::{
     Window,
 };
 
-use crate::parts::{AppIcon, Changed, Face, Handler, Lead, RunState};
-use crate::sign::Sign;
+use crate::parts::{AppIcon, Changed, Handler, Lead, RunState};
 use crate::tokens::size;
 
 /// Which row: a workspace, or something in the open workspace.
@@ -104,6 +103,8 @@ pub struct SidebarRow {
     /// It can be dragged to another place in its list.
     pub moves: bool,
     pub inside: Vec<SidebarRow>,
+    /// The pages open beside this one, which share its row.
+    pub beside: Vec<SidebarRow>,
 }
 
 impl SidebarRow {
@@ -122,6 +123,7 @@ impl SidebarRow {
             arrow: None,
             moves: false,
             inside: Vec::new(),
+            beside: Vec::new(),
         }
     }
 
@@ -132,6 +134,11 @@ impl SidebarRow {
             RowKey::Workspace(id) => self.arrow.unwrap_or(current == Some(id)),
             RowKey::Item(_) => self.arrow.unwrap_or(true),
         }
+    }
+
+    /// It is where you are, or holds it.
+    pub(super) fn leads(&self) -> bool {
+        self.chosen || self.inside.iter().any(Self::leads)
     }
 
     pub(super) fn walk(&self, current: Option<u128>, each: &mut impl FnMut(&Self)) {
@@ -151,48 +158,6 @@ impl SidebarRow {
     }
 }
 
-/// What always stands at the foot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FootPlace {
-    NeedsYou,
-    Tasks,
-    Notes,
-    Time,
-    System,
-}
-
-impl FootPlace {
-    pub(super) const ALL: [Self; 5] = [
-        Self::NeedsYou,
-        Self::Tasks,
-        Self::Notes,
-        Self::Time,
-        Self::System,
-    ];
-
-    pub(super) fn about(self) -> (&'static str, Sign) {
-        match self {
-            Self::NeedsYou => ("Needs you", Sign::NeedsYou),
-            Self::Tasks => ("Tasks", Sign::Task),
-            Self::Notes => ("Notes", Sign::Note),
-            Self::Time => ("Time", Sign::Clock),
-            Self::System => ("System", Sign::Settings),
-        }
-    }
-}
-
-#[derive(Clone, Default)]
-pub struct Foot {
-    pub needs_you: usize,
-    pub tasks: Option<SharedString>,
-    /// The one the window shows.
-    pub open: Option<FootPlace>,
-    pub person: SharedString,
-    pub face: Face,
-    /// The window keeps nothing, so nothing is listed over the person.
-    pub alone: bool,
-}
-
 /// Everything the sidebar shows.
 #[derive(Clone, Default)]
 pub struct SidebarModel {
@@ -203,14 +168,12 @@ pub struct SidebarModel {
     pub rows: Vec<SidebarRow>,
     /// The workspace you are in.
     pub current: Option<u128>,
-    pub foot: Foot,
     /// Where the keyboard is, while the sidebar has it.
     pub cursor: Option<RowKey>,
     /// The row whose menu is open.
     pub menu: Option<RowKey>,
     /// The row being renamed; its editor comes with [`Sidebar::editor`].
     pub renaming: Option<RowKey>,
-    pub hide_keys: SharedString,
     pub new_keys: Option<SharedString>,
 }
 
@@ -323,8 +286,6 @@ pub struct SidebarActions {
     pub on_drop: Option<Changed<(Carry, Target)>>,
     pub on_app_menu: Option<Changed<(u128, Point<Pixels>)>>,
     pub on_remove_app: Option<Changed<u128>>,
-    pub on_hide: Option<Handler>,
-    pub on_foot: Option<Changed<FootPlace>>,
     pub on_key: Option<KeyHandler>,
     /// A quick look at another workspace, shown while the pointer rests on it.
     pub peek: Option<PeekView>,
@@ -412,6 +373,7 @@ pub fn keys(key: &str) -> SharedString {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sign::Sign;
 
     #[test]
     fn sibling_names_are_told_apart_only_where_they_collide() {

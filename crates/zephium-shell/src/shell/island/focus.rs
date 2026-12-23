@@ -61,7 +61,7 @@ impl Shell {
                             Button::icon("island-time", Sign::Settings, "Focus settings").on_press(
                                 self.on_shell(cx, |s, _, cx| {
                                     s.open_run(false, cx);
-                                    s.show_panel(Some(super::super::places::Panel::Time), cx)
+                                    s.bring(super::super::places::Panel::Time, cx)
                                 }),
                             ),
                         ),

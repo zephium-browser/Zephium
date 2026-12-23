@@ -89,37 +89,6 @@ impl Shell {
         cx.notify();
     }
 
-    /// Opens the field with what a task says, in the workspace it belongs to.
-    pub(in crate::shell) fn begin_task(
-        &mut self,
-        task: zephium_core::product::ResourceId,
-        provider: agent::Provider,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use zephium_core::product::{Query, View};
-        let read = self.store.link.read(Query::TaskDetail(task));
-        cx.spawn_in(window, async move |this, cx| {
-            let task = read.await;
-            let _ = this.update_in(cx, |s, w, cx| {
-                let Ok(View::Task(task)) = task else {
-                    return s.notice("Couldn’t open this task", cx);
-                };
-                s.show_panel(None, cx);
-                match task.context.workspace {
-                    Some(home) if s.workspace() != Some(home) => s.enter_workspace(home, w, cx),
-                    _ if s.place != Place::Canvas => s.go_back(w, cx),
-                    _ => {}
-                }
-                if !matches!(&s.working.new, Some(new) if new.provider == provider) {
-                    s.begin_session(provider, w, cx);
-                }
-                s.set_field(said_of(&task), w, cx);
-            });
-        })
-        .detach();
-    }
-
     pub(super) fn end_begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.working.new = None;
         self.focus_canvas(window, cx);
@@ -214,13 +183,4 @@ impl Shell {
             cx,
         );
     }
-}
-
-/// A task as it would be said: its name, what is noted, what is left to do.
-fn said_of(task: &zephium_core::product::Task) -> String {
-    let steps = task.plan.steps.iter().filter(|step| !step.completed);
-    let steps: Vec<_> = steps.map(|step| format!("- {}", step.title)).collect();
-    let parts = [task.title.trim(), task.notes.trim(), &steps.join("\n")];
-    let said: Vec<_> = parts.into_iter().filter(|p| !p.is_empty()).collect();
-    said.join("\n\n")
 }

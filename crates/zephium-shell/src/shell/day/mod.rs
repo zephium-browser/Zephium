@@ -13,12 +13,13 @@ use zephium_canvas::model::{Camera, Point, Rect};
 use zephium_canvas::Canvas;
 use zephium_ui::tokens::{size, space};
 
+use self::gather::Opens;
 use self::plan::{Item, Plan};
 use super::places::{Panel, PlaceIntent};
 use super::{camera, Place, Shell};
 
 /// How wide the sheet is at the least and at the most.
-const WIDE: (f32, f32) = (300., 960.);
+const WIDE: (f32, f32) = (300., 800.);
 /// How much of the free height is left over the few things of a first day.
 const ABOVE: f32 = 0.22;
 /// Below this the sheet can't be read, so a card beside it is shown alone.
@@ -63,7 +64,6 @@ struct SheetData {
     day: gather::Day,
     plan: Plan,
     corner: Point,
-    today: zephium_core::tasks::Date,
 }
 
 impl Shell {
@@ -78,10 +78,9 @@ impl Shell {
             .filter(|day| self.cards().is_empty() || !day.is_first())
             .map(|day| {
                 std::rc::Rc::new(SheetData {
-                    plan: day.plan(self.day_width()),
+                    plan: self.day_plan(&day),
                     day,
                     corner: self.day_corner(),
-                    today: self.today(),
                 })
             });
         let shown = sheet.is_some();
@@ -122,6 +121,11 @@ impl Shell {
         self.area().free.size.x.clamp(WIDE.0, WIDE.1)
     }
 
+    fn day_plan(&self, day: &gather::Day) -> Plan {
+        // What is free above and below the sheet at its own size.
+        Plan::new(day, self.day_width(), self.area().free.size.y)
+    }
+
     /// Where the sheet lies on the canvas.
     fn day_corner(&self) -> Point {
         Point::new(-self.day_width() - f32::from(space::s32()) * 2., 0.)
@@ -132,7 +136,7 @@ impl Shell {
         if !self.shows_day() {
             return None;
         }
-        let (at, plan) = (self.day_corner(), self.day().plan(self.day_width()));
+        let (at, plan) = (self.day_corner(), self.day_plan(&self.day()));
         Some(Rect::new(at.x, at.y, plan.size.x, plan.size.y))
     }
 
@@ -203,10 +207,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let (here, plan): (_, Plan) = (
-            self.day_layer.read(cx).here,
-            self.day().plan(self.day_width()),
-        );
+        let (here, plan): (_, Plan) = (self.day_layer.read(cx).here, self.day_plan(&self.day()));
         let next = match (key, here) {
             ("down" | "right", None) => plan.items.first().map(|(item, _)| *item),
             ("down" | "right" | "left", Some(item)) => plan.next(item, key).or(here),
@@ -251,36 +252,45 @@ impl Shell {
             cx.notify();
         });
         match item {
-            Item::Need(i) => {
-                if let Some(need) = day.needs.get(i) {
-                    self.go_to_need(need, window, cx);
-                }
-            }
-            Item::MoreNeeds => self.show_panel(Some(Panel::Needs), cx),
-            // What is only words is changed in the list of all tasks.
-            Item::Task(i) => match day.tasks.get(i) {
-                Some(task) if task.workspace.is_some() => {
-                    self.place_intent(PlaceIntent::OpenTask(task.id), window, cx)
-                }
-                Some(task) => self.open_pin(task.id, window, cx),
-                None => {}
+            Item::Need(i) => match day.needs.get(i).and_then(|need| need.opens.clone()) {
+                Some(act) => self.need_act(&act, window, cx),
+                None => self.bring(Panel::Needs, cx),
             },
-            Item::MoreTasks | Item::MoreDone => self.show_panel(Some(Panel::Tasks), cx),
-            Item::Done(i) => {
-                if let Some(done) = day.done.get(i) {
-                    self.place_intent(PlaceIntent::OpenTask(done.task.id), window, cx);
+            Item::MoreNeeds => self.bring(Panel::Needs, cx),
+            Item::Offer => {
+                if let Some(task) = &day.offer {
+                    self.take_row(&Opens::Task(task.id), window, cx);
                 }
             }
+            Item::Row(part, i) => {
+                if let Some(row) = day.rows(part).get(i) {
+                    self.take_row(&row.opens, window, cx);
+                }
+            }
+            Item::More(_) => self.bring(Panel::Tasks, cx),
             Item::Left(i) => {
                 if let Some(left) = day.left.get(i) {
                     self.switch_workspace(left.id, window, cx);
                 }
             }
-            Item::Change(i) => {
-                if let Some(need) = day.changes.get(i) {
-                    self.go_to_need(need, window, cx);
-                }
-            }
         }
+    }
+
+    fn take_row(&mut self, opens: &Opens, window: &mut Window, cx: &mut Context<Self>) {
+        match opens {
+            Opens::Work(id) => self.open_work(*id, window, cx),
+            // What is only words is changed in the list of all tasks.
+            Opens::Task(id) => match self.places_task(*id).and_then(|task| task.workspace) {
+                Some(_) => self.place_intent(PlaceIntent::OpenTask(*id), window, cx),
+                None => self.open_pin(*id, window, cx),
+            },
+            Opens::Change(key) => self.open_change(key, window, cx),
+        }
+    }
+
+    /// Gives the free time to something.
+    fn begin(&mut self, id: crate::model::ResourceId, cx: &mut Context<Self>) {
+        let minutes = self.focus_minutes();
+        self.start_focus(minutes, Some(id), cx);
     }
 }
