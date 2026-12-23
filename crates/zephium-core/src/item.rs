@@ -1,6 +1,7 @@
 //! A sidebar item: folder or tab. A pinned tab is a bookmark that can be
 //! alive; there is no separate bookmarks model.
 
+use unicode_normalization::UnicodeNormalization as _;
 use url::Url;
 
 use crate::ids::{ItemId, ProfileId, SpaceId};
@@ -51,6 +52,95 @@ pub fn sanitize_page_title(title: &str) -> String {
         "Untitled".into()
     } else {
         title
+    }
+}
+
+/// The title without the name of its site, which many pages end with:
+/// "Eiffel Tower - Wikipedia" is the Eiffel Tower.
+pub fn title_without_site<'a>(title: &'a str, host: &str) -> &'a str {
+    let title = title.trim();
+    let Some(domain) = psl::domain(host.as_bytes()) else {
+        return title;
+    };
+    let site = domain.trim().as_bytes();
+    let site = &site[..site
+        .len()
+        .saturating_sub(domain.suffix().as_bytes().len() + 1)];
+    let tail = [" | ", " - ", " – ", " — ", " · ", " • ", " : "]
+        .iter()
+        .filter_map(|between| title.rfind(between).map(|at| (at, at + between.len())))
+        .max();
+    match tail {
+        Some((end, at)) if end > 0 && names_site(&title[at..], site) => title[..end].trim_end(),
+        _ => title,
+    }
+}
+
+/// Whether these words are the name behind an address: "The New York Times"
+/// is nytimes. What the site calls itself beyond that may follow.
+fn names_site(text: &str, site: &[u8]) -> bool {
+    /// Each word gives its beginning, or an article nothing.
+    fn spelled(words: &[Vec<u8>], site: &[u8]) -> bool {
+        if site.is_empty() {
+            return words.len() <= 2;
+        }
+        let Some((word, rest)) = words.split_first() else {
+            return false;
+        };
+        let common = word.iter().zip(site).take_while(|(a, b)| a == b).count();
+        word == b"the" && spelled(rest, site)
+            || (1..=common).rev().any(|n| spelled(rest, &site[n..]))
+    }
+    let words: Vec<Vec<u8>> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            // An address has no accents.
+            let plain = word.nfd().filter(char::is_ascii);
+            plain.map(|c| c.to_ascii_lowercase() as u8).collect()
+        })
+        .collect();
+    let site: Vec<u8> = site.iter().filter(|c| **c != b'-').copied().collect();
+    match &words[..] {
+        [] => false,
+        // One word is the whole name, not its first letter.
+        [only] => *only == site,
+        several => several.len() <= 6 && site.len() > 1 && spelled(several, &site),
+    }
+}
+
+#[test]
+fn a_title_loses_the_name_of_its_site() {
+    for (title, host, want) in [
+        (
+            "Eiffel Tower - Wikipedia",
+            "en.wikipedia.org",
+            "Eiffel Tower",
+        ),
+        (
+            "Sagrada Família - Official tickets | Sagrada Família",
+            "sagradafamilia.org",
+            "Sagrada Família - Official tickets",
+        ),
+        (
+            "What to see – The New York Times",
+            "www.nytimes.com",
+            "What to see",
+        ),
+        ("Sofas | IKEA Deutschland", "www.ikea.com", "Sofas"),
+        ("Rain later - BBC Weather", "www.bbc.co.uk", "Rain later"),
+        // Not the site's name, or nothing else.
+        ("Tea - a history", "tea.example.org", "Tea - a history"),
+        (
+            "iPhone 16 - Accessories",
+            "www.apple.com",
+            "iPhone 16 - Accessories",
+        ),
+        ("Letters - Xylophone", "x.com", "Letters - Xylophone"),
+        ("Wikipedia", "en.wikipedia.org", "Wikipedia"),
+        ("Dune", "localhost", "Dune"),
+    ] {
+        assert_eq!(title_without_site(title, host), want, "{title}");
     }
 }
 

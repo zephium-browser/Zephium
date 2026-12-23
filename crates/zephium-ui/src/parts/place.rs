@@ -166,6 +166,7 @@ pub struct Compose {
     name: SharedString,
     sign: Sign,
     end: Vec<AnyElement>,
+    quiet: bool,
 }
 
 impl Compose {
@@ -175,7 +176,13 @@ impl Compose {
             name: name.into(),
             sign: Sign::Add,
             end: Vec::new(),
+            quiet: false,
         }
+    }
+    /// On the window's own material it is a tone of that, not a sheet of paper.
+    pub fn quiet(mut self, quiet: bool) -> Self {
+        self.quiet = quiet;
+        self
     }
     /// What the line does, when it adds nothing.
     pub fn sign(mut self, sign: Sign) -> Self {
@@ -199,8 +206,16 @@ impl RenderOnce for Compose {
         let lit = level.gain(look.edge.hover_gain);
         let edge = if typing {
             Edge::closed(look.focus.opacity(0.7), line::edge())
+        } else if self.quiet {
+            Edge::closed(gpui::transparent_black(), line::edge())
         } else {
             warm.edge(level, lit, lit)
+        };
+        let ground = if self.quiet {
+            let on = look.fill.quiet_on;
+            warm.tone(look.fill.quiet, on, on)
+        } else {
+            look.tone.raised
         };
         let state = self.state.clone();
         div()
@@ -212,7 +227,7 @@ impl RenderOnce for Compose {
             .h(size::table_row())
             .pl(space::s12())
             .pr(space::s8())
-            .bg(look.tone.raised)
+            .bg(ground)
             .lit(radius::card(), edge)
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 state.update(cx, |state, cx| state.focus(window, cx));

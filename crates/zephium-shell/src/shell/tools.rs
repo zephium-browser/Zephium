@@ -64,7 +64,7 @@ impl Tool {
     fn in_card(self) -> bool {
         matches!(
             self,
-            Self::Home | Self::Tasks | Self::Notes | Self::Time | Self::Bell
+            Self::Home | Self::Tasks | Self::Notes | Self::Time | Self::Extensions | Self::Bell
         )
     }
 
@@ -137,7 +137,6 @@ impl Tool {
     /// The part of the settings that is its place.
     fn settings(self) -> Option<Group> {
         match self {
-            Self::Extensions => Some(Group::Extensions),
             Self::Passwords => Some(Group::Passwords),
             _ => None,
         }
@@ -146,13 +145,14 @@ impl Tool {
     /// What of it can stand whole in the middle of the window.
     pub(in crate::shell) fn whole(self) -> Option<Panel> {
         Some(match self {
-            Self::Home | Self::Extensions | Self::Passwords => return None,
+            Self::Home | Self::Passwords => return None,
             Self::Tasks => Panel::Tasks,
             Self::Notes => Panel::Notes,
             Self::Time => Panel::Time,
             Self::History => Panel::History,
             Self::Bookmarks => Panel::Bookmarks,
             Self::Downloads => Panel::Downloads,
+            Self::Extensions => Panel::Extensions,
             Self::Bell => Panel::Needs,
         })
     }
@@ -172,6 +172,8 @@ pub(in crate::shell) struct Tools {
     near: Near,
     wake: Option<(Instant, gpui::Task<()>)>,
     pins: Vec<Tool>,
+    /// How many of the person's presses to keep or hide it aren't saved yet.
+    pub(super) saves: usize,
     slip: Place,
     /// How often the person's menu was asked for by key.
     pub(super) person_asked: usize,
@@ -198,6 +200,7 @@ impl Tools {
             near: Near::default(),
             wake: None,
             pins: pinned(pins),
+            saves: 0,
             slip: Place::default(),
             person_asked: 0,
             corner: px(0.),
@@ -312,7 +315,7 @@ impl Shell {
     fn card_of(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match tool {
             Tool::Home => self.home_card(window, cx),
-            Tool::Bell | Tool::Tasks | Tool::Notes | Tool::Time => {
+            Tool::Bell | Tool::Tasks | Tool::Notes | Tool::Time | Tool::Extensions => {
                 let Some(panel) = tool.whole() else {
                     return div().into_any_element();
                 };
@@ -337,6 +340,7 @@ impl Shell {
         self.tools.kept.turn(keep, reduce);
         self.bear_sides(before, cx);
         self.tools.out.turn(keep, reduce);
+        self.moves(cx);
         self.tools.over = false;
         self.tools.near.send_away();
         cx.notify();
@@ -354,6 +358,7 @@ impl Shell {
         self.tools.over = true;
         let reduce = self.reduce();
         self.tools.out.turn(true, reduce);
+        self.moves(cx);
         cx.notify();
     }
 
@@ -365,6 +370,13 @@ impl Shell {
         cx.notify();
     }
 
+    /// A side starts to move. The pages lie in the canvas, and what is drawn
+    /// around them must not be a frame ahead of them, also in the first one.
+    pub(super) fn moves(&self, cx: &mut Context<Self>) {
+        let canvas = self.canvas.clone();
+        cx.defer(move |cx| canvas.update(cx, |_, cx| cx.notify()));
+    }
+
     /// Slides it away again. Whether it was out.
     pub(super) fn go_in(&mut self, cx: &mut Context<Self>) -> bool {
         if !std::mem::take(&mut self.tools.over) {
@@ -372,6 +384,7 @@ impl Shell {
         }
         let reduce = self.reduce();
         self.tools.out.turn(false, reduce);
+        self.moves(cx);
         self.tools.near.send_away();
         cx.notify();
         true
@@ -830,14 +843,19 @@ impl Shell {
                     }
                 }))
             })
-            // Its first line still moves the window.
+            // Its first line still moves the window. What lies under the rest
+            // hears nothing, the card itself included.
             .child(
                 div()
+                    .id("side-rest-of-card")
                     .absolute()
                     .top(size::field_bar())
                     .bottom_0()
                     .w_full()
-                    .occlude(),
+                    .occlude()
+                    .when(tool == Tool::Home, |el| {
+                        el.on_scroll(cx.listener(Self::swipe_space))
+                    }),
             )
             .child(content);
         let mut parts = vec![

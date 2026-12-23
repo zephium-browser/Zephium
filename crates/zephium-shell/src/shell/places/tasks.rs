@@ -220,6 +220,7 @@ impl Shell {
     /// The line itself, with what it understood underlined.
     pub(super) fn compose_field(
         &mut self,
+        side: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -230,7 +231,7 @@ impl Shell {
             window,
             cx,
         );
-        let mut compose = Compose::new(&line, "Add a task");
+        let mut compose = Compose::new(&line, "Add a task").quiet(side);
         match self.places.planner.command() {
             Some("/") => compose = compose.sign(Sign::Search),
             Some(_) => compose = compose.sign(Sign::Rename),

@@ -272,6 +272,7 @@ fn a_press_never_lands_on_what_came_under_it() -> anyhow::Result<()> {
 fn pictured(
     layer: &mut SearchLayer,
     count: usize,
+    size: Option<u32>,
     cx: &mut Context<SearchLayer>,
 ) -> anyhow::Result<Vec<url::Url>> {
     look(layer, "eiffel tower", &[("tower.example/", "Tower")], cx)?;
@@ -288,8 +289,8 @@ fn pictured(
                 name: String::new(),
                 picture: zephium_search::Picture {
                     url: url.clone(),
-                    width: None,
-                    height: None,
+                    width: size,
+                    height: size,
                     shape: None,
                 },
                 page: None,
@@ -318,7 +319,7 @@ fn band(layer: &SearchLayer) -> Vec<(url::Url, Rect)> {
 #[test]
 fn a_picture_that_does_not_come_moves_no_other() -> anyhow::Result<()> {
     with_map(|layer, cx| {
-        let urls = pictured(layer, 8, cx)?;
+        let urls = pictured(layer, 8, Some(600), cx)?;
         let (before, page) = (band(layer), pages(layer));
         assert!(before.len() > 2 && before.len() < 8);
         // Another one that was found takes its place, also after the search
@@ -337,17 +338,18 @@ fn a_picture_that_does_not_come_moves_no_other() -> anyhow::Result<()> {
 #[test]
 fn a_place_that_closes_moves_nothing_under_the_row() -> anyhow::Result<()> {
     with_map(|layer, cx| {
-        let urls = pictured(layer, 4, cx)?;
+        let urls = pictured(layer, 3, Some(600), cx)?;
         let (before, page) = (band(layer), pages(layer));
-        assert_eq!(before.len(), 4);
+        assert_eq!(before.len(), 3);
         layer.lose(&urls[1], cx);
         let after = band(layer);
-        assert_eq!(after.len(), 3);
-        for (at, want) in [(0, before[0].1), (2, before[3].1)] {
-            assert_eq!(after[at].1.origin.y, want.origin.y);
-            assert!((after[at].1.size.y - want.size.y).abs() < 0.5);
-        }
-        assert!((after[2].1.end().x - before[3].1.end().x).abs() < 0.5);
+        assert_eq!(after.len(), 2);
+        // The large one stays, if a little wider, and all of them fill the
+        // same height.
+        let stands = |(url, r): &(url::Url, Rect)| (url.clone(), r.origin, r.size.y);
+        assert_eq!(stands(&after[0]), stands(&before[0]));
+        let ends = |all: &[(url::Url, Rect)]| all.iter().fold(0., |e, (_, r)| r.end().y.max(e));
+        assert!((ends(&after) - ends(&before)).abs() < 0.5);
         for (now, then) in pages(layer).iter().zip(&page) {
             assert!((now.origin.y - then.origin.y).abs() < 0.5);
         }
@@ -356,9 +358,26 @@ fn a_place_that_closes_moves_nothing_under_the_row() -> anyhow::Result<()> {
 }
 
 #[test]
+fn pictures_that_tell_their_shape_late_move_no_page() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        let urls = pictured(layer, 3, None, cx)?;
+        let page = pages(layer);
+        assert!(layer.laid.awaited && band(layer).is_empty());
+        for (url, high) in urls.iter().zip([300, 200, 450]) {
+            let image = crate::media::render(image::RgbaImage::new(300, high));
+            layer.prime(url.clone(), image, cx);
+        }
+        layer.lay(cx);
+        assert_eq!(band(layer).len(), 3);
+        assert_eq!(pages(layer), page);
+        Ok(())
+    })
+}
+
+#[test]
 fn an_empty_place_closes_only_before_anybody_looks_around() -> anyhow::Result<()> {
     with_map(|layer, cx| {
-        let urls = pictured(layer, 2, cx)?;
+        let urls = pictured(layer, 2, Some(600), cx)?;
         let (before, page) = (band(layer), pages(layer));
         assert_eq!(before.len(), 2);
         if let Some(now) = &mut layer.now {
@@ -401,6 +420,21 @@ impl SearchLayer {
         let (corner, place) = self.laid.open.as_ref()?;
         let at = self.world(place.course.translated(*corner));
         (at.size.x > 0.).then(|| Point::new(at.origin.x + at.size.x * 0.38, at.center().y))
+    }
+
+    /// Where on the canvas the middle of one of its pages is.
+    pub(in crate::shell) fn a_page(&self, n: usize) -> Option<Point> {
+        let (corner, place) = self.laid.open.as_ref()?;
+        let at = place.pages.get(n)?.translated(*corner);
+        Some(self.world(at).center())
+    }
+
+    /// Hands the open search to the agent, as its foot does.
+    pub(in crate::shell) fn hand_over(&mut self, cx: &mut Context<Self>) {
+        let mut below = self.laid.below.iter();
+        if let Some(i) = below.position(|below| matches!(below, place::Below::Agent)) {
+            self.press(Spot::Foot(i), cx);
+        }
     }
 
     pub(in crate::shell) fn first_page(&self) -> Option<(String, String)> {

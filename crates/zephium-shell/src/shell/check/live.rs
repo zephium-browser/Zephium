@@ -82,6 +82,7 @@ impl<H: Capture> Check<'_, H> {
 
     pub(super) async fn live(&mut self, asked: &str) -> Result<()> {
         self.fresh().await?;
+        let mut beside = false;
         for (i, words) in asked.split('|').enumerate() {
             let n = i + 1;
             if i > 0 {
@@ -134,20 +135,24 @@ impl<H: Capture> Check<'_, H> {
                 self.picture(&format!("live-{n:02}-e-further"), None)
                     .await?;
             }
-            if n == 1 {
+            let pages = self.update(|s, _, cx| s.search.read(cx).spoken_pages())?;
+            if !beside && !pages.is_empty() {
+                beside = true;
                 self.first_page(n).await?;
             }
         }
         Ok(())
     }
 
-    /// Opens the first page of the list beside it, as the keyboard does.
+    /// Opens the first page of the list beside it, as a word to it does.
     async fn first_page(&mut self, n: usize) -> Result<()> {
-        let map = self.update(|s, _, cx| s.search.read(cx).focus())?;
-        self.cx.update(|w, cx| map.focus(w, cx))?;
-        self.key("down")?;
-        self.pause(200).await;
-        self.key("enter")?;
+        let there = self.update(|s, _, cx| {
+            s.search.update(cx, |l, cx| {
+                let pages = l.spoken_pages();
+                l.spoken_result(1, &pages, cx)
+            })
+        })?;
+        ensure!(there, "there is no page in the list");
         let opened = self
             .until(20, |s, cx| {
                 let seated = s.search.read(cx).seated();

@@ -89,7 +89,10 @@ const COUNTRIES: [&str; 8] = ["pl", "de", "gb", "us", "fr", "es", "it", "ua"];
 
 impl Locale {
     pub fn system() -> Self {
-        Self::parse(sys_locale::get_locale().as_deref().unwrap_or_default())
+        let locale = sys_locale::get_locale().unwrap_or_default();
+        let country = crate::Person::lives_in();
+        let language = locale.split(['-', '_']).next().unwrap_or_default();
+        Self::parse(&country.map_or(locale.clone(), |country| format!("{language}-{country}")))
     }
     pub fn parse(tag: &str) -> Self {
         let mut parts = tag.split(['-', '_']);
@@ -144,29 +147,6 @@ pub(crate) fn home(name: &str) -> Option<Url> {
         [site] => site.url(),
         _ => None,
     }
-}
-
-/// What kind of site this is, where that says anything.
-pub(crate) fn kind(name: &str, at: &Url) -> Option<&'static str> {
-    const NOTHING: [&str; 12] = [
-        "Brand",
-        "Business",
-        "Company",
-        "Enterprise",
-        "Holding company",
-        "Nonprofit organisation",
-        "Organisation",
-        "Project",
-        "Public company",
-        "Service",
-        "Software",
-        "Website",
-    ];
-    let site = exact(name).into_iter().find(|site| {
-        let home = site.url();
-        home.is_some_and(|home| home.path() == "/" && crate::matches_site(at, &home))
-    })?;
-    Some(site.kind).filter(|kind| !kind.is_empty() && !NOTHING.contains(kind))
 }
 
 // Scores do not depend on the length of the prefix. Typing another letter

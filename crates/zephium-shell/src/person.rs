@@ -9,6 +9,12 @@ pub fn read() {
     system(usual).set();
 }
 
+/// The two letters of a country.
+#[cfg(any(windows, target_os = "macos"))]
+fn two(name: &str) -> Option<[u8; 2]> {
+    name.as_bytes().try_into().ok()
+}
+
 #[cfg(target_os = "macos")]
 fn system(usual: Person) -> Person {
     use objc2_foundation::{NSDateFormatter, NSLocale, NSString};
@@ -35,7 +41,24 @@ fn system(usual: Person) -> Person {
         miles: !metric || measures.as_deref() == Some("U.K."),
         twelve: form("j").map_or(usual.twelve, |form| form.contains('a')),
         month_first: form("dMMM").map_or(usual.month_first, |form| form.starts_with('M')),
+        country: told("kCFLocaleCountryCodeKey").map_or(usual.country, |name| two(&name)),
     }
+}
+
+/// The country or region chosen in the settings, which is not a part of the
+/// language there.
+#[cfg(windows)]
+fn home() -> Option<String> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetUserDefaultGeoName(name: *mut u16, count: i32) -> i32;
+    }
+    let mut text = [0u16; 16];
+    // SAFETY: the buffer lives through the call, which knows its length.
+    let count = unsafe { GetUserDefaultGeoName(text.as_mut_ptr(), 16) };
+    // The end of the text is counted as well.
+    let count = usize::try_from(count).ok()?.checked_sub(1)?;
+    String::from_utf16(text.get(..count)?).ok()
 }
 
 #[cfg(windows)]
@@ -64,6 +87,7 @@ fn system(usual: Person) -> Person {
         miles: feet || usual.miles && !usual.feet,
         twelve: told(SHORT_TIME).map_or(usual.twelve, |form| form.contains('h')),
         month_first: told(MONTH_DAY).map_or(usual.month_first, |form| form.starts_with('M')),
+        country: home().map_or(usual.country, |name| two(&name)),
     }
 }
 

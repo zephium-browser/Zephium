@@ -130,8 +130,14 @@ impl Row {
     fn found(&self) -> String {
         let mut sites: Vec<&str> = Vec::new();
         for page in &self.sheet.pages {
-            if !page.site.is_empty() && !sites.contains(&&*page.site) {
-                sites.push(&page.site);
+            // "The Tide and 4 more" is one that others say again.
+            let site = page.site.strip_suffix(" more").and_then(|site| {
+                let (site, count) = site.rsplit_once(" and ")?;
+                count.parse::<usize>().is_ok().then_some(site)
+            });
+            let site = site.unwrap_or(&page.site);
+            if !site.is_empty() && !sites.contains(&site) {
+                sites.push(site);
             }
         }
         let named = sites.len().min(3);
@@ -218,13 +224,31 @@ impl SearchLayer {
             if marks.len() == 4 {
                 break;
             }
+            // Two names of one house have one mark.
             if sites.insert(&page.site)
                 && let Some(mark) = self.site_icon(&page.url, page.icon.as_ref())
+                && !marks.iter().any(|m| m.as_bytes(0) == mark.as_bytes(0))
             {
                 marks.push(mark);
             }
         }
         marks
+    }
+
+    /// A search in a few words and one picture, wherever it is spoken of.
+    pub(in crate::shell) fn at_a_glance(
+        &self,
+        card: CardId,
+    ) -> Option<(SharedString, Option<Arc<RenderImage>>)> {
+        let open = self.now.iter().map(|now| &now.row);
+        let row = open
+            .chain(&self.trail)
+            .find(|row| row.cards.contains(&card))?;
+        let shots = row.sheet.shots.iter().map(|shot| &shot.picture);
+        let pages = row.sheet.pages.iter().filter_map(|p| p.picture.as_ref());
+        let mut pictures = shots.chain(pages);
+        let picture = pictures.find_map(|picture| self.reads.still(&picture.url));
+        Some((row.name(), picture))
     }
 
     /// Those from before today, as the one line they share.

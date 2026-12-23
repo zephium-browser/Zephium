@@ -4,7 +4,7 @@ mod languages;
 mod page;
 mod row;
 mod server;
-mod shown;
+pub(crate) mod shown;
 mod stream;
 
 use crate::*;

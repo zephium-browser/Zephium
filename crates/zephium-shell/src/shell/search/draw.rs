@@ -168,6 +168,13 @@ impl SearchLayer {
                 };
                 (el.into_any_element(), shot.name.clone().into())
             }
+            Spot::Mark(i) => {
+                let mut mark = self.marks(scale).into_iter().nth(i)?;
+                mark.whose.icon = mark.whose.icon.map(tuned);
+                mark.shelf = shelf;
+                let name = format!("{}, {}", mark.value, mark.note).into();
+                (mark.into_any_element(), name)
+            }
             Spot::Jump(i) => {
                 let mut way = self.way(sheet.jumps.get(i)?, shelf, scale);
                 way.icon = way.icon.map(tuned);
@@ -175,8 +182,8 @@ impl SearchLayer {
                 (way.into_any_element(), name)
             }
             Spot::Side(g, i) => match self.laid.sides.get(g)?.0 {
-                Beside::Voices => {
-                    let mut row = Self::voice_row(sheet.voices.get(i)?, shelf, scale);
+                kind @ (Beside::Voices | Beside::About) => {
+                    let mut row = Self::voice_row(kind.pages(sheet)?.get(i)?, shelf, scale);
                     row.wide = words;
                     let name = row.title.clone();
                     (row.into_any_element(), name)
@@ -201,6 +208,28 @@ impl SearchLayer {
                 let name = self.span_name(i)?;
                 (span.into_any_element(), name)
             }
+            Spot::Meet(0) => {
+                let mut versus = self.versus(shelf, scale)?;
+                versus.wide = wide;
+                (versus.into_any_element(), sheet.name.clone().into())
+            }
+            Spot::Meet(i) => {
+                let mut row = self.versus_row(i, shelf, scale)?;
+                row.wide = words;
+                let day = row.day.clone();
+                (row.into_any_element(), day)
+            }
+            Spot::Rest => {
+                let shown = self.laid.open.as_ref()?.1.jumps.len();
+                let way = Self::rest(sheet.jumps.len().saturating_sub(shown), shelf, scale);
+                let name = way.name.clone();
+                (way.into_any_element(), name)
+            }
+            Spot::Missing => {
+                let way = Self::missing(shelf, scale);
+                let name = way.name.clone();
+                (way.into_any_element(), name)
+            }
             Spot::Name | Spot::Foot(_) | Spot::Past(_) => return None,
         })
     }
@@ -220,8 +249,14 @@ impl SearchLayer {
                 let el = heading(kind.name(), &look, sight.scale);
                 (*at, el.into_any_element())
             });
+            // Those that lead somewhere are drawn with what can be pressed.
+            let leads = |i: usize| {
+                let figure = self.sheet().and_then(|sheet| sheet.figures.get(i));
+                figure.is_some_and(|figure| figure.of.is_some())
+            };
             let marks = self.marks(sight.scale).into_iter().zip(&place.marks);
-            let marks = marks.map(|(mut mark, at)| {
+            let marks = marks.enumerate().filter(|(i, _)| !leads(*i));
+            let marks = marks.map(|(_, (mut mark, at))| {
                 mark.whose.icon = mark.whose.icon.map(|i| self.icons.tune(i, look.is_dark()));
                 (*at, mark.into_any_element())
             });
@@ -232,7 +267,10 @@ impl SearchLayer {
                 (place.course, course.into_any_element())
             });
             let days = (!place.days.1.is_empty()).then(|| {
-                let days = format!("Next {} days", place.days.1.len());
+                let days = match self.course(sight.scale) {
+                    Some(_) => format!("Next {} days", place.days.1.len()),
+                    None => "Other matches".to_owned(),
+                };
                 let el = heading(days, &look, sight.scale);
                 (place.days.0, el.into_any_element())
             });
@@ -266,7 +304,7 @@ impl SearchLayer {
                 Spot::Past(_) | Spot::Name => 1.,
                 _ => come,
             };
-            let acts = self.over == Some(spot) && sight.scale.0 > 0.7 && self.is_loose(spot);
+            let acts = self.over == Some(spot) && sight.scale.0 > 0.7 && self.has_hold(spot, to);
             out.push(
                 self.wire(placed(div(), sight.at(rect)), spot, id, name, cx)
                     .opacity(seen)
@@ -283,7 +321,12 @@ impl SearchLayer {
         let Some(sheet) = self.sheet().cloned() else {
             return;
         };
-        for page in sheet.pages.iter().chain(&sheet.voices) {
+        for page in sheet
+            .pages
+            .iter()
+            .chain(&sheet.voices)
+            .chain(&sheet.about_it)
+        {
             self.reads.show(&page.url);
             for url in page.icon.iter().chain(page.picture.iter().map(|p| &p.url)) {
                 self.reads.show(url);
@@ -294,6 +337,9 @@ impl SearchLayer {
         }
         for picture in sheet.clips.iter().filter_map(|c| c.picture.as_ref()) {
             self.reads.show(&picture.url);
+        }
+        for badge in sheet.badges() {
+            self.reads.show(badge);
         }
     }
 

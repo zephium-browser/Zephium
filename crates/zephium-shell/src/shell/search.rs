@@ -171,8 +171,13 @@ impl EventEmitter<LaidOut> for SearchLayer {}
 /// Start another search from this one.
 pub struct Again(pub Search, pub zephium_search::Depth);
 
-pub struct OpenEngine(pub url::Url);
-impl EventEmitter<OpenEngine> for SearchLayer {}
+/// These words need one more, which only the person can write.
+pub struct Complete(pub SharedString);
+impl EventEmitter<Complete> for SearchLayer {}
+
+/// What a search found is to be asked about, and what was searched for.
+pub struct Handed(pub CardId, pub SharedString);
+impl EventEmitter<Handed> for SearchLayer {}
 
 impl EventEmitter<Chosen> for SearchLayer {}
 impl EventEmitter<Reveal> for SearchLayer {}
@@ -199,6 +204,8 @@ struct Now {
     shown: Option<Instant>,
     /// All the pages, not only the first few.
     more: bool,
+    /// All the ways into it, not only those in one line.
+    ways: bool,
     /// Which of the days is looked at, where there are some.
     day: usize,
     /// The person has begun to use it. From then on nothing moves by itself.
@@ -245,6 +252,8 @@ pub struct SearchLayer {
     #[cfg(feature = "check-app")]
     pub(super) finished_map: Option<Instant>,
     pub(super) offers_deeper: bool,
+    /// Somebody here can read on from what was found.
+    pub(super) offers_agent: bool,
     frame: Entity<(Camera, Rect)>,
     canvas: Entity<Canvas>,
     _keys: Subscription,
@@ -294,6 +303,7 @@ impl SearchLayer {
             #[cfg(feature = "check-app")]
             finished_map: None,
             offers_deeper: false,
+            offers_agent: true,
             _keys: keys,
             focus: cx.focus_handle().tab_stop(true),
             origin: Point::default(),
@@ -368,6 +378,7 @@ impl SearchLayer {
             run: false,
             state: State::Looking,
             more: false,
+            ways: false,
             day: 0,
             touched: false,
             sight: None,
@@ -489,6 +500,7 @@ impl SearchLayer {
             state: State::Done,
             shown: None,
             more: false,
+            ways: false,
             day: 0,
             touched: false,
             sight: None,
@@ -606,6 +618,19 @@ impl SearchLayer {
         {
             now.shown = Some(Instant::now());
             self.lay(cx);
+        }
+        if self.laid.awaited {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(zephium_ui::motion::SHAPES)
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.laid.awaited {
+                        this.lay(cx);
+                    }
+                });
+            })
+            .detach();
         }
     }
 

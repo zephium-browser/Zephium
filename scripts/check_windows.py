@@ -87,22 +87,29 @@ NOWHERE = "192.0.2.1"
 
 def reaching(port):
     """Whether this computer holds a TCP connection to that address."""
-    out = subprocess.run(["netstat", "-an", "-p", "tcp"], capture_output=True, text=True, timeout=5).stdout
-    return any(f"{NOWHERE}.{port} " in line for line in out.splitlines())
+    # The system hands some programs an empty list instead of refusing. The two
+    # tools don't share that, and the watcher's own try proves one of them.
+    for tool, sign in ((["netstat", "-an", "-p", "tcp"], "."), (["nettop", "-m", "tcp", "-n", "-L", "1"], ":")):
+        out = subprocess.run(tool, capture_output=True, text=True, timeout=5).stdout
+        if re.search(rf"{re.escape(NOWHERE + sign + str(port))}\b", out):
+            return True
+    return False
 
 
 class Watch:
     """Looks for connections past the proxies until it is asked what it saw."""
 
     def __init__(self):
-        # First that it would notice one, at a port no page asks for. A busy
-        # computer may take longer than one try to list it.
+        # First that it would notice one, at a port no page asks for.
         self.works, late = False, time.monotonic() + 10
         while not self.works and time.monotonic() < late:
             with socket.socket() as own:
                 own.setblocking(False)
-                own.connect_ex((NOWHERE, 81))
+                begun = own.connect_ex((NOWHERE, 81))
                 self.works = any(reaching(81) or time.sleep(0.05) for _ in range(20))
+                if not self.works:
+                    ended = own.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                    print(f"SEEN the watcher's own try answered {begun}, then {ended}", flush=True)
         self.seen = self.looks = 0
         self.over = threading.Event()
         self.thread = threading.Thread(target=self.look, daemon=True)

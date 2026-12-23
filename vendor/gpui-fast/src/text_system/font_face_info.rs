@@ -1,6 +1,21 @@
 use std::ops::Deref;
 
-use ttf_parser::{Face, RasterImageFormat, RawFaceTables, Tag};
+use skrifa::raw::{
+    tables::{
+        bitmap::{BitmapContent, BitmapDataFormat},
+        cbdt::Cbdt,
+        cblc::Cblc,
+        colr::Colr,
+        cpal::Cpal,
+        head::Head,
+        hhea::Hhea,
+        maxp::Maxp,
+        post::Post,
+        sbix::{Sbix, Strike},
+    },
+    FontData, FontRead,
+};
+use skrifa::{FontRef, GlyphId as FontGlyph, Tag};
 
 use crate::{FallbackFontClass, GlyphId};
 
@@ -45,11 +60,13 @@ pub struct FontFaceInfo {
 impl FontFaceInfo {
     /// Reads the face at `face_index` of a font file or collection.
     pub fn from_font_data(data: &[u8], face_index: u32, support: ColorGlyphSupport) -> Self {
-        let Ok(face) = Face::parse(data, face_index) else {
+        let Ok(face) = FontRef::from_index(data, face_index) else {
             return Self::default();
         };
-        let colr = face.raw_face().table(Tag::from_bytes(b"COLR"));
-        Self::from_face(&face, colr, support)
+        Self::from_tables(
+            |tag| face.table_data(Tag::new(&tag)).map(|d| d.as_bytes()),
+            support,
+        )
     }
 
     /// Reads a face from its individual tables, for text systems that expose tables rather
@@ -75,33 +92,50 @@ impl FontFaceInfo {
             }
             ColorBitmapSupport::NotDrawn => (None, None, None),
         };
-        let Ok(face) = Face::from_raw_tables(RawFaceTables {
-            head: &head,
-            hhea: &hhea,
-            maxp: &maxp,
-            post: bytes(&post),
-            colr: bytes(&colr),
-            cpal: bytes(&cpal),
-            cbdt: bytes(&cbdt),
-            cblc: bytes(&cblc),
-            sbix: bytes(&sbix),
-            ..Default::default()
-        }) else {
+        let (Ok(head), Ok(_), Ok(maxp)) = (
+            Head::read(FontData::new(&head)),
+            Hhea::read(FontData::new(&hhea)),
+            Maxp::read(FontData::new(&maxp)),
+        ) else {
             return Self::default();
         };
-        Self::from_face(&face, bytes(&colr), support)
-    }
-
-    /// `colr` is the face's `COLR` table, which a face read with `Face::from_raw_tables` doesn't
-    /// give access to.
-    fn from_face(face: &Face, colr: Option<&[u8]>, support: ColorGlyphSupport) -> Self {
-        let fallback_class = if face.is_monospaced() {
-            FallbackFontClass::Monospace
+        if !(16..=16384).contains(&head.units_per_em()) || maxp.num_glyphs() == 0 {
+            return Self::default();
+        }
+        let count = maxp.num_glyphs();
+        let fallback_class =
+            if read::<Post>(post.as_deref()).is_some_and(|p| p.is_fixed_pitch() != 0) {
+                FallbackFontClass::Monospace
+            } else {
+                FallbackFontClass::Proportional
+            };
+        let colr = read::<Cpal>(cpal.as_deref()).and_then(|_| read::<Colr>(colr.as_deref()));
+        let strike = sbix
+            .as_deref()
+            .and_then(|data| Sbix::read(FontData::new(data), count).ok())
+            .and_then(|table| table.strikes().iter().flatten().max_by_key(Strike::ppem));
+        let bitmap = read::<Cblc>(cblc.as_deref()).zip(read::<Cbdt>(cbdt.as_deref()));
+        let color_glyphs = if colr.is_none() && strike.is_none() && bitmap.is_none() {
+            Box::default()
         } else {
-            FallbackFontClass::Proportional
+            (0..count)
+                .filter(|&id| {
+                    let glyph = FontGlyph::new(id.into());
+                    colr.as_ref().is_some_and(|table| {
+                        matches!(table.v0_base_glyph(glyph), Ok(Some(_)))
+                            || (support.colr == ColrSupport::LayersAndPaintGraphs
+                                && matches!(table.v1_base_glyph(glyph), Ok(Some(_))))
+                    }) || match &strike {
+                        Some(strike) => has_png(strike, glyph),
+                        None => bitmap
+                            .as_ref()
+                            .is_some_and(|(locations, data)| color_bitmap(locations, data, glyph)),
+                    }
+                })
+                .collect()
         };
         Self {
-            color_glyphs: color_glyphs(face, colr, support),
+            color_glyphs,
             fallback_class,
         }
     }
@@ -119,76 +153,53 @@ impl FontFaceInfo {
     }
 }
 
-/// The glyphs of `face` the rasterizer draws in color, in ascending order.
-fn color_glyphs(face: &Face, colr_table: Option<&[u8]>, support: ColorGlyphSupport) -> Box<[u16]> {
-    let ColorGlyphSupport { colr, bitmaps } = support;
-    let tables = face.tables();
-    let has_color_images = match bitmaps {
-        ColorBitmapSupport::Drawn => tables.cbdt.is_some() || tables.sbix.is_some(),
-        ColorBitmapSupport::NotDrawn => false,
-    };
-    if tables.colr.is_none() && !has_color_images {
-        return Box::default();
+fn read<'a, T: FontRead<'a>>(data: Option<&'a [u8]>) -> Option<T> {
+    T::read(FontData::new(data?)).ok()
+}
+
+// sbix permits references to other glyphs. Bound duplicate chains, including cycles.
+fn has_png(strike: &Strike<'_>, mut glyph: FontGlyph) -> bool {
+    for _ in 0..10 {
+        let Ok(Some(image)) = strike.glyph_data(glyph) else {
+            return false;
+        };
+        match &image.graphic_type().to_be_bytes() {
+            b"png " => {
+                return image
+                    .data()
+                    .get(16..24)
+                    .is_some_and(|size| size[..2] == [0, 0] && size[4..6] == [0, 0])
+            }
+            b"dupe" => {
+                let [a, b, ..] = image.data() else {
+                    return false;
+                };
+                glyph = FontGlyph::new(u16::from_be_bytes([*a, *b]).into());
+            }
+            _ => return false,
+        }
     }
-    let colr_layer_glyphs = match colr {
-        // ttf-parser parses `COLR` only alongside the `CPAL` table that its layers need too.
-        ColrSupport::Layers => colr_table
-            .filter(|_| tables.colr.is_some())
-            .and_then(colr_v0_base_glyphs)
-            .unwrap_or_default(),
-        ColrSupport::LayersAndPaintGraphs => Vec::new(),
-    };
-    let is_colr_glyph = |glyph_id: ttf_parser::GlyphId| match colr {
-        ColrSupport::Layers => colr_layer_glyphs.binary_search(&glyph_id.0).is_ok(),
-        ColrSupport::LayersAndPaintGraphs => face.is_color_glyph(glyph_id),
-    };
-    let has_color_image = |glyph_id| {
-        has_color_images
-            && face
-                .glyph_raster_image(glyph_id, u16::MAX)
-                .is_some_and(|image| is_color_image(image.format))
-    };
-    (0..face.number_of_glyphs())
-        .map(ttf_parser::GlyphId)
-        .filter(|&glyph_id| is_colr_glyph(glyph_id) || has_color_image(glyph_id))
-        .map(|ttf_parser::GlyphId(glyph_id)| glyph_id)
-        .collect()
+    false
 }
 
-/// The glyphs of a `COLR` table's version 0 base glyph records, in ascending order.
-///
-/// ttf-parser's `Face::is_color_glyph` also counts version 1 paint graphs, which some
-/// rasterizers can't draw.
-fn colr_v0_base_glyphs(colr: &[u8]) -> Option<Vec<u16>> {
-    const BASE_GLYPH_RECORD_SIZE: usize = 6;
-
-    let record_count = u16::from_be_bytes(colr.get(2..4)?.try_into().ok()?);
-    let records_offset = u32::from_be_bytes(colr.get(4..8)?.try_into().ok()?);
-    let mut glyphs = colr
-        .get(records_offset as usize..)?
-        .chunks_exact(BASE_GLYPH_RECORD_SIZE)
-        .take(record_count.into())
-        .map(|record| u16::from_be_bytes([record[0], record[1]]))
-        .collect::<Vec<_>>();
-    glyphs.sort_unstable();
-    Some(glyphs)
-}
-
-fn is_color_image(format: RasterImageFormat) -> bool {
-    match format {
-        RasterImageFormat::PNG | RasterImageFormat::BitmapPremulBgra32 => true,
-        RasterImageFormat::BitmapMono
-        | RasterImageFormat::BitmapMonoPacked
-        | RasterImageFormat::BitmapGray2
-        | RasterImageFormat::BitmapGray2Packed
-        | RasterImageFormat::BitmapGray4
-        | RasterImageFormat::BitmapGray4Packed
-        | RasterImageFormat::BitmapGray8 => false,
-    }
-}
-
-fn bytes<T: Deref<Target = [u8]>>(table: &Option<T>) -> Option<&[u8]> {
-    table.as_deref()
+fn color_bitmap(locations: &Cblc<'_>, data: &Cbdt<'_>, glyph: FontGlyph) -> bool {
+    let Some(size) = locations
+        .bitmap_sizes()
+        .iter()
+        .filter(|s| (s.start_glyph_index()..=s.end_glyph_index()).contains(&glyph))
+        .max_by_key(|s| s.ppem_x())
+    else {
+        return false;
+    };
+    let Ok(location) = size.location(locations.offset_data(), glyph) else {
+        return false;
+    };
+    data.data(&location).is_ok_and(|image| match image.content {
+        BitmapContent::Data(format, _) => {
+            format == BitmapDataFormat::Png || location.bit_depth == 32
+        }
+        BitmapContent::Composite(_) => false,
+    })
 }
 
 #[cfg(test)]
@@ -209,17 +220,17 @@ mod tests {
     };
 
     fn glyph(data: &[u8], character: char) -> GlyphId {
-        let face = Face::parse(data, 0).unwrap();
-        GlyphId(face.glyph_index(character).unwrap().0.into())
+        let face = FontRef::from_index(data, 0).unwrap();
+        use skrifa::MetadataProvider;
+        GlyphId(face.charmap().map(character).unwrap().to_u32())
     }
 
     fn from_tables(data: &[u8], support: ColorGlyphSupport) -> FontFaceInfo {
-        let face = Face::parse(data, 0).unwrap();
+        let face = FontRef::from_index(data, 0).unwrap();
         FontFaceInfo::from_tables(
             |tag| {
-                face.raw_face()
-                    .table(Tag::from_bytes(&tag))
-                    .map(<[u8]>::to_vec)
+                face.table_data(Tag::new(&tag))
+                    .map(|d| d.as_bytes().to_vec())
             },
             support,
         )

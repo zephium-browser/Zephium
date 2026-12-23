@@ -664,6 +664,7 @@ impl Render for Workspace {
             whole: well,
             open,
             tall: px(self.tall.value()),
+            below: px(0.),
             beside: px(0.),
             over: None,
             corners: (None, None),

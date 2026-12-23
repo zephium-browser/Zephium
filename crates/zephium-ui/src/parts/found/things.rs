@@ -9,7 +9,7 @@ use gpui::{
     div, App, IntoElement, ParentElement, RenderImage, RenderOnce, SharedString, Styled, Window,
 };
 
-use super::sheet::{width, Shelf};
+use super::sheet::{ground, width, Shelf};
 use super::{fit, fit_told, high, lifted, lines, say, site_mark, Pane, Scale, Still};
 use crate::material::focus_ring;
 use crate::parts::Typed as _;
@@ -34,11 +34,15 @@ pub struct Mark {
     /// What the figure counts, or who gives it.
     pub note: SharedString,
     pub whose: Whose,
+    /// Where a page gives it, it leads there.
+    pub shelf: Shelf,
     pub scale: Scale,
 }
 
 impl Mark {
     pub const HEIGHT: f32 = 36.;
+    /// How far its ground reaches past it.
+    const AROUND: [f32; 2] = [8., 4.];
 
     pub fn width(&self, cx: &App) -> f32 {
         // Its digits are all as wide as the widest.
@@ -59,11 +63,18 @@ impl RenderOnce for Mark {
             .icon
             .is_some()
             .then(|| site_mark(self.whose.icon.clone(), &self.whose.name, SIGN, &look, s));
+        let [x, y] = Self::AROUND.map(|past| s.at(-past));
+        let near = self.shelf.over || self.shelf.open || self.shelf.focused;
+        let behind = div().absolute().left(x).right(x).top(y).bottom(y);
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .justify_center()
+            .when(near, |el| {
+                el.child(behind.child(ground(self.shelf, &look, s)))
+            })
             .child(say(self.value, text::title(), 1, look.ink.primary, s).figures())
             .child(
                 div()

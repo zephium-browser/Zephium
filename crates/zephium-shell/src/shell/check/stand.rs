@@ -11,6 +11,12 @@ impl<H: Capture> Check<'_, H> {
         let Some(told) = std::env::var_os("ZEPHIUM_CHECK_CAMERA") else {
             return Ok(());
         };
+        // Only some of the states, where not all are asked for.
+        if let Ok(only) = std::env::var("ZEPHIUM_CHECK_STATES")
+            && !only.split(' ').any(|state| name.ends_with(state))
+        {
+            return Ok(());
+        }
         self.pause(900).await;
         std::fs::write(&told, name)?;
         for _ in 0..600 {
@@ -20,6 +26,19 @@ impl<H: Capture> Check<'_, H> {
             }
         }
         println!("SEEN nobody took {name}");
+        Ok(())
+    }
+
+    async fn see_it_read(&mut self) -> Result<()> {
+        let start = Instant::now();
+        let read = |s: &Shell| s.front.tools.about.is_some();
+        self.within_seconds("page read", 9, read).await?;
+        let about = self.shell.read_with(self.cx, |s, _| {
+            let about = s.front.tools.about.as_ref();
+            about.map(|a| (a.failure, a.questions.len()))
+        })?;
+        let ms = start.elapsed().as_millis();
+        println!("SEEN page read after {ms} ms, {about:?}");
         Ok(())
     }
 
@@ -75,12 +94,25 @@ impl<H: Capture> Check<'_, H> {
                 s.keep_card(true, cx);
                 s.toggle_talk(w, cx);
             })?;
+            if theme == "dark" {
+                // A page nobody looks at isn't read, so this one still waits.
+                self.stand_for(&name("agent-reads")).await?;
+                self.host()?.borrow_mut().hold_active();
+                self.see_it_read().await?;
+                self.update(|s, w, cx| s.command(Command::Reload, w, cx))?;
+                self.pause(3000).await;
+            }
+            self.see_it_read().await?;
             self.stand_for(&name("agent")).await?;
             self.update(|s, w, cx| {
                 s.toggle_talk(w, cx);
                 s.new_field(w, cx);
             })?;
             self.stand_for(&name("field")).await?;
+            for key in ["l", "i", "s"] {
+                self.key(key)?;
+            }
+            self.stand_for(&name("found")).await?;
             self.key("escape")?;
             self.key("escape")?;
             for (tool, state) in [
@@ -88,6 +120,7 @@ impl<H: Capture> Check<'_, H> {
                 (Tool::Tasks, "tasks"),
                 (Tool::Notes, "notes"),
                 (Tool::Time, "time"),
+                (Tool::Extensions, "extensions"),
             ] {
                 self.update(|s, _, cx| s.turn_card_to(tool, cx))?;
                 self.stand_for(&name(state)).await?;
@@ -116,7 +149,16 @@ impl<H: Capture> Check<'_, H> {
                 self.update(|s, w, cx| s.end_beside(w, cx))?;
                 self.pause(700).await;
             }
-            self.update(|_, w, _| w.resize(gpui::size(gpui::px(700.), gpui::px(520.))))?;
+            let screen = self
+                .cx
+                .update(|w, cx| w.display(cx).map(|d| d.bounds().size))?;
+            if let Some(screen) = screen {
+                self.update(|_, w, _| w.resize(gpui::size(screen.width, whole.height)))?;
+                self.pause(900).await;
+                self.stand_for(&name("wide")).await?;
+            }
+            let small = gpui::size(whole.width * 0.55, whole.height * 0.64);
+            self.update(|_, w, _| w.resize(small))?;
             self.pause(900).await;
             self.stand_for(&name("small")).await?;
             self.update(|s, _, cx| s.turn_card_to(Tool::Home, cx))?;

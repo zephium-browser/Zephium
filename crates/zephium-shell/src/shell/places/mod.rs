@@ -690,6 +690,7 @@ impl Shell {
                 self.render_bookmarks(zephium_ui::parts::place::content_width(width), window, cx)
             }
             Panel::Downloads => self.render_downloaded(wide, window, cx),
+            Panel::Extensions if side => self.extensions_beside(cx),
             Panel::Extensions => self.render_extensions(wide, window, cx),
         }
     }

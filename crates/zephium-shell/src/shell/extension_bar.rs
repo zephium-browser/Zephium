@@ -32,7 +32,7 @@ struct Use {
     action: ExtensionActionState,
 }
 
-fn at_button(button: impl IntoElement, anchor: Mark) -> impl IntoElement {
+pub(super) fn at_button(button: impl IntoElement, anchor: Mark) -> impl IntoElement {
     div().relative().flex_none().child(button).child(
         gpui::canvas(
             |_, _, _| (),

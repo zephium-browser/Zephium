@@ -115,16 +115,15 @@ pub struct FieldState {
     /// How far the field is open, and how high.
     opening: Opening,
     tall: Spring,
-    /// The card under it: how far it has come, how high it is, what is in it
+    /// What is under the line: how far it has come, how high it is, what it is
     /// and how much of that is seen.
     under: Opening,
     under_tall: Spring,
     shows: draw::Shows,
     came: Opening,
-    /// The window's material over a page it opens on, for the field and the
-    /// card under it, once there was one.
+    /// The window's material over a page it opens on, once there was one.
     #[cfg(target_os = "macos")]
-    veils: [Option<Option<zephium_page_surface::Veil>>; 2],
+    veil: Option<Option<zephium_page_surface::Veil>>,
     /// The one site the words go to.
     site: Option<String>,
     pub(super) models: models::Choice,
@@ -172,7 +171,7 @@ impl FieldState {
             shows: draw::Shows::Nothing,
             came: Opening::new(motion::fold(), motion::fold()).opened(),
             #[cfg(target_os = "macos")]
-            veils: [None, None],
+            veil: None,
             site: None,
             models,
             attached: Vec::new(),
@@ -497,6 +496,27 @@ impl Shell {
         self.sync_field(window, cx);
         self.field.focus(window, cx);
         self.suggest(cx);
+    }
+
+    /// The field for a question about something that lies here. The words it
+    /// came from are marked: typing asks something else, Return asks them.
+    pub(super) fn ask_about(
+        &mut self,
+        card: CardId,
+        words: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.store.link.private {
+            return;
+        }
+        self.new_field(window, cx);
+        self.field.attached = vec![card];
+        self.turn_agent(true, window, cx);
+        self.write_in_field(words, window, cx);
+        self.field
+            .input
+            .update(cx, |s, cx| s.select_all(window, cx));
     }
 
     /// Puts words in the open field, as if they were typed there.

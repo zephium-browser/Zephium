@@ -62,10 +62,14 @@ impl<H: Capture> Check<'_, H> {
         turn: impl Fn(&mut Shell, bool, &mut Context<Shell>),
     ) -> Result<()> {
         let mut gaps = Vec::new();
+        let mut held = Vec::new();
         for n in 0..12 {
             self.next_frame().await?;
             self.update(|s, _, cx| turn(s, n % 2 == 0, cx))?;
+            let before = gaps.len();
             self.glide(&mut gaps).await?;
+            let long = |(i, gap): (usize, &f64)| (*gap > 25.).then_some((n, i));
+            held.extend(gaps[before..].iter().enumerate().filter_map(long));
             self.pause(150).await;
         }
         gaps.sort_by(f64::total_cmp);
@@ -73,7 +77,7 @@ impl<H: Capture> Check<'_, H> {
         let (n, median) = (gaps.len(), gaps[gaps.len() / 2]);
         let late = gaps.iter().filter(|gap| **gap > median * 1.5).count();
         println!(
-            "SEEN {label}, {n} frames, median {median:.1} p95 {:.1} worst {:.1} ms, {late} late",
+            "SEEN {label}, {n} frames, median {median:.1} p95 {:.1} worst {:.1} ms, {late} late {held:?}",
             gaps[n * 95 / 100],
             gaps[n - 1]
         );

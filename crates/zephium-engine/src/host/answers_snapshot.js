@@ -1,6 +1,6 @@
 const jsonText = JSON.stringify;
 const noPrototype = Object.setPrototypeOf;
-function answerSnapshot(find) {
+function answerSnapshot(find, listed, sized) {
   const hidden = hiddenText + ',#tads,#tadsb,[data-text-ad],[data-ad-client],.uEierd,.commercial-unit-desktop-top,a[rel~="sponsored"],[data-type="ad"],[aria-label="Sponsored"],[aria-label="Sponsorisé"],[aria-label="Annonces"],[aria-label="AI Overview"],[data-attrid="wa:/description"]';
   const visible = (el) => el && !within(el, hidden);
   const field = (el, size = 160) => {
@@ -18,6 +18,8 @@ function answerSnapshot(find) {
   const photo = (image) => {
     const source = prop(image, "data-src") || prop(image, "src");
     if (source && apply(test, /^https:\/\//i, [source])) return source;
+    // The page gives it a moment later. In its lists it already is.
+    return listed(prop(image, "id", 128)) || listed(prop(image, "data-iid", 128)) || undefined;
   };
   const rows = noPrototype([], null);
   const add = (value) => {
@@ -241,6 +243,25 @@ function answerSnapshot(find) {
     if (status && left && right && left.label !== right.label)
       add({ kind: "panel", name: left.label + " – " + right.label, subtitle: status, facts: noPrototype([left, right], null) });
   }
+  // Two sides that meet: how it ended, or when they do.
+  const meets = list(search, ".imspo_mt__mtc-no", 8, (meet) => {
+    const sides = list(meet, "tr:has(.imspo_mt__tt-w):has(img)", 3, (side) => {
+      const badge = attribute(select(side, "img"), "src");
+      return {
+        name: read(side, ".IeDtIc", 96), score: read(side, ".imspo_mt__t-sc .imspo_mt__tt-w", 12),
+        badge: badge && apply(test, /^\/\/ssl\./, [badge]) ? "https:" + badge : undefined,
+      };
+    });
+    const recap = select(meet, 'a[href^="/goto?"]');
+    if (sides.length === 2) return {
+      sides, state: read(meet, ".imspo_mt__match-status", 48),
+      day: read(meet, ".imspo_mt__cmd,.imspo_mt__date", 48),
+      time: read(meet, ".imspo_mt__pm-inf:not(.imspo_mt__date)", 24),
+      cup: read(meet, ".imspo_mt__lg-st-co", 96),
+      url: prop(recap, "href"), length: read(recap, ".BBT8Dd", 16),
+    };
+  });
+  if (meets.length) add({ kind: "matches", all: meets });
   let panel = find("#rhs .kp-wholepage, #rhs .osrp-blk, #rhs .kp-blk") ||
     oneVisible(find("html"), '#rhs > div:has([data-attrid=title]):has([data-attrid^="kc:/"]),[data-attrid=knowledge_panel]') ||
     oneVisible(search, '[role=region]:has([data-attrid=title]):has([data-attrid^="kc:/"])');
@@ -299,8 +320,28 @@ function answerSnapshot(find) {
         if (value && facts.length < 24) facts[facts.length] = noPrototype({
           id: prop(fact, "data-attrid", 128), label, value }, null);
       });
+      // Where a shop is and when it is open stands there without names for
+      // the parts, so each is known by what it is made of.
+      const times = select(panel, ".zloOqf:has([aria-expanded])");
+      const week = select(panel, "table.WgFkxc");
+      const spot = noPrototype({
+        address: (list(panel, '[data-local-attribute="d3adr"] .LrzXr,[data-local-attribute="d3adr"] [data-url]', 4,
+          (el) => field(el, 256) && { text: field(el, 256) })[0] || {}).text,
+        phone: read(panel, '[data-dtype="d3ph"]', 48),
+        now: week ? read(within(week, ".zloOqf"), ".TLou0b", 96) : undefined,
+        // Its rows come after the place for them.
+        week: !week ? times ? [] : undefined : list(week, "tr", 7, (day) => {
+          const first = select(day, "td"), rest = select(day, "td ~ td");
+          let name = "", note = "", hours = "";
+          lines(parts(first, 96), (line) => { if (name) note = line; else name = line; });
+          lines(parts(rest, 128), (line) => {
+            if (!hours || apply(test, /\d/, [line])) hours += (hours && ", ") + line;
+          });
+          if (name && hours) return { name, note: note || undefined, hours };
+        }),
+      }, null);
       add({
-        kind: "panel", name,
+        kind: "panel", name, spot: spot.address || spot.week ? spot : undefined,
         subtitle: about && about.length <= 160 ? about : undefined,
         raters: (rated && field(select(under, "a"), 64)) || undefined,
         text: told.length >= 40 ? told : undefined,
@@ -342,12 +383,41 @@ function answerSnapshot(find) {
       duration: read(a, ".J1mWY,[itemprop=duration],.LoygG", 12),
     });
   });
-  list(search, 'a.WlydOe[href],g-section-with-header [data-attrid=top_stories] a[href]:has([role=heading]),[itemtype$="/NewsArticle"] a[href]:has([itemprop=headline])', 8, (a) => {
+  list(search, 'a.WlydOe[href],a[href]:has(.MgUUmf):has([role=heading]),g-section-with-header [data-attrid=top_stories] a[href]:has([role=heading]),[itemtype$="/NewsArticle"] a[href]:has([itemprop=headline])', 20, (a) => {
+    const mark = select(a, ".MgUUmf img"), image = select(a, ".gpjNTe img") || select(a, "img");
     add({
       kind: "story", title: read(a, "[role=heading],h3,[itemprop=headline]", 512), publisher: read(a, ".CEMjEf,.MgUUmf,[itemprop=publisher]"),
-      url: prop(a, "href"), published: read(a, "time,.OSrXXb", 80), picture: photo(select(a, "img")),
+      url: prop(a, "href"), published: read(a, "time,.OSrXXb", 80),
+      picture: image && image !== mark ? photo(image) : undefined,
+      text: read(a, ".UqSP2b,.GI74Re", 1024),
     });
   });
+  // The pictures of the thing itself, at the head of the page. One with a
+  // clock on it is a film, and its first frame says nothing.
+  const seen = list(find("#rcnt,#main,main"),
+    '[data-attrid^="VisualDigest"][data-docid][data-lpage],button[data-clid="local-photo-browser"]:has(img),[data-attrid=image][data-docid]:has(img)', 24, (tile) => {
+      if (apply(test, /\d:\d\d/, [parts(tile, 160)])) return;
+      const image = select(tile, "img");
+      const known = sized(prop(tile, "data-docid", 32)) || {};
+      const url = known.url || photo(image);
+      if (url) return {
+        name: prop(image, "alt", 300), picture: url, width: known.width, height: known.height,
+        url: prop(tile, "data-lpage"),
+      };
+    });
+  // A row of small ones from other pages. The way to more of them names each.
+  // It is often kept from a voice, so only what it says is read.
+  const way = find('#rcnt a[href*="&fir="]'), said = way && attribute(way, "href");
+  const more = said && said.length <= 4096 ? said : "";
+  const names = /(?:=|%253B)([\w-]{8,24})%252C[\w-]{8,24}%252C_/g;
+  for (let one; more && seen.length < 24 && (one = apply(test, names, [more]));) {
+    const known = sized(one[1]);
+    if (known) seen[seen.length] = noPrototype({
+      name: known.title, picture: known.url, width: known.width, height: known.height,
+      url: known.page,
+    }, null);
+  }
+  if (seen.length) add({ kind: "pictures", all: seen });
   list(search, ".related-question-pair[data-q]", 8, (el) => {
     add({ kind: "question", question: prop(el, "data-q", 512) });
   });

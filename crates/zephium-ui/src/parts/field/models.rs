@@ -11,7 +11,7 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputState};
 
-use super::under::pad;
+use super::under::{corner, pad};
 use crate::maker::{Maker, MakerMark};
 use crate::material::{focus_ring, Lit, Reach, Relief};
 use crate::movement::Spring;
@@ -129,7 +129,7 @@ impl Models {
     fn rail(&self, window: &mut Window, cx: &mut App) -> Div {
         let look = cx.look();
         let place = Place::default();
-        let corner = radius::inner(radius::card(), pad());
+        let corner = corner();
         let round = radius::inner(corner, space::s2());
         let shelf = self.shelf;
         let finding = self.finding;
@@ -253,7 +253,7 @@ impl Models {
     fn rows(&self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
         let place = Place::default();
-        let corner = radius::inner(radius::card(), pad());
+        let corner = corner();
         // A maker's own shelf needs no mark on every line.
         let marked = self.finding || !matches!(self.shelf, Shelf::Of(_));
         let rows: Vec<_> = self
@@ -392,7 +392,7 @@ impl Models {
             .h(foot() - space::s6())
             .mt(space::s6())
             .px(space::s12())
-            .rounded(radius::inner(radius::card(), pad()))
+            .rounded(corner())
             .bg(look.fill.quiet)
             .child(Orb::new(part))
             .child(

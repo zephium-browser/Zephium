@@ -61,6 +61,7 @@ impl Shell {
         let before = self.settled_well().size.width;
         self.tools.aside.turn(open, reduce);
         self.bear_sides(before, cx);
+        self.moves(cx);
         cx.notify();
     }
 

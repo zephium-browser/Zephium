@@ -347,8 +347,8 @@ version = "2.0.12"
 [dependencies.tiny-skia-path]
 version = "0.12"
 
-[dependencies.ttf-parser]
-version = "0.25"
+[dependencies.skrifa]
+version = "0.44"
 
 [dependencies.unicode-segmentation]
 version = "1.10"

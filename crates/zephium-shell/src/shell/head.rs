@@ -159,6 +159,20 @@ impl Shell {
         };
         let page = matches!(card.kind, CardKind::Page(_));
         let info = self.page_state(id).cloned().unwrap_or_default();
+        // One the field comes over is gone before it is cut.
+        let from = well.left() + space::s8() + left + private;
+        let field = match self.field_bounds {
+            field if field.is_empty() => well.right(),
+            field => field.left(),
+        };
+        let clear = move |n: f32, el: Button| {
+            let ends = from + size::control_m() * n;
+            let seen = ((field - ends) / space::s8()).clamp(0., 1.);
+            div()
+                .flex_none()
+                .size(size::control_m())
+                .when(seen > 0., |place| place.opacity(seen).child(el))
+        };
         let tools = div()
             .absolute()
             .inset_0()
@@ -167,7 +181,8 @@ impl Shell {
             .flex()
             .items_center()
             .opacity(shown)
-            .child(
+            .child(clear(
+                1.,
                 tool(
                     "to-canvas",
                     Sign::Canvas,
@@ -175,30 +190,35 @@ impl Shell {
                     Command::Escape,
                 )
                 .help_keys("Esc"),
-            )
+            ))
             .when(page, |el| {
-                el.child(
+                el.child(clear(
+                    2.,
                     tool("back", Sign::Back, "Back", Command::Back)
                         .help_keys(self.shortcut("nav.back"))
                         .disabled(!self.can_travel(id, false, info.back)),
-                )
-                .child(
+                ))
+                .child(clear(
+                    3.,
                     tool("forward", Sign::Forward, "Forward", Command::Forward)
                         .help_keys(self.shortcut("nav.forward"))
                         .disabled(!self.can_travel(id, true, info.forward)),
-                )
-                .child(if info.loading {
-                    tool(
-                        "stop-loading",
-                        Sign::Close,
-                        "Stop loading",
-                        Command::StopLoading,
-                    )
-                    .help_keys(self.shortcut("nav.stop"))
-                } else {
-                    tool("reload", Sign::Reload, "Reload", Command::Reload)
-                        .help_keys(self.shortcut("nav.reload"))
-                })
+                ))
+                .child(clear(
+                    4.,
+                    if info.loading {
+                        tool(
+                            "stop-loading",
+                            Sign::Close,
+                            "Stop loading",
+                            Command::StopLoading,
+                        )
+                        .help_keys(self.shortcut("nav.stop"))
+                    } else {
+                        tool("reload", Sign::Reload, "Reload", Command::Reload)
+                            .help_keys(self.shortcut("nav.reload"))
+                    },
+                ))
             })
             .child(div().flex_1())
             .when(page, |el| {

@@ -326,6 +326,7 @@ impl Recipe {
         let check = |c| readable(c, dark, ground, min);
         look.ink.primary = check(look.ink.primary);
         look.ink.secondary = readable(look.ink.secondary, dark, ground, min + 1.);
+        look.ink.name = check(look.ink.name);
         look.ink.tertiary = check(look.ink.tertiary);
         if high {
             look.focus = look.ink.primary;

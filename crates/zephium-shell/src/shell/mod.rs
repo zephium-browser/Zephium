@@ -589,6 +589,21 @@ impl Shell {
         subs.push(cx.subscribe_in(
             &search,
             window,
+            |this: &mut Self, _, e: &search::Complete, window, cx| {
+                this.new_field(window, cx);
+                this.write_in_field(&e.0, window, cx);
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &search,
+            window,
+            |this: &mut Self, _, e: &search::Handed, window, cx| {
+                this.ask_about(e.0, &e.1, window, cx);
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &search,
+            window,
             |this: &mut Self, _, _: &search::LaidOut, window, cx| {
                 this.seat_pages(window, cx);
                 if this.search.read(cx).unseen()
@@ -607,11 +622,6 @@ impl Shell {
                 if e.0.is_some() {
                     this.show_search(cx);
                 }
-            }),
-        );
-        subs.push(
-            cx.subscribe(&search, |this: &mut Self, _, e: &search::OpenEngine, _| {
-                this.open_page(e.0.to_string(), Origin::Field);
             }),
         );
         subs.push(
@@ -2084,10 +2094,28 @@ impl Shell {
             return;
         }
         let mode = if keep { "default" } else { "hidden" };
-        self.enqueue(m::Ask::Set(SettingChange::Set(
-            Preference::Sidebar,
-            PreferenceValue::Text(mode.into()),
-        )));
+        self.tools.saves += 1;
+        self.then(
+            m::Ask::Set(SettingChange::Set(
+                Preference::Sidebar,
+                PreferenceValue::Text(mode.into()),
+            )),
+            |s, _, _, cx| {
+                s.tools.saves -= 1;
+                s.follow_kept(cx);
+            },
+        );
+    }
+
+    /// Keeps or hides the sidebar as it is saved. What the person asked for
+    /// since comes first: an earlier press is saved while the next is made.
+    pub(crate) fn follow_kept(&mut self, cx: &mut Context<Self>) {
+        let saved = self.store.state.settings.value.value(Preference::Sidebar);
+        let hidden = matches!(saved, PreferenceValue::Text(mode) if mode == "hidden");
+        if self.tools.saves == 0 && hidden == self.keeps_card() {
+            self.side_aside = false;
+            self.keep_card(!hidden, cx);
+        }
     }
 
     fn cycle_recent(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {

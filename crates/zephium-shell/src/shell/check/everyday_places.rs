@@ -7,7 +7,10 @@ impl<H: Capture> Check<'_, H> {
     async fn place_control(&mut self, panel: Panel) -> Result<()> {
         self.update(|s, _, cx| {
             s.places.control.set(None);
-            s.show_panel(Some(panel), cx);
+            // Opened again it would leave the report it shows.
+            if s.places.open != Some(panel) {
+                s.show_panel(Some(panel), cx);
+            }
             cx.notify();
         })?;
         self.pause(300).await;

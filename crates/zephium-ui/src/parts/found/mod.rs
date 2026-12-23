@@ -13,6 +13,7 @@ mod read;
 mod sheet;
 mod spans;
 mod things;
+mod versus;
 
 pub use cable::{cables, paint_cable, Cable};
 pub use course::{Course, Moment};
@@ -25,6 +26,7 @@ pub use sheet::{
 };
 pub use spans::Span;
 pub use things::{Mark, PageCard, Way, Whose};
+pub use versus::{Party, Versus, VersusRow};
 
 use std::sync::Arc;
 

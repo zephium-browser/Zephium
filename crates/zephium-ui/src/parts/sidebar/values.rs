@@ -103,6 +103,8 @@ pub struct SidebarRow {
     /// It can be dragged to another place in its list.
     pub moves: bool,
     pub inside: Vec<SidebarRow>,
+    /// The pages open beside this one, which share its row.
+    pub beside: Vec<SidebarRow>,
 }
 
 impl SidebarRow {
@@ -121,6 +123,7 @@ impl SidebarRow {
             arrow: None,
             moves: false,
             inside: Vec::new(),
+            beside: Vec::new(),
         }
     }
 

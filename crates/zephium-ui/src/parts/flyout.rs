@@ -95,6 +95,7 @@ pub fn covers(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> An
         .clone();
     canvas(move |bounds, _, _| spot.set(bounds), |_, (), _, _| {})
         .absolute()
+        .inset_0()
         .size_full()
         .into_any_element()
 }
@@ -585,6 +586,7 @@ fn surface(
             .child(
                 canvas(move |at, _, _| out_at.set(at), |_, _, _, _| ())
                     .absolute()
+                    .inset_0()
                     .size_full(),
             )
             .when_some(going, |el, (menu, row)| {
@@ -716,6 +718,7 @@ impl RenderOnce for Opens {
                 .child(
                     canvas(move |bounds, _, _| place.set(bounds), |_, _, _, _| ())
                         .absolute()
+                        .inset_0()
                         .size_full(),
                 )
                 .children(content.map(|content| {

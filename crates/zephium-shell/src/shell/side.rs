@@ -280,7 +280,8 @@ impl Shell {
         outside.then(|| row.filter(|row| row.live).map(AsRef::as_ref))
     }
 
-    fn outline_rows(&self, ids: &[CardId]) -> Vec<SidebarRow> {
+    /// The rows of what lies in a workspace of this name.
+    fn outline_rows(&self, ids: &[CardId], within: &SharedString) -> Vec<SidebarRow> {
         let canvas = &self.store.state.canvas;
         let cards = (ids.len() > outline::SHORT).then(|| {
             canvas
@@ -297,6 +298,13 @@ impl Shell {
                 })?;
                 let mut row = self.card_row(card);
                 row.moves = true;
+                // The name stands right above it.
+                if row.name == *within
+                    && matches!(card.kind, CardKind::Page(_))
+                    && let Some(site) = self.store.address(id).and_then(crate::media::site_name)
+                {
+                    row.name = site.into();
+                }
                 if let Some(Some(guest)) = self.guest(id)
                     && let Some(by) = &guest.by
                 {
@@ -344,6 +352,13 @@ impl Shell {
             .or_else(|| (!card.title.trim().is_empty()).then(|| card.title.clone()));
         let (title, described) = match (title, &card.kind) {
             (Some(title), CardKind::Note(_)) if title == "Note" => ("Empty note".into(), true),
+            (Some(title), CardKind::Page(_)) => match &site {
+                Some(site) => (
+                    zephium_core::item::title_without_site(&title, site).to_owned(),
+                    false,
+                ),
+                None => (title, false),
+            },
             (Some(title), _) => (title, false),
             (None, CardKind::Note(_)) => ("Empty note".into(), true),
             (None, CardKind::Page(_)) => (
@@ -408,6 +423,7 @@ impl Shell {
                         child.chosen = self.front_card() == Some(id.into());
                     }
                 }
+                self.join_rows(&mut row.inside);
             }
             row
         });
@@ -460,6 +476,25 @@ impl Shell {
             row.chosen = true;
         }
         model
+    }
+
+    /// Pages that are open beside each other share the row of the first.
+    fn join_rows(&self, rows: &mut Vec<SidebarRow>) {
+        let Some(first) = self.place.card() else {
+            return;
+        };
+        let at = |rows: &[SidebarRow], id| rows.iter().position(|row| row.key == card_key(id));
+        for id in self.beside_cards().into_iter().filter(|id| *id != first) {
+            if let (Some(from), Some(_)) = (at(rows, id), at(rows, first)) {
+                let mate = rows.remove(from);
+                if let Some(to) = at(rows, first) {
+                    rows[to].beside.push(mate);
+                }
+            }
+        }
+        if let Some(row) = at(rows, first).map(|at| &mut rows[at]) {
+            row.chosen |= row.beside.iter().any(|mate| mate.chosen);
+        }
     }
 
     /// Who is at work, or waits: the first few of them.
@@ -936,6 +971,7 @@ fn unchoose(row: &mut SidebarRow) {
     row.chosen = false;
     row.selected = false;
     row.inside.iter_mut().for_each(unchoose);
+    row.beside.iter_mut().for_each(unchoose);
 }
 
 pub(super) fn run_state(now: &super::answer::Now) -> RunState {

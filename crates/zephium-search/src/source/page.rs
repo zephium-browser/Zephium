@@ -89,9 +89,13 @@ impl Request {
         let kind = match self.parts.as_slice() {
             [Kind::Image] => Kind::Image,
             [Kind::Video] => Kind::Video,
+            [Kind::News] if engine == SearchEngine::Google => Kind::News,
             _ => return address(&url).then_some(url),
         };
         match engine {
+            SearchEngine::Google if kind == Kind::News => {
+                url.query_pairs_mut().append_pair("tbm", "nws");
+            }
             SearchEngine::DuckDuckGo => {
                 let tab = if kind == Kind::Image {
                     "images"
@@ -170,13 +174,26 @@ impl HiddenPage<'_> {
         }
         let language = request.language.clone();
         let whole = request.parts.is_empty() && !continuation;
-        let general = engine == SearchEngine::Google && request.parts.is_empty();
+        let news = request.parts == [Kind::News];
+        let general = engine == SearchEngine::Google && (request.parts.is_empty() || news);
         let loaded = tokio::task::spawn_blocking(move || {
             let answers = if general {
                 answers::read_answers(&page, &query)?
             } else {
                 Vec::new()
             };
+            // All it holds are the stories, which are read by now, and in its
+            // rows the marks of the papers.
+            if news {
+                let rows = extract(page, engine, query).map(|(layer, _)| layer);
+                let loaded = Loaded {
+                    layer: rows.unwrap_or_default(),
+                    shown: Vec::new(),
+                    tiles,
+                    answers,
+                };
+                return Ok((Ok(loaded), None));
+            }
             let mut broken = None;
             let read = extract(page, engine, query).and_then(|(layer, shown)| {
                 broken = super::health::judge(&layer).filter(|_| whole);
@@ -648,14 +665,31 @@ impl Source for HiddenPage<'_> {
             .filter(|k| subject.request.accepts(*k))
             .collect();
         publish(&subject);
+        // What happened stands on a page of its own, and is there first.
+        let mut stories = Vec::new();
+        if self.engine == SearchEngine::Google && subject.asks_for_news() {
+            let mut tab = subject.request.clone();
+            tab.parts = vec![Kind::News];
+            match self.load(&tab, false).await {
+                Ok(news) => {
+                    stories = news.answers;
+                    let mut rows = Subject::new(subject.request.clone())?;
+                    // Rows that say too little still have their marks.
+                    let _ = collect(&mut rows, news.layer, None);
+                    subject.tiles = rows.take_tiles();
+                }
+                // Nobody asks twice where the engine wants to see a person.
+                Err(e @ Error::Wall(Wall::Challenge | Wall::Consent)) => return Err(e),
+                Err(_) => {}
+            }
+            if !stories.is_empty() {
+                subject.answers = stories.clone().into();
+                publish(&subject);
+            }
+        }
         // Retry only unreadable web results, never a challenge, a refusal,
         // a media tab or a page which has already published rows.
-        let Loaded {
-            layer,
-            shown,
-            tiles,
-            answers,
-        } = tokio::time::timeout(Duration::from_secs(21), async {
+        let loaded = tokio::time::timeout(Duration::from_secs(21), async {
             let first = self.load(&subject.request, false).await;
             if self.engine != SearchEngine::Google
                 && subject.request.parts.is_empty()
@@ -667,10 +701,25 @@ impl Source for HiddenPage<'_> {
             }
         })
         .await
-        .map_err(|_| Error::Unavailable)??;
-        subject.answers = answers.into();
+        .map_err(|_| Error::Unavailable)
+        .flatten();
+        let Loaded {
+            layer,
+            shown,
+            tiles,
+            answers,
+        } = match loaded {
+            // The news are there, and nothing else has to be.
+            Err(_) if !stories.is_empty() => {
+                subject.expected.clear();
+                return Ok(subject);
+            }
+            loaded => loaded?,
+        };
+        subject.answers = stories.into_iter().chain(answers).collect();
         subject.shown = shown.into();
-        subject.tiles = tiles.into_iter().map(std::sync::Arc::new).collect();
+        let tiles = tiles.into_iter().map(std::sync::Arc::new);
+        subject.tiles.extend(tiles);
         subject.expected.clear();
         // All of it is there at once, and nobody is shown a part.
         let whole = collect(&mut subject, layer, None);
