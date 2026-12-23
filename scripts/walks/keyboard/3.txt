@@ -1,0 +1,6 @@
+# Back on a page after quitting.
+expect page
+expect shortcuts
+expect typing
+key secondary-t
+expect field open
