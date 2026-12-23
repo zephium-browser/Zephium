@@ -8,11 +8,11 @@ use gpui::{
 };
 
 use super::offer::Plate;
-use super::{words, Scale};
+use super::{rule, words, Scale};
 use crate::parts::found::{lifted, Still};
 use crate::parts::Typed as _;
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{radius, size, space, text, ActiveLook, Step};
+use crate::tokens::{line, radius, size, space, text, ActiveLook, Step};
 
 /// What stands over its words.
 pub enum Shown {
@@ -31,6 +31,8 @@ pub struct Leaf {
     pub said: AnyElement,
     /// What is seen while that is said, in words. It stands beside them.
     pub seen: Option<AnyElement>,
+    /// What the person has to add to it.
+    pub own: Option<AnyElement>,
     pub width: f32,
     pub scale: Scale,
 }
@@ -65,6 +67,12 @@ impl RenderOnce for Leaf {
         let s = self.scale;
         let corner = s.of(radius::card());
         let inner = radius::card() - gpui::px(IN);
+        let beside = self.seen.is_some();
+        let pictured = matches!(self.shown, Some(Shown::Still(_)));
+        let across = match beside {
+            true => (self.width * BESIDE).round(),
+            false => self.width - IN * 2.,
+        };
         let empty = |el: AnyElement| {
             div()
                 .size_full()
@@ -74,18 +82,29 @@ impl RenderOnce for Leaf {
                 .rounded(s.of(inner))
                 .bg(look.fill.quiet)
                 .child(el)
+                .into_any_element()
         };
-        let beside = self.seen.is_some();
-        let across = match beside {
-            true => (self.width * BESIDE).round(),
-            false => self.width - IN * 2.,
+        let sign = |sign: Sign| {
+            let glyph = Glyph::new(sign)
+                .size(s.of(size::icon_s()))
+                .color(look.ink.tertiary);
+            div()
+                .flex_none()
+                .h(s.of(text::body().line))
+                .flex()
+                .items_center()
+                .child(glyph)
         };
-        let mut pictured = false;
-        let mut said_there = self.seen;
-        let frame = self.shown.map(|shown| {
-            let high = (across * FRAME).round();
-            pictured = matches!(shown, Shown::Still(_));
-            let seen = match shown {
+        let noted = |mark: Sign, el: AnyElement| {
+            div()
+                .flex()
+                .items_start()
+                .gap(s.of(space::s8()))
+                .child(sign(mark))
+                .child(div().flex_1().min_w_0().child(el))
+        };
+        let shown = self.shown.filter(|_| pictured || !beside).map(|shown| {
+            let shown = match shown {
                 Shown::Still(still) => Plate {
                     still: filling(still),
                     corner: inner,
@@ -93,63 +112,48 @@ impl RenderOnce for Leaf {
                     scale: s,
                 }
                 .into_any_element(),
-                // Words say what is to be seen there.
-                Shown::Number(_) if beside => div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .px(s.of(space::s16()))
-                    .rounded(s.of(inner))
-                    .bg(look.fill.quiet)
-                    .children(said_there.take())
-                    .into_any_element(),
                 Shown::Number(n) => empty(
                     words(n.to_string(), text::heading(), 1, look.ink.faint, s)
                         .figures()
                         .into_any_element(),
-                )
-                .into_any_element(),
+                ),
                 Shown::Yours => empty(
                     Glyph::new(Sign::Person)
                         .size(s.of(size::icon_l()))
                         .color(look.ink.tertiary)
                         .into_any_element(),
-                )
-                .into_any_element(),
+                ),
             };
-            let frame = match pictured || !beside {
-                true => div().h(s.at(high)),
-                false => div().min_h(s.of(size::control_l() * 2.)).flex(),
-            };
-            let frame = frame.child(seen);
-            match beside {
-                // The frame grows with the words where nothing has a shape.
-                true => div()
-                    .flex_none()
-                    .w(s.at(across))
-                    .p(s.at(IN))
-                    .pl_0()
-                    .flex()
-                    .flex_col()
-                    .child(match pictured {
-                        true => frame.flex_none(),
-                        false => frame.flex_1(),
-                    }),
-                false => div().p(s.at(IN)).pb_0().child(frame),
-            }
-        });
-        let under = said_there.filter(|_| pictured).map(|seen| {
             div()
-                .px(s.of(space::s4()))
-                .pt(s.of(space::s4()))
-                .pb(s.of(space::s8()))
-                .child(seen)
+                .flex_none()
+                .h(s.at((across * FRAME).round()))
+                .child(shown)
         });
-        let frame = frame.map(|frame| frame.children(under));
-        let (over, aside) = match beside {
-            true => (None, frame),
-            false => (frame, None),
+        let (over, aside) = match (self.seen, shown) {
+            (None, shown) => (shown.map(|el| div().p(s.at(IN)).pb_0().child(el)), None),
+            (Some(told), Some(picture)) => {
+                let told = div()
+                    .px(s.of(space::s4()))
+                    .pt(s.of(space::s4()))
+                    .pb(s.of(space::s8()))
+                    .child(told);
+                let column = div().p(s.at(IN)).pl_0().child(picture).child(told);
+                (None, Some(column))
+            }
+            // Only words say what is seen, so they stand as plainly as the
+            // others.
+            (Some(told), None) => {
+                let column = div()
+                    .my(s.of(space::s12()))
+                    .pl(s.of(space::s16()))
+                    .pr(s.of(space::s16()))
+                    .border_l(line::edge())
+                    .border_color(rule(&look))
+                    .child(noted(Sign::Monitor, told));
+                (None, Some(column))
+            }
         };
+        let aside = aside.map(|el| el.flex_none().w(s.at(across)));
         let timed = !self.at.is_empty();
         div().size_full().child(
             lifted(corner, &look)
@@ -181,7 +185,10 @@ impl RenderOnce for Leaf {
                                 })
                                 .child(div().flex_1().min_w_0().child(self.name)),
                         )
-                        .child(self.said),
+                        .child(self.said)
+                        .children(self.own.map(|own| {
+                            div().pt(s.of(space::s4())).child(noted(Sign::Person, own))
+                        })),
                 )
                 .children(aside),
         )

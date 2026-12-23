@@ -225,6 +225,10 @@ impl Shell {
         }
         let says = match &line {
             RunLine::Done { .. } => self.island.result.clone().unwrap_or_else(|| line.step()),
+            // What it is at stands under the question already.
+            RunLine::Starting { .. } | RunLine::Working { .. } if self.answer_in_sight(cx) => {
+                "At work".into()
+            }
             line => line.step(),
         };
         let acts = self.run_actions(&line, cx);

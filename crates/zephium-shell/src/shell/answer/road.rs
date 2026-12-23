@@ -152,24 +152,27 @@ impl AnswerLayer {
                 open: leg.opens.then(|| self.on_road(card, OnRoad::Open(i), cx)),
             });
         }
+        // What only the person does doesn't start: it is theirs to keep.
+        let theirs = road.legs.iter().all(|leg| matches!(leg.by, By::You(..)));
         let foot = (!road.begun && road.open).then(|| {
-            let start = Act::new("Start", self.on_road(card, OnRoad::Start, cx)).main();
+            let does = if theirs { "Add to Tasks" } else { "Start" };
+            let start = Act::new(does, self.on_road(card, OnRoad::Start, cx)).main();
             div()
                 .flex()
                 .items_center()
                 .gap(s.of(space::s12()))
                 .child(start.draw("start-the-way", &look, s))
-                .child(look::words(
-                    "Nothing starts before you say so.",
-                    text::body(),
-                    1,
-                    look.ink.secondary,
-                    s,
-                ))
+                .children((!theirs).then(|| {
+                    let says = "Nothing starts before you say so.";
+                    look::words(says, text::body(), 1, look.ink.secondary, s)
+                }))
                 .into_any_element()
         });
         look::Road {
-            name: "How we get there".into(),
+            name: match theirs {
+                true => "What is left for you".into(),
+                false => "How we get there".into(),
+            },
             count: road
                 .begun
                 .then(|| format!("{done} of {}", road.legs.len()).into()),
@@ -190,8 +193,10 @@ impl AnswerLayer {
     ) -> Option<Div> {
         let (s, look) = (sight.scale, sight.look);
         // What is there, and what somebody else is to make. Of what only the
-        // person can do, the very next thing has a place; a line says the rest.
+        // person can do, the very next thing has a place; a line says the rest,
+        // and all of it where there is only one.
         let next = road.legs.iter().position(|leg| !leg.stand.closed());
+        let next = next.filter(|_| road.legs.len() > 1);
         let mut room = COMING;
         let made: Vec<_> = (road.legs.iter().enumerate())
             .filter(|(i, leg)| {

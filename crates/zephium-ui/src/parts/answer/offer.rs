@@ -76,8 +76,12 @@ impl RenderOnce for Offer {
                     .when(!is.figure.is_empty(), |el| {
                         el.child(trace.words(is.figure, figure(), 1, look.ink.primary, s))
                     })
+                    // What a price is for belongs to it, and is read whole.
+                    .when(sold && !is.note.is_empty(), |el| {
+                        el.child(words(is.note, text::small(), 2, look.ink.secondary, s))
+                    })
                     .when(sold && !is.site.is_empty(), |el| {
-                        el.child(from(is.icon, is.site, is.note, &look, s))
+                        el.child(from(is.icon, is.site, &look, s))
                     }),
             )
             .when(pictured, |el| {
@@ -130,25 +134,15 @@ impl RenderOnce for Offer {
     }
 }
 
-/// Where it is to be had, and what is said with its price.
-fn from(
-    icon: Option<Arc<RenderImage>>,
-    site: SharedString,
-    note: SharedString,
-    look: &Look,
-    s: Scale,
-) -> Div {
-    let said = match note.is_empty() {
-        true => site.clone(),
-        false => format!("{site} · {note}").into(),
-    };
+/// Where it is to be had.
+fn from(icon: Option<Arc<RenderImage>>, site: SharedString, look: &Look, s: Scale) -> Div {
     div()
         .flex()
         .items_center()
         .gap(s.of(space::s6()))
         .mt(s.of(space::s4()))
         .child(site_mark(icon, &site, 14., look, s))
-        .child(words(said, text::small(), 1, look.ink.tertiary, s).min_w_0())
+        .child(words(site, text::small(), 1, look.ink.tertiary, s).min_w_0())
 }
 
 /// A picture of a thing with air around it, on the ground it was taken on.

@@ -18,6 +18,8 @@ use super::*;
 /// How wide its picture stands when it is upright, and when it lies.
 const PLATE: (f32, f32) = (404., 480.);
 const TALL: (f32, f32) = (240., 404.);
+/// From here on a picture lies.
+const LIES: f32 = 1.4;
 /// From here on what is said of one stands two in a row.
 const PAIR: f32 = 440.;
 /// The air inside the sheet of the one to take.
@@ -45,6 +47,10 @@ fn parted(words: &str) -> (String, String) {
             break;
         }
         end += word.len();
+        // What follows is said with it, and not a part of it.
+        if word.trim_end().ends_with([',', ';']) {
+            break;
+        }
     }
     let (value, note) = words.split_at(end);
     let has = |s: &str| s.contains(|c: char| c.is_ascii_digit());
@@ -243,13 +249,19 @@ impl AnswerLayer {
         let Some((i, mut one)) = taken else {
             return self.offers(others, 3, on, cx).into_any_element();
         };
-        let picture = std::mem::take(&mut one.is.picture);
+        let mut picture = std::mem::take(&mut one.is.picture);
         let seen = !picture.is_none();
         let shape = match &picture {
             Still::Ready { image, .. } => crate::media::aspect(image),
             _ => 1.6,
         };
-        let plate = if shape > 1.4 { PLATE.1 } else { PLATE.0 };
+        // Its place has the shape of a picture that lies, so that it fills it.
+        if let Still::Ready { ground, .. } = &mut picture
+            && shape > LIES
+        {
+            *ground = None;
+        }
+        let plate = if shape > LIES { PLATE.1 } else { PLATE.0 };
         let (left, gap) = match (on.both(), seen) {
             (false, _) => (on.width, 0.),
             (true, true) => (plate, 36.),
@@ -289,13 +301,20 @@ impl AnswerLayer {
         let said = !named.contains(&one.is.name.to_lowercase());
         // Where nothing shows it, a sheet of its own lifts it over the others.
         let inside = if seen { right } else { left - ON_SHEET * 2. };
-        let words = self.taken((i, one), said, *table, on.wide(inside), cx);
-        let explains = explains.and_then(|b| {
-            let width = inside;
-            self.said(on.doc, b, width, (sight, on.trace), true, cx)
-        });
+        // A picture that lies has its words under it, so that the others
+        // begin as high as it does.
+        let under = seen && (explains.is_some() || shape > LIES && !others.is_empty());
+        let own = if under { left } else { inside };
+        let words = self.taken((i, one), said, *table, on.wide(own), cx);
+        let explains =
+            explains.and_then(|b| self.said(on.doc, b, inside, (sight, on.trace), true, cx));
         let others = (!others.is_empty()).then(|| {
-            let across = if seen { 2 } else { 1 };
+            // Beside a picture with its words under it a few reach as far down.
+            let across = if seen && !(under && others.len() <= 3) {
+                2
+            } else {
+                1
+            };
             self.offers(others, across, on.wide(right), cx)
         });
         let words = self.coming("taken", words, sight);
@@ -309,17 +328,17 @@ impl AnswerLayer {
         };
         let (first, second) = match (seen, explains) {
             // What explains it takes the place of the words beside it.
-            (true, Some(explains)) => (
+            (true, explains) if under => (
                 column(left)
                     .gap(s.at(NEAR))
                     .child(div().h(s.at(tall)).flex_none().children(plate))
                     .child(words),
                 column(right)
                     .justify_between()
-                    .child(explains)
+                    .children(explains)
                     .children(others),
             ),
-            (true, None) => (
+            (true, _) => (
                 // It ends where what is beside it ends, as far as that goes.
                 column(left).child(
                     div()
@@ -876,5 +895,7 @@ mod tests {
         assert_eq!(parts("1 299 zł"), ["1 299 zł", ""]);
         assert_eq!(parts("EUR 499, used"), ["EUR 499", "used"]);
         assert_eq!(parts("around €70 a night"), ["around €70 a night", ""]);
+        let several = parts("$0/month, 100K events; then Pro $20/month");
+        assert_eq!(several, ["$0/month", "100K events; then Pro $20/month"]);
     }
 }

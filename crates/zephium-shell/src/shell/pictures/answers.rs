@@ -175,7 +175,8 @@ fn way(road: &serde_json::Value, s: &Shell) -> Option<Arc<RoadView>> {
     let said =
         |v: &serde_json::Value| SharedString::from(v.as_str().unwrap_or_default().to_owned());
     let legs: Vec<_> = road
-        .as_array()?
+        .as_array()
+        .filter(|legs| !legs.is_empty())?
         .iter()
         .map(|leg| {
             let (by, who) = match leg["by"].as_str().unwrap_or_default() {

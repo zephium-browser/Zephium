@@ -67,7 +67,7 @@ impl AnswerLayer {
                 self.page_look(source.as_ref(), cx)
             })
             .collect();
-        let seen = looks.iter().any(|look| !look.is_none());
+        let pictured = looks.iter().any(|look| !look.is_none());
         // While more are written, each keeps the place it came to.
         let writing = self
             .now
@@ -76,9 +76,10 @@ impl AnswerLayer {
             && on.doc.blocks.last().map(|b| b.id) == block;
         // A script says what is heard and what is seen, side by side.
         let paired = parts.iter().any(|part| !part.seen.is_empty());
-        let seen = seen || paired;
+        let seen = pictured || paired;
+        // One made of words alone is read from top to bottom.
         let across = match writing {
-            _ if paired => 1 + usize::from(on.width >= PAIRED && parts.len() > 1),
+            _ if paired => 1 + usize::from(pictured && on.width >= PAIRED && parts.len() > 1),
             true => most(on.width),
             false => rows(parts.len(), on.width),
         };
@@ -199,7 +200,8 @@ impl AnswerLayer {
             runs,
             step,
             ink,
-            lines: Some(LINES),
+            // What is read aloud is never cut.
+            lines: (!matches!(shown, Some((_, true)))).then_some(LINES),
             trace: on.trace.clone(),
             open: self.follows(cx),
             scale: s,
@@ -239,9 +241,23 @@ impl AnswerLayer {
                 None => words.into_any_element(),
             }
         });
+        // Words that stand there already leave room for what is theirs.
+        let own = (!empty && !part.yours.is_empty()).then(|| {
+            let step = text::body();
+            let own = capital_of(&part.yours);
+            let words = (on.trace).words(own, step, 3, look.ink.tertiary, s);
+            match block {
+                Some(_) => {
+                    let to = place("yours", part.yours.clone());
+                    self.open_to(on.doc, to, words, (step, look.ink.secondary), on.sight, cx)
+                }
+                None => words.into_any_element(),
+            }
+        });
         let leaf = Leaf {
             shown,
             seen,
+            own,
             at: starts(&part.at).to_owned().into(),
             name,
             said: words,
