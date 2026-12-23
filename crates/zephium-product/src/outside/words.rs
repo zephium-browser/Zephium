@@ -37,7 +37,8 @@ fn begun(markdown: &str) -> String {
     let (before, last) = markdown.split_at(at);
     let fences = before.lines().filter(|l| l.trim_start().starts_with("```"));
     if fences.count() % 2 == 1 {
-        return markdown.into();
+        let ends = last.trim_start().starts_with('`') && last.trim().chars().all(|c| c == '`');
+        return if ends { before } else { markdown }.into();
     }
     // A row is shown once it is whole, a table once its second line is there.
     if last.is_empty() || last.trim_start().starts_with('|') {
