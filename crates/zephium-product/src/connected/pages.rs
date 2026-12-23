@@ -526,6 +526,9 @@ impl WorkspaceControl {
                             true
                         }
                     };
+                    // Held until this says how it went, also when the program
+                    // goes away before it could be done.
+                    let mut held = Held(web.as_ref(), key.run, Activity::Refused);
                     let pressing = async {
                         at.still(Right::Change)?;
                         let (scope, id) = (at.scope, card.id);
@@ -537,19 +540,18 @@ impl WorkspaceControl {
                         }
                         kept_private(web.as_ref(), &latest)?;
                         visit.forget_text(card.id);
-                        Ok(web.press(key, card.id, changed, action, approved).await)
-                    };
-                    let done = pressing.await;
-                    // The page they saw is held until one of these is told.
-                    web.tell(
-                        key.run,
-                        Event::Step(match &done {
-                            Ok(Ok(()) | Err(workspace::Error::Unknown)) => {
+                        held.2 = Activity::Uncertain;
+                        let done = web.press(key, card.id, changed, action, approved).await;
+                        held.2 = match done {
+                            Ok(()) | Err(workspace::Error::Unknown) => {
                                 Activity::Used(card.id, effect)
                             }
-                            _ => Activity::Refused,
-                        }),
-                    );
+                            Err(_) => Activity::Refused,
+                        };
+                        Ok(done)
+                    };
+                    let done = pressing.await;
+                    drop(held);
                     match done? {
                         Ok(()) => Some("Pressed. The page now:"),
                         // It was pressed; what came of it cannot be told.
@@ -600,6 +602,14 @@ impl WorkspaceControl {
         };
         let result = visit.unless_stopped(work).await;
         self.last_words(&at, &visit, result)
+    }
+}
+
+/// The page something is pressed on, and what became of that.
+struct Held<'a>(&'a dyn Web, ResourceId, Activity);
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.tell(self.1, Event::Step(self.2));
     }
 }
 

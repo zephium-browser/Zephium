@@ -428,17 +428,16 @@ impl WorkspaceControl {
         let _one = visit.asking.lock().await;
         let id = ResourceId::generate();
         let (send, answer) = oneshot::channel();
-        // Dropping a cancelled call also withdraws its live question.
-        struct Question<'a>(&'a Visit, ResourceId, &'a dyn Web);
+        // Dropping a cancelled call also withdraws its live question, and a
+        // yes that nobody waits for any more.
+        struct Question<'a>(&'a Visit, ResourceId, &'a dyn Web, Activity);
         impl Drop for Question<'_> {
             fn drop(&mut self) {
-                if self.0.state().asks.remove(&self.1).is_some() {
-                    self.2
-                        .tell(self.0.session.run, Event::Step(Activity::Declined));
-                }
+                self.0.state().asks.remove(&self.1);
+                self.2.tell(self.0.session.run, Event::Step(self.3));
             }
         }
-        let _question = Question(visit, id, web.as_ref());
+        let mut question = Question(visit, id, web.as_ref(), Activity::Declined);
         visit.state().asks.insert(id, send);
         let run = visit.session.run;
         let step = |s| web.tell(run, Event::Step(s));
@@ -456,12 +455,11 @@ impl WorkspaceControl {
         step(Activity::Asked(card, effect));
         let _ = say(TaskState::NeedsYou, "Waiting for your decision").await;
         let answer = tokio::time::timeout(ANSWER, answer).await;
-        visit.state().asks.remove(&id);
-        step(match answer {
-            Ok(Ok(true)) => Activity::Approved,
-            _ => Activity::Declined,
-        });
         let _ = say(TaskState::Running, "Continued").await;
+        if matches!(answer, Ok(Ok(true))) {
+            question.3 = Activity::Approved;
+        }
+        drop(question);
         match answer {
             Ok(Ok(yes)) => Ok(yes),
             _ => Err(Refusal::Unanswered),
