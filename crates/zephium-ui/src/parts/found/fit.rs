@@ -155,7 +155,7 @@ fn cut(text: &str, end: Option<usize>, prose: bool) -> Option<String> {
 /// A clause that has only begun says nothing: "…, founded by". False when
 /// there is none.
 fn leave_begun(out: &mut String) -> bool {
-    let begun = |at: &usize| out.len() - at < 28 && at * 5 >= out.len() * 4;
+    let begun = |at: &usize| out.len() - at < 28 && at * 4 >= out.len() * 3;
     let Some(at) = out.rfind(", ").filter(begun) else {
         return false;
     };
