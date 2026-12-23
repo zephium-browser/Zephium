@@ -312,9 +312,8 @@ pub(in crate::workspace) fn stated(line: &str, said: &str, asked: &str) -> bool 
     let there = &words(said) | &words(asked);
     // "27 Dec" says the same as "27 December".
     let short = |a: &str, b: &str| a.chars().count() >= 3 && b.starts_with(a);
-    let same = |w: &str| {
-        there.contains(w) || there.iter().any(|other| short(w, other) || short(other, w))
-    };
+    let same =
+        |w: &str| there.contains(w) || there.iter().any(|other| short(w, other) || short(other, w));
     // The first word is large wherever a line begins.
     let mut names = (line.split(|c: char| !c.is_alphanumeric()))
         .filter(|w| !w.is_empty())
