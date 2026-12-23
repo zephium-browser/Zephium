@@ -159,6 +159,12 @@ impl SearchLayer {
             }
             Spot::Past(i) => self.reopen(i, cx),
             Spot::Foot(i) => self.press_foot(i, cx),
+            Spot::Rest => {
+                if let Some(now) = &mut self.now {
+                    now.ways = !now.ways;
+                    self.lay(cx);
+                }
+            }
             Spot::Missing => {
                 if let Some(now) = &self.now {
                     cx.emit(Complete(format!("{} ", now.row.search.query).into()));
@@ -288,9 +294,12 @@ impl SearchLayer {
                 }
                 Beside::Asks => return None,
             },
-            Spot::Name | Spot::Foot(_) | Spot::Past(_) | Spot::Day(_) | Spot::Missing => {
-                return None;
-            }
+            Spot::Name
+            | Spot::Foot(_)
+            | Spot::Past(_)
+            | Spot::Day(_)
+            | Spot::Rest
+            | Spot::Missing => return None,
         })
     }
 

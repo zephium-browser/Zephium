@@ -139,14 +139,16 @@ pub(super) fn name(db: &Connection, w: WorkspaceId) -> Result<()> {
     }
     let kept = db
         .prepare_cached(&format!(
-            "SELECT c.title,{BEGAN} FROM placements p JOIN cards c ON c.id=p.card
+            "SELECT c.title,u.url,{BEGAN} FROM placements p JOIN cards c ON c.id=p.card
+        LEFT JOIN pages u ON u.id=c.kind ->> '$.Page'
         WHERE p.workspace=?1 AND p.removed=0 AND ({KEPT} OR {BEGAN})
         ORDER BY {BEGAN} DESC,p.ordinal,c.id"
         ))?
-        .query_map([w.to_string()], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?
-        .collect::<Result<Vec<(_, bool)>>>()?;
-    if kept.iter().filter(|(_, began)| !began).count() > 1
-        && let Some((label, _)) = kept.iter().find(|(t, _)| speaks(t))
+        .query_map([w.to_string()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<Vec<(String, Option<String>, bool)>>>()?;
+    let mut titles = kept.iter().map(|(t, url, _)| own_title(t, url.as_deref()));
+    if kept.iter().filter(|(.., began)| !began).count() > 1
+        && let Some(label) = titles.find(|t| speaks(t))
     {
         take(db, w, label)?;
     }
@@ -168,6 +170,15 @@ fn unnamed(db: &Connection, w: WorkspaceId) -> Result<bool> {
         "SELECT 1 FROM workspaces WHERE id=?1 AND day IS NULL AND name=''",
         w,
     )
+}
+
+/// A page is called without the name of its site.
+pub(super) fn own_title<'a>(title: &'a str, url: Option<&str>) -> &'a str {
+    let url = url.and_then(|url| url::Url::parse(url).ok());
+    match url.as_ref().and_then(url::Url::host_str) {
+        Some(host) => zephium_core::item::title_without_site(title, host),
+        None => title,
+    }
 }
 
 pub(super) fn hint(kind: CardKind, title: &str) -> String {

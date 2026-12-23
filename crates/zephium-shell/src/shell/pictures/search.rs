@@ -232,6 +232,7 @@ fn asked_for(
     let finish = CanvasEdit::FinishSearch {
         card,
         opened: opened.revision,
+        title: subject.display_name(),
         results,
     };
     runtime

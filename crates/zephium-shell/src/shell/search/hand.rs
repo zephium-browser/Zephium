@@ -175,6 +175,22 @@ impl SearchLayer {
             })
     }
 
+    /// Its buttons have room on it. On a chip, a figure or a price they would
+    /// lie over what it says, or over what is next to it.
+    pub(super) fn has_hold(&self, spot: Spot, rect: Rect) -> bool {
+        let is_large = match spot {
+            Spot::Page(_) | Spot::Shot(_) => true,
+            Spot::Side(g, _) => self
+                .laid
+                .sides
+                .get(g)
+                .is_some_and(|(kind, _)| *kind != super::place::Beside::Offers),
+            _ => false,
+        };
+        let least = f32::from(size::control_s()) + 2. * f32::from(space::s4());
+        is_large && rect.size.x >= 3. * least && rect.size.y >= least && self.has_page(spot)
+    }
+
     /// What else a press can do with what the pointer is on, for a hand on
     /// the mouse: open it whole, and keep it.
     pub(super) fn actions(&self, spot: Spot, id: u64, cx: &mut Context<Self>) -> Div {

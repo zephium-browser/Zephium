@@ -261,7 +261,8 @@ impl Shell {
         row
     }
 
-    fn outline_rows(&self, ids: &[CardId]) -> Vec<SidebarRow> {
+    /// The rows of what lies in a workspace of this name.
+    fn outline_rows(&self, ids: &[CardId], within: &SharedString) -> Vec<SidebarRow> {
         let canvas = &self.store.state.canvas;
         let cards = (ids.len() > outline::SHORT).then(|| {
             canvas
@@ -278,6 +279,13 @@ impl Shell {
                 })?;
                 let mut row = self.card_row(card);
                 row.moves = true;
+                // The name stands right above it.
+                if row.name == *within
+                    && matches!(card.kind, CardKind::Page(_))
+                    && let Some(site) = self.store.address(id).and_then(crate::media::site_name)
+                {
+                    row.name = site.into();
+                }
                 if let CardKind::AgentSession(run) = card.kind {
                     row.kind = "agent";
                     let state = self
@@ -305,6 +313,13 @@ impl Shell {
             .or_else(|| (!card.title.trim().is_empty()).then(|| card.title.clone()));
         let (title, described) = match (title, &card.kind) {
             (Some(title), CardKind::Note(_)) if title == "Note" => ("Empty note".into(), true),
+            (Some(title), CardKind::Page(_)) => match &site {
+                Some(site) => (
+                    zephium_core::item::title_without_site(&title, site).to_owned(),
+                    false,
+                ),
+                None => (title, false),
+            },
             (Some(title), _) => (title, false),
             (None, CardKind::Note(_)) => ("Empty note".into(), true),
             (None, CardKind::Page(_)) => (
