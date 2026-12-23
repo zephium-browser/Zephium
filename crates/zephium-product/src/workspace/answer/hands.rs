@@ -201,6 +201,10 @@ impl Section {
                         require(to.chars().count() <= 240)?;
                         part.seen = to.to_owned();
                     }
+                    "yours" => {
+                        require(to.chars().count() <= 240)?;
+                        part.yours = to.to_owned();
+                    }
                     _ => return Err(Error::Invalid),
                 }
                 return Ok(());

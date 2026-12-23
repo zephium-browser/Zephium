@@ -75,7 +75,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 return Ok(());
             }
         }
-        let settled = written::settled(text);
+        let (settled, inside) = written::settled(text);
         let (done, rest) = text.split_at(settled);
         // A first line on its own may still turn out to announce a search.
         if done.starts_with('#') || self.pages() > 0 || settled > 240 {
@@ -83,8 +83,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.settled = settled;
                 self.write(done).await?;
             }
-            self.events
-                .push(Event::Text(written::growing(rest, &self.paper())));
+            // A thing that is still being written shows once it is whole.
+            let said = match inside {
+                true => String::new(),
+                false => written::growing(rest, &self.paper()),
+            };
+            self.events.push(Event::Text(said));
         } else {
             self.events
                 .push(Event::Text(written::growing(text, &self.paper())));

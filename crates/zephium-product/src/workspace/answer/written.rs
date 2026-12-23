@@ -1196,22 +1196,44 @@ fn film(url: &str) -> bool {
 }
 
 /// Everything written so far that is finished: up to the last blank line
-/// outside a fence. The rest is still being written.
-pub(crate) fn settled(words: &str) -> usize {
-    let (mut at, mut end, mut fence) = (0, 0, false);
+/// outside a fence. What is made of several things shows each of them once
+/// the next begins. The rest is still being written, and whether that is
+/// inside a fence is said too.
+pub(crate) fn settled(words: &str) -> (usize, bool) {
+    let (mut at, mut end) = (0, 0);
+    let mut fence: Option<&str> = None;
+    let mut begun = false;
     for line in words.split_inclusive('\n') {
+        let from = at;
         at += line.len();
         let text = line.trim();
-        if text.starts_with("```") {
-            fence = !fence;
-            if !fence {
-                end = at;
+        if let Some(name) = text.strip_prefix("```") {
+            begun = false;
+            fence = match fence {
+                Some(_) => {
+                    end = at;
+                    None
+                }
+                None => Some(name.split_whitespace().next().unwrap_or_default()),
+            };
+        } else if let Some(name) = fence {
+            let next = match name {
+                "parts" => {
+                    let told = ["said:", "seen:", "yours:"];
+                    text.contains(" | ") && !told.iter().any(|k| text.starts_with(k))
+                }
+                "waits" => text.starts_with('[') || text.starts_with("later:"),
+                "days" => true,
+                _ => false,
+            };
+            if next && std::mem::replace(&mut begun, true) {
+                end = from;
             }
-        } else if !fence && line.ends_with('\n') && (text.is_empty() || text.starts_with('#')) {
+        } else if line.ends_with('\n') && (text.is_empty() || text.starts_with('#')) {
             end = at;
         }
     }
-    end
+    (end, fence.is_some())
 }
 
 /// The line being written, as far as it reads as words. A table, a block or
@@ -1746,10 +1768,23 @@ pub(super) mod tests {
     fn half_an_answer_shows_only_what_is_finished() {
         let words = "# Take it\n\nBecause it lasts.\n\n```facts\nWeight: 2";
         assert_eq!(
-            &words[..settled(words)],
+            &words[..settled(words).0],
             "# Take it\n\nBecause it lasts.\n\n"
         );
-        assert_eq!(settled("Only one line"), 0);
+        assert_eq!(settled("Only one line"), (0, false));
+        // A scene shows as soon as the next one begins.
+        let first = "# The film\n\n```parts\n0:00 | Opening\nsaid: One frame.\n";
+        assert_eq!(settled(first), ("# The film\n\n".len(), true));
+        let two = format!("{first}\n0:20 | The");
+        let (done, inside) = settled(&two);
+        assert_eq!(
+            (&two[..done], inside),
+            (format!("{first}\n").as_str(), true)
+        );
+        let got = read(&two[..done], &Pages::new(&[], "a film"));
+        assert!(
+            matches!(&got[1], Part::Written { section: Section::Parts { parts } } if parts.len() == 1)
+        );
     }
 
     #[test]
