@@ -183,6 +183,14 @@ impl Shell {
         false
     }
 
+    /// Whether there is something of one for Escape to leave.
+    pub(in crate::shell) fn session_open(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.working.new.is_some()
+            || self.working.chosen.is_some()
+            || self.session_layer.read(cx).whole.is_some()
+            || self.session_typing(window, cx)
+    }
+
     pub(in crate::shell) fn session_typing(&self, window: &Window, cx: &gpui::App) -> bool {
         let field = self.working.field.as_ref();
         field.is_some_and(|f| f.input.focus_handle(cx).contains_focused(window, cx))

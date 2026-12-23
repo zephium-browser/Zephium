@@ -130,12 +130,6 @@ impl Working {
         self.set.retain(|(p, _)| p != provider);
         self.set.push((provider.clone(), set));
     }
-
-    /// Whether this one waits for the person.
-    pub(super) fn waits(&self, card: CardId) -> bool {
-        let told = self.rows.get(&card);
-        told.is_some_and(|t| t.run == Some(zephium_ui::parts::RunState::Waiting))
-    }
 }
 
 impl Shell {

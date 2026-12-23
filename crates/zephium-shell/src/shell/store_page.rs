@@ -285,9 +285,13 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn store_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+    pub(super) fn store_asks(&self) -> bool {
         let asks = |p: &Pressed| matches!(p.step, Step::Asking | Step::Removing(_));
-        if !self.services.store.pressed.as_ref().is_some_and(asks) {
+        self.services.store.pressed.as_ref().is_some_and(asks)
+    }
+
+    pub(super) fn store_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        if !self.store_asks() {
             return false;
         }
         match key {

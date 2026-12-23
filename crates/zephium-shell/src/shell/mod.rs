@@ -26,6 +26,7 @@ mod head;
 mod hiding;
 mod icons;
 pub mod island;
+mod layers;
 mod menu;
 mod navigation;
 mod note;
@@ -431,6 +432,8 @@ pub struct Shell {
     blank: blank::Blank,
     island: island::IslandState,
     companion: companion::Companion,
+    /// What lies over the middle, the last to open at the end.
+    layers: Vec<layers::Layer>,
     voice: voice::VoiceState,
     side: SideState,
     window_layer: Entity<view::WindowLayer>,
@@ -822,6 +825,7 @@ impl Shell {
             held: Default::default(),
             island: Default::default(),
             companion: Default::default(),
+            layers: vec![],
             voice: Default::default(),
             top: Spring::new(0.),
             place: Place::Canvas,
@@ -1490,12 +1494,6 @@ impl Shell {
         self.drop_sides();
         self.show_panel(None, cx);
         self.field.close(window, cx);
-        // Behind this one the canvas is not drawn, and a keyboard left with it
-        // would take every shortcut along.
-        let canvas = self.canvas.read(cx).focus_handle(cx);
-        if self.has_no_place(id) && canvas.contains_focused(window, cx) {
-            self.focus.focus(window, cx);
-        }
         self.focus_note = None;
         self.touch(id);
         self.save_camera(cx);
@@ -2159,107 +2157,6 @@ impl Shell {
     /// How the page on a card stands, as the host says it.
     fn page_state(&self, id: CardId) -> Option<&zephium_host::contract::PageState> {
         self.store.state.pages.cards.get(&id).map(|state| &**state)
-    }
-
-    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.extension_key("escape", cx) || self.store_key("escape", cx) {
-            return;
-        }
-        if self.hiding.is_some() {
-            self.end_hiding(false, cx);
-            return;
-        }
-        if self.cancel_account(window, cx) || self.close_watch(window, cx) {
-            return;
-        }
-        if self.cancel_side_drag(cx) || cx.stop_active_drag(window) {
-            cx.notify();
-            return;
-        }
-        if self.side.renaming.is_none() {
-            if self.card_escape(window, cx) {
-                return;
-            }
-            if self.card_over() {
-                return self.leave_tool(window, cx);
-            }
-        }
-        if self.leave_screen(cx) {
-            return;
-        }
-        if self.start_escape(window, cx) {
-            return;
-        }
-        if let Some((id, _)) = self.outside.front() {
-            self.answer_outside(*id, false, cx);
-            return;
-        }
-        if std::mem::take(&mut self.island.focus_open) {
-            cx.notify();
-            return;
-        }
-        if self.places.open.is_none() && !self.shows_home() && self.card_writes(window, cx) {
-            self.return_focus(window, cx);
-            return;
-        }
-        if self.choosing(window, cx) {
-            return self.close_models(window, cx);
-        }
-        if self.places.open.is_some() {
-            if self.field.open || self.field.focused(window, cx) {
-                self.field_escape(window, cx);
-                return;
-            }
-            self.places_escape(window, cx);
-            return;
-        }
-        if self.flow_escape(cx) {
-            return;
-        }
-        if self.switcher.take().is_some() {
-            cx.notify();
-            return;
-        }
-        if self.dismiss_question(cx) {
-            return;
-        }
-        if self.board.borrow().in_use.is_some() {
-            self.use_here(None, window, cx);
-            return;
-        }
-        if std::mem::take(&mut self.island.open) {
-            cx.notify();
-            return;
-        }
-        if self.field.open || self.field.focused(window, cx) {
-            self.field_escape(window, cx);
-            return;
-        }
-        if self.place == Place::Canvas && self.session_escape(window, cx) {
-            return;
-        }
-        if self.side.renaming.is_some() {
-            self.side.renaming = None;
-            return;
-        }
-        if self.end_find(window, cx) || self.end_reading(cx) {
-            return;
-        }
-        if self.writes_aside(window, cx) {
-            return self.toggle_talk(window, cx);
-        }
-        if self.side.focus.is_focused(window) {
-            self.return_focus(window, cx);
-            return;
-        }
-        if self.place != Place::Canvas {
-            self.go_back(window, cx);
-        } else if !self.search.update(cx, |l, cx| l.step_back(window, cx)) {
-            self.canvas.update(cx, |c, cx| {
-                c.selection = Default::default();
-                cx.notify();
-            });
-        }
     }
 
     pub(super) fn return_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {

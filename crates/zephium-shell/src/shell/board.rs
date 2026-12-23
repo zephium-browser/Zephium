@@ -22,7 +22,7 @@ use zephium_ui::tokens::{radius, ActiveLook as _};
 use zephium_ui::parts::RunState;
 
 pub(super) use face::{highest, run_state};
-use face::{paint_card, plate, Plan};
+use face::{paint_card, Plan, Unseen};
 
 use crate::media::Media;
 use crate::motion::Fade;
@@ -707,7 +707,7 @@ impl Cards for Painter {
                                     img(picture).w_full().h_full().object_fit(ObjectFit::Cover),
                                 ),
                                 None => {
-                                    let icon = board.icon(id, face.site.as_deref());
+                                    let unseen = Unseen::of(&board, id, &face);
                                     let near = p.scale;
                                     // Only without a picture: under one, the
                                     // ground would darken the page as both fade.
@@ -716,7 +716,7 @@ impl Cards for Painter {
                                             |_, _, _| (),
                                             move |at, _, window, cx| {
                                                 let look = cx.look();
-                                                plate(at, px(0.), icon, near, &look, window, cx)
+                                                unseen.paint(at, px(0.), near, &look, window, cx)
                                             },
                                         )
                                         .size_full(),

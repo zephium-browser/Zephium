@@ -300,25 +300,51 @@ fn name(
     .paint(window, cx);
 }
 
-/// What stands where a page has no picture yet.
-pub(super) fn plate(
-    at: Bounds<Pixels>,
-    corner: Pixels,
+/// A page of which there is no picture yet: its site's icon on the site's
+/// colour, or the first letter of the site.
+pub(super) struct Unseen {
     icon: Option<Arc<RenderImage>>,
-    near: f32,
-    look: &Look,
-    window: &mut Window,
-    cx: &App,
-) {
-    window.paint_quad(fill(at, look.fill.quiet).corner_radii(corner));
-    let side = (size::control_s() * near).clamp(space::s12(), size::control_s());
-    let place = Bounds::new(at.center() - point(side / 2., side / 2.), area(side, side));
-    match icon {
-        Some(icon) => site_mark(icon, place, window),
-        None => {
-            let (x, middle) = (place.left(), place.center().y);
-            Sign::Page.paint(x, middle, side, look.ink.tertiary, window, cx);
+    colour: Option<Hsla>,
+    letter: Option<SharedString>,
+}
+
+impl Unseen {
+    pub fn of(board: &Board, id: CardId, face: &Face) -> Self {
+        let icon = board.icon(id, face.site.as_deref());
+        let first = |site: &String| site.chars().find(|c| c.is_alphanumeric());
+        Self {
+            colour: icon.as_ref().and_then(|icon| board.icons.colour(icon)),
+            letter: (face.site.as_ref().and_then(first))
+                .map(|c| c.to_uppercase().to_string().into()),
+            icon,
         }
+    }
+
+    /// `near` is how large the card is drawn against its own size.
+    pub fn paint(
+        self,
+        at: Bounds<Pixels>,
+        corner: Pixels,
+        near: f32,
+        look: &Look,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let ground = match self.colour {
+            Some(colour) => mix(look.tone.raised, colour, look.accent.wash.a),
+            None => mix(look.tone.raised, look.ink.primary, look.fill.quiet.a),
+        };
+        window.paint_quad(fill(at, ground).corner_radii(corner));
+        let side = (size::control_l() * near).clamp(space::s12(), size::control_l());
+        let place = Bounds::new(at.center() - point(side / 2., side / 2.), area(side, side));
+        if let Some(icon) = self.icon {
+            return site_mark(icon, place, window);
+        }
+        let Some(letter) = self.letter else {
+            let (x, middle) = (place.left(), place.center().y);
+            return Sign::Page.paint(x, middle, side, look.ink.tertiary, window, cx);
+        };
+        paint::letter(window, cx, letter, at.center(), side, look.ink.secondary);
     }
 }
 
@@ -435,7 +461,10 @@ fn picture(
     cx: &App,
 ) {
     let Some(shown) = shown else {
-        plate(plan.card, plan.corner, None, plan.near, look, window, cx);
+        window.paint_quad(fill(plan.card, look.fill.quiet).corner_radii(plan.corner));
+        let side = (size::control_s() * plan.near).clamp(space::s12(), size::control_s());
+        let (x, middle) = (plan.card.center().x - side / 2., plan.card.center().y);
+        Sign::Picture.paint(x, middle, side, look.ink.tertiary, window, cx);
         return;
     };
     if plan.open > 0. {
@@ -467,7 +496,7 @@ pub(super) fn paint_card(
         Kind::Page => {
             let icon = board.icon(id, face.site.as_deref());
             let state = (board.loading.contains(&id), board.crashed.contains(&id));
-            name(&plan, face, icon.clone(), state, &look, window, cx);
+            name(&plan, face, icon, state, &look, window, cx);
             let corner = plan.pane_corner;
             if live(window, cx) {
                 // Its upper corners are square; the card closes over them.
@@ -477,7 +506,10 @@ pub(super) fn paint_card(
             } else {
                 match board.media.picture(id) {
                     Some(shown) => paint::cover(window, plan.pane, Corners::all(corner), shown),
-                    None => plate(plan.pane, corner, icon, plan.near, &look, window, cx),
+                    None => {
+                        let unseen = Unseen::of(board, id, face);
+                        unseen.paint(plan.pane, corner, plan.near, &look, window, cx);
+                    }
                 }
             }
             let lies = card::pane_edge(&look).gain(1. - plan.open);

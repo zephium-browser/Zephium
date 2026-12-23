@@ -1234,6 +1234,26 @@ fn a_page_that_cannot_be_shown_leaves_the_keyboard_to_the_window() -> anyhow::Re
 }
 
 #[test]
+fn a_page_without_a_place_on_the_canvas_leaves_no_shortcut_behind() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, _) = pages(b)?;
+        b.update(|s, w, cx| s.go_back(w, cx))?;
+        assert!(hears(b)?);
+        b.update(|s, w, cx| {
+            s.unlaid.insert(first);
+            assert!(s.canvas.read(cx).focus_handle(cx).is_focused(w));
+            page_fails(s, first, true, cx);
+            s.show_page(first, w, cx);
+        })?;
+        assert!(hears(b)?, "on a page that never came");
+        assert!(b.read(|s| s.place == Place::Open(first)));
+        b.update(|s, _, cx| page_fails(s, first, false, cx))?;
+        assert!(hears(b)?);
+        b.update(|s, w, cx| assert!(s.pages.borrow().has_keyboard(first, w, cx)))
+    })
+}
+
+#[test]
 fn two_new_pages_wait_for_the_divider_at_their_final_widths() -> anyhow::Result<()> {
     run(|b| {
         let ids = distant_pages(b, 2)?;
@@ -2419,5 +2439,94 @@ fn a_save_settles_without_drawing() -> anyhow::Result<()> {
             );
             std::thread::sleep(zephium_ui::motion::LOADER_FRAME);
         }
+    })
+}
+
+#[test]
+fn escape_closes_what_opened_last() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, _) = pages(b)?;
+        let open = |b: &mut Bench| {
+            b.update(|s, _, _| {
+                let place = s.places.open.is_some();
+                (s.downloads_place.open, place, s.front.find.is_some())
+            })
+        };
+        let escape = |b: &mut Bench| {
+            b.update(|s, w, cx| s.command(Command::Escape, w, cx))?;
+            draw(b)
+        };
+        // Over a page, the list of downloads goes before the page does.
+        b.update(|s, w, cx| s.open(first, w, cx))?;
+        draw(b)?;
+        b.update(|s, w, cx| s.find_words(w, cx))?;
+        draw(b)?;
+        b.update(|s, w, cx| s.command(Command::Downloads, w, cx))?;
+        draw(b)?;
+        assert_eq!(open(b)?, (true, false, true));
+        escape(b)?;
+        assert_eq!(open(b)?, (false, false, true));
+        escape(b)?;
+        assert_eq!(open(b)?, (false, false, false));
+        assert!(b.update(|s, _, _| s.place == Place::Open(first))?);
+        // The other way round the line for finding words goes first.
+        b.update(|s, w, cx| s.command(Command::Downloads, w, cx))?;
+        draw(b)?;
+        b.update(|s, w, cx| s.find_words(w, cx))?;
+        draw(b)?;
+        escape(b)?;
+        assert_eq!(open(b)?, (true, false, false));
+        // Somewhere else the list is gone, and what came last closes.
+        b.update(|s, _, cx| s.show_panel(Some(places::Panel::History), cx))?;
+        draw(b)?;
+        assert_eq!(open(b)?, (false, true, false));
+        escape(b)?;
+        assert_eq!(open(b)?, (false, false, false));
+        assert!(b.update(|s, _, _| s.place == Place::Open(first))?);
+        // A coding agent that is begun on the canvas is left the same way.
+        escape(b)?;
+        b.settle(|_| true, |s| s.place == Place::Canvas)?;
+        let provider = zephium_host::cards::outside::protocol::Provider::Codex;
+        b.update(|s, w, cx| s.begin_session(provider, w, cx))?;
+        draw(b)?;
+        b.update(|s, w, cx| s.command(Command::Downloads, w, cx))?;
+        draw(b)?;
+        escape(b)?;
+        assert_eq!(open(b)?, (false, false, false));
+        assert!(b.read(|s| s.working.new.is_some()));
+        escape(b)?;
+        assert!(b.read(|s| s.working.new.is_none()));
+        Ok(())
+    })
+}
+
+#[test]
+fn every_page_has_its_row_in_an_order_that_stays() -> anyhow::Result<()> {
+    run(|b| {
+        b.update(|s, _, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            for n in 0..12 {
+                s.open_page(format!("https://{n}.example/"), Origin::Field);
+            }
+        })?;
+        b.settle(|_| true, |s| s.cards().len() == 12)?;
+        let ids: Vec<_> = b.read(|s| s.cards().iter().map(|c| c.id).collect());
+        let rows = |b: &mut Bench| {
+            b.update(|s, w, cx| {
+                let model = s.sidebar_model(w, cx);
+                let inside = model.rows.into_iter().flat_map(|r| r.inside);
+                inside.map(|r| r.key).collect::<Vec<_>>()
+            })
+        };
+        let order: Vec<_> = ids.iter().map(|id| side::card_key(*id)).collect();
+        assert_eq!(rows(b)?, order);
+        b.update(|s, w, cx| s.open(ids[9], w, cx))?;
+        draw(b)?;
+        assert_eq!(rows(b)?, order);
+        // What was put away has no row, and the others stay where they are.
+        b.update(|s, _, _| s.working.away.insert(ids[3]))?;
+        let left: Vec<_> = order.iter().copied().filter(|k| *k != order[3]).collect();
+        assert_eq!(rows(b)?, left);
+        Ok(())
     })
 }

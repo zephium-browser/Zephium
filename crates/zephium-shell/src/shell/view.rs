@@ -534,6 +534,7 @@ impl Render for Shell {
         #[cfg(any(test, feature = "measure"))]
         crate::shell::bench::SHELL.with(|n| n.set(n.get() + 1));
         self.account_time(window);
+        self.follow_layers(window, cx);
         self.tell_extensions();
         let access = self
             .access_sheet(window, cx)
@@ -736,11 +737,12 @@ impl Shell {
                 );
             }
         }
-        let pages = selected
+        let pages: Vec<_> = selected
             .iter()
             .copied()
-            .filter(|id| matches!(self.card(*id).map(|c| &c.kind), Some(CardKind::Page(_))));
-        if let ([a, b], 2) = (pages.collect::<Vec<_>>().as_slice(), many) {
+            .filter(|id| matches!(self.card(*id).map(|c| &c.kind), Some(CardKind::Page(_))))
+            .collect();
+        if let ([a, b], 2) = (pages.as_slice(), many) {
             let (a, b) = (*a, *b);
             let both = self.item("both", "Open side by side", cx, move |this, window, cx| {
                 this.open_both(a, b, window, cx)
@@ -755,15 +757,18 @@ impl Shell {
             with.push(group.sign(Sign::Folder).keys(keys("G")));
         }
         if many > 0 {
-            let remove = self.item("remove", "Remove", cx, |this, window, cx| {
-                this.close_card(window, cx)
+            let close = pages.len() == many;
+            let name = if close { "Close" } else { "Remove" };
+            let remove = self
+                .item("remove", name, cx, |this, window, cx| {
+                    this.close_card(window, cx)
+                })
+                .keys(if cfg!(windows) { "Delete" } else { "⌫" });
+            with.push(if close {
+                remove.sign(Sign::Close)
+            } else {
+                remove.sign(Sign::Delete).danger()
             });
-            with.push(
-                remove
-                    .sign(Sign::Delete)
-                    .keys(if cfg!(windows) { "Delete" } else { "⌫" })
-                    .danger(),
-            );
         }
         let note = self.item("note", "New note", cx, |this, _, _| {
             this.new_note(String::new())

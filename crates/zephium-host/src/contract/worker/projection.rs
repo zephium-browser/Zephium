@@ -578,6 +578,7 @@ impl Worker {
                         if let Some(i) = state.places.active.iter().position(|w| w.id == id)
                             && (state.places.active[i].name != ws.name
                                 || state.places.active[i].hint != ws.hint
+                                || state.places.active[i].pages != ws.pages
                                 || state.places.active[i].site != ws.site
                                 || state.places.active[i].opened_ms != ws.opened_ms)
                         {

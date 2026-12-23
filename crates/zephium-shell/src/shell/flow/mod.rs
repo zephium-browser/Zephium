@@ -566,6 +566,14 @@ impl Shell {
     }
 
     /// The answer Escape gives to whatever workflow screen is in front.
+    /// Escape has something to end here.
+    pub(super) fn flow_leaves(&self) -> bool {
+        let editing = |r: &ReviewState| r.editing.is_some();
+        self.flow.grab.is_some()
+            || self.flow.stop.is_some()
+            || self.flow.review.as_ref().is_some_and(editing)
+    }
+
     pub(super) fn flow_escape(&mut self, cx: &mut Context<Self>) -> bool {
         if self.flow.grab.is_some() {
             self.flow_intent(FlowIntent::CancelPointing, cx);

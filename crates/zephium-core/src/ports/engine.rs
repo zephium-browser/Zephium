@@ -1572,6 +1572,8 @@ pub enum NavigationFailureReason {
     Certificate(crate::certificates::CertificateProblem),
     /// The person's filter lists refused the page.
     Blocked(NavigationBlockReason),
+    /// The server wants a name and a password, and got none it takes.
+    SignIn,
     Other,
 }
 

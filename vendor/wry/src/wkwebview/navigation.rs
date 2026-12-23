@@ -748,7 +748,11 @@ pub(crate) fn did_fail_navigation(
       max_utf8_bytes: 128,
     },
   );
-  let phase = navigation_error_phase(domain.as_deref(), error.code());
+  let mut phase = navigation_error_phase(domain.as_deref(), error.code());
+  let refused = this.ivars().refused_answer.take();
+  if refused.is_some() && phase == NavigationEventPhase::Cancelled && error.code() == 102 {
+    phase = NavigationEventPhase::Failed;
+  }
   if phase == NavigationEventPhase::Failed {
     let domain_kind = match domain.as_deref() {
       Some("NSURLErrorDomain") => "NSURLErrorDomain",
@@ -788,7 +792,8 @@ pub(crate) fn did_fail_navigation(
   if phase == NavigationEventPhase::Failed {
     if let Some(handler) = &this.ivars().navigation_failure_handler {
       #[allow(unused_mut)]
-      let mut failure = navigation_failure(domain.as_deref(), error.code());
+      let mut failure =
+        refused.unwrap_or_else(|| navigation_failure(domain.as_deref(), error.code()));
       #[cfg(target_os = "macos")]
       if failure == NavigationFailure::Insecure {
         if let Some(refused) =
@@ -1103,8 +1108,14 @@ pub(crate) fn navigation_policy_response(
   // through the generated getter, which panics on nil.
   unsafe {
     let native_response: Option<Retained<NSURLResponse>> = msg_send![response, response];
+    let status = native_response.as_ref().and_then(|native| {
+      let http = native.downcast_ref::<NSHTTPURLResponse>()?;
+      Some(http.statusCode())
+    });
     let facts = native_response.map(|native| NavigationResponseFacts {
+      error: status.is_some_and(|status| status >= 400),
       can_show_mime_type: response.canShowMIMEType(),
+      empty_page: response.isForMainFrame() && native.expectedContentLength() == 0,
       attachment: native
         .downcast_ref::<NSHTTPURLResponse>()
         .and_then(|native| {
@@ -1119,15 +1130,33 @@ pub(crate) fn navigation_policy_response(
           .and_then(|url| bounded_nsstring(&url, PAGE_URL_LIMIT))
           .is_some(),
     });
+    let refused = facts.as_ref().is_some_and(NavigationResponseFacts::shows_nothing);
+    if refused && response.isForMainFrame() {
+      this.ivars().refused_answer.set(Some(match status {
+        Some(401) => NavigationFailure::SignIn,
+        _ => NavigationFailure::Other,
+      }));
+    }
     let policy = navigation_response_policy(facts, this.ivars().has_download_handler);
     (*handler).call((policy,));
   }
 }
 
 struct NavigationResponseFacts {
+  error: bool,
   can_show_mime_type: bool,
+  /// The page itself, and the server said that nothing follows.
+  empty_page: bool,
   attachment: bool,
   url_admitted: bool,
+}
+
+impl NavigationResponseFacts {
+  /// The server says that something is wrong and sends nothing to look at.
+  /// That would be a white page, or a file nobody asked for.
+  fn shows_nothing(&self) -> bool {
+    self.error && !self.attachment && (self.empty_page || !self.can_show_mime_type)
+  }
 }
 
 fn navigation_response_policy(
@@ -1137,6 +1166,9 @@ fn navigation_response_policy(
   let Some(response) = response else {
     return WKNavigationResponsePolicy::Cancel;
   };
+  if response.shows_nothing() {
+    return WKNavigationResponsePolicy::Cancel;
+  }
   if !response.can_show_mime_type || response.attachment {
     return match has_download_handler {
       true => WKNavigationResponsePolicy::Download,
@@ -1685,7 +1717,9 @@ mod response_policy_tests {
     url_admitted: bool,
   ) -> NavigationResponseFacts {
     NavigationResponseFacts {
+      error: false,
       can_show_mime_type,
+      empty_page: false,
       attachment,
       url_admitted,
     }
@@ -1717,6 +1751,32 @@ mod response_policy_tests {
         WKNavigationResponsePolicy::Cancel
       );
     }
+  }
+
+  #[test]
+  fn an_error_with_nothing_to_show_is_no_download() {
+    let error = |can_show, attachment| NavigationResponseFacts {
+      error: true,
+      ..facts(can_show, attachment, true)
+    };
+    let policy = |facts| navigation_response_policy(Some(facts), true);
+    assert_eq!(
+      policy(error(false, false)),
+      WKNavigationResponsePolicy::Cancel
+    );
+    let empty = |status_is_error| NavigationResponseFacts {
+      error: status_is_error,
+      empty_page: true,
+      ..facts(true, false, true)
+    };
+    assert_eq!(policy(empty(true)), WKNavigationResponsePolicy::Cancel);
+    assert_eq!(policy(empty(false)), WKNavigationResponsePolicy::Allow);
+    // An error page is a page, and a file stays a file.
+    assert_eq!(policy(error(true, false)), WKNavigationResponsePolicy::Allow);
+    assert_eq!(
+      policy(error(false, true)),
+      WKNavigationResponsePolicy::Download
+    );
   }
 
   #[test]

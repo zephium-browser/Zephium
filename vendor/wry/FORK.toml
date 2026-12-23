@@ -58,6 +58,10 @@ name = "WebKit navigation responses without a native response fail closed"
 paths = ["src/wkwebview/navigation.rs"]
 
 [[patch_sets]]
+name = "WebKit error responses with nothing to show fail instead of downloading"
+paths = ["src/lib.rs", "src/wkwebview/navigation.rs", "src/wkwebview/class/wry_navigation_delegate.rs"]
+
+[[patch_sets]]
 name = "deny-by-default native media, preview, fullscreen, and file-drag surfaces"
 paths = ["src/native_bounds.rs", "src/webkitgtk/mod.rs", "src/wkwebview"]
 

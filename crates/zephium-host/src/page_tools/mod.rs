@@ -34,6 +34,8 @@ pub enum PageAsk {
     },
     EndFind,
     Zoom(u16),
+    /// One step larger, or smaller, than what was asked for last.
+    ZoomStep(bool),
     ResetZoom,
     Print,
     Save,
@@ -43,7 +45,6 @@ pub enum PageAsk {
     PictureInPicture,
     /// Only in response to a person's explicit request in the focused page.
     PasswordSuggestions,
-    Mute(bool),
 }
 #[derive(Clone, Default)]
 pub struct PageState {
@@ -57,7 +58,6 @@ pub struct PageState {
     )>,
     pub matches: Option<(u32, Option<u32>)>,
     pub zoom: Option<u16>,
-    pub requested_mute: Option<bool>,
     pub in_picture: Option<bool>,
     pub reading: Option<Reading>,
     pub error: Option<&'static str>,
@@ -69,8 +69,14 @@ pub struct PageState {
     passage_id: Option<u64>,
     pending: Option<u64>,
     zoom_request: Option<(ZoomRequestId, bool)>,
+    /// What the person asked for and the page doesn't show yet.
+    zoom_wanted: Option<u16>,
 }
 impl PageState {
+    /// Where the next step starts. Presses come faster than the page answers.
+    fn zoom_from(&self, usual: u16) -> u16 {
+        self.zoom_wanted.or(self.zoom).unwrap_or(usual)
+    }
     pub fn needs_about(&self) -> bool {
         self.presented && self.about.is_none() && self.about_id.is_none()
     }
@@ -411,7 +417,6 @@ impl Tools {
         update(&self.tx, |s| {
             *s = PageState {
                 revision: s.revision,
-                requested_mute: s.requested_mute,
                 ..Default::default()
             }
         });
@@ -605,18 +610,24 @@ impl Tools {
                     s.matches = None
                 });
             }
-            PageAsk::Zoom(_) | PageAsk::ResetZoom => {
-                let percent = if let PageAsk::Zoom(n) = ask {
-                    n
-                } else {
-                    self.settings.borrow().value.zoom()
+            PageAsk::Zoom(_) | PageAsk::ZoomStep(_) | PageAsk::ResetZoom => {
+                let usual = self.settings.borrow().value.zoom();
+                let percent = match ask {
+                    PageAsk::Zoom(n) => n,
+                    PageAsk::ZoomStep(up) => zoom::step(self.tx.borrow().zoom_from(usual), up),
+                    _ => usual,
                 };
                 if !zoom::valid_percent(percent) {
                     return Err("Choose a zoom between 30% and 300%.");
                 }
                 let request = ZoomRequestId(serial());
                 scheduled(engine.zoom(id, zoom::scale(percent), request))?;
-                update(&self.tx, |s| s.zoom_request = Some((request, true)));
+                update(&self.tx, |s| {
+                    s.zoom_request = Some((request, true));
+                    s.zoom_wanted = Some(percent);
+                });
+                // The page may go on to another address before it is there.
+                self.save_zoom(percent);
             }
             PageAsk::PasswordSuggestions => crate::credentials::suggestions(engine, id, &self.url)?,
             PageAsk::Print => scheduled(engine.print(id))?,
@@ -624,10 +635,6 @@ impl Tools {
             PageAsk::PictureInPicture => {
                 scheduled(engine.watch_media(id))?;
                 scheduled(engine.media_action(id, MediaAction::PictureInPicture))?
-            }
-            PageAsk::Mute(muted) => {
-                scheduled(engine.set_muted(id, muted))?;
-                update(&self.tx, |s| s.requested_mute = Some(muted));
             }
             PageAsk::Source | PageAsk::Reader => {
                 if self.tx.borrow().pending.is_some() {
@@ -780,6 +787,7 @@ fn finish_zoom(tx: &Sender, request: ZoomRequestId, scale: f64, succeeded: bool)
         let state = Arc::make_mut(state);
         state.revision += 1;
         state.zoom_request = None;
+        state.zoom_wanted = None;
         let percent = zoom::percent(scale);
         state.zoom = Some(percent);
         if succeeded {
@@ -875,4 +883,24 @@ fn following_zoom_respects_navigation_and_manual_changes() {
     assert_eq!(follow_zoom(&tx, 8, &mut None, 100), None);
     assert_eq!(finish_zoom(&tx, manual, 1.25, true), Some(125));
     assert_eq!(tx.borrow().zoom, Some(125));
+}
+
+#[test]
+fn quick_zoom_steps_go_on_from_what_was_asked() {
+    let mut state = PageState::default();
+    assert_eq!(state.zoom_from(110), 110);
+    state.zoom = Some(100);
+    let mut steps = vec![];
+    for _ in 0..3 {
+        let next = zoom::step(state.zoom_from(110), true);
+        state.zoom_wanted = Some(next);
+        steps.push(next);
+    }
+    assert_eq!(steps, [110, 125, 150]);
+    let request = ZoomRequestId(serial());
+    state.zoom_request = Some((request, true));
+    let (tx, _) = watch::channel(Arc::new(state));
+    // The page holds less than was asked for: the next step starts there.
+    finish_zoom(&tx, request, 1.25, false);
+    assert_eq!(tx.borrow().zoom_from(110), 125);
 }

@@ -100,6 +100,8 @@ impl Default for Camera {
 pub struct Workspace {
     /// Host of the first kept page, without path, credentials or query.
     pub site: Option<String>,
+    /// What its first kept pages are called.
+    pub pages: Vec<std::sync::Arc<str>>,
     /// Display only, derived from content while the workspace is unnamed.
     pub hint: Option<std::sync::Arc<str>>,
     pub id: WorkspaceId,

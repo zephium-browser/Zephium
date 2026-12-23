@@ -86,6 +86,10 @@ fn workspace_row(r: &Row<'_>) -> Result<Workspace> {
         });
     Ok(Workspace {
         site,
+        pages: decode::<Vec<String>>(r.get_ref(10)?.as_str()?)?
+            .into_iter()
+            .map(Into::into)
+            .collect(),
         hint,
         id: parse(r.get(0)?)?,
         space: parse(r.get(1)?)?,
@@ -118,7 +122,13 @@ fn workspaces() -> String {
         ) END, (SELECT u.url FROM placements p JOIN cards c ON c.id=p.card
            JOIN pages u ON u.id=c.kind ->> '$.Page'
            WHERE p.workspace=w.id AND p.removed=0 AND p.kept=1 AND u.anonymous=0
-           ORDER BY p.ordinal,c.id LIMIT 1) FROM live_workspaces w",
+           ORDER BY p.ordinal,c.id LIMIT 1),
+        (SELECT json_group_array(title) FROM (
+           SELECT trim(c.title) title FROM placements p JOIN cards c ON c.id=p.card
+           JOIN pages u ON u.id=c.kind ->> '$.Page'
+           WHERE p.workspace=w.id AND p.removed=0 AND p.kept=1 AND u.anonymous=0
+             AND trim(c.title)<>''
+           ORDER BY p.ordinal,c.id LIMIT 4)) FROM live_workspaces w",
         home::KEPT,
         home::BEGAN
     )
