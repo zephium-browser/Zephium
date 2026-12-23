@@ -6,6 +6,7 @@ mod alike;
 mod asked;
 mod good;
 mod known;
+mod list;
 mod names;
 mod pair;
 mod seen;
@@ -21,6 +22,8 @@ pub use pair::{without_length, Held, Pair};
 pub fn same(a: &str, b: &str) -> bool {
     joined(a) == joined(b)
 }
+
+use list::translated;
 
 use crate::answers::{Answer, ConversionKind, PanelKind, TemperatureUnit, Weather};
 use crate::calculation::Clock;
@@ -112,7 +115,7 @@ fn measured(w: &Weather) -> Vec<Figure> {
         Some(Figure {
             value: value?,
             note: note.into(),
-            of: None,
+            ..Figure::default()
         })
     };
     all.into_iter().filter_map(figure).collect()
@@ -176,9 +179,23 @@ pub struct Page {
     pub good: Good,
     /// When the place it is about is open, and whether that is now.
     pub hours: Option<crate::hours::Hours>,
+    pub passing: Option<crate::hours::Passing>,
     pub open: Option<String>,
+    /// It is a place and no page: these words find it.
+    pub ask: Option<String>,
     /// It tells what happened, not what something is.
     pub is_story: bool,
+}
+
+impl Page {
+    /// How people rate it, and how many of them: "4.6 (1.3K)".
+    pub fn rated(&self) -> Option<String> {
+        let (value, by) = self.rating.as_ref()?;
+        Some(match by {
+            0 => value.clone(),
+            by => format!("{value} ({})", good::many(*by)),
+        })
+    }
 }
 
 /// A way straight into a part of the place that was searched for.
@@ -269,6 +286,16 @@ pub struct Sheet {
     pub is_chain: bool,
     /// Pages about the thing itself, where what happened to it stands first.
     pub about_it: Vec<Page>,
+    /// What is sold under these words, each with its price and no page.
+    pub wares: Vec<Page>,
+    /// What was asked for itself, such as places near by or flights, before
+    /// any page about it. So many of the pages are that.
+    pub led: usize,
+    pub list: Vec<Page>,
+    /// When those flights are, there and back.
+    pub days: Option<(jiff::civil::Date, Option<jiff::civil::Date>)>,
+    /// The one of its places that is near.
+    pub near: Option<crate::answers::Place>,
 }
 
 /// Pages shown before the rest is asked for.
@@ -276,9 +303,13 @@ pub const FIRST_PAGES: usize = 5;
 /// The same of a thing, where they are cards in a row.
 const FIRST_CARDS: usize = 4;
 const MOST_PAGES: usize = 40;
+/// With fewer pages in front, none of them waits.
+const FEW: usize = 3;
+/// How many pages stand under a long list of what was asked for.
+const AFTER_LIST: usize = 2;
 /// Fewer pictures than this are chance, not what a search is about.
 const LEAST_SHOTS: usize = 4;
-const MOST_JUMPS: usize = 6;
+const MOST_JUMPS: usize = 10;
 
 fn picture(url: &Url) -> Picture {
     Picture {
@@ -349,6 +380,11 @@ impl Sheet {
             ..Self::default()
         };
         sheet.read_answers(subject.answers());
+        for answer in subject.answers() {
+            if let Answer::Wares(all) = answer {
+                sheet.tell_wares(all, query);
+            }
+        }
         sheet.look_at(subject);
         let official = subject.hits().iter().find(|hit| {
             let role = subject.recognition(hit).map(|(role, _)| role);
@@ -424,7 +460,11 @@ impl Sheet {
         }
         // A price is looked for in a list of shops, not in the thing.
         let faced = sheet.official || sheet.about.is_some() || !sheet.shots.is_empty();
-        let is_told = is_chain || !sheet.meets.is_empty() || !sheet.about_it.is_empty();
+        sheet.know_near(query, asks);
+        let is_told = is_chain
+            || !sheet.meets.is_empty()
+            || !sheet.about_it.is_empty()
+            || !sheet.list.is_empty();
         sheet.thing = faced && !is_told && sheet.said.is_none() && !alike::costs(query);
         let asks_word = asks == Some(Asks::Meaning) && sheet.said.is_none();
         if asks_word && sheet.tell_word(query) {
@@ -432,11 +472,16 @@ impl Sheet {
         } else if sheet.thing {
             sheet.tell_of_it();
         } else {
+            if alike::costs(query) {
+                sheet.lead_with_prices();
+            }
             sheet.set_behind();
             if is_chain {
                 sheet.know_doors();
             }
         }
+        sheet.lead_with_list();
+        sheet.tell_days(known);
         if let Some(spot) = spot.filter(|_| sheet.thing) {
             sheet.tell_way(spot, asks == Some(Asks::Hours), known);
         }
@@ -520,6 +565,7 @@ impl Sheet {
                 value: value.to_owned(),
                 note: page.site.clone(),
                 of: Some(page.url.clone()),
+                ask: None,
             })
         });
         self.know(Known {
@@ -534,6 +580,7 @@ impl Sheet {
     /// nothing. They come after those that do.
     fn set_behind(&mut self) {
         let mut shops: Vec<String> = Vec::new();
+        let mut nameless = false;
         let says = |page: &Page| {
             let bare = page.text.is_none()
                 && page.price.is_none()
@@ -545,12 +592,16 @@ impl Sheet {
             if shop {
                 shops.push(page.site.clone());
             }
+            // Not even a name of its own, but its address.
+            nameless |= bare && joined(&page.title) == joined(&page.site);
             !bare && !again
         };
         let says: Vec<bool> = self.pages.iter().map(says).collect();
         let behind = says.iter().filter(|says| !**says).count();
-        // Where most say no more there is nothing to choose.
-        if behind == 0 || behind * 2 > says.len() {
+        // Where most say no more there is nothing to choose, and a single one
+        // that waits is quicker read than asked for.
+        let is_few = says.len() - behind < if nameless { FEW - 1 } else { FEW };
+        if behind == 0 || behind * 2 > says.len() || is_few {
             return;
         }
         let pages = std::mem::take(&mut self.pages).into_iter().zip(says);
@@ -589,6 +640,11 @@ impl Sheet {
     /// says it all needs none.
     pub fn first_pages(&self) -> usize {
         let first = match &self.said {
+            // With a few pages after what was asked for.
+            _ if self.led > 0 => {
+                let rest = FIRST_PAGES.saturating_sub(self.led).max(AFTER_LIST);
+                return (self.led + rest).min(self.pages.len() - self.behind);
+            }
             Some(said) if said.meanings.is_empty() => 0,
             // Its own page is the way to it, and the others stand in a row.
             _ if self.thing => {
@@ -624,6 +680,16 @@ impl Sheet {
                     .collect::<Vec<_>>()
                     .join(", "),
             );
+        }
+        if self.led > 0 {
+            let first = &self.pages[..self.led.min(3)];
+            let names: Vec<&str> = first.iter().map(|page| &*page.title).collect();
+            let price = first.first().and_then(|page| page.price.clone());
+            let price = price.map(|price| format!(", {price}")).unwrap_or_default();
+            return Some(match price.is_empty() {
+                true => names.join(", "),
+                false => format!("{}{price}", names[0]),
+            });
         }
         if let Some(hours) = &self.hours {
             // It is read later, when what is open now has changed.
@@ -685,6 +751,16 @@ impl Sheet {
                     meanings: d.meanings.iter().take(4).cloned().collect(),
                     ..Said::default()
                 },
+                Answer::Translation(t) => translated(t),
+                Answer::Flights(f) => {
+                    self.list_flights(f);
+                    continue;
+                }
+                Answer::Places(all) => {
+                    self.list_places(all);
+                    continue;
+                }
+                Answer::Wares(_) => continue,
                 Answer::Panel(p) => {
                     self.name.clone_from(&p.name);
                     // Those who speak for themselves have a voice worth going
@@ -713,7 +789,7 @@ impl Sheet {
                             .raters
                             .as_deref()
                             .map_or_else(|| "Rating".to_owned(), good::raters),
-                        of: None,
+                        ..Figure::default()
                     });
                     let label = |label: &str| {
                         // "First episode date": the day beside it says so.
@@ -732,7 +808,13 @@ impl Sheet {
                     }
                     self.know(Known {
                         home: p.official_site.clone(),
-                        about: p.subtitle.clone().or(Some(String::new())),
+                        // "Company" alone says nothing of one.
+                        about: Some(
+                            p.subtitle
+                                .clone()
+                                .filter(|it| p.kind != PanelKind::Company || it.contains(' '))
+                                .unwrap_or_default(),
+                        ),
                         words: p.text.clone().map(names::unsigned),
                         figures: rating.collect(),
                         facts,
@@ -787,7 +869,9 @@ impl Sheet {
                         picture: s.picture.as_ref().map(picture),
                         good: Good::default(),
                         hours: None,
+                        passing: None,
                         open: None,
+                        ask: None,
                         is_story: true,
                     });
                     continue;
@@ -943,7 +1027,9 @@ impl Sheet {
                 .as_deref()
                 .filter(|_| asks(query) == Some(Asks::Hours))
                 .and_then(crate::hours::Hours::told),
+            passing: None,
             open: None,
+            ask: None,
             is_story: item.kind == Kind::News,
             when,
             price: hit
@@ -954,19 +1040,8 @@ impl Sheet {
                     let text = item.text.as_deref().filter(|_| alike::costs(query))?;
                     crate::price::told(text)
                 }),
-            rating: said("rating").map(|value| {
-                let votes = said("votes").unwrap_or_default();
-                let count = votes
-                    .chars()
-                    .filter(char::is_ascii_digit)
-                    .collect::<String>();
-                let of = match votes.ends_with(['K', 'k']) {
-                    true if votes.contains(['.', ',']) => 100,
-                    true => 1000,
-                    false => 1,
-                };
-                (value, count.parse().unwrap_or(0) * of)
-            }),
+            rating: said("rating")
+                .map(|value| (value, good::votes(&said("votes").unwrap_or_default()))),
             picture: item.picture.clone(),
             title,
             site,
@@ -1012,6 +1087,11 @@ impl Sheet {
             Some(at) => {
                 let page = self.pages.remove(at);
                 self.pages.insert(0, page);
+                // A part that only bears its name leads where the name does.
+                let is_own =
+                    |jump: &Jump, name: &str| same(&jump.name, name) || same(&jump.name, query);
+                let name = self.name.clone();
+                self.jumps.retain(|jump| !is_own(jump, &name));
                 self.jumps.truncate(MOST_JUMPS);
                 self.add_known(query);
             }

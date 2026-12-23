@@ -54,7 +54,7 @@ fn share(of: &HashSet<String>, there: &HashSet<String>) -> f32 {
 }
 
 /// "2.9M" of 2,900,709.
-fn many(count: u64) -> String {
+pub(super) fn many(count: u64) -> String {
     let short = |of: u64, sign: &str| {
         let tenths = (count * 10 + of / 2) / of;
         match tenths % 10 {
@@ -93,6 +93,17 @@ pub(super) fn raters(raw: &str) -> String {
         "{count}{} ratings",
         raw[count.len()..].trim().to_uppercase()
     )
+}
+
+/// How many "12,9K" are.
+pub(super) fn votes(raw: &str) -> u64 {
+    let count: String = raw.chars().filter(char::is_ascii_digit).collect();
+    let of = match raw.ends_with(['K', 'k']) {
+        true if raw.contains(['.', ',']) => 100,
+        true => 1000,
+        false => 1,
+    };
+    count.parse().unwrap_or(0) * of
 }
 
 /// How people rate it at `page`, by enough of them.
@@ -226,6 +237,11 @@ impl Sheet {
         } else {
             rest.len()
         };
+        // Whoever looks for a place by its name knows it, and wants to know
+        // what is new there.
+        if self.official {
+            all.sort_by_key(|page| !page.is_story);
+        }
         let end = all.len();
         all.extend(rest);
         // A long card among short ones stands in a row of holes. What it is
@@ -277,7 +293,9 @@ pub(super) fn found(site: &str, title: &str, text: &str) -> Page {
         picture: None,
         good: Good::default(),
         hours: None,
+        passing: None,
         open: None,
+        ask: None,
         is_story: false,
     }
 }
@@ -356,6 +374,7 @@ fn a_page_says_what_only_it_has() {
         value: "8.1/10".into(),
         note: "Shore Films".into(),
         of,
+        ask: None,
     }];
     sheet.words = Some(story.into());
     sheet.weigh();

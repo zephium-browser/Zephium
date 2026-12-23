@@ -12,6 +12,8 @@ pub struct Pair {
     /// What is the same for both.
     pub both: Vec<(String, String)>,
     pub rows: Vec<Held>,
+    /// What each costs, where the two are in different currencies.
+    pub prices: [Option<String>; 2],
 }
 
 /// One thing that is known of both.
@@ -35,6 +37,7 @@ pub struct Told {
     pub whose: Option<String>,
 }
 
+const LOWEST: &str = "Lowest price";
 /// More rows than this are a table, and nobody reads them.
 const ROWS: usize = 9;
 
@@ -48,6 +51,12 @@ impl Pair {
             };
             if joined(&one.value) == joined(&other.value) && one.of.is_none() {
                 pair.both.push((name.clone(), one.value.clone()));
+                continue;
+            }
+            if in_two_currencies(&one.value, &other.value) {
+                if name == LOWEST {
+                    pair.prices = [one, other].map(|told| Some(told.value.clone()));
+                }
                 continue;
             }
             let mut values = [one.clone(), other.clone()];
@@ -133,7 +142,7 @@ fn sold(sheet: &Sheet) -> Vec<(String, Told)> {
     if let Some((page, ..)) = least {
         let price = page.price.as_deref().unwrap_or_default();
         let price = price.split(" to ").next().unwrap_or_default();
-        push("Lowest price", price.to_owned(), page, true);
+        push(LOWEST, price.to_owned(), page, true);
     }
     let rated = sheet.pages.iter().filter(|page| !page.is_story);
     let rated = rated.filter_map(|page| Some((page, page.rating.as_ref()?)));
@@ -217,6 +226,30 @@ fn minutes(text: &str) -> Option<f32> {
         return None;
     }
     Some(hours.unwrap_or(0.) * 60. + minutes.unwrap_or(0.))
+}
+
+/// Neither says which of two is more: "$198" and "1 310 zł".
+fn in_two_currencies(a: &str, b: &str) -> bool {
+    matches!((money(a), money(b)), (Some((_, a)), Some((_, b))) if a != b)
+}
+
+/// How much it is, and in which money.
+pub(super) fn money(text: &str) -> Option<(f32, &'static str)> {
+    let text = text.strip_prefix("from ").unwrap_or(text);
+    let (much, unit) = amount(text)?;
+    let kinds: [(&str, &[&str]); 9] = [
+        ("USD", &["$", "US$", "USD"]),
+        ("EUR", &["€", "EUR"]),
+        ("GBP", &["£", "GBP"]),
+        ("PLN", &["zł", "PLN"]),
+        ("UAH", &["₴", "UAH", "грн"]),
+        ("CZK", &["Kč", "CZK"]),
+        ("JPY", &["¥", "JPY"]),
+        ("INR", &["₹", "INR"]),
+        ("SEK", &["kr", "SEK"]),
+    ];
+    let known = kinds.iter().find(|(_, signs)| signs.contains(&&*unit));
+    known.map(|(kind, _)| (much, *kind))
 }
 
 /// A year is no amount.
@@ -331,6 +364,7 @@ mod tests {
                     value: (*value).into(),
                     note: (*note).into(),
                     of: of.clone(),
+                    ask: None,
                 })
                 .collect(),
             facts: facts
@@ -358,7 +392,9 @@ mod tests {
             picture: None,
             good: Default::default(),
             hours: None,
+            passing: None,
             open: None,
+            ask: None,
             is_story: false,
         }
     }
@@ -488,6 +524,15 @@ mod tests {
         ] {
             assert_eq!(amounts(a, b), want, "{a} and {b}");
             assert_eq!(shares(a, b), None, "{a} and {b}");
+        }
+        for (a, b, want) in [
+            ("$198", "1 310,54 zł", true),
+            ("€20 million", "$160 million", true),
+            ("1 299 PLN", "1 310,54 zł", false),
+            ("$1,600", "$800 to $900", false),
+            ("330 m", "$100", false),
+        ] {
+            assert_eq!(in_two_currencies(a, b), want, "{a} and {b}");
         }
         assert_eq!(shares("4.5/5", "4/5"), Some([0.9, 0.8]));
         assert_eq!(shares("4.5", "4"), Some([0.9, 0.8]));

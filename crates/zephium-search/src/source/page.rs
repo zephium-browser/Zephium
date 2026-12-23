@@ -735,6 +735,14 @@ impl Source for HiddenPage<'_> {
             }
             loaded => loaded?,
         };
+        for answer in &answers {
+            let stills: Vec<_> = match answer {
+                answers::Answer::Places(all) => all.iter().map(|one| &one.still).collect(),
+                answers::Answer::Wares(all) => all.iter().map(|one| &one.still).collect(),
+                _ => continue,
+            };
+            subject.stills.extend(stills.into_iter().flatten().cloned());
+        }
         subject.answers = stories.into_iter().chain(answers).collect();
         subject.shown = shown.into();
         let tiles = tiles.into_iter().map(std::sync::Arc::new);

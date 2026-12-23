@@ -352,6 +352,28 @@ function results(engine, tileLimit) {
       return "";
     }
   }
+  // A large picture that lies in the page, cut to the small square a row has
+  // room for.
+  let easel;
+  function thumb(img) {
+    if (!img || !apply(test, near, [attribute(img, "src")])) return "";
+    try {
+      if (!apply(complete, img, [])) return void undrawn++ || "";
+      const w = apply(naturalWidth, img, []);
+      const h = apply(get(HTMLImageElement.prototype, "naturalHeight"), img, []);
+      const side = w < h ? w : h;
+      if (side < 60) return "";
+      if (!easel) {
+        easel = apply(Document.prototype.createElement, doc, ["canvas"]);
+        easel.width = easel.height = 104;
+      }
+      easel.getContext("2d").drawImage(img, (w - side) / 2, (h - side) / 2, side, side, 0, 0, 104, 104);
+      return easel.toDataURL("image/jpeg", 0.7);
+    } catch {
+      easel = null;
+      return "";
+    }
+  }
   // What the page knows of its pictures stands in its last scripts.
   let scripts;
   const lately = () => {
@@ -529,7 +551,7 @@ function results(engine, tileLimit) {
     const listed = apply(tag, hit, []) !== "h3" && within(link, '[role="listitem"]');
     return { link, outer, card, clock,
       kind: page ? "page" : select(card, "atx-attribution") ? "post" :
-        clock || select(card, "a.rIRoqf") ? "video" : listed ? "story" : "page" };
+        clock || select(card, "a.rIRoqf") ? "video" : listed || select(link, ".MgUUmf") ? "story" : "page" };
   }
   // A page of results can hold ten posts for every page. The pages are kept
   // first, then what was published, the videos and a few posts of each kind.
@@ -764,7 +786,7 @@ function results(engine, tileLimit) {
       '"></form>';
   let answers = "";
   if (engine === "google" && !images && !videos) {
-    try { answers = answerSnapshot(find, listed, sized); } catch {}
+    try { answers = answerSnapshot(find, listed, sized, thumb); } catch {}
   }
   if (answers) pending = 0;
   if (engine === "google" && !images && !videos) {

@@ -161,6 +161,35 @@ fn answer(a: &Answer) -> Option<Item> {
                 .collect::<Vec<_>>()
                 .join(", "),
         ),
+        Answer::Translation(t) => {
+            let facts = [t.sound.clone(), t.language.clone()];
+            let facts = facts.into_iter().flatten().collect::<Vec<_>>();
+            item(t.said.clone(), facts.join(", "))
+        }
+        Answer::Flights(flights) => {
+            let days = flights.there.into_iter().chain(flights.back);
+            let days = days.map(|day| day.to_string()).collect::<Vec<_>>();
+            let all = flights.all.iter().map(|one| {
+                let told = [&one.stops, &one.time].into_iter().flatten().cloned();
+                let told = told.collect::<Vec<_>>().join(", ");
+                format!("{} from {} ({told})", one.airline, one.price)
+            });
+            let title = format!("Flights {}", days.join(" to "));
+            item(title, all.collect::<Vec<_>>().join("; "))
+        }
+        Answer::Wares(all) => {
+            let all = all.iter().map(|one| format!("{}: {}", one.name, one.price));
+            item("Sold".into(), all.collect::<Vec<_>>().join("; "))
+        }
+        Answer::Places(all) => {
+            let one = |place: &zephium_search::answers::Place| {
+                let told = [&place.rating, &place.kind, &place.costs, &place.street];
+                let told = told.into_iter().flatten().cloned().collect::<Vec<_>>();
+                format!("{} ({})", place.name, told.join(", "))
+            };
+            let all = all.iter().map(one).collect::<Vec<_>>();
+            item("Places near by".into(), all.join("; "))
+        }
         Answer::Meets(all) => {
             let one = |m: &zephium_search::answers::Meet| {
                 let side = |i: usize| {

@@ -601,6 +601,21 @@ async fn falls_back(lost: &str, note: &str) {
 }
 
 #[tokio::test]
+async fn names_alone_in_a_box_of_the_engine_say_nothing_of_the_rest() {
+    let names: String = (0..6)
+        .map(|i| {
+            format!(
+                "<article><h2><a href='https://box.example/{i}'>Name {i}</a></h2><p></p></article>"
+            )
+        })
+        .collect();
+    let html = projected(8, 0, "words").replace("</main>", &format!("{names}</main>"));
+    let (found, noted) = rewritten(html).await;
+    assert!(found.is_ok());
+    assert!(noted.is_empty());
+}
+
+#[tokio::test]
 async fn a_page_read_without_its_passages_is_not_shown() {
     falls_back("words", "Search page without passages").await;
 }

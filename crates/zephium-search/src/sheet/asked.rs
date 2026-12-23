@@ -65,8 +65,11 @@ impl Sheet {
             }
         }
         self.hours.clone_from(&spot.hours);
+        let address = spot.address.as_deref().filter(|_| is_shop);
+        let here = address.map(|address| self.stay_here(address));
         // Those who only say again where it is and when it is open wait.
         if asks_hours && self.hours.is_some() {
+            self.voices.clear();
             let own = usize::from(self.official);
             let rest = self.pages.split_off(self.pages.len() - self.behind);
             let pages = self.pages.split_off(own.min(self.pages.len()));
@@ -78,6 +81,7 @@ impl Sheet {
                 let is_bare = page.good.words.is_none() && page.good.note.is_empty();
                 is_bare
                     || page.hours.is_some()
+                    || here.as_ref().is_some_and(|here| !here.contains(&page.url))
                     || street.is_some_and(|street| text.contains(street))
             });
             self.pages.extend(new);
@@ -85,6 +89,62 @@ impl Sheet {
             self.pages.extend(again);
             self.pages.extend(rest);
         }
+    }
+
+    /// What is written of its shop in another town does not belong here, nor
+    /// how people rate that one. Tells which pages say that they are about
+    /// this one.
+    fn stay_here(&mut self, address: &str) -> Vec<Url> {
+        // "Decathlon - Harbour City, CA".
+        static TOWN: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"((?:\p{Lu}[\p{L}'’-]+ ){0,2}\p{Lu}[\p{L}'’-]+), ?[A-Z]{2}\b")
+                .expect("a pattern")
+        });
+        let told = |page: &Page| format!("{} {}", page.title, page.text.as_deref().unwrap_or(""));
+        let is_town = |part: &&str| part.len() > 3 && !part.contains(|c: char| c.is_ascii_digit());
+        let here: Vec<&str> = address.split(", ").filter(is_town).collect();
+        let mut away: Vec<String> = Vec::new();
+        for page in self.pages.iter().chain(&self.voices) {
+            let towns = told(page);
+            let towns = TOWN.captures_iter(&towns);
+            away.extend(towns.map(|town| town[1].to_owned()));
+        }
+        away.retain(|town| !address.contains(&**town) && !same(town, &self.name));
+        let is_away = |page: &Page| {
+            let told = told(page);
+            away.iter().any(|town| told.contains(&**town))
+                && !here.iter().any(|town| told.contains(town))
+        };
+        let name = joined(&self.name);
+        let is_here = |page: &Page| {
+            let told = told(page);
+            joined(&told).contains(&name) || here.iter().any(|town| told.contains(town))
+        };
+        let (known, others): (Vec<_>, Vec<_>) = self.pages.iter().partition(|page| is_here(page));
+        let of_others = |figure: &Figure| {
+            let of = figure.of.as_ref();
+            of.is_some_and(|of| others.iter().any(|page| page.url == *of))
+        };
+        self.figures.retain(|figure| !of_others(figure));
+        let known = known.into_iter().map(|page| page.url.clone()).collect();
+        let own = usize::from(self.official).min(self.pages.len());
+        for page in &mut self.pages[..own] {
+            if is_away(page) {
+                page.text = None;
+            }
+        }
+        let front = self.pages.len() - self.behind;
+        let mut at = 0;
+        let mut kept = 0;
+        self.pages.retain(|page| {
+            let stays = at < own || !is_away(page);
+            kept += usize::from(stays && at < front);
+            at += 1;
+            stays
+        });
+        self.behind = self.pages.len() - kept;
+        self.voices.retain(|page| !is_away(page));
+        known
     }
 
     /// A chain, and its shops as far as the pages tell of them. Which one is
@@ -153,7 +213,7 @@ impl Sheet {
                 Figure {
                     value,
                     note,
-                    of: None,
+                    ..Figure::default()
                 },
             );
         }
@@ -163,8 +223,12 @@ impl Sheet {
             *week = hours.week_of(now.date(), person);
         }
         for page in &mut self.pages {
-            page.open = says(&page.hours).map(|(value, _)| value);
+            let passing = page.passing.as_ref();
+            page.open = says(&page.hours)
+                .map(|(value, _)| value)
+                .or_else(|| passing?.now(now, person));
         }
+        self.tell_near(now, person);
         self
     }
 
@@ -281,6 +345,41 @@ fn whoever_asks_for_the_hours_sees_no_card_with_only_a_name() {
     assert_eq!((&*sheet.pages[0].site, sheet.behind), ("Harbour Guide", 1));
     let short = sheet.in_short();
     assert_eq!(short.as_deref(), Some("Boat shop in Harbour City"));
+}
+
+#[test]
+fn another_shop_of_the_same_name_is_no_part_of_this_one() {
+    let spot = Spot {
+        address: Some("Pier 9, Harbour City, HC 12".into()),
+        phone: None,
+        hours: Hours::told("Mon-Fri 9:00 AM - 8:00 PM, Sat 10:00 AM - 6:00 PM"),
+    };
+    let far = "Shore Shop opens at 11 AM and has boats for the whole family.";
+    let mut rated = good::found("Boat Critics", "SHORE SHOP - 31 Reviews", far);
+    rated.rating = Some(("3.3".into(), 31));
+    let mut sheet = Sheet {
+        name: "Shore Shop Pier".into(),
+        about: Some("Boat shop in Harbour City".into()),
+        pages: vec![
+            good::found("Boats Daily", "The Shore Shop, Dune Hill, DH", far),
+            rated,
+            good::found(
+                "Harbour Guide",
+                "Boats in Harbour City",
+                "Rent one by the hour.",
+            ),
+        ],
+        thing: true,
+        ..Sheet::default()
+    };
+    sheet.tell_of_it();
+    assert_eq!(sheet.figures.len(), 1);
+    sheet.tell_way(&spot, true, crate::Person::of("en-GB"));
+    let front = &sheet.pages[..sheet.pages.len() - sheet.behind];
+    let sites: Vec<_> = front.iter().map(|page| &*page.site).collect();
+    assert!(!sites.contains(&"Boat Critics"), "{sites:?}");
+    assert!(sheet.pages.iter().all(|page| page.site != "Boats Daily"));
+    assert!(sheet.figures.is_empty());
 }
 
 #[test]

@@ -155,6 +155,7 @@ pub(super) fn of_host(raw: &str) -> Option<String> {
     if raw.contains(' ') || !raw.contains('.') {
         return None;
     }
+    let told = raw.trim_start_matches("www.").to_owned();
     let raw = raw.to_lowercase();
     // "en.wikipedia.org" is Wikipedia, in one of its languages.
     let raw = match raw.split_once('.') {
@@ -163,6 +164,11 @@ pub(super) fn of_host(raw: &str) -> Option<String> {
     };
     let url = url::Url::parse(&format!("https://{raw}/")).ok()?;
     let host = url.host_str()?.trim_start_matches("www.");
+    // Nobody reads "xn--skpiec-x0a.pl".
+    let host = match host.contains("xn--") {
+        true => &told,
+        false => host,
+    };
     // Written as more than one word, or known by another name.
     let known = match host {
         "apps.apple.com" => Some("App Store"),
@@ -321,11 +327,28 @@ pub fn more(title: &str, name: &str) -> Option<String> {
     Some(first.to_uppercase().chain(letters).collect())
 }
 
+/// What an engine writes under a page it may not read.
+const SILENT: [&str; 9] = [
+    "No information is available for this page.",
+    "Brak informacji o tej stronie.",
+    "Für diese Seite sind keine Informationen verfügbar.",
+    "Aucune information n'est disponible pour cette page.",
+    "No hay información disponible sobre esta página.",
+    "Nessuna informazione disponibile per questa pagina.",
+    "Não há nenhuma informação disponível para esta página.",
+    "Er is geen informatie beschikbaar over deze pagina.",
+    "Немає інформації про цю сторінку.",
+];
+
 /// What a page says of itself, where it says something: a list of codes or
 /// figures is nothing to read.
 pub fn passage(raw: &str) -> Option<String> {
     let text = tidy(&letters(raw));
     let text = text.trim_start_matches(['•', '·', '-', ' ', '—']);
+    let whole = joined(text);
+    if SILENT.iter().any(|said| joined(said) == whole) {
+        return None;
+    }
     let (mut all, mut read) = (0, 0);
     for word in text.split(' ') {
         all += 1;
@@ -333,7 +356,8 @@ pub fn passage(raw: &str) -> Option<String> {
     }
     // A figure that a word runs into was in a table: "AT&T$799.00Includes".
     static TABLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"\p{L}[$€£][0-9]|[$€£][0-9.,]*[0-9]\p{L}").expect("a pattern")
+        regex::Regex::new(r"\p{L}[$€£][0-9]|[$€£][0-9.,]*[0-9]\p{L}|(?:zł|Kč|₴)[0-9]")
+            .expect("a pattern")
     });
     // Many ends and little between them are the cells of a table as well.
     let ends = text.matches(". ").count();
@@ -593,6 +617,7 @@ fn an_address_gets_its_name() {
     assert_eq!(name("www.github.com"), "GitHub");
     assert_eq!(name("www.rustfaq.org"), "rustfaq.org");
     assert_eq!(name("doc.rust-lang.org"), "doc.rust-lang.org");
+    assert_eq!(name("www.Łódka.pl"), "Łódka.pl");
 }
 
 #[test]
