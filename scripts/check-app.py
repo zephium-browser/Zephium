@@ -416,6 +416,7 @@ PARTS = {
     ),
     "passwords": (),
     "stand": (),
+    "feel": (),
 }
 WINDOWS_VOICE = (
     "voice page releases", "voice repeat", "voice deactivated", "voice minimised", "voice page closed",

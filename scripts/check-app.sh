@@ -28,6 +28,7 @@ elif [ "${1:-}" = services ] || [ "${1:-}" = pages ] || [ "${1:-}" = places ] ||
     export ZEPHIUM_CHECK_ROOT="${ZEPHIUM_CHECK_ROOT:-$PWD/target/$folder}"
     jobs=2
 fi
+if [ "${ZEPHIUM_CHECK_ONLY:-}" = feel ]; then features=measure,check-app; fi
 if [ "${ZEPHIUM_CHECK_SAVE_SEARCHES:-}" = 1 ]; then jobs=2; fi
 if [ "${ZEPHIUM_CHECK_ONLY:-}" = outside ] || [ "${ZEPHIUM_CHECK_ONLY:-}" = evening ]; then
     export ZEPHIUM_CHECK_ROOT="${ZEPHIUM_CHECK_ROOT:-$PWD/target/outside-check}"

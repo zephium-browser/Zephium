@@ -5,6 +5,8 @@ mod a11y;
 mod card;
 mod evening;
 mod everyday_places;
+#[cfg(feature = "measure")]
+mod feel;
 mod front;
 mod home;
 mod live;
@@ -1338,7 +1340,7 @@ pub async fn run<H: Capture>(
     // One part alone, for work on it.
     if let Ok(
         only @ ("browse" | "card" | "stand" | "workflow" | "agent" | "morning" | "places" | "map"
-        | "outside" | "evening"),
+        | "outside" | "evening" | "feel"),
     ) = std::env::var("ZEPHIUM_CHECK_ONLY").as_deref()
     {
         let part = match only {
@@ -1351,6 +1353,10 @@ pub async fn run<H: Capture>(
             "browse" => check.browse(false).await,
             "agent" => check.agent(port, today).await,
             "outside" => check.outside(port).await,
+            #[cfg(feature = "measure")]
+            "feel" => check.feel().await,
+            #[cfg(not(feature = "measure"))]
+            "feel" => Err(anyhow::anyhow!("not the measuring build")),
             _ => check.workflow().await,
         };
         if let Err(why) = part {
