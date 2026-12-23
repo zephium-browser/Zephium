@@ -73,7 +73,7 @@ colours! {
     /// are `raised`.
     Tones { well, material, raised, overlay, }
     /// Text and glyphs, strongest first.
-    Ink { primary, secondary, tertiary, faint, on_ink, }
+    Ink { primary, name, secondary, tertiary, faint, on_ink, }
     /// Fills laid over whatever is below, so a control keeps its panel's tone.
     Fills {
         quiet, quiet_hover, quiet_pressed, quiet_on, slip, card, plate,
@@ -719,6 +719,7 @@ numbers! {
         menu_light: f32,
         menu_next: Duration,
         fresh: Duration,
+        takes_long: Duration,
         peek: Duration,
         near: Duration,
         near_page: Duration,

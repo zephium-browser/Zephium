@@ -10,14 +10,14 @@ use gpui::{
     div, AppContext as _, Entity, InteractiveElement, KeyDownEvent, Pixels, ScrollHandle,
     StatefulInteractiveElement as _, Window,
 };
-use std::rc::Rc;
+use std::{rc::Rc, time::Instant};
 use zephium_ui::{
     parts::{
         answer::{citation, Trace},
         inline::{self, InputEvent, TextareaState},
         ButtonKind, Lead, ListRow,
     },
-    tokens::radius,
+    tokens::{motion, radius},
 };
 
 pub(in crate::shell) struct Talk {
@@ -27,6 +27,9 @@ pub(in crate::shell) struct Talk {
     /// The words of its answers that are marked.
     pub(in crate::shell) marks: zephium_ui::parts::answer::Marks,
     epoch: u64,
+    /// Since when the page is being read, and what wakes the card to say so
+    /// where it takes long.
+    reads: (Instant, gpui::Task<()>),
     pub(in crate::shell) changed: bool,
     last: String,
     mentions: Vec<(CardId, String)>,
@@ -133,7 +136,7 @@ impl Shell {
                 talk.input.update(cx, |input, cx| input.focus(w, cx));
             }
             if self.front.tools.presented && !self.store.link.private {
-                self.ask_page(PageAsk::About, cx);
+                self.read_for_talk(cx);
             }
             return;
         }
@@ -165,6 +168,7 @@ impl Shell {
             scroll: ScrollHandle::new(),
             marks: Default::default(),
             epoch: 0,
+            reads: (Instant::now(), self.say_if_long(cx)),
             changed: false,
             last: String::new(),
             mentions: vec![],
@@ -225,6 +229,21 @@ impl Shell {
             .collect()
     }
 
+    fn say_if_long(&self, cx: &mut Context<Self>) -> gpui::Task<()> {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(motion::takes_long()).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+    }
+
+    fn read_for_talk(&mut self, cx: &mut Context<Self>) -> bool {
+        let wake = self.say_if_long(cx);
+        if let Some(talk) = &mut self.front.talk {
+            talk.reads = (Instant::now(), wake);
+        }
+        self.ask_page(PageAsk::About, cx)
+    }
+
     pub(super) fn refresh_talk(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.open_page_id() else {
             return;
@@ -238,7 +257,7 @@ impl Shell {
             && epoch != 0
             && (epoch != talk.epoch || self.front.tools.needs_about())
             && !self.store.link.private
-            && self.ask_page(PageAsk::About, cx)
+            && self.read_for_talk(cx)
             && let Some(talk) = &mut self.front.talk
         {
             talk.changed |= talk.epoch != 0 && talk.epoch != epoch;
@@ -839,7 +858,7 @@ impl Shell {
         } else if tools.epoch == 0 && self.page_state(page).is_some_and(|p| !p.loading) {
             Some("This page isn’t ready to read. You can still copy its link.")
         } else if tools.about.is_none() {
-            Some("Reading the page…")
+            (t.reads.0.elapsed() >= motion::takes_long()).then_some("Reading the page…")
         } else {
             None
         };
@@ -923,16 +942,23 @@ impl Shell {
                     .child("The page changed. New questions use this page."),
             );
         }
+        // Whoever opens it writes at its foot, so what it has to say first
+        // stands there too.
+        if empty && can_ask {
+            body = body.min_h_full().pb(space::s2()).child(div().flex_grow(1.));
+        }
         if let Some(message) = message {
             body = body.child(
                 div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .min_h(size::control_l())
+                    .px(space::s8())
                     .step(text::body())
                     .text_color(look.ink.secondary)
-                    .child(message),
+                    .child(div().flex_1().min_w_0().child(message)),
             );
-        }
-        if empty {
-            body = body.min_h_full().pb(space::s2()).child(div().flex_grow(1.));
         }
         if can_ask && let Some(about) = &tools.about {
             if let Some(marked) = &about.marked {

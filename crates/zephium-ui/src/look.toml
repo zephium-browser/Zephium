@@ -22,7 +22,7 @@ chosen_row = "quiet"
 # The line that ties the rows of a group together.
 guide = "white 0.07"
 # The branches of a tree, and the way along them to where you are.
-stem = "white 0.24"
+stem = "white 0.36"
 stem_lit = "white 0.6"
 # The canvas's dots.
 grid = "white 0.1"
@@ -52,9 +52,12 @@ overlay = "grey 30"
 
 [dark.ink]
 primary = "white 0.93"
-secondary = "white 0.64"
+# Names that aren't chosen, on the window's material: they read over a white
+# desktop too.
+name = "white 0.8"
+secondary = "white 0.68"
 # Placeholders, counts and times: the weakest text that still reads.
-tertiary = "white 0.47"
+tertiary = "white 0.54"
 # Marks that carry no words: grid dots, guides, disabled glyphs.
 faint = "white 0.16"
 # Words on the main button and on a filled mark.
@@ -143,7 +146,7 @@ buttons = "lit"
 sidebar_pieces = "raised"
 chosen_row = "quiet"
 guide = "black 0.08"
-stem = "black 0.2"
+stem = "black 0.28"
 stem_lit = "black 0.5"
 grid = "black 0.1"
 link = "black 0.2"
@@ -164,6 +167,7 @@ overlay = "grey 254"
 
 [light.ink]
 primary = "black 0.88"
+name = "black 0.7"
 secondary = "black 0.62"
 tertiary = "black 0.56"
 faint = "black 0.16"
@@ -466,6 +470,8 @@ menu_rise = 8
 menu_light = 1.1
 # For this long after one menu, the next one takes its place without coming in.
 menu_next = 160
+# What is done sooner than this needs no words for it.
+takes_long = 400
 # How long something that has just changed stays marked.
 fresh = 1100
 # How long the pointer rests on a workspace before a quick look at it opens.

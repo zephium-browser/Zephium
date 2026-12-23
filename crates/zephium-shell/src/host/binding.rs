@@ -515,11 +515,7 @@ impl Shell {
                 self.read_pins(&now.value(Preference::Tools), cx);
             }
             if before.value(Preference::Sidebar) != now.value(Preference::Sidebar) {
-                let hidden = matches!(now.value(Preference::Sidebar), PreferenceValue::Text(mode) if mode=="hidden");
-                if hidden == self.keeps_card() {
-                    self.side_aside = false;
-                    self.keep_card(!hidden, cx);
-                }
+                self.follow_kept(cx);
             }
         }
         let placed = !self.store.placing.is_empty() || !self.store.seats.is_empty();

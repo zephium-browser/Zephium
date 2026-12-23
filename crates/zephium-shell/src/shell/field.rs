@@ -118,16 +118,15 @@ pub struct FieldState {
     /// How far the field is open, and how high.
     opening: Opening,
     tall: Spring,
-    /// The card under it: how far it has come, how high it is, what is in it
+    /// What is under the line: how far it has come, how high it is, what it is
     /// and how much of that is seen.
     under: Opening,
     under_tall: Spring,
     shows: draw::Shows,
     came: Opening,
-    /// The window's material over a page it opens on, for the field and the
-    /// card under it, once there was one.
+    /// The window's material over a page it opens on, once there was one.
     #[cfg(target_os = "macos")]
-    veils: [Option<Option<zephium_page_surface::Veil>>; 2],
+    veil: Option<Option<zephium_page_surface::Veil>>,
     /// The one site the words go to.
     site: Option<String>,
     /// The answer that what is found is to stand beside.
@@ -177,7 +176,7 @@ impl FieldState {
             shows: draw::Shows::Nothing,
             came: Opening::new(motion::fold(), motion::fold()).opened(),
             #[cfg(target_os = "macos")]
-            veils: [None, None],
+            veil: None,
             site: None,
             against: None,
             models,
