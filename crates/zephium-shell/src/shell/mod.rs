@@ -7,6 +7,7 @@ pub mod ask;
 mod bench;
 #[path = "../host/binding.rs"]
 mod binding;
+mod blank;
 mod board;
 mod camera;
 mod captions;
@@ -422,6 +423,7 @@ pub struct Shell {
     chrome: Chrome,
     focus: FocusHandle,
     field: FieldState,
+    blank: blank::Blank,
     island: island::IslandState,
     voice: voice::VoiceState,
     side: SideState,
@@ -733,6 +735,7 @@ impl Shell {
             chrome,
             focus: cx.focus_handle(),
             field,
+            blank: blank::Blank::default(),
             side,
             tools: tools::Tools::new(hidden, &pins),
             dock: Spring::new(if empty { 0. } else { 1. }),

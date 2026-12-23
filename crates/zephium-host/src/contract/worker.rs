@@ -399,7 +399,15 @@ impl Worker {
                         .count();
                     canvas.cards.truncate(count.max(1));
                     canvas.cards.shrink_to_fit();
-                    canvas.pages.clear();
+                    // Where its pages lead, for one that begins with them.
+                    let shown: std::collections::HashSet<_> =
+                        canvas.cards.iter().map(|c| c.id).collect();
+                    canvas.pages.retain(|id, page| {
+                        let cost = size_of_val(&*page) + page.url.capacity();
+                        let keep = shown.contains(id) && cost <= left;
+                        left -= if keep { cost } else { 0 };
+                        keep
+                    });
                     canvas.outline.clear();
                     canvas.groups = Vec::new();
                     canvas.connections = Vec::new();

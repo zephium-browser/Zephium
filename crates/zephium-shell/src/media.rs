@@ -285,7 +285,6 @@ impl Media {
         }
     }
 
-    #[cfg(any(test, feature = "check-app"))]
     pub fn set_picture(&mut self, id: CardId, picture: Arc<RenderImage>, cx: &mut App) {
         let size = bytes(&picture);
         self.small

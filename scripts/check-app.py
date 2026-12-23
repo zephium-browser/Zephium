@@ -377,6 +377,9 @@ PARTS = {
         "programs let in", "work given away", "work reported", "work is one day",
         "only the question waits", "looked at and done", "taken back",
     ),
+    "start": (
+        "taken in",
+    ),
     "watch": (
         "watch saved", "watch baseline", "watch changed", "watch seen",
     ),

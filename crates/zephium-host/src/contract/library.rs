@@ -162,4 +162,13 @@ impl Window {
             }
         }
     }
+
+    /// The file of a finished download, for as long as it is there.
+    pub fn file_of(
+        &self,
+        download: String,
+    ) -> impl Future<Output = Option<std::path::PathBuf>> + Send + 'static + use<> {
+        let files = self.downloaded.upgrade().filter(|_| self.library());
+        async move { files?.place(download).await.ok() }
+    }
 }

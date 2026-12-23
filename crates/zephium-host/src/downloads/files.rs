@@ -24,12 +24,13 @@ pub enum Face {
 
 impl Library {
     /// Asks where the file is and has the system draw it.
-    pub(crate) fn face(&self, id: String) -> impl Future<Output = Face> + Send + 'static + use<> {
+    /// Where a finished download lies, or what is to be said of it instead.
+    pub(crate) fn place(
+        &self,
+        id: String,
+    ) -> impl Future<Output = Result<std::path::PathBuf, Face>> + Send + 'static + use<> {
         let (native, partition) = (self.native.clone(), self.partition);
         async move {
-            let Ok(_turn) = TURNS.acquire().await else {
-                return Face::Unknown;
-            };
             let (send, read) = tokio::sync::oneshot::channel();
             let asked = native
                 .get()
@@ -44,14 +45,27 @@ impl Library {
                     )
                 });
             if !asked {
-                return Face::Unknown;
+                return Err(Face::Unknown);
             }
-            let path = match read.await {
-                Ok(DownloadResponse::Located(path)) => path,
+            match read.await {
+                Ok(DownloadResponse::Located(path)) => Ok(path),
                 Ok(DownloadResponse::Error {
                     error: DownloadError::MissingFile | DownloadError::ChangedFile,
-                }) => return Face::Gone,
-                _ => return Face::Unknown,
+                }) => Err(Face::Gone),
+                _ => Err(Face::Unknown),
+            }
+        }
+    }
+
+    pub(crate) fn face(&self, id: String) -> impl Future<Output = Face> + Send + 'static + use<> {
+        let place = self.place(id);
+        async move {
+            let Ok(_turn) = TURNS.acquire().await else {
+                return Face::Unknown;
+            };
+            let path = match place.await {
+                Ok(path) => path,
+                Err(face) => return face,
             };
             tokio::task::spawn_blocking(move || draw(&path).unwrap_or(Face::Unknown))
                 .await

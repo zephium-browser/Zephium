@@ -7,7 +7,6 @@ mod local;
 pub(super) mod models;
 mod quick;
 mod sites;
-mod today;
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -27,7 +26,7 @@ use super::search::Mode;
 use super::{Place, SearchAsked, Shell};
 use crate::model::{CardId, CardKind, Origin, ResourceId, WorkspaceId};
 
-pub use today::civil;
+pub use zephium_host::contract::civil;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
@@ -99,7 +98,7 @@ pub struct FieldState {
     pub(super) rate: Option<(String, zephium_search::InstantAnswer)>,
     pub highlight: usize,
     /// The keyboard chose the row, not the pointer.
-    by_keys: bool,
+    pub by_keys: bool,
     /// What the words would do with the switch the other way.
     other: Option<Pick>,
     /// The offer of an empty workspace that the keyboard or pointer is on.
