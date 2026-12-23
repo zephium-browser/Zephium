@@ -435,7 +435,7 @@ PARTS = {
         "asks to test", "the same is not asked again", "more than the same is asked", "asks to change",
         "no yes to what is not shown", "answered where all is shown", "many steps done", "limit reached",
         "it quit", "goes on after it quit", "five at once", "all ready",
-        "the second waits", "the second starts after the first", "the agent has what was given", "still there",
+        "the first is at work", "the second waits", "the second starts after the first", "the agent has what was given", "still there",
     ),
     "live": (
         "live search 1",

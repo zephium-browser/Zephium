@@ -19,7 +19,7 @@ const STAYS: Duration = Duration::from_secs(8);
 
 #[derive(Default)]
 pub(super) struct Notices {
-    message: Option<(gpui::SharedString, Sign, gpui::Task<()>)>,
+    pub(super) message: Option<(gpui::SharedString, Sign, gpui::Task<()>)>,
     pub(super) undo_space: Option<crate::model::SpaceId>,
     pub(super) undo_seen: Option<(zephium_host::product::ResourceId, String)>,
     height: std::rc::Rc<std::cell::Cell<f32>>,

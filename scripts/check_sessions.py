@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -58,7 +59,7 @@ class Role:
             sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
             sys.stdout.flush()
 
-    def update(self, kind, **rest):
+    def update(self, kind, /, **rest):
         self.say({"method": "session/update",
                   "params": {"sessionId": "role", "update": {"sessionUpdate": kind, **rest}}})
 
@@ -131,7 +132,8 @@ class Role:
                 self.read(f"entries/{n:03}.md", 0.01)
             self.words(LONG, 0)
         elif "stream" in said:
-            about = said.strip().split()[-1]
+            named = re.search(r"stream the (\w+)", said)
+            about = named[1] if named else "it"
             self.read(f"src/{about}.ts", 0.2)
             self.change(f"src/{about}.ts", f"export const {about} = [];\n")
             if about == "authors":

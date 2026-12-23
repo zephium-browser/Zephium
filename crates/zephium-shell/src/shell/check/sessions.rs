@@ -22,7 +22,10 @@ impl<H: Capture> Check<'_, H> {
                         .collect::<Vec<_>>()
                         .join("; ")
                 })?;
-                println!("SEEN {label}: {states}");
+                let told = self.shell.read_with(self.cx, |s, _| {
+                    s.notices.message.as_ref().map(|m| m.0.clone())
+                })?;
+                println!("SEEN {label}: {states}; told {told:?}");
                 return Ok(record(label, false));
             }
             self.pause(20).await;
@@ -79,6 +82,11 @@ impl<H: Capture> Check<'_, H> {
         self.look_at(1., false)?;
         self.update(|s, w, cx| s.choose_session(Some(first), w, cx))?;
         self.says("stream the dates").await?;
+        self.sees("the first is at work", 5, |s, cx| {
+            let layer = s.session_layer.read(cx);
+            layer.work(first).is_some_and(|w| w.works())
+        })
+        .await?;
         let folder = self.out.join("reading-list");
         self.update(|s, w, cx| {
             s.begin_session(Provider::Claude, w, cx);
@@ -117,12 +125,18 @@ impl<H: Capture> Check<'_, H> {
 
     /// A task goes to an agent with what belongs to it, and without what the
     /// person took out.
-    async fn task_goes(&mut self, first: CardId) -> Result<()> {
+    async fn task_goes(&mut self) -> Result<()> {
         use crate::shell::places::Panel;
         use zephium_core::product as p;
-        let page = self
-            .shell
-            .read_with(self.cx, |s, cx| s.session_layer.read(cx).work(first)?.page)?;
+        let host = self
+            .update(|s, _, _| s.connected.outside.clone())?
+            .context("no place for other agents")?;
+        ensure!(host.enable(true).await.is_ok());
+        let page = self.shell.read_with(self.cx, |s, _| {
+            let mut cards = s.cards().into_iter();
+            let page = cards.find(|c| matches!(c.kind, p::CardKind::Page(_)));
+            page.map(|c| c.id)
+        })?;
         let folder = self.out.join("reading-list");
         let id = p::ResourceId::generate();
         self.update(|s, w, cx| {
@@ -582,8 +596,10 @@ impl<H: Capture> Check<'_, H> {
         })
         .await?;
 
-        self.second_waits(a).await?;
-        self.task_goes(a).await?;
+        // What went on after the limit is the one that streamed.
+        let first = self.shell.read_with(self.cx, |s, _| s.working.chosen)?;
+        self.second_waits(first.context("none is chosen")?).await?;
+        self.task_goes().await?;
 
         // A narrow window.
         let was = self.cx.update(|w, _| {
