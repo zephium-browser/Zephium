@@ -207,7 +207,12 @@ impl RenderOnce for Tile {
                         .min_w_0()
                         .rounded(radius::row())
                         .when(picture.is_some(), |el| el.bg(look.fill.quiet))
-                        .children(picture.flatten().map(|p| fill(p, radius::row())))
+                        .relative()
+                        .children(picture.flatten().map(|p| {
+                            // Its own height never stretches the line.
+                            let seen = div().absolute().inset_0();
+                            seen.child(fill(p, radius::row()))
+                        }))
                 };
                 let lines = [(); 2].map(|()| {
                     let line = div().flex().flex_1().min_h_0().gap(space::s6());
@@ -250,17 +255,20 @@ impl RenderOnce for Tile {
                     .when(self.ring, |el| el.child(focus_ring(round, &look)))
                     .when(here && !self.actions.is_empty(), |el| {
                         el.child(
-                            apart(div())
-                                .absolute()
-                                .top(space::s6())
-                                .right(space::s6())
-                                .flex()
-                                .gap(space::s2())
-                                .p(space::s2())
-                                .bg(look.tone.overlay)
-                                .shadow(look.shadow(Depth::Control))
-                                .lit(radius::groove(), look.edge(Relief::Raised, Reach::Control))
-                                .children(self.actions),
+                            // What is lit places itself, so its place is around it.
+                            div().absolute().top(space::s6()).right(space::s6()).child(
+                                apart(div())
+                                    .flex()
+                                    .gap(space::s2())
+                                    .p(space::s2())
+                                    .bg(look.tone.overlay)
+                                    .shadow(look.shadow(Depth::Control))
+                                    .lit(
+                                        radius::groove(),
+                                        look.edge(Relief::Raised, Reach::Control),
+                                    )
+                                    .children(self.actions),
+                            ),
                         )
                     }),
             )
