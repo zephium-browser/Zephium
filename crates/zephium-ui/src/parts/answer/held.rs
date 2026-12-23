@@ -175,6 +175,11 @@ impl Held {
         }
     }
 
+    /// How high a photograph of one of them is.
+    pub fn shot(room: &Room) -> f32 {
+        (room.each * 0.62).clamp(72., 184.).round()
+    }
+
     /// What one of them is: its mark where things like it have one, its name,
     /// and under it whose choice it is or what more there is to its name.
     pub fn head(

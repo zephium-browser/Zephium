@@ -175,7 +175,7 @@ fn sentence(text: &str, most: usize) -> Option<usize> {
             let next = rest.trim_start().chars().next();
             *end <= most
                 && rest.starts_with(char::is_whitespace)
-                && next.is_some_and(|c| !c.is_lowercase() && c != GOES_ON)
+                && next.is_some_and(|c| !(c.is_lowercase() || c.is_ascii_digit() || c == GOES_ON))
         })
 }
 
@@ -214,6 +214,9 @@ fn a_text_ends_with_a_sentence_or_a_whole_word() {
     let said = "He called it “the basis of all progress.” Later he went home again";
     let want = Some("He called it “the basis of all progress.”");
     assert_eq!(cut(said, end(said, "Later he"), true).as_deref(), want);
+    // Nor does "approx." before its number.
+    let about = "Between two charges: approx. 6 hours";
+    assert_eq!(cut(about, None, true), None);
     let began = "William King-Noel, 1st Earl of Lovelace (m. 1835–1852)";
     let want = Some("William King-Noel, 1st Earl of Lovelace…");
     assert_eq!(cut(began, end(began, "(m. "), false).as_deref(), want);

@@ -39,7 +39,17 @@ fn decoded(bytes: &[u8]) -> Option<RenderImage> {
 struct Ready {
     image: Arc<RenderImage>,
     ground: Option<gpui::Hsla>,
+    /// Which photograph it is, if it is one.
+    photo: Option<u64>,
     at: Instant,
+}
+
+/// What a page has to show of what it is about.
+pub(super) enum Shot {
+    Photo(Still, u64),
+    /// Not known yet.
+    Waits,
+    None,
 }
 
 // Keep the same decoded budget as the map. A visible picture stays pinned
@@ -49,6 +59,8 @@ pub(super) struct Looks {
     reader: Option<Arc<Pictures>>,
     coming: HashMap<String, gpui::Task<()>>,
     failed: HashSet<String>,
+    /// Pages whose picture shows nothing of what they are about.
+    plain: HashSet<String>,
     ready: crate::media::Cache<String, Ready, { crate::media::PICTURE_BYTES }>,
     used: HashSet<String>,
     previous: crate::media::Previous<String, Ready>,
@@ -95,6 +107,7 @@ impl Looks {
             self.used.clear();
             self.coming.clear();
             self.failed.clear();
+            self.plain.clear();
             for old in self.ready.drain() {
                 cx.drop_image(old.image, None);
             }
@@ -129,6 +142,7 @@ impl AnswerLayer {
             let bytes = crate::media::bytes(&image);
             let ready = Ready {
                 ground: super::parts::ground(&image),
+                photo: super::parts::photograph(&image),
                 image,
                 at: Instant::now(),
             };
@@ -146,6 +160,26 @@ impl AnswerLayer {
     /// Whether a page is still being looked at.
     pub fn reading(&self) -> bool {
         self.looks.reading()
+    }
+
+    /// The photograph the page at `url` has of what it is about.
+    pub(super) fn shot_of(&mut self, url: &str, cx: &mut Context<Self>) -> Shot {
+        if self.looks.plain.contains(url) {
+            return Shot::None;
+        }
+        let which = self.looks.ready.get(url).map(|ready| ready.photo);
+        if which == Some(None) {
+            self.looks.plain.insert(url.to_owned());
+            return Shot::None;
+        }
+        match self.look_of(url, cx) {
+            Still::Coming => Shot::Waits,
+            Still::None if !self.looks.failed.contains(url) => Shot::Waits,
+            Still::None => Shot::None,
+            still => which
+                .flatten()
+                .map_or(Shot::Waits, |n| Shot::Photo(still, n)),
+        }
     }
 
     /// What the page at `url` looks like, asking for it the first time.
@@ -187,7 +221,8 @@ impl AnswerLayer {
                         return None;
                     }
                     let ground = super::parts::ground(&image);
-                    Some((Arc::new(image), ground))
+                    let photo = super::parts::photograph(&image);
+                    Some((Arc::new(image), ground, photo))
                 })
                 .await
                 .ok()?
@@ -196,11 +231,12 @@ impl AnswerLayer {
             let _ = this.update(cx, |this, cx| {
                 let looks = &mut this.looks;
                 looks.coming.remove(&key);
-                if let Some((image, ground)) = found {
+                if let Some((image, ground, photo)) = found {
                     let bytes = crate::media::bytes(&image);
                     let ready = Ready {
                         image,
                         ground,
+                        photo,
                         at: Instant::now(),
                     };
                     looks.ready.insert_beside(

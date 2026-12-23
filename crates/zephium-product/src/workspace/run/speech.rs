@@ -25,11 +25,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     pub(super) async fn prove(&mut self) -> Result<()> {
         let words = written::whole(&self.state.chat.page, 32 * 1024);
         let pages = self.paper().settled();
-        let parts = written::read(words, &pages);
-        if pages.left().unproven.is_empty() {
-            return Ok(());
-        }
-        self.put(parts).await
+        self.put(written::read(words, &pages)).await
     }
 
     async fn put(&mut self, parts: Vec<Part>) -> Result<()> {
@@ -169,9 +165,19 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             places.map(|(label, _)| format!("{}: {label}", thing.name))
         });
         let empty: Vec<String> = empty.take(MOST_GAPS).collect();
+        // A value or two is put right in the second look.
+        let pages = self.paper();
+        written::read(&self.state.chat.page, &pages);
+        let guessed = pages.left().unproven;
+        if empty.is_empty() && guessed.len() > FEW_GUESSES {
+            return Some(format!(
+                "These values of your table show no page, and leave it if they stay so:\n- {}\nPut behind each the few words of a page you read that say it, copied exactly and in its own language, [3 \"slides beneath a train seat\"]. Look up all that no page you read says now, at once. What you think of one of them is no value: it belongs in the paragraph, or goes. Then write the whole answer again. They see only what you write then, so not a word about this.",
+                guessed[..guessed.len().min(MOST_GUESSES)].join("\n- ")
+            ));
+        }
         (!empty.is_empty()).then(|| {
             format!(
-                "Nothing you read gives these places of your table their value:\n- {}\nLook up all of them now, at once: on the page where whoever makes it states it, its prices, its limits, its manual, or with visit_site where a number shows only once something is set there. Then write the whole answer again, with them. Where a maker keeps one to itself, the cell says so and shows its words for it, No public price [3 \"Talk to sales\"]. They see only what you write then, so not a word about this.",
+                "Nothing you read gives these places of your table their value:\n- {}\nLook up all of them now, at once: on the page where whoever makes it states it, its prices, its limits, its manual, or with visit_site where a number shows only once something is set there. Then write the whole answer again, with them. Where a maker keeps one to itself, the cell says so and shows its words for it, No public price [3 \"Talk to sales\"]. What they did not ask for and still has no answer for each of them leaves the table whole. They see only what you write then, so not a word about this.",
                 empty.join("\n- ")
             )
         })
@@ -189,16 +195,20 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let left = pages.left();
         let missing = &left.missing;
         doubtful.retain(|line| !missing.iter().any(|m| m.contains(line.as_str())));
-        let choice = self.answer().blocks().iter().any(|b| {
-            matches!(&b.part, Part::Written { section: Section::Grid { rows, .. } } if rows.len() > 1)
+        // Whether one of them is marked as the one to take.
+        let choice = self.answer().blocks().iter().find_map(|b| match &b.part {
+            Part::Written {
+                section: Section::Grid { rows, pick, .. },
+            } if rows.len() > 1 => Some(pick.is_some() || rows.iter().any(|r| r.picked)),
+            _ => None,
         });
         let unsold = layout::unsold(
             self.answer().blocks(),
             &self.state.sources,
             &self.state.request.words,
         );
-        (choice || !doubtful.is_empty() || !missing.is_empty())
-            .then(|| model::review::ask(&doubtful, &left, &unsold))
+        (choice.is_some() || !doubtful.is_empty() || !missing.is_empty())
+            .then(|| model::review::ask(&doubtful, &left, &unsold, choice == Some(false)))
     }
 
     pub(super) async fn amend(&mut self, fixes: &[model::review::Fix]) -> Result<()> {
@@ -216,6 +226,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 /// pages nobody has read.
 const HELD: usize = 600;
 const MOST_GAPS: usize = 8;
+const FEW_GUESSES: usize = 3;
+const MOST_GUESSES: usize = 24;
 const LOOK_FIRST: &str = "Not yet. What you began rests on nothing you read, and nobody has seen it. Look first, as far as this needs: at those who make it, those who use it, those who measured it. Then write it whole. Only if they gave you all it takes, or it cannot be found, write it as it is, and say what you could not find out.";
 
 /// Whether this lays out what is on sale, on the way, due or to be shown:

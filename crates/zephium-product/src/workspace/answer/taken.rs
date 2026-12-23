@@ -5,6 +5,8 @@ use super::*;
 
 /// As much as is read at a glance.
 const SHORT: usize = 72;
+/// A value has no more words than these.
+const VALUE: usize = 6;
 /// Fewer words than these say nothing alone.
 const SAYS: usize = 3;
 
@@ -136,26 +138,35 @@ fn lines(words: &Words, all: &mut BTreeMap<Citation, Taken>) {
         };
         let from = whole.char_indices().rev().find(ends);
         let sentence = whole[from.map_or(0, |(at, _)| at + 1)..].trim();
-        // What stands behind a colon says it alone.
-        let last = sentence
-            .rsplit([':', ';'])
-            .next()
-            .unwrap_or_default()
-            .trim();
-        let says = |s: &&str| s.split_whitespace().count() >= SAYS;
-        if let Some(said) = [last, sentence].into_iter().find(says) {
-            all.entry(page).or_default().said.push(initial(said));
+        if let Some(said) = told(sentence) {
+            all.entry(page).or_default().said.push(said);
         }
     }
 }
 
+/// What a sentence says, and where it has a colon what stands behind that.
+fn told(sentence: &str) -> Option<String> {
+    let last = sentence.rsplit([':', ';']).next().unwrap_or_default();
+    let says = |s: &&str| s.split_whitespace().count() >= SAYS;
+    let said = [last.trim(), sentence].into_iter().find(says)?;
+    Some(initial(said))
+}
+
 fn value(label: &str, words: &Words, all: &mut BTreeMap<Citation, Taken>) {
     let said = spoken(words);
+    let label = label.trim().trim_end_matches('*');
     for span in words {
         quoted(span, all);
         if let Some(page) = span.page()
             && !said.is_empty()
         {
+            // So many words are a sentence and need no label.
+            if said.split_whitespace().count() > VALUE
+                && let Some(said) = told(said.trim_end_matches('.'))
+            {
+                all.entry(page).or_default().said.push(said);
+                continue;
+            }
             let line = match label.is_empty() {
                 true => said.clone(),
                 false => format!("{label}: {said}"),
@@ -188,7 +199,7 @@ mod tests {
             ),
             page("https://c.example/test", "In 4.6 seconds it opens.", false),
         ];
-        let words = "Take A. It opens in 4.6 seconds [3], they say.\n\n| | **A** [1] | B [2] |\n|---|---|---|\n| Costs | $0 [1] | $0 |\n| Counts | 100K [1] | |\n| Cookies | None [2 \"does not use cookies\"] | |";
+        let words = "Take A. It opens in 4.6 seconds [3], they say.\n\n| | **A** [1] | B [2] |\n|---|---|---|\n| Costs* | $0 [1] | $0 |\n| Counts | 100K [1] | |\n| Cookies | None [2 \"does not use cookies\"] | |";
         let parts = read(words, &Pages::new(&sources, ""));
         let sections = parts.iter().filter_map(|p| match p {
             Part::Written { section } => Some(section),

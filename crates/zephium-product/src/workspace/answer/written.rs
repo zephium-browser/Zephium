@@ -233,11 +233,12 @@ impl<'a> Pages<'a> {
         }
     }
 
-    /// Whether these are things that pages speak of, and not a plan or an
-    /// idea in the form of a table.
-    fn speak_of(&self, rows: &[Row], heads: &[Citation]) -> bool {
+    /// Whether these are things that pages speak of or that one is to be
+    /// chosen from, and not a plan or an idea in the form of a table.
+    fn speak_of(&self, rows: &[Row], heads: &[Citation], pick: Option<u8>) -> bool {
         let named = rows.iter().any(|r| r.source > 0) || heads.iter().any(|n| *n > 0);
-        named && self.sources.iter().any(|s| s.page.is_some())
+        let picked = pick.is_some() || rows.iter().any(|r| r.picked);
+        (named || picked) && self.sources.iter().any(|s| s.page.is_some())
     }
 
     /// Whether these words stand on a page, whole. What was left out of them
@@ -1414,7 +1415,7 @@ fn grounded(mut section: Section, pages: &Pages) -> Option<Section> {
                 return Some(section);
             }
             let places = pages.places(rows, heads);
-            let proves = pages.speak_of(rows, heads);
+            let proves = pages.speak_of(rows, heads, *pick);
             let mut told = vec![false; columns.len()];
             for (row, places) in rows.iter_mut().zip(places) {
                 for (i, mut place) in (1..).zip(places) {
@@ -1431,6 +1432,9 @@ fn grounded(mut section: Section, pages: &Pages) -> Option<Section> {
             }
             if !told.contains(&true) {
                 return None;
+            }
+            if pages.settled {
+                lone(&mut told, rows, pick.is_some() || !heads.is_empty());
             }
             // What was asked of every thing and answered for none goes. A
             // thing stays, also when nothing is known of it.
@@ -1455,6 +1459,24 @@ fn grounded(mut section: Section, pages: &Pages) -> Option<Section> {
             Some(section)
         }
         _ => Some(section),
+    }
+}
+
+/// What only one of three things or more has an answer for sets none of them
+/// against another. It goes, as long as something else does.
+fn lone(told: &mut [bool], rows: &mut Vec<Row>, abreast: bool) {
+    let holds = |c: &Words| !c.is_empty();
+    if abreast {
+        let compares = |r: &Row| r.cells[1..].iter().filter(|c| holds(c)).count() > 1;
+        if told.len() > 3 && rows.iter().any(compares) {
+            rows.retain(compares);
+        }
+        return;
+    }
+    let compares = |i: usize| rows.iter().filter(|r| holds(&r.cells[i])).count() > 1;
+    let kept: Vec<bool> = (0..told.len()).map(compares).collect();
+    if rows.len() > 2 && rows.iter().any(|r| r.picked) && kept[1..].contains(&true) {
+        told.copy_from_slice(&kept);
     }
 }
 
@@ -1740,6 +1762,30 @@ pub(super) mod tests {
         assert_eq!(grid("| **What** | A | B |").1, None);
     }
 
+    #[test]
+    fn what_one_is_picked_by_is_shown_on_a_page_and_asked_of_more_than_one() {
+        let sources = [page(
+            "https://a.example/",
+            "The sea is 19 °C. Trains run to the beach.",
+            false,
+        )];
+        let words = "| | **Here** | There | Beyond |\n|---|---|---|---|\n| Sea | 19 °C [1] | 19 °C [1] | |\n| Way | By train [1 \"Trains run to the beach\"] | | |\n| Why | It feels right | Pick it for walks | |";
+        let labels = |pages: Pages| {
+            let parts = read(words, &pages);
+            let rows = parts.into_iter().find_map(|p| match p {
+                Part::Written {
+                    section: Section::Grid { rows, .. },
+                } => Some(rows),
+                _ => None,
+            });
+            let rows = rows.expect("a table");
+            rows.iter().map(|r| spoken(&r.cells[0])).collect::<Vec<_>>()
+        };
+        // On the way it may still get its page.
+        assert_eq!(labels(Pages::new(&sources, "")), ["Sea", "Way", "Why"]);
+        assert_eq!(labels(Pages::new(&sources, "").settled()), ["Sea"]);
+    }
+
     /// Reads answers that were written for recorded pages, so that they can
     /// be drawn: `asked.txt`, `page.md` and `pages.json` of every directory
     /// in `ZEPHIUM_ANSWERS` become its `answer.json`, after what `tools.json`
@@ -1756,13 +1802,14 @@ pub(super) mod tests {
             };
             let sources: Vec<Source> =
                 serde_json::from_str(&file("pages.json").expect("pages")).expect("sources");
-            let pages = Pages::new(&sources, &request);
+            let pages = Pages::new(&sources, &request).settled();
             let parts = read(&words, &pages);
             println!("{}: {} parts", at.display(), parts.len());
             for line in doubtful(&words, &pages) {
                 println!("  no page says: {line}");
             }
-            for line in pages.left().missing {
+            let left = pages.left();
+            for line in left.missing.iter().chain(&left.unproven) {
                 println!("  stays empty: {line}");
             }
             let tools = file("tools.json").unwrap_or_else(|_| "[]".into());

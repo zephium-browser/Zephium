@@ -43,7 +43,7 @@ fn line_of(line: &str) -> (Step, &str) {
 
 /// How high a note with these words is.
 fn note_high(title: &str, text: &str, wide: f32, cx: &gpui::App) -> f32 {
-    let title = Some(format!("# {title}")).filter(|_| !title.is_empty());
+    let title = (!title.is_empty()).then(|| format!("# {title}"));
     let all = title.iter().map(String::as_str).chain(text.lines());
     let high: f32 = all
         .map(|line| {
@@ -129,7 +129,7 @@ impl AnswerLayer {
 
     fn note(&mut self, (title, text): (&str, &str), on: On, cx: &mut Context<Self>) -> AnyElement {
         let (s, look) = (on.sight.scale, on.sight.look);
-        let title = Some(format!("# {title}")).filter(|_| !title.is_empty());
+        let title = (!title.is_empty()).then(|| format!("# {title}"));
         let all = title.iter().map(String::as_str).chain(text.lines());
         let all = all.map(str::trim).filter(|line| !line.is_empty());
         let open = self.follows(cx);

@@ -241,9 +241,21 @@ fn lanes(
         let lanes = out.into_iter().map(|pages| vec![lane(pages, MORE)]);
         return (columns, lanes.collect());
     }
+    // Where no page opened its name leads nowhere. It comes back with the
+    // first one that does.
+    let of = |t: usize| hits.iter().filter(move |h| h.thread == t);
+    let leads = |t: &usize| of(*t).next().is_none() || of(*t).any(|h| h.fate != Fate::Failed);
+    let mut threads: Vec<_> = (0..threads.len()).zip(threads).collect();
+    if threads
+        .iter()
+        .any(|(t, _)| of(*t).any(|h| h.fate != Fate::Failed))
+    {
+        threads.retain(|(t, _)| leads(t));
+    }
     let columns = threads.len().min(most);
     let mut out: Vec<Vec<Lane>> = (0..columns).map(|_| Vec::new()).collect();
-    for (t, name) in threads.iter().enumerate() {
+    for (at, (t, name)) in threads.iter().enumerate() {
+        let t = *t;
         let pages: Vec<usize> = shown
             .iter()
             .copied()
@@ -251,8 +263,8 @@ fn lanes(
             .collect();
         // With more to look for than there are columns, each says less.
         let room = 1 + if threads.len() > columns { 1 } else { MORE };
-        out[t % columns].push(Lane {
-            name: name.clone(),
+        out[at % columns].push(Lane {
+            name: (*name).clone(),
             more: pages.len().saturating_sub(room),
             pages: pages.into_iter().take(room).collect(),
         });
@@ -855,6 +867,12 @@ mod tests {
         assert_eq!(all[1][0].pages, vec![1]);
         let (columns, all) = lanes(&hits, &names, &order, 400.);
         assert_eq!((columns, all[0].len()), (1, 2));
+        // Nothing of the other opened, so its name isn't left alone.
+        let hits = [hit("a", 0, Fate::Read), hit("b", 1, Fate::Failed)];
+        let (columns, all) = lanes(&hits, &names, &order, 1108.);
+        assert_eq!((columns, all[0][0].name.as_ref()), (1, "Price"));
+        let (columns, _) = lanes(&hits[1..], &names, &order, 1108.);
+        assert_eq!(columns, 2);
     }
 
     #[test]

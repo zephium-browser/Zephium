@@ -514,9 +514,15 @@ impl<H: Capture> Check<'_, H> {
     }
 
     /// One real question from beginning to end, looked at all the way: while
-    /// it reads, its answer, and the way there once that is started.
+    /// it reads, its answer, and the way there once that is started. What
+    /// stands behind ">>" is said to it while it works.
     pub(super) async fn asked(&mut self, words: &str, n: usize) -> Result<()> {
         const EACH: Duration = Duration::from_secs(2);
+        const SAID: Duration = Duration::from_secs(9);
+        let (words, mut said) = match words.split_once(" >> ") {
+            Some((words, said)) => (words, Some(said)),
+            None => (words, None),
+        };
         let name = |what: &str| format!("asked-{n}-{what}");
         self.put_to_agent(words, &name("question")).await?;
         let started = Instant::now();
@@ -532,6 +538,16 @@ impl<H: Capture> Check<'_, H> {
                 break;
             }
             println!("STEP {n} look {}", started.elapsed().as_millis());
+            if let Some(text) = said.take_if(|_| started.elapsed() > SAID) {
+                self.update(|s, w, cx| {
+                    let run = s.running.as_ref().map(|r| r.view.id);
+                    let run = run.context("nothing works that could be told")?;
+                    let text = text.to_owned();
+                    s.run_intent(RunIntent::Say { run, text }, w, cx);
+                    Ok::<_, anyhow::Error>(())
+                })??;
+                println!("STEP {n} said {}", started.elapsed().as_millis());
+            }
             self.picture(&name(&format!("at-{looks:02}")), None).await?;
             looks += 1;
             if over || started.elapsed() > Duration::from_secs(400) {

@@ -6,17 +6,21 @@ use zephium_canvas::model::search::Columns;
 use zephium_host::cards::runs::{spoken, Basis, Hand, Known, Place, Spot, Thing};
 use zephium_ui::material::focus_ring;
 use zephium_ui::parts::answer::{Act, Below, Held, Measure, Room, Run};
+use zephium_ui::parts::found::{Pane, Still};
 use zephium_ui::parts::Tooltip;
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{line, radius, Depth};
 
 use super::super::hands::Where;
+use super::super::pictures::Shot;
 use super::*;
 
 /// A figure with more letters than these is words.
 const FIGURE: usize = 14;
 /// Amounts closer to each other than this look the same when they are drawn.
 const ALIKE: f32 = 0.85;
+/// So many pages are asked for a photograph of a thing.
+const SHOTS: usize = 3;
 /// The least a column is, with a value of a few words in it.
 const LEAST: f32 = 116.;
 
@@ -30,12 +34,32 @@ pub(super) struct One {
     pub kept: String,
 }
 
+/// The words of a name or a title.
+fn letters(text: &str) -> Vec<String> {
+    let words = text.split(|c: char| !c.is_alphanumeric());
+    let words = words.filter(|w| w.chars().count() > 2);
+    words.map(str::to_lowercase).collect()
+}
+
+/// The word that is only in the name of each.
+fn names_of(things: &[Thing]) -> Option<Vec<String>> {
+    let all: Vec<_> = things.iter().map(|t| letters(&t.name)).collect();
+    let own = all.iter().enumerate().map(|(i, words)| {
+        let others = |w: &String| (all.iter().enumerate()).any(|(k, o)| k != i && o.contains(w));
+        words.iter().find(|w| !others(w)).cloned()
+    });
+    own.collect()
+}
+
 /// An amount and what it is an amount of: "100,000 events", "$9".
 fn measured(words: &str) -> Option<(f64, String)> {
     let words = words.trim().trim_start_matches(['~', '≈']).trim_start();
     let from = words.find(|c: char| c.is_ascii_digit())?;
     let before = words[..from].trim();
-    if before.chars().count() > 3 || before.contains(['-', '−']) {
+    // "Approx. 640 g" is an amount, "Nothing, from $9" is not.
+    let said = before.split_whitespace();
+    let said = said.filter(|w| w.contains(char::is_alphabetic)).count();
+    if said > 1 || before.chars().count() > 10 || before.contains(['-', '−']) {
         return None;
     }
     let digits = words[from..]
@@ -75,7 +99,7 @@ fn measured(words: &str) -> Option<(f64, String)> {
     let number: f64 = whole.parse().ok()?;
     Some((
         number * 10_f64.powi(i32::try_from(zeros.unwrap_or(0)).ok()?),
-        format!("{before}{}", unit.to_lowercase()),
+        format!("{before}{unit}").to_lowercase(),
     ))
 }
 
@@ -232,6 +256,58 @@ impl AnswerLayer {
             .collect()
     }
 
+    /// A photograph of each of them, from a page about that one alone, or of
+    /// none: a gap would say that something is missing.
+    fn photos_of(
+        &mut self,
+        things: &[Thing],
+        on: On,
+        cx: &mut Context<Self>,
+    ) -> Option<Vec<Still>> {
+        let own = names_of(things)?;
+        let mut pages: Vec<Vec<String>> = vec![vec![]; things.len()];
+        for source in on.doc.sources.iter().filter(|s| !s.entered) {
+            let Some(url) = source.url.as_ref() else {
+                continue;
+            };
+            let title = letters(&source.title);
+            let mut about = own.iter().enumerate().filter(|(_, n)| title.contains(*n));
+            if let (Some((i, _)), None) = (about.next(), about.next())
+                && pages[i].len() < SHOTS
+                && !pages[i].iter().any(|p| **p == **url)
+            {
+                pages[i].push(url.to_string());
+            }
+        }
+        if pages.iter().any(Vec::is_empty) {
+            return None;
+        }
+        let mut waits = false;
+        let mut shots = Vec::with_capacity(things.len());
+        let mut seen = Vec::with_capacity(things.len());
+        for pages in pages {
+            let mut found = None;
+            for url in &pages {
+                match self.shot_of(url, cx) {
+                    Shot::Photo(_, which) if seen.contains(&which) => continue,
+                    Shot::Photo(still, which) => {
+                        seen.push(which);
+                        found = Some(still);
+                    }
+                    Shot::Waits => waits = true,
+                    Shot::None => continue,
+                }
+                break;
+            }
+            match found {
+                Some(still) => shots.push(still),
+                None if waits => {}
+                None => return None,
+            }
+        }
+        (!waits).then_some(shots)
+    }
+
     /// All of them in the order they were named: beside each other with what
     /// decides down the side, or below each other where that is too narrow.
     fn held(
@@ -282,6 +358,15 @@ impl AnswerLayer {
         let marks = self.marks_of(things, on);
         // Letters stand in for a mark that is missing beside others only.
         let marked = marks.iter().any(Option::is_some);
+        let photos = match abreast {
+            true => self.photos_of(things, on, cx),
+            false => None,
+        };
+        let tall = match photos {
+            Some(_) => Held::shot(&room) * self.came(("photos", table)),
+            None => 0.,
+        };
+        let mut photos = photos.into_iter().flatten();
         for (i, (thing, mark)) in things.iter().zip(marks).enumerate() {
             let choice = (pick == Some(i)).then(|| match chosen {
                 true => "Your pick".into(),
@@ -295,6 +380,17 @@ impl AnswerLayer {
                 &look,
                 s,
             );
+            let photo = photos.next().map(|still| Pane {
+                still,
+                corner: radius::row(),
+                scale: s,
+            });
+            let head = div()
+                .flex()
+                .flex_col()
+                .gap(s.at(12.))
+                .children(photo.map(|pane| div().h(s.at(tall)).child(pane)))
+                .child(head);
             heads.push(self.thing(i, &Self::one(thing), head.into_any_element(), on, cx));
         }
         let pick = pick.map(|i| match self.pick_from(table) {
@@ -567,5 +663,9 @@ mod tests {
         assert_eq!(part(&["3 seats", "3 seats"]), [None, None]);
         assert_eq!(part(&["In the EU", "2024-2025"]), [None, None]);
         assert_eq!(part(&["2x", "4x and 8x"]), [None, None]);
+        assert_eq!(
+            part(&["Approx. 640 g", "approx. 320 g with both"]),
+            [Some(1.), Some(0.5)]
+        );
     }
 }
