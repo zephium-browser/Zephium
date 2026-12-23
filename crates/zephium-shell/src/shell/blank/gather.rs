@@ -67,6 +67,15 @@ impl Thing {
     }
 }
 
+/// What a page is called, without its site, and once where it says it twice.
+fn plain(title: &str, site: &str) -> SharedString {
+    let title = zephium_core::item::title_without_site(title, site);
+    match title.split_once(" - ") {
+        Some((name, again)) if name == again => name.to_owned().into(),
+        _ => title.to_owned().into(),
+    }
+}
+
 /// The card the others of its kind began with.
 fn root(cards: &HashMap<CardId, &Card>, mut id: CardId) -> CardId {
     // A chain of its own making has an end; a broken one is left here.
@@ -89,7 +98,7 @@ impl Shell {
         let name = shown
             .filter(|title| !title.is_empty())
             .or_else(|| (!card.title.is_empty()).then(|| card.title.clone().into()))
-            .unwrap_or_else(|| site.clone().into());
+            .map_or_else(|| site.clone().into(), |title| plain(&title, &site));
         Some(Page {
             url: page.url.clone(),
             name,
@@ -119,18 +128,24 @@ impl Shell {
         strands
             .into_iter()
             .filter_map(|(from, pages)| {
+                let mut pages = pages;
+                // Where it began gives a pile its name and its face.
+                if let Some(at) = pages.iter().position(|card| card.id == from) {
+                    let began = pages.remove(at);
+                    pages.insert(0, began);
+                }
                 let pages: Vec<_> = pages
                     .into_iter()
                     .filter_map(|card| self.page_of(canvas, card))
                     .take(PAGES)
                     .collect();
                 let first = pages.first()?;
-                let from = cards.get(&from).filter(|card| !card.title.is_empty());
-                let asked = from.is_some_and(|card| matches!(card.kind, CardKind::Search(_)));
-                let begun = from.filter(|_| asked || pages.len() > 1);
+                let question = cards.get(&from).filter(|card| {
+                    matches!(card.kind, CardKind::Search(_)) && !card.title.is_empty()
+                });
                 Some(Thing {
-                    asked,
-                    name: begun
+                    asked: question.is_some(),
+                    name: question
                         .map_or_else(|| first.name.clone(), |card| card.title.clone().into()),
                     about: match pages.len() {
                         1 => crate::media::site(&first.url).unwrap_or_default().into(),

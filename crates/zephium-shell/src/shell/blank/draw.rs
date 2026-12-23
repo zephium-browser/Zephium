@@ -141,7 +141,12 @@ impl Paper {
                 let Some(first) = pages.first() else {
                     return div().into_any_element();
                 };
-                let mut line = CardHead::new(lead(first), self.thing.name.clone());
+                let lead = if self.thing.asked {
+                    Lead::Sign(Sign::Search)
+                } else {
+                    lead(first)
+                };
+                let mut line = CardHead::new(lead, self.thing.name.clone());
                 if pages.len() > 1 {
                     line = line.end(
                         div()
@@ -461,8 +466,11 @@ impl Shell {
         let piles = things.into_iter().enumerate().map(|(i, thing)| {
             // Each site once.
             let mut icons: Vec<Arc<RenderImage>> = Vec::new();
-            for icon in thing.pages().iter().filter_map(|page| page.icon.as_ref()) {
-                if !icons.iter().any(|known| known.id == icon.id) {
+            let mut sites = std::collections::HashSet::new();
+            for page in thing.pages() {
+                if let Some(icon) = &page.icon
+                    && sites.insert(crate::media::site(&page.url))
+                {
                     icons.push(icon.clone());
                 }
             }

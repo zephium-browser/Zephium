@@ -1239,7 +1239,16 @@ impl Shell {
         }
         let name = String::new();
         self.leave_workspace(window, cx);
-        self.then(m::Ask::Edit(Intent::CreateWorkspace(name)), Self::switched);
+        self.then(
+            m::Ask::Edit(Intent::CreateWorkspace(name)),
+            |this, done, window, cx| {
+                this.switched(done, window, cx);
+                // The keys walk what is at hand there, unless they write already.
+                if this.place == Place::Canvas && this.dock.target() < 0.5 {
+                    this.focus_canvas(window, cx);
+                }
+            },
+        );
     }
     fn select_space(&mut self, space: m::SpaceId, window: &mut Window, cx: &mut Context<Self>) {
         if space == self.store.state.places.space {

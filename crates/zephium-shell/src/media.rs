@@ -149,21 +149,26 @@ pub struct Snapshot {
     small: Arc<RenderImage>,
 }
 
+/// What a page looked like. The small one is all that stays of it once its
+/// workspace is left, and is still a picture where it is shown there.
 pub fn snapshot(bytes: &[u8]) -> Option<Snapshot> {
-    card_image(bytes, 960)
+    two_sizes(bytes, 960, 336)
 }
 
 pub fn card_image(bytes: &[u8], side: u32) -> Option<Snapshot> {
+    two_sizes(bytes, side, PREVIEW)
+}
+
+fn two_sizes(bytes: &[u8], side: u32, least: u32) -> Option<Snapshot> {
     let image = pixels(bytes, side)?;
     let side = image.width().max(image.height());
-    const SMALL: u32 = PREVIEW;
-    if side <= SMALL {
+    if side <= least {
         return Some(Snapshot {
             detail: None,
             small: Arc::new(render(image)),
         });
     }
-    let scale = |n: u32| ((n * SMALL + side / 2) / side).max(1);
+    let scale = |n: u32| ((n * least + side / 2) / side).max(1);
     let small = image::imageops::thumbnail(&image, scale(image.width()), scale(image.height()));
     Some(Snapshot {
         detail: Some(Arc::new(render(image))),

@@ -81,7 +81,8 @@ impl Shell {
                     let name = thing.name.to_string();
                     self.enqueue(Ask::Edit(Intent::RenameWorkspace(name)));
                 }
-                for page in pages {
+                let last = pages.len().saturating_sub(1);
+                for (i, page) in pages.iter().enumerate() {
                     let picture = page.picture.clone();
                     let content = Open::Page {
                         url: page.url.clone(),
@@ -96,6 +97,9 @@ impl Shell {
                             {
                                 let mut board = this.board.borrow_mut();
                                 board.media.set_picture(id, picture, cx);
+                            }
+                            if i == last {
+                                this.show_all(cx);
                             }
                         },
                     );
