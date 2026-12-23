@@ -28,6 +28,8 @@ pub enum CanvasEdit {
     FinishSearch {
         card: CardId,
         opened: Revision,
+        /// What the search is called now that it is known what it found.
+        title: String,
         results: String,
     },
     ClaimWorkflow {
@@ -510,8 +512,10 @@ impl Edit<'_> {
             CanvasEdit::FinishSearch {
                 card,
                 opened,
+                title,
                 results,
             } => {
+                require(bounded(&title, 2048))?;
                 let body = zephium_core::work::desk::DeskSearchBody::new(results)
                     .map_err(|_| DbError::InvalidQuery)?;
                 let kind: CardKind = db.query_row(
@@ -534,6 +538,10 @@ impl Edit<'_> {
                         "UPDATE searches SET results=?2 WHERE results IS NULL AND id=?1",
                         params![search.to_string(), body.as_str()],
                     )? == 1,
+                )?;
+                db.execute(
+                    "UPDATE cards SET title=?2 WHERE id=?1",
+                    params![card.to_string(), title],
                 )?;
                 self.refresh(card)
             }

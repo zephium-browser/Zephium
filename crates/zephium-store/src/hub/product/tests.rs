@@ -1774,6 +1774,47 @@ fn different_searches_change_only_the_content_hint() {
 }
 
 #[test]
+fn names_are_spelled_as_found_and_leave_the_site_out() {
+    let (_dir, mut store, mut s) = setup();
+    let hint = |store: &ProductStore, s| {
+        let canvas = snapshot(store, s, day()).canvas.unwrap();
+        canvas.workspace.hint.map(|hint| hint.to_string())
+    };
+    s.workspace = apply(&mut store, s, day(), Intent::CreateWorkspace(String::new())).workspace;
+    let op = apply(
+        &mut store,
+        s,
+        day(),
+        Intent::Open {
+            content: Open::Search("orchard cafe".into()),
+            origin: Origin::Field,
+        },
+    );
+    let Change::Card(_, card) = op.changes[0] else {
+        panic!()
+    };
+    let finish = CanvasEdit::FinishSearch {
+        card,
+        opened: op.revision,
+        title: "Orchard Café".into(),
+        results: r#"{"v":1}"#.into(),
+    };
+    edit(&mut store, s, finish);
+    assert_eq!(hint(&store, s).as_deref(), Some("Orchard Café"));
+
+    s.workspace = apply(&mut store, s, day(), Intent::CreateWorkspace(String::new())).workspace;
+    let page = Intent::Open {
+        content: Open::Page {
+            url: "https://www.orchard-guide.org/pears".into(),
+            title: "Pears in autumn | The Orchard Guide".into(),
+        },
+        origin: Origin::Field,
+    };
+    apply(&mut store, s, day(), page);
+    assert_eq!(hint(&store, s).as_deref(), Some("Pears in autumn"));
+}
+
+#[test]
 fn a_workspace_that_began_with_a_search_is_called_what_was_asked() {
     let (_dir, mut store, mut s) = setup();
     s.workspace = apply(&mut store, s, day(), Intent::CreateWorkspace(String::new())).workspace;

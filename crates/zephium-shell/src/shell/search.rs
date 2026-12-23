@@ -204,6 +204,8 @@ struct Now {
     shown: Option<Instant>,
     /// All the pages, not only the first few.
     more: bool,
+    /// All the ways into it, not only those in one line.
+    ways: bool,
     /// Which of the days is looked at, where there are some.
     day: usize,
     /// The person has begun to use it. From then on nothing moves by itself.
@@ -376,6 +378,7 @@ impl SearchLayer {
             run: false,
             state: State::Looking,
             more: false,
+            ways: false,
             day: 0,
             touched: false,
             sight: None,
@@ -497,6 +500,7 @@ impl SearchLayer {
             state: State::Done,
             shown: None,
             more: false,
+            ways: false,
             day: 0,
             touched: false,
             sight: None,

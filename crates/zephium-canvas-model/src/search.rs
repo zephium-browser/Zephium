@@ -141,8 +141,12 @@ pub struct SheetPlan {
     /// Pictures of the thing are on their way, and how each is shaped is not
     /// known before. Their place is there.
     pub awaited: bool,
-    /// The widths of the ways into it.
+    /// The widths of the ways into it. They stand in one line, and those with
+    /// no room there wait behind one more.
     pub jumps: Vec<f32>,
+    /// How wide that one is, and whether the person asked for all of them.
+    pub rest: f32,
+    pub all_jumps: bool,
     /// They belong to the first page.
     pub own: bool,
     pub pages: Vec<f32>,
@@ -189,6 +193,8 @@ pub struct SheetPlace {
     pub days: (Rect, Vec<Rect>),
     pub shots: Vec<Rect>,
     pub jumps: Vec<Rect>,
+    /// What shows the ways that have no room, or puts them away again.
+    pub rest: Option<Rect>,
     pub pages: Vec<Rect>,
     pub foot: Vec<Rect>,
     /// The name of each group and its rows.
@@ -248,6 +254,25 @@ fn line(widths: &[f32], x: f32, y: f32, end: f32, gap: f32, high: f32) -> Vec<Re
             rect
         })
         .collect()
+}
+
+/// The ways into a thing, and what leads to the rest of them.
+fn ways(plan: &SheetPlan, lead: Option<f32>, at: Point, end: f32) -> (Vec<Rect>, Option<Rect>) {
+    let all: Vec<f32> = lead.into_iter().chain(plan.jumps.clone()).collect();
+    let mut rects = line(&all, at.x, at.y, f32::INFINITY, 8., JUMP);
+    if rects.last().is_none_or(|r| r.end().x <= end) {
+        return (rects, None);
+    }
+    if plan.all_jumps {
+        let all = [all, vec![plan.rest]].concat();
+        let mut rects = line(&all, at.x, at.y, end, 8., JUMP);
+        let rest = rects.pop();
+        return (rects, rest);
+    }
+    let fits = |r: &&Rect| r.end().x + 8. + plan.rest <= end;
+    rects.truncate(rects.iter().take_while(fits).count());
+    let x = rects.last().map_or(at.x, |r| r.end().x + 8.);
+    (rects, Some(Rect::new(x, at.y, plan.rest, JUMP)))
 }
 
 /// Figures stand at the end of the name's line, or under it where that has no
@@ -392,10 +417,13 @@ fn thing(plan: &SheetPlan, mut y: f32, place: &mut SheetPlace) -> f32 {
     if (plan.cards.is_some() || !plan.own) && (lead > 0. || !plan.jumps.is_empty()) {
         y += 16.;
         let own = (lead > 0.).then_some(lead);
-        let all: Vec<f32> = own.into_iter().chain(plan.jumps.iter().copied()).collect();
-        let mut ways = line(&all, 0., y, width, 8., JUMP);
-        y = ways.last().map_or(y, |r| r.end().y);
-        if own.is_some() {
+        let (mut ways, rest) = ways(plan, own, Point::new(0., y), width);
+        y = rest
+            .iter()
+            .chain(ways.last())
+            .fold(y, |y, r| y.max(r.end().y));
+        place.rest = rest;
+        if own.is_some() && !ways.is_empty() {
             place.pages.push(ways.remove(0));
         }
         place.jumps = ways;
@@ -494,11 +522,9 @@ pub fn sheet(plan: &SheetPlan) -> SheetPlace {
         place.pages.push(row(0., left, list, *height));
         left += height;
         if i == 0 && plan.own && !plan.jumps.is_empty() {
-            place.jumps = line(&plan.jumps, MARK, left + 2., breadth.list, 8., JUMP);
-            left = place.jumps.last().map_or(left, |r| r.end().y) + PAD;
-            let fits = |r: &Rect| r.end().x <= list;
-            let fit = place.jumps.iter().take_while(|r| fits(r)).count();
-            place.jumps.truncate(fit);
+            (place.jumps, place.rest) = ways(plan, None, Point::new(MARK, left + 2.), list);
+            let last = place.rest.iter().chain(place.jumps.last());
+            left = last.fold(left, |y, r| y.max(r.end().y)) + PAD;
         }
     }
     if !plan.foot.is_empty() {
@@ -618,6 +644,8 @@ pub enum Spot {
     Shot(usize),
     Page(usize),
     Jump(usize),
+    /// The ways that have no room in their line, or fewer of them again.
+    Rest,
     /// A figure, where a page gives it.
     Mark(usize),
     /// One of the days something can be seen for.
@@ -710,6 +738,7 @@ mod tests {
         let mut out = each(&place.shots, Spot::Shot);
         out.extend(each(&place.pages, Spot::Page));
         out.extend(each(&place.jumps, Spot::Jump));
+        out.extend(place.rest.map(|r| (Spot::Rest, r)));
         out.extend(each(&place.marks, Spot::Mark));
         out.extend(each(&place.foot, Spot::Foot));
         out.extend(each(&place.days.1, Spot::Day));
@@ -726,6 +755,7 @@ mod tests {
                 breadth: Breadth::of(room),
                 own,
                 jumps: vec![90.; 6],
+                rest: 70.,
                 facts: 40.,
                 shots: vec![0.67, 1.5, 1.78, 0.7, 1.33, 1., 1.5, 0.7][..shots.min(8)].to_vec(),
                 ..plan()
@@ -739,6 +769,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn ways_stand_in_one_line_and_the_rest_waits() {
+        let of = |room: f32, all_jumps| {
+            let place = sheet(&SheetPlan {
+                breadth: Breadth::of(room),
+                jumps: vec![160.; 6],
+                rest: 70.,
+                all_jumps,
+                ..plan()
+            });
+            let lines: std::collections::BTreeSet<i32> =
+                place.jumps.iter().map(|r| r.origin.y as i32).collect();
+            (place.jumps.len(), lines.len(), place.rest.is_some())
+        };
+        assert_eq!(of(3000., false), of(3000., true));
+        let (few, lines, rest) = of(700., false);
+        assert!(few < 6 && lines == 1 && rest);
+        let (all, lines, rest) = of(700., true);
+        assert!(all == 6 && lines > 1 && rest);
     }
 
     #[test]
@@ -800,6 +851,7 @@ mod tests {
                     breadth,
                     own: true,
                     jumps: vec![90.; 6],
+                    rest: 70.,
                     shots: vec![0.7, 1.5, 1.5, 1.8],
                     named: 200.,
                     marks: vec![80.; 3],

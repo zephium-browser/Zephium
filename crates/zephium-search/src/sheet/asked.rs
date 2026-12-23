@@ -27,13 +27,12 @@ impl Sheet {
             }
         };
         let hours = spot.hours.as_ref();
-        let week = hours.map(|hours| hours.week(person));
+        let week = hours.map(|hours| hours.week_of(hours.read(), person));
         // Of a tower its height is asked first, of a shop where it is.
         let is_shop = asks_hours || self.facts.len() < 2;
         if is_shop {
             tell("Address", spot.address.clone());
             tell("Hours", week);
-            tell("Holidays", hours.and_then(|hours| hours.special(person)));
             tell("Phone", spot.phone.clone());
             facts.append(&mut self.facts);
         } else {
@@ -154,6 +153,11 @@ impl Sheet {
                     of: None,
                 },
             );
+        }
+        // A holiday of the week it was read in is over after it.
+        let told = self.facts.iter_mut().find(|(name, _)| name == "Hours");
+        if let Some(((_, week), hours)) = told.zip(self.hours.as_ref()) {
+            *week = hours.week_of(now.date(), person);
         }
         for page in &mut self.pages {
             page.open = says(&page.hours).map(|(value, _)| value);

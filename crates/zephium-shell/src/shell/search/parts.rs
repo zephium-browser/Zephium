@@ -169,6 +169,21 @@ impl SearchLayer {
         }
     }
 
+    /// How many ways more there are, or none, when they can be put away.
+    pub(super) fn rest(more: usize, shelf: Shelf, scale: Scale) -> Way {
+        Way {
+            name: match more {
+                0 => "Fewer".into(),
+                more => format!("{more} more").into(),
+            },
+            note: SharedString::default(),
+            icon: None,
+            main: false,
+            shelf,
+            scale,
+        }
+    }
+
     /// What was asked cannot be answered without one more word.
     pub(super) fn missing(shelf: Shelf, scale: Scale) -> Way {
         Way {
