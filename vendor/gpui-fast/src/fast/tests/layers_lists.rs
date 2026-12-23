@@ -5,8 +5,8 @@
 
 use crate::fast::layers::policy::{Decision, last_decision};
 use crate::{
-    AnyWindowHandle, App, AppContext as _, Bounds, GlobalElementId, Hsla, ScaledPixels, Scene,
-    ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, Window, point, px,
+    AnyWindowHandle, App, AppContext as _, Bounds, GlobalElementId, Hsla, Pixels, Point,
+    ScaledPixels, Scene, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, Window, point, px,
 };
 
 /// How tall the list is, in pixels.
@@ -32,11 +32,15 @@ fn draw(cx: &mut TestAppContext, window: AnyWindowHandle) {
 /// Scrolls by `dy` with the wheel over the list, and draws the frame that
 /// follows, unless the scroll drew it.
 fn wheel(cx: &mut TestAppContext, window: AnyWindowHandle, dy: f32) {
+    wheel_at(cx, window, point(px(20.), px(20.)), dy);
+}
+
+fn wheel_at(cx: &mut TestAppContext, window: AnyWindowHandle, position: Point<Pixels>, dy: f32) {
     let frame = with_window(cx, window, |window, _| window.fast_layers.frame);
     with_window(cx, window, |window, cx| {
         window.dispatch_event(
             crate::PlatformInput::Scroll(ScrollEvent {
-                position: point(px(20.), px(20.)),
+                position,
                 delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
                 modifiers: Default::default(),
                 touch_phase: TouchPhase::Moved,
@@ -231,6 +235,7 @@ mod uniform {
         decision, draw, expanded_quads, extended_frames, fractional_deltas, held_rows, open_at,
         row_color, wheel, wheel_deltas, with_window,
     };
+    use crate::fast::dependencies::{StateVersion, note_state_read};
     use crate::{
         AnyWindowHandle, Context, IntoElement, ParentElement as _, Render, Styled as _,
         TestAppContext, Window, WindowHandle, div, px, rgb,
@@ -244,6 +249,7 @@ mod uniform {
         pub(super) count: usize,
         pub(super) row_height: f32,
         tint: bool,
+        row_state: Option<StateVersion>,
         background: crate::Hsla,
         pub(super) rendered: Rc<RefCell<Vec<Range<usize>>>>,
     }
@@ -257,7 +263,12 @@ mod uniform {
                 crate::uniform_list(
                     "list",
                     self.count,
-                    cx.processor(move |_, range: Range<usize>, _, _| {
+                    cx.processor(move |page, range: Range<usize>, _, cx| {
+                        if range.contains(&5)
+                            && let Some(state) = &page.row_state
+                        {
+                            note_state_read(cx, state);
+                        }
                         rendered.borrow_mut().push(range.clone());
                         range
                             .map(|row| {
@@ -295,6 +306,7 @@ mod uniform {
             count,
             row_height,
             tint: false,
+            row_state: None,
             background: rgb(0xffffff).into(),
             rendered: log,
         });
@@ -318,6 +330,39 @@ mod uniform {
         assert_eq!(decision(cx, window), Some(Decision::Bypass));
         wheel(cx, window, -ROW_HEIGHT);
         assert_eq!(decision(cx, window), Some(Decision::Repaint));
+    }
+
+    #[crate::test]
+    fn extending_a_list_counts_a_held_rows_state_once(cx: &mut TestAppContext) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        let (handle, log) = page(cx, 1000);
+        let window = handle.into();
+        let state = StateVersion::default();
+        handle
+            .update(cx, |page, _, _| page.row_state = Some(state.clone()))
+            .unwrap();
+        promote(cx, window);
+        let reads = |cx: &mut TestAppContext| {
+            with_window(cx, window, |window, _| {
+                let layer = window.fast_layers.layers.values().next().unwrap();
+                let record = layer.record.as_ref().unwrap();
+                record.dependencies.state_read_count(&state)
+            })
+        };
+        assert_eq!(reads(cx), 1);
+        rendered_rows(&log);
+        let before = extended_frames();
+        for _ in 0..3 {
+            wheel(cx, window, -ROW_HEIGHT);
+            assert_eq!(decision(cx, window), Some(Decision::Composite));
+            let added = rendered_rows(&log);
+            assert!(!added.is_empty());
+            assert!(added.iter().all(|range| !range.contains(&5)));
+        }
+        assert_eq!(extended_frames() - before, 3);
+        assert_eq!(reads(cx), 1, "extending counted a held row again");
     }
 
     /// A uniform list whose row 1 hosts a native surface, as a web view in a
@@ -971,31 +1016,28 @@ mod uniform {
             with_window(cx, window, |window, _| {
                 let layer = window.fast_layers.layers.values().next().unwrap();
                 let record = layer.record.as_ref().unwrap();
-                let parts: Vec<_> = record.content.part_scenes().cloned().collect();
-                (parts, record.dirty_tiles.clone(), record.tile_hashes.len())
+                assert!(record.tile_hashes.is_empty());
+                assert!(record.dirty_tiles.is_empty());
+                record.content.parts().to_vec()
             })
         };
         for step in 0..10 {
-            let (before, _, _) = parts(cx);
+            let before = parts(cx);
             rendered_rows(&log);
             wheel(cx, window, -ROW_HEIGHT);
             assert_eq!(decision(cx, window), Some(Decision::Composite));
             assert_eq!(rendered_rows(&log).len(), 1, "step {step}: one row added");
-            let (after, dirty, tiles) = parts(cx);
-            // One part per row: those of the rows kept are the ones the layer
-            // held, not copies, and only the tiles the new row reaches are
-            // hashed differently.
+            let after = parts(cx);
             assert_eq!(after.len(), before.len() + 1, "step {step}");
             let kept = after
                 .iter()
-                .filter(|part| before.iter().any(|old| std::rc::Rc::ptr_eq(old, part)))
+                .filter(|part| {
+                    before
+                        .iter()
+                        .any(|old| std::ptr::eq(old.operations(), part.operations()))
+                })
                 .count();
             assert_eq!(kept, before.len(), "step {step}");
-            assert!(
-                (1..=2).contains(&dirty.len()) && dirty.len() < tiles,
-                "step {step}: {} of {tiles} tiles dirty",
-                dirty.len()
-            );
         }
     }
 }
@@ -1004,14 +1046,19 @@ mod list {
     use super::{
         Decision, VIEWPORT_HEIGHT, VIEWPORT_WIDTH, compare_with_layers_off, composites, decision,
         draw, expanded_quads, extended_frames, fractional_deltas, held_rows, open_at, row_color,
-        wheel, wheel_deltas, with_window,
+        wheel, wheel_at, wheel_deltas, with_window,
     };
     use crate::{
         AnyWindowHandle, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-        ListAlignment, ListState, ParentElement as _, Render, Styled as _, TestAppContext, Window,
-        WindowHandle, div, prelude::FluentBuilder as _, px, rgb,
+        ListAlignment, ListState, ParentElement as _, Render, StatefulInteractiveElement as _,
+        Styled as _, TestAppContext, Window, WindowHandle, div, point, prelude::FluentBuilder as _,
+        px, rgb,
     };
-    use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        collections::BTreeSet,
+        rc::Rc,
+    };
 
     /// How tall row `row` is: 20, 30 or 40 px.
     fn row_height(row: usize) -> f32 {
@@ -2666,6 +2713,236 @@ mod list {
         }
     }
 
+    #[crate::test]
+    fn stationary_edits_do_not_promote_a_list(cx: &mut TestAppContext) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        let state = ListState::new(30, ListAlignment::Top, px(0.)).measure_all();
+        let (handle, _) = page(cx, state);
+        let window: AnyWindowHandle = handle.into();
+        assert!(!composites(cx, window));
+
+        for step in 0..3 {
+            change_and_draw(cx, handle, |page| page.state.splice(2..2, 1));
+            assert!(!composites(cx, window), "splice step {step}");
+            with_window(cx, window, |window, _| {
+                assert!(window.fast_layers.layers.is_empty(), "splice step {step}");
+            });
+        }
+
+        for step in 0..3 {
+            change_and_draw(cx, handle, |page| page.state.remeasure_items(1..2));
+            assert!(!composites(cx, window), "remeasure step {step}");
+            with_window(cx, window, |window, _| {
+                assert!(
+                    window.fast_layers.layers.is_empty(),
+                    "remeasure step {step}"
+                );
+            });
+        }
+    }
+
+    #[crate::test]
+    fn wheel_and_scrollbar_drag_promote_on_frame_two(cx: &mut TestAppContext) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        let (handle, _) = page(
+            cx,
+            ListState::new(30, ListAlignment::Top, px(0.)).measure_all(),
+        );
+        let window: AnyWindowHandle = handle.into();
+        wheel(cx, window, -20.);
+        assert_eq!(decision(cx, window), Some(Decision::Bypass));
+        wheel(cx, window, -20.);
+        assert_eq!(decision(cx, window), Some(Decision::Repaint));
+        wheel(cx, window, -20.);
+        assert_eq!(decision(cx, window), Some(Decision::Composite));
+
+        let (handle, _) = page(
+            cx,
+            ListState::new(30, ListAlignment::Top, px(0.)).measure_all(),
+        );
+        let window: AnyWindowHandle = handle.into();
+        drag_scrollbar(cx, handle, 20.);
+        assert_eq!(decision(cx, window), Some(Decision::Bypass));
+        drag_scrollbar(cx, handle, 40.);
+        assert_eq!(decision(cx, window), Some(Decision::Repaint));
+        drag_scrollbar(cx, handle, 60.);
+        assert_eq!(decision(cx, window), Some(Decision::Composite));
+    }
+
+    #[crate::test]
+    fn scroll_by_promotes_on_consecutive_frames(cx: &mut TestAppContext) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        let state = ListState::new(30, ListAlignment::Top, px(0.)).measure_all();
+        let (handle, _) = page(cx, state.clone());
+        let window: AnyWindowHandle = handle.into();
+        state.scroll_by(px(12.));
+        draw(cx, window);
+        assert_eq!(decision(cx, window), Some(Decision::Bypass));
+        state.scroll_by(px(12.));
+        draw(cx, window);
+        assert_eq!(decision(cx, window), Some(Decision::Repaint));
+        state.scroll_by(px(12.));
+        draw(cx, window);
+        assert_eq!(decision(cx, window), Some(Decision::Composite));
+
+        let (handle, _) = page(
+            cx,
+            ListState::new(30, ListAlignment::Top, px(0.)).measure_all(),
+        );
+        let window: AnyWindowHandle = handle.into();
+        change_and_draw(cx, handle, |page| page.state.scroll_by(px(12.)));
+        assert_eq!(decision(cx, window), Some(Decision::Bypass));
+        change_and_draw(cx, handle, |page| page.state.scroll_by(px(12.)));
+        assert_eq!(decision(cx, window), Some(Decision::Repaint));
+        change_and_draw(cx, handle, |page| page.state.scroll_by(px(12.)));
+        assert_eq!(decision(cx, window), Some(Decision::Composite));
+    }
+
+    #[crate::test]
+    fn scroll_by_clamped_at_end_does_not_promote(cx: &mut TestAppContext) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        let state = ListState::new(30, ListAlignment::Top, px(0.)).measure_all();
+        let (handle, _) = page(cx, state.clone());
+        let window: AnyWindowHandle = handle.into();
+        state.scroll_to_end();
+        draw(cx, window);
+        let end_top = state.logical_scroll_top();
+        assert_eq!(state.is_scrolled_to_end(), Some(true));
+        assert!(!composites(cx, window));
+
+        for step in 0..2 {
+            state.scroll_by(px(20.));
+            draw(cx, window);
+            assert_eq!(state.logical_scroll_top(), end_top, "end step {step}");
+            assert!(!composites(cx, window), "end step {step}");
+            with_window(cx, window, |window, _| {
+                assert!(window.fast_layers.layers.is_empty(), "end step {step}");
+            });
+        }
+
+        let state = ListState::new(30, ListAlignment::Top, px(0.)).measure_all();
+        let (handle, _) = page(cx, state.clone());
+        let window: AnyWindowHandle = handle.into();
+        // Row 26 starts at 770 px; 790 px is 10 px before the 800 px end.
+        state.scroll_to(crate::ListOffset {
+            item_ix: 26,
+            offset_in_item: px(20.),
+        });
+        draw(cx, window);
+        assert!(!composites(cx, window));
+
+        state.scroll_by(px(30.));
+        draw(cx, window);
+        assert_eq!(state.logical_scroll_top(), end_top);
+        assert_eq!(decision(cx, window), Some(Decision::Bypass));
+
+        state.scroll_by(px(30.));
+        draw(cx, window);
+        assert_eq!(state.logical_scroll_top(), end_top);
+        assert!(!composites(cx, window));
+        assert_eq!(decision(cx, window), Some(Decision::Bypass));
+
+        let state = ListState::new(30, ListAlignment::Top, px(0.)).measure_all();
+        let (handle, _) = page(cx, state.clone());
+        let window: AnyWindowHandle = handle.into();
+        for step in 0..2 {
+            state.scroll_by(px(-20.));
+            draw(cx, window);
+            assert_eq!(
+                state.logical_scroll_top(),
+                crate::ListOffset::default(),
+                "top step {step}"
+            );
+            assert!(!composites(cx, window), "top step {step}");
+            with_window(cx, window, |window, _| {
+                assert!(window.fast_layers.layers.is_empty(), "top step {step}");
+            });
+        }
+    }
+
+    #[crate::test]
+    fn one_shot_scroll_jumps_do_not_promote_a_list(cx: &mut TestAppContext) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        let state = ListState::new(30, ListAlignment::Top, px(0.)).measure_all();
+        let (handle, _) = page(cx, state.clone());
+        let window: AnyWindowHandle = handle.into();
+        for ix in 1..=3 {
+            state.scroll_to(crate::ListOffset {
+                item_ix: ix,
+                offset_in_item: px(0.),
+            });
+            draw(cx, window);
+            assert_eq!(state.logical_scroll_top().item_ix, ix);
+            assert!(!composites(cx, window), "scroll_to {ix}");
+            with_window(cx, window, |window, _| {
+                assert!(window.fast_layers.layers.is_empty(), "scroll_to {ix}");
+            });
+        }
+
+        let state = ListState::new(30, ListAlignment::Top, px(0.)).measure_all();
+        let (handle, _) = page(cx, state.clone());
+        let window: AnyWindowHandle = handle.into();
+        for ix in 4..=6 {
+            state.scroll_to_reveal_item(ix);
+            draw(cx, window);
+            assert!(!composites(cx, window), "reveal {ix}");
+            with_window(cx, window, |window, _| {
+                assert!(window.fast_layers.layers.is_empty(), "reveal {ix}");
+            });
+        }
+        assert!(state.logical_scroll_top().item_ix > 0);
+
+        let state = ListState::new(30, ListAlignment::Top, px(0.)).measure_all();
+        let (handle, _) = page(cx, state.clone());
+        let window: AnyWindowHandle = handle.into();
+        state.scroll_to_end();
+        draw(cx, window);
+        assert!(!composites(cx, window));
+        for step in 0..3 {
+            let count = state.item_count();
+            change_and_draw(cx, handle, |page| {
+                page.state.splice(count..count, 1);
+                page.state.scroll_to_end();
+            });
+            assert_eq!(state.is_scrolled_to_end(), Some(true), "end step {step}");
+            assert!(!composites(cx, window), "end step {step}");
+            with_window(cx, window, |window, _| {
+                assert!(window.fast_layers.layers.is_empty(), "end step {step}");
+            });
+        }
+
+        let state = ListState::new(30, ListAlignment::Top, px(0.)).measure_all();
+        let (handle, _) = page(cx, state.clone());
+        let window: AnyWindowHandle = handle.into();
+        change_and_draw(cx, handle, |page| {
+            page.state.set_follow_mode(crate::FollowMode::Tail);
+        });
+        assert!(state.is_following_tail());
+        assert!(!composites(cx, window));
+        for step in 0..3 {
+            let count = state.item_count();
+            change_and_draw(cx, handle, |page| {
+                page.state.splice(count..count, 1);
+            });
+            assert!(state.is_following_tail(), "tail step {step}");
+            assert_eq!(state.is_scrolled_to_end(), Some(true), "tail step {step}");
+            assert!(!composites(cx, window), "tail step {step}");
+            with_window(cx, window, |window, _| {
+                assert!(window.fast_layers.layers.is_empty(), "tail step {step}");
+            });
+        }
+    }
+
     /// A cache a row of a [`DrawCachePage`] fills as it is prepainted and
     /// painted, as a chart's path cache is.
     struct DrawCache {
@@ -2933,6 +3210,581 @@ mod list {
             extended_frames() - extended > 20,
             "frames kept the rows the layer held"
         );
+    }
+
+    /// Changes what the view of `handle` holds by `change`, notifying it,
+    /// and draws the frame that follows.
+    fn change_and_draw<V: Render>(
+        cx: &mut TestAppContext,
+        handle: WindowHandle<V>,
+        change: impl FnOnce(&mut V),
+    ) {
+        let window: AnyWindowHandle = handle.into();
+        let frame = with_window(cx, window, |window, _| window.fast_layers.frame);
+        handle
+            .update(cx, |view, _, cx| {
+                change(view);
+                cx.notify();
+            })
+            .unwrap();
+        if with_window(cx, window, |window, _| window.fast_layers.frame) == frame {
+            draw(cx, window);
+        }
+    }
+
+    /// The quads the last frame of `window` drew (see [`expanded_quads`]).
+    fn drawn_quads(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
+        with_window(cx, window, |window, _| {
+            expanded_quads(&window.rendered_frame.scene)
+        })
+    }
+
+    /// A page whose row 3 of a list holds a list of its own, 60 px tall, of
+    /// 50 rows 20 px tall.
+    struct NestedListPage {
+        parent_id: &'static str,
+        state: ListState,
+        inner: ListState,
+        inner_tint: Rc<Cell<usize>>,
+        standalone: bool,
+    }
+
+    fn inner_list(state: ListState, tint: Rc<Cell<usize>>) -> crate::List {
+        crate::list(state, move |row, _, _| {
+            div()
+                .w(px(VIEWPORT_WIDTH))
+                .h(px(20.))
+                .bg(row_color(row + 50 + tint.get()))
+                .into_any_element()
+        })
+        .w(px(VIEWPORT_WIDTH))
+        .h(px(60.))
+    }
+
+    impl Render for NestedListPage {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let inner = self.inner.clone();
+            let inner_tint = self.inner_tint.clone();
+            let page = div().size_full().bg(rgb(0xffffff));
+            if self.standalone {
+                let height = 60. + inner_tint.get() as f32;
+                return page
+                    .id("standalone-list")
+                    .child(inner_list(inner, inner_tint).h(px(height)));
+            }
+            page.id(self.parent_id).child(
+                crate::list(self.state.clone(), move |row, _, _| {
+                    if row != 3 {
+                        return div()
+                            .w(px(VIEWPORT_WIDTH))
+                            .h(px(row_height(row)))
+                            .bg(row_color(row))
+                            .into_any_element();
+                    }
+                    div()
+                        .id("nested-list-row")
+                        .child(inner_list(inner.clone(), inner_tint.clone()))
+                        .into_any_element()
+                })
+                .w(px(VIEWPORT_WIDTH))
+                .h(px(VIEWPORT_HEIGHT)),
+            )
+        }
+    }
+
+    fn nested_page(cx: &mut TestAppContext, standalone: bool) -> WindowHandle<NestedListPage> {
+        let window = cx.add_window(move |_, _| NestedListPage {
+            parent_id: "first-parent",
+            state: ListState::new(1000, ListAlignment::Top, px(0.)).measure_all(),
+            inner: ListState::new(50, ListAlignment::Top, px(0.)).measure_all(),
+            inner_tint: Rc::new(Cell::new(0)),
+            standalone,
+        });
+        open_at(cx, window.into(), 1.);
+        window
+    }
+
+    /// A list in a row of a list on its layer, moved by code, draws as it
+    /// does without layers: moved with its view notified, or moved as a
+    /// wheel scrolls the outer list on the same frame, or edited in place.
+    #[crate::test]
+    fn a_list_moved_by_code_inside_a_list_on_its_layer_is_drawn_moved(cx: &mut TestAppContext) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        let with_layers = nested_page(cx, false);
+        let without_layers = nested_page(cx, false);
+        compare_with_layers_off(
+            cx,
+            with_layers.into(),
+            without_layers.into(),
+            &[-20., -20., -10.],
+            "promote",
+        );
+        assert!(composites(cx, with_layers.into()), "the outer list's layer");
+        for step in 0..3 {
+            change_and_draw(cx, with_layers, |page| page.inner.scroll_by(px(20.)));
+            change_and_draw(cx, without_layers, |page| page.inner.scroll_by(px(20.)));
+            assert_eq!(
+                drawn_quads(cx, with_layers.into()),
+                drawn_quads(cx, without_layers.into()),
+                "step {step}"
+            );
+        }
+        for step in 0..3 {
+            for window in [with_layers, without_layers] {
+                window
+                    .update(cx, |page, _, _| page.inner.scroll_by(px(20.)))
+                    .unwrap();
+            }
+            for window in [with_layers, without_layers] {
+                wheel(cx, window.into(), -5.);
+            }
+            assert_eq!(
+                drawn_quads(cx, with_layers.into()),
+                drawn_quads(cx, without_layers.into()),
+                "with a wheel, step {step}"
+            );
+        }
+
+        for window in [with_layers, without_layers] {
+            window
+                .update(cx, |page, _, _| {
+                    page.inner_tint.set(12);
+                    let row = page.inner.logical_scroll_top().item_ix + 1;
+                    page.inner.splice(row..row + 1, 1);
+                })
+                .unwrap();
+        }
+        for window in [with_layers, without_layers] {
+            wheel(cx, window.into(), -2.);
+        }
+        assert_eq!(
+            drawn_quads(cx, with_layers.into()),
+            drawn_quads(cx, without_layers.into()),
+            "a stationary inner edit during an outer scroll"
+        );
+    }
+
+    #[crate::test]
+    fn a_reparented_list_scrolled_by_the_wheel_draws_its_new_rows(cx: &mut TestAppContext) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        let with_layers = nested_page(cx, false);
+        let without_layers = nested_page(cx, false);
+        compare_with_layers_off(
+            cx,
+            with_layers.into(),
+            without_layers.into(),
+            &[-20., -20., -10.],
+            "first parent",
+        );
+        assert!(
+            composites(cx, with_layers.into()),
+            "first parent has a layer"
+        );
+
+        for window in [with_layers, without_layers] {
+            change_and_draw(cx, window, |page| {
+                page.parent_id = "second-parent";
+                page.state = ListState::new(1000, ListAlignment::Top, px(0.)).measure_all();
+            });
+        }
+        // Put row 3 of the second parent under the wheel at y = 20.
+        compare_with_layers_off(
+            cx,
+            with_layers.into(),
+            without_layers.into(),
+            &[-20., -20., -20., -20.],
+            "second parent",
+        );
+
+        let inner = with_layers
+            .update(cx, |page, _, _| page.inner.clone())
+            .unwrap();
+        compare_with_layers_off(
+            cx,
+            with_layers.into(),
+            without_layers.into(),
+            &[-5.],
+            "wheel over the reparented list",
+        );
+        assert_eq!(inner.logical_scroll_top().offset_in_item, px(5.));
+    }
+
+    #[crate::test]
+    fn a_nested_list_scrolled_after_its_registration_expires_draws_its_new_rows(
+        cx: &mut TestAppContext,
+    ) {
+        wheel_after_nested_registration_expires(cx, false);
+    }
+
+    #[crate::test]
+    fn a_nested_list_scrolled_with_only_an_old_registration_draws_its_new_rows(
+        cx: &mut TestAppContext,
+    ) {
+        wheel_after_nested_registration_expires(cx, true);
+    }
+
+    fn wheel_after_nested_registration_expires(cx: &mut TestAppContext, old_placement: bool) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        let with_layers = nested_page(cx, old_placement);
+        let without_layers = nested_page(cx, false);
+        if old_placement {
+            let window = with_layers.into();
+            promote(cx, window);
+            // Change the viewport to force a repaint and the row colors so
+            // that repaint counts toward demotion. End with the original tint.
+            for frame in 1..=16 {
+                change_and_draw(cx, with_layers, |page| page.inner_tint.set(frame % 2));
+            }
+            change_and_draw(cx, with_layers, |page| {
+                page.inner.scroll_to(crate::ListOffset::default());
+                page.standalone = false;
+            });
+        }
+        let inner = with_layers
+            .update(cx, |page, _, _| page.inner.clone())
+            .unwrap();
+        compare_with_layers_off(
+            cx,
+            with_layers.into(),
+            without_layers.into(),
+            &[-20., -20., -10.],
+            "promote",
+        );
+
+        // Keep replaying row 3 for 120 frames without wheeling over it.
+        for _ in 0..60 {
+            wheel(cx, with_layers.into(), -5.);
+            wheel(cx, with_layers.into(), 5.);
+        }
+        compare_with_layers_off(
+            cx,
+            with_layers.into(),
+            without_layers.into(),
+            &[-25.],
+            "bring row 3 under the wheel",
+        );
+        assert_eq!(inner.logical_scroll_top().offset_in_item, px(0.));
+
+        compare_with_layers_off(
+            cx,
+            with_layers.into(),
+            without_layers.into(),
+            &[-5.],
+            "first wheel over the inner list after 120 frames",
+        );
+        assert_eq!(inner.logical_scroll_top().offset_in_item, px(5.));
+    }
+
+    #[crate::test]
+    fn a_list_inside_a_scroll_layer_tracks_changes_with_accessibility_active(
+        cx: &mut TestAppContext,
+    ) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        struct ScrollingDiv {
+            inner: ListState,
+            tint: Rc<Cell<usize>>,
+        }
+
+        impl Render for ScrollingDiv {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().bg(rgb(0xffffff)).child(
+                    div()
+                        .id("scrolling-div")
+                        .w(px(VIEWPORT_WIDTH))
+                        .h(px(VIEWPORT_HEIGHT))
+                        .overflow_y_scroll()
+                        .child(div().h(px(90.)))
+                        .child(inner_list(self.inner.clone(), self.tint.clone()))
+                        .child(div().h(px(400.))),
+                )
+            }
+        }
+
+        let open = |cx: &mut TestAppContext| {
+            let inner = ListState::new(50, ListAlignment::Top, px(0.)).measure_all();
+            let tint = Rc::new(Cell::new(0));
+            let window = cx.add_window(|window, _| {
+                window.set_a11y_active_for_tests(true);
+                ScrollingDiv {
+                    inner: inner.clone(),
+                    tint: tint.clone(),
+                }
+            });
+            open_at(cx, window.into(), 1.);
+            (window.into(), inner, tint)
+        };
+        let (with_layers, inner, tint) = open(cx);
+        let (without_layers, plain_inner, plain_tint) = open(cx);
+        compare_with_layers_off(
+            cx,
+            with_layers,
+            without_layers,
+            &[-20., -20., -10.],
+            "promote the scrolling div with accessibility active",
+        );
+        assert_eq!(decision(cx, with_layers), Some(Decision::Composite));
+
+        for state in [&inner, &plain_inner] {
+            state.scroll_by(px(20.));
+        }
+        compare_with_layers_off(cx, with_layers, without_layers, &[-5.], "move the list");
+
+        for (state, tint) in [(&inner, tint), (&plain_inner, plain_tint)] {
+            tint.set(12);
+            state.splice(2..3, 1);
+        }
+        compare_with_layers_off(cx, with_layers, without_layers, &[-5.], "edit the list");
+    }
+
+    #[crate::test]
+    fn a_nested_list_wheel_handler_repaints_a_sibling_scroll_layer(cx: &mut TestAppContext) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        struct SiblingScrollers {
+            inner: ListState,
+            sibling_color: Rc<Cell<usize>>,
+        }
+
+        impl Render for SiblingScrollers {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .flex()
+                    .size_full()
+                    .bg(rgb(0xffffff))
+                    .child(
+                        div()
+                            .id("list-scroller")
+                            .w(px(VIEWPORT_WIDTH))
+                            .h(px(VIEWPORT_HEIGHT))
+                            .overflow_y_scroll()
+                            .child(div().h(px(90.)))
+                            .child(inner_list(self.inner.clone(), Rc::new(Cell::new(0))))
+                            .child(div().h(px(400.))),
+                    )
+                    .child(
+                        div()
+                            .id("sibling-scroller")
+                            .w(px(VIEWPORT_WIDTH))
+                            .h(px(VIEWPORT_HEIGHT))
+                            .overflow_y_scroll()
+                            .child(div().h(px(150.)).bg(row_color(self.sibling_color.get())))
+                            .child(div().h(px(400.))),
+                    )
+            }
+        }
+
+        let open = |cx: &mut TestAppContext| {
+            let inner = ListState::new(50, ListAlignment::Top, px(0.)).measure_all();
+            let sibling_color = Rc::new(Cell::new(0));
+            let color = sibling_color.clone();
+            inner.set_scroll_handler(move |_, _, _| color.set(1));
+            let window = cx.add_window(|window, _| {
+                window.set_a11y_active_for_tests(true);
+                SiblingScrollers {
+                    inner: inner.clone(),
+                    sibling_color: sibling_color.clone(),
+                }
+            });
+            open_at(cx, window.into(), 1.);
+            (window.into(), inner, sibling_color)
+        };
+        let (with_layers, inner, sibling_color) = open(cx);
+        let (without_layers, plain_inner, plain_sibling_color) = open(cx);
+        with_window(cx, without_layers, |window, _| {
+            window.set_scroll_layers(false)
+        });
+        draw(cx, without_layers);
+
+        for window in [with_layers, without_layers] {
+            for _ in 0..3 {
+                wheel_at(cx, window, point(px(VIEWPORT_WIDTH + 20.), px(20.)), -20.);
+            }
+            // Promote the first scroller and bring the nested list under the wheel.
+            for _ in 0..3 {
+                wheel(cx, window, -25.);
+            }
+        }
+        with_window(cx, with_layers, |window, _| {
+            assert_eq!(window.rendered_frame.scene.layers.frames.len(), 2);
+        });
+        assert_eq!((sibling_color.get(), plain_sibling_color.get()), (0, 0));
+
+        compare_with_layers_off(
+            cx,
+            with_layers,
+            without_layers,
+            &[-5.],
+            "first wheel over the nested list changes the sibling's color",
+        );
+        assert_eq!((sibling_color.get(), plain_sibling_color.get()), (1, 1));
+        assert_eq!(inner.logical_scroll_top().offset_in_item, px(5.));
+        assert_eq!(plain_inner.logical_scroll_top().offset_in_item, px(5.));
+    }
+
+    #[crate::test]
+    fn a_nested_list_scrolled_by_scrollbar_after_expiry_draws_its_new_rows(
+        cx: &mut TestAppContext,
+    ) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        let with_layers = nested_page(cx, false);
+        let without_layers = nested_page(cx, false);
+        compare_with_layers_off(
+            cx,
+            with_layers.into(),
+            without_layers.into(),
+            &[-20., -20., -10.],
+            "promote",
+        );
+        assert!(composites(cx, with_layers.into()), "the outer list's layer");
+
+        // Keep replaying row 3 for 120 frames so the nested list's
+        // registration expires.
+        for _ in 0..60 {
+            wheel(cx, with_layers.into(), -5.);
+            wheel(cx, with_layers.into(), 5.);
+        }
+
+        for window in [with_layers, without_layers] {
+            window
+                .update(cx, |page, _, _| {
+                    page.inner
+                        .set_offset_from_scrollbar(point(px(0.), px(-20.)));
+                })
+                .unwrap();
+        }
+        for window in [with_layers, without_layers] {
+            wheel(cx, window.into(), -5.);
+        }
+        assert_eq!(
+            drawn_quads(cx, with_layers.into()),
+            drawn_quads(cx, without_layers.into()),
+            "scrollbar drag on nested list after 120 frames"
+        );
+        let top = with_layers
+            .update(cx, |page, _, _| page.inner.logical_scroll_top())
+            .unwrap();
+        assert_eq!(
+            top,
+            crate::ListOffset {
+                item_ix: 1,
+                offset_in_item: px(0.),
+            }
+        );
+    }
+
+    #[crate::test]
+    fn a_scrolled_plain_list_with_layers_inactive_does_not_repaint_cached_parent(
+        cx: &mut TestAppContext,
+    ) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        struct Sibling;
+
+        impl Render for Sibling {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(10.)).h(px(10.))
+            }
+        }
+
+        struct CachedParent {
+            list: Entity<ListPage>,
+            renders: Rc<Cell<usize>>,
+        }
+
+        impl Render for CachedParent {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.renders.set(self.renders.get() + 1);
+                let style = crate::StyleRefinement::default().size_full();
+                div().size_full().child(self.list.clone().cached(style))
+            }
+        }
+
+        struct Root {
+            parent: Entity<CachedParent>,
+            sibling: Entity<Sibling>,
+        }
+
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let parent_style = crate::StyleRefinement::default()
+                    .w(px(VIEWPORT_WIDTH))
+                    .h(px(VIEWPORT_HEIGHT));
+                let sibling_style = crate::StyleRefinement::default().w(px(10.)).h(px(10.));
+                div()
+                    .flex()
+                    .size_full()
+                    .child(self.parent.clone().cached(parent_style))
+                    .child(self.sibling.clone().cached(sibling_style))
+            }
+        }
+
+        for mode in ["layers_off", "a11y_active"] {
+            let state = ListState::new(100, ListAlignment::Top, px(0.)).measure_all();
+            let parent_renders = Rc::new(Cell::new(0));
+            let sibling = cx.new(|_| Sibling);
+            let list = cx.new(|_| ListPage {
+                state: state.clone(),
+                rendered: Rc::new(RefCell::new(Vec::new())),
+            });
+            let parent = cx.new(|_| CachedParent {
+                list,
+                renders: parent_renders.clone(),
+            });
+            let root_sibling = sibling.clone();
+            let window = cx.add_window(move |window, _| {
+                if mode == "layers_off" {
+                    window.set_scroll_layers(false);
+                } else {
+                    window.set_a11y_active_for_tests(true);
+                }
+                Root {
+                    parent,
+                    sibling: root_sibling,
+                }
+            });
+            let window: AnyWindowHandle = window.into();
+            open_at(cx, window, 1.);
+            parent_renders.set(0);
+
+            for _ in 0..3 {
+                wheel(cx, window, -20.);
+            }
+            assert!(
+                state.logical_scroll_top().item_ix > 0,
+                "mode {mode}: list should have scrolled"
+            );
+            with_window(cx, window, |window, _| {
+                assert!(
+                    window.fast_layers.layers.is_empty(),
+                    "mode {mode}: list layers should be inactive"
+                );
+            });
+            assert_eq!(
+                parent_renders.get(),
+                0,
+                "mode {mode}: cached parent should splice around scrolled list"
+            );
+
+            sibling.update(cx, |_, cx| cx.notify());
+            draw(cx, window);
+            assert_eq!(
+                parent_renders.get(),
+                0,
+                "mode {mode}: cached parent rendered when sibling notified after list wheel"
+            );
+        }
     }
 }
 
@@ -5051,5 +5903,333 @@ mod layout_states {
                 "layers {layers}: row 2 created its state once before leaving and once after"
             );
         }
+    }
+}
+
+/// Uniform lists whose rows are each a cached view of their own, kept by the
+/// view holding the list, which renders again for what it shows beside them.
+mod row_views {
+    use super::{
+        Decision, ROW_HEIGHT, VIEWPORT_HEIGHT, VIEWPORT_WIDTH, compare_with_layers_off, decision,
+        draw, open_at, row_color, wheel, with_window,
+    };
+    use crate::{
+        AnyView, AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId, IntoElement,
+        ParentElement as _, Render, StyleRefinement, Styled as _, TestAppContext, Window,
+        WindowHandle, div, px, rgb,
+    };
+    use std::{
+        cell::{Cell, RefCell},
+        ops::Range,
+        rc::Rc,
+    };
+
+    /// The rows whose views rendered, in order.
+    type Renders = Rc<RefCell<Vec<usize>>>;
+
+    /// What a row's view draws, handed to it by the view holding the list,
+    /// which notifies it when that changes, as a list keeping a view for
+    /// each of its places does.
+    struct Handed;
+
+    /// A row drawn as a view of its own, logging its renders.
+    struct RowView {
+        row: usize,
+        handed: Entity<Handed>,
+        color: Rc<Cell<usize>>,
+        renders: Renders,
+    }
+
+    impl Render for RowView {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let Handed = self.handed.read(cx);
+            self.renders.borrow_mut().push(self.row);
+            div()
+                .w(px(VIEWPORT_WIDTH))
+                .h(px(ROW_HEIGHT))
+                .bg(row_color(self.color.get()))
+        }
+    }
+
+    /// A row's view, and what the view holding the list hands it.
+    struct Slot {
+        view: Entity<RowView>,
+        handed: EntityId,
+        color: Rc<Cell<usize>>,
+    }
+
+    /// What a page's rows show, which arrivals change.
+    struct Rows {
+        /// Each row's colour.
+        colors: Vec<usize>,
+        /// The view each row is drawn as, by its index among the page's.
+        views: Vec<usize>,
+    }
+
+    /// A white panel holding a uniform list of 1000 rows, each a [`RowView`]
+    /// drawn as a cached view, which the row renderer hands what [`Rows`]
+    /// says, and a count of arrivals beside it, which the panel renders
+    /// again for, as a pane counting arrivals does.
+    struct RowViewsPage {
+        slots: Vec<Slot>,
+        rows: Entity<Rows>,
+        arrived: usize,
+        renders: Rc<Cell<usize>>,
+    }
+
+    impl RowViewsPage {
+        /// The view row `row` is drawn as, handed its colour: notified if it
+        /// changed.
+        fn row(&self, row: usize, cx: &mut App) -> AnyView {
+            let rows = self.rows.read(cx);
+            let (color, slot) = (rows.colors[row], &self.slots[rows.views[row]]);
+            if slot.color.replace(color) != color {
+                cx.notify(slot.handed);
+            }
+            slot.view.clone().into()
+        }
+    }
+
+    impl Render for RowViewsPage {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            div()
+                .size_full()
+                .bg(rgb(0xffffff))
+                .child(
+                    crate::uniform_list(
+                        "list",
+                        self.slots.len(),
+                        cx.processor(|page, range: Range<usize>, _, cx| {
+                            range
+                                .map(|row| {
+                                    page.row(row, cx).cached(
+                                        StyleRefinement::default()
+                                            .w(px(VIEWPORT_WIDTH))
+                                            .h(px(ROW_HEIGHT)),
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                        }),
+                    )
+                    .w(px(VIEWPORT_WIDTH))
+                    .h(px(VIEWPORT_HEIGHT)),
+                )
+                .child(
+                    div()
+                        .w(px(VIEWPORT_WIDTH))
+                        .h(px(ROW_HEIGHT))
+                        .bg(row_color(self.arrived)),
+                )
+        }
+    }
+
+    /// A [`RowViewsPage`], drawn twice, the rows whose views rendered, and
+    /// how often it did.
+    fn page(cx: &mut TestAppContext) -> (WindowHandle<RowViewsPage>, Renders, Rc<Cell<usize>>) {
+        let rows = Renders::default();
+        let pages = Rc::new(Cell::new(0));
+        let (row_renders, page_renders) = (rows.clone(), pages.clone());
+        let handle = cx.add_window(move |_, cx| RowViewsPage {
+            slots: (0..1000)
+                .map(|row| {
+                    let handed = cx.new(|_| Handed);
+                    let color = Rc::new(Cell::new(row));
+                    let view = cx.new(|_| RowView {
+                        row,
+                        handed: handed.clone(),
+                        color: color.clone(),
+                        renders: row_renders.clone(),
+                    });
+                    Slot {
+                        view,
+                        handed: handed.entity_id(),
+                        color,
+                    }
+                })
+                .collect(),
+            rows: cx.new(|_| Rows {
+                colors: (0..1000).collect(),
+                views: (0..1000).collect(),
+            }),
+            arrived: 0,
+            renders: page_renders,
+        });
+        open_at(cx, handle.into(), 1.);
+        (handle, rows, pages)
+    }
+
+    /// The rows whose views rendered since the last call, among `rows`.
+    fn rendered(renders: &Renders, rows: Range<usize>) -> Vec<usize> {
+        let mut rendered: Vec<usize> = renders.take();
+        rendered.retain(|row| rows.contains(row));
+        rendered
+    }
+
+    /// Counts one more arrival beside the list, which `change` changes the
+    /// rows of, and draws the frame.
+    fn arrive_changing(
+        cx: &mut TestAppContext,
+        handle: WindowHandle<RowViewsPage>,
+        change: impl FnOnce(&mut Rows),
+    ) {
+        handle
+            .update(cx, |page, _, cx| {
+                page.arrived += 1;
+                page.rows.update(cx, |rows, cx| {
+                    change(rows);
+                    cx.notify();
+                });
+                cx.notify();
+            })
+            .unwrap();
+        draw(cx, handle.into());
+    }
+
+    /// Counts one more arrival beside the list, recolouring the rows
+    /// `recolored`, and draws the frame.
+    fn arrive(cx: &mut TestAppContext, handle: WindowHandle<RowViewsPage>, recolored: &[usize]) {
+        arrive_changing(cx, handle, |rows| {
+            for row in recolored {
+                rows.colors[*row] += 500;
+            }
+        });
+    }
+
+    /// The view holding a list at rest renders again: the rows it shows
+    /// stayed as they were, and none renders.
+    #[crate::test]
+    fn an_arrival_beside_a_list_at_rest_renders_no_row(cx: &mut TestAppContext) {
+        let (handle, rows, _) = page(cx);
+        rows.take();
+        for step in 0..3 {
+            arrive(cx, handle, &[]);
+            assert_eq!(rendered(&rows, 0..1000), Vec::<usize>::new(), "step {step}");
+        }
+    }
+
+    /// The same, once the list was scrolled onto its layer: the rows it
+    /// shows, 6 to 10, stayed as they were, and none renders, while the
+    /// layer grows its overscan; once it has, no row renders. It draws as it
+    /// does without its layer, then and as it scrolls on.
+    #[crate::test]
+    fn an_arrival_beside_a_list_on_its_layer_renders_no_row(cx: &mut TestAppContext) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        let (handle, rows, _) = page(cx);
+        let (without, _, _) = page(cx);
+        let window: AnyWindowHandle = handle.into();
+        compare_with_layers_off(cx, window, without.into(), &[-20.; 6], "scroll");
+        assert_eq!(decision(cx, window), Some(Decision::Composite));
+        rows.take();
+        for step in 0..8 {
+            arrive(cx, handle, &[]);
+            arrive(cx, without, &[]);
+            let rendered = rendered(&rows, 0..1000);
+            assert!(
+                rendered.iter().all(|row| !(6..11).contains(row)),
+                "step {step}: {rendered:?}"
+            );
+            if step >= 5 {
+                assert_eq!(rendered, Vec::<usize>::new(), "step {step}");
+            }
+        }
+        compare_with_layers_off(cx, window, without.into(), &[-20.; 12], "scroll on");
+    }
+
+    /// An arrival that changes what one row the list shows draws, on its
+    /// layer, renders that row alone, which shows its change.
+    #[crate::test]
+    fn an_arrival_changing_a_row_on_its_layer_renders_that_row_alone(cx: &mut TestAppContext) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        let (handle, rows, _) = page(cx);
+        let (without, _, _) = page(cx);
+        let window: AnyWindowHandle = handle.into();
+        compare_with_layers_off(cx, window, without.into(), &[-20.; 6], "scroll");
+        rows.take();
+        // Rows 6 to 10 show.
+        for (step, row) in [7, 9, 7].into_iter().enumerate() {
+            arrive(cx, handle, &[row]);
+            arrive(cx, without, &[row]);
+            assert_eq!(rendered(&rows, 6..11), [row], "step {step}");
+            compare_with_layers_off(cx, window, without.into(), &[0.], "after");
+        }
+    }
+
+    /// An arrival that draws a row the layer holds but the list does not
+    /// show as another view, on a frame that keeps every row it shows: the
+    /// row is rendered again as it comes to show, and shows the other view.
+    #[crate::test]
+    fn a_row_handed_as_another_view_off_screen_shows_it(cx: &mut TestAppContext) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        let (handle, rows, _) = page(cx);
+        let (without, _, _) = page(cx);
+        let window: AnyWindowHandle = handle.into();
+        compare_with_layers_off(cx, window, without.into(), &[-20.; 6], "scroll");
+        for _ in 0..6 {
+            arrive(cx, handle, &[]);
+            arrive(cx, without, &[]);
+        }
+        // Rows 11 to 15 show, and are found as they were, then 6 to 10 again.
+        compare_with_layers_off(cx, window, without.into(), &[-20.; 5], "down");
+        compare_with_layers_off(cx, window, without.into(), &[20.; 5], "back");
+        rows.take();
+        // Row 14 is held, below the rows shown.
+        for page in [handle, without] {
+            arrive_changing(cx, page, |rows| {
+                rows.views[14] = 500;
+                rows.colors[14] += 500;
+            });
+        }
+        assert_eq!(rendered(&rows, 0..1000), Vec::<usize>::new());
+        compare_with_layers_off(cx, window, without.into(), &[-20.; 8], "scroll to it");
+    }
+
+    /// A list whose view renders again on frame after frame keeps its layer
+    /// while the rows it shows stay as they were:
+    /// rendered again as the same views, they are not a change of its
+    /// content.
+    #[crate::test]
+    fn a_list_whose_view_renders_again_and_again_keeps_its_layer(cx: &mut TestAppContext) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        let (handle, rows, _) = page(cx);
+        let window: AnyWindowHandle = handle.into();
+        for _ in 0..2 {
+            wheel(cx, window, -10.);
+        }
+        rows.take();
+        let frame =
+            |cx: &mut TestAppContext| with_window(cx, window, |window, _| window.fast_layers.frame);
+        for step in 0..30 {
+            let before = frame(cx);
+            handle
+                .update(cx, |page, _, cx| {
+                    page.arrived += 1;
+                    page.rows.update(cx, |_, cx| cx.notify());
+                    cx.notify();
+                })
+                .unwrap();
+            if frame(cx) == before {
+                draw(cx, window);
+            }
+            assert_eq!(frame(cx), before + 1, "step {step}");
+            assert_eq!(
+                decision(cx, window),
+                Some(Decision::Composite),
+                "step {step}"
+            );
+        }
+        assert_eq!(rendered(&rows, 0..1000), Vec::<usize>::new());
+        assert_eq!(
+            with_window(cx, window, |window, _| window.layout_stats().layers_demoted),
+            0
+        );
     }
 }

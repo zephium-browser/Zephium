@@ -116,14 +116,20 @@ pub(crate) fn split(
         .iter()
         .zip(&in_overlay)
         .filter(|(_, in_overlay)| !**in_overlay)
-        .map(|(operation, _)| match operation {
+        .map(|(operation, _)| operation.clone())
+        .collect();
+    Some((tiles, overlay))
+}
+
+impl Clone for PaintOperation {
+    fn clone(&self) -> Self {
+        match self {
             PaintOperation::Primitive(primitive) => PaintOperation::Primitive(primitive.clone()),
             PaintOperation::StartLayer(bounds) => PaintOperation::StartLayer(*bounds),
             PaintOperation::EndLayer => PaintOperation::EndLayer,
             PaintOperation::FastRoundedClip(clip) => PaintOperation::FastRoundedClip(*clip),
-        })
-        .collect();
-    Some((tiles, overlay))
+        }
+    }
 }
 
 /// `content`, a layer's finished content scene, split into the finished

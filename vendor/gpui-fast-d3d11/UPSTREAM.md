@@ -1,6 +1,9 @@
 # Vendored gpui-fast-d3d11 provenance
 
-crates.io `gpui-fast-d3d11` 0.1.23, patched together with `vendor/gpui-fast`.
+[GPUI Fast](https://github.com/longbridge/gpui-fast), Apache-2.0.
+The crates.io archive `gpui-fast-d3d11-0.1.24.crate` has SHA-256
+`aa510f3e9f7fab0440928a7e65b9e41547fc415a99ab2b195e1eb5161a9f5393`.
+
 See `../gpui-fast/UPSTREAM.md` for the page composition and canvas patches.
 
 ## Text rendering
@@ -13,6 +16,10 @@ on the same device uses a different gamma, contrast or subpixel order.
 
 - `directx_atlas.rs` keeps the original packing and backs packed rows in
   powers of two starting at 256. Growth copies the existing rows on the GPU.
+  The 0.1.24 pool recycles the physical texture size. The allocator can be
+  taller than its backing, and a reused texture can exceed the requested
+  size. Use the actual dimensions for fit checks and byte counts. Keep
+  upstream's upload validation, staging, idle flush and clip cache.
 - `directx_renderer.rs`, `fast/occlusion.rs`, `fast/partial.rs` and
   `fast/popup_surface.rs` create depth views on the first opaque rectangle.
   Keep the depth predicate in sync with `is_opaque_rectangle` in the shader.
@@ -26,7 +33,8 @@ on the same device uses a different gamma, contrast or subpixel order.
   layer. When the whole window stops using tiles, the cache shares the
   detached chain's one-shot expiry, even if no more frames arrive.
 - `directx_devices.rs` handles an absent optional debug layer separately
-  from unexpected DXGI errors. The layer pixel tests import their shared
+  from unexpected DXGI errors and disables internal driver threading to
+  limit worker memory. The layer pixel tests import their shared
   fixtures from the sibling `gpui-fast` fork.
 
 ## Caption regression

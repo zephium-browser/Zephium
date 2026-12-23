@@ -27,7 +27,8 @@ pub(crate) struct AppDependencies {
     global_read_log: Rc<RefCell<Vec<TypeId>>>,
     /// Every [`StateVersion`] read while a recording is open, with the
     /// version it was at.
-    state_read_log: Rc<RefCell<Vec<(StateVersion, u64)>>>,
+    state_read_log: Rc<RefCell<Vec<StateRead>>>,
+    pending: Rc<PendingReads>,
     /// For each open recording, innermost last, the stretches of the logs that
     /// recordings nested in it, or dependencies replayed into it, took up:
     /// what it read through a nested subtree rather than itself.
@@ -41,7 +42,7 @@ pub(crate) struct AppDependencies {
     interned_entities: Interned<EntityId>,
     interned_globals: Interned<TypeId>,
     /// The list of no versioned state, which most subtrees read.
-    no_states: Option<Rc<[(StateVersion, u64)]>>,
+    no_states: Rc<[StateRead]>,
 }
 
 /// Lists of what retained subtrees read, each kept once and shared by every
@@ -320,10 +321,7 @@ impl App {
             sort_unique(scratch);
             (globals, log.interned_globals.get(scratch))
         };
-        let no_states = log
-            .no_states
-            .get_or_insert_with(|| Rc::from(Vec::new()))
-            .clone();
+        let no_states = log.no_states.clone();
         let (states, own_states) = {
             let states_log = log.state_read_log.borrow();
             let states = dedup_states(&states_log[ranges.states.clone()], &no_states);
@@ -347,10 +345,21 @@ impl App {
         }
         if !self.entities.is_recording() {
             self.dependencies.global_read_log.borrow_mut().clear();
-            self.dependencies.state_read_log.borrow_mut().clear();
+            let log = &mut self.dependencies;
+            let mut states = log.state_read_log.borrow_mut();
+            if Rc::strong_count(&log.pending) > 1 {
+                // A child's prepaint can still invalidate its layout replay.
+                // Keep the raw reads only until those layouts are consumed.
+                let pending = std::mem::take(&mut log.pending);
+                pending.closed.replace(Some(std::mem::take(&mut *states)));
+            } else {
+                log.pending.discarded.set(false);
+                states.clear();
+            }
         }
         let writes = writes_while_open(&recording, &self.entities.access_log);
         RecordedDependencies {
+            pending: None,
             render: None,
             all: RenderDependencies {
                 entities,
@@ -433,10 +442,6 @@ impl App {
             sort_unique(scratch);
             log.interned_globals.get(scratch)
         };
-        let no_states = log
-            .no_states
-            .get_or_insert_with(|| Rc::from(Vec::new()))
-            .clone();
         let mut own_states = Vec::new();
         outside(
             &log.state_read_log.borrow(),
@@ -444,7 +449,7 @@ impl App {
             nested.iter().map(|n| &n.states),
             &mut own_states,
         );
-        let states = dedup_states(&own_states, &no_states);
+        let states = dedup_states(&own_states, &log.no_states);
         RenderDependencies {
             entities,
             globals,
@@ -456,9 +461,108 @@ impl App {
         }
     }
 
+    pub(super) fn state_read_position(&self) -> usize {
+        self.dependencies.state_read_log.borrow().len()
+    }
+
+    pub(super) fn state_reads_since(&self, start: usize) -> Option<StateReadSpan> {
+        let range = start..self.state_read_position();
+        (!range.is_empty()).then(|| StateReadSpan {
+            pending: self.dependencies.pending.clone(),
+            range,
+        })
+    }
+
+    /// Only layouts containing tentative reads need to revisit the log.
+    pub(super) fn pending_layout_reads(
+        &self,
+        recording: &DependencyRecording,
+    ) -> Option<StateReadSpan> {
+        if Rc::strong_count(&self.dependencies.pending) == 1 {
+            return None;
+        }
+        self.state_reads_since(recording.states)
+    }
+
+    /// Siblings and list boundaries still index this log. Leave their
+    /// positions intact and ignore discarded entries when folding the log.
+    pub(super) fn discard_state_reads(&self, attempt: Option<StateReadSpan>) {
+        if let Some(span) = attempt {
+            span.with_reads(self, |reads| {
+                for read in reads {
+                    read.count = 0;
+                }
+            });
+            span.pending.discarded.set(true);
+        }
+    }
+
+    /// Remove exactly the reads being replaced. A view's own reads and its
+    /// nested records need not account for everything in its aggregate.
+    pub(crate) fn states_outside_gaps<'a>(
+        &self,
+        states: &Rc<[StateRead]>,
+        gaps: impl Iterator<Item = &'a RenderDependencies>,
+    ) -> Option<Rc<[StateRead]>> {
+        if states.is_empty() {
+            return Some(states.clone());
+        }
+        let mut removed: SmallVec<[(usize, usize); 4]> = gaps
+            .flat_map(|gap| gap.states.iter())
+            .map(|read| (read.version.id(), read.count))
+            .collect();
+        if removed.is_empty() {
+            return Some(states.clone());
+        }
+        removed.sort_unstable_by_key(|&(id, _)| id);
+        let mut kept = SmallVec::<[StateRead; 4]>::new();
+        let mut changed = false;
+        for read in states.iter() {
+            let id = read.version.id();
+            let start = removed.partition_point(|&(other, _)| other < id);
+            let mut count = read.count;
+            // A saturated count no longer proves that all reads are gone.
+            if count != usize::MAX {
+                for &(other, n) in &removed[start..] {
+                    if other != id {
+                        break;
+                    }
+                    count = count.checked_sub(n)?;
+                }
+            }
+            changed |= count != read.count;
+            if count != 0 {
+                // If the first read is stale we cannot tell whether it was
+                // in a gap or in the copied part. Rebuild instead of guessing.
+                if read.at != read.version.get() {
+                    return None;
+                }
+                kept.push(StateRead {
+                    count,
+                    ..read.clone()
+                });
+            }
+        }
+        Some(if kept.is_empty() {
+            self.dependencies.no_states.clone()
+        } else if !changed {
+            states.clone()
+        } else {
+            Rc::from(kept.as_slice())
+        })
+    }
+
     /// Tells the window, and any recording that is open, that `dependencies`
     /// were read again, as they are when a subtree built from them is reused.
     pub(crate) fn replay_dependencies(&mut self, dependencies: &RenderDependencies) {
+        self.replay_with_states(dependencies, &dependencies.states);
+    }
+
+    pub(crate) fn replay_with_states(
+        &mut self,
+        dependencies: &RenderDependencies,
+        states: &[StateRead],
+    ) {
         let start = LogRanges {
             entities: self.entities.access_log.len()..0,
             globals: self.dependencies.global_read_log.borrow_mut().len()..0,
@@ -477,7 +581,7 @@ impl App {
             self.dependencies
                 .state_read_log
                 .borrow_mut()
-                .extend(dependencies.states.iter().cloned());
+                .extend_from_slice(states);
             let offset_reads =
                 crate::fast::layers::invalidate::replay_offset_reads(&dependencies.offset_reads);
             // Read through the subtree being reused, not by the recording
@@ -559,7 +663,7 @@ impl App {
         }) || dependencies
             .states
             .iter()
-            .any(|(version, read_at)| version.get() != *read_at)
+            .any(|read| read.version.get() != read.at)
     }
 }
 
@@ -571,7 +675,7 @@ pub(crate) fn note_state_read(cx: &App, version: &StateVersion) {
         cx.dependencies
             .state_read_log
             .borrow_mut()
-            .push((version.clone(), version.get()));
+            .push(version.read());
     }
 }
 
@@ -627,6 +731,14 @@ pub(crate) struct EntityAccessLog {
 impl EntityAccessLog {
     pub(crate) fn update_generation(&self) -> u64 {
         self.update_generation
+    }
+
+    /// Whether `entity` last changed at or before the update generation
+    /// `generation`: a recording that began then saw it as it is.
+    pub(crate) fn changed_by(&self, entity: EntityId, generation: u64) -> bool {
+        self.changed_at
+            .get(&entity)
+            .is_some_and(|at| *at <= generation)
     }
 
     /// How many accesses the log holds.
@@ -918,7 +1030,7 @@ struct ReadLogs {
     entities: Rc<RefCell<Vec<EntityId>>>,
     writes: Rc<Cell<u64>>,
     globals: Rc<RefCell<Vec<TypeId>>>,
-    states: Rc<RefCell<Vec<(StateVersion, u64)>>>,
+    states: Rc<RefCell<Vec<StateRead>>>,
 }
 
 thread_local! {
@@ -987,15 +1099,61 @@ pub(crate) fn write_generation_now() -> u64 {
     READ_LOGS.with_borrow(|logs| logs.as_ref().map_or(0, |logs| logs.writes.get()))
 }
 
+/// Shared by a log's unfinished attempts and enclosing layout snapshots.
+/// While the log is open the app owns the reads. Once closed they move here
+/// so a retry can still remove its reads from a parent's finished layout.
+#[derive(Default)]
+struct PendingReads {
+    closed: RefCell<Option<Vec<StateRead>>>,
+    discarded: Cell<bool>,
+}
+
+pub(crate) struct StateReadSpan {
+    pending: Rc<PendingReads>,
+    range: Range<usize>,
+}
+
+impl StateReadSpan {
+    fn with_reads<T>(&self, cx: &App, f: impl FnOnce(&mut [StateRead]) -> T) -> T {
+        if let Some(closed) = self.pending.closed.borrow_mut().as_mut() {
+            f(&mut closed[self.range.clone()])
+        } else {
+            f(&mut cx.dependencies.state_read_log.borrow_mut()[self.range.clone()])
+        }
+    }
+}
+
 /// What a recording saw: everything read while it was open, and what was read
 /// outside the recordings nested in it, by the subtree itself.
 pub(crate) struct RecordedDependencies {
+    pub(super) pending: Option<StateReadSpan>,
     pub(crate) all: RenderDependencies,
     pub(crate) own: RenderDependencies,
     /// What a view read itself while its `render` ran, before its elements
     /// were laid out, if the recording was of a view rendering. See
     /// [`App::dependencies_so_far`].
     pub(crate) render: Option<RenderDependencies>,
+}
+
+impl RecordedDependencies {
+    /// An adopted gap has already replayed its own snapshot into the retry.
+    /// Its original span was discarded with the enclosing splice.
+    pub(super) fn before_prepaint(&mut self, cx: &App) {
+        if let Some(span) = &self.pending
+            && span.pending.discarded.get()
+            && span.with_reads(cx, |reads| reads.iter().all(|read| read.count == 0))
+        {
+            self.pending = None;
+        }
+    }
+
+    pub(super) fn finish_layout_reads(&mut self, cx: &App) {
+        if let Some(span) = self.pending.take()
+            && span.pending.discarded.get()
+        {
+            self.all.states = span.with_reads(cx, |reads| unique_states(reads));
+        }
+    }
 }
 
 /// The entries of `log` in `range` that fall outside every range in `nested`,
@@ -1027,7 +1185,7 @@ pub(crate) struct RenderDependencies {
     pub(crate) globals: Rc<[TypeId]>,
     /// Element state kept outside of entities — scroll handles, list states
     /// — with the version each was read at.
-    pub(crate) states: Rc<[(StateVersion, u64)]>,
+    pub(crate) states: Rc<[StateRead]>,
     /// The scroll offsets read through the scroll getters. See
     /// [`crate::fast::layers::invalidate::note_offset_read`].
     pub(crate) offset_reads: crate::fast::layers::invalidate::OffsetReads,
@@ -1039,6 +1197,16 @@ pub(crate) struct RenderDependencies {
     pub(crate) writes: Writes,
 }
 
+/// Keep the multiplicity even when only the first version matters. A splice
+/// can then subtract a child's reads without losing a read of the same state
+/// in a layer or deferred draw that has no nested view record.
+#[derive(Clone)]
+pub(crate) struct StateRead {
+    pub(crate) version: StateVersion,
+    pub(crate) at: u64,
+    count: usize,
+}
+
 /// A counter that state shared outside of entities — a scroll handle, a list
 /// state — increments whenever it changes, so that a retained subtree that
 /// read it is built again, as it would be for an entity that was notified.
@@ -1046,6 +1214,14 @@ pub(crate) struct RenderDependencies {
 pub(crate) struct StateVersion(Rc<Cell<u64>>);
 
 impl StateVersion {
+    fn read(&self) -> StateRead {
+        StateRead {
+            version: self.clone(),
+            at: self.get(),
+            count: 1,
+        }
+    }
+
     pub(crate) fn get(&self) -> u64 {
         self.0.get()
     }
@@ -1202,10 +1378,7 @@ pub(crate) fn merge_sorted<T: Ord + Copy>(a: &Rc<[T]>, b: &Rc<[T]>) -> Rc<[T]> {
 /// between still counts.
 ///
 /// A subtree that reads none shares `none`.
-fn dedup_states(
-    states: &[(StateVersion, u64)],
-    none: &Rc<[(StateVersion, u64)]>,
-) -> Rc<[(StateVersion, u64)]> {
+fn dedup_states(states: &[StateRead], none: &Rc<[StateRead]>) -> Rc<[StateRead]> {
     if states.is_empty() {
         return none.clone();
     }
@@ -1214,18 +1387,42 @@ fn dedup_states(
 
 /// `states` once each, at the earliest version read, in the order first read.
 ///
-/// Repeats are found by hashing: a subtree's reads include those of every
-/// subtree nested in it, and looking back over them is quadratic.
-fn unique_states(states: &[(StateVersion, u64)]) -> Rc<[(StateVersion, u64)]> {
-    let mut seen = FxHashSet::with_capacity_and_hasher(states.len(), Default::default());
-    states
-        .iter()
-        .filter(|(version, _)| seen.insert(version.id()))
-        .cloned()
-        .collect()
+/// Hash larger recordings: a subtree's reads include those of every subtree
+/// nested in it, and looking back over them would be quadratic.
+fn unique_states(states: &[StateRead]) -> Rc<[StateRead]> {
+    let mut unique = SmallVec::<[StateRead; 4]>::new();
+    let mut indices = FxHashMap::default();
+    for read in states {
+        if read.count == 0 {
+            continue;
+        }
+        let id = read.version.id();
+        let index = if states.len() <= 4 {
+            unique
+                .iter()
+                .position(|other| other.version.id() == id)
+                .unwrap_or(unique.len())
+        } else {
+            *indices.entry(id).or_insert(unique.len())
+        };
+        if let Some(first) = unique.get_mut(index) {
+            first.count = first.count.saturating_add(read.count);
+        } else {
+            unique.push(read.clone());
+        }
+    }
+    Rc::from(unique.as_slice())
 }
 
 impl RenderDependencies {
+    #[cfg(test)]
+    pub(crate) fn state_read_count(&self, version: &StateVersion) -> usize {
+        self.states
+            .iter()
+            .find(|read| read.version.id() == version.id())
+            .map_or(0, |read| read.count)
+    }
+
     /// The same dependencies, but for the entities, which are `entities`.
     pub(crate) fn with_entities(&self, entities: Rc<[EntityId]>) -> Self {
         Self {
@@ -1299,25 +1496,34 @@ impl RenderDependencies {
     /// Both sets of dependencies at once, as of the earlier generation, so
     /// that a change either would have seen is still seen.
     pub(crate) fn union(&self, other: &Self) -> Self {
-        let offset_reads = self.offset_reads.union(&other.offset_reads);
         if other.entities.is_empty() && other.globals.is_empty() && other.states.is_empty() {
+            // Nothing read to add, but what was written while `other` was
+            // recorded is still part of it.
             return Self {
-                offset_reads,
+                offset_reads: self.offset_reads.union(&other.offset_reads),
+                writes: self.writes.union(&other.writes),
                 ..self.clone()
             };
         }
         let states = if other.states.is_empty() {
             self.states.clone()
+        } else if self.states.is_empty() {
+            // A splice often takes all its states from one rebuilt child.
+            other.states.clone()
         } else {
             let mut states = self.states.to_vec();
             states.extend_from_slice(&other.states);
             unique_states(&states)
         };
+        self.union_with_states(other, states)
+    }
+
+    pub(super) fn union_with_states(&self, other: &Self, states: Rc<[StateRead]>) -> Self {
         Self {
             entities: merge_sorted(&self.entities, &other.entities),
             globals: merge_sorted(&self.globals, &other.globals),
             states,
-            offset_reads,
+            offset_reads: self.offset_reads.union(&other.offset_reads),
             generation: self.generation.min(other.generation),
             updates: self.updates.min(other.updates),
             writes: self.writes.union(&other.writes),
@@ -1337,21 +1543,19 @@ mod tests {
             StateVersion::default(),
         );
         // First read in an order other than the one they were made in.
-        let mut log = vec![(c.clone(), c.get()), (a.clone(), a.get())];
+        let mut log = vec![c.read(), a.read()];
         a.bump();
         c.bump();
-        log.extend([
-            (a.clone(), a.get()),
-            (b.clone(), b.get()),
-            (c.clone(), c.get()),
-            (a.clone(), a.get()),
-        ]);
+        log.extend([a.read(), b.read(), c.read(), a.read()]);
 
-        let unique: Vec<(usize, u64)> = unique_states(&log)
+        let reads = unique_states(&log);
+        let unique: Vec<(usize, u64)> = reads
             .iter()
-            .map(|(version, read_at)| (version.id(), *read_at))
+            .map(|read| (read.version.id(), read.at))
             .collect();
         assert_eq!(unique, vec![(c.id(), 0), (a.id(), 0), (b.id(), 0)]);
+        let counts: Vec<_> = reads.iter().map(|read| read.count).collect();
+        assert_eq!(counts, [2, 3, 1]);
         assert!(unique_states(&[]).is_empty());
     }
 }

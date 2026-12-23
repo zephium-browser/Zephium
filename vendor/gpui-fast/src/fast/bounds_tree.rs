@@ -446,9 +446,13 @@ where
                 if covers_row && x.covers(column, self.columns) {
                     cell.cover = cell.cover.max(order);
                 } else {
-                    let rest_max = match self.entries.get(cell.head as usize) {
-                        Some(next) => next.rest_max.max(order),
-                        None => order,
+                    let rest_max = if cell.max == order {
+                        order
+                    } else {
+                        match self.entries.get(cell.head as usize) {
+                            Some(next) => next.rest_max.max(order),
+                            None => order,
+                        }
                     };
                     let entry = self.entries.len() as u32;
                     self.entries.push(Entry {

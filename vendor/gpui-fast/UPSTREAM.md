@@ -1,9 +1,11 @@
 # Vendored gpui-fast provenance
 
-`vendor/gpui-fast` and `vendor/gpui-fast-d3d11` are the crates.io packages
-`gpui-fast` 0.1.23 and `gpui-fast-d3d11` 0.1.23 (Apache-2.0,
-<https://github.com/longbridge/gpui-fast>), copied unchanged from the registry
-and then patched as below. The Apple renderer and Windows window integration have their own UPSTREAM.md files.
+[GPUI Fast](https://github.com/longbridge/gpui-fast), Apache-2.0.
+The crates.io archive `gpui-fast-0.1.24.crate` has SHA-256
+`f7124dfc2d1ac20f672de5723b8bbe9d13e25e7c099854c80f9e8f9a86324c69`.
+
+Each platform fork has its own UPSTREAM.md. The shared composition
+contract with D3D11 is documented here.
 
 ## Purpose
 
@@ -36,6 +38,9 @@ paint order decides what covers a page on both platforms.
   while hovered and clears it on cancellation. The window exposes contrast
   colours and caption invocation. A backdrop cutout uses the existing eraser
   without attaching an input target, with solid backing over a live page.
+- `Window::is_key_repeat` reports a held key during action dispatch and
+  restores the outer value after nested dispatch. The Windows voice shortcut
+  uses it to ignore repeats.
 - With `profiler`, `Window::atlas_texture_bytes` reports the distinct backend
   texture bytes referenced by resident images and cached glyphs for memory checks.
 - `Window::paint_composition_cutout(surface, hitbox)` (`src/fast/composition.rs`)
@@ -75,18 +80,19 @@ paint order decides what covers a page on both platforms.
 
 - Background tag 4 draws a phased dot lattice with antialiasing and fading
   intermediate dots. Metal and D3D11 share the existing background layout.
-- Retained subtrees distinguish offset reads during layout from later reads.
-  Layout splicing checks the former before layout and after each gap, so a
-  later write cannot mask the offset a view between two gaps should see.
-  Cached views can splice when only the gaps being rebuilt read offsets, as
-  with the editor of a focused note. Reads in the surrounding view or a kept
-  sibling still force a rebuild, since a gap can move an offset in prepaint.
 - Short clamped labels that fit as shaped skip per-character truncation.
 - The profiler counts entity renders per thread. Test support exposes the
   existing window shaping counters for the headless measurement tool.
+- In `fast/misc/idle_frame_power.rs`, reference `Cell` only in the test
+  counter so normal builds have no unused import.
+- The slow-view profiler test clears the opening draw and requests a fresh
+  render so it measures the parent and child in the same frame.
 
 ## Updating
 
-Re-copy both crates from the new release, re-apply the patch (search for
-"cutout" and `commit_geometry`), and run the Windows page composition check.
-The change is shaped to be offered upstream.
+0.1.24 replaces our retained-layout and cached-view offset patches.
+Keep upstream's dependency tracking and splice retries. They recheck copied
+reads between gaps, including the case where a later write hides the first,
+and retry prepaint if a cached child moves an offset. Run the splice tests
+and check a press during a slide, zoomed notes and the page composition
+order on both platforms.

@@ -36,6 +36,7 @@ pub struct FontRenderingParams {
 #[derive(Clone)]
 pub struct D3D11Session {
     pub(crate) devices: DirectXDevices,
+    fast_idle_flush: fast::atlas_pool::IdleFlush,
     disable_direct_composition: bool,
     invalidate_devices: Arc<AtomicBool>,
 }
@@ -45,6 +46,7 @@ impl D3D11Session {
     pub fn new(disable_direct_composition: bool) -> Result<Self> {
         Ok(Self {
             devices: DirectXDevices::new().context("Creating DirectX devices")?,
+            fast_idle_flush: Default::default(),
             disable_direct_composition,
             invalidate_devices: Arc::new(AtomicBool::new(false)),
         })
@@ -68,12 +70,14 @@ impl D3D11Session {
             font_params,
             self.invalidate_devices.clone(),
         )
+        .inspect(|renderer| fast::atlas_pool::connect(self, renderer))
         .context("Creating DirectX renderer")
     }
 
     /// Rebuilds one window's resources using the recovered session's devices.
     pub fn recover_renderer(&self, renderer: &mut D3D11Renderer) -> Result<()> {
         renderer.handle_device_lost(&self.devices)
+            .inspect(|()| fast::atlas_pool::connect(self, renderer))
     }
 
     /// True for snapshots of the same session, including after device replacement.
@@ -105,6 +109,7 @@ impl D3D11Session {
             })?;
             log::info!("DirectX devices successfully recreated.");
 
+            graphics.fast_idle_flush = Default::default();
             on_recovered(&graphics);
             Ok(())
         }

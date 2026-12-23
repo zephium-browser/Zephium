@@ -1,19 +1,8 @@
 # Vendored gpui-fast-windows provenance
 
-crates.io `gpui-fast-windows` 0.1.23 (Apache-2.0,
-<https://github.com/longbridge/gpui-fast>), copied unchanged from the registry
-and then patched as below.
-
-## Purpose
-
-A window stopped drawing frames for good if it asked for one while it could
-not be seen. Every window does: it is created hidden and asks for its first
-frame before it is shown. The VSync worker skips a window that is hidden,
-minimized or cloaked and leaves its request pending; later requests coalesce
-into a pending one without waking the worker, which sleeps until a device
-notification. `show_initially` draws one frame itself, so the window appeared,
-then never drew again except on a real `WM_PAINT`: typed text and hover showed
-up only when the window was dragged or resized.
+[GPUI Fast](https://github.com/longbridge/gpui-fast), Apache-2.0.
+The crates.io archive `gpui-fast-windows-0.1.24.crate` has SHA-256
+`43c0ec15494d9264a6e012b932775a330b58fa58b16bcd85e4c615f3b3037e6e`.
 
 ## Patch
 
@@ -50,14 +39,6 @@ up only when the window was dragged or resized.
   even if Windows translates the chord like AltGr. Reject invalid or oversized
   IMM counts before allocating and read composition text into aligned UTF-16.
 
-- `FrameRequest::rearm` (`src/fast/frame_schedule.rs`) wakes the worker for a
-  request left pending; `WM_WINDOWPOSCHANGED`, sent after a window is shown,
-  restored or moved, calls it (`src/events.rs`).
-- While a window that cannot be seen still wants a frame, the worker rechecks
-  every 250 ms instead of sleeping until a wake (`src/platform.rs`), because DWM
-  cloaking sends the window no message. A window with nothing pending costs
-  nothing; an idle visible window still costs no wakes at all.
-- Tests for both in `src/fast/frame_schedule.rs`.
 - In `src/window.rs`, restore a minimized window before activating it. Switch
   windows on the foreground input queue with `SetActiveWindow` and return
   keyboard focus to the frame only when no child holds it. In `src/events.rs`,
@@ -68,8 +49,10 @@ up only when the window was dragged or resized.
 - Read the native caption in `src/window.rs` with `get_title`. The default
   implementation always returned an empty string on Windows.
 
-## Updating
+## Frame scheduling
 
-Re-copy from the new release and re-apply (search for `rearm` and `deferred`),
-unless upstream fixed the stuck request. The change is shaped to be offered
-upstream.
+0.1.24 replaces our `WM_WINDOWPOSCHANGED` rearm and worker poll. Upstream
+moves hidden requests to a deferred state, resumes them on visibility,
+restore or input, and polls only for a cloaked window with a deferred frame.
+Keep the coalesced-request and timeout regressions in `src/fast/frame_schedule.rs`.
+Recheck opening a hidden window, restoring it and switching virtual desktops.

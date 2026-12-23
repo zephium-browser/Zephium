@@ -68,6 +68,8 @@ impl FrameState {
         let cull = crate::fast::occlusion::wanted(adapter);
         self.skip_occlusion = !cull;
         atlas.track_opaque_tiles(cull);
+        // The clip textures belong to the lost device.
+        self.rounded_masks = Default::default();
     }
 }
 
@@ -197,6 +199,14 @@ pub(crate) fn draw_scene(
     scene: &Scene,
 ) -> Result<()> {
     let result = draw_scene_masked(target, pipelines, frame, scene, None);
+    // The last sprite's page may be recycled after this draw. Flush cannot
+    // destroy a view still bound to either stage, even after the pool drops it.
+    if !scene.monochrome_sprites.is_empty()
+        || !scene.subpixel_sprites.is_empty()
+        || !scene.polychrome_sprites.is_empty()
+    {
+        frame.state.unbind_textures(target.device_context);
+    }
     crate::fast::rounded_clip::bind(target, &mut frame.rounded_masks, None)?;
     result
 }

@@ -60,7 +60,7 @@ pub(crate) fn write_globals(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use anyhow::{Context as _, Result};
     use windows::Win32::{
         Foundation::HMODULE,
@@ -77,7 +77,7 @@ mod tests {
     use super::{SIZE, write_globals};
     use crate::directx_renderer::{DirectXGlobalElements, GlobalParams};
 
-    fn create_device() -> Option<(ID3D11Device, ID3D11DeviceContext)> {
+    pub(crate) fn create_device() -> Option<(ID3D11Device, ID3D11DeviceContext)> {
         [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP]
             .into_iter()
             .find_map(|driver_type| {

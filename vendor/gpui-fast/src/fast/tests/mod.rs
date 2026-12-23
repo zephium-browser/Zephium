@@ -14,7 +14,7 @@ mod global_id;
 mod glyph_transform;
 mod input_modality;
 mod interactive_text;
-mod layers;
+pub(super) mod layers;
 mod layers_lists;
 mod layers_oracle;
 mod layout;

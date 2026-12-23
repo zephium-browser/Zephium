@@ -528,7 +528,7 @@ impl Element for UniformList {
                     let scroll_top = -scroll_offset.y.to_f64();
                     let item_height_f64 = item_height.to_f64();
                     let visible_range = children.visible_rows(scroll_offset.y);
-                    let fast_rows = crate::fast::layers::lists::begin_uniform_list(
+                    let mut fast_rows = crate::fast::layers::lists::begin_uniform_list(
                         window,
                         cx,
                         global_id,
@@ -548,9 +548,11 @@ impl Element for UniformList {
                         items
                     } else {
                         crate::fast::layers::lists::render_rows(
-                            &fast_rows,
+                            &mut fast_rows,
                             visible_range.clone(),
-                            |range| (self.render_items)(range, window, cx),
+                            window,
+                            cx,
+                            |range, window, cx| (self.render_items)(range, window, cx),
                         )
                     };
 

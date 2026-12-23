@@ -46,7 +46,7 @@ fn layer_tile_ids_round_trip_and_never_collide_with_the_atlas() {
     );
 }
 
-fn sp(x: f32, y: f32, w: f32, h: f32) -> Bounds<ScaledPixels> {
+pub(in crate::fast) fn sp(x: f32, y: f32, w: f32, h: f32) -> Bounds<ScaledPixels> {
     Bounds {
         origin: point(ScaledPixels(x), ScaledPixels(y)),
         size: size(ScaledPixels(w), ScaledPixels(h)),
@@ -59,7 +59,7 @@ fn wide_mask() -> ContentMask<ScaledPixels> {
     }
 }
 
-fn quad(bounds: Bounds<ScaledPixels>) -> Quad {
+pub(in crate::fast) fn quad(bounds: Bounds<ScaledPixels>) -> Quad {
     Quad {
         bounds,
         content_mask: wide_mask(),
@@ -167,7 +167,7 @@ fn a_tile_scene_keeps_layers_sharing_one_draw_order() {
 fn content_in_parts_draws_each_tile_as_one_scene_does() {
     use crate::fast::layers::{
         scene::{LayerContent, LayerPart},
-        tiles::part_tile_hashes,
+        tiles::{part_bounds, part_tile_hashes},
     };
     use crate::scene::PaintOperation;
     use std::rc::Rc;
@@ -233,30 +233,27 @@ fn content_in_parts_draws_each_tile_as_one_scene_does() {
         }
     }
     whole.finish();
-    let parts = rows.iter().map(|operations| {
-        let (_, reach) = part_tile_hashes(operations, 512);
-        let mut scene = Scene::default();
-        scene.paint_operations = operations
-            .iter()
-            .map(|operation| match operation {
-                PaintOperation::Primitive(primitive) => {
-                    PaintOperation::Primitive(primitive.clone())
-                }
-                PaintOperation::StartLayer(bounds) => PaintOperation::StartLayer(*bounds),
-                PaintOperation::EndLayer => PaintOperation::EndLayer,
-                PaintOperation::FastRoundedClip(clip) => PaintOperation::FastRoundedClip(*clip),
-            })
-            .collect();
-        LayerPart {
-            bounds: Some(reach.unwrap_or_default()),
-            scene: Rc::new(scene),
-        }
-    });
+    let mut parts: Vec<_> = rows
+        .into_iter()
+        .map(|operations| {
+            let reach = part_bounds(&operations);
+            assert_eq!(reach, part_tile_hashes(&operations, 512).1);
+            LayerPart::Row {
+                bounds: Some(reach.unwrap_or_default()),
+                operations: Rc::new(operations),
+            }
+        })
+        .collect();
     let whole = layer(whole);
     let in_parts = LayerFrame {
-        content: LayerContent::from_parts(parts),
+        content: LayerContent::from_parts(parts.iter_mut()),
         ..whole.clone()
     };
+    assert!(in_parts.content.scene().is_none());
+    let single = LayerContent::from_parts(parts[..1].iter_mut());
+    let scene = single.scene().unwrap();
+    assert_eq!(scene.len(), in_parts.content.parts()[0].operations().len());
+    assert!(scene.len() > 0);
     for y in -1..4 {
         for x in -1..3 {
             let tile = TileCoord { x, y };
@@ -264,6 +261,18 @@ fn content_in_parts_draws_each_tile_as_one_scene_does() {
                 |frame: &LayerFrame| crate::fast::layers::verify::drawn(&frame.tile_scene(tile));
             assert_eq!(drawn(&in_parts), drawn(&whole), "tile {tile:?}");
         }
+    }
+}
+
+pub(in crate::fast) fn glyph(bounds: Bounds<ScaledPixels>) -> MonochromeSprite {
+    MonochromeSprite {
+        order: 99,
+        animation: Default::default(),
+        bounds,
+        content_mask: wide_mask(),
+        color: Hsla::red(),
+        tile: atlas_tile(),
+        transformation: TransformationMatrix::unit(),
     }
 }
 
@@ -280,6 +289,96 @@ fn atlas_tile() -> AtlasTile {
             size: size(DevicePixels(4), DevicePixels(4)),
         },
     }
+}
+
+#[test]
+fn text_runs_stop_at_mask_transform_and_layer_boundaries() {
+    use crate::scene::PaintOperation;
+    let viewport = sp(0., 0., 20., 20.);
+    let delta = point(ScaledPixels(2.), ScaledPixels(3.));
+    let mut sprite = glyph(sp(1., 2., 3., 4.));
+    sprite.content_mask.bounds = sp(0., 0., 40., 40.);
+    let mut transformed = sprite;
+    transformed.transformation.translation = [1., 0.];
+    let mut different = sprite;
+    different.content_mask.bounds = viewport;
+    let at = |x, y| {
+        let mut glyph = sprite;
+        glyph.bounds = sp(x, y, 3., 4.);
+        PaintOperation::Primitive(glyph.into())
+    };
+    for stop in [
+        PaintOperation::EndLayer,
+        PaintOperation::Primitive(different.into()),
+        PaintOperation::Primitive(transformed.into()),
+        PaintOperation::Primitive(quad(viewport).into()),
+    ] {
+        let ops = [at(40., 2.), at(18., 2.), at(1., 17.), at(17., 16.), stop];
+        let first = Primitive::from(sprite);
+        let mut rest = ops.iter().peekable();
+        let mut scene = Scene::default();
+        assert!(!scene.insert_text_run(&first, &mut rest, delta, viewport));
+        scene.push_layer(viewport);
+        assert!(scene.insert_text_run(&first, &mut rest, delta, viewport));
+        assert!(std::ptr::eq(rest.next().unwrap(), ops.last().unwrap()));
+        scene.pop_layer();
+        assert_eq!(scene.paint_operations.len(), 4);
+        assert_eq!(scene.monochrome_sprites.len(), 2);
+        let a = scene.monochrome_sprites[0];
+        let b = scene.monochrome_sprites[1];
+        assert_eq!(a.bounds, sp(3., 5., 3., 4.));
+        assert_eq!(b.bounds, sp(19., 19., 3., 4.));
+        assert_eq!(a.content_mask.bounds, sp(2., 3., 18., 17.));
+        assert_eq!(a.content_mask.bounds, b.content_mask.bounds);
+        assert_eq!(a.order, b.order);
+    }
+}
+
+#[test]
+fn flat_layer_replay_records_only_row_operations() {
+    use crate::fast::layers::scene::{LayerContent, LayerPart};
+    use std::rc::Rc;
+
+    let bounds = sp(1., 2., 8., 8.);
+    let mut source = Scene::default();
+    source.push_layer(bounds);
+    source.insert_primitive(quad(bounds));
+    source.insert_primitive(glyph(bounds));
+    source.pop_layer();
+    source.finish();
+
+    let mut row = Scene::default();
+    row.fast_purpose = crate::fast::scene::ScenePurpose::RowRecording;
+    row.replay(0..source.len(), &source);
+    assert_eq!(row.len(), 4);
+    assert!(row.quads.is_empty());
+    assert!(row.monochrome_sprites.is_empty());
+    assert_eq!(
+        row.primitive_bounds.insert(bounds),
+        Scene::default().primitive_bounds.insert(bounds)
+    );
+
+    let mut frame = Scene::default();
+    frame.replay(0..row.len(), &row);
+    frame.finish();
+    assert_eq!(frame.describe(), source.describe());
+
+    let scene = Rc::new(source);
+    let content = LayerContent::from(scene.clone());
+    assert!(std::ptr::eq(content.scene().unwrap(), scene.as_ref()));
+    let original = row.paint_operations.as_ptr();
+    let mut part = LayerPart::Row {
+        bounds: Some(bounds),
+        operations: Rc::new(row.paint_operations),
+    };
+    let row = LayerContent::from_parts(std::iter::once(&mut part));
+    let single = row.scene().unwrap();
+    assert_eq!(single.paint_operations.as_ptr(), original);
+    assert_eq!(single.len(), 4);
+    let again = LayerContent::from_parts(std::iter::once(&mut part));
+    assert!(std::ptr::eq(single, again.scene().unwrap()));
+    assert_eq!(row.operations_over(bounds).count(), 4);
+    assert_eq!(row.operations_over(sp(0., 0., 1., 1.)).count(), 0);
 }
 
 #[test]
@@ -492,6 +591,19 @@ fn glyph_quantization_is_unchanged_on_screen() {
 }
 
 #[test]
+fn glyph_y_quantization_preserves_half_pixel_boundaries() {
+    for midpoint in [-1024.5_f32, -1.5, -0.5, 0.5, 1.5, 1024.5] {
+        for y in [midpoint.next_down(), midpoint, midpoint.next_up()] {
+            let whole = y.floor();
+            let expected = whole + crate::util::round_half_toward_zero(y - whole);
+            let (origin, variant) =
+                crate::fast::glyphs::quantize_origin(point(ScaledPixels(0.), ScaledPixels(y)));
+            assert_eq!((origin.y.0, variant.y), (expected, 0), "at {y}");
+        }
+    }
+}
+
+#[test]
 fn glyph_quantization_moves_with_whole_pixel_shifts() {
     for i in 0..5_000 {
         let x = -300. + i as f32 * 0.0731;
@@ -634,14 +746,14 @@ mod paint {
     use crate::fast::layers::tiles::{dirty_tiles, tile_hashes};
     use crate::{Bounds, ContentMask, Hsla, Quad, ScaledPixels, Scene, TileCoord, point, size};
 
-    fn sp(x: f32, y: f32, w: f32, h: f32) -> Bounds<ScaledPixels> {
+    pub(in crate::fast) fn sp(x: f32, y: f32, w: f32, h: f32) -> Bounds<ScaledPixels> {
         Bounds {
             origin: point(ScaledPixels(x), ScaledPixels(y)),
             size: size(ScaledPixels(w), ScaledPixels(h)),
         }
     }
 
-    fn quad(bounds: Bounds<ScaledPixels>, color: Hsla) -> Quad {
+    pub(in crate::fast) fn quad(bounds: Bounds<ScaledPixels>, color: Hsla) -> Quad {
         Quad {
             bounds,
             content_mask: ContentMask {

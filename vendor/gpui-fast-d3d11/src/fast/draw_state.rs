@@ -48,9 +48,13 @@ impl DrawState {
         *self = Self::default();
     }
 
-    /// Forgets the shader resource bindings, which the runtime unbinds by itself
-    /// when their resource becomes a render target.
-    pub(crate) fn forget_views(&mut self) {
+    /// Drop both shader stages' references and the cached copy of the view.
+    pub(crate) fn unbind_textures(&mut self, context: &ID3D11DeviceContext) {
+        let none: [Option<ID3D11ShaderResourceView>; 1] = [None];
+        unsafe {
+            context.VSSetShaderResources(0, Some(&none));
+            context.PSSetShaderResources(0, Some(&none));
+        }
         self.texture = None;
         self.instances = None;
     }

@@ -1,7 +1,7 @@
 # Modified by Longbridge for gpui-fast publication.
 [package]
 name = "gpui-fast"
-version = "0.1.23"
+version = "0.1.24"
 edition = "2024"
 description = "gpui: GPUI with gpui-fast rendering and layout optimizations"
 repository = "https://github.com/longbridge/gpui-fast"
@@ -12,7 +12,7 @@ keywords = ["desktop", "gui", "immediate"]
 categories = ["gui"]
 exclude = ["examples/image/black-cat-typing.gif"]
 links = "gpui"
-documentation = "https://docs.rs/gpui-fast/0.1.23/gpui/"
+documentation = "https://docs.rs/gpui-fast/0.1.24/gpui/"
 autoexamples = false
 autobenches = false
 autotests = false
@@ -94,7 +94,7 @@ optional = true
 
 [dependencies.gpui_macros]
 package = "gpui-fast-macros"
-version = "^0.1.23"
+version = "^0.1.24"
 path = "../gpui_macros"
 
 [dependencies.gpui_shared_string]
@@ -165,7 +165,7 @@ version = "=0.3.0"
 
 [dependencies.gpui_scheduler]
 package = "gpui-fast-scheduler"
-version = "^0.1.23"
+version = "^0.1.24"
 path = "../gpui_scheduler"
 
 [dependencies.resvg]

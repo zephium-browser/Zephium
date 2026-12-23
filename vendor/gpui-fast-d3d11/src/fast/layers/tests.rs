@@ -865,6 +865,10 @@ impl Harness {
         let (device, context) = [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP]
             .into_iter()
             .find_map(create_device)?;
+        Self::with_device(device, context)
+    }
+
+    fn with_device(device: ID3D11Device, context: ID3D11DeviceContext) -> Option<Harness> {
         let pipelines = DirectXRenderPipelines::new(&device)
             .inspect_err(|error| eprintln!("no pipelines: {error:#}"))
             .ok()?;
@@ -1039,7 +1043,9 @@ impl Harness {
     }
 }
 
-fn create_device(driver_type: D3D_DRIVER_TYPE) -> Option<(ID3D11Device, ID3D11DeviceContext)> {
+pub(crate) fn create_device(
+    driver_type: D3D_DRIVER_TYPE,
+) -> Option<(ID3D11Device, ID3D11DeviceContext)> {
     let mut device = None;
     let mut context = None;
     unsafe {
@@ -1118,6 +1124,18 @@ fn read_back(
     context: &ID3D11DeviceContext,
     texture: &ID3D11Texture2D,
 ) -> Result<Vec<u8>> {
+    let (_, mut pixels) = read_back_bgra(device, context, texture)?;
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    Ok(pixels)
+}
+
+pub(crate) fn read_back_bgra(
+    device: &ID3D11Device,
+    context: &ID3D11DeviceContext,
+    texture: &ID3D11Texture2D,
+) -> Result<(usize, Vec<u8>)> {
     let mut desc = D3D11_TEXTURE2D_DESC::default();
     unsafe { texture.GetDesc(&mut desc) };
     let (width, height) = (desc.Width as usize, desc.Height as usize);
@@ -1148,10 +1166,7 @@ fn read_back(
         }
         context.Unmap(&staging, 0);
     }
-    for pixel in pixels.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-    }
-    Ok(pixels)
+    Ok((width, pixels))
 }
 
 // Core test-support comes from the target dev-dependency. This test does not
@@ -1412,6 +1427,30 @@ fn image_cover(tile: AtlasTile, bounds: Bounds<ScaledPixels>, opacity: f32) -> P
         content_mask: no_mask(),
         corner_radii: Corners::default(),
         tile,
+    }
+}
+
+#[test]
+fn drawing_the_last_sprite_releases_both_atlas_bindings() {
+    use windows::Win32::Graphics::Direct3D11::ID3D11ShaderResourceView;
+    use windows::core::Interface;
+
+    let (device, context) = create_device(D3D_DRIVER_TYPE_WARP).expect("WARP device");
+    let mut harness = Harness::with_device(device, context).expect("WARP renderer");
+    let mut scene = Scene::default();
+    let tile = image_cover_tile(&harness, 1, true);
+    scene.insert_primitive(image_cover(tile, sp(0., 0., 20., 20.), 1.0));
+    scene.finish();
+    let pixels = harness.render(&scene, device_size(20, 20), rgba(0x00000000));
+    assert_eq!(pixel(&pixels, 20, 10, 10)[3], 255);
+
+    let context = &harness.context;
+    let methods = Interface::vtable(context);
+    for get_views in [methods.VSGetShaderResources, methods.PSGetShaderResources] {
+        let mut view: Option<ID3D11ShaderResourceView> = None;
+        // SAFETY: each getter writes one owned view or null into slot zero.
+        unsafe { get_views(context.as_raw(), 0, 1, (&raw mut view).cast()) };
+        assert!(view.is_none());
     }
 }
 
