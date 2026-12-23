@@ -200,26 +200,38 @@ impl<H: Capture> Check<'_, H> {
 
     #[cfg(windows)]
     async fn quit_pages(&mut self, kind: &str) -> Result<()> {
-        let count = if kind == "twelve" { 12 } else { 1 };
+        let count = if kind == "twelve" {
+            self.keep_fixture_awake().await?;
+            12
+        } else {
+            1
+        };
+        // The title is deliberately attributed only after load completion.
+        // A presented navigation proves the held response actually committed.
+        let loading = |s: &Shell, id, url: &str| {
+            s.front_card() == Some(id)
+                && s.pages.borrow().presented(id)
+                && s.page_state(id).is_some_and(|p| {
+                    p.url == url && p.navigation.is_some() && p.loading && !p.failed && !p.gone
+                })
+        };
         let mut pages = Vec::new();
         for n in 0..count {
             let url = format!("{}quit/{kind}/{n}", self.url);
             let id = if kind == "loading" {
-                // enter() waits for load completion. This response commits
-                // its title but the server holds the rest until shutdown.
+                // enter() waits for completion. The server holds this response until shutdown.
                 self.update(|s, _, cx| {
                     s.open_page(url.clone(), zephium_core::product::Origin::Field);
                     cx.notify();
                 })?;
                 ensure!(
-                    self.wait("response started", |s| s.cards().first().is_some_and(|c| s
-                        .page_state(c.id)
-                        .is_some_and(|p| p.url == url
-                            && p.title == "Still loading"
-                            && p.loading)))
-                        .await?
+                    self.wait("response started", |s| {
+                        s.front_card().is_some_and(|id| loading(s, id, &url))
+                    })
+                    .await?
                 );
-                self.update(|s, _, _| s.cards()[0].id)?
+                self.update(|s, _, _| s.front_card())?
+                    .context("missing loading page")?
             } else {
                 self.local_page(&url, "Walking map").await?
             };
@@ -229,14 +241,7 @@ impl<H: Capture> Check<'_, H> {
             let live = s.cards().len() == count
                 && pages.iter().all(|(id, url)| {
                     if kind == "loading" {
-                        s.pages.borrow().presented(*id)
-                            && s.page_state(*id).is_some_and(|p| {
-                                p.url == *url
-                                    && p.loading
-                                    && !p.failed
-                                    && !p.gone
-                                    && p.title == "Still loading"
-                            })
+                        loading(s, *id, url)
                     } else {
                         loaded(s, *id, url, "Walking map")
                     }

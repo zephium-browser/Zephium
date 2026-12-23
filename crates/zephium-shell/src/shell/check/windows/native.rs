@@ -2,6 +2,28 @@
 use super::*;
 use crate::shell::page_notices::Response;
 
+impl<H: Capture> Check<'_, H> {
+    /// Keep all twelve controllers alive for shutdown, or let a hidden page
+    /// run the script that sends the notice. This changes only the throwaway profile.
+    pub(in crate::shell::check) async fn keep_fixture_awake(&mut self) -> Result<()> {
+        ensure!(self.update(|s, _, _| s.store.link.temporary && !s.store.link.private)?);
+        self.update(|s, _, _| {
+            s.enqueue(Ask::Set(SettingChange::Set(
+                Preference::Sleep,
+                PreferenceValue::Switch(false),
+            )));
+        })?;
+        ensure!(
+            self.wait("fixture pages kept awake", |s| {
+                s.store.state.settings.value.value(Preference::Sleep)
+                    == PreferenceValue::Switch(false)
+            })
+            .await?
+        );
+        Ok(())
+    }
+}
+
 impl Walk<'_> {
     pub(super) async fn minimise_first(&mut self) -> Result<()> {
         let handle = self.eyes[0].handle;
@@ -89,6 +111,7 @@ impl Walk<'_> {
     }
 
     pub(super) async fn notifications(&mut self, port: u16) -> Result<()> {
+        self.at(0).keep_fixture_awake().await?;
         let profile = self.at(0).update(|s, _, _| s.store.scope().0.profile)?;
         ensure!(zephium_page_surface::check_fixture(profile, port));
         let url = format!("{}workflow", self.url);
@@ -124,18 +147,44 @@ impl Walk<'_> {
         let second = self.at(0).enter(&other).await?;
         ensure!(second != page);
         self.minimise_first().await?;
+        // IsIconic can change before the window has processed deactivation.
+        // Release the sender only once the system notice path is eligible.
+        let start = Instant::now();
+        while !self.at(0).update(|_, w, cx| {
+            !w.is_visible() && crate::shell::page_notices::in_background(w, cx)
+        })? {
+            ensure!(start.elapsed() < Duration::from_secs(3), "still active");
+            self.pause(25).await;
+        }
         ensure!(self.told("notify").await? == "ready");
-        ensure!(
-            self.at(0)
-                .within_seconds("activation returned to page", 20, |s| {
-                    s.front_card() == Some(page)
-                        && s.pages.borrow().presented(page)
-                        && title(s, page) == "Clicked 1"
-                        && !s.has_page_notices()
-                })
-                .await?
-        );
-        ensure!(system::foreground(self.eyes[0].handle, self.cx)?);
+        // The delegate, native restore, page click and surface presentation
+        // can settle in different orders. Require all four within one deadline.
+        let handle = self.eyes[0].handle;
+        let start = Instant::now();
+        loop {
+            let (front, presented, clicked, pending) = self.at(0).update(|s, _, _| {
+                (
+                    s.front_card() == Some(page),
+                    s.pages.borrow().presented(page),
+                    title(s, page) == "Clicked 1",
+                    s.has_page_notices(),
+                )
+            })?;
+            let foreground = system::foreground(handle, self.cx)?;
+            let minimised = system::iconic(handle, self.cx)?;
+            if front && presented && clicked && !pending && foreground && !minimised {
+                record("activation returned to page", true);
+                break;
+            }
+            if start.elapsed() >= Duration::from_secs(20) {
+                println!(
+                    "SEEN notice front={front} presented={presented} clicked={clicked} pending={pending} foreground={foreground} minimised={minimised}"
+                );
+                record("activation returned to page", false);
+                anyhow::bail!("notice activation timed out");
+            }
+            self.pause(35).await;
+        }
         for (number, response) in [
             (2, Response::Close),
             (3, Response::Silence),
