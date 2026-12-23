@@ -221,6 +221,10 @@ pub(crate) fn receive(d: &mut Driver, v: &V) -> Result<Vec<SessionEvent>, Failur
         "system" if v["subtype"] == "init" => {
             d.native = NativeId(ident(&v["session_id"])?);
             d.model = v["model"].as_str().map(|s| cap(s, 512));
+            // It says so at each turn. Once is enough.
+            if !std::mem::replace(&mut d.known, true) {
+                d.brings = Some(crate::found::told(v));
+            }
             // Its own word counts: it can leave a plan by itself.
             if let Some(told) = v["permissionMode"].as_str() {
                 d.mode = ModeId(match told {

@@ -730,6 +730,9 @@ impl SessionEnv {
         Ok(())
     }
     async fn apply(&self, d: &mut Driver, batch: Vec<SessionEvent>) -> Result<(), Failure> {
+        if let Some(line) = d.brings.take() {
+            self.log.write(format_args!("{line}"));
+        }
         for mut event in batch {
             let mut state = None;
             let mut failure = None;
@@ -909,6 +912,8 @@ async fn initialize(
         Ok::<_, Failure>(link)
     };
     if spec.provider == Provider::Claude {
+        let found = crate::found::before(loc, spec).await;
+        env.log.write(format_args!("{found}"));
         d.native = match &spec.launch {
             Launch::Continue(id) => id.clone(),
             Launch::Fork(_) => NativeId(String::new()),
@@ -1412,9 +1417,13 @@ async fn run(
     } else {
         None
     };
-    if failure.is_some() {
+    if let Some(failure) = &failure {
+        // Its name alone: the rest can hold words of the program.
+        let why = format!("{failure:?}");
+        let why = why.split(|c: char| !c.is_alphanumeric()).next();
         env.log.write(format_args!(
-            "failed step={step} stderr={}",
+            "failed step={step} why={} stderr={}",
+            why.unwrap_or("-"),
             line.as_deref().unwrap_or("-")
         ));
         let mut v = env.entry.view.lock().expect("view");

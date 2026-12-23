@@ -21,6 +21,7 @@ pub use attachments::{
 mod claude;
 mod codex;
 mod diagnostics;
+mod found;
 pub use diagnostics::SessionStep;
 mod discovery;
 mod history;

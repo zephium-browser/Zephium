@@ -421,6 +421,9 @@ pub(crate) struct Driver {
     pub chunk: Option<(String, ItemId)>,
     pub queued: VecDeque<TurnId>,
     pub scoped_edits: std::collections::HashSet<ItemId>,
+    /// What it said it comes with, for the log, and whether that is known.
+    pub brings: Option<String>,
+    pub known: bool,
 }
 impl Driver {
     pub fn new(spec: &StartSpec) -> Self {
@@ -450,6 +453,8 @@ impl Driver {
             chunk: None,
             queued: VecDeque::new(),
             scoped_edits: Default::default(),
+            brings: None,
+            known: false,
         }
     }
     pub fn awaiting_reply(&self) -> bool {
