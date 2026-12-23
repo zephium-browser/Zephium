@@ -23,7 +23,8 @@ pub struct Icons {
 }
 
 impl Icons {
-    /// The mark that comes with the app for a site, if it has one.
+    /// The mark that comes with the app for a site, or for the one it is a
+    /// part of: a sign-in or a question about cookies has an address of its own.
     pub fn bundled(&self, site: &str) -> Option<Arc<RenderImage>> {
         let mut marks = self.marks.borrow_mut();
         if marks.len() > 512 {
@@ -31,7 +32,11 @@ impl Icons {
         }
         marks
             .entry(site.to_owned())
-            .or_insert_with(|| crate::media::bundled_mark(site).map(Arc::new))
+            .or_insert_with(|| {
+                let whole = std::iter::successors(Some(site), |s| s.split_once('.').map(|s| s.1));
+                let mut named = whole.take_while(|s| s.contains('.'));
+                named.find_map(crate::media::bundled_mark).map(Arc::new)
+            })
             .clone()
     }
 

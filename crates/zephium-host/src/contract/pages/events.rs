@@ -1,5 +1,23 @@
 use super::*;
+use zephium_core::icon::IconCandidate;
 use zephium_core::ports::engine::FullscreenPresentation;
+
+/// How many addresses a page may name for its icon before it has none.
+const ICONS_TRIED: usize = 4;
+
+/// The addresses worth asking for a page's icon, the best first. The one every
+/// site has at the same address is the last of them, however many are named.
+fn named_icons(page: &str, candidates: &[IconCandidate]) -> Vec<String> {
+    let Ok(page) = url::Url::parse(page) else {
+        return vec![];
+    };
+    let ranked = zephium_core::icon::rank(&page, candidates);
+    let mut named: Vec<_> = ranked.into_iter().map(|c| c.url).collect();
+    if named.len() > ICONS_TRIED {
+        named.drain(ICONS_TRIED - 1..named.len() - 1);
+    }
+    named
+}
 impl MainThread {
     /// Translates one engine event into what the shell understands.
     pub fn event(&mut self, event: EngineEvent) -> Vec<PageEvent> {
@@ -249,12 +267,35 @@ impl MainThread {
                 if !self.matches(id, &page_url) {
                     return out;
                 }
-                let best = url::Url::parse(&page_url)
-                    .ok()
-                    .map(|u| zephium_core::icon::rank(&u, &candidates))
-                    .and_then(|ranked| ranked.into_iter().next());
-                if let Some(best) = best {
-                    let _ = self.engine.rasterize_favicon(id, &best.url);
+                let named = named_icons(&page_url, &candidates);
+                if let Some(best) = named.first() {
+                    let _ = self.engine.rasterize_favicon(id, best);
+                }
+                if let Some(page) = self.page_of(id)
+                    && let Some(p) = self.pages.get_mut(&page)
+                {
+                    p.named_icons = named;
+                }
+            }
+            // A page may not read a picture from another site, and many keep
+            // their icon on one. Outside the page there is no such border.
+            FaviconRasterFailed { id, page_url, url } if self.matches(id, &page_url) => {
+                if let Some(page) = self.page_of(id)
+                    && let Some(p) = self.pages.get_mut(&page)
+                    && p.named_icons.first() == Some(&url)
+                {
+                    let named = std::mem::take(&mut p.named_icons);
+                    let icons = self.core.icons.clone();
+                    let tx = self.pictures.clone();
+                    self.spawn_icon(Some(page), async move {
+                        if let Some(icon) = icons.first_of(&page_url, &named).await.and_then(icon) {
+                            let _ = tx.try_send(PageEvent::Icon {
+                                id: page,
+                                url: page_url,
+                                icon,
+                            });
+                        }
+                    })
                 }
             }
             FaviconPixels { id, page_url, rgba } if self.matches(id, &page_url) => {
@@ -472,6 +513,7 @@ impl MainThread {
             | PageResponsiveness { id, .. }
             | FaviconCandidates { id, .. }
             | FaviconImage { id, .. }
+            | FaviconRasterFailed { id, .. }
             | FaviconPixels { id, .. } => Some(*id),
             ShortcutPressed { item, .. } | ShortcutReleased { item, .. } => Some(*item),
             _ => None,
@@ -508,4 +550,27 @@ fn retiring_an_uncommitted_view_preserves_the_load_error_only_for_creation_failu
     assert!(!page.stopped(false).failed);
     page.navigation = Some(NavigationPresentationId::from_raw(1));
     assert!(!page.stopped(true).failed);
+}
+
+#[test]
+fn a_page_with_many_icons_is_asked_for_the_best_few_and_the_usual_one() {
+    let icon = |n: u32| IconCandidate {
+        url: format!("https://images.example/{n}.png"),
+        kind: zephium_core::icon::IconKind::Icon,
+        side: Some(n),
+        scalable: false,
+        svg: false,
+    };
+    let own = "https://mail.example/favicon.ico".to_owned();
+    let named = |n: u32| {
+        let icons: Vec<_> = (0..n).map(|n| icon(32 + n * 32)).collect();
+        named_icons("https://mail.example/inbox?of=me", &icons)
+    };
+    assert_eq!(named(0), std::slice::from_ref(&own));
+    assert_eq!(named(2).len(), 3);
+    let many = named(9);
+    assert_eq!(many.len(), ICONS_TRIED);
+    assert_eq!(many[0], "https://images.example/32.png");
+    assert_eq!(many.last(), Some(&own));
+    assert!(named_icons("not an address", &[]).is_empty());
 }

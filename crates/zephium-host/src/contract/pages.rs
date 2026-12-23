@@ -246,6 +246,8 @@ pub struct Page {
     playback: Playback,
     app: Option<AppLease>,
     scope: zephium_core::product::Scope,
+    /// Where its icon may be, best first, while none has been drawn.
+    named_icons: Vec<String>,
     state: Arc<PageState>,
     pub item: ItemId,
     pub stage: WindowId,
@@ -828,6 +830,7 @@ impl MainThread {
                 }),
                 url: if self.core.anonymous(id) {
                     crate::cards::runs::page_url(url)
+                named_icons: vec![],
                 } else {
                     String::new()
                 },
@@ -889,6 +892,7 @@ impl MainThread {
                 pending: None,
                 presented: None,
                 restore: None,
+                named_icons: vec![],
                 shown: false,
                 frames: 0,
                 foreground,
@@ -1561,6 +1565,7 @@ fn moving_a_live_document_keeps_its_item_and_navigation_but_retires_its_stage() 
 }
 
 #[test]
+            named_icons: vec![],
 fn list_exception_requires_the_exact_refusal_and_a_web_target() {
     use zephium_core::ports::engine::NavigationBlockReason;
     let mut page = PageState {
